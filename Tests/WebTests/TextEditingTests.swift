@@ -737,4 +737,257 @@ import Testing
         #expect(!shape.isEditable)
         #expect(page.diagnostics.isEmpty)
     }
+
+    @Test func editingHostUndoRedoRespectsCancelableBeforeInputAndClearsRedo() async throws {
+        let page = Page(
+            html: """
+                <div id="a" contenteditable>hi</div>
+                <div id="b" contenteditable>other</div>
+                <script>
+                  window.events = [];
+                  window.cancelHistory = false;
+                  const a = document.getElementById("a");
+                  a.addEventListener("beforeinput", e => {
+                    window.events.push("before:" + e.inputType + ":" + e.cancelable);
+                    if (window.cancelHistory && (e.inputType === "historyUndo" || e.inputType === "historyRedo")) {
+                      e.preventDefault();
+                    }
+                  });
+                  a.addEventListener("input", e => {
+                    window.events.push("input:" + e.inputType + ":" + e.cancelable);
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 320, height: 160))
+        )
+        let hostA = try #require(page.document.descendants.first { $0["id"] == "a" })
+        let hostB = try #require(page.document.descendants.first { $0["id"] == "b" })
+
+        func send(_ action: DocumentInput.Action) async throws {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: event)
+        }
+        func key(_ name: String, meta: Bool = false, ctrl: Bool = false, shift: Bool = false) async throws {
+            var details = KeyboardEventDetails(key: name, code: name)
+            details.modifiers.metaKey = meta
+            details.modifiers.ctrlKey = ctrl
+            details.modifiers.shiftKey = shift
+            try await send(.key(details, down: true))
+        }
+
+        // Perform typing, backspace, forward delete, and Enter in host A.
+        try await send(.focus(ObjectIdentifier(hostA)))
+        try await key("!")
+        #expect(hostA.textContent == "hi!")
+        try await key("Backspace")
+        #expect(hostA.textContent == "hi")
+        try await key("Delete")
+        #expect(hostA.textContent == "i")
+        try await key("Enter")
+        #expect(hostA.children.last?.tag == "br")
+
+        // Edit host B independently to verify stacks are scoped per host.
+        try await send(.focus(ObjectIdentifier(hostB)))
+        try await key("X")
+        #expect(hostB.textContent == "otherX")
+        try await key("z", meta: true)
+        #expect(hostB.textContent == "other")
+        #expect(hostA.children.last?.tag == "br")
+
+        // Canceled historyUndo does not mutate host A.
+        try await send(.focus(ObjectIdentifier(hostA)))
+        try #require(page.scripts).evaluate("window.cancelHistory = true", sourceName: "test")
+        try await key("z", meta: true)
+        #expect(hostA.children.last?.tag == "br")
+
+        // Undo through Enter -> Delete -> Backspace -> typing.
+        try #require(page.scripts).evaluate("window.cancelHistory = false", sourceName: "test")
+        try await key("z", meta: true)
+        #expect(hostA.children.last?.tag != "br")
+        #expect(hostA.textContent == "i")
+        try await key("z", ctrl: true)
+        #expect(hostA.textContent == "hi")
+        try await key("z", meta: true)
+        #expect(hostA.textContent == "hi!")
+        try await key("z", meta: true)
+        #expect(hostA.textContent == "hi")
+
+        // Canceled historyRedo does not mutate host A.
+        try #require(page.scripts).evaluate("window.cancelHistory = true", sourceName: "test")
+        try await key("z", meta: true, shift: true)
+        #expect(hostA.textContent == "hi")
+
+        // Redo via Shift+Cmd+Z and Ctrl+Y.
+        try #require(page.scripts).evaluate("window.cancelHistory = false", sourceName: "test")
+        try await key("z", meta: true, shift: true)
+        #expect(hostA.textContent == "hi!")
+        try await key("y", ctrl: true)
+        #expect(hostA.textContent == "hi")
+        try await key("y", ctrl: true)
+        #expect(hostA.textContent == "i")
+
+        // New edit clears redo stack.
+        try await key("?")
+        #expect(hostA.textContent == "i?")
+        try await key("z", meta: true, shift: true)
+        #expect(hostA.textContent == "i?")
+        try await key("z", meta: true)
+        #expect(hostA.textContent == "i")
+
+        try #require(page.scripts).evaluate(
+            "document.title = window.events.slice(-5).join('|')",
+            sourceName: "test"
+        )
+        #expect(
+            page.title
+                == [
+                    "before:insertText:true",
+                    "input:insertText:false",
+                    "before:historyRedo:true",
+                    "before:historyUndo:true",
+                    "input:historyUndo:false",
+                ].joined(separator: "|")
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func editingHostIMECompositionUndoAndMutationRecords() async throws {
+        let page = Page(
+            html: """
+                <div id="host" contenteditable>hi</div>
+                <div id="dm" contenteditable="false">ok</div>
+                <script>
+                  window.log = [];
+                  window.mutations = [];
+                  window.cancelStart = false;
+                  const host = document.getElementById("host");
+                  host.addEventListener("keyup", e => {
+                    window.log.push("keyup:" + e.isComposing);
+                  });
+                  for (const type of ["compositionstart", "compositionupdate", "beforeinput", "input", "compositionend"]) {
+                    host.addEventListener(type, e => {
+                      if (type === "compositionstart" && window.cancelStart) {
+                        e.preventDefault();
+                      }
+                      if (e instanceof InputEvent) {
+                        window.log.push([type, e.inputType, e.data ?? "", e.isComposing, e.cancelable].join(":"));
+                      } else {
+                        window.log.push([type, e.data ?? "", host.textContent].join(":"));
+                      }
+                    });
+                  }
+                  const observer = new MutationObserver(records => {
+                    for (const r of records) {
+                      window.mutations.push(r.type + ":" + (r.oldValue ?? "") + "->" + (r.target.data ?? ""));
+                    }
+                  });
+                  observer.observe(host, {
+                    characterData: true,
+                    characterDataOldValue: true,
+                    childList: true,
+                    subtree: true,
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 320, height: 160))
+        )
+        let host = try #require(page.document.descendants.first { $0["id"] == "host" })
+        let dm = try #require(page.document.descendants.first { $0["id"] == "dm" })
+        let id = ObjectIdentifier(host)
+
+        func send(_ action: DocumentInput.Action) async throws {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: event)
+        }
+
+        // Canceled compositionstart makes no DOM change.
+        try await send(.focus(id))
+        try #require(page.scripts).evaluate("window.cancelStart = true", sourceName: "test")
+        try await send(.edit(.mark("z", selected: 1..<1, replacing: nil, continuing: false), target: id))
+        #expect(host.textContent == "hi")
+
+        // Compose "a" -> update to "é" -> commit -> undo reverts entire composition in one step.
+        try #require(page.scripts).evaluate(
+            "window.cancelStart = false; window.log = []; window.mutations = [];",
+            sourceName: "test"
+        )
+        try await send(.edit(.mark("a", selected: 1..<1, replacing: nil, continuing: false), target: id))
+        #expect(host.textContent == "hia")
+        try await send(.key(KeyboardEventDetails(key: "a", code: "KeyA"), down: false))
+        try await send(.edit(.insert("é", replacing: nil, composing: true), target: id))
+        #expect(host.textContent == "hié")
+        try await send(.key(KeyboardEventDetails(key: "a", code: "KeyA"), down: false))
+
+        // Verify composition event lifecycle order and flags.
+        try #require(page.scripts).evaluate("document.title = window.log.join('|')", sourceName: "test")
+        #expect(
+            page.title
+                == [
+                    "compositionstart::hi",
+                    "compositionupdate:a:hi",
+                    "beforeinput:insertCompositionText:a:true:false",
+                    "input:insertCompositionText:a:true:false",
+                    "keyup:true",
+                    "compositionupdate:é:hia",
+                    "beforeinput:insertCompositionText:é:true:false",
+                    "input:insertCompositionText:é:true:false",
+                    "compositionend:é:hié",
+                    "keyup:false",
+                ].joined(separator: "|")
+        )
+
+        // Single undo reverts entire composed text; redo restores it.
+        var undo = KeyboardEventDetails(key: "z", code: "KeyZ")
+        undo.modifiers.metaKey = true
+        try await send(.key(undo, down: true))
+        #expect(host.textContent == "hi")
+        var redo = KeyboardEventDetails(key: "z", code: "KeyZ")
+        redo.modifiers.metaKey = true
+        redo.modifiers.shiftKey = true
+        try await send(.key(redo, down: true))
+        #expect(host.textContent == "hié")
+
+        // Verify characterData mutation records across composition + undo/redo.
+        try #require(page.scripts).evaluate("document.title = window.mutations.join('|')", sourceName: "test")
+        #expect(
+            page.title
+                == [
+                    "characterData:hi->hia",
+                    "characterData:hia->hié",
+                    "characterData:hié->hi",
+                    "characterData:hi->hié",
+                ].joined(separator: "|")
+        )
+
+        // Composition canceled with empty string reverts DOM and pushes no undo entry.
+        try await send(.edit(.mark("q", selected: 1..<1, replacing: nil, continuing: false), target: id))
+        #expect(host.textContent == "hiéq")
+        try await send(.edit(.mark("", selected: 0..<0, replacing: nil, continuing: true), target: id))
+        #expect(host.textContent == "hié")
+        try await send(.key(undo, down: true))
+        #expect(host.textContent == "hi")
+
+        // designMode host also supports IME composition and undo.
+        try #require(page.scripts).evaluate("document.designMode = 'on'", sourceName: "test")
+        let dmID = ObjectIdentifier(dm)
+        try await send(.focus(dmID))
+        try await send(.edit(.mark("!", selected: 1..<1, replacing: nil, continuing: false), target: dmID))
+        try await send(.edit(.unmark, target: dmID))
+        #expect(dm.textContent == "ok!")
+        try await send(.key(undo, down: true))
+        #expect(dm.textContent == "ok")
+        #expect(page.diagnostics.isEmpty)
+    }
 }
