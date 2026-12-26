@@ -17,6 +17,7 @@ public struct StyleSheet: Sendable {
     private let partRulesByName: [String: [SelectorRule]]
     private let partPseudoElementRules: [String: [String: [SelectorRule]]]
     package private(set) var hasContainerQueries: Bool = false
+    package private(set) var hasStartingStyle: Bool = false
     package let fontFaces: [FontFaceRule]
     private let counterStyleRules: [CounterStyleRule]
     package private(set) var counterStyles: [String: CounterStyle]
@@ -80,6 +81,7 @@ public struct StyleSheet: Sendable {
         for sheet in sheets.values {
             result.userActions.formUnion(sheet.userActions)
             if sheet.hasContainerQueries { result.hasContainerQueries = true }
+            if sheet.hasStartingStyle { result.hasStartingStyle = true }
         }
         return result
     }
@@ -252,6 +254,7 @@ public struct StyleSheet: Sendable {
         partRulesByName = indexed.part
         partPseudoElementRules = indexed.partPseudo
         hasContainerQueries = indexed.hasContainerQueries
+        hasStartingStyle = indexed.hasStartingStyle
     }
 
     /// Builds a sheet with an explicit user-agent origin. User-agent normal rules
@@ -357,6 +360,7 @@ public struct StyleSheet: Sendable {
         partRulesByName = indexed.part
         partPseudoElementRules = indexed.partPseudo
         hasContainerQueries = indexed.hasContainerQueries
+        hasStartingStyle = indexed.hasStartingStyle
     }
 
     /// `imports` supplies the sheets that `ImportGraph` numbers for the owner.
@@ -651,7 +655,8 @@ public struct StyleSheet: Sendable {
     /// CSS Conditional 5, and `@page` is CSSOM-only rather than implemented in layout.
     private static let supportedAtRules: Set<String> = [
         "@import", "@namespace", "@layer", "@media", "@container", "@supports",
-        "@scope", "@font-face", "@keyframes", "@-webkit-keyframes", "@property", "@counter-style",
+        "@scope", "@starting-style", "@font-face", "@keyframes", "@-webkit-keyframes", "@property",
+        "@counter-style",
     ]
 
     /// Parses a single `<ident-token>` inside `@supports` functions like `font-format()` / `font-tech()`.
@@ -731,6 +736,23 @@ public struct StyleSheet: Sendable {
         rootFontSize: Double = 16
     ) -> ComputedStyle {
         style(for: match(node), inheriting: parent, containers: containers, rootFontSize: rootFontSize)
+    }
+
+    /// CSS Transitions 2 §5: resolves the before-change style of an element by
+    /// merging matching `@starting-style` rules with regular rules in cascade order.
+    package func startingStyle(
+        for node: Node,
+        pseudoElement: String? = nil,
+        inheriting parent: ComputedStyle = [:],
+        containers: [ContainerSnapshot] = [],
+        rootFontSize: Double = 16
+    ) -> ComputedStyle {
+        style(
+            for: match(node, pseudoElement: pseudoElement, visited: false, includeStartingStyle: true),
+            inheriting: parent,
+            containers: containers,
+            rootFontSize: rootFontSize
+        )
     }
 
     /// Returns all matched multi-property CSS Animations 1 effects on `node`
@@ -869,7 +891,12 @@ public struct StyleSheet: Sendable {
         return style(for: rules, inheriting: parent, containers: containers)["color"]
     }
 
-    private func match(_ node: Node, pseudoElement: String?, visited: Bool) -> MatchedRules {
+    private func match(
+        _ node: Node,
+        pseudoElement: String?,
+        visited: Bool,
+        includeStartingStyle: Bool = false
+    ) -> MatchedRules {
         let root = node.root(composed: false)
         let inShadow = root.shadowOptions != nil
         let scope = inShadow ? ObjectIdentifier(root) : nil
@@ -881,7 +908,8 @@ public struct StyleSheet: Sendable {
                     for: node,
                     pseudoElement: pseudoElement,
                     host: root.documentFragmentHost,
-                    visited: visited
+                    visited: visited,
+                    includeStartingStyle: includeStartingStyle
                 )
             } else {
                 // CSS Scoping §3: user-agent and user rules still apply inside
@@ -891,11 +919,18 @@ public struct StyleSheet: Sendable {
                     pseudoElement: pseudoElement,
                     host: root.documentFragmentHost,
                     visited: visited,
-                    userAgentOnly: true
+                    userAgentOnly: true,
+                    includeStartingStyle: includeStartingStyle
                 )
             }
         } else {
-            ownRules = matchedRules(for: node, pseudoElement: pseudoElement, host: nil, visited: visited)
+            ownRules = matchedRules(
+                for: node,
+                pseudoElement: pseudoElement,
+                host: nil,
+                visited: visited,
+                includeStartingStyle: includeStartingStyle
+            )
         }
         var result = MatchedRules(
             scope: local == nil ? nil : scope,
@@ -913,7 +948,12 @@ public struct StyleSheet: Sendable {
         // A nested component is both an element in its parent's tree and
         // the host in its own. Each tree contributes rules independently.
         if let shadow = node.shadowRoot, let inner = shadowSheets[ObjectIdentifier(shadow)] {
-            let hostMatched = inner.matchedRules(for: node, pseudoElement: pseudoElement, host: node)
+            let hostMatched = inner.matchedRules(
+                for: node,
+                pseudoElement: pseudoElement,
+                host: node,
+                includeStartingStyle: includeStartingStyle
+            )
             if !hostMatched.isEmpty {
                 result.scopedRules.append(.init(rules: hostMatched, contextOrder: 1, fromHost: true))
             }
@@ -929,7 +969,8 @@ public struct StyleSheet: Sendable {
                         for: node,
                         slot: currentSlot,
                         pseudoElement: pseudoElement,
-                        host: slotRoot.documentFragmentHost
+                        host: slotRoot.documentFragmentHost,
+                        includeStartingStyle: includeStartingStyle
                     )
                     if !matched.isEmpty {
                         result.scopedRules.append(
@@ -959,7 +1000,8 @@ public struct StyleSheet: Sendable {
                         host: host,
                         exposedParts: exposed,
                         pseudoElement: pseudoElement,
-                        outerShadowHost: outerInShadow ? outerRoot.documentFragmentHost : nil
+                        outerShadowHost: outerInShadow ? outerRoot.documentFragmentHost : nil,
+                        includeStartingStyle: includeStartingStyle
                     )
                     if !matched.isEmpty {
                         result.scopedRules.append(
@@ -984,7 +1026,8 @@ public struct StyleSheet: Sendable {
         pseudoElement: String?,
         host: Node?,
         visited: Bool = false,
-        userAgentOnly: Bool = false
+        userAgentOnly: Bool = false,
+        includeStartingStyle: Bool = false
     ) -> [SelectorRule] {
         let buckets: RuleBuckets
         if let pseudoElement {
@@ -997,6 +1040,7 @@ public struct StyleSheet: Sendable {
         var matches: [SelectorRule] = []
         var ancestors = AncestorCheck(node, shadowHost: host)
         buckets.forEachCandidate(for: node) { rule in
+            if rule.isStartingStyle, !includeStartingStyle { return }
             if userAgentOnly, rule.origin != .userAgent, rule.origin != .user { return }
             guard ancestors.mayMatch(rule.selector) else { return }
             if rule.scopes.isEmpty {
@@ -1104,7 +1148,8 @@ public struct StyleSheet: Sendable {
         for node: Node,
         slot: Node,
         pseudoElement: String?,
-        host: Node?
+        host: Node?,
+        includeStartingStyle: Bool = false
     ) -> [SelectorRule] {
         let buckets: RuleBuckets
         if let pseudoElement {
@@ -1116,6 +1161,7 @@ public struct StyleSheet: Sendable {
         guard !buckets.isEmpty else { return [] }
         var matches: [SelectorRule] = []
         buckets.forEachCandidate(for: node) { rule in
+            if rule.isStartingStyle, !includeStartingStyle { return }
             if rule.selector.matchesSlotted(node, slot: slot, shadowHost: host) {
                 matches.append(rule)
             }
@@ -1131,7 +1177,8 @@ public struct StyleSheet: Sendable {
         host: Node,
         exposedParts: Set<String>,
         pseudoElement: String?,
-        outerShadowHost: Node?
+        outerShadowHost: Node?,
+        includeStartingStyle: Bool = false
     ) -> [SelectorRule] {
         let byName: [String: [SelectorRule]]
         if let pseudoElement {
@@ -1145,12 +1192,14 @@ public struct StyleSheet: Sendable {
         for token in exposedParts {
             guard let candidates = byName[token] else { continue }
             for rule in candidates
-            where rule.selector.matchesPart(
-                partElement,
-                host: host,
-                exposedParts: exposedParts,
-                outerShadowHost: outerShadowHost
-            ) {
+            where (includeStartingStyle || !rule.isStartingStyle)
+                && rule.selector.matchesPart(
+                    partElement,
+                    host: host,
+                    exposedParts: exposedParts,
+                    outerShadowHost: outerShadowHost
+                )
+            {
                 matches.append(rule)
             }
         }
@@ -1917,6 +1966,7 @@ public struct StyleSheet: Sendable {
         var part: [String: [SelectorRule]] = [:]
         var partPseudo: [String: [String: [SelectorRule]]] = [:]
         var hasContainerQueries = false
+        var hasStartingStyle = false
     }
 
     private static func index(
@@ -1927,6 +1977,7 @@ public struct StyleSheet: Sendable {
         var sourceOrder = 0
         for (styleRule, rule) in parsed.enumerated() {
             if !rule.containers.isEmpty { result.hasContainerQueries = true }
+            if rule.isStartingStyle { result.hasStartingStyle = true }
             for selector in rule.selectors where !selector.isUnsupported {
                 actions.formUnion(selector.userActions)
                 sourceOrder += 1
@@ -1939,7 +1990,8 @@ public struct StyleSheet: Sendable {
                     scopes: rule.scopes,
                     origin: rule.origin,
                     sourceOrder: sourceOrder,
-                    styleRule: styleRule
+                    styleRule: styleRule,
+                    isStartingStyle: rule.isStartingStyle
                 )
                 if selector.isSlotted {
                     if let pseudoElement = selector.pseudoElement {
@@ -2376,6 +2428,7 @@ struct Rule: Sendable {
     let containers: [ContainerQuery]
     var scopes: [ScopeCondition] = []
     let origin: Origin
+    var isStartingStyle: Bool = false
     func mediaMatches(_ width: Double, height: Double? = nil) -> Bool {
         media?.matches(width, height: height) ?? true
     }
@@ -2499,6 +2552,7 @@ struct SelectorRule: Sendable {
     let styleRule: Int
     /// Hop distance from matched element to innermost `@scope` root; `Int.max` when unscoped.
     var scopeProximity: Int = .max
+    var isStartingStyle: Bool = false
     func mediaMatches(_ width: Double, height: Double? = nil) -> Bool {
         media?.matches(width, height: height) ?? true
     }

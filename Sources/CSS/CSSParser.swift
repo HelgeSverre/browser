@@ -32,6 +32,7 @@ final class CSSParser {
         let containers: [ContainerQuery]
         let scopes: [ScopeCondition]
         let depth: Int
+        var isStartingStyle: Bool = false
     }
 
     /// Imported rules precede the sheet's own. The parser ignores the statements.
@@ -261,7 +262,8 @@ final class CSSParser {
                             media: combined,
                             containers: frame.containers,
                             scopes: frame.scopes,
-                            depth: frame.depth + 1
+                            depth: frame.depth + 1,
+                            isStartingStyle: frame.isStartingStyle
                         )
                     )
                 } else if let query = Self.containerPrelude(prelude) {
@@ -274,7 +276,8 @@ final class CSSParser {
                             media: frame.media,
                             containers: frame.containers + [query],
                             scopes: frame.scopes,
-                            depth: frame.depth + 1
+                            depth: frame.depth + 1,
+                            isStartingStyle: frame.isStartingStyle
                         )
                     )
                 } else if isLayer {
@@ -291,7 +294,8 @@ final class CSSParser {
                             media: frame.media,
                             containers: frame.containers,
                             scopes: frame.scopes,
-                            depth: frame.depth + 1
+                            depth: frame.depth + 1,
+                            isStartingStyle: frame.isStartingStyle
                         )
                     )
                 } else if let holds = Self.supportsPrelude(prelude) {
@@ -307,7 +311,8 @@ final class CSSParser {
                             media: frame.media,
                             containers: frame.containers,
                             scopes: frame.scopes,
-                            depth: frame.depth + 1
+                            depth: frame.depth + 1,
+                            isStartingStyle: frame.isStartingStyle
                         )
                     )
                 } else if let scope = Self.scopeCondition(
@@ -324,7 +329,22 @@ final class CSSParser {
                             media: frame.media,
                             containers: frame.containers,
                             scopes: frame.scopes + [scope],
-                            depth: frame.depth + 1
+                            depth: frame.depth + 1,
+                            isStartingStyle: frame.isStartingStyle
+                        )
+                    )
+                } else if prelude.asciiLowercased == "@starting-style" {
+                    frames.append(
+                        RuleFrame(
+                            source: body,
+                            index: body.startIndex,
+                            offset: bodyOffset,
+                            layer: frame.layer,
+                            media: frame.media,
+                            containers: frame.containers,
+                            scopes: frame.scopes,
+                            depth: frame.depth + 1,
+                            isStartingStyle: true
                         )
                     )
                 } else {
@@ -357,7 +377,8 @@ final class CSSParser {
                     namespaces: namespaces,
                     implicitScopeRoot: implicitScopeRoot,
                     origin: origin,
-                    depth: frame.depth
+                    depth: frame.depth,
+                    isStartingStyle: frame.isStartingStyle
                 )
             }
         }
@@ -457,7 +478,8 @@ final class CSSParser {
         namespaces: NamespaceMap,
         implicitScopeRoot: ObjectIdentifier?,
         origin: Origin,
-        depth: Int
+        depth: Int,
+        isStartingStyle: Bool = false
     ) {
         guard stack.hasSpace else { return }
         for item in CSSComponentScanner.styleBlock(body) {
@@ -477,7 +499,8 @@ final class CSSParser {
                             media: media,
                             containers: containers,
                             scopes: scopes,
-                            origin: origin
+                            origin: origin,
+                            isStartingStyle: isStartingStyle
                         )
                     )
                 }
@@ -503,7 +526,8 @@ final class CSSParser {
                             namespaces: namespaces,
                             implicitScopeRoot: implicitScopeRoot,
                             origin: origin,
-                            depth: depth + 1
+                            depth: depth + 1,
+                            isStartingStyle: isStartingStyle
                         )
                     } else if keyword == "@layer" && (suffix.isEmpty || suffix.first?.isWhitespace == true) {
                         let name = suffix.trimmingASCIIWhitespace()
@@ -522,7 +546,8 @@ final class CSSParser {
                             namespaces: namespaces,
                             implicitScopeRoot: implicitScopeRoot,
                             origin: origin,
-                            depth: depth + 1
+                            depth: depth + 1,
+                            isStartingStyle: isStartingStyle
                         )
                     } else if let query = Self.containerPrelude(prelude) {
                         appendStyleRules(
@@ -539,7 +564,8 @@ final class CSSParser {
                             namespaces: namespaces,
                             implicitScopeRoot: implicitScopeRoot,
                             origin: origin,
-                            depth: depth + 1
+                            depth: depth + 1,
+                            isStartingStyle: isStartingStyle
                         )
                     } else if let holds = Self.supportsPrelude(prelude) {
                         guard holds else { continue }
@@ -557,7 +583,8 @@ final class CSSParser {
                             namespaces: namespaces,
                             implicitScopeRoot: implicitScopeRoot,
                             origin: origin,
-                            depth: depth + 1
+                            depth: depth + 1,
+                            isStartingStyle: isStartingStyle
                         )
                     } else if let scope = Self.scopeCondition(
                         in: prelude,
@@ -578,7 +605,26 @@ final class CSSParser {
                             namespaces: namespaces,
                             implicitScopeRoot: implicitScopeRoot,
                             origin: origin,
-                            depth: depth + 1
+                            depth: depth + 1,
+                            isStartingStyle: isStartingStyle
+                        )
+                    } else if prelude.asciiLowercased == "@starting-style" {
+                        appendStyleRules(
+                            in: content,
+                            offset: offset
+                                + body.utf8.distance(from: body.startIndex, to: content.startIndex),
+                            selectors: selectors,
+                            to: &rules,
+                            layer: layer,
+                            media: media,
+                            containers: containers,
+                            scopes: scopes,
+                            layers: &layers,
+                            namespaces: namespaces,
+                            implicitScopeRoot: implicitScopeRoot,
+                            origin: origin,
+                            depth: depth + 1,
+                            isStartingStyle: true
                         )
                     }
                 } else {
@@ -597,7 +643,8 @@ final class CSSParser {
                         namespaces: namespaces,
                         implicitScopeRoot: implicitScopeRoot,
                         origin: origin,
-                        depth: depth + 1
+                        depth: depth + 1,
+                        isStartingStyle: isStartingStyle
                     )
                 }
             }
@@ -767,7 +814,11 @@ final class CSSParser {
         guard NativeStackLimit().hasSpace else { return nil }
         if prelude.hasPrefix("@") {
             let name = prelude.prefix { $0.isLetter || $0 == "-" || $0 == "@" }.lowercased()
-            if depth > 0 && !["@media", "@container", "@supports", "@layer", "@scope"].contains(name) {
+            if depth > 0
+                && !["@media", "@container", "@supports", "@layer", "@scope", "@starting-style"].contains(
+                    name
+                )
+            {
                 return nil
             }
             switch name {
@@ -820,6 +871,10 @@ final class CSSParser {
                 rule.scopeEnd = clauses.end.map {
                     serializedForgivingScopeList($0, namespaces: namespaces, relative: true)
                 }
+                if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth, namespaces: namespaces) }
+                return rule
+            case "@starting-style" where name == prelude.lowercased():
+                var rule = CSSRule(kind: .startingStyle, selectorText: "", style: nil)
                 if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth, namespaces: namespaces) }
                 return rule
             case "@property":

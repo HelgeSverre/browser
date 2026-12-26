@@ -895,4 +895,95 @@ struct DocumentTimelinePipelineTests {
         let mlStyle = timeline.computedStyle(for: mlNode, pseudo: nil, base: [:])
         #expect(mlStyle["margin-left"] == "35px")
     }
+
+    @Test func startingStyleSeedsEntryTransitionsAndSkipsMatchingValues() throws {
+        let start = ContinuousClock.now
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let (document, _, layout) = makeLayout(
+            html: "<div id='enter'></div><div id='same'></div><div id='toggle' class='hidden'></div>",
+            css: """
+                body { margin: 0 }
+                #enter {
+                  width: 10px; height: 10px;
+                  opacity: 1;
+                  transition: opacity 1s linear;
+                  @starting-style { opacity: 0; }
+                }
+                #same {
+                  width: 10px; height: 10px;
+                  opacity: 0.5;
+                  transition: opacity 1s linear;
+                  @starting-style { opacity: 0.5; }
+                }
+                #toggle {
+                  width: 10px; height: 10px;
+                  opacity: 1;
+                  transition: opacity 1s linear;
+                }
+                #toggle.hidden { display: none; }
+                @starting-style {
+                  #toggle { opacity: 0; }
+                }
+                """,
+            timeline: timeline
+        )
+
+        let enterNode = try #require(document.descendants.first { $0["id"] == "enter" })
+        let sameNode = try #require(document.descendants.first { $0["id"] == "same" })
+        let toggleNode = try #require(document.descendants.first { $0["id"] == "toggle" })
+
+        // At t = 500ms, #enter is halfway from starting opacity 0 -> 1.
+        clock.withLock { $0 = start + .milliseconds(500) }
+        _ = layout.refreshAnimatedStyles()
+        let enterOp = try #require(
+            timeline.computedStyle(for: enterNode, pseudo: nil, base: ["opacity": "1"])["opacity"]
+                .flatMap(Double.init)
+        )
+        #expect(abs(enterOp - 0.5) < 0.05)
+
+        // Matching starting-style and after-change style starts no transition.
+        #expect(timeline.activeAnimations(for: sameNode).isEmpty)
+
+        // Toggling display: none -> block starts a fresh @starting-style entry transition.
+        toggleNode.attributes["class"] = nil
+        let toggleStart = start + .milliseconds(600)
+        clock.withLock { $0 = toggleStart }
+        let sheet = StyleSheet(
+            """
+            body { margin: 0 }
+            #enter {
+              width: 10px; height: 10px;
+              opacity: 1;
+              transition: opacity 1s linear;
+              @starting-style { opacity: 0; }
+            }
+            #same {
+              width: 10px; height: 10px;
+              opacity: 0.5;
+              transition: opacity 1s linear;
+              @starting-style { opacity: 0.5; }
+            }
+            #toggle {
+              width: 10px; height: 10px;
+              opacity: 1;
+              transition: opacity 1s linear;
+            }
+            #toggle.hidden { display: none; }
+            @starting-style {
+              #toggle { opacity: 0; }
+            }
+            """,
+            viewportWidth: 200
+        )
+        let rebuilt = makeEngine(document, sheet: sheet, timeline: timeline)
+        #expect(timeline.activeAnimations(for: toggleNode).count == 1)
+        clock.withLock { $0 = toggleStart + .milliseconds(500) }
+        _ = rebuilt.refreshAnimatedStyles()
+        let toggleOp = try #require(
+            timeline.computedStyle(for: toggleNode, pseudo: nil, base: ["opacity": "1"])["opacity"]
+                .flatMap(Double.init)
+        )
+        #expect(abs(toggleOp - 0.5) < 0.05)
+    }
 }

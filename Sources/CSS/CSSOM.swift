@@ -20,7 +20,7 @@ package func canonicalCSSProperty(_ property: String) -> String {
 package struct CSSRule: Sendable {
     package enum Kind: Sendable {
         case style, `import`, media, container, fontFace, page, keyframes, keyframe, supports,
-            nestedDeclarations, layerBlock, layerStatement, property, scope, namespace
+            nestedDeclarations, layerBlock, layerStatement, property, scope, namespace, startingStyle
 
         /// Modern at-rules and nested declarations have no legacy CSSRule.type.
         package var type: Int {
@@ -34,14 +34,16 @@ package struct CSSRule: Sendable {
             case .keyframe: 8
             case .namespace: 10
             case .supports: 12
-            case .container, .nestedDeclarations, .layerBlock, .layerStatement, .property, .scope: 0
+            case .container, .nestedDeclarations, .layerBlock, .layerStatement, .property, .scope,
+                .startingStyle:
+                0
             }
         }
 
         /// Whether the rule holds other rules without a selector of its own.
         package var isGroup: Bool {
             switch self {
-            case .media, .container, .supports, .layerBlock, .scope: true
+            case .media, .container, .supports, .layerBlock, .scope, .startingStyle: true
             default: false
             }
         }
@@ -123,6 +125,7 @@ package struct CSSRule: Sendable {
             if let scopeStart { parts.append("(\(scopeStart))") }
             if let scopeEnd { parts.append("to (\(scopeEnd))") }
             prelude = parts.joined(separator: " ")
+        case .startingStyle: prelude = "@starting-style"
         case .page: prelude = selectorText.isEmpty ? "@page" : "@page " + selectorText
         case .fontFace: prelude = "@font-face"
         default: prelude = selectorText
