@@ -463,6 +463,17 @@ extension ScriptBridge {
                 }
             )
         }
+        prototype.method("getHTML", length: 0) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let element = try wrappedElement(from: receiver)
+            let options = try getHTMLOptions(arguments.first)
+            return try serializeMarkup(
+                of: element,
+                includingElement: false,
+                serializableShadowRoots: options.serializableShadowRoots,
+                shadowRoots: options.shadowRoots
+            )
+        }
         prototype.method("setHTMLUnsafe", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let element = try wrappedElement(from: receiver)
@@ -654,11 +665,47 @@ extension ScriptBridge {
         try serializeMarkup(of: wrappedElement(from: receiver), includingElement: includingElement)
     }
 
-    func serializeMarkup(of node: Node, includingElement: Bool) throws -> JSValue {
+    func getHTMLOptions(_ value: JSValue?) throws -> (
+        serializableShadowRoots: Bool, shadowRoots: Set<ObjectIdentifier>
+    ) {
+        guard let value else { return (false, []) }
+        switch value {
+        case .undefined, .null:
+            return (false, [])
+        case .object:
+            // Web IDL dictionary members are converted in lexicographic order.
+            let serializable = try context.property("serializableShadowRoots", of: value).isTruthy
+            let rootsValue = try context.property("shadowRoots", of: value)
+            var roots = Set<ObjectIdentifier>()
+            if case .undefined = rootsValue {
+                return (serializable, roots)
+            }
+            let iterable = try context.forEachIterable(rootsValue) { item in
+                let node = try wrappedNode(from: item)
+                guard node.shadowOptions != nil else {
+                    throw JSError.type("shadowRoots entries must be ShadowRoot instances")
+                }
+                roots.insert(ObjectIdentifier(node))
+            }
+            guard iterable else { throw JSError.type("shadowRoots must be iterable") }
+            return (serializable, roots)
+        default:
+            throw JSError.type("Expected a GetHTMLOptions dictionary")
+        }
+    }
+
+    func serializeMarkup(
+        of node: Node,
+        includingElement: Bool,
+        serializableShadowRoots: Bool = false,
+        shadowRoots: Set<ObjectIdentifier> = []
+    ) throws -> JSValue {
         do {
             let markup = try HTMLSerializer.serialize(
                 node,
                 includingElement: includingElement,
+                serializableShadowRoots: serializableShadowRoots,
+                shadowRoots: shadowRoots,
                 step: context.hostIterationStep
             )
             return .string(markup)

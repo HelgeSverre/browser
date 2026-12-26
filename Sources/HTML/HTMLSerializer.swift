@@ -1,22 +1,32 @@
 import DOM
 import Platform
 
-/// HTML §13.3. Neither markup getter includes shadow roots.
+/// HTML §13.3. Markup getters (`innerHTML`/`outerHTML`) omit shadow roots;
+/// `getHTML()` opts in via `serializableShadowRoots` and `shadowRoots`.
 package struct HTMLSerializer {
     package struct LimitExceeded: Error {}
 
     private var remainingBytes: Int
     private let step: () throws -> Void
+    private let serializableShadowRoots: Bool
+    private let shadowRoots: Set<ObjectIdentifier>
     private var output = ""
     private let stack = NativeStackLimit()
 
     package static func serialize(
         _ element: Node,
         includingElement: Bool,
+        serializableShadowRoots: Bool = false,
+        shadowRoots: Set<ObjectIdentifier> = [],
         maximumBytes: Int = .max,
         step: @escaping () throws -> Void = {}
     ) throws -> String {
-        var serializer = Self(remainingBytes: maximumBytes, step: step)
+        var serializer = Self(
+            remainingBytes: maximumBytes,
+            step: step,
+            serializableShadowRoots: serializableShadowRoots,
+            shadowRoots: shadowRoots
+        )
         try serializer.write(element, includeTags: includingElement)
         return serializer.output
     }
@@ -47,10 +57,38 @@ package struct HTMLSerializer {
             }
         }
 
-        for child in (element.templateContents ?? element).children {
+        if includeTags, element.isElement, let shadow = element.shadowRoot,
+            let options = shadow.shadowOptions,
+            (serializableShadowRoots && options.serializable)
+                || shadowRoots.contains(ObjectIdentifier(shadow))
+        {
+            try append("<template shadowrootmode=\"")
+            try append(options.mode.rawValue)
+            try append("\"")
+            if options.delegatesFocus { try append(" shadowrootdelegatesfocus=\"\"") }
+            if options.serializable { try append(" shadowrootserializable=\"\"") }
+            if options.clonable { try append(" shadowrootclonable=\"\"") }
+            if options.slotAssignment == .manual {
+                try append(" shadowrootslotassignment=\"manual\"")
+            }
+            try append(">")
+            try writeChildren(of: shadow, rawTextParent: shadow)
+            try append("</template>")
+        }
+
+        try writeChildren(of: element.templateContents ?? element, rawTextParent: element)
+        if includeTags {
+            try append("</")
+            try writeName(element)
+            try append(">")
+        }
+    }
+
+    private mutating func writeChildren(of container: Node, rawTextParent: Node) throws {
+        for child in container.children {
             if child.isText {
                 try step()
-                if isRawText(element) {
+                if isRawText(rawTextParent) {
                     try append(child.data)
                 } else {
                     try escape(child.data)
@@ -70,11 +108,6 @@ package struct HTMLSerializer {
             } else {
                 try write(child, includeTags: true)
             }
-        }
-        if includeTags {
-            try append("</")
-            try writeName(element)
-            try append(">")
         }
     }
 
