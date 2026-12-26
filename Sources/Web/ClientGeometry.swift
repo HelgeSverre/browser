@@ -143,9 +143,128 @@ final class ClientGeometry {
     private var svgText: (element: Node, layout: SVGTextLayout)?
     private var cachedHitRegions: [HitRegion]?
     var didScroll: ((Node?) -> Void)?
+    var now: () -> ContinuousClock.Instant = { ContinuousClock.now }
     private var requestedScroll: Double?
+    private var viewportSmoothScroll: SmoothScroll?
+    private var elementSmoothScrolls: [ObjectIdentifier: SmoothScroll] = [:]
+    private var isSteppingSmoothScroll = false
     weak var resizeObservers: ResizeObservers?
     private let rebuild: (LayoutViewport) -> LayoutEngine?
+
+    enum ScrollBehavior: String {
+        case auto, instant, smooth
+    }
+
+    private struct SmoothScroll {
+        weak var node: Node?
+        let start: CGPoint
+        let target: CGPoint
+        let startTime: ContinuousClock.Instant
+        let duration: Duration
+        var nextStep: ContinuousClock.Instant
+    }
+
+    private static let smoothScrollStep: Duration = .milliseconds(16)
+
+    private static func smoothScrollDuration(from start: CGPoint, to target: CGPoint) -> Duration {
+        let distance = hypot(target.x - start.x, target.y - start.y)
+        let ms = min(600.0, max(150.0, 150.0 + sqrt(distance) * 8.0))
+        return .milliseconds(Int64(ms.rounded()))
+    }
+
+    private static func durationSeconds(_ duration: Duration) -> Double {
+        let c = duration.components
+        return Double(c.seconds) + Double(c.attoseconds) * 1e-18
+    }
+
+    private static func easeInOutCubic(_ t: Double) -> Double {
+        t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
+    }
+
+    private static func isSmooth(behavior: ScrollBehavior, cssSmooth: Bool) -> Bool {
+        switch behavior {
+        case .smooth: return true
+        case .instant: return false
+        case .auto: return cssSmooth
+        }
+    }
+
+    var nextSmoothScrollDeadline: ContinuousClock.Instant? {
+        var earliest = viewportSmoothScroll?.nextStep
+        for scroll in elementSmoothScrolls.values {
+            earliest = min(earliest ?? scroll.nextStep, scroll.nextStep)
+        }
+        return earliest
+    }
+
+    @discardableResult
+    func advanceSmoothScrolls(at time: ContinuousClock.Instant) -> Bool {
+        guard viewportSmoothScroll != nil || !elementSmoothScrolls.isEmpty else { return false }
+        isSteppingSmoothScroll = true
+        defer { isSteppingSmoothScroll = false }
+        var changed = false
+
+        if var smooth = viewportSmoothScroll {
+            let end = smooth.startTime + smooth.duration
+            if time >= end {
+                viewportSmoothScroll = nil
+                if let viewport, smooth.target.y != viewport.scroll {
+                    requestedScroll = smooth.target.y
+                    setViewportScroll(smooth.target.y)
+                    didScroll?(nil)
+                    changed = true
+                }
+            } else if time >= smooth.nextStep {
+                let elapsed = Self.durationSeconds(smooth.startTime.duration(to: time))
+                let total = max(1e-6, Self.durationSeconds(smooth.duration))
+                let eased = Self.easeInOutCubic(min(1, max(0, elapsed / total)))
+                let offset = smooth.start.y + (smooth.target.y - smooth.start.y) * eased
+                smooth.nextStep = min(end, time + Self.smoothScrollStep)
+                viewportSmoothScroll = smooth
+                if let viewport, offset != viewport.scroll {
+                    requestedScroll = offset
+                    setViewportScroll(offset)
+                    didScroll?(nil)
+                    changed = true
+                }
+            }
+        }
+
+        if !elementSmoothScrolls.isEmpty, let layout = currentLayout(reader: "smoothScroll") {
+            for id in Array(elementSmoothScrolls.keys) {
+                guard var smooth = elementSmoothScrolls[id] else { continue }
+                guard let node = smooth.node, let box = box(for: node) else {
+                    elementSmoothScrolls.removeValue(forKey: id)
+                    continue
+                }
+                let end = smooth.startTime + smooth.duration
+                let nextPoint: CGPoint
+                if time >= end {
+                    nextPoint = smooth.target
+                    elementSmoothScrolls.removeValue(forKey: id)
+                } else if time >= smooth.nextStep {
+                    let elapsed = Self.durationSeconds(smooth.startTime.duration(to: time))
+                    let total = max(1e-6, Self.durationSeconds(smooth.duration))
+                    let eased = Self.easeInOutCubic(min(1, max(0, elapsed / total)))
+                    nextPoint = CGPoint(
+                        x: smooth.start.x + (smooth.target.x - smooth.start.x) * eased,
+                        y: smooth.start.y + (smooth.target.y - smooth.start.y) * eased
+                    )
+                    smooth.nextStep = min(end, time + Self.smoothScrollStep)
+                    elementSmoothScrolls[id] = smooth
+                } else {
+                    continue
+                }
+                if layout.scroll(box, to: nextPoint) {
+                    boxes = nil
+                    cachedHitRegions = nil
+                    changed = true
+                }
+            }
+        }
+
+        return changed
+    }
 
     init(viewport: LayoutViewport?, rebuild: @escaping (LayoutViewport) -> LayoutEngine?) {
         self.viewport = viewport
@@ -419,21 +538,46 @@ final class ClientGeometry {
     }
 
     func elementDidScroll(_ node: Node) {
+        if !isSteppingSmoothScroll {
+            elementSmoothScrolls.removeValue(forKey: ObjectIdentifier(node))
+        }
         boxes = nil
         cachedHitRegions = nil
         didScroll?(node)
     }
 
-    func scroll(_ node: Node, axis: WritableKeyPath<CGPoint, CGFloat>, to value: Double) -> Bool {
-        if axis == \.x { return scroll(node, toLeft: value, top: nil) }
-        return scroll(node, toLeft: nil, top: value)
+    func scroll(
+        _ node: Node,
+        axis: WritableKeyPath<CGPoint, CGFloat>,
+        to value: Double,
+        behavior: ScrollBehavior = .auto
+    ) -> Bool {
+        if axis == \.x { return scroll(node, toLeft: value, top: nil, behavior: behavior) }
+        return scroll(node, toLeft: nil, top: value, behavior: behavior)
     }
 
-    func scroll(_ node: Node, toLeft left: Double?, top: Double?, relative: Bool = false) -> Bool {
+    @discardableResult
+    func scroll(
+        _ node: Node,
+        toLeft left: Double?,
+        top: Double?,
+        relative: Bool = false,
+        behavior: ScrollBehavior = .instant
+    ) -> Bool {
+        scrollWithDelta(node, toLeft: left, top: top, relative: relative, behavior: behavior).changed
+    }
+
+    private func scrollWithDelta(
+        _ node: Node,
+        toLeft left: Double?,
+        top: Double?,
+        relative: Bool = false,
+        behavior: ScrollBehavior = .instant
+    ) -> (changed: Bool, delta: CGVector) {
         guard left != nil || top != nil,
             let box = box(for: node, reader: "scroll"),
             let layout = currentLayout(reader: "scroll")
-        else { return false }
+        else { return (false, .zero) }
         var point = box.scrollOffset
         if let left {
             let value = left.isFinite ? left : 0
@@ -444,15 +588,44 @@ final class ClientGeometry {
             point.y = relative ? point.y + value : value
         }
         if box.scrollsViewport {
-            guard top != nil else { return false }
-            return scrollViewport(to: point.y)
+            guard top != nil else { return (false, .zero) }
+            let changed = scrollViewport(to: point.y, behavior: behavior)
+            return (changed, .zero)
         }
-        let changed = layout.scroll(box, to: point)
+        let maxOffset = CGPoint(
+            x: max(0, box.scrollSize.width - box.size.width),
+            y: max(0, box.scrollSize.height - box.size.height)
+        )
+        let target = CGPoint(
+            x: min(max(0, point.x), maxOffset.x),
+            y: min(max(0, point.y), maxOffset.y)
+        )
+        let id = ObjectIdentifier(node)
+        let delta = CGVector(dx: target.x - box.scrollOffset.x, dy: target.y - box.scrollOffset.y)
+        if Self.isSmooth(behavior: behavior, cssSmooth: layout.isSmoothScroll(for: node)) {
+            guard target != box.scrollOffset else {
+                elementSmoothScrolls.removeValue(forKey: id)
+                return (false, .zero)
+            }
+            let startTime = now()
+            let duration = Self.smoothScrollDuration(from: box.scrollOffset, to: target)
+            elementSmoothScrolls[id] = SmoothScroll(
+                node: node,
+                start: box.scrollOffset,
+                target: target,
+                startTime: startTime,
+                duration: duration,
+                nextStep: min(startTime + duration, startTime + Self.smoothScrollStep)
+            )
+            return (true, delta)
+        }
+        elementSmoothScrolls.removeValue(forKey: id)
+        let changed = layout.scroll(box, to: target)
         if changed {
             boxes = nil
             cachedHitRegions = nil
         }
-        return changed
+        return (changed, changed ? delta : .zero)
     }
 
     func interactionLayout() -> LayoutResult? {
@@ -537,7 +710,8 @@ final class ClientGeometry {
     func scrollIntoView(
         _ node: Node,
         block: ScrollLogicalPosition,
-        inline: ScrollLogicalPosition
+        inline: ScrollLogicalPosition,
+        behavior: ScrollBehavior = .auto
     ) -> Bool {
         guard let viewport, let targetBox = box(for: node, reader: "scrollIntoView"),
             let layout = currentLayout(reader: "scrollIntoView"),
@@ -552,6 +726,7 @@ final class ClientGeometry {
                 if !ancestorBox.scrollsViewport, let port = ancestorBox.scrollArea {
                     let area = target.area(in: ancestorBox)
                     let previous = ancestorBox.scrollOffset
+                    var delta = CGVector.zero
                     if ancestorBox.scrollSize.width > ancestorBox.size.width {
                         let dx = Self.scrollAxisDelta(
                             targetStart: area.minX,
@@ -560,7 +735,18 @@ final class ClientGeometry {
                             containerEnd: port.maxX,
                             alignment: inline
                         )
-                        if dx != 0, scroll(current, axis: \.x, to: previous.x + dx) { scrolled = true }
+                        if dx != 0 {
+                            let step = scrollWithDelta(
+                                current,
+                                toLeft: previous.x + dx,
+                                top: nil,
+                                behavior: behavior
+                            )
+                            if step.changed {
+                                scrolled = true
+                                delta.dx = step.delta.dx
+                            }
+                        }
                     }
                     if ancestorBox.scrollSize.height > ancestorBox.size.height {
                         let dy = Self.scrollAxisDelta(
@@ -570,10 +756,20 @@ final class ClientGeometry {
                             containerEnd: port.maxY,
                             alignment: block
                         )
-                        if dy != 0, scroll(current, axis: \.y, to: previous.y + dy) { scrolled = true }
+                        if dy != 0 {
+                            let step = scrollWithDelta(
+                                current,
+                                toLeft: nil,
+                                top: previous.y + dy,
+                                behavior: behavior
+                            )
+                            if step.changed {
+                                scrolled = true
+                                delta.dy = step.delta.dy
+                            }
+                        }
                     }
-                    let next = box(for: current)?.scrollOffset ?? previous
-                    target.scroll(by: CGVector(dx: next.x - previous.x, dy: next.y - previous.y))
+                    target.scroll(by: delta)
                 }
                 if ancestorBox.isFixedToViewport { stoppedByFixed = true }
             }
@@ -590,7 +786,7 @@ final class ClientGeometry {
                 containerEnd: port.maxY,
                 alignment: block
             )
-            if dy != 0, scrollViewport(to: viewport.scroll + dy) {
+            if dy != 0, scrollViewport(to: viewport.scroll + dy, behavior: behavior) {
                 scrolled = true
             }
         }
@@ -633,13 +829,31 @@ final class ClientGeometry {
         }
     }
 
-    func scrollViewport(to value: Double) -> Bool {
+    func scrollViewport(to value: Double, behavior: ScrollBehavior = .instant) -> Bool {
         guard let viewport, let layout = currentLayout(reader: "scrollViewport") else { return false }
         let offset = min(
             max(0, value.isFinite ? value : 0),
             max(0, layout.contentHeight - viewport.size.height)
         )
-        guard offset != viewport.scroll else { return false }
+        guard offset != viewport.scroll else {
+            viewportSmoothScroll = nil
+            return false
+        }
+        if Self.isSmooth(behavior: behavior, cssSmooth: layout.isSmoothScroll) {
+            let start = CGPoint(x: 0, y: viewport.scroll)
+            let target = CGPoint(x: 0, y: offset)
+            let startTime = now()
+            let duration = Self.smoothScrollDuration(from: start, to: target)
+            viewportSmoothScroll = SmoothScroll(
+                start: start,
+                target: target,
+                startTime: startTime,
+                duration: duration,
+                nextStep: min(startTime + duration, startTime + Self.smoothScrollStep)
+            )
+            return true
+        }
+        viewportSmoothScroll = nil
         requestedScroll = offset
         setViewportScroll(offset)
         didScroll?(nil)

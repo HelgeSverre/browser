@@ -26,6 +26,9 @@ extension Box {
         return (contains(self["overscroll-behavior-x"]), contains(self["overscroll-behavior-y"]))
     }
 
+    /// CSSOM View §4. Whether scrolling transitions smoothly when `behavior` is `auto`.
+    package var isSmoothScroll: Bool { self["scroll-behavior"] == "smooth" }
+
     /// The box of an element, and whether scrolling the viewport leaves it in place.
     fileprivate func descendant(for id: ObjectIdentifier) -> (box: Box, isFixed: Bool)? {
         var pending = [(box: self, isFixed: false)]
@@ -130,6 +133,16 @@ extension LayoutEngine {
     /// The axes on which the document's viewport passes no scrolling on.
     package var containsOverscroll: (x: Bool, y: Bool) {
         rootElement?.containsOverscroll ?? (x: false, y: false)
+    }
+
+    /// CSSOM View §4. The viewport's `scroll-behavior` propagates from the root element.
+    package var isSmoothScroll: Bool {
+        rootElement?.isSmoothScroll ?? false
+    }
+
+    /// Whether scrolling the box associated with `node` defaults to smooth behavior.
+    package func isSmoothScroll(for node: Node) -> Bool {
+        root.descendant(for: ObjectIdentifier(node))?.box.isSmoothScroll ?? false
     }
 
     private var rootElement: Box? {
