@@ -255,6 +255,9 @@ final class ScriptBridge {
     /// Script-registered custom properties from `CSS.registerProperty()`.
     var registeredProperties: [String: PropertyRegistration] = [:]
     var registeredPropertiesDidChange: (() -> Void)?
+    /// Live CSS Custom Highlight API entries and mutation hook.
+    var customHighlightLayers: (() -> [CustomHighlightEntry])?
+    var onHighlightsChange: (() -> Void)?
     /// The `document.fonts` of the document that this window shows, once a script has read it.
     weak var documentFontFaces: ScriptFontFaceSet?
     lazy var typedOM = TypedOMInterfaces(self)
@@ -1031,6 +1034,8 @@ final class ScriptBridge {
         clipboardChanges.removeAll { _ in true }
         deliverClipboardChange = nil
         registeredPropertiesDidChange = nil
+        customHighlightLayers = nil
+        onHighlightsChange = nil
         fetches.cancelAll()
         rtcConnections.discard()
         for queue in mediaRequests { queue.cancelAll() }
