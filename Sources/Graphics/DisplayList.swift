@@ -341,8 +341,14 @@ package struct TransformFrame: Sendable {
 
 package typealias TransformEffect = @Sendable (ContinuousClock.Instant) -> TransformFrame
 
-/// A resolved SVG `<filter>` primitive graph on a premultiplied sRGB surface.
+/// A resolved SVG `<filter>` primitive graph evaluated on a premultiplied sRGB surface.
 package struct SVGFilterGraph: Equatable, Sendable {
+    /// Filter Effects 1 §12 (`color-interpolation-filters`).
+    package enum ColorSpace: Equatable, Sendable {
+        case sRGB
+        case linearRGB
+    }
+
     package enum Units: Equatable, Sendable {
         case objectBoundingBox
         case userSpaceOnUse
@@ -552,23 +558,34 @@ package struct SVGFilterGraph: Equatable, Sendable {
         )
     }
 
+    /// One primitive step paired with its resolved `color-interpolation-filters` working space.
+    package struct Step: Equatable, Sendable {
+        package var primitive: Primitive
+        package var colorSpace: ColorSpace
+
+        package init(_ primitive: Primitive, colorSpace: ColorSpace = .linearRGB) {
+            self.primitive = primitive
+            self.colorSpace = colorSpace
+        }
+    }
+
     package var regionUnits: Units
     package var primitiveUnits: Units
     /// Normalized fractions for `objectBoundingBox`, or CSS/user coordinates for `userSpaceOnUse`.
     package var region: CGRect
     /// Ordered primitives inside `<filter>`. An empty list produces transparent output (Filter Effects 1 §6).
-    package var primitives: [Primitive]
+    package var steps: [Step]
 
     package init(
         regionUnits: Units,
         primitiveUnits: Units,
         region: CGRect,
-        primitives: [Primitive]
+        steps: [Step]
     ) {
         self.regionUnits = regionUnits
         self.primitiveUnits = primitiveUnits
         self.region = region
-        self.primitives = primitives
+        self.steps = steps
     }
 
     /// Resolves the filter effects region in device/surface pixels.
@@ -609,8 +626,8 @@ package struct SVGFilterGraph: Equatable, Sendable {
 
     /// True when the graph can emit opaque/visible pixels from an empty transparent input.
     package var generatesPixelsWithoutInput: Bool {
-        primitives.contains { primitive in
-            switch primitive {
+        steps.contains { step in
+            switch step.primitive {
             case .flood(let color, _, _):
                 return color.w > 0
             case .turbulence(let type, let fx, let fy, let octaves, _, _, _, _):
@@ -647,8 +664,8 @@ package struct SVGFilterGraph: Equatable, Sendable {
         let limit: Double = 1e7
         var padX = 0.0
         var padY = 0.0
-        for primitive in primitives {
-            switch primitive {
+        for step in steps {
+            switch step.primitive {
             case .gaussianBlur(_, let sx, let sy, _, _):
                 padX += ceil(3 * min(max(0, sx), limit) * min(unitX, limit))
                 padY += ceil(3 * min(max(0, sy), limit) * min(unitY, limit))
@@ -916,7 +933,7 @@ public struct GroupEffects: Sendable {
             }
             return combined
         case .svgFilter(let graph):
-            guard !graph.primitives.isEmpty else { return bounds }
+            guard !graph.steps.isEmpty else { return bounds }
             let region = graph.resolvedRegion(for: bounds, userOrigin: bounds.origin, scale: scale)
             guard isFiniteRect(region) else { return bounds }
             let union = bounds.union(region)
