@@ -472,6 +472,11 @@ extension ScriptBridge {
             case "bold", "italic", "underline", "strikethrough",
                 "subscript", "superscript", "removeformat",
                 "createlink", "unlink", "insertparagraph", "inserthtml",
+                "inserthorizontalrule", "formatblock",
+                "insertorderedlist", "insertunorderedlist",
+                "indent", "outdent",
+                "justifyleft", "justifycenter", "justifyright", "justifyfull",
+                "forecolor", "backcolor", "hilitecolor", "fontname", "fontsize",
                 "undo", "redo":
                 if case .host = activeEditingTarget() { return .boolean(true) }
                 return .boolean(false)
@@ -508,10 +513,11 @@ extension ScriptBridge {
             }
             let command = try context.string(first).asciiLowercased
             guard owner === document,
-                let format = TextEditing.FormatCommand(rawValue: command),
                 case .host(let host) = activeEditingTarget()
             else { return .boolean(false) }
-            return .boolean(focus.textEditing.queryFormatState(format, in: host, selection: selection.range))
+            return .boolean(
+                focus.textEditing.queryCommandState(command, in: host, selection: selection.range)
+            )
         }
 
         prototype.method("queryCommandIndeterm", length: 1) { [weak self] receiver, arguments in
@@ -526,23 +532,31 @@ extension ScriptBridge {
 
         prototype.method("queryCommandValue", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
-            _ = try wrappedParent(receiver, as: .document)
+            let owner = try wrappedParent(receiver, as: .document)
             guard let first = arguments.first else {
                 throw JSError.type("queryCommandValue requires a commandId")
             }
-            _ = try context.string(first)
-            return .string("")
+            let command = try context.string(first).asciiLowercased
+            guard owner === document,
+                case .host(let host) = activeEditingTarget()
+            else { return .string("") }
+            return .string(focus.textEditing.queryCommandValue(command, in: host, selection: selection.range))
         }
     }
 
     private static let supportedEditingCommands: Set<String> = [
         "copy", "cut", "selectall",
-        "inserttext", "insertlinebreak", "insertparagraph", "inserthtml",
+        "inserttext", "insertlinebreak", "insertparagraph", "inserthtml", "inserthorizontalrule",
         "delete", "forwarddelete",
         "undo", "redo",
         "bold", "italic", "underline", "strikethrough",
         "subscript", "superscript", "removeformat",
         "createlink", "unlink",
+        "formatblock",
+        "insertorderedlist", "insertunorderedlist",
+        "indent", "outdent",
+        "justifyleft", "justifycenter", "justifyright", "justifyfull",
+        "forecolor", "backcolor", "hilitecolor", "fontname", "fontsize",
     ]
 
     private enum ActiveEditingTarget {
@@ -597,18 +611,24 @@ extension ScriptBridge {
 
     private func executeEditingCommand(_ command: String, value: String) throws -> Bool {
         switch command {
-        case "inserttext", "insertlinebreak", "insertparagraph", "inserthtml",
+        case "inserttext", "insertlinebreak", "insertparagraph", "inserthtml", "inserthorizontalrule",
             "delete", "forwarddelete",
             "undo", "redo",
             "bold", "italic", "underline", "strikethrough",
             "subscript", "superscript", "removeformat",
-            "createlink", "unlink":
+            "createlink", "unlink",
+            "formatblock",
+            "insertorderedlist", "insertunorderedlist",
+            "indent", "outdent",
+            "justifyleft", "justifycenter", "justifyright", "justifyfull",
+            "forecolor", "backcolor", "hilitecolor", "fontname", "fontsize":
             let hostCommand: TextEditing.HostCommand
             switch command {
             case "inserttext": hostCommand = .insertText(value)
             case "insertlinebreak": hostCommand = .insertLineBreak
             case "insertparagraph": hostCommand = .insertParagraph
             case "inserthtml": hostCommand = .insertHTML(value)
+            case "inserthorizontalrule": hostCommand = .insertHorizontalRule
             case "delete": hostCommand = .delete(backward: true)
             case "forwarddelete": hostCommand = .delete(backward: false)
             case "undo": hostCommand = .undo
@@ -622,6 +642,19 @@ extension ScriptBridge {
             case "removeformat": hostCommand = .removeFormat
             case "createlink": hostCommand = .createLink(value)
             case "unlink": hostCommand = .unlink
+            case "formatblock": hostCommand = .formatBlock(value)
+            case "insertorderedlist": hostCommand = .list(.ordered)
+            case "insertunorderedlist": hostCommand = .list(.unordered)
+            case "indent": hostCommand = .indent
+            case "outdent": hostCommand = .outdent
+            case "justifyleft": hostCommand = .justify(.left)
+            case "justifycenter": hostCommand = .justify(.center)
+            case "justifyright": hostCommand = .justify(.right)
+            case "justifyfull": hostCommand = .justify(.justify)
+            case "forecolor": hostCommand = .inlineStyle(.foreColor(value))
+            case "backcolor", "hilitecolor": hostCommand = .inlineStyle(.backColor(value))
+            case "fontname": hostCommand = .inlineStyle(.fontName(value))
+            case "fontsize": hostCommand = .inlineStyle(.fontSize(value))
             default: return false
             }
             guard let target = activeEditingTarget() else { return false }
