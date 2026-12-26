@@ -45,6 +45,25 @@ extension Box {
         return CGRect(origin: content.origin, size: size).offsetBy(dx: offset.x, dy: offset.y)
     }
 
+    /// CSS Images 4 §4.6. Resolves `object-view-box` into the natural image's coordinate space.
+    /// Returns `nil` for `none` or invalid values; returns `.zero` when the resolved box is empty.
+    func objectViewBox(for natural: CGSize) -> CGRect? {
+        guard natural.width > 0, natural.height > 0,
+            let raw = style["object-view-box"],
+            let inset = CSSClipPath.objectViewBox(raw)
+        else { return nil }
+        guard let top = length(inset.edges[0], natural.height),
+            let right = length(inset.edges[1], natural.width),
+            let bottom = length(inset.edges[2], natural.height),
+            let left = length(inset.edges[3], natural.width),
+            top.isFinite, right.isFinite, bottom.isFinite, left.isFinite
+        else { return nil }
+        let width = natural.width - left - right
+        let height = natural.height - top - bottom
+        guard width.isFinite, height.isFinite, width > 0, height > 0 else { return .zero }
+        return CGRect(x: left, y: top, width: width, height: height)
+    }
+
     func contentBox(in rect: CGRect) -> CGRect {
         rect.inset(by: border).inset(by: padding)
     }
