@@ -68,7 +68,9 @@ package enum CSSInterpolation {
         case length(nonNegative: Bool, allowsPercent: Bool)
         case borderWidth  // length >= 0 + thin/medium/thick
         case borderRadius  // 1 or 2 non-negative length-percentages
-        case dashOffset  // <length-percentage> or unitless <number>
+        case borderSpacing  // 1 or 2 non-negative lengths (no percentages)
+        case svgLength(nonNegative: Bool)  // <length-percentage> or SVG user-unit <number>
+        case dashArray  // repeatable list of non-negative SVG lengths/percentages (`none` discrete)
         case offsetRotate  // matching auto/reverse + angle or bare angle
         case color
         case transform
@@ -130,8 +132,14 @@ package enum CSSInterpolation {
             "scroll-margin-bottom", "scroll-margin-left",
             "offset-distance":
             return .length(nonNegative: false, allowsPercent: true)
-        case "stroke-dashoffset":
-            return .dashOffset
+        case "stroke-dashoffset", "cx", "cy", "x", "y":
+            return .svgLength(nonNegative: false)
+        case "r", "rx", "ry":
+            return .svgLength(nonNegative: true)
+        case "stroke-dasharray":
+            return .dashArray
+        case "border-spacing":
+            return .borderSpacing
         case "offset-rotate":
             return .offsetRotate
         case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
@@ -142,7 +150,7 @@ package enum CSSInterpolation {
             return .borderRadius
         case "color", "background-color",
             "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
-            "outline-color", "text-decoration-color", "column-rule-color",
+            "outline-color", "text-decoration-color", "text-emphasis-color", "column-rule-color",
             "fill", "stroke", "caret-color", "accent-color", "flood-color", "stop-color",
             "-webkit-text-fill-color", "-webkit-text-stroke-color":
             return .color
@@ -218,7 +226,7 @@ package enum CSSInterpolation {
         case "background-color":
             return "rgba(0, 0, 0, 0)"
         case "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
-            "outline-color", "text-decoration-color", "column-rule-color":
+            "outline-color", "text-decoration-color", "text-emphasis-color", "column-rule-color":
             return "currentcolor"
         case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
             "outline-width", "column-rule-width":
@@ -227,13 +235,13 @@ package enum CSSInterpolation {
             "padding-top", "padding-right", "padding-bottom", "padding-left",
             "border-top-left-radius", "border-top-right-radius",
             "border-bottom-right-radius", "border-bottom-left-radius",
-            "outline-offset", "text-indent",
+            "border-spacing", "outline-offset", "text-indent",
             "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left",
             "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left":
             return "0px"
         case "stroke-width":
             return "1px"
-        case "offset-distance", "stroke-dashoffset":
+        case "offset-distance", "stroke-dashoffset", "cx", "cy", "x", "y", "r":
             return "0px"
         case "offset-rotate":
             return "auto"
@@ -249,12 +257,12 @@ package enum CSSInterpolation {
         case "width", "height", "min-width", "min-height", "top", "right", "bottom", "left",
             "z-index", "flex-basis", "column-count", "column-width", "background-size", "mask-size",
             "caret-color", "accent-color", "text-decoration-thickness", "text-underline-offset",
-            "offset-anchor":
+            "offset-anchor", "rx", "ry":
             return "auto"
         case "transform", "translate", "rotate", "scale", "filter", "backdrop-filter",
             "box-shadow", "text-shadow", "clip-path", "max-width", "max-height", "perspective",
             "background-image", "list-style-image", "counter-reset", "counter-increment", "counter-set",
-            "stroke", "border-top-style", "border-right-style",
+            "stroke", "stroke-dasharray", "border-top-style", "border-right-style",
             "border-bottom-style", "border-left-style", "outline-style", "text-decoration-line",
             "grid-template-rows", "grid-template-columns":
             return "none"
@@ -339,11 +347,33 @@ package enum CSSInterpolation {
                 return abs(la.px - lb.px) < 1e-9 && abs(la.percent - lb.percent) < 1e-9
             }
             return a.lowercased() == b.lowercased()
-        case .dashOffset:
-            if let la = parseDashOffset(a, context: context),
-                let lb = parseDashOffset(b, context: context)
+        case .svgLength:
+            if let la = parseSVGLength(a, context: context),
+                let lb = parseSVGLength(b, context: context)
             {
                 return abs(la.px - lb.px) < 1e-9 && abs(la.percent - lb.percent) < 1e-9
+            }
+            return a.lowercased() == b.lowercased()
+        case .dashArray:
+            if let da = parseDashArray(a, context: context),
+                let db = parseDashArray(b, context: context),
+                let count = safeLCM(da.count, db.count)
+            {
+                for index in 0..<count {
+                    let la = da[index % da.count]
+                    let lb = db[index % db.count]
+                    if abs(la.px - lb.px) >= 1e-9 || abs(la.percent - lb.percent) >= 1e-9 {
+                        return false
+                    }
+                }
+                return true
+            }
+            return a.lowercased() == b.lowercased()
+        case .borderSpacing:
+            if let sa = parseBorderSpacing(a, context: context),
+                let sb = parseBorderSpacing(b, context: context)
+            {
+                return abs(sa.x - sb.x) < 1e-9 && abs(sa.y - sb.y) < 1e-9
             }
             return a.lowercased() == b.lowercased()
         case .offsetRotate:
@@ -469,8 +499,12 @@ package enum CSSInterpolation {
                 allowsPercent: allowsPercent,
                 context: context
             ) ?? effect
-        case .dashOffset:
-            return addDashOffset(base, value, context: context) ?? effect
+        case .svgLength(let nonNegative):
+            return addSVGLength(base, value, nonNegative: nonNegative, context: context) ?? effect
+        case .dashArray:
+            return addDashArray(base, value, context: context) ?? effect
+        case .borderSpacing:
+            return addBorderSpacing(base, value, context: context) ?? effect
         case .offsetRotate:
             return compositeOffsetRotate(base, value) ?? effect
         case .borderWidth:
@@ -668,8 +702,20 @@ package enum CSSInterpolation {
                 context: context
             )
 
-        case .dashOffset:
-            return interpolateDashOffset(from: from, to: to, progress: p, context: context)
+        case .svgLength(let nonNegative):
+            return interpolateSVGLength(
+                from: from,
+                to: to,
+                progress: p,
+                nonNegative: nonNegative,
+                context: context
+            )
+
+        case .dashArray:
+            return interpolateDashArray(from: from, to: to, progress: p, context: context)
+
+        case .borderSpacing:
+            return interpolateBorderSpacing(from: from, to: to, progress: p, context: context)
 
         case .offsetRotate:
             return interpolateOffsetRotate(from: from, to: to, progress: p)
@@ -849,7 +895,7 @@ package enum CSSInterpolation {
         return formatLengthPercent(px: px, percent: pct, nonNegative: nonNegative)
     }
 
-    private static func parseDashOffset(
+    private static func parseSVGLength(
         _ raw: String,
         context: CSSInterpolationContext
     ) -> LinearLengthPercent? {
@@ -860,35 +906,163 @@ package enum CSSInterpolation {
         return parseLinearLengthPercent(text, context: context, allowsPercent: true)
     }
 
-    private static func addDashOffset(
+    private static func addSVGLength(
+        _ lhs: String,
+        _ rhs: String,
+        nonNegative: Bool,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseSVGLength(lhs, context: context),
+            let b = parseSVGLength(rhs, context: context)
+        else { return nil }
+        var px = a.px + b.px
+        var pct = a.percent + b.percent
+        guard px.isFinite, pct.isFinite else { return nil }
+        if abs(px) < 1e-9 { px = 0 }
+        if abs(pct) < 1e-9 { pct = 0 }
+        return formatLengthPercent(px: px, percent: pct, nonNegative: nonNegative)
+    }
+
+    private static func interpolateSVGLength(
+        from: String,
+        to: String,
+        progress p: Double,
+        nonNegative: Bool,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard p.isFinite,
+            let a = parseSVGLength(from, context: context),
+            let b = parseSVGLength(to, context: context)
+        else { return nil }
+        var px = a.px + (b.px - a.px) * p
+        var pct = a.percent + (b.percent - a.percent) * p
+        guard px.isFinite, pct.isFinite else { return nil }
+        if abs(px) < 1e-9 { px = 0 }
+        if abs(pct) < 1e-9 { pct = 0 }
+        return formatLengthPercent(px: px, percent: pct, nonNegative: nonNegative)
+    }
+
+    private static func parseDashArray(
+        _ raw: String,
+        context: CSSInterpolationContext
+    ) -> [LinearLengthPercent]? {
+        let text = raw.trimmingCharacters(in: .cssWhitespace)
+        guard !text.isEmpty, text.asciiLowercased != "none",
+            let tokens = svgLengthList(text), !tokens.isEmpty
+        else { return nil }
+        var result: [LinearLengthPercent] = []
+        result.reserveCapacity(tokens.count)
+        for token in tokens {
+            guard let entry = parseSVGLength(token, context: context) else { return nil }
+            if (entry.percent == 0 && entry.px < 0) || (entry.px == 0 && entry.percent < 0) {
+                return nil
+            }
+            result.append(entry)
+        }
+        return result
+    }
+
+    private static func addDashArray(
         _ lhs: String,
         _ rhs: String,
         context: CSSInterpolationContext
     ) -> String? {
-        guard let a = parseDashOffset(lhs, context: context),
-            let b = parseDashOffset(rhs, context: context)
+        guard let a = parseDashArray(lhs, context: context),
+            let b = parseDashArray(rhs, context: context),
+            let count = safeLCM(a.count, b.count)
         else { return nil }
-        var px = a.px + b.px
-        var pct = a.percent + b.percent
-        if abs(px) < 1e-9 { px = 0 }
-        if abs(pct) < 1e-9 { pct = 0 }
-        return formatLengthPercent(px: px, percent: pct, nonNegative: false)
+        var parts: [String] = []
+        parts.reserveCapacity(count)
+        for index in 0..<count {
+            let ea = a[index % a.count]
+            let eb = b[index % b.count]
+            var px = ea.px + eb.px
+            var pct = ea.percent + eb.percent
+            guard px.isFinite, pct.isFinite else { return nil }
+            if abs(px) < 1e-9 { px = 0 }
+            if abs(pct) < 1e-9 { pct = 0 }
+            parts.append(formatLengthPercent(px: px, percent: pct, nonNegative: true))
+        }
+        return parts.joined(separator: ", ")
     }
 
-    private static func interpolateDashOffset(
+    private static func interpolateDashArray(
         from: String,
         to: String,
         progress p: Double,
         context: CSSInterpolationContext
     ) -> String? {
-        guard let a = parseDashOffset(from, context: context),
-            let b = parseDashOffset(to, context: context)
+        guard p.isFinite,
+            let a = parseDashArray(from, context: context),
+            let b = parseDashArray(to, context: context),
+            let count = safeLCM(a.count, b.count)
         else { return nil }
-        var px = a.px + (b.px - a.px) * p
-        var pct = a.percent + (b.percent - a.percent) * p
-        if abs(px) < 1e-9 { px = 0 }
-        if abs(pct) < 1e-9 { pct = 0 }
-        return formatLengthPercent(px: px, percent: pct, nonNegative: false)
+        var parts: [String] = []
+        parts.reserveCapacity(count)
+        for index in 0..<count {
+            let ea = a[index % a.count]
+            let eb = b[index % b.count]
+            var px = ea.px + (eb.px - ea.px) * p
+            var pct = ea.percent + (eb.percent - ea.percent) * p
+            guard px.isFinite, pct.isFinite else { return nil }
+            if abs(px) < 1e-9 { px = 0 }
+            if abs(pct) < 1e-9 { pct = 0 }
+            parts.append(formatLengthPercent(px: px, percent: pct, nonNegative: true))
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    private static func parseBorderSpacing(
+        _ raw: String,
+        context: CSSInterpolationContext
+    ) -> (x: Double, y: Double)? {
+        let parts = splitWhitespace(raw)
+        guard (1...2).contains(parts.count),
+            let x = parseLinearLengthPercent(parts[0], context: context, allowsPercent: false),
+            let y = parseLinearLengthPercent(
+                parts.count == 2 ? parts[1] : parts[0],
+                context: context,
+                allowsPercent: false
+            ),
+            x.px >= 0, y.px >= 0
+        else { return nil }
+        return (x.px, y.px)
+    }
+
+    private static func formatBorderSpacing(x: Double, y: Double) -> String {
+        let sx = formatNumber(max(0, abs(x) < 1e-9 ? 0 : x)) + "px"
+        let sy = formatNumber(max(0, abs(y) < 1e-9 ? 0 : y)) + "px"
+        return sx == sy ? sx : "\(sx) \(sy)"
+    }
+
+    private static func addBorderSpacing(
+        _ lhs: String,
+        _ rhs: String,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseBorderSpacing(lhs, context: context),
+            let b = parseBorderSpacing(rhs, context: context)
+        else { return nil }
+        let x = a.x + b.x
+        let y = a.y + b.y
+        guard x.isFinite, y.isFinite else { return nil }
+        return formatBorderSpacing(x: x, y: y)
+    }
+
+    private static func interpolateBorderSpacing(
+        from: String,
+        to: String,
+        progress p: Double,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard p.isFinite,
+            let a = parseBorderSpacing(from, context: context),
+            let b = parseBorderSpacing(to, context: context)
+        else { return nil }
+        let x = a.x + (b.x - a.x) * p
+        let y = a.y + (b.y - a.y) * p
+        guard x.isFinite, y.isFinite else { return nil }
+        return formatBorderSpacing(x: x, y: y)
     }
 
     private static func compositeOffsetRotate(_ base: String, _ value: String) -> String? {
@@ -2014,5 +2188,12 @@ package enum CSSInterpolation {
 
     private static func lcm(_ a: Int, _ b: Int) -> Int {
         (a / gcd(a, b)) * b
+    }
+
+    /// Overflow-safe LCM for repeatable-list interpolation (`stroke-dasharray`).
+    private static func safeLCM(_ a: Int, _ b: Int) -> Int? {
+        guard a > 0, b > 0 else { return nil }
+        let (product, overflow) = (a / gcd(a, b)).multipliedReportingOverflow(by: b)
+        return overflow ? nil : product
     }
 }
