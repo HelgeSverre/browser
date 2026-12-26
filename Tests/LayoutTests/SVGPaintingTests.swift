@@ -921,4 +921,144 @@ struct SVGPaintingTests {
         #expect(mutualCycle.matches(45, 5, Self.blue))
         #expect(mutualCycle.matches(52, 12, Self.red))
     }
+
+    // MARK: - Outer Inline <svg> overflow: visible (SVG 2 §8.2)
+
+    private func paintInlineSVG(
+        _ markup: String,
+        css: String = "",
+        viewport: CGSize = CGSize(width: 100, height: 100),
+        scale: Double = 1
+    ) throws -> (bitmap: CGImage, destination: CGRect, clips: [CGRect]) {
+        let layout = LayoutEngine(
+            HTMLParser.parse(markup),
+            css: css,
+            viewport: viewport,
+            images: [:],
+            fonts: [:],
+            scale: scale
+        )
+        let list = layout.paint(scroll: 0).displayList
+        let image = try #require(
+            list.commands.compactMap { command -> (CGImage, CGRect)? in
+                if case .image(let img, let rect, _) = command { return (img, rect) }
+                return nil
+            }.first
+        )
+        let clips = list.commands.compactMap { command -> CGRect? in
+            if case .clip(let rect, _) = command { return rect }
+            return nil
+        }
+        return (image.0, image.1, clips)
+    }
+
+    @Test(arguments: [1.0, 2.0])
+    func outerInlineSVGOverflowVisibleExpandsBitmapAndAlignsOrigin(scale: Double) throws {
+        let painted = try paintInlineSVG(
+            """
+            <svg width="20" height="20">
+              <rect x="-10" y="-8" width="44" height="38" fill="red"/>
+            </svg>
+            """,
+            css: "body { margin: 0; } svg { position: absolute; left: 40px; top: 30px; overflow: visible; }",
+            viewport: CGSize(width: 200, height: 200),
+            scale: scale
+        )
+        #expect(painted.destination == CGRect(x: 30, y: 22, width: 44, height: 38))
+        #expect(painted.bitmap.width == Int(44 * scale))
+        #expect(painted.bitmap.height == Int(38 * scale))
+        #expect(painted.clips.allSatisfy { $0.contains(painted.destination) })
+
+        let pixels = Raster(painted.bitmap)
+        #expect(pixels.matches(0, 0, Self.red))
+        #expect(pixels.matches(painted.bitmap.width - 1, painted.bitmap.height - 1, Self.red))
+    }
+
+    @Test func outerInlineSVGOverflowVisibleIncludesStrokesAndClampsExtremeCoords() throws {
+        // Stroke extends 5px past each edge of the 20x20 viewport.
+        let stroke = try paintInlineSVG(
+            """
+            <svg width="20" height="20">
+              <rect x="0" y="0" width="20" height="20" fill="none" stroke="lime" stroke-width="10"/>
+            </svg>
+            """,
+            css: "body { margin: 0; } svg { position: absolute; left: 20px; top: 20px; overflow: visible; }"
+        )
+        #expect(stroke.destination == CGRect(x: 15, y: 15, width: 30, height: 30))
+        let strokePixels = Raster(stroke.bitmap)
+        #expect(strokePixels.matches(2, 15, Self.lime))
+        #expect(strokePixels.matches(27, 15, Self.lime))
+        #expect(strokePixels.matches(15, 15, Self.clear))
+
+        // Extreme coordinates clamp to DecodedImage.maximumTextureDimension.
+        let extreme = try paintInlineSVG(
+            """
+            <svg width="20" height="20">
+              <rect x="0" y="0" width="100000" height="10" fill="red"/>
+            </svg>
+            """,
+            css: "body { margin: 0; } svg { overflow: visible; }"
+        )
+        #expect(extreme.bitmap.width == DecodedImage.maximumTextureDimension)
+        #expect(extreme.bitmap.height == 20)
+    }
+
+    @Test func outerInlineSVGDefaultOverflowHiddenAndIndependentAxes() throws {
+        // Default UA SVG overflow stays hidden.
+        let defaultSVG = try paintInlineSVG(
+            """
+            <svg width="20" height="20">
+              <rect x="-10" y="-10" width="50" height="50" fill="blue"/>
+            </svg>
+            """,
+            css: "body { margin: 0; } svg { position: absolute; left: 20px; top: 20px; }"
+        )
+        #expect(defaultSVG.destination == CGRect(x: 20, y: 20, width: 20, height: 20))
+        #expect(defaultSVG.bitmap.width == 20)
+        #expect(defaultSVG.bitmap.height == 20)
+
+        // Independent overflow-x: visible; overflow-y: hidden expands X only and keeps Y clipped.
+        let xOnly = try paintInlineSVG(
+            """
+            <svg width="20" height="20">
+              <rect x="-10" y="-10" width="44" height="50" fill="red"/>
+            </svg>
+            """,
+            css:
+                "body { margin: 0; } svg { position: absolute; left: 20px; top: 20px; overflow-x: visible; overflow-y: hidden; }"
+        )
+        #expect(xOnly.destination == CGRect(x: 10, y: 20, width: 44, height: 20))
+        #expect(xOnly.bitmap.width == 44)
+        #expect(xOnly.bitmap.height == 20)
+
+        // Independent overflow-x: clip; overflow-y: visible expands Y only and keeps X clipped.
+        let yOnly = try paintInlineSVG(
+            """
+            <svg width="20" height="20">
+              <rect x="-10" y="-8" width="50" height="40" fill="red"/>
+            </svg>
+            """,
+            css:
+                "body { margin: 0; } svg { position: absolute; left: 20px; top: 20px; overflow-x: clip; overflow-y: visible; }"
+        )
+        #expect(yOnly.destination == CGRect(x: 20, y: 12, width: 20, height: 40))
+        #expect(yOnly.bitmap.width == 20)
+        #expect(yOnly.bitmap.height == 40)
+
+        // Standalone SVGImage.rasterize stays clipped to its box even with overflow='visible'.
+        let standalone = HTMLParser.parse(
+            "<svg width='20' height='20' overflow='visible'><rect x='-10' y='-10' width='50' height='50' fill='red'/></svg>"
+        )
+        let svgNode = try #require(standalone.descendants.first { $0.tag == "svg" })
+        let standaloneImage = try #require(
+            SVGImage.rasterize(
+                svgNode,
+                size: CGSize(width: 20, height: 20),
+                currentColor: Color(0, 0, 0, 1),
+                sheet: StyleSheet("", viewportWidth: 20)
+            )
+        )
+        #expect(standaloneImage.width == 20)
+        #expect(standaloneImage.height == 20)
+    }
 }
