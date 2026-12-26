@@ -386,6 +386,17 @@ package struct SVGFilterGraph: Equatable, Sendable {
         }
     }
 
+    package enum MorphologyOperator: Equatable, Sendable {
+        case erode
+        case dilate
+    }
+
+    package enum EdgeMode: Equatable, Sendable {
+        case duplicate
+        case wrap
+        case none
+    }
+
     package enum Primitive: Equatable, Sendable {
         case gaussianBlur(
             input: Input,
@@ -417,6 +428,29 @@ package struct SVGFilterGraph: Equatable, Sendable {
             result: String?
         )
         case merge(inputs: [Input], subregion: Subregion?, result: String?)
+        case morphology(
+            input: Input,
+            op: MorphologyOperator,
+            radiusX: Double,
+            radiusY: Double,
+            subregion: Subregion?,
+            result: String?
+        )
+        case tile(input: Input, subregion: Subregion?, result: String?)
+        case convolveMatrix(
+            input: Input,
+            orderX: Int,
+            orderY: Int,
+            kernel: [Float],
+            divisor: Float?,
+            bias: Float,
+            targetX: Int?,
+            targetY: Int?,
+            edgeMode: EdgeMode,
+            preserveAlpha: Bool,
+            subregion: Subregion?,
+            result: String?
+        )
     }
 
     package var regionUnits: Units
@@ -501,7 +535,13 @@ package struct SVGFilterGraph: Equatable, Sendable {
                         min(abs(dy), limit) * min(unitY, limit) + 3 * min(max(0, sy), limit)
                             * min(unitY, limit)
                     ) + 1
-            case .colorMatrix, .flood, .blend, .composite, .merge:
+            case .morphology(_, _, let rx, let ry, _, _):
+                padX += ceil(min(max(0, rx), limit) * min(unitX, limit))
+                padY += ceil(min(max(0, ry), limit) * min(unitY, limit))
+            case .convolveMatrix(_, let orderX, let orderY, _, _, _, _, _, _, _, _, _):
+                padX += Double(min(max(0, orderX), 256))
+                padY += Double(min(max(0, orderY), 256))
+            case .colorMatrix, .flood, .blend, .composite, .merge, .tile:
                 break
             }
         }

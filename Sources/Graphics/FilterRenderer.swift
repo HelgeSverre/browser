@@ -605,7 +605,9 @@ extension SVGFilterGraph {
         }
 
         var named: [String: [SIMD4<Float>]] = [:]
+        var namedBounds: [String: (x0: Int, y0: Int, x1: Int, y1: Int)] = [:]
         var previous: [SIMD4<Float>]?
+        var previousBounds: (x0: Int, y0: Int, x1: Int, y1: Int)?
 
         func resolve(_ input: Input) -> [SIMD4<Float>] {
             switch input {
@@ -620,14 +622,27 @@ extension SVGFilterGraph {
             }
         }
 
+        func resolveBounds(_ input: Input) -> (x0: Int, y0: Int, x1: Int, y1: Int) {
+            switch input {
+            case .previous:
+                return previousBounds ?? clipBounds(for: nil)
+            case .sourceGraphic, .sourceAlpha:
+                return clipBounds(for: nil)
+            case .named(let key):
+                return namedBounds[key] ?? previousBounds ?? clipBounds(for: nil)
+            }
+        }
+
         for primitive in primitives {
             var output = [SIMD4<Float>](repeating: .zero, count: count)
             let resultName: String?
+            var currentBounds = clipBounds(for: nil)
 
             switch primitive {
             case .gaussianBlur(let input, let sx, let sy, let subregion, let result):
                 resultName = result
                 let clip = clipBounds(for: subregion)
+                currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
                 var working = resolve(input)
                 let sigmaX = clampedSVGBlurSigma(sx * unitX, dimension: width)
@@ -646,6 +661,7 @@ extension SVGFilterGraph {
             case .colorMatrix(let input, let m, let subregion, let result):
                 resultName = result
                 let clip = clipBounds(for: subregion)
+                currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
                 let src = resolve(input)
                 guard m.count == 20 else {
@@ -674,6 +690,7 @@ extension SVGFilterGraph {
             case .offset(let input, let dx, let dy, let subregion, let result):
                 resultName = result
                 let clip = clipBounds(for: subregion)
+                currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
                 let src = resolve(input)
                 let shiftX = dx * unitX
@@ -702,6 +719,7 @@ extension SVGFilterGraph {
             ):
                 resultName = result
                 let clip = clipBounds(for: subregion)
+                currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
                 let src = resolve(input)
                 let c = simd_clamp(floodColor, .zero, SIMD4(repeating: 1))
@@ -748,6 +766,7 @@ extension SVGFilterGraph {
             case .flood(let floodColor, let subregion, let result):
                 resultName = result
                 let clip = clipBounds(for: subregion)
+                currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
                 let c = simd_clamp(floodColor, .zero, SIMD4(repeating: 1))
                 let premul = SIMD4<Float>(c.x * c.w, c.y * c.w, c.z * c.w, c.w)
@@ -761,6 +780,7 @@ extension SVGFilterGraph {
             case .blend(let input1, let input2, let mode, let subregion, let result):
                 resultName = result
                 let clip = clipBounds(for: subregion)
+                currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
                 let in1 = resolve(input1)
                 let in2 = resolve(input2)
@@ -775,6 +795,7 @@ extension SVGFilterGraph {
             case .composite(let input1, let input2, let op, let subregion, let result):
                 resultName = result
                 let clip = clipBounds(for: subregion)
+                currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
                 let in1 = resolve(input1)
                 let in2 = resolve(input2)
@@ -789,6 +810,7 @@ extension SVGFilterGraph {
             case .merge(let inputs, let subregion, let result):
                 resultName = result
                 let clip = clipBounds(for: subregion)
+                currentBounds = clip
                 guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
                 for nodeInput in inputs {
                     let layer = resolve(nodeInput)
@@ -802,11 +824,200 @@ extension SVGFilterGraph {
                         }
                     }
                 }
+
+            case .morphology(let input, let op, let radiusX, let radiusY, let subregion, let result):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                currentBounds = clip
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
+                let src = resolve(input)
+                let rawRx = radiusX * unitX
+                let rawRy = radiusY * unitY
+                guard rawRx.isFinite, rawRy.isFinite, rawRx > 0 || rawRy > 0 else {
+                    copyRegion(from: src, into: &output, width: width, clip: clip)
+                    break
+                }
+                // Cap per-axis kernel radius to prevent untrusted inputs from exhausting CPU/memory.
+                let rx = max(0, min(256, Int(rawRx.rounded(.toNearestOrAwayFromZero))))
+                let ry = max(0, min(256, Int(rawRy.rounded(.toNearestOrAwayFromZero))))
+                guard rx > 0 || ry > 0 else {
+                    copyRegion(from: src, into: &output, width: width, clip: clip)
+                    break
+                }
+                var horizontal = [SIMD4<Float>](repeating: .zero, count: count)
+                let yStart = max(0, clip.y0 - ry)
+                let yEnd = min(height, clip.y1 + ry)
+                let isErode = op == .erode
+                for y in yStart..<yEnd {
+                    let row = y * width
+                    for x in clip.x0..<clip.x1 {
+                        var acc: SIMD4<Float>
+                        if isErode {
+                            acc = (x - rx < 0 || x + rx >= width) ? .zero : src[row + x]
+                        } else {
+                            acc = .zero
+                        }
+                        if !(isErode && acc == .zero) {
+                            let kx0 = max(0, x - rx)
+                            let kx1 = min(width - 1, x + rx)
+                            for kx in kx0...kx1 {
+                                let p = src[row + kx]
+                                acc = isErode ? simd_min(acc, p) : simd_max(acc, p)
+                            }
+                        }
+                        horizontal[row + x] = acc
+                    }
+                }
+                for y in clip.y0..<clip.y1 {
+                    let row = y * width
+                    let oobY = y - ry < 0 || y + ry >= height
+                    let ky0 = max(0, y - ry)
+                    let ky1 = min(height - 1, y + ry)
+                    for x in clip.x0..<clip.x1 {
+                        var acc: SIMD4<Float>
+                        if isErode {
+                            acc = oobY ? .zero : horizontal[row + x]
+                        } else {
+                            acc = .zero
+                        }
+                        if !(isErode && acc == .zero) {
+                            for ky in ky0...ky1 {
+                                let p = horizontal[ky * width + x]
+                                acc = isErode ? simd_min(acc, p) : simd_max(acc, p)
+                            }
+                        }
+                        output[row + x] = acc
+                    }
+                }
+
+            case .tile(let input, let subregion, let result):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                currentBounds = clip
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
+                let src = resolve(input)
+                let tileBounds = resolveBounds(input)
+                let tileW = tileBounds.x1 - tileBounds.x0
+                let tileH = tileBounds.y1 - tileBounds.y0
+                guard tileW > 0, tileH > 0 else { break }
+                for y in clip.y0..<clip.y1 {
+                    let row = y * width
+                    let ty = tileBounds.y0 + (((y - tileBounds.y0) % tileH) + tileH) % tileH
+                    let srcRow = ty * width
+                    for x in clip.x0..<clip.x1 {
+                        let tx = tileBounds.x0 + (((x - tileBounds.x0) % tileW) + tileW) % tileW
+                        output[row + x] = src[srcRow + tx]
+                    }
+                }
+
+            case .convolveMatrix(
+                let input,
+                let orderX,
+                let orderY,
+                let kernel,
+                let explicitDivisor,
+                let bias,
+                let rawTargetX,
+                let rawTargetY,
+                let edgeMode,
+                let preserveAlpha,
+                let subregion,
+                let result
+            ):
+                resultName = result
+                let clip = clipBounds(for: subregion)
+                currentBounds = clip
+                guard clip.x0 < clip.x1 && clip.y0 < clip.y1 else { break }
+                let src = resolve(input)
+                // Cap per-axis kernel order to prevent untrusted inputs from exhausting CPU/memory.
+                guard orderX >= 1, orderY >= 1, orderX <= 256, orderY <= 256,
+                    kernel.count == orderX * orderY,
+                    kernel.allSatisfy(\.isFinite),
+                    bias.isFinite
+                else {
+                    copyRegion(from: src, into: &output, width: width, clip: clip)
+                    break
+                }
+                let tx = rawTargetX ?? (orderX / 2)
+                let ty = rawTargetY ?? (orderY / 2)
+                guard (0..<orderX).contains(tx), (0..<orderY).contains(ty) else {
+                    copyRegion(from: src, into: &output, width: width, clip: clip)
+                    break
+                }
+                let divisor: Float
+                if let explicitDivisor {
+                    guard explicitDivisor.isFinite, explicitDivisor != 0 else {
+                        copyRegion(from: src, into: &output, width: width, clip: clip)
+                        break
+                    }
+                    divisor = explicitDivisor
+                } else {
+                    let sum = kernel.reduce(Float(0), +)
+                    divisor = (sum == 0 || !sum.isFinite) ? 1 : sum
+                }
+                for y in clip.y0..<clip.y1 {
+                    let row = y * width
+                    for x in clip.x0..<clip.x1 {
+                        var sum = SIMD4<Float>.zero
+                        for ky in 0..<orderY {
+                            // W3C Filter Effects 1 §15.13 rotates the convolution kernel by 180°.
+                            let kernelRow = (orderY - 1 - ky) * orderX
+                            var sy = y + ky - ty
+                            switch edgeMode {
+                            case .duplicate:
+                                sy = max(0, min(height - 1, sy))
+                            case .wrap:
+                                sy = ((sy % height) + height) % height
+                            case .none:
+                                if sy < 0 || sy >= height { continue }
+                            }
+                            let srcRow = sy * width
+                            for kx in 0..<orderX {
+                                let w = kernel[kernelRow + (orderX - 1 - kx)]
+                                guard w != 0 else { continue }
+                                var sx = x + kx - tx
+                                switch edgeMode {
+                                case .duplicate:
+                                    sx = max(0, min(width - 1, sx))
+                                case .wrap:
+                                    sx = ((sx % width) + width) % width
+                                case .none:
+                                    if sx < 0 || sx >= width { continue }
+                                }
+                                let p = src[srcRow + sx]
+                                if preserveAlpha {
+                                    if p.w > 0 {
+                                        sum.x += (p.x / p.w) * w
+                                        sum.y += (p.y / p.w) * w
+                                        sum.z += (p.z / p.w) * w
+                                    }
+                                } else {
+                                    sum += p * w
+                                }
+                            }
+                        }
+                        if preserveAlpha {
+                            let origA = src[row + x].w
+                            let r = min(Float(1), max(Float(0), sum.x / divisor + bias))
+                            let g = min(Float(1), max(Float(0), sum.y / divisor + bias))
+                            let b = min(Float(1), max(Float(0), sum.z / divisor + bias))
+                            output[row + x] = SIMD4(r * origA, g * origA, b * origA, origA)
+                        } else {
+                            let a = min(Float(1), max(Float(0), sum.w / divisor + bias))
+                            let r = min(a, max(Float(0), sum.x / divisor + bias))
+                            let g = min(a, max(Float(0), sum.y / divisor + bias))
+                            let b = min(a, max(Float(0), sum.z / divisor + bias))
+                            output[row + x] = SIMD4(r, g, b, a)
+                        }
+                    }
+                }
             }
 
             previous = output
+            previousBounds = currentBounds
             if let resultName, !resultName.isEmpty {
                 named[resultName] = output
+                namedBounds[resultName] = currentBounds
             }
         }
 

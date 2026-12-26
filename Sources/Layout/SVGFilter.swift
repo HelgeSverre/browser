@@ -193,6 +193,104 @@ func svgFilterGraph(
                 .merge(inputs: inputs, subregion: subregion, result: result)
             )
 
+        case "femorphology":
+            let opName = (svgAttribute(child, "operator") ?? "erode")
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let op: SVGFilterGraph.MorphologyOperator = opName == "dilate" ? .dilate : .erode
+            let radii = parseSVGNumberList(svgAttribute(child, "radius"))
+            let rx: Double
+            let ry: Double
+            if let first = radii.first {
+                let second = radii.count > 1 ? radii[1] : first
+                if first < 0 || second < 0 {
+                    rx = 0
+                    ry = 0
+                } else {
+                    rx = first
+                    ry = second
+                }
+            } else {
+                rx = 0
+                ry = 0
+            }
+            primitives.append(
+                .morphology(
+                    input: parseFilterInput(svgAttribute(child, "in")),
+                    op: op,
+                    radiusX: rx,
+                    radiusY: ry,
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
+        case "fetile":
+            primitives.append(
+                .tile(
+                    input: parseFilterInput(svgAttribute(child, "in")),
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
+        case "feconvolvematrix":
+            let orderNums = parseSVGNumberList(svgAttribute(child, "order"))
+            let orderX: Int
+            let orderY: Int
+            if let first = orderNums.first {
+                let second = orderNums.count > 1 ? orderNums[1] : first
+                if first >= 1, second >= 1, first == first.rounded(), second == second.rounded(),
+                    first <= 256, second <= 256
+                {
+                    orderX = Int(first)
+                    orderY = Int(second)
+                } else {
+                    orderX = 0
+                    orderY = 0
+                }
+            } else {
+                orderX = 3
+                orderY = 3
+            }
+            let kernel = parseSVGNumberList(svgAttribute(child, "kernelMatrix")).map(Float.init)
+            let divisor = parseSVGNumber(svgAttribute(child, "divisor")).map(Float.init)
+            let bias = Float(parseSVGNumber(svgAttribute(child, "bias")) ?? 0)
+            func parseOptionalInt(_ name: String) -> Int? {
+                guard let value = parseSVGNumber(svgAttribute(child, name)),
+                    value == value.rounded(), value >= Double(Int.min / 2), value <= Double(Int.max / 2)
+                else { return nil }
+                return Int(value)
+            }
+            let targetX = parseOptionalInt("targetX")
+            let targetY = parseOptionalInt("targetY")
+            let edgeName = (svgAttribute(child, "edgeMode") ?? "duplicate")
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let edgeMode: SVGFilterGraph.EdgeMode =
+                switch edgeName {
+                case "wrap": .wrap
+                case "none": .none
+                default: .duplicate
+                }
+            let preserveAlpha =
+                svgAttribute(child, "preserveAlpha")?.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() == "true"
+            primitives.append(
+                .convolveMatrix(
+                    input: parseFilterInput(svgAttribute(child, "in")),
+                    orderX: orderX,
+                    orderY: orderY,
+                    kernel: kernel,
+                    divisor: divisor,
+                    bias: bias,
+                    targetX: targetX,
+                    targetY: targetY,
+                    edgeMode: edgeMode,
+                    preserveAlpha: preserveAlpha,
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
         default:
             continue
         }
