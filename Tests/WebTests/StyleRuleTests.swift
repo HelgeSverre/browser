@@ -303,4 +303,111 @@ import Web
         )
         #expect(results == ["22px", "33px", "11px", "33px"])
     }
+
+    @Test func fontFeatureValuesRuleAndMapBehavior() async throws {
+        let results = try await run(
+            """
+            <style>
+              @font-feature-values Alpha, 'Beta Sans', "serif" {
+                @stylistic { alt: 1; neg: -1; multi: 1 2; initial: 3; }
+                @historical-forms { hist: 2; }
+                @styleset { setA: 1 2 3; empty: ; bad: 1.5; }
+                @character-variant { cv1: 4; cv2: 5 6; cv3: 1 2 3; }
+                @swash { curl: 7; two: 1 2; }
+                @ornaments { leaf: 8; }
+                @annotation { box: 9; }
+                @styleset { setA: 10 11; }
+                @unknown-block { ignored: 1; }
+              }
+              @font-feature-values serif { @swash { x: 1; } }
+              @font-feature-values Alpha, sans-serif { @swash { x: 1; } }
+              @font-feature-values { @swash { x: 1; } }
+              @font-feature-values EmptyFont { }
+            </style>
+            <script>
+              const catches = (fn) => {
+                try { fn(); return "none"; } catch (e) { return e.name; }
+              };
+              const sheet = document.styleSheets[0];
+              const rule = sheet.cssRules[0];
+              const emptyRule = sheet.cssRules[1];
+              const maps = [
+                rule.stylistic, rule.historicalForms, rule.styleset,
+                rule.characterVariant, rule.swash, rule.ornaments, rule.annotation,
+              ];
+              const got = rule.stylistic.get("alt");
+              got.push(99);
+              const forEachLog = [];
+              rule.characterVariant.forEach((v, k, m) => forEachLog.push(k + "=" + v.join(",") + ":" + (m === rule.characterVariant)));
+              const out = [
+                sheet.cssRules.length,
+                rule instanceof CSSFontFeatureValuesRule,
+                rule instanceof CSSRule,
+                rule.type,
+                rule.fontFamily,
+                maps.every(m => m instanceof CSSFontFeatureValuesMap),
+                rule.stylistic === rule.stylistic,
+                maps.map(m => m.size).join(","),
+                rule.stylistic.get("alt").join(","),
+                String(rule.stylistic.get("missing")),
+                rule.styleset.get("setA").join(","),
+                [...rule.characterVariant.keys()].join(","),
+                [...rule.characterVariant.values()].map(v => v.join(".")).join(","),
+                [...rule.characterVariant.entries()].map(([k, v]) => k + ":" + v.join(".")).join(","),
+                [...rule.characterVariant].map(([k, v]) => k + ":" + v.join(".")).join(","),
+                forEachLog.join(";"),
+                catches(() => new CSSFontFeatureValuesRule()),
+                catches(() => new CSSFontFeatureValuesMap()),
+                catches(() => rule.stylistic.set("bad", [])),
+                catches(() => rule.stylistic.set("bad", [1, 2])),
+                catches(() => rule.stylistic.set("bad", -1)),
+                catches(() => rule.swash.set("bad", [-2])),
+                catches(() => rule.characterVariant.set("bad", [1, 2, 3])),
+                catches(() => rule.styleset.set("bad", [])),
+                catches(() => rule.ornaments.set("bad", 2 ** 32)),
+                catches(() => rule.annotation.set("bad", 1.5)),
+                catches(() => rule.annotation.set("bad", NaN)),
+              ];
+              const setRet = rule.stylistic.set("alt", 5);
+              rule.styleset.set("setB", [1, 2, 3, 4]);
+              rule.characterVariant.set("cv1", [12, 13]);
+              const deleted = rule.ornaments.delete("leaf");
+              const deletedAgain = rule.ornaments.delete("leaf");
+              rule.annotation.clear();
+              rule.fontFamily = "sans-serif";
+              const afterInvalid = rule.fontFamily;
+              rule.fontFamily = "Gamma, Delta Sans";
+              const afterValid = rule.fontFamily;
+              out.push(
+                String(setRet),
+                rule.stylistic.get("alt").join(","),
+                rule.styleset.has("setB"),
+                rule.characterVariant.get("cv1").join(","),
+                deleted,
+                deletedAgain,
+                rule.ornaments.has("leaf"),
+                rule.annotation.size,
+                afterInvalid,
+                afterValid,
+                rule.cssText.replace(/\\n\\s*/g, " "),
+                emptyRule.cssText,
+              );
+              document.title = out.join(" | ");
+            </script>
+            """
+        )
+        #expect(
+            results == [
+                "2", "true", "true", "0", "Alpha, \"Beta Sans\", \"serif\"", "true", "true",
+                "1,1,1,2,1,1,1", "1", "undefined", "10,11", "cv1,cv2", "4,5.6", "cv1:4,cv2:5.6",
+                "cv1:4,cv2:5.6", "cv1=4:true;cv2=5,6:true", "TypeError", "TypeError",
+                "InvalidAccessError", "InvalidAccessError", "InvalidAccessError", "InvalidAccessError",
+                "InvalidAccessError", "InvalidAccessError", "InvalidAccessError", "TypeError", "TypeError",
+                "undefined", "5", "true", "12,13", "true", "false", "false", "0",
+                "Alpha, \"Beta Sans\", \"serif\"", "Gamma, \"Delta Sans\"",
+                "@font-feature-values Gamma, \"Delta Sans\" { @stylistic { alt: 5; } @historical-forms { hist: 2; } @styleset { setA: 10 11; setB: 1 2 3 4; } @character-variant { cv1: 12 13; cv2: 5 6; } @swash { curl: 7; } }",
+                "@font-feature-values EmptyFont { }",
+            ]
+        )
+    }
 }

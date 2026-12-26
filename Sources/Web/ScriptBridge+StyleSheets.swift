@@ -14,6 +14,8 @@ struct RuleInterfaces {
     private let keyframes: JSObject
     private let keyframe: JSObject
     private let fontFace: JSObject
+    private let fontFeatureValues: JSObject
+    private let fontFeatureValuesMap: JSObject
     private let page: JSObject
     private let supports: JSObject
     private let layerBlock: JSObject
@@ -79,6 +81,12 @@ struct RuleInterfaces {
         declarations = declarationRule("CSSNestedDeclarations", kind: .nestedDeclarations)
         fontFaceDescriptors = bridge.installFontFaceDescriptors()
         fontFace = declarationRule("CSSFontFaceRule", kind: .fontFace)
+        fontFeatureValuesMap = Self.installFontFeatureValuesMap(in: context)
+        fontFeatureValues = Self.installFontFeatureValuesRule(
+            in: context,
+            rule: rule,
+            mapPrototype: fontFeatureValuesMap
+        )
         page = context.installHostInterface("CSSPageRule", inheriting: rule) { interface in
             interface.accessor(
                 "selectorText",
@@ -164,6 +172,179 @@ struct RuleInterfaces {
                 )
                 names[object] = list
                 return list
+            }
+        }
+    }
+
+    /// CSS Fonts 4 §6.9.
+    private static func installFontFeatureValuesMap(in context: JSContext) -> JSObject {
+        func mapState(_ receiver: JSValue) throws -> FontFeatureValuesMapState {
+            guard case .object(let object) = receiver,
+                let state = object.hostState as? FontFeatureValuesMapState
+            else { throw JSError.type("Expected a CSSFontFeatureValuesMap") }
+            return state
+        }
+        func parseUnsignedLong(_ value: JSValue, in context: JSContext) throws -> UInt32 {
+            let number = try context.number(value)
+            if number.isNaN || number.isInfinite || number.rounded(.towardZero) != number {
+                throw JSError.type("Font feature values must be integers")
+            }
+            guard number >= 0 else {
+                throw JSHostException(
+                    "InvalidAccessError",
+                    "Font feature values must be non-negative integers"
+                )
+            }
+            guard number <= Double(UInt32.max) else {
+                throw JSHostException(
+                    "InvalidAccessError",
+                    "Font feature value exceeds unsigned long range"
+                )
+            }
+            return UInt32(number)
+        }
+        func arrayValue(_ values: [UInt32], in context: JSContext) -> JSValue? {
+            try? context.makeArray(values.map { .number(Double($0)) })
+        }
+        return context.installHostInterface("CSSFontFeatureValuesMap") { interface in
+            interface.getter("size") { receiver in
+                let state = try mapState(receiver)
+                let count = state.binding.rule.fontFeatureValuesRule?.entries(in: state.block).count ?? 0
+                return .number(Double(count))
+            }
+            interface.method("get", length: 1) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                let state = try mapState(receiver)
+                guard let first = arguments.first else {
+                    throw JSError.type("Missing feature value name")
+                }
+                let name = try context.string(first)
+                guard
+                    let values = state.binding.rule.fontFeatureValuesRule?.values(for: name, in: state.block)
+                else { return .undefined }
+                return try context.makeArray(values.map { .number(Double($0)) })
+            }
+            interface.method("has", length: 1) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                let state = try mapState(receiver)
+                guard let first = arguments.first else {
+                    throw JSError.type("Missing feature value name")
+                }
+                let name = try context.string(first)
+                return .boolean(
+                    state.binding.rule.fontFeatureValuesRule?.contains(name, in: state.block) ?? false
+                )
+            }
+            interface.method("set", length: 2) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                let state = try mapState(receiver)
+                guard arguments.count >= 2 else {
+                    throw JSError.type("Expected feature value name and value(s)")
+                }
+                let name = try context.string(arguments[0])
+                let valuesArg = arguments[1]
+                var values: [UInt32] = []
+                if case .object = valuesArg {
+                    let iterable = try context.forEachIterable(valuesArg) { item in
+                        values.append(try parseUnsignedLong(item, in: context))
+                    }
+                    if !iterable {
+                        values.append(try parseUnsignedLong(valuesArg, in: context))
+                    }
+                } else {
+                    values.append(try parseUnsignedLong(valuesArg, in: context))
+                }
+                guard !values.isEmpty else {
+                    throw JSHostException(
+                        "InvalidAccessError",
+                        "Expected at least 1 value for \(state.block.atKeyword)"
+                    )
+                }
+                if let max = state.block.maxValueCount, values.count > max {
+                    throw JSHostException(
+                        "InvalidAccessError",
+                        "Expected at most \(max) value(s) for \(state.block.atKeyword)"
+                    )
+                }
+                state.binding.rule.fontFeatureValuesRule?.set(name, values: values, in: state.block)
+                return .undefined
+            }
+            interface.method("delete", length: 1) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                let state = try mapState(receiver)
+                guard let first = arguments.first else {
+                    throw JSError.type("Missing feature value name")
+                }
+                let name = try context.string(first)
+                guard state.binding.rule.fontFeatureValuesRule?.contains(name, in: state.block) == true else {
+                    return .boolean(false)
+                }
+                return .boolean(
+                    state.binding.rule.fontFeatureValuesRule?.delete(name, from: state.block) ?? false
+                )
+            }
+            interface.method("clear", length: 0) { receiver, _ in
+                let state = try mapState(receiver)
+                guard state.binding.rule.fontFeatureValuesRule?.entries(in: state.block).isEmpty == false
+                else { return .undefined }
+                state.binding.rule.fontFeatureValuesRule?.clear(state.block)
+                return .undefined
+            }
+            context.installPairIteration(
+                "CSSFontFeatureValuesMap",
+                on: interface,
+                require: mapState,
+                snapshot: { state in
+                    state.binding.rule.fontFeatureValuesRule?.entries(in: state.block) ?? []
+                }
+            ) { [weak context] _, entries, index in
+                guard let context, entries.indices.contains(index) else { return nil }
+                let entry = entries[index]
+                guard let array = arrayValue(entry.values, in: context) else { return nil }
+                return (entry.name, array)
+            }
+        }
+    }
+
+    /// CSS Fonts 4 §6.9.
+    private static func installFontFeatureValuesRule(
+        in context: JSContext,
+        rule: JSObject,
+        mapPrototype: JSObject
+    ) -> JSObject {
+        let slots = Dictionary(
+            uniqueKeysWithValues: CSSFontFeatureValueBlock.allCases.map {
+                ($0, JSHostSlot("fontFeatureValues.\($0.propertyName)"))
+            }
+        )
+        return context.installHostInterface("CSSFontFeatureValuesRule", inheriting: rule) { interface in
+            interface.accessor(
+                "fontFamily",
+                get: { receiver in
+                    let binding = try RuleBinding.from(receiver, kind: .fontFeatureValues)
+                    return .string(binding.rule.fontFeatureValuesRule?.fontFamily ?? "")
+                },
+                set: { [weak context] receiver, value in
+                    guard let context else { return }
+                    let binding = try RuleBinding.from(receiver, kind: .fontFeatureValues)
+                    let source = try context.string(value)
+                    guard let family = CSSFontFeatureValuesRuleValue.parseFamilyList(source) else { return }
+                    binding.rule.fontFeatureValuesRule?.fontFamily = family
+                }
+            )
+            for block in CSSFontFeatureValueBlock.allCases {
+                interface.getter(block.propertyName) { [weak context] receiver in
+                    let binding = try RuleBinding.from(receiver, kind: .fontFeatureValues)
+                    guard let context, case .object(let object) = receiver, let slot = slots[block] else {
+                        return .undefined
+                    }
+                    if let existing = slot[object] { return existing }
+                    let map = context.makeHostObject(prototype: mapPrototype)
+                    map.hostState = FontFeatureValuesMapState(binding: binding, block: block)
+                    let value = JSValue.object(map)
+                    slot[object] = value
+                    return value
+                }
             }
         }
     }
@@ -403,6 +584,7 @@ struct RuleInterfaces {
         case .keyframe: keyframe
         case .nestedDeclarations: declarations
         case .fontFace: fontFace
+        case .fontFeatureValues: fontFeatureValues
         case .page: page
         case .supports: supports
         case .layerBlock: layerBlock
@@ -435,6 +617,16 @@ private final class MediaListState {
 
     init(_ binding: RuleBinding) {
         self.binding = binding
+    }
+}
+
+private final class FontFeatureValuesMapState {
+    let binding: RuleBinding
+    let block: CSSFontFeatureValueBlock
+
+    init(binding: RuleBinding, block: CSSFontFeatureValueBlock) {
+        self.binding = binding
+        self.block = block
     }
 }
 

@@ -19,8 +19,9 @@ package func canonicalCSSProperty(_ property: String) -> String {
 /// CSSNestedDeclarations object, keeping the original cascade order intact.
 package struct CSSRule: Sendable {
     package enum Kind: Sendable {
-        case style, `import`, media, container, fontFace, page, keyframes, keyframe, supports,
-            nestedDeclarations, layerBlock, layerStatement, property, scope, namespace, startingStyle
+        case style, `import`, media, container, fontFace, fontFeatureValues, page, keyframes, keyframe,
+            supports, nestedDeclarations, layerBlock, layerStatement, property, scope, namespace,
+            startingStyle
 
         /// Modern at-rules and nested declarations have no legacy CSSRule.type.
         package var type: Int {
@@ -34,8 +35,8 @@ package struct CSSRule: Sendable {
             case .keyframe: 8
             case .namespace: 10
             case .supports: 12
-            case .container, .nestedDeclarations, .layerBlock, .layerStatement, .property, .scope,
-                .startingStyle:
+            case .container, .fontFeatureValues, .nestedDeclarations, .layerBlock, .layerStatement,
+                .property, .scope, .startingStyle:
                 0
             }
         }
@@ -65,6 +66,7 @@ package struct CSSRule: Sendable {
     package var scopeStart: String? = nil
     package var scopeEnd: String? = nil
     package var namespaceRule: CSSNamespaceRuleValue? = nil
+    package var fontFeatureValuesRule: CSSFontFeatureValuesRuleValue? = nil
     package private(set) var importRule: StyleSheetImport? = nil
 
     package var mediaText: String { mediaQueries.joined(separator: ", ") }
@@ -114,6 +116,7 @@ package struct CSSRule: Sendable {
         if kind == .layerStatement { return "@layer " + layerNames.joined(separator: ", ") + ";" }
         if let propertyRule { return propertyRule.cssText }
         if let namespaceRule { return namespaceRule.cssText }
+        if let fontFeatureValuesRule { return fontFeatureValuesRule.cssText }
         let prelude: String
         switch kind {
         case .media: prelude = "@media " + mediaText
