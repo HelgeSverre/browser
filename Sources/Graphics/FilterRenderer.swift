@@ -487,7 +487,8 @@ extension SVGFilterGraph {
         referenceBox: CGRect,
         userOrigin: CGPoint,
         scale: Double,
-        images: ((ImageRequest) -> [SIMD4<Float>]?)? = nil
+        images: ((ImageRequest) -> [SIMD4<Float>]?)? = nil,
+        paint: ((PaintSource) -> [SIMD4<Float>]?)? = nil
     ) {
         guard width > 0, height > 0 else { return }
         let count = width * height
@@ -515,7 +516,8 @@ extension SVGFilterGraph {
             referenceBox: referenceBox,
             userOrigin: userOrigin,
             scale: scale,
-            images: images
+            images: images,
+            paint: paint
         )
         for y in 0..<height {
             let rowPtr = base.advanced(by: y * bytesPerRow)
@@ -541,7 +543,8 @@ extension SVGFilterGraph {
         referenceBox: CGRect,
         userOrigin: CGPoint,
         scale: Double,
-        images: ((ImageRequest) -> [SIMD4<Float>]?)? = nil
+        images: ((ImageRequest) -> [SIMD4<Float>]?)? = nil,
+        paint: ((PaintSource) -> [SIMD4<Float>]?)? = nil
     ) {
         let count = width * height
         guard count > 0, buffer.count == count else { return }
@@ -630,6 +633,40 @@ extension SVGFilterGraph {
             return converted
         }
 
+        struct PaintCache {
+            var sRGB: [SIMD4<Float>]?
+            var linearRGB: [SIMD4<Float>]?
+        }
+        var fillPaintCache = PaintCache()
+        var strokePaintCache = PaintCache()
+
+        func paintPixels(_ source: PaintSource, in targetSpace: ColorSpace) -> [SIMD4<Float>] {
+            func load(_ cache: inout PaintCache) -> [SIMD4<Float>] {
+                let srgb: [SIMD4<Float>]
+                if let existing = cache.sRGB {
+                    srgb = existing
+                } else {
+                    let resolved: [SIMD4<Float>]
+                    if let layer = paint?(source), layer.count == count {
+                        resolved = layer
+                    } else {
+                        resolved = [SIMD4<Float>](repeating: .zero, count: count)
+                    }
+                    cache.sRGB = resolved
+                    srgb = resolved
+                }
+                guard targetSpace == .linearRGB else { return srgb }
+                if let existing = cache.linearRGB { return existing }
+                let converted = convertPremultipliedPixels(srgb, from: .sRGB, to: .linearRGB)
+                cache.linearRGB = converted
+                return converted
+            }
+            switch source {
+            case .fill: return load(&fillPaintCache)
+            case .stroke: return load(&strokePaintCache)
+            }
+        }
+
         var named: [String: FilterBuffer] = [:]
         var namedBounds: [String: (x0: Int, y0: Int, x1: Int, y1: Int)] = [:]
         var previous: FilterBuffer?
@@ -643,6 +680,10 @@ extension SVGFilterGraph {
                 return sourceGraphic
             case .sourceAlpha:
                 return FilterBuffer(pixels: sourceAlpha(), colorSpace: .sRGB)
+            case .fillPaint:
+                return FilterBuffer(pixels: paintPixels(.fill, in: .sRGB), colorSpace: .sRGB)
+            case .strokePaint:
+                return FilterBuffer(pixels: paintPixels(.stroke, in: .sRGB), colorSpace: .sRGB)
             case .named(let key):
                 return named[key] ?? previous ?? sourceGraphic
             }
@@ -655,6 +696,10 @@ extension SVGFilterGraph {
                 return sourceAlpha()
             case .sourceGraphic:
                 return sourceGraphicPixels(in: targetSpace)
+            case .fillPaint:
+                return paintPixels(.fill, in: targetSpace)
+            case .strokePaint:
+                return paintPixels(.stroke, in: targetSpace)
             case .previous:
                 guard let previous else { return sourceGraphicPixels(in: targetSpace) }
                 return convertPremultipliedPixels(
@@ -678,7 +723,7 @@ extension SVGFilterGraph {
             switch input {
             case .previous:
                 return previousBounds ?? clipBounds(for: nil)
-            case .sourceGraphic, .sourceAlpha:
+            case .sourceGraphic, .sourceAlpha, .fillPaint, .strokePaint:
                 return clipBounds(for: nil)
             case .named(let key):
                 return namedBounds[key] ?? previousBounds ?? clipBounds(for: nil)

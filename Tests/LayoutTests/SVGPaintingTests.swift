@@ -2321,4 +2321,97 @@ struct SVGPaintingTests {
         #expect(abs(Int(floodAndCSS[5, 10][0]) - 128) <= 2)
         #expect(abs(Int(floodAndCSS[15, 10][0]) - 128) <= 2)
     }
+
+    @Test(
+        "SVG filter FillPaint and StrokePaint inputs resolve solid, gradient, pattern, opacity, and color space"
+    )
+    func svgFilterFillPaintAndStrokePaintInputs() throws {
+        // Solid colors, in + in2 combination, fill-opacity/stroke-opacity, none/default, and <g> target.
+        let basic = try raster(
+            """
+            <defs>
+              <filter id='F' x='0' y='0' width='100%' height='100%'>
+                <feOffset in='FillPaint' dx='0' dy='0'/>
+              </filter>
+              <filter id='S' x='0' y='0' width='100%' height='100%'>
+                <feOffset in='StrokePaint' dx='0' dy='0'/>
+              </filter>
+              <filter id='Mix' x='0' y='0' width='100%' height='100%'>
+                <feComposite in='FillPaint' in2='StrokePaint' operator='arithmetic' k1='0' k2='1' k3='1' k4='0'/>
+              </filter>
+              <filter id='Case' x='0' y='0' width='100%' height='100%'>
+                <feFlood flood-color='blue' result='FillPaint'/>
+                <feFlood flood-color='lime' result='fillpaint'/>
+                <feComposite in='FillPaint' in2='fillpaint' operator='arithmetic' k1='0' k2='1' k3='1' k4='0'/>
+              </filter>
+            </defs>
+            <rect x='0' y='0' width='10' height='10' fill='red' stroke='blue' filter='url(#Mix)'/>
+            <rect x='12' y='0' width='10' height='10' fill='none' stroke='lime' stroke-width='0' filter='url(#S)'/>
+            <rect x='24' y='0' width='10' height='10' fill='none' filter='url(#F)'/>
+            <rect x='36' y='0' width='10' height='10' filter='url(#F)'/>
+            <rect x='48' y='0' width='10' height='10' fill='red' fill-opacity='0.5' filter='url(#F)'/>
+            <g fill='lime' stroke='blue' filter='url(#S)'>
+              <rect x='60' y='0' width='10' height='10' fill='red' stroke='yellow'/>
+            </g>
+            <rect x='72' y='0' width='10' height='10' fill='red' filter='url(#Case)'/>
+            """,
+            size: CGSize(width: 84, height: 12)
+        )
+        // Red fill + blue stroke = magenta.
+        #expect(basic.matches(5, 5, [255, 0, 255, 255]))
+        // StrokePaint resolves stroke color even when fill="none" and stroke-width="0".
+        #expect(basic.matches(17, 5, Self.lime))
+        // fill="none" -> transparent black.
+        #expect(basic.matches(29, 5, Self.clear))
+        // Omitted fill defaults to opaque black.
+        #expect(basic.matches(41, 5, [0, 0, 0, 255]))
+        // fill-opacity="0.5" produces half-alpha premultiplied red (~128, 0, 0, 128).
+        #expect(abs(Int(basic[53, 5][0]) - 128) <= 2)
+        #expect(abs(Int(basic[53, 5][3]) - 128) <= 2)
+        // Filtered <g> uses its own stroke (blue), not child rect's stroke (yellow).
+        #expect(basic.matches(65, 5, Self.blue))
+        // Built-in FillPaint (red) is not shadowed by result="FillPaint"; lowercase "fillpaint" resolves to named result (lime) -> yellow.
+        #expect(basic.matches(77, 5, [255, 255, 0, 255]))
+
+        // Gradient (objectBoundingBox on transformed shape) and pattern paint servers + feTile + color-interpolation-filters.
+        let servers = try raster(
+            """
+            <defs>
+              <linearGradient id='g' x1='0' y1='0' x2='1' y2='0'>
+                <stop offset='0' stop-color='red'/>
+                <stop offset='1' stop-color='blue'/>
+              </linearGradient>
+              <pattern id='p' width='10' height='10' patternUnits='userSpaceOnUse'>
+                <rect x='0' y='0' width='5' height='10' fill='lime'/>
+                <rect x='5' y='0' width='5' height='10' fill='blue'/>
+              </pattern>
+              <filter id='FillOnly' x='0' y='0' width='100%' height='100%'>
+                <feComposite in='FillPaint' in2='SourceAlpha' operator='in'/>
+              </filter>
+              <filter id='AvgLin' x='0' y='0' width='100%' height='100%'>
+                <feComposite in='FillPaint' in2='StrokePaint' operator='arithmetic' k1='0' k2='0.5' k3='0.5' k4='0'/>
+              </filter>
+              <filter id='AvgSRGB' color-interpolation-filters='sRGB' x='0' y='0' width='100%' height='100%'>
+                <feComposite in='FillPaint' in2='StrokePaint' operator='arithmetic' k1='0' k2='0.5' k3='0.5' k4='0'/>
+              </filter>
+            </defs>
+            <rect x='0' y='0' width='20' height='10' transform='translate(4, 2)' fill='url(#g)' filter='url(#FillOnly)'/>
+            <rect x='30' y='2' width='20' height='10' fill='url(#p)' filter='url(#FillOnly)'/>
+            <rect x='54' y='2' width='10' height='10' fill='white' stroke='black' filter='url(#AvgLin)'/>
+            <rect x='66' y='2' width='10' height='10' fill='white' stroke='black' filter='url(#AvgSRGB)'/>
+            """,
+            size: CGSize(width: 80, height: 14)
+        )
+        // Translated gradient rect at x=[4..24): left is mostly red, right is mostly blue.
+        #expect(servers[5, 6][0] > 200 && servers[5, 6][2] < 55)
+        #expect(servers[22, 6][2] > 200 && servers[22, 6][0] < 55)
+        // Pattern rect at x=[30..50): 5px lime, 5px blue repeating.
+        #expect(servers.matches(32, 6, Self.lime))
+        #expect(servers.matches(37, 6, Self.blue))
+        #expect(servers.matches(42, 6, Self.lime))
+        #expect(servers.matches(47, 6, Self.blue))
+        // White FillPaint averaged with black StrokePaint: ~188 in linearRGB vs ~128 in sRGB.
+        #expect(abs(Int(servers[59, 6][0]) - 188) <= 2)
+        #expect(abs(Int(servers[71, 6][0]) - 128) <= 2)
+    }
 }
