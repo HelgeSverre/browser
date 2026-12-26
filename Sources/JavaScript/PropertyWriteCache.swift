@@ -124,6 +124,21 @@ extension JSInterpreter {
         return outcome
     }
 
+    /// Where `object` stores its own writable data property `name`, for every object of the shape that it
+    /// has. Nil if it has no such property or its shape names no place.
+    func locateWritableData(_ object: JSObject, _ name: JSString, _ packed: PackedASCII?) -> JSRememberedSlot?
+    {
+        executionState.pointee.cacheMisses &+= 1
+        guard object.storesName(packed), let property = object.createdProperty(name, packed) else {
+            return nil
+        }
+        let attributes = property.attributes
+        guard attributes.isData, attributes.isDisjoint(with: [.host, .lazy]), attributes.contains(.writable),
+            let shape = object.observedShapeID(absence: false)
+        else { return nil }
+        return JSRememberedSlot(shape: shape, slot: property.slot)
+    }
+
     /// Assigns a property without a cache. The entry, unless its kind is `none`, does the same for
     /// other objects of the shape that this one had.
     private func locateAndAssign(

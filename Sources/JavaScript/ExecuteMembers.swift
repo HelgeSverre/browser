@@ -35,7 +35,7 @@ extension JSInterpreter {
     @inline(never)
     func getLength(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         if case .string(let text) = register(2, frame, pc).pointee {
-            return register(1, frame, pc).store(.number(Double(text.length)))
+            return register(1, frame, pc).store(.number(Double(text.length(in: codeUnits))))
         }
         try getNamed(frame, pc)
     }

@@ -1139,6 +1139,198 @@ struct BytecodeExecutionTests {
         #expect(context.interpreter.executionState.pointee.callDepth == 0)
     }
 
+    @Test(
+        "Variables of the global object keep their meaning where a function reads and assigns them again",
+        arguments: [
+            // Reads and assignments that repeat, with plain data and with objects.
+            (
+                #"""
+                var g = 0, o = null, a = {x: 1}, b = {x: 2};
+                function f() { for (var i = 0; i < 5; i++) { g = i; g = g + 1; o = i & 1 ? a : b; } return g + ':' + o.x; }
+                f() + ',' + f()
+                """#,
+                "5:2,5:2"
+            ),
+            // Updates and compound assignments.
+            (
+                #"""
+                var g = 1, h = 2, s = 'a';
+                function f() { g++; ++g; h--; --h; h += g; s += g; g *= 2; return g++ + ':' + h-- + ':' + s; }
+                f() + ',' + f() + ',' + g + ':' + h
+                """#,
+                "6:3:a3,18:9:a39,19:8"
+            ),
+            // The value of an assignment can run code that changes the variable.
+            (
+                #"""
+                var g = 1;
+                function v() { return g * 10; }
+                function f() { g = v(); g += v(); return g; }
+                f() + ',' + f()
+                """#,
+                "110,12100"
+            ),
+            // A variable that is deleted while its new value is computed.
+            (
+                #"""
+                globalThis.g = 1;
+                function gone() { delete globalThis.g; return 5; }
+                function f() { g = gone(); return typeof g + ':' + g; }
+                function strict() { 'use strict'; try { g = gone(); } catch (e) { return e.name; } return 'stored'; }
+                f() + ',' + f() + ',' + strict() + ',' + strict()
+                """#,
+                "number:5,number:5,ReferenceError,ReferenceError"
+            ),
+            // A property that stops being writable.
+            (
+                #"""
+                var g = 1;
+                function f() { g = g + 1; return g; }
+                function strict() { 'use strict'; try { g = g + 1; g++; } catch (e) { return e.name; } return g; }
+                var r = f() + ',' + f() + ',' + strict();
+                Object.defineProperty(globalThis, 'g', {writable: false});
+                r + ',' + f() + ',' + f() + ',' + strict() + ',' + strict()
+                """#,
+                "2,3,5,5,5,TypeError,TypeError"
+            ),
+            // A property that becomes an accessor, and data again.
+            (
+                #"""
+                globalThis.g = 1; var log = '';
+                function f() { g = g + 1; g++; return g; }
+                var r = f() + ',' + f();
+                Object.defineProperty(globalThis, 'g', {get() { log += 'r'; return 7; }, set(v) { log += 'w' + v; }, configurable: true});
+                r += ',' + f() + ',' + f();
+                Object.defineProperty(globalThis, 'g', {value: 3, writable: true});
+                r + ',' + f() + ',' + log
+                """#,
+                "3,5,7,7,5,rw8rw8rrw8rw8r"
+            ),
+            // A property that is deleted and comes back, and one that is only inherited.
+            (
+                #"""
+                globalThis.g = 1;
+                function f() { try { return g; } catch (e) { return e.name; } }
+                function w() { g = 4; return Object.hasOwn(globalThis, 'g'); }
+                var r = f() + ',' + f();
+                delete globalThis.g; r += ',' + f() + ',' + f();
+                Object.prototype.g = 9; r += ',' + f() + ',' + w() + ',' + f();
+                delete Object.prototype.g; delete globalThis.g; globalThis.g = 2;
+                r + ',' + f()
+                """#,
+                "1,1,ReferenceError,ReferenceError,9,true,4,2"
+            ),
+            // Many more properties arrive in between.
+            (
+                #"""
+                var g = 1;
+                function f() { g = g + 1; return g; }
+                var r = f() + ',' + f();
+                for (var i = 0; i < 40; i++) globalThis['p' + i] = i;
+                r += ',' + f(); delete globalThis.p3; r + ',' + f() + ',' + f()
+                """#,
+                "2,3,4,5,6"
+            ),
+            // typeof, and a name that does not exist.
+            (
+                #"""
+                var g = 1;
+                function f() { return typeof g + typeof missing; }
+                function w() { missing2 = 3; missing2++; return missing2; }
+                f() + ',' + f() + ',' + w() + ',' + w()
+                """#,
+                "numberundefined,numberundefined,4,4"
+            ),
+        ]
+    )
+    func globalVariables(source: String, expected: String) throws {
+        #expect(try JSContext().evaluate(source).description == expected)
+    }
+
+    @Test("A declaration of a later script takes the place of a property of the global object")
+    func globalDeclarations() throws {
+        let context = JSContext()
+        #expect(
+            try context.evaluate(
+                "globalThis.h = 1; function k() { h = h + 1; h++; return h; } k() + ',' + k()"
+            ).description == "3,5"
+        )
+        #expect(
+            try context.evaluate("let h = 10; k() + ',' + k() + ',' + globalThis.h").description == "12,14,5"
+        )
+    }
+
+    @Test("A variable of the global object releases the object that an assignment replaces")
+    func globalReferences() throws {
+        let context = JSContext()
+        _ = try context.evaluate("var held = null, other = {};")
+        let function = try function(
+            "function (a) { for (let i = 0; i < 3; i++) { held = a; held = other; held = a; held = i; } }",
+            in: context
+        )
+        weak var weakObject: JSObject?
+        do {
+            let object = JSObject()
+            weakObject = object
+            _ = try context.interpreter.invoke(function, this: .undefined, [.object(object)])
+        }
+        #expect(weakObject == nil)
+    }
+
+    @Test("Built-ins that take numbers and strings from registers give what their general bodies give")
+    func directBuiltins() throws {
+        // `Reflect.apply` reaches the general body of each function.
+        let result = try JSContext().evaluate(
+            #"""
+            var numbers = [0, -0, 1, -1, 2.5, -2.5, 0.5, -0.5, 3e9, -3e9, 2 ** 53, NaN, Infinity, -Infinity, undefined, null, true, '7', 'x', {valueOf() { return 4; }}];
+            var text = ['', 'abc', 'h\u00e9llo \u65e5\u672c \ud83d\ude00 na\u00efve and more than fifteen bytes', '\ud800x'];
+            var places = [0, 1, 2, -1, 1.5, 40, 1e10, NaN, undefined, '1', null, true];
+            function same(a, b) { return Object.is(a, b); }
+            var bad = [], count = 0;
+            function check(label, direct, general) { count++; if (!same(direct, general)) bad.push(label); }
+            for (var round = 0; round < 3; round++) {
+              for (var i = 0; i < numbers.length; i++) {
+                var x = numbers[i];
+                check('abs' + i, Math.abs(x), Reflect.apply(Math.abs, Math, [x]));
+                check('floor' + i, Math.floor(x), Reflect.apply(Math.floor, Math, [x]));
+                check('ceil' + i, Math.ceil(x), Reflect.apply(Math.ceil, Math, [x]));
+                check('trunc' + i, Math.trunc(x), Reflect.apply(Math.trunc, Math, [x]));
+                check('sqrt' + i, Math.sqrt(x), Reflect.apply(Math.sqrt, Math, [x]));
+                check('round' + i, Math.round(x), Reflect.apply(Math.round, Math, [x]));
+                check('sin' + i, Math.sin(x), Reflect.apply(Math.sin, Math, [x]));
+                check('cos' + i, Math.cos(x), Reflect.apply(Math.cos, Math, [x]));
+                check('log' + i, Math.log(x), Reflect.apply(Math.log, Math, [x]));
+                check('exp' + i, Math.exp(x), Reflect.apply(Math.exp, Math, [x]));
+                check('max1' + i, Math.max(x), Reflect.apply(Math.max, Math, [x]));
+                for (var j = 0; j < numbers.length; j++) {
+                  var y = numbers[j];
+                  check('pow' + i + ',' + j, Math.pow(x, y), Reflect.apply(Math.pow, Math, [x, y]));
+                  check('atan2' + i + ',' + j, Math.atan2(x, y), Reflect.apply(Math.atan2, Math, [x, y]));
+                  check('imul' + i + ',' + j, Math.imul(x, y), Reflect.apply(Math.imul, Math, [x, y]));
+                  check('max' + i + ',' + j, Math.max(x, y), Reflect.apply(Math.max, Math, [x, y]));
+                  check('min' + i + ',' + j, Math.min(x, y), Reflect.apply(Math.min, Math, [x, y]));
+                  check('max3' + i + ',' + j, Math.max(x, y, 3), Reflect.apply(Math.max, Math, [x, y, 3]));
+                  check('min3' + i + ',' + j, Math.min(1, x, y), Reflect.apply(Math.min, Math, [1, x, y]));
+                }
+              }
+              for (var i = 0; i < text.length; i++) {
+                var s = text[i];
+                // A string that is indexed often has its code units at hand.
+                for (var k = -2; k < s.length + 2; k++) check('unit' + i + ',' + k, s.charCodeAt(k), Reflect.apply(''.charCodeAt, s, [k]));
+                for (var j = 0; j < places.length; j++) check('at' + i + ',' + j, s.charCodeAt(places[j]), Reflect.apply(''.charCodeAt, s, [places[j]]));
+                check('none' + i, s.charCodeAt(), Reflect.apply(''.charCodeAt, s, []));
+              }
+            }
+            var free = ''.charCodeAt, floor = Math.floor, failed = '';
+            try { free(0); } catch (e) { failed = e.name; }
+            var long = 'a\u00e9\u65e5\u672cx-'.repeat(30), sum = 0;
+            for (var n = 0; n < 4; n++) for (var i = 0; i < long.length; i++) sum = (sum + long.charCodeAt(i)) & 65535;
+            [bad.join(' '), count > 4000, failed, floor(2.5), Math.max(1, 2, 3), Math.min(3, 2, 1), Math.max(), Math.imul(3, 4, 5), Math.round(-0.4) === 0 && 1 / Math.round(-0.4), 'abc'.charCodeAt(1), sum, long.length].join('|')
+            """#
+        )
+        #expect(result.description == "|true|TypeError|2|3|1|-Infinity|12|-Infinity|98|2048|180")
+    }
+
     @Test("Numbers and Booleans have the parts in memory that the interpreter loop reads and writes")
     func layout() throws {
         #expect(MemoryLayout<JSValueWords>.size == MemoryLayout<JSValue>.size)

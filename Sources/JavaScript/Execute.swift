@@ -56,6 +56,7 @@ extension JSInterpreter {
     func execute(_ entry: JSFramePointer) throws {
         let state = executionState
         state.pointee.interpreter = Unmanaged.passUnretained(self)
+        state.pointee.globalObject = Unmanaged.passUnretained(globalObject)
         state.pointee.handlers = jsHandlers
         let (registers, constants, readCaches, variables, pc) = parts(of: entry)
         #if DEBUG
@@ -475,6 +476,9 @@ private func runFrequentSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C,
                 case .getVariable:
                     try interpreter.getVariable(frame(f), pc)
                     return 3
+                case .setVariable:
+                    try interpreter.setVariable(frame(f), pc)
+                    return 3
                 default:
                     try interpreter.applyBinary(frame(f), pc)
                     return 4
@@ -488,9 +492,43 @@ private func runFrequentSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C,
     resume(s, next, target)
 }
 
+/// Carries out the call at `pc` with the direct body of its function, and charges the steps of a call.
+/// Returns false, with nothing done, if the body does not take the call or a step has to do more.
+///
+/// The call through a pointer is here and not in the function of an instruction, where only the next
+/// instruction is reached through one.
+@inline(never)
+private func callDirectly(
+    _ direct: JSDirectBody,
+    _ state: UnsafeMutablePointer<JSInterpreter.ExecutionState>,
+    _ pc: PC,
+    _ r: R
+) -> Bool {
+    let window = pc.register(2, r)
+    let result = pc.register(1, r)
+    let remaining = state.pointee.stepsRemaining
+    let isMethod = UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.callMethod.rawValue
+    // The body stores over plain data only, and a call that is none of a method has no receiver.
+    guard remaining & 63 >= 2, result.isPlain, isMethod || (window + 1).isPlain else { return false }
+    if !isMethod { (window + 1).setUndefined() }
+    let arguments = UnsafeRawPointer(window - JSBytecode.functionRegister)
+    guard direct(arguments, Int(pc[3]), result, state.pointee.interpreter.unsafelyUnwrapped.toOpaque()) else {
+        return false
+    }
+    state.pointee.stepsRemaining = remaining &- 2
+    return true
+}
+
 /// The general case of a call.
 @inline(never)
 private func runCallSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    // A built-in that takes its arguments where they are needs no frame, no list and no way to fail.
+    let window = pc.register(2, r)
+    if window.isObject, let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
+        callDirectly(direct, state(s), pc, r)
+    {
+        return next(s, pc + JSBytecode.callLength, r, f, k, c, v, t)
+    }
     let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
     var target: JSFramePointer?
     do {
@@ -546,6 +584,37 @@ private func runCopy(
     resume(s, pc, frame(f))
 }
 
+/// Copies an object over plain data and goes on at `pc`. A function that reads an object of the code
+/// around it does this for each read.
+@inline(never)
+private func runCopyObject(
+    _ s: S,
+    _ pc: PC,
+    _ f: F,
+    _ target: UnsafeMutablePointer<JSValue>,
+    _ source: UnsafePointer<JSValue>
+) {
+    _ = source.knownObject.retain()
+    target.words.pointee = source.words.pointee
+    resume(s, pc, frame(f))
+}
+
+/// Copies plain data over an object and goes on at `pc`. The value that an instruction computes from an
+/// object often takes the register of the object.
+@inline(never)
+private func runCopyOverObject(
+    _ s: S,
+    _ pc: PC,
+    _ f: F,
+    _ target: UnsafeMutablePointer<JSValue>,
+    _ source: UnsafePointer<JSValue>
+) {
+    let old = target.knownObject
+    target.words.pointee = source.words.pointee
+    old.release()
+    resume(s, pc, frame(f))
+}
+
 /// Copies a value and goes on at `pc`.
 @inline(__always)
 private func copy(
@@ -560,15 +629,19 @@ private func copy(
     _ v: V,
     _ t: T
 ) {
-    if target.isPlain, source.isPlain {
-        target.words.pointee = source.words.pointee
-        return next(s, pc, r, f, k, c, v, t)
-    }
-    // The function of a call in a loop is in place with its reference from the last time.
-    if target.isObject, source.isObject,
-        target.words.pointee.payload.bitPattern == source.words.pointee.payload.bitPattern
-    {
-        return next(s, pc, r, f, k, c, v, t)
+    if target.isPlain {
+        if source.isPlain {
+            target.words.pointee = source.words.pointee
+            return next(s, pc, r, f, k, c, v, t)
+        }
+        if source.isObject { return runCopyObject(s, pc, f, target, source) }
+    } else if target.isObject {
+        // The function of a call in a loop is in place with its reference from the last time.
+        if source.isObject, target.words.pointee.payload.bitPattern == source.words.pointee.payload.bitPattern
+        {
+            return next(s, pc, r, f, k, c, v, t)
+        }
+        if source.isPlain { return runCopyOverObject(s, pc, f, target, source) }
     }
     return runCopy(s, pc, f, target, source)
 }
@@ -1184,16 +1257,27 @@ private func runLoop(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _
 
 @inline(__always)
 private func runGetVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
-    guard let binding = pc.environmentCache(2, v).fixedBinding(from: frame(f)), binding.isReadable else {
-        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    let cache = pc.environmentCache(2, v)
+    guard let binding = cache.fixedBinding(from: frame(f)), binding.isReadable else {
+        guard let value = cache.globalStorage(from: frame(f), state(s)) else {
+            return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+        }
+        return copy(value, to: pc.register(1, r), s, pc + 3, r, f, k, c, v, t)
     }
     copy(UnsafePointer(binding.valueStorage), to: pc.register(1, r), s, pc + 3, r, f, k, c, v, t)
 }
 
 @inline(__always)
 private func runSetVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
-    guard let binding = pc.environmentCache(1, v).fixedBinding(from: frame(f)), binding.isWritable else {
-        return runSlowly(s, pc, r, f, k, c, v, t)
+    let cache = pc.environmentCache(1, v)
+    guard let binding = cache.fixedBinding(from: frame(f)), binding.isWritable else {
+        // A store of plain data over plain data in the global object counts no reference and registers
+        // nothing.
+        let source = pc.register(2, r)
+        guard source.isPlain, let target = cache.globalWriteStorage(from: frame(f), state(s)), target.isPlain
+        else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+        target.words.pointee = source.words.pointee
+        return next(s, pc + 3, r, f, k, c, v, t)
     }
     copy(UnsafePointer(pc.register(2, r)), to: binding.valueStorage, s, pc + 3, r, f, k, c, v, t)
 }
@@ -1201,8 +1285,15 @@ private func runSetVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ 
 @inline(__always)
 private func runResolveVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let target = pc.register(1, r)
-    guard let binding = pc.environmentCache(2, v).fixedBinding(from: frame(f)), binding.isReadable else {
-        return runSlowly(s, pc, r, f, k, c, v, t)
+    let cache = pc.environmentCache(2, v)
+    guard let binding = cache.fixedBinding(from: frame(f)), binding.isReadable else {
+        // A data property of the global object itself is the reference `true`.
+        guard cache.globalStorage(from: frame(f), state(s)) != nil else {
+            return runSlowly(s, pc, r, f, k, c, v, t)
+        }
+        guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+        target.setBoolean(true)
+        return next(s, pc + 3, r, f, k, c, v, t)
     }
     guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
     target.setNull()
@@ -1212,18 +1303,32 @@ private func runResolveVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C
 @inline(__always)
 private func runResolveAndGetVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let reference = pc.register(2, r)
-    guard let binding = pc.environmentCache(3, v).fixedBinding(from: frame(f)), binding.isReadable,
-        reference.isPlain
-    else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    let cache = pc.environmentCache(3, v)
+    guard reference.isPlain else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    guard let binding = cache.fixedBinding(from: frame(f)), binding.isReadable else {
+        guard let value = cache.globalStorage(from: frame(f), state(s)) else {
+            return runSlowly(s, pc, r, f, k, c, v, t)
+        }
+        reference.setBoolean(true)
+        return copy(value, to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
+    }
     reference.setNull()
     copy(UnsafePointer(binding.valueStorage), to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
 }
 
 @inline(__always)
 private func runSetResolvedVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
-    guard pc.register(2, r).isNullish, let binding = pc.environmentCache(1, v).fixedBinding(from: frame(f)),
-        binding.isWritable
-    else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    let reference = pc.register(2, r)
+    let cache = pc.environmentCache(1, v)
+    guard reference.isNullish, let binding = cache.fixedBinding(from: frame(f)), binding.isWritable else {
+        // The reference `true` is the global object, which takes plain data over plain data here.
+        let source = pc.register(3, r)
+        guard reference.isBoolean, source.isPlain,
+            let target = cache.globalWriteStorage(from: frame(f), state(s)), target.isPlain
+        else { return runSlowly(s, pc, r, f, k, c, v, t) }
+        target.words.pointee = source.words.pointee
+        return next(s, pc + 4, r, f, k, c, v, t)
+    }
     copy(UnsafePointer(pc.register(3, r)), to: binding.valueStorage, s, pc + 4, r, f, k, c, v, t)
 }
 
@@ -1240,9 +1345,19 @@ private func runInitializeVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c
 @inline(__always)
 private func runIncrementVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let target = pc.register(1, r)
-    guard let binding = pc.environmentCache(2, v).fixedBinding(from: frame(f)), binding.isWritable,
-        binding.valueStorage.isNumber
-    else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    let cache = pc.environmentCache(2, v)
+    guard let binding = cache.fixedBinding(from: frame(f)), binding.isWritable, binding.valueStorage.isNumber
+    else {
+        // A number that the global object holds as writable data.
+        guard let storage = cache.globalWriteStorage(from: frame(f), state(s)), storage.isNumber else {
+            return runSlowly(s, pc, r, f, k, c, v, t)
+        }
+        guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+        let number = storage.number
+        storage.words.pointee.payload = number + 1
+        target.setNumber(number + 1)
+        return next(s, pc + 3, r, f, k, c, v, t)
+    }
     guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
     let number = binding.valueStorage.number + 1
     binding.valueStorage.words.pointee.payload = number
@@ -1253,9 +1368,19 @@ private func runIncrementVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c:
 @inline(__always)
 private func runPostIncrementVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let target = pc.register(1, r)
-    guard let binding = pc.environmentCache(2, v).fixedBinding(from: frame(f)), binding.isWritable,
-        binding.valueStorage.isNumber
-    else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    let cache = pc.environmentCache(2, v)
+    guard let binding = cache.fixedBinding(from: frame(f)), binding.isWritable, binding.valueStorage.isNumber
+    else {
+        // A number that the global object holds as writable data.
+        guard let storage = cache.globalWriteStorage(from: frame(f), state(s)), storage.isNumber else {
+            return runSlowly(s, pc, r, f, k, c, v, t)
+        }
+        guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+        let number = storage.number
+        storage.words.pointee.payload = number + 1
+        target.setNumber(number)
+        return next(s, pc + 3, r, f, k, c, v, t)
+    }
     guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
     let number = binding.valueStorage.number
     binding.valueStorage.words.pointee.payload = number + 1
@@ -1764,6 +1889,37 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
     }
 }
 
+extension UnsafeMutablePointer<JSEnvironmentCache> {
+    /// Where the global object has the value of the name, if the lookup from the record of `frame` has
+    /// ended there before and nothing has changed since. Nil if the function for the other cases has to
+    /// find it.
+    @_transparent
+    fileprivate func globalStorage(
+        from frame: JSFramePointer,
+        _ state: UnsafeMutablePointer<JSInterpreter.ExecutionState>
+    ) -> UnsafePointer<JSValue>? {
+        guard let place = globalPlace(from: frame.pointee.scope, epoch: state.pointee.bindingEpoch) else {
+            return nil
+        }
+        return state.pointee.globalObject.unsafelyUnwrapped._withUnsafeGuaranteedRef { object in
+            object.shapeID == place.shape ? UnsafePointer(object.cachedStorage(at: place.slot)) : nil
+        }
+    }
+
+    /// Where the global object has the value of the name as writable data, under the same conditions.
+    @_transparent
+    fileprivate func globalWriteStorage(
+        from frame: JSFramePointer,
+        _ state: UnsafeMutablePointer<JSInterpreter.ExecutionState>
+    ) -> UnsafeMutablePointer<JSValue>? {
+        guard let place = globalWritePlace(from: frame.pointee.scope, epoch: state.pointee.bindingEpoch)
+        else { return nil }
+        return state.pointee.globalObject.unsafelyUnwrapped._withUnsafeGuaranteedRef { object in
+            object.shapeID == place.shape ? object.cachedStorage(at: place.slot) : nil
+        }
+    }
+}
+
 extension UnsafeMutablePointer<JSScope.Binding> {
     // A binding in a fixed slot is never an import.
 
@@ -1836,6 +1992,9 @@ extension UnsafeMutablePointer<JSValue> {
 
     @_transparent
     var isNullish: Bool { isPlain && !isNumberOrBoolean }
+
+    @_transparent
+    var isBoolean: Bool { words.pointee.tag == JSValueWords.booleanTag }
 
     /// `null` has the same tag and a payload of 1.
     @_transparent

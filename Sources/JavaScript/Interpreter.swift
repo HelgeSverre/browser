@@ -100,6 +100,8 @@ final class JSInterpreter {
         /// The interpreter that owns this state, for the instructions of bytecode, which get the state
         /// alone. It holds no reference.
         var interpreter: Unmanaged<JSInterpreter>?
+        /// Its global object, which it holds.
+        var globalObject: Unmanaged<JSObject>?
         /// `JSExecutionLimits.maximumCallDepth`, where a call inside of bytecode reads it.
         var maximumCallDepth = Int.max
         /// The table of the functions that carry out the instructions of bytecode.

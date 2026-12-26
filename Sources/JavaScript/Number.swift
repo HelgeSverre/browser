@@ -198,6 +198,14 @@ enum JSNumber {
         }
     #endif
 
+    /// `Math.round`: the nearest integer, and the larger one of two that are equally near.
+    static func roundHalfUp(_ number: Double) -> Double {
+        guard number.isFinite, number != 0 else { return number }
+        let lower = number.rounded(.down)
+        let rounded = number - lower >= 0.5 ? lower + 1 : lower
+        return rounded == 0 && number < 0 ? -0.0 : rounded
+    }
+
     static func toIntegerOrInfinity(_ number: Double) -> Double {
         if number.isNaN { return 0 }
         if number.isInfinite { return number }

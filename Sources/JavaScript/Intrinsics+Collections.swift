@@ -650,7 +650,11 @@ extension JSInterpreter {
             else { return .string("") }
             return .string(character)
         }
-        method(stringPrototype, "charCodeAt", 1) { interpreter, this, arguments, _ in
+        let codeUnit: JSDirectBody = { arguments, count, result, interpreter in
+            guard let unit = JSDirect.codeUnit(arguments, count, interpreter) else { return false }
+            return JSDirect.store(.number(Double(unit)), in: result)
+        }
+        method(stringPrototype, "charCodeAt", 1, direct: codeUnit) { interpreter, this, arguments, _ in
             let text = try interpreter.thisString(this, "String.prototype.charCodeAt")
             let position = try interpreter.toIntegerOrInfinity(arguments.at(0))
             guard let index = Int(exactly: position),

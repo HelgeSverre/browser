@@ -48,14 +48,16 @@ extension JSInterpreter {
         try write(register(2, frame, pc).pointee, to: variable, holder, frame)
     }
 
-    /// Where an assignment found a name: null if the cache of the variable knows it, the number of links to
-    /// the record that has it, or undefined without one. It holds no reference to the record.
+    /// Where an assignment found a name: null if the cache of the variable knows it, true if it is a data
+    /// property of the global object itself, the number of links to the record that has it, or undefined
+    /// without one. It holds no reference to the record.
     ///
     /// No record comes or goes between the instructions of one assignment.
     private func resolve(_ variable: UnsafeMutablePointer<JSEnvironmentSite>, _ frame: JSFramePointer) throws
         -> JSValue
     {
         if variable.cache.binding(from: frame.pointee.scope, self) != nil { return .null }
+        if variable.cache.refersToGlobalData(from: frame.pointee.scope, self) { return .boolean(true) }
         guard let holder = try lookupRaw(variable.pointee.identifier, in: frame.pointee.environment) else {
             return .undefined
         }
@@ -81,6 +83,7 @@ extension JSInterpreter {
             for _ in 0..<Int(distance) { current = current.flatMap { JSScope.record(of: $0).parentRaw } }
             return current
         case .null: return try lookupRaw(variable.pointee.identifier, in: frame.pointee.environment)
+        case .boolean: return globalObjectScope.reference
         default: return nil
         }
     }
@@ -93,6 +96,12 @@ extension JSInterpreter {
         let identifier = variable.pointee.identifier
         if case .null = reference, let binding = variable.cache.binding(from: frame.pointee.scope, self) {
             return binding.pointee.value
+        }
+        // The property can be gone since the name was found, and then the record of the global object
+        // decides.
+        if case .boolean = reference, let value = variable.cache.globalValue(from: frame.pointee.scope, self)
+        {
+            return value
         }
         guard let holder = try holder(reference, variable, frame) else {
             throw JSError.reference("'\(identifier.name)' is not defined")
@@ -110,6 +119,9 @@ extension JSInterpreter {
             binding.pointee.mutable
         {
             binding.pointee.value = value
+            return
+        }
+        if case .boolean = reference, variable.cache.storeGlobal(value, from: frame.pointee.scope, self) {
             return
         }
         let holder = try holder(reference, variable, frame)

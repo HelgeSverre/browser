@@ -472,7 +472,7 @@ Memory on a page with many host wrappers has not been measured.
 
 ### 3.0 Finished code
 
-Steps 1 to 9 are done. Where the code differs from the sections below, this table is right. The tables of steps 4 to 8 describe those steps as they ended, when the tree compiler still ran beside the bytecode. The table of step 9 says what went with it.
+Steps 1 to 10 are done. Where the code differs from the sections below, this table is right. The tables of steps 4 to 8 describe those steps as they ended, when the tree compiler still ran beside the bytecode. The table of step 9 says what went with it, and the table of step 10 what was tuned after it.
 
 | Topic | Finished code | Reason |
 |---|---|---|
@@ -642,9 +642,42 @@ Step 9:
 | A function that bytecode refuses | Runs in the evaluator of the syntax tree: async functions, generators, derived constructors, and functions with a direct `eval`, `with`, `using` or `for await` | #1659 compiles them. |
 | Position of evaluated syntax in a trace | The instruction that runs the syntax (`evaluate`, `evaluateCallee`) gives the position of a function that runs as bytecode | A frame has no site any more. This is what traces showed before, because they never read the site of a bytecode frame. |
 
-Kernels of this step, best of five runs, million cycles (million instructions):
+Step 10:
 
-| Kernel | Now | Step 7 | Tree | qjs | node --jitless |
+| Topic | Finished code | Reason |
+|---|---|---|
+| Superinstructions | None. No pair of instructions was the cost of a section or workload that was slower than the tree. What was slow were general functions behind single instructions, which the rows below replace | The plan asks for a measured gain for each. |
+| Reads of global variables | `getVariable` reads a data property of the global object itself in its function: the cache knows that the lookup from the record of the frame ends at the global object (`isGlobal`, the layout and the binding epoch), and `globalPlace` has the shape and the slot. `ExecutionState.globalObject` holds the object for it | A read took about 170 machine instructions in `getVariable` of `ExecuteEnvironment.swift`. |
+| Assignments of global variables | `JSEnvironmentCache.globalWritePlace` has the shape and slot of the property as writable data (`locateWritableData`). `setVariable`, `setResolvedVariable` and the two increments store plain data over plain data in their function. Any other value goes through `storeGlobal` | An assignment searched the records and then the property by name each time, about 1,140 instructions against 210 in qjs. |
+| References | A fourth kind beside null, a number of links and undefined: `true` is the global object, for a name that is a data property of the global object itself when it is resolved. `read` and `write` then use the places above, and fall back to the record of the global object if the property has changed in between | The reference stays plain data, and an assignment whose value deletes or redefines the property behaves as before. |
+| Direct bodies of built-ins | `JSNativeFunction.direct` (`DirectBuiltins.swift`) is a C function that gets the arguments where they are, the register for the value and the interpreter. It returns false with nothing done for every call that it does not take. `runCallSlowly` tries it before the general call, charges the two steps of a call and makes no frame and no list. `Math.abs`, `floor`, `ceil`, `trunc`, `sqrt`, `round`, `sin`, `cos`, `log`, `exp`, `pow`, `atan2`, `imul`, `max` and `min` of two numbers, and `charCodeAt` have one | A built-in got a list of arguments and a result through a closure, about 900 instructions for `Math.imul`. |
+| What a direct body may do | It runs no script, cannot fail, keeps no argument and stores plain data only. The call takes it only if the charge reaches no poll and the registers for the value and for a missing receiver hold plain data | The general call stays the one place for everything else. |
+| Strings that are not ASCII | `charCodeAt` in its direct body and `getLength` ask `JSCodeUnitCache` for the string that it holds (`heldCodeUnit`, `heldCount`), which changes nothing in the cache. A string that is not held takes the general body, which decides when to hold it | `length` walked the text, and each `charCodeAt` took the general call. |
+| Copies of objects | `copy` has two functions beside `runCopy`: `runCopyObject` for an object over plain data and `runCopyOverObject` for plain data over an object | These are the copies of a function that reads an object of the code around it: the read counts a reference, and the value computed from the object ends it. Each took about 75 instructions in `runCopy`. The kernel of `js.bytecode-switch` takes 11% fewer cycles with them. |
+| Not done | A register between the arguments of a call and the temporary values of an argument, so that the function of a call inside an argument stays where it is: 3% slower on the kernel of `js.bytecode-switch`. An instruction that reads an element or a property of a variable without a copy of the object was not tried: it is sound only where the key cannot run code or fail | |
+
+Kernels of step 10, best of five runs, million cycles (million instructions):
+
+| Kernel | Now | Step 9 | Tree | qjs | node --jitless |
+|---|---:|---:|---:|---:|---:|
+| Read of a global variable | 76 (374) | 110 (662) | 179 (1146) | 221 (515) | 166 (921) |
+| Assignment of a number to a global variable | 64 (299) | 656 (3671) | 654 (3748) | 215 (468) | 140 (713) |
+| `g++` and `h += i` on global variables | 69 (355) | 899 (5216) | 872 (4963) | 180 (419) | 195 (792) |
+| Assignment of objects to a global variable | 359 (1754) | 927 (4880) | 720 (3962) | 147 (388) | 116 (548) |
+| `Math.imul` | 238 (1470) | 604 (3166) | 685 (3742) | 473 (1629) | 275 (1648) |
+| `charCodeAt` of an ASCII string | 483 (2635) | 789 (3841) | 804 (4163) | 503 (1895) | 295 (1680) |
+| `charCodeAt` and `length` of a string that is not ASCII | 1277 (7055) | 2252 (10984) | 2121 (10990) | 1217 (4616) | 646 (4138) |
+| The machine of `js.bytecode-switch` | 3908 (21231) | 4391 (22444) | 4155 (20998) | 3819 (14019) | 3354 (16775) |
+
+What limits the rest:
+
+- **Objects in registers.** A register owns what it holds, so each read of an object from a variable into a register counts a reference and each overwrite ends one. The machine of `js.bytecode-switch` does that for the array in `code[pc++]` and `regs[i]` and for the functions that take turns in one window, about a quarter of its instructions.
+- **An object assigned to a global variable** takes the general function for the reference count and the registration of the global object.
+- **Methods of strings.** `s.charCodeAt` finds the method through the prototype of strings in the general function for each call.
+
+Kernels of step 8, best of five runs, million cycles (million instructions):
+
+| Kernel | Step 8 | Step 7 | Tree | qjs | node --jitless |
 |---|---:|---:|---:|---:|---:|
 | `for…of` over an array of numbers | 103 (529) | 3442 (17766) | 3738 (18609) | 457 (2186) | 511 (2744) |
 | `for…of` over an array of objects | 214 (1189) | 4715 (24299) | 5085 (25027) | 513 (2467) | 566 (2989) |

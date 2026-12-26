@@ -126,6 +126,8 @@ final class JSNativeFunction: JSFunction {
     private(set) var callee: Callee
     /// What an intrinsic runs. The last closure argument is the constructor that `new` was applied to.
     private(set) var body: JSBuiltinBody?
+    /// What an intrinsic runs in place of `body` for the calls that this takes.
+    var direct: JSDirectBody?
     /// The arguments that `bind` received after the receiver.
     private(set) var boundArguments: [JSValue]
     /// The script values a builtin function works with. Its closure reaches them through this
@@ -197,6 +199,7 @@ final class JSNativeFunction: JSFunction {
         // `swap` would wrap the closures.
         target.body = body
         body = nil
+        direct = nil
         swap(&target.boundArguments, &boundArguments)
         swap(&target.captures, &captures)
     }
@@ -233,6 +236,13 @@ extension JSObject {
     @_transparent
     var closureToEnter: UnsafeMutableRawPointer {
         unsafeDowncast(self, to: JSFunction.self).closureRef.unsafelyUnwrapped.toOpaque()
+    }
+
+    /// The body of an intrinsic for a call with its arguments in registers, for `JSInterpreter.execute`.
+    @_transparent
+    var directBody: JSDirectBody? {
+        guard kind == .function, unsafeDowncast(self, to: JSFunction.self).isNative else { return nil }
+        return unsafeDowncast(self, to: JSNativeFunction.self).direct
     }
 
     /// The body of an intrinsic.

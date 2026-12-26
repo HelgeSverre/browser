@@ -57,11 +57,18 @@ extension JSInterpreter {
         }
     }
 
+    /// `direct` carries out the calls that it can without a list of arguments, with the same result as
+    /// `body`.
     @discardableResult
-    func method(_ object: JSObject, _ name: String, _ length: Int, _ body: @escaping JSBuiltinBody)
-        -> JSFunction
-    {
+    func method(
+        _ object: JSObject,
+        _ name: String,
+        _ length: Int,
+        direct: JSDirectBody? = nil,
+        _ body: @escaping JSBuiltinBody
+    ) -> JSFunction {
         let function = makeBuiltin(name, length, body)
+        function.native?.direct = direct
         object.defineOwn(name, .hidden(.object(function)))
         return function
     }
@@ -1117,30 +1124,56 @@ extension JSInterpreter {
             ("f16round", JSBinary16.round),
             ("clz32", { Double(JSNumber.toUint32($0).leadingZeroBitCount) }),
             ("sign", { $0.isNaN || $0 == 0 ? $0 : ($0 < 0 ? -1 : 1) }),
-            (
-                "round",
-                {
-                    guard $0.isFinite, $0 != 0 else { return $0 }
-                    let lower = $0.rounded(.down)
-                    let rounded = $0 - lower >= 0.5 ? lower + 1 : lower
-                    return rounded == 0 && $0 < 0 ? -0.0 : rounded
-                }
-            ),
+            ("round", JSNumber.roundHalfUp),
+        ]
+        // The functions that scripts call most have a body for a number in a register.
+        let direct: [String: JSDirectBody] = [
+            "abs": { arguments, count, result, _ in JSDirect.unary(arguments, count, result) { abs($0) } },
+            "floor": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) { $0.rounded(.down) }
+            },
+            "ceil": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) { $0.rounded(.up) }
+            },
+            "trunc": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) { $0.rounded(.towardZero) }
+            },
+            "sqrt": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) { $0.squareRoot() }
+            },
+            "round": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result, JSNumber.roundHalfUp)
+            },
+            "sin": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, sin) },
+            "cos": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, cos) },
+            "log": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, log) },
+            "exp": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, exp) },
         ]
         for (name, operation) in unary {
-            method(math, name, 1) { interpreter, _, arguments, _ in
+            method(math, name, 1, direct: direct[name]) { interpreter, _, arguments, _ in
                 .number(operation(try interpreter.toNumber(arguments.at(0))))
             }
         }
-        method(math, "pow", 2) { interpreter, _, arguments, _ in
+        let power: JSDirectBody = { arguments, count, result, _ in
+            JSDirect.binary(arguments, count, result, JSNumber.power)
+        }
+        method(math, "pow", 2, direct: power) { interpreter, _, arguments, _ in
             let base = try interpreter.toNumber(arguments.at(0))
             return .number(JSNumber.power(base, try interpreter.toNumber(arguments.at(1))))
         }
-        method(math, "atan2", 2) { interpreter, _, arguments, _ in
+        let angle: JSDirectBody = { arguments, count, result, _ in
+            JSDirect.binary(arguments, count, result, atan2)
+        }
+        method(math, "atan2", 2, direct: angle) { interpreter, _, arguments, _ in
             let y = try interpreter.toNumber(arguments.at(0))
             return .number(atan2(y, try interpreter.toNumber(arguments.at(1))))
         }
-        method(math, "imul", 2) { interpreter, _, arguments, _ in
+        let multiply: JSDirectBody = { arguments, count, result, _ in
+            JSDirect.binary(arguments, count, result) {
+                Double(Int32(bitPattern: JSNumber.toUint32($0) &* JSNumber.toUint32($1)))
+            }
+        }
+        method(math, "imul", 2, direct: multiply) { interpreter, _, arguments, _ in
             let left = try interpreter.toUint32(arguments.at(0))
             let right = try interpreter.toUint32(arguments.at(1))
             return .number(Double(Int32(bitPattern: left &* right)))
@@ -1151,8 +1184,13 @@ extension JSInterpreter {
             if numbers.contains(where: \.isInfinite) { return .number(.infinity) }
             return .number(numbers.reduce(0) { $0 + $1 * $1 }.squareRoot())
         }
-        func extreme(_ name: String, identity: Double, prefersFirst: @escaping (Double, Double) -> Bool) {
-            method(math, name, 2) { interpreter, _, arguments, _ in
+        func extreme(
+            _ name: String,
+            identity: Double,
+            direct: JSDirectBody,
+            prefersFirst: @escaping (Double, Double) -> Bool
+        ) {
+            method(math, name, 2, direct: direct) { interpreter, _, arguments, _ in
                 // Every argument is converted, also after one that is not a number.
                 var result = identity
                 for argument in arguments {
@@ -1171,8 +1209,27 @@ extension JSInterpreter {
                 return .number(result)
             }
         }
-        extreme("max", identity: -.infinity) { $0 > $1 || ($0 == 0 && $1 == 0 && $0.sign == .plus) }
-        extreme("min", identity: .infinity) { $0 < $1 || ($0 == 0 && $1 == 0 && $0.sign == .minus) }
+        // The direct bodies take exactly two numbers, and prefer the second one as the loop above does.
+        let larger: JSDirectBody = { arguments, count, result, _ in
+            guard count == 2 else { return false }
+            return JSDirect.binary(arguments, count, result) { first, second in
+                if first.isNaN || second.isNaN { return .nan }
+                return second > first || (second == 0 && first == 0 && second.sign == .plus) ? second : first
+            }
+        }
+        let smaller: JSDirectBody = { arguments, count, result, _ in
+            guard count == 2 else { return false }
+            return JSDirect.binary(arguments, count, result) { first, second in
+                if first.isNaN || second.isNaN { return .nan }
+                return second < first || (second == 0 && first == 0 && second.sign == .minus) ? second : first
+            }
+        }
+        extreme("max", identity: -.infinity, direct: larger) {
+            $0 > $1 || ($0 == 0 && $1 == 0 && $0.sign == .plus)
+        }
+        extreme("min", identity: .infinity, direct: smaller) {
+            $0 < $1 || ($0 == 0 && $1 == 0 && $0.sign == .minus)
+        }
         method(math, "sumPrecise", 1) { interpreter, _, arguments, _ in
             let record = try interpreter.getIterator(arguments.at(0))
             enum State {

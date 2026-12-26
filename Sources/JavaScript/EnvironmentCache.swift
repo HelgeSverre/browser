@@ -22,6 +22,8 @@ struct JSEnvironmentCache {
     fileprivate(set) var slot: Int32 = -1
     /// Where the global object has the property, if the general lookup reaches it.
     fileprivate var globalPlace = JSRememberedSlot()
+    /// Where the global object has the property as writable data, for an assignment.
+    fileprivate var globalWritePlace = JSRememberedSlot()
     fileprivate var isGlobal = false
 
     init(_ name: PackedASCII?) { self.name = name ?? PackedASCII() }
@@ -112,6 +114,54 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
             else { return resolve(from: scope, interpreter) }
             return binding
         }
+    }
+
+    /// The shape and slot that the global object had for the name, after `binding` has returned nil or
+    /// would. Nil unless the lookup from a record of this layout ends at the global object.
+    @_transparent
+    func globalPlace(from scope: UnsafeMutableRawPointer, epoch: UInt64) -> JSRememberedSlot? {
+        guard pointee.isGlobal, let generalLayout = pointee.generalLayout, pointee.generalEpoch == epoch,
+            JSScope.layoutID(of: scope) == generalLayout
+        else { return nil }
+        return pointee.globalPlace
+    }
+
+    /// The shape and slot at which the global object had the name as writable data, under the conditions
+    /// of `globalPlace`.
+    @_transparent
+    func globalWritePlace(from scope: UnsafeMutableRawPointer, epoch: UInt64) -> JSRememberedSlot? {
+        guard pointee.isGlobal, let generalLayout = pointee.generalLayout, pointee.generalEpoch == epoch,
+            JSScope.layoutID(of: scope) == generalLayout
+        else { return nil }
+        return pointee.globalWritePlace
+    }
+
+    /// Assigns the own writable data property of the global object that the name refers to, after
+    /// `binding` has returned nil. Returns false, with nothing done, when the general assignment has to
+    /// decide.
+    @inline(__always)
+    func storeGlobal(_ value: JSValue, from scope: UnsafeMutableRawPointer, _ interpreter: JSInterpreter)
+        -> Bool
+    {
+        guard let place = globalWritePlace(from: scope, epoch: interpreter.bindingEpoch) else { return false }
+        let object = interpreter.globalObject
+        let name = JSString.unpackPackedASCII(pointee.name)
+        if object.shapeID == place.shape {
+            object.replaceCachedData(at: place.slot, of: name, value)
+            return true
+        }
+        guard let located = interpreter.locateWritableData(object, name, pointee.name) else { return false }
+        pointee.globalWritePlace = located
+        object.replaceCachedData(at: located.slot, of: name, value)
+        return true
+    }
+
+    /// Whether the name refers to an own data property of the global object, after `binding` has returned
+    /// nil.
+    @inline(__always)
+    func refersToGlobalData(from scope: UnsafeMutableRawPointer, _ interpreter: JSInterpreter) -> Bool {
+        guard let place = globalPlace(from: scope, epoch: interpreter.bindingEpoch) else { return false }
+        return interpreter.globalObject.shapeID == place.shape || globalValue(from: scope, interpreter) != nil
     }
 
     /// The own data property of the global object that the name refers to, after `binding`
