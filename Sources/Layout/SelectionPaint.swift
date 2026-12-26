@@ -1,4 +1,5 @@
 import CSS
+import CoreText
 import DOM
 import Foundation
 import Graphics
@@ -81,7 +82,21 @@ final class SelectionPaint {
                             commands: content.commands
                         )
                     )
-                case .text(let text, let font, let color, let point, let spacing):
+                case .text, .strokedText:
+                    let text: String
+                    let font: CTFont
+                    let color: Color
+                    let point: CGPoint
+                    let spacing: TextSpacing
+                    let stroke: TextStroke?
+                    switch command {
+                    case .text(let t, let f, let c, let p, let s):
+                        (text, font, color, point, spacing, stroke) = (t, f, c, p, s, nil)
+                    case .strokedText(let t, let f, let c, let p, let s, let st):
+                        (text, font, color, point, spacing, stroke) = (t, f, c, p, s, st)
+                    default:
+                        continue
+                    }
                     let index = runIndex
                     runIndex += 1
                     let drawText = grouped || shouldPaint(command)
@@ -115,14 +130,20 @@ final class SelectionPaint {
                     // Clip the existing run on each side of the highlight. Both
                     // draws have the original origin, string, font and spacing.
                     let original = command.offset(origin)
-                    let selectedText = DrawCommand.text(
-                        text,
-                        font,
-                        foreground,
-                        origin: point,
-                        spacing: spacing
-                    )
-                    .offset(origin)
+                    let selectedCommand: DrawCommand =
+                        if let stroke {
+                            .strokedText(
+                                text,
+                                font,
+                                foreground,
+                                origin: point,
+                                spacing: spacing,
+                                stroke: stroke
+                            )
+                        } else {
+                            .text(text, font, foreground, origin: point, spacing: spacing)
+                        }
+                    let selectedText = selectedCommand.offset(origin)
                     let runBounds = source.bounds.offsetBy(dx: origin.x, dy: origin.y).snapped(to: scale)
                     if rects.count == 1, rects[0].contains(runBounds) {
                         if foreground.w > 0 { painted.append(selectedText) }

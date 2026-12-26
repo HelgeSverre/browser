@@ -2586,6 +2586,33 @@ private struct InlineLineAccumulator {
                     retained = max(retained, offset + length)
                     if rtl { origin.x = edge - offset - length }
                     visible.append(.text(painted, font, color, origin: origin, spacing: spacing))
+                case .strokedText(let string, let font, let color, var origin, let spacing, let stroke):
+                    if !rtl, !firstText, origin.x - edge >= limit { continue }
+                    let advance = engine.runWidth(string, font: font, spacing: spacing)
+                    let offset = rtl ? edge - origin.x - advance : origin.x - edge
+                    let remaining = limit - offset
+                    let keepFirst = firstText
+                    firstText = false
+                    guard remaining > 0 || keepFirst else { continue }
+                    var painted = string
+                    var length = advance
+                    if length > remaining {
+                        painted = fittingText(
+                            string,
+                            font: font,
+                            spacing: spacing,
+                            available: remaining,
+                            rtl: rtl,
+                            keepFirst: keepFirst
+                        )
+                        guard !painted.isEmpty else { continue }
+                        length = engine.runWidth(painted, font: font, spacing: spacing)
+                    }
+                    retained = max(retained, offset + length)
+                    if rtl { origin.x = edge - offset - length }
+                    visible.append(
+                        .strokedText(painted, font, color, origin: origin, spacing: spacing, stroke: stroke)
+                    )
                 case .group(_, let effects, let children):
                     if let id = effects.mask?.fragment, id < 0 {
                         visible.append(command)
@@ -3004,8 +3031,17 @@ extension Box {
     /// Returns `nil` when stroke width or alpha is zero so text uses the fill-only glyph atlas.
     var textStroke: TextStroke? {
         guard !isHidden else { return nil }
-        let widthText = self["-webkit-text-stroke-width"]
-        guard !widthText.isEmpty, let width = length(widthText, 0), width > 0 else { return nil }
+        let widthText = self["-webkit-text-stroke-width"].lowercased()
+        let width: Double
+        switch widthText {
+        case "": return nil
+        case "thin": width = 1
+        case "medium": width = 3
+        case "thick": width = 5
+        default:
+            guard let resolved = length(widthText, 0), resolved > 0 else { return nil }
+            width = resolved
+        }
         let ink = visitedInk ?? color
         let colorText = self["-webkit-text-stroke-color"]
         let strokeColor = colorText.isEmpty ? ink : parseColor(colorText, currentColor: ink) ?? ink
@@ -3050,8 +3086,12 @@ extension Array where Element == DrawCommand {
 
 extension DrawCommand {
     var isClearText: Bool {
-        if case .text(_, _, let color, _, _) = self { return color.w == 0 }
-        return false
+        switch self {
+        case .text(_, _, let color, _, _): return color.w == 0
+        case .strokedText(_, _, let color, _, _, let stroke):
+            return color.w == 0 && (stroke.width <= 0 || stroke.color.w == 0)
+        default: return false
+        }
     }
 
     fileprivate func fillingTextMasks(from text: [[DrawCommand]]) -> DrawCommand {

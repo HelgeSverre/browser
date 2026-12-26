@@ -1756,10 +1756,27 @@ private final class PaintPass {
 
     /// Whether a command of a line can show in the viewport.
     private func isNear(_ command: DrawCommand, at origin: CGPoint = .zero, viewport: CGRect) -> Bool {
-        guard case .text(let text, let font, _, let point, _) = command else { return true }
+        let text: String
+        let font: CTFont
+        let point: CGPoint
+        let strokePad: Double
+        switch command {
+        case .text(let value, let textFont, _, let textOrigin, _):
+            text = value
+            font = textFont
+            point = textOrigin
+            strokePad = 0
+        case .strokedText(let value, let textFont, _, let textOrigin, _, let stroke):
+            text = value
+            font = textFont
+            point = textOrigin
+            strokePad = stroke.width * 0.5
+        default:
+            return true
+        }
         if text == " " { return false }
         if viewport.isInfinite { return true }
-        let outset = CTFontGetSize(font) * 2
+        let outset = CTFontGetSize(font) * 2 + strokePad
         let y = point.y + origin.y
         return y >= -outset && y <= viewport.height + outset
             && point.x + origin.x <= viewport.width + outset

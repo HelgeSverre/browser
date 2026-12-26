@@ -1707,5 +1707,38 @@ struct InlineTests {
         #expect(firstStroked(zero) == nil)
         let clear = commands("<p>Hi</p>", css: "p { -webkit-text-stroke: 2px transparent; }")
         #expect(firstStroked(clear) == nil)
+
+        // Keyword stroke widths thin/medium/thick map to 1/3/5.
+        for (keyword, expected): (String, Double) in [("thin", 1), ("medium", 3), ("thick", 5)] {
+            let list = commands("<p>Hi</p>", css: "p { -webkit-text-stroke: \(keyword) blue; }")
+            #expect(firstStroked(list)?.stroke.width == expected)
+        }
+
+        // Mixed stroked + plain runs preserve textSilhouettes / RenderedText alignment.
+        let mixedDoc = HTMLParser.parse(
+            "<!doctype html><body><p><span class='s'>Stroke</span>Plain</p></body>"
+        )
+        let engine = LayoutEngine(
+            mixedDoc,
+            css: """
+                body, p { margin: 0; font: 24px Helvetica; }
+                .s { -webkit-text-stroke: 2px blue; }
+                """,
+            viewport: CGSize(width: 240, height: 120),
+            images: [:],
+            fonts: [:]
+        )
+        let rendered = engine.paint(scroll: 0)
+        #expect(rendered.displayList.commands.contains { if case .strokedText = $0 { true } else { false } })
+        #expect(rendered.displayList.commands.contains { if case .text = $0 { true } else { false } })
+        // Selection / RenderedText includes both stroked and plain runs in order.
+        let start = engine.textSelection(at: CGPoint(x: 4, y: 12), scroll: 0)
+        let end = engine.textSelection(at: CGPoint(x: 120, y: 12), scroll: 0)
+        if let start, let end {
+            let full = TextSelection(anchor: start.anchor, focus: end.focus)
+            #expect(engine.selectedText(in: full) == "StrokePlain")
+        } else {
+            Issue.record("expected text selection hits on mixed stroked/plain text")
+        }
     }
 }
