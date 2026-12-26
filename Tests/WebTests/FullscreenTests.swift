@@ -534,4 +534,81 @@ import Testing
         #expect(page.document.fullscreenElement == nil)
         #expect(child.document.fullscreenElement == nil)
     }
+
+    @Test func webkitFullscreenAliasesDelegateToStandardFullscreenAPI() async throws {
+        let page = Page(
+            html: """
+                <div id=target></div><button id=enter>Enter</button><button id=exit>Exit</button>
+                <script>
+                const target = document.getElementById("target");
+                const parsed = document.implementation.createHTMLDocument();
+                const report = [];
+                report.push([
+                    typeof Element.prototype.webkitRequestFullscreen,
+                    target.webkitRequestFullscreen === Element.prototype.webkitRequestFullscreen,
+                    typeof Document.prototype.webkitExitFullscreen,
+                    document.webkitExitFullscreen === Document.prototype.webkitExitFullscreen,
+                    document.webkitFullscreenEnabled,
+                    document.webkitIsFullScreen,
+                    document.webkitCurrentFullScreenElement === null,
+                    parsed.webkitFullscreenEnabled,
+                    parsed.webkitIsFullScreen,
+                    parsed.webkitCurrentFullScreenElement === null,
+                ].join(","));
+                document.getElementById("enter").addEventListener("mousedown", () => {
+                    target.webkitRequestFullscreen().then(() => {
+                        report.push([
+                            document.fullscreenElement === target,
+                            document.webkitCurrentFullScreenElement === target,
+                            document.fullscreen,
+                            document.webkitIsFullScreen,
+                        ].join(","));
+                        document.title = report.join("|");
+                    });
+                });
+                document.getElementById("exit").addEventListener("mousedown", () => {
+                    document.webkitExitFullscreen().then(() => {
+                        report.push([
+                            document.fullscreenElement === null,
+                            document.webkitCurrentFullScreenElement === null,
+                            document.fullscreen,
+                            document.webkitIsFullScreen,
+                        ].join(","));
+                        document.title = report.join("|");
+                    });
+                });
+                parsed.webkitExitFullscreen().catch(error => {
+                    report.push(error.name);
+                    document.title = report.join("|");
+                });
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.title == "function,true,function,true,true,false,true,false,false,true|TypeError")
+
+        let enter = try #require(page.document.descendants.first { $0["id"] == "enter" })
+        try await requestFullscreen(using: enter, in: page.document, page: page, session: session)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.document.fullscreenElement?["id"] == "target")
+        #expect(
+            page.title
+                == "function,true,function,true,true,false,true,false,false,true|TypeError|true,true,true,true"
+        )
+
+        let exit = try #require(page.document.descendants.first { $0["id"] == "exit" })
+        try await requestFullscreen(using: exit, in: page.document, page: page, session: session)
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(page.document.fullscreenElement == nil)
+        #expect(
+            page.title
+                == "function,true,function,true,true,false,true,false,false,true|TypeError|true,true,true,true|true,true,false,false"
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
 }
