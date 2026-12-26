@@ -1,4 +1,5 @@
 import Foundation
+import Platform
 
 /// The user's bookmarks: a flat table of nodes under two fixed root folders, the bar and "Other bookmarks".
 ///
@@ -193,7 +194,7 @@ public struct BookmarkTree: Codable, Sendable, Equatable {
         for item in items {
             let siblings = children(of: folder)
             if let url = item.url {
-                guard url.hasPageScheme, !siblings.contains(where: { $0.url == url }) else { continue }
+                guard url.isNavigable, !siblings.contains(where: { $0.url == url }) else { continue }
                 let link = Bookmark(title: item.title, url: url, added: now)
                 table[link.id] = link
                 attach(link.id, to: folder, at: nil)

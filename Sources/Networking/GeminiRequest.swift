@@ -104,11 +104,6 @@ package struct GeminiReply: Equatable, Sendable {
 }
 
 extension URL {
-    /// Whether the address names a Gemini server. `GeminiRequest` checks the rest.
-    public var isGeminiAddress: Bool {
-        scheme?.lowercased() == "gemini" && host?.isEmpty == false
-    }
-
     /// The same address with `text` as its query, which is how a client answers a prompt.
     package func answering(with text: String) -> URL? {
         let unreserved = CharacterSet(

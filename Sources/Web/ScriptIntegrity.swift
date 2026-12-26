@@ -43,7 +43,7 @@ extension Response {
         // Fetch cannot verify a null body, including an opaque response.
         let sameOrigin = !crossedOrigin && matchesCSPOrigin(url, document)
         guard status != 204, status != 205,
-            isCORS || sameOrigin || url.scheme?.lowercased() == "data"
+            isCORS || sameOrigin || url.hasScheme(.data)
         else { throw BrowserSessionError.policyRejected }
 
         let candidates = Dictionary(grouping: parseIntegrity(metadata), by: { $0.algorithm })

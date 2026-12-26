@@ -132,7 +132,7 @@ final class VideoElement {
     }
 
     private static func supports(_ url: URL) -> Bool {
-        guard ["http", "https", "file", "data", "blob"].contains(url.scheme?.lowercased() ?? "") else {
+        guard url.hasScheme(.http, .https, .file, .data, .blob) else {
             return false
         }
         return !["m3u8", "m3u"].contains(url.pathExtension.lowercased())

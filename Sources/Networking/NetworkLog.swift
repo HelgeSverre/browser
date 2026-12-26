@@ -386,7 +386,7 @@ extension NetworkLog.Timing {
 }
 
 private func address(_ url: URL) -> String {
-    if url.scheme?.lowercased() == "data" { return "data:…" }
+    if url.hasScheme(.data) { return "data:…" }
     guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return "" }
     components.user = nil
     components.password = nil

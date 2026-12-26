@@ -3139,7 +3139,7 @@ public final class Page {
         let clean =
             file.isCORS
             || !file.crossedOrigin
-                && (file.url.scheme?.lowercased() == "data" || matchesCSPOrigin(file.url, url))
+                && (file.url.hasScheme(.data) || matchesCSPOrigin(file.url, url))
         if let existing = decodedImages[key], existing.originClean == clean { return existing }
         var image: DecodedImage
         if file.mimeType == "image/svg+xml"
@@ -3212,7 +3212,7 @@ public final class Page {
                 continue
             }
             let blob =
-                url.scheme?.lowercased() == "blob"
+                url.hasScheme(.blob)
                 ? policy.blobURLs.resolve(url.absoluteString) : nil
             loader.enqueueCSSImage(source, url: url) { resources in
                 try await resources.image(url, policy: policy, blob: blob)

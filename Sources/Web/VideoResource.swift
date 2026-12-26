@@ -25,8 +25,8 @@ final class VideoResource {
             response = local
         } else {
             guard policy.allows(url) else { throw BrowserSessionError.policyRejected }
-            switch url.scheme?.lowercased() {
-            case "http", "https", "file", "data": break
+            switch url.knownScheme {
+            case .http, .https, .file, .data: break
             default: throw BrowserSessionError.unsupportedScheme(url.scheme)
             }
             response = nil

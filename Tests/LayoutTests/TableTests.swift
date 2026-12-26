@@ -189,6 +189,53 @@ struct TableTests {
         #expect(widths == [CGFloat(width), share, share, CGFloat(width) - 2 * share])
     }
 
+    @Test(
+        "Overlapping colspan chains resolve leftmost first regardless of row order",
+        arguments: [false, true]
+    )
+    func overlappingColspanOrder(reversedRows: Bool) {
+        let rowA = #"<tr><td></td><td colspan="2"><b style="width:100px"></b></td></tr>"#
+        let rowB = #"<tr><td colspan="2"><b style="width:100px"></b></td><td></td></tr>"#
+        let rows = reversedRows ? rowB + rowA : rowA + rowB
+        let page = Rendering(
+            """
+            <table style="width:180px;border-spacing:2px">
+            \(rows)
+            <tr><td><b style="width:20px"></b></td><td><b style="width:20px"></b></td><td><b style="width:20px"></b></td></tr>
+            </table>
+            """
+        )
+        let bottomRow = page.frames("td").suffix(3).map { Double($0.width) }
+        // In (span, startColumn) order, [0, 1] expands (20, 20) -> (49, 49), then [1, 2]
+        // expands (49, 20) -> (69.59, 28.41), before distributing remaining width proportionally.
+        #expect(bottomRow[0] > bottomRow[2] + 20)
+        #expect(abs(bottomRow.reduce(0, +) - 172) < 0.05)
+    }
+
+    @Test("Overlapping rowspan cells direct excess height to shared rows with later span starts")
+    func overlappingRowspanHeightDistribution() {
+        let overlapping = Rendering(
+            """
+            <table style="border-collapse:collapse">
+            <tr><td><b style="height:16px"></b></td><td rowspan="2"><b style="height:36px"></b></td></tr>
+            <tr><td><b style="height:16px"></b></td><td rowspan="2"><b style="height:36px"></b></td></tr>
+            <tr><td><b style="height:16px"></b></td></tr>
+            </table>
+            """
+        )
+        #expect(overlapping.frames("tr").map { Double($0.height) } == [16, 20, 16])
+
+        let single = Rendering(
+            """
+            <table style="border-collapse:collapse">
+            <tr><td><b style="height:16px"></b></td><td rowspan="2"><b style="height:36px"></b></td></tr>
+            <tr><td><b style="height:16px"></b></td></tr>
+            </table>
+            """
+        )
+        #expect(single.frames("tr").map { Double($0.height) } == [18, 18])
+    }
+
     @Test func rowSpanReservesCellsPastAThousandRows() {
         let table = Node(tag: "table", attributes: ["cellspacing": "0"])
         let first = Node(tag: "tr")

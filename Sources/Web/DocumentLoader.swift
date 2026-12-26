@@ -108,7 +108,7 @@ final class DocumentLoader {
         elements[id] = element
         insertedScripts[id] = InsertedScript(script: script, policy: policy, url: url)
         let blob: BlobURLStore.Blob? =
-            if let url, url.scheme?.lowercased() == "blob" {
+            if let url, url.hasScheme(.blob) {
                 policy.blobURLs.resolve(url.absoluteString)
             } else {
                 nil

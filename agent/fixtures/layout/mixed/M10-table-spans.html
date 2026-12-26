@@ -1,0 +1,189 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="../common.css"><title>Table spans</title>
+<style>
+table { border-collapse:separate; border-spacing:0; table-layout:auto; margin:0; padding:0 }
+td, th { padding:0; vertical-align:top; background:#0f7480 }
+td span, th span { display:block; height:16px }
+section > div > table { display:inline-table; vertical-align:top; margin-right:12px }
+</style>
+<section title="Staggered rowspan and colspan pinwheel separated and collapsed"><div>
+<table style="border-spacing:4px">
+<tr><td colspan="2" style="background:#2f5fd0"><span style="width:68px"></span></td><td rowspan="2" style="background:#7445c7"><span style="width:32px;height:36px"></span></td><td style="background:#0f7480"><span style="width:32px"></span></td></tr>
+<tr><td rowspan="2" style="background:#b4530a"><span style="width:32px;height:36px"></span></td><td style="background:#1f7a46"><span style="width:32px"></span></td><td rowspan="2" style="background:#b93a7a"><span style="width:32px;height:36px"></span></td></tr>
+<tr><td colspan="2" style="background:#0f7480"><span style="width:68px"></span></td></tr>
+<tr><td style="background:#7445c7"><span style="width:32px"></span></td><td style="background:#b4530a"><span style="width:32px"></span></td><td colspan="2" style="background:#2f5fd0"><span style="width:68px"></span></td></tr>
+</table>
+<table style="border-collapse:collapse">
+<tr><td colspan="2" style="background:#2f5fd0"><span style="width:68px"></span></td><td rowspan="2" style="background:#7445c7"><span style="width:32px;height:36px"></span></td><td style="background:#0f7480"><span style="width:32px"></span></td></tr>
+<tr><td rowspan="2" style="background:#b4530a"><span style="width:32px;height:36px"></span></td><td style="background:#1f7a46"><span style="width:32px"></span></td><td rowspan="2" style="background:#b93a7a"><span style="width:32px;height:36px"></span></td></tr>
+<tr><td colspan="2" style="background:#0f7480"><span style="width:68px"></span></td></tr>
+<tr><td style="background:#7445c7"><span style="width:32px"></span></td><td style="background:#b4530a"><span style="width:32px"></span></td><td colspan="2" style="background:#2f5fd0"><span style="width:68px"></span></td></tr>
+</table>
+</div></section>
+<section title="Combined 2x2 span absorbs internal separated spacing"><div>
+<table style="border-spacing:6px 4px">
+<tr><td style="background:#0f7480"><span style="width:28px"></span></td><td colspan="2" style="background:#7445c7"><span></span></td><td style="background:#2f5fd0"><span style="width:28px"></span></td></tr>
+<tr><td rowspan="2" style="background:#b4530a"><span style="width:28px"></span></td><td colspan="2" rowspan="2" style="background:#1f7a46"><span style="width:20px;height:20px"></span></td><td style="background:#b93a7a"><span style="width:28px"></span></td></tr>
+<tr><td style="background:#0f7480"><span style="width:28px"></span></td></tr>
+<tr><td colspan="2" style="background:#2f5fd0"><span></span></td><td style="background:#b4530a"><span style="width:28px"></span></td><td style="background:#7445c7"><span style="width:28px"></span></td></tr>
+</table>
+<table style="border-collapse:collapse">
+<tr><td style="background:#0f7480"><span style="width:28px"></span></td><td colspan="2" style="background:#7445c7"><span></span></td><td style="background:#2f5fd0"><span style="width:28px"></span></td></tr>
+<tr><td rowspan="2" style="background:#b4530a"><span style="width:28px"></span></td><td colspan="2" rowspan="2" style="background:#1f7a46"><span style="width:20px;height:20px"></span></td><td style="background:#b93a7a"><span style="width:28px"></span></td></tr>
+<tr><td style="background:#0f7480"><span style="width:28px"></span></td></tr>
+<tr><td colspan="2" style="background:#2f5fd0"><span></span></td><td style="background:#b4530a"><span style="width:28px"></span></td><td style="background:#7445c7"><span style="width:28px"></span></td></tr>
+</table>
+</div></section>
+<section title="Zero and oversized rowspan clamp to reordered sections"><div>
+<table style="border-spacing:2px">
+<thead><tr><td rowspan="9" style="background:#2f5fd0"><span style="width:48px"></span></td><td style="background:#0f7480"><span style="width:48px"></span></td><td style="background:#7445c7"><span style="width:48px"></span></td></tr></thead>
+<tfoot><tr><td rowspan="0" style="background:#b93a7a"><span style="width:48px"></span></td><td colspan="2" style="background:#1b1c1f"><span></span></td></tr></tfoot>
+<tbody>
+<tr><td rowspan="0" style="background:#b4530a"><span style="width:48px"></span></td><td rowspan="9" style="background:#1f7a46"><span style="width:48px"></span></td><td style="background:#0f7480"><span style="width:48px"></span></td></tr>
+<tr><td style="background:#7445c7"><span style="width:48px"></span></td></tr>
+<tr><td style="background:#2f5fd0"><span style="width:48px"></span></td></tr>
+</tbody>
+</table>
+<table style="border-spacing:2px">
+<tr><td colspan="0" style="background:#b4530a"><span style="width:40px"></span></td><td style="background:#0f7480"><span style="width:40px"></span></td></tr>
+<tr><td style="background:#7445c7"><span style="width:40px"></span></td><td style="background:#2f5fd0"><span style="width:40px"></span></td></tr>
+</table>
+</div></section>
+<section title="Overlapping rowspan and colspan cells"><div>
+<table style="border-spacing:2px">
+<tr><td style="background:#e8e9ec"><span style="width:44px;height:24px"></span></td><td rowspan="2" style="background:rgb(185 58 122 / .7)"><span style="width:44px;height:50px"></span></td><td style="background:#e8e9ec"><span style="width:44px;height:24px"></span></td></tr>
+<tr><td colspan="2" style="background:rgb(15 116 128 / .7)"><span style="width:90px;height:24px"></span></td><td style="background:#2f5fd0"><span style="width:44px;height:24px"></span></td></tr>
+<tr><td style="background:#7445c7"><span style="width:44px;height:24px"></span></td><td style="background:#b4530a"><span style="width:44px;height:24px"></span></td><td style="background:#1f7a46"><span style="width:44px;height:24px"></span></td></tr>
+</table>
+<table style="border-collapse:collapse">
+<tr><td style="background:#e8e9ec"><span style="width:44px;height:24px"></span></td><td rowspan="2" style="background:rgb(185 58 122 / .7)"><span style="width:44px;height:50px"></span></td><td style="background:#e8e9ec"><span style="width:44px;height:24px"></span></td></tr>
+<tr><td colspan="2" style="background:rgb(15 116 128 / .7)"><span style="width:90px;height:24px"></span></td><td style="background:#2f5fd0"><span style="width:44px;height:24px"></span></td></tr>
+<tr><td style="background:#7445c7"><span style="width:44px;height:24px"></span></td><td style="background:#b4530a"><span style="width:44px;height:24px"></span></td><td style="background:#1f7a46"><span style="width:44px;height:24px"></span></td></tr>
+</table>
+</div></section>
+<section title="Colspan width distribution over auto fixed and percentage columns"><div>
+<table style="display:table;width:200px;margin-bottom:6px;border-spacing:2px 0">
+<tr><td colspan="2" style="background:#2f5fd0"><span style="width:180px;height:12px"></span></td></tr>
+<tr><td style="background:#0f7480"><span style="width:20px;height:12px"></span></td><td style="background:#7445c7"><span style="width:40px;height:12px"></span></td></tr>
+</table>
+<table style="display:table;width:200px;margin-bottom:6px;border-spacing:2px 0">
+<tr><td colspan="2" style="background:#2f5fd0"><span style="width:180px;height:12px"></span></td></tr>
+<tr><td style="width:30px;background:#b4530a"><span style="width:20px;height:12px"></span></td><td style="background:#1f7a46"><span style="width:40px;height:12px"></span></td></tr>
+</table>
+<table style="display:table;width:200px;border-spacing:2px 0">
+<tr><td colspan="2" style="background:#2f5fd0"><span style="width:180px;height:12px"></span></td></tr>
+<tr><td style="width:25%;background:#b93a7a"><span style="width:20px;height:12px"></span></td><td style="background:#0f7480"><span style="width:40px;height:12px"></span></td></tr>
+</table>
+</div></section>
+<section title="Overlapping colspan chains and phantom columns"><div>
+<div style="display:inline-block;vertical-align:top;margin-right:12px">
+<table style="width:180px;margin-bottom:8px;border-spacing:2px">
+<tr><td style="background:#0f7480"><span style="height:12px"></span></td><td colspan="2" style="background:#7445c7"><span style="width:100px;height:12px"></span></td></tr>
+<tr><td colspan="2" style="background:#2f5fd0"><span style="width:100px;height:12px"></span></td><td style="background:#b4530a"><span style="height:12px"></span></td></tr>
+<tr><td style="background:#1f7a46"><span style="width:20px;height:12px"></span></td><td style="background:#b93a7a"><span style="width:20px;height:12px"></span></td><td style="background:#0f7480"><span style="width:20px;height:12px"></span></td></tr>
+</table>
+<table style="width:180px;table-layout:auto;border-spacing:2px">
+<tr><td colspan="3" style="background:#2f5fd0"><span style="height:12px"></span></td></tr>
+<tr><td colspan="2" style="background:#b4530a"><span style="width:80px;height:12px"></span></td><td style="background:#1f7a46"><span style="width:30px;height:12px"></span></td></tr>
+</table>
+</div>
+<table style="width:150px;table-layout:fixed;border-spacing:2px">
+<colgroup><col style="width:40px"><col style="width:50px"><col style="width:60px"></colgroup>
+<tr><td colspan="3" style="background:#2f5fd0"><span style="height:12px"></span></td></tr>
+<tr><td colspan="2" style="background:#b4530a"><span style="height:12px"></span></td><td style="background:#1f7a46"><span style="height:12px"></span></td></tr>
+</table>
+</div></section>
+<section title="Rowspan height distribution across auto fixed and empty rows"><div>
+<table style="border-spacing:2px">
+<tr><td rowspan="3" style="background:#2f5fd0"><span style="width:32px;height:72px"></span></td><td style="background:#0f7480"><span style="width:48px;height:12px"></span></td></tr>
+<tr><td style="background:#7445c7"><span style="width:48px;height:12px"></span></td></tr>
+<tr><td style="background:#1f7a46"><span style="width:48px;height:12px"></span></td></tr>
+</table>
+<table style="border-spacing:2px">
+<tr><td rowspan="3" style="background:#2f5fd0"><span style="width:32px;height:72px"></span></td><td style="height:16px;background:#b4530a"><span style="width:48px;height:12px"></span></td></tr>
+<tr><td style="background:#7445c7"><span style="width:48px;height:12px"></span></td></tr>
+<tr><td style="background:#1f7a46"><span style="width:48px;height:12px"></span></td></tr>
+</table>
+<table style="border-spacing:2px">
+<tr><td rowspan="3" style="background:#2f5fd0"><span style="width:32px;height:72px"></span></td><td style="background:#b93a7a"><span style="width:48px;height:12px"></span></td></tr>
+<tr><td style="background:#7445c7"></td></tr>
+<tr><td style="background:#1f7a46"></td></tr>
+</table>
+</div></section>
+<section title="Vertical alignment on rowspan cells"><div>
+<table style="border-spacing:2px;font-family:Ahem;line-height:1">
+<tr>
+<td rowspan="3" style="vertical-align:top;background:#0f7480"><span style="font-size:12px;height:auto;color:#ffffff">T</span></td>
+<td rowspan="3" style="vertical-align:middle;background:#7445c7"><span style="font-size:12px;height:auto;color:#ffffff">M</span></td>
+<td rowspan="3" style="vertical-align:bottom;background:#2f5fd0"><span style="font-size:12px;height:auto;color:#ffffff">B</span></td>
+<td rowspan="3" style="vertical-align:baseline;background:#b4530a"><span style="font-size:12px;height:auto;color:#ffffff">L</span></td>
+<td style="vertical-align:baseline;background:#b93a7a"><span style="font-size:24px;height:auto;color:#ffffff">X</span></td>
+</tr>
+<tr><td style="background:#1f7a46"><span style="height:24px"></span></td></tr>
+<tr><td style="background:#0f7480"><span style="height:24px"></span></td></tr>
+</table>
+</div></section>
+<section title="Collapsed border conflicts along spanning edges"><div>
+<table style="border-collapse:collapse;border:4px solid #1b1c1f">
+<tr>
+<td colspan="2" style="border:2px solid #b4530a;background:#0f7480"><span style="width:120px;height:20px"></span></td>
+<td rowspan="2" style="border:6px solid #b93a7a;background:#7445c7"><span style="width:60px;height:44px"></span></td>
+<td style="border:2px hidden;background:#2f5fd0"><span style="width:60px;height:20px"></span></td>
+</tr>
+<tr>
+<td style="border:4px dashed #0f7480;background:#1f7a46"><span style="width:58px;height:20px"></span></td>
+<td style="border:2px solid #b4530a;background:#b4530a"><span style="width:58px;height:20px"></span></td>
+<td style="border:6px solid #1b1c1f;background:#0f7480"><span style="width:60px;height:20px"></span></td>
+</tr>
+<tr>
+<td style="border:2px hidden;background:#7445c7"><span style="width:58px;height:20px"></span></td>
+<td colspan="2" style="border:4px dashed #b93a7a;background:#2f5fd0"><span style="width:120px;height:20px"></span></td>
+<td style="border:2px solid #1f7a46;background:#b4530a"><span style="width:60px;height:20px"></span></td>
+</tr>
+</table>
+</div></section>
+<section title="Track backgrounds revealed behind transparent spanning cells"><div>
+<table style="border-collapse:separate;border-spacing:0">
+<colgroup><col style="width:48px;background:#0f7480"><col span="2" style="width:48px;background:#7445c7"></colgroup>
+<tbody>
+<tr style="background:#b4530a"><td colspan="2" style="background:transparent;border:1px solid #ffffff"><span style="height:22px"></span></td><td rowspan="2" style="background:transparent;border:1px solid #ffffff"><span style="height:46px"></span></td></tr>
+<tr style="background:#2f5fd0"><td style="background:transparent;border:1px solid #ffffff"><span style="height:22px"></span></td><td style="background:transparent;border:1px solid #ffffff"><span style="height:22px"></span></td></tr>
+</tbody>
+</table>
+<table style="border-collapse:separate;border-spacing:0">
+<colgroup><col style="width:48px;background:#0f7480"><col span="2" style="width:48px;background:#7445c7"></colgroup>
+<tbody>
+<tr style="background:#b4530a"><td colspan="2" style="background:#1f7a46;border:1px solid #ffffff"><span style="height:22px"></span></td><td rowspan="2" style="background:#b93a7a;border:1px solid #ffffff"><span style="height:46px"></span></td></tr>
+<tr style="background:#2f5fd0"><td style="background:#0f7480;border:1px solid #ffffff"><span style="height:22px"></span></td><td style="background:#2f5fd0;border:1px solid #ffffff"><span style="height:22px"></span></td></tr>
+</tbody>
+</table>
+</div></section>
+<section title="Fixed layout col span and first row colspan widths"><div>
+<table style="display:table;table-layout:fixed;width:320px;margin-bottom:8px;border-spacing:2px">
+<colgroup><col span="2" style="width:44px"><col><col></colgroup>
+<tr><td style="background:#0f7480"><span></span></td><td style="background:#7445c7"><span></span></td><td colspan="2" style="width:110px;background:#2f5fd0"><span></span></td></tr>
+<tr><td style="background:#b4530a"><span></span></td><td style="background:#b93a7a"><span></span></td><td style="background:#1f7a46"><span></span></td><td style="background:#0f7480"><span></span></td></tr>
+</table>
+<table style="table-layout:fixed;width:160px;border-spacing:2px">
+<tr><td colspan="2" style="width:40%;background:#2f5fd0"><span></span></td><td style="background:#b4530a"><span></span></td></tr>
+<tr><td style="background:#0f7480"><span></span></td><td style="background:#7445c7"><span></span></td><td style="background:#1f7a46"><span></span></td></tr>
+</table>
+<table style="table-layout:auto;width:160px;border-spacing:2px">
+<tr><td colspan="2" style="width:40%;background:#2f5fd0"><span></span></td><td style="background:#b4530a"><span></span></td></tr>
+<tr><td style="background:#0f7480"><span></span></td><td style="background:#7445c7"><span></span></td><td style="background:#1f7a46"><span></span></td></tr>
+</table>
+</div></section>
+<section title="Nested spanned table and percentage height child inside rowspan"><div>
+<table style="height:96px;width:300px;border-spacing:2px">
+<tr>
+<td colspan="2" rowspan="2" style="background:#e8e9ec;padding:4px">
+<table style="width:100%;border-spacing:2px">
+<tr><td colspan="2" style="background:#2f5fd0"><span style="height:18px"></span></td><td rowspan="2" style="background:#7445c7"><span style="height:38px"></span></td></tr>
+<tr><td style="background:#0f7480"><span style="height:18px"></span></td><td style="background:#b4530a"><span style="height:18px"></span></td></tr>
+</table>
+</td>
+<td rowspan="2" style="background:#b93a7a;width:40px"><span style="height:100%;width:24px;background:#1f7a46"></span></td>
+<td style="background:#0f7480"><span style="width:36px"></span></td>
+</tr>
+<tr><td style="background:#7445c7"><span style="width:36px"></span></td></tr>
+</table>
+</div></section>

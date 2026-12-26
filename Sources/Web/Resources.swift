@@ -37,7 +37,8 @@ struct Resources: Sendable {
         // Keep distinct variants when a redirect could reach an eligible
         // origin. BrowserSession checks the actual destination on every hop.
         guard let width, let hints = clientHints, hints.isSecureContext,
-            let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+            url.hasScheme(.http, .https),
+            let scheme = url.scheme?.lowercased(),
             hints.requested.contains(where: {
                 ($0 == .width || $0 == .legacyWidth) && hints.policy?.allowsAnyOrigin($0) != false
             })
@@ -168,7 +169,7 @@ struct Resources: Sendable {
         blob: BlobURLStore.Blob? = nil
     ) async throws -> Response {
         let target = request.url
-        if target.scheme?.lowercased() == "blob" {
+        if target.hasScheme(.blob) {
             let inspector = network?.source(.styleSheet, from: request.referrer)
             let hop = inspector?.begin(target)
             guard let resolved = blob ?? policy.blobURLs.resolve(target.absoluteString),
@@ -239,7 +240,7 @@ struct Resources: Sendable {
         imageWidth: Int? = nil
     ) async throws -> Response {
         try Task.checkCancellation()
-        if url.scheme?.lowercased() == "blob" {
+        if url.hasScheme(.blob) {
             let inspector = network?.source(.image, from: base)
             let hop = inspector?.begin(url)
             guard let resolved = blob ?? policy.blobURLs.resolve(url.absoluteString),
@@ -311,7 +312,7 @@ struct Resources: Sendable {
             throw URLError(.badURL)
         }
         let response: Response
-        if url.scheme?.lowercased() == "blob" {
+        if url.hasScheme(.blob) {
             let inspector = network?.source(.script, from: base, policy: "Script policy")
             let hop = inspector?.begin(url)
             guard let resolved = blob ?? policy.blobURLs.resolve(url.absoluteString),
@@ -425,7 +426,7 @@ struct Resources: Sendable {
                 inspector: inspector,
                 clientHints: hints
             )
-        } else if base.isFileURL || url.scheme?.lowercased() == "data" {
+        } else if base.isFileURL || url.hasScheme(.data) {
             let hop = inspector?.begin(url)
             do {
                 response = try localResponse(
@@ -466,7 +467,7 @@ struct Resources: Sendable {
         video: Bool,
         textTrack: Bool = false
     ) throws -> Response {
-        if url.scheme?.lowercased() == "data" {
+        if url.hasScheme(.data) {
             let response = try dataResponse(url, audio: audio, video: video, textTrack: textTrack)
             guard policy?.allows(response) ?? true else { throw BrowserSessionError.policyRejected }
             return response
