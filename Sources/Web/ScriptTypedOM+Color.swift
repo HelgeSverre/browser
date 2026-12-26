@@ -859,8 +859,10 @@ extension TypedOMInterfaces {
                 yNumber = second
             }
         case 3:
-            guard let k0 = keywordInfo(tokens[0]), let k2 = keywordInfo(tokens[2]) else { return nil }
-            if let offset = numericLengthPercent(tokens[1]), let axis0 = k0.axis {
+            guard let k0 = keywordInfo(tokens[0]) else { return nil }
+            if let offset = numericLengthPercent(tokens[1]), let axis0 = k0.axis,
+                let k2 = keywordInfo(tokens[2])
+            {
                 if axis0 == .horizontal, k2.axis != .horizontal {
                     xNumber = edgeOffset(edge: tokens[0], offset: offset)
                     yNumber = .unit(k2.percent, "percent")

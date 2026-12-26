@@ -325,6 +325,14 @@ import Testing
                     "CSSStyleValue.parse('object-position', 'right 10px bottom 20px').x.toString()",
                     "calc(100% - 10px)"
                 ),
+                (
+                    "CSSStyleValue.parse('background-position', 'center bottom 20px').toString()",
+                    "50% calc(100% - 20px)"
+                ),
+                (
+                    "CSSStyleValue.parse('background-position', 'right 15px top').toString()",
+                    "calc(100% - 15px) 0%"
+                ),
                 ("CSSStyleValue.parse('background-position', '12px 34px').y.toString()", "34px"),
                 (
                     "(map.set('object-position', new CSSPositionValue(CSS.px(12), CSS.percent(25))), map.get('object-position').toString())",
