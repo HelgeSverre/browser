@@ -1,0 +1,2155 @@
+/// How `JSBytecode` runs: one function for each instruction, which ends by calling the function of the
+/// next one.
+///
+/// Such a call is the last thing its function does and passes on what it got, so an optimized build turns
+/// it into a jump and no instruction takes room on the native stack. Each function then has a jump of
+/// its own to the next instruction, which the processor predicts from what followed that instruction
+/// before. A single place that jumps to every instruction, as a `switch` in a loop is, cost three to
+/// four cycles more for each instruction as soon as different ones follow each other.
+///
+/// The functions here are the common case of each instruction and work on numbers and other plain
+/// values. They call nothing but the next function, so they need no frame on the native stack and save
+/// no register. Everything else is in `JSInterpreter.perform`, which a function reaches through
+/// `runSlowly`, and in a few functions for a part of an instruction that needs a call. No function
+/// throws, because a function that can throw is never left with a jump. The general functions catch
+/// the error of an instruction and go on at the handler that a function has for it. Without one, the
+/// error is stored in the state and ends the chain.
+///
+/// A build without optimization turns no call into a jump. There each function stores where to go on
+/// and returns, and `execute` calls the next one in a loop.
+typealias JSHandler =
+    @convention(c) (
+        UnsafeMutableRawPointer, UnsafePointer<Int32>, UnsafeMutableRawPointer, UnsafeMutableRawPointer,
+        UnsafeRawPointer, UnsafeMutableRawPointer, UnsafeMutableRawPointer, UnsafeRawPointer
+    ) -> Void
+
+// What every instruction gets, in this order: the state of the interpreter, the instruction, the
+// registers and the frame of the function that runs, the constants, read caches and variables of its
+// code, and the table of these functions.
+// The names are short because every one of the functions lists all of them. The state and the frame
+// have no type here, because the table holds functions with the calling convention of C. `state` and
+// `frame` give them one.
+private typealias S = UnsafeMutableRawPointer
+private typealias PC = UnsafePointer<Int32>
+private typealias R = UnsafeMutableRawPointer
+private typealias F = UnsafeMutableRawPointer
+private typealias K = UnsafeRawPointer
+private typealias C = UnsafeMutableRawPointer
+private typealias V = UnsafeMutableRawPointer
+private typealias T = UnsafeRawPointer
+
+/// Where the instructions of a build without optimization go on.
+struct JSResumePoint {
+    var pc: UnsafePointer<Int32>?
+    var registers: UnsafeMutableRawPointer?
+    var frame: JSFramePointer?
+    var constants: UnsafeRawPointer?
+    var readCaches: UnsafeMutableRawPointer?
+    var variables: UnsafeMutableRawPointer?
+}
+
+extension JSInterpreter {
+    /// Runs the `JSBytecode` of a frame, and of the frames that it calls, until the function returns.
+    /// The value is in the register that the frame names then. An error that none of these functions
+    /// handles has ended all of them when it is thrown.
+    @inline(never)
+    func execute(_ entry: JSFramePointer) throws {
+        let state = executionState
+        state.pointee.interpreter = Unmanaged.passUnretained(self)
+        state.pointee.globalObject = Unmanaged.passUnretained(globalObject)
+        state.pointee.handlers = jsHandlers
+        let (registers, constants, readCaches, variables, pc) = parts(of: entry)
+        #if DEBUG
+            var point = JSResumePoint(
+                pc: pc,
+                registers: registers,
+                frame: entry,
+                constants: constants,
+                readCaches: readCaches,
+                variables: variables
+            )
+            while let pc = point.pc {
+                state.pointee.resume.pc = nil
+                let handler = jsHandlers[Int(UInt8(truncatingIfNeeded: pc.pointee))]
+                handler(
+                    UnsafeMutableRawPointer(state),
+                    pc,
+                    point.registers.unsafelyUnwrapped,
+                    UnsafeMutableRawPointer(point.frame.unsafelyUnwrapped),
+                    point.constants.unsafelyUnwrapped,
+                    point.readCaches.unsafelyUnwrapped,
+                    point.variables.unsafelyUnwrapped,
+                    UnsafeRawPointer(jsHandlers)
+                )
+                point = state.pointee.resume
+            }
+        #else
+            next(
+                UnsafeMutableRawPointer(state),
+                pc,
+                registers,
+                UnsafeMutableRawPointer(entry),
+                constants,
+                readCaches,
+                variables,
+                UnsafeRawPointer(jsHandlers)
+            )
+        #endif
+        if let failure = state.pointee.failure {
+            state.pointee.failure = nil
+            throw failure
+        }
+    }
+
+    /// Carries out one instruction with the functions that handle every case of it. Returns the frame
+    /// and the instruction to go on with, or no frame when the function that `execute` started has
+    /// returned.
+    @inline(__always)
+    fileprivate func perform(_ pc: UnsafePointer<Int32>, _ frame: JSFramePointer) throws -> (
+        JSFramePointer?, UnsafePointer<Int32>
+    ) {
+        // `JSBytecode.defect` accepts no other byte, and the operands of each case are the ones that
+        // `JSOpcode.format` lists.
+        let opcode = unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self)
+        var length = 0
+        switch opcode {
+        // MARK: Moves
+        case .loadConstant:
+            register(1, frame, pc).store(rightOperand(2, isNumber: true, frame, pc).pointee)
+            length = 3
+        case .loadUndefined:
+            register(1, frame, pc).store(.undefined)
+            length = 2
+        case .loadNull:
+            register(1, frame, pc).store(.null)
+            length = 2
+        case .loadTrue:
+            register(1, frame, pc).store(.boolean(true))
+            length = 2
+        case .loadFalse:
+            register(1, frame, pc).store(.boolean(false))
+            length = 2
+        case .move:
+            register(1, frame, pc).store(register(2, frame, pc).pointee)
+            length = 3
+        case .throwUninitialized, .throwConstantAssignment: try throwNameError(frame, pc)
+
+        // MARK: Operators
+        case .add, .subtract, .multiply, .divide, .remainder, .bitwiseAnd, .bitwiseOr, .bitwiseXor,
+            .leftShift,
+            .rightShift, .unsignedRightShift, .power, .instanceOf, .isIn, .addNumber, .subtractNumber,
+            .multiplyNumber, .divideNumber, .remainderNumber, .bitwiseAndNumber, .bitwiseOrNumber,
+            .bitwiseXorNumber, .leftShiftNumber, .rightShiftNumber, .unsignedRightShiftNumber, .looselyEqual,
+            .looselyNotEqual:
+            try applyBinary(frame, pc)
+            length = 4
+        case .negate, .bitwiseNot, .typeOf, .toNumber, .toNumeric:
+            try applyUnary(frame, pc)
+            length = 3
+        case .not:
+            register(1, frame, pc).store(.boolean(!JSInterpreter.toBoolean(register(2, frame, pc).pointee)))
+            length = 3
+        case .increment, .decrement:
+            try updateRegister(frame, pc)
+            length = 2
+        case .postIncrement, .postDecrement:
+            try updateRegister(frame, pc)
+            length = 3
+        case .less, .greater, .lessOrEqual, .greaterOrEqual:
+            register(1, frame, pc).store(.boolean(try compareValues(frame, pc)))
+            length = 4
+        case .strictlyEqual, .strictlyNotEqual:
+            let isEqual = JSInterpreter.isStrictlyEqual(
+                register(2, frame, pc).pointee,
+                register(3, frame, pc).pointee
+            )
+            register(1, frame, pc).store(.boolean(isEqual == (opcode == .strictlyEqual)))
+            length = 4
+
+        // MARK: Branches
+        case .jump: length = Int(pc[1])
+        case .jumpIfTrue, .jumpIfFalse:
+            let isTrue = JSInterpreter.toBoolean(register(1, frame, pc).pointee)
+            length = isTrue == (opcode == .jumpIfTrue) ? Int(pc[2]) : 3
+        case .jumpIfNullish, .jumpIfNotNullish:
+            let isNullish = JSInterpreter.isNullish(register(1, frame, pc).pointee)
+            length = isNullish == (opcode == .jumpIfNullish) ? Int(pc[2]) : 3
+        case .jumpIfLess, .jumpIfGreater, .jumpIfLessOrEqual, .jumpIfGreaterOrEqual, .jumpIfLessNumber,
+            .jumpIfGreaterNumber, .jumpIfLessOrEqualNumber, .jumpIfGreaterOrEqualNumber:
+            length = try compareValues(frame, pc) ? Int(pc[3]) : 4
+        case .jumpIfNotLess, .jumpIfNotGreater, .jumpIfNotLessOrEqual, .jumpIfNotGreaterOrEqual,
+            .jumpIfNotLessNumber, .jumpIfNotGreaterNumber, .jumpIfNotLessOrEqualNumber,
+            .jumpIfNotGreaterOrEqualNumber:
+            length = try compareValues(frame, pc) ? 4 : Int(pc[3])
+        case .jumpIfStrictlyEqual, .jumpIfStrictlyNotEqual:
+            let isEqual = JSInterpreter.isStrictlyEqual(
+                register(1, frame, pc).pointee,
+                register(2, frame, pc).pointee
+            )
+            length = isEqual == (opcode == .jumpIfStrictlyEqual) ? Int(pc[3]) : 4
+        case .jumpIfStrictlyEqualNumber, .jumpIfStrictlyNotEqualNumber:
+            let isEqual = JSInterpreter.isStrictlyEqual(
+                register(1, frame, pc).pointee,
+                rightOperand(2, isNumber: true, frame, pc).pointee
+            )
+            length = isEqual == (opcode == .jumpIfStrictlyEqualNumber) ? Int(pc[3]) : 4
+        case .jumpIfNotUndefined:
+            if case .undefined = register(1, frame, pc).pointee { length = 3 } else { length = Int(pc[2]) }
+        case .switchInteger, .switchNumber:
+            length = pc.switchDistance(
+                register(1, frame, pc),
+                UnsafePointer(bytecode(of: frame).jumpTables.start)
+            )
+        case .loop:
+            try chargeLoop(frame, pc)
+            length = Int(pc[1])
+
+        // MARK: Variables
+        case .getVariable:
+            try getVariable(frame, pc)
+            length = 3
+        case .typeOfVariable:
+            try typeOfVariable(frame, pc)
+            length = 3
+        case .setVariable:
+            try setVariable(frame, pc)
+            length = 3
+        case .resolveVariable:
+            try resolveVariable(frame, pc)
+            length = 3
+        case .resolveAndGetVariable:
+            try resolveAndGetVariable(frame, pc)
+            length = 4
+        case .setResolvedVariable:
+            try setResolvedVariable(frame, pc)
+            length = 4
+        case .initializeVariable:
+            try initializeVariable(frame, pc)
+            length = 3
+        case .incrementVariable, .postIncrementVariable, .decrementVariable, .postDecrementVariable:
+            try updateVariable(frame, pc)
+            length = 3
+        case .hoistFunction:
+            try hoistFunction(frame, pc)
+            length = 3
+        case .getOuterThis:
+            try getOuterThis(frame, pc)
+            length = 2
+
+        // MARK: Environment records
+        case .pushScope:
+            try pushScope(frame, pc)
+            length = 2
+        case .popScope:
+            try popScope(frame)
+            length = 1
+        case .copyScope:
+            try copyScope(frame)
+            length = 1
+
+        // MARK: Members
+        case .getNamed:
+            try getNamed(frame, pc)
+            length = 5
+        case .getLength:
+            try getLength(frame, pc)
+            length = 5
+        case .setNamed:
+            try setNamed(frame, pc)
+            length = 5
+        case .getElement:
+            try getElement(frame, pc)
+            length = 4
+        case .setElement:
+            try setElement(frame, pc)
+            length = 4
+        case .getPrivate, .setPrivate:
+            try accessPrivate(frame, pc)
+            length = 4
+        case .deleteMember:
+            try deleteMember(frame, pc)
+            length = 4
+        case .toPropertyKey:
+            try convertPropertyKey(frame, pc)
+            length = 4
+
+        // MARK: Literals
+        case .newArray:
+            try newArray(frame, pc)
+            length = 4
+        case .appendElements:
+            try appendElements(frame, pc)
+            length = 4
+        case .appendSpread:
+            try appendSpread(frame, pc)
+            length = 3
+        case .appendHoles:
+            try appendHoles(frame, pc)
+            length = 3
+        case .newObject:
+            try newObject(frame, pc)
+            length = 3
+        case .newObjectFromPlan:
+            try newObjectFromPlan(frame, pc)
+            length = 5
+        case .defineProperty:
+            try defineProperty(frame, pc)
+            length = 4
+        case .defineComputedProperty:
+            try defineProperty(frame, pc)
+            length = 5
+        case .newFunction:
+            try newFunction(frame, pc)
+            length = 3
+        case .newRegExp:
+            try newRegExp(frame, pc)
+            length = 3
+        case .appendSubstitution:
+            try appendSubstitution(frame, pc)
+            length = 4
+        case .evaluate:
+            try evaluate(frame, pc)
+            length = 3
+
+        // MARK: Calls
+        // Each of these functions returns the frame to go on in, with its next instruction.
+        case .call: return started(try call(frame, pc))
+        case .callMethod: return started(try callMethod(frame, pc))
+        case .callWithSpread: return started(try callWithSpread(frame, pc))
+        case .applyElements, .applyElementsTo: return started(try applyElements(frame, pc))
+        case .construct, .constructWithSpread: return started(try construct(frame, pc))
+        case .matchPattern: length = try matchPattern(frame, pc) ? Int(pc[5]) : 6
+        case .evaluateCallee:
+            try evaluateCallee(frame, pc)
+            length = 4
+
+        // MARK: Iteration and patterns
+        case .getIterator:
+            try getIterator(frame, pc)
+            length = 3
+        case .iteratorNext: length = try iteratorNext(frame, pc) ? 4 : Int(pc[3])
+        case .iteratorValue:
+            try iteratorValue(frame, pc)
+            length = 3
+        case .iteratorRest:
+            try iteratorRest(frame, pc)
+            length = 3
+        case .iteratorClose:
+            try iteratorClose(frame, pc)
+            length = 2
+        case .forInStart:
+            try forInStart(frame, pc)
+            length = 3
+        case .forInNext: length = try forInNext(frame, pc) ? 4 : Int(pc[3])
+        case .requireObject:
+            try requireObject(frame, pc)
+            length = 3
+        case .restObject:
+            try restObject(frame, pc)
+            length = 5
+
+        // MARK: Completion
+        case .return:
+            guard let caller = try leave(frame, pc) else { return (nil, pc) }
+            return started(caller)
+        case .throw:
+            guard let handling = raise(frame, pc) else { return (nil, pc) }
+            return started(handling)
+        case .endFinally:
+            try endFinally(frame, pc)
+            length = 2
+        }
+        return (frame, pc + length)
+    }
+
+    @inline(__always)
+    private func started(_ frame: JSFramePointer) -> (JSFramePointer?, UnsafePointer<Int32>) {
+        (frame, frame.pointee.instruction.unsafelyUnwrapped)
+    }
+}
+
+/// What the instructions use of a frame: the registers, the tables of its code and the next instruction.
+@inline(__always)
+private func parts(of frame: JSFramePointer) -> (R, K, C, V, PC) {
+    // The function in the first register of the window keeps the code.
+    frame.pointee.code._withUnsafeGuaranteedRef { code in
+        let code = unsafeDowncast(code, to: JSBytecode.self)
+        return (
+            UnsafeMutableRawPointer(frame.pointee.registers), UnsafeRawPointer(code.constants),
+            UnsafeMutableRawPointer(code.readCaches.start), UnsafeMutableRawPointer(code.variables.start),
+            frame.pointee.instruction.unsafelyUnwrapped
+        )
+    }
+}
+
+/// The write caches of the code that a frame runs. Few instructions use them, so they are not passed on.
+@inline(__always)
+private func writeCaches(of frame: JSFramePointer) -> UnsafeMutableRawPointer {
+    frame.pointee.code._withUnsafeGuaranteedRef {
+        UnsafeMutableRawPointer(unsafeDowncast($0, to: JSBytecode.self).writeCaches.start)
+    }
+}
+
+// MARK: From one instruction to the next
+
+/// Goes on with the instruction at `pc`.
+@_transparent
+private func next(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    #if DEBUG
+        state(s).pointee.resume = JSResumePoint(
+            pc: pc,
+            registers: r,
+            frame: frame(f),
+            constants: k,
+            readCaches: c,
+            variables: v
+        )
+    #else
+        let handler = t.assumingMemoryBound(to: JSHandler.self)[Int(UInt8(truncatingIfNeeded: pc.pointee))]
+        handler(s, pc, r, f, k, c, v, t)
+    #endif
+}
+
+/// Goes on at `pc` in a frame, with everything else read from the frame and the state again. A function
+/// that makes a call uses this, so that it keeps little across the call.
+@inline(__always)
+private func resume(_ s: S, _ pc: PC, _ frame: JSFramePointer) {
+    let (registers, constants, readCaches, variables, _) = parts(of: frame)
+    next(
+        s,
+        pc,
+        registers,
+        UnsafeMutableRawPointer(frame),
+        constants,
+        readCaches,
+        variables,
+        UnsafeRawPointer(state(s).pointee.handlers.unsafelyUnwrapped)
+    )
+}
+
+/// Carries out the instruction at `pc` in the general way and goes on behind it.
+@inline(never)
+private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
+    var target: JSFramePointer?
+    var next = pc
+    do {
+        (target, next) = try interpreter._withUnsafeGuaranteedRef { try $0.perform(pc, frame(f)) }
+    } catch {
+        target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame(f), pc) }
+        if let target { next = target.pointee.instruction.unsafelyUnwrapped }
+    }
+    // Without a frame, the function that `execute` started has returned or failed.
+    guard let target else { return }
+    resume(s, next, target)
+}
+
+/// The general case of the instructions that reach it most, for values that are strings or for objects
+/// that are no arrays. It keeps less across the call than `runSlowly` does. It is one function for all
+/// of them, because the compiler merges functions that differ only in what they call, and the merged
+/// one is no longer reached with a jump.
+@inline(never)
+private func runFrequentSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
+    var target: JSFramePointer? = frame(f)
+    var next = pc
+    do {
+        next =
+            pc
+            + (try interpreter._withUnsafeGuaranteedRef { interpreter in
+                switch unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self) {
+                case .getNamed:
+                    try interpreter.getNamed(frame(f), pc)
+                    return 5
+                case .getLength:
+                    try interpreter.getLength(frame(f), pc)
+                    return 5
+                case .setNamed:
+                    try interpreter.setNamed(frame(f), pc)
+                    return 5
+                case .getElement:
+                    try interpreter.getElement(frame(f), pc)
+                    return 4
+                case .setElement:
+                    try interpreter.setElement(frame(f), pc)
+                    return 4
+                case .getVariable:
+                    try interpreter.getVariable(frame(f), pc)
+                    return 3
+                case .setVariable:
+                    try interpreter.setVariable(frame(f), pc)
+                    return 3
+                default:
+                    try interpreter.applyBinary(frame(f), pc)
+                    return 4
+                }
+            })
+    } catch {
+        target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame(f), pc) }
+        if let target { next = target.pointee.instruction.unsafelyUnwrapped }
+    }
+    guard let target else { return }
+    resume(s, next, target)
+}
+
+/// Carries out the call at `pc` with the direct body of its function, and charges the steps of a call.
+/// Returns false, with nothing done, if the body does not take the call or a step has to do more.
+///
+/// The call through a pointer is here and not in the function of an instruction, where only the next
+/// instruction is reached through one.
+@inline(never)
+private func callDirectly(
+    _ direct: JSDirectBody,
+    _ state: UnsafeMutablePointer<JSInterpreter.ExecutionState>,
+    _ pc: PC,
+    _ r: R
+) -> Bool {
+    let window = pc.register(2, r)
+    let result = pc.register(1, r)
+    let remaining = state.pointee.stepsRemaining
+    let isMethod = UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.callMethod.rawValue
+    // The body stores over plain data only, and a call that is none of a method has no receiver.
+    guard remaining & 63 >= 2, result.isPlain, isMethod || (window + 1).isPlain else { return false }
+    if !isMethod { (window + 1).setUndefined() }
+    let arguments = UnsafeRawPointer(window - JSBytecode.functionRegister)
+    guard direct(arguments, Int(pc[3]), result, state.pointee.interpreter.unsafelyUnwrapped.toOpaque()) else {
+        return false
+    }
+    state.pointee.stepsRemaining = remaining &- 2
+    return true
+}
+
+/// The general case of a call.
+@inline(never)
+private func runCallSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    // A built-in that takes its arguments where they are needs no frame, no list and no way to fail.
+    let window = pc.register(2, r)
+    if window.isObject, let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
+        callDirectly(direct, state(s), pc, r)
+    {
+        return next(s, pc + JSBytecode.callLength, r, f, k, c, v, t)
+    }
+    let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
+    var target: JSFramePointer?
+    do {
+        target = try interpreter._withUnsafeGuaranteedRef { interpreter in
+            if UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.callMethod.rawValue {
+                return try interpreter.callMethod(frame(f), pc)
+            }
+            return try interpreter.call(frame(f), pc)
+        }
+    } catch {
+        target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame(f), pc) }
+    }
+    // The frame says where it goes on: in the function that the call has entered, behind a call that
+    // is complete, or at a handler.
+    guard let target else { return }
+    resume(s, target.pointee.instruction.unsafelyUnwrapped, target)
+}
+
+/// Ends the value in the register that the instruction at `pc` writes, and carries the instruction out
+/// again. The instructions that compute plain data from plain data come here when their register
+/// holds a string or an object, which is then none of their operands.
+@inline(never)
+private func runClearingTarget(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    pc.register(1, r).clear()
+    resume(s, pc, frame(f))
+}
+
+/// Copies a value that is not plain, or over one that is not, and goes on at `pc`.
+@inline(never)
+private func runCopy(
+    _ s: S,
+    _ pc: PC,
+    _ f: F,
+    _ target: UnsafeMutablePointer<JSValue>,
+    _ source: UnsafePointer<JSValue>
+) {
+    if target.words.pointee.isSame(as: source.words.pointee) {
+        // The value is in place with its references, as the function and the receiver of a call in a
+        // loop are.
+    } else if source.isPlain || source.isObject, target.isPlain || target.isObject {
+        // Objects are the values that are copied most after numbers.
+        if source.isObject { _ = source.knownObject.retain() }
+        if target.isObject {
+            let old = target.knownObject
+            target.words.pointee = source.words.pointee
+            old.release()
+        } else {
+            target.words.pointee = source.words.pointee
+        }
+    } else {
+        target.store(source.pointee)
+    }
+    resume(s, pc, frame(f))
+}
+
+/// Copies an object over plain data and goes on at `pc`. A function that reads an object of the code
+/// around it does this for each read.
+@inline(never)
+private func runCopyObject(
+    _ s: S,
+    _ pc: PC,
+    _ f: F,
+    _ target: UnsafeMutablePointer<JSValue>,
+    _ source: UnsafePointer<JSValue>
+) {
+    _ = source.knownObject.retain()
+    target.words.pointee = source.words.pointee
+    resume(s, pc, frame(f))
+}
+
+/// Copies plain data over an object and goes on at `pc`. The value that an instruction computes from an
+/// object often takes the register of the object.
+@inline(never)
+private func runCopyOverObject(
+    _ s: S,
+    _ pc: PC,
+    _ f: F,
+    _ target: UnsafeMutablePointer<JSValue>,
+    _ source: UnsafePointer<JSValue>
+) {
+    let old = target.knownObject
+    target.words.pointee = source.words.pointee
+    old.release()
+    resume(s, pc, frame(f))
+}
+
+/// Copies a value and goes on at `pc`.
+@inline(__always)
+private func copy(
+    _ source: UnsafePointer<JSValue>,
+    to target: UnsafeMutablePointer<JSValue>,
+    _ s: S,
+    _ pc: PC,
+    _ r: R,
+    _ f: F,
+    _ k: K,
+    _ c: C,
+    _ v: V,
+    _ t: T
+) {
+    if target.isPlain {
+        if source.isPlain {
+            target.words.pointee = source.words.pointee
+            return next(s, pc, r, f, k, c, v, t)
+        }
+        if source.isObject { return runCopyObject(s, pc, f, target, source) }
+    } else if target.isObject {
+        // The function of a call in a loop is in place with its reference from the last time.
+        if source.isObject, target.words.pointee.payload.bitPattern == source.words.pointee.payload.bitPattern
+        {
+            return next(s, pc, r, f, k, c, v, t)
+        }
+        if source.isPlain { return runCopyOverObject(s, pc, f, target, source) }
+    }
+    return runCopy(s, pc, f, target, source)
+}
+
+// MARK: Moves
+
+@inline(__always)
+private func runLoadConstant(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    copy(pc.constant(2, k), to: pc.register(1, r), s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runLoadUndefined(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let target = pc.register(1, r)
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    target.setUndefined()
+    next(s, pc + 2, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runLoadNull(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let target = pc.register(1, r)
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    target.setNull()
+    next(s, pc + 2, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runLoadTrue(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let target = pc.register(1, r)
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    target.setBoolean(true)
+    next(s, pc + 2, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runLoadFalse(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let target = pc.register(1, r)
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    target.setBoolean(false)
+    next(s, pc + 2, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runMove(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    copy(UnsafePointer(pc.register(2, r)), to: pc.register(1, r), s, pc + 3, r, f, k, c, v, t)
+}
+
+// MARK: Operators
+
+/// An operator on two numbers in registers.
+@inline(__always)
+private func combine(
+    _ operation: JSNumericOperation,
+    _ s: S,
+    _ pc: PC,
+    _ r: R,
+    _ f: F,
+    _ k: K,
+    _ c: C,
+    _ v: V,
+    _ t: T
+) {
+    let left = pc.register(2, r)
+    let right = pc.register(3, r)
+    let target = pc.register(1, r)
+    guard left.isNumber, right.isNumber else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    target.setNumber(operation.apply(left.number, right.number))
+    next(s, pc + 4, r, f, k, c, v, t)
+}
+
+/// The same with a number constant on the right.
+@inline(__always)
+private func combineNumber(
+    _ operation: JSNumericOperation,
+    _ s: S,
+    _ pc: PC,
+    _ r: R,
+    _ f: F,
+    _ k: K,
+    _ c: C,
+    _ v: V,
+    _ t: T
+) {
+    let left = pc.register(2, r)
+    let target = pc.register(1, r)
+    guard left.isNumber else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    target.setNumber(operation.apply(left.number, pc.constant(3, k).number))
+    next(s, pc + 4, r, f, k, c, v, t)
+}
+
+/// A remainder of positive integers. The exact remainder of other numbers needs a call.
+@inline(__always)
+private func remainder(
+    _ right: UnsafePointer<JSValue>,
+    _ s: S,
+    _ pc: PC,
+    _ r: R,
+    _ f: F,
+    _ k: K,
+    _ c: C,
+    _ v: V,
+    _ t: T
+) {
+    let left = pc.register(2, r)
+    let target = pc.register(1, r)
+    guard left.isNumber, right.isNumber else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    let dividend = JSNumber.toInt32(left.number)
+    let divisor = JSNumber.toInt32(right.number)
+    guard dividend > 0, divisor > 0, Double(dividend) == left.number, Double(divisor) == right.number else {
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    }
+    target.setNumber(Double(UInt32(bitPattern: dividend) % UInt32(bitPattern: divisor)))
+    next(s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runAdd(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combine(.add, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runAddNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combineNumber(.add, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runSubtract(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combine(.subtract, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runSubtractNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combineNumber(.subtract, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runMultiply(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combine(.multiply, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runMultiplyNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combineNumber(.multiply, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runDivide(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combine(.divide, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runDivideNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combineNumber(.divide, s, pc, r, f, k, c, v, t)
+}
+
+private func runBitwiseAnd(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combine(.bitwiseAnd, s, pc, r, f, k, c, v, t)
+}
+
+private func runBitwiseAndNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combineNumber(.bitwiseAnd, s, pc, r, f, k, c, v, t)
+}
+
+private func runBitwiseOr(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combine(.bitwiseOr, s, pc, r, f, k, c, v, t)
+}
+
+private func runBitwiseOrNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combineNumber(.bitwiseOr, s, pc, r, f, k, c, v, t)
+}
+
+private func runBitwiseXor(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combine(.bitwiseXor, s, pc, r, f, k, c, v, t)
+}
+
+private func runBitwiseXorNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combineNumber(.bitwiseXor, s, pc, r, f, k, c, v, t)
+}
+
+private func runLeftShift(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combine(.leftShift, s, pc, r, f, k, c, v, t)
+}
+
+private func runLeftShiftNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combineNumber(.leftShift, s, pc, r, f, k, c, v, t)
+}
+
+private func runRightShift(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combine(.rightShift, s, pc, r, f, k, c, v, t)
+}
+
+private func runRightShiftNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combineNumber(.rightShift, s, pc, r, f, k, c, v, t)
+}
+
+private func runUnsignedRightShift(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combine(.unsignedRightShift, s, pc, r, f, k, c, v, t)
+}
+
+private func runUnsignedRightShiftNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    combineNumber(.unsignedRightShift, s, pc, r, f, k, c, v, t)
+}
+
+private func runRemainder(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    remainder(UnsafePointer(pc.register(3, r)), s, pc, r, f, k, c, v, t)
+}
+
+private func runRemainderNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    remainder(pc.constant(3, k), s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runNegate(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let operand = pc.register(2, r)
+    let target = pc.register(1, r)
+    guard operand.isNumber else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    target.setNumber(-operand.number)
+    next(s, pc + 3, r, f, k, c, v, t)
+}
+
+private func runBitwiseNot(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let operand = pc.register(2, r)
+    let target = pc.register(1, r)
+    guard operand.isNumber else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    target.setNumber(Double(~JSNumber.toInt32(operand.number)))
+    next(s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runToNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let operand = pc.register(2, r)
+    let target = pc.register(1, r)
+    guard operand.isNumber else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    target.setNumber(operand.number)
+    next(s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runNot(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let target = pc.register(1, r)
+    guard let truth = pc.register(2, r).plainTruth else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    target.setBoolean(!truth)
+    next(s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runIncrement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let target = pc.register(1, r)
+    guard target.isNumber else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    target.words.pointee.payload = target.number + 1
+    next(s, pc + 2, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runPostIncrement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let operand = pc.register(2, r)
+    let target = pc.register(1, r)
+    guard operand.isNumber else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    let number = operand.number
+    operand.words.pointee.payload = number + 1
+    target.setNumber(number)
+    next(s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runDecrement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let target = pc.register(1, r)
+    guard target.isNumber else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    target.words.pointee.payload = target.number - 1
+    next(s, pc + 2, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runPostDecrement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let operand = pc.register(2, r)
+    let target = pc.register(1, r)
+    guard operand.isNumber else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    let number = operand.number
+    operand.words.pointee.payload = number - 1
+    target.setNumber(number)
+    next(s, pc + 3, r, f, k, c, v, t)
+}
+
+// MARK: Comparison
+
+@inline(__always)
+private func compare(
+    _ comparison: JSNumericComparison,
+    _ s: S,
+    _ pc: PC,
+    _ r: R,
+    _ f: F,
+    _ k: K,
+    _ c: C,
+    _ v: V,
+    _ t: T
+) {
+    let left = pc.register(2, r)
+    let right = pc.register(3, r)
+    let target = pc.register(1, r)
+    guard left.isNumber, right.isNumber else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    target.setBoolean(comparison.compare(left.number, right.number))
+    next(s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func equate(
+    isNegated: Bool,
+    _ s: S,
+    _ pc: PC,
+    _ r: R,
+    _ f: F,
+    _ k: K,
+    _ c: C,
+    _ v: V,
+    _ t: T
+) {
+    let left = pc.register(2, r)
+    let right = pc.register(3, r)
+    let target = pc.register(1, r)
+    guard left.isNumber, right.isNumber else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    target.setBoolean((left.number == right.number) != isNegated)
+    next(s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runLess(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    compare(.less, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runGreater(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    compare(.greater, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runLessOrEqual(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    compare(.lessOrEqual, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runGreaterOrEqual(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    compare(.greaterOrEqual, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runStrictlyEqual(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    equate(isNegated: false, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runStrictlyNotEqual(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    equate(isNegated: true, s, pc, r, f, k, c, v, t)
+}
+
+// MARK: Branches
+
+// A negated branch negates the result and never the operator, because no comparison holds for NaN.
+
+@inline(__always)
+private func branch(
+    _ comparison: JSNumericComparison,
+    isNegated: Bool,
+    _ s: S,
+    _ pc: PC,
+    _ r: R,
+    _ f: F,
+    _ k: K,
+    _ c: C,
+    _ v: V,
+    _ t: T
+) {
+    let left = pc.register(1, r)
+    let right = pc.register(2, r)
+    guard left.isNumber, right.isNumber else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    let jumps = comparison.compare(left.number, right.number) != isNegated
+    next(s, pc + (jumps ? Int(pc[3]) : 4), r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func branchNumber(
+    _ comparison: JSNumericComparison,
+    isNegated: Bool,
+    _ s: S,
+    _ pc: PC,
+    _ r: R,
+    _ f: F,
+    _ k: K,
+    _ c: C,
+    _ v: V,
+    _ t: T
+) {
+    let left = pc.register(1, r)
+    guard left.isNumber else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    let jumps = comparison.compare(left.number, pc.constant(2, k).number) != isNegated
+    next(s, pc + (jumps ? Int(pc[3]) : 4), r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func branchEqual(
+    _ right: UnsafePointer<JSValue>,
+    isNegated: Bool,
+    _ s: S,
+    _ pc: PC,
+    _ r: R,
+    _ f: F,
+    _ k: K,
+    _ c: C,
+    _ v: V,
+    _ t: T
+) {
+    let left = pc.register(1, r)
+    guard left.isNumber, right.isNumber else { return runEqualSlowly(s, pc, r, f, k, c, v, t) }
+    let jumps = (left.number == right.number) != isNegated
+    next(s, pc + (jumps ? Int(pc[3]) : 4), r, f, k, c, v, t)
+}
+
+/// The branches on strict equality for values that are not two numbers, which are strings in most
+/// code. The comparison runs nothing of a script and cannot fail.
+@inline(never)
+private func runEqualSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let opcode = unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self)
+    let hasConstant = opcode == .jumpIfStrictlyEqualNumber || opcode == .jumpIfStrictlyNotEqualNumber
+    let right = hasConstant ? pc.constant(2, k) : UnsafePointer(pc.register(2, r))
+    let isEqual = JSInterpreter.isStrictlyEqual(pc.register(1, r).pointee, right.pointee)
+    let jumps = isEqual == (opcode == .jumpIfStrictlyEqual || opcode == .jumpIfStrictlyEqualNumber)
+    next(s, pc + (jumps ? Int(pc[3]) : 4), r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func branchTruth(
+    isNegated: Bool,
+    _ s: S,
+    _ pc: PC,
+    _ r: R,
+    _ f: F,
+    _ k: K,
+    _ c: C,
+    _ v: V,
+    _ t: T
+) {
+    guard let truth = pc.register(1, r).plainTruth else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    next(s, pc + (truth != isNegated ? Int(pc[2]) : 3), r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJump(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    next(s, pc + Int(pc[1]), r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfTrue(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branchTruth(isNegated: false, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfFalse(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branchTruth(isNegated: true, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfNullish(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    next(s, pc + (pc.register(1, r).isNullish ? Int(pc[2]) : 3), r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfNotNullish(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    next(s, pc + (pc.register(1, r).isNullish ? 3 : Int(pc[2])), r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfLess(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branch(.less, isNegated: false, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfNotLess(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branch(.less, isNegated: true, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfLessNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branchNumber(.less, isNegated: false, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfNotLessNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branchNumber(.less, isNegated: true, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfGreater(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branch(.greater, isNegated: false, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfNotGreater(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branch(.greater, isNegated: true, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfGreaterNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branchNumber(.greater, isNegated: false, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfNotGreaterNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branchNumber(.greater, isNegated: true, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfLessOrEqual(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branch(.lessOrEqual, isNegated: false, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfNotLessOrEqual(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branch(.lessOrEqual, isNegated: true, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfLessOrEqualNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branchNumber(.lessOrEqual, isNegated: false, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfNotLessOrEqualNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branchNumber(.lessOrEqual, isNegated: true, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfGreaterOrEqual(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branch(.greaterOrEqual, isNegated: false, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfNotGreaterOrEqual(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branch(.greaterOrEqual, isNegated: true, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfGreaterOrEqualNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branchNumber(.greaterOrEqual, isNegated: false, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfNotGreaterOrEqualNumber(
+    _ s: S,
+    _ pc: PC,
+    _ r: R,
+    _ f: F,
+    _ k: K,
+    _ c: C,
+    _ v: V,
+    _ t: T
+) { branchNumber(.greaterOrEqual, isNegated: true, s, pc, r, f, k, c, v, t) }
+
+@inline(__always)
+private func runJumpIfStrictlyEqual(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branchEqual(UnsafePointer(pc.register(2, r)), isNegated: false, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfStrictlyNotEqual(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branchEqual(UnsafePointer(pc.register(2, r)), isNegated: true, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfStrictlyEqualNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    branchEqual(pc.constant(2, k), isNegated: false, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runJumpIfStrictlyNotEqualNumber(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T)
+{ branchEqual(pc.constant(2, k), isNegated: true, s, pc, r, f, k, c, v, t) }
+
+@inline(__always)
+private func runJumpIfNotUndefined(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    next(s, pc + (pc.register(1, r).isUndefined ? 3 : Int(pc[2])), r, f, k, c, v, t)
+}
+
+// The conversion to an integer keeps this one out of the function that the table holds.
+private func runSwitch(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let tables = frame(f).pointee.code._withUnsafeGuaranteedRef {
+        UnsafePointer(unsafeDowncast($0, to: JSBytecode.self).jumpTables.start)
+    }
+    next(s, pc + pc.switchDistance(pc.register(1, r), tables), r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runLoop(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let remaining = state(s).pointee.stepsRemaining
+    let steps = Int(pc[2])
+    // Otherwise the charge reaches the next poll or the end of the budget.
+    guard remaining & 63 >= steps else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    state(s).pointee.stepsRemaining = remaining &- steps
+    next(s, pc + Int(pc[1]), r, f, k, c, v, t)
+}
+
+// MARK: Variables
+
+@inline(__always)
+private func runGetVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let cache = pc.environmentCache(2, v)
+    guard let binding = cache.fixedBinding(from: frame(f)), binding.isReadable else {
+        guard let value = cache.globalStorage(from: frame(f), state(s)) else {
+            return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+        }
+        return copy(value, to: pc.register(1, r), s, pc + 3, r, f, k, c, v, t)
+    }
+    copy(UnsafePointer(binding.valueStorage), to: pc.register(1, r), s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runSetVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let cache = pc.environmentCache(1, v)
+    guard let binding = cache.fixedBinding(from: frame(f)), binding.isWritable else {
+        // A store of plain data over plain data in the global object counts no reference and registers
+        // nothing.
+        let source = pc.register(2, r)
+        guard source.isPlain, let target = cache.globalWriteStorage(from: frame(f), state(s)), target.isPlain
+        else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+        target.words.pointee = source.words.pointee
+        return next(s, pc + 3, r, f, k, c, v, t)
+    }
+    copy(UnsafePointer(pc.register(2, r)), to: binding.valueStorage, s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runResolveVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let target = pc.register(1, r)
+    let cache = pc.environmentCache(2, v)
+    guard let binding = cache.fixedBinding(from: frame(f)), binding.isReadable else {
+        // A data property of the global object itself is the reference `true`.
+        guard cache.globalStorage(from: frame(f), state(s)) != nil else {
+            return runSlowly(s, pc, r, f, k, c, v, t)
+        }
+        guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+        target.setBoolean(true)
+        return next(s, pc + 3, r, f, k, c, v, t)
+    }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    target.setNull()
+    next(s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runResolveAndGetVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let reference = pc.register(2, r)
+    let cache = pc.environmentCache(3, v)
+    guard reference.isPlain else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    guard let binding = cache.fixedBinding(from: frame(f)), binding.isReadable else {
+        guard let value = cache.globalStorage(from: frame(f), state(s)) else {
+            return runSlowly(s, pc, r, f, k, c, v, t)
+        }
+        reference.setBoolean(true)
+        return copy(value, to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
+    }
+    reference.setNull()
+    copy(UnsafePointer(binding.valueStorage), to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runSetResolvedVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let reference = pc.register(2, r)
+    let cache = pc.environmentCache(1, v)
+    guard reference.isNullish, let binding = cache.fixedBinding(from: frame(f)), binding.isWritable else {
+        // The reference `true` is the global object, which takes plain data over plain data here.
+        let source = pc.register(3, r)
+        guard reference.isBoolean, source.isPlain,
+            let target = cache.globalWriteStorage(from: frame(f), state(s)), target.isPlain
+        else { return runSlowly(s, pc, r, f, k, c, v, t) }
+        target.words.pointee = source.words.pointee
+        return next(s, pc + 4, r, f, k, c, v, t)
+    }
+    copy(UnsafePointer(pc.register(3, r)), to: binding.valueStorage, s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runInitializeVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    guard let binding = pc.environmentCache(1, v).fixedBinding(from: frame(f)) else {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    // Nothing reads the binding before the value is there.
+    binding.initialize()
+    copy(UnsafePointer(pc.register(2, r)), to: binding.valueStorage, s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runIncrementVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let target = pc.register(1, r)
+    let cache = pc.environmentCache(2, v)
+    guard let binding = cache.fixedBinding(from: frame(f)), binding.isWritable, binding.valueStorage.isNumber
+    else {
+        // A number that the global object holds as writable data.
+        guard let storage = cache.globalWriteStorage(from: frame(f), state(s)), storage.isNumber else {
+            return runSlowly(s, pc, r, f, k, c, v, t)
+        }
+        guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+        let number = storage.number
+        storage.words.pointee.payload = number + 1
+        target.setNumber(number + 1)
+        return next(s, pc + 3, r, f, k, c, v, t)
+    }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    let number = binding.valueStorage.number + 1
+    binding.valueStorage.words.pointee.payload = number
+    target.setNumber(number)
+    next(s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runPostIncrementVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let target = pc.register(1, r)
+    let cache = pc.environmentCache(2, v)
+    guard let binding = cache.fixedBinding(from: frame(f)), binding.isWritable, binding.valueStorage.isNumber
+    else {
+        // A number that the global object holds as writable data.
+        guard let storage = cache.globalWriteStorage(from: frame(f), state(s)), storage.isNumber else {
+            return runSlowly(s, pc, r, f, k, c, v, t)
+        }
+        guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+        let number = storage.number
+        storage.words.pointee.payload = number + 1
+        target.setNumber(number)
+        return next(s, pc + 3, r, f, k, c, v, t)
+    }
+    guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
+    let number = binding.valueStorage.number
+    binding.valueStorage.words.pointee.payload = number + 1
+    target.setNumber(number)
+    next(s, pc + 3, r, f, k, c, v, t)
+}
+
+// MARK: Members
+
+@inline(__always)
+private func runGetNamed(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(2, r)
+    guard object.isObject else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    let cache = pc.readCache(4, c)
+    if object.shapeID == cache.pointee.ownShape {
+        let source = object.cachedStorage(at: cache.pointee.ownSlot)
+        return copy(UnsafePointer(source), to: pc.register(1, r), s, pc + 5, r, f, k, c, v, t)
+    }
+    guard let source = JSReadCache.inheritedData(cache, of: object.knownObject) else {
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    }
+    copy(UnsafePointer(source), to: pc.register(1, r), s, pc + 5, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runGetLength(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(2, r)
+    let target = pc.register(1, r)
+    guard object.isObject, let length = object.arrayLength else {
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    }
+    // The register for the length often holds the array itself.
+    guard target.isPlain else { return runGetLengthOver(s, pc, r, f, k, c, v, t) }
+    target.setNumber(Double(length))
+    next(s, pc + 5, r, f, k, c, v, t)
+}
+
+/// Stores the length of an array in a register whose value has to end, which can be the array.
+@inline(never)
+private func runGetLengthOver(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let target = pc.register(1, r)
+    guard let length = pc.register(2, r).arrayLength else {
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    }
+    target.clear()
+    target.setNumber(Double(length))
+    resume(s, pc + 5, frame(f))
+}
+
+@inline(__always)
+private func runSetNamed(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(1, r)
+    let source = pc.register(3, r)
+    guard object.isObject, source.isPlain else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    let cache = pc.writeCache(4, writeCaches(of: frame(f)))
+    guard object.shapeID == cache.pointee.ownShape else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    let target = object.cachedStorage(at: cache.pointee.ownSlot)
+    // A store of plain data over plain data counts no reference and registers nothing.
+    guard target.isPlain else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    target.words.pointee = source.words.pointee
+    next(s, pc + 5, r, f, k, c, v, t)
+}
+
+private func runGetElement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(2, r)
+    let key = pc.register(3, r)
+    guard object.isObject, key.isNumber, let element = object.arrayElement(at: key.number) else {
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    }
+    copy(element, to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runSetElement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(1, r)
+    let key = pc.register(2, r)
+    guard object.isObject, key.isNumber,
+        object.storeArrayElement(at: key.number, UnsafePointer(pc.register(3, r)))
+    else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    next(s, pc + 4, r, f, k, c, v, t)
+}
+
+// MARK: Iteration and patterns
+
+/// The next element of an array that is iterated without an iterator, if it has one in its dense part
+/// and the step it costs reaches no poll. Otherwise the general function decides.
+@inline(__always)
+private func arrayStep(_ registers: UnsafeMutablePointer<JSValue>, _ s: S) -> UnsafePointer<JSValue>? {
+    let position = registers + 1
+    let remaining = state(s).pointee.stepsRemaining
+    guard position.isNumber, registers.isObject, remaining & 63 >= 1 else { return nil }
+    let index = Int(truncatingIfNeeded: position.number.bitPattern)
+    let element = registers.knownObject._withUnsafeGuaranteedRef { array -> UnsafePointer<JSValue>? in
+        index < array.elements.count ? array.elements.storage(at: index) : nil
+    }
+    guard let element else { return nil }
+    state(s).pointee.stepsRemaining = remaining &- 1
+    position.words.pointee.payload = Double(bitPattern: UInt64(truncatingIfNeeded: index &+ 1))
+    return element
+}
+
+@inline(__always)
+private func runIteratorNext(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    guard let element = arrayStep(pc.register(2, r), s) else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    copy(element, to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runIteratorValue(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    guard let element = arrayStep(pc.register(2, r), s) else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    copy(element, to: pc.register(1, r), s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runRequireObject(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    guard !pc.register(1, r).isNullish else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    next(s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runEndFinally(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let completion = pc.register(1, r)
+    guard completion.isNumber, completion.number != JSExceptionHandler.thrownCompletion else {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    next(s, pc + 2, r, f, k, c, v, t)
+}
+
+// MARK: Calls
+
+/// Enters the function in the window of a call, if that takes nothing but a frame and registers that
+/// are at hand. The receiver of a method is in place, and any other call has none.
+@inline(__always)
+private func enter(isMethod: Bool, _ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let window = pc.register(2, r)
+    guard window.isObject, let code = window.knownObject._withUnsafeGuaranteedRef({ $0.codeToEnter })
+    else { return runCallSlowly(s, pc, r, f, k, c, v, t) }
+    if isMethod {
+        guard code.isCalledPlainly || code.isCalledPlainlyOnObjects && (window + 1).isObject else {
+            return runCallSlowly(s, pc, r, f, k, c, v, t)
+        }
+    } else {
+        guard code.isCalledPlainly else { return runCallSlowly(s, pc, r, f, k, c, v, t) }
+    }
+    // The register for the receiver can hold a value that has to end first, which takes a call. The
+    // one for the value of the call keeps what it holds until the function returns: it can be the
+    // register of a name, which still has its old value if the function throws.
+    let result = pc.register(1, r)
+    guard isMethod || (window + 1).isPlain else { return runClearingWindow(s, pc, r, f, k, c, v, t) }
+    let state = state(s)
+    let count = Int(pc[3])
+    let registers = window - JSBytecode.functionRegister
+    let registerCount = code.registerCount
+    let end = registers + registerCount
+    let depth = state.pointee.callDepth
+    let remaining = state.pointee.stepsRemaining
+    let steps = code.entrySteps &+ 2
+    // A function with fewer registers than arguments has to end those behind its registers, and a
+    // charge that reaches a poll can throw.
+    guard depth < state.pointee.maximumCallDepth, count <= registerCount, remaining & 63 >= steps,
+        state.pointee.frameStack.holdsRegisters(upTo: end), let entered = state.pointee.frameStack.openFrame
+    else { return runCallSlowly(s, pc, r, f, k, c, v, t) }
+    // The registers behind the parameters start as `undefined`. Those that the caller has used before
+    // can hold a value that has to end first. The registers above have no value.
+    let top = state.pointee.frameStack.top
+    let used = top < end ? top : end
+    let parameterCount = code.parameterCount
+    var register = registers + (count < parameterCount ? count : parameterCount)
+    while register < used {
+        guard register.isPlain else { return runClearingWindow(s, pc, r, f, k, c, v, t) }
+        register.setUndefined()
+        register += 1
+    }
+    while register < end {
+        register.setUndefined()
+        register += 1
+    }
+    // Nothing can fail from here on.
+    state.pointee.stepsRemaining = remaining &- steps
+    frame(f).pointee.instruction = pc
+    if !isMethod { (window + 1).setUndefined() }
+    if top < end { state.pointee.frameStack.top = end }
+    // The window keeps the function, which keeps the closure and the code.
+    entered.start(
+        code,
+        at: code.words,
+        registers: registers,
+        scope: window.knownObject._withUnsafeGuaranteedRef { $0.closureToEnter },
+        flags: .none,
+        callerIsStrict: state.pointee.strict,
+        callerTop: top,
+        result: result,
+        caller: frame(f),
+        sourceDepth: state.pointee.sourceDepth
+    )
+    state.pointee.frameStack.enter(entered)
+    state.pointee.callDepth = depth &+ 1
+    state.pointee.strict = code.strict
+    state.pointee.frame = entered
+    let (constants, readCaches, variables, first) = code.tables
+    next(
+        s,
+        first,
+        UnsafeMutableRawPointer(registers),
+        UnsafeMutableRawPointer(entered),
+        constants,
+        readCaches,
+        variables,
+        t
+    )
+}
+
+@inline(__always)
+private func runCall(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    enter(isMethod: false, s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runCallMethod(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    enter(isMethod: true, s, pc, r, f, k, c, v, t)
+}
+
+/// Ends the values that a call found in the registers that the function starts with, and carries out
+/// the call again.
+@inline(never)
+private func runClearingWindow(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    frame(f).pointee.instruction = pc
+    let window = pc.register(2, r)
+    let isMethod = UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.callMethod.rawValue
+    if !isMethod { (window + 1).end() }
+    if window.isObject, let code = window.knownObject._withUnsafeGuaranteedRef({ $0.codeToEnter }) {
+        let count = Int(pc[3])
+        let registers = window - JSBytecode.functionRegister
+        let top = state(s).pointee.frameStack.top
+        let end = registers + code.registerCount
+        let parameterCount = code.parameterCount
+        var register = registers + (count < parameterCount ? count : parameterCount)
+        while register < end, register < top {
+            register.end()
+            register += 1
+        }
+    }
+    if isMethod { runCallMethod(s, pc, r, f, k, c, v, t) } else { runCall(s, pc, r, f, k, c, v, t) }
+}
+
+// MARK: Completion
+
+/// Ends a function without environment records and moves the value of its operand to the register that
+/// the call named. The function goes on in its caller, or ends the instructions if other code has
+/// started it.
+///
+/// The function and the receiver of a call from an instruction stay in the window, which is a part of
+/// the caller's registers. A loop that calls the same function again then finds both in place and
+/// counts no reference.
+@inline(__always)
+private func runReturn(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let frame = frame(f)
+    guard frame.pointee.scopeDepth == 0, frame.pointee.flags.rawValue == 0 else {
+        return runLeaving(s, pc, r, f, k, c, v, t)
+    }
+    let source = pc.register(1, r)
+    let result = frame.pointee.result
+    var register = frame.pointee.registers
+    let end = register + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
+    // A value that has to end takes a call.
+    guard result.isPlain else { return runLeaving(s, pc, r, f, k, c, v, t) }
+    while register < end {
+        if !register.isPlain, register != source { return runLeaving(s, pc, r, f, k, c, v, t) }
+        register += 1
+    }
+    // The value moves as plain memory. Its register lies below those of this function.
+    result.words.pointee = source.words.pointee
+    source.setUndefined()
+    let state = state(s)
+    let caller = frame.pointee.caller.unsafelyUnwrapped
+    state.pointee.frameStack.top = frame.pointee.callerTop.unsafelyUnwrapped
+    state.pointee.callDepth = state.pointee.callDepth &- 1
+    state.pointee.strict = frame.pointee.callerIsStrict
+    state.pointee.frame = caller
+    state.pointee.frameStack.leave(frame)
+    let (registers, constants, readCaches, variables, call) = parts(of: caller)
+    next(
+        s,
+        call + JSBytecode.callLength,
+        registers,
+        UnsafeMutableRawPointer(caller),
+        constants,
+        readCaches,
+        variables,
+        t
+    )
+}
+
+/// The same for a function whose registers hold values that have to end, and for one that other code
+/// has started. Every other function ends in the general way.
+@inline(never)
+private func runLeaving(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let frame = frame(f)
+    let flags = frame.pointee.flags.rawValue
+    guard frame.pointee.scopeDepth == 0, flags <= JSFrame.Flags.isEntry.rawValue else {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    let result = frame.pointee.result
+    var register = frame.pointee.registers
+    // The register for the value can hold the last reference to this function, and with it to the code.
+    let end = register + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
+    result.end()
+    result.words.pointee = pc.register(1, r).words.pointee
+    pc.register(1, r).setUndefined()
+    // Code that has started the function gives up its whole window, where the value is now.
+    if flags != 0 { (register + JSBytecode.thisRegister).end() }
+    while register < end {
+        if !register.isPlain { register.end() }
+        register += 1
+    }
+    let state = state(s)
+    let caller = frame.pointee.caller
+    state.pointee.frameStack.top = frame.pointee.callerTop.unsafelyUnwrapped
+    state.pointee.callDepth = state.pointee.callDepth &- 1
+    state.pointee.strict = frame.pointee.callerIsStrict
+    state.pointee.frame = caller
+    state.pointee.frameStack.leave(frame)
+    guard flags == 0, let caller else { return }
+    resume(s, caller.pointee.instruction.unsafelyUnwrapped + JSBytecode.callLength, caller)
+}
+
+// MARK: The table
+
+/// The function for each instruction, by the byte of its opcode. Every other byte has one that stops.
+/// The functions have the calling convention of C, which is the one that the compiler lets a table hold.
+/// Those for the common case are inlined into the function that the compiler makes for that convention,
+/// which would otherwise start with a jump to them. The ones that convert a number to an integer keep
+/// the jump: the compiler does not inline the instruction for that conversion there and calls it.
+nonisolated(unsafe) let jsHandlers: UnsafePointer<JSHandler> = {
+    let table = UnsafeMutablePointer<JSHandler>.allocate(capacity: 256)
+    table.initialize(repeating: runInvalid, count: 256)
+    for opcode in JSOpcode.allCases { table[Int(opcode.rawValue)] = handler(of: opcode) }
+    return UnsafePointer(table)
+}()
+
+@inline(__always)
+private func runInvalid(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    preconditionFailure("word \(pc.pointee) is no instruction")
+}
+
+@_transparent
+private func state(_ pointer: UnsafeMutableRawPointer) -> UnsafeMutablePointer<JSInterpreter.ExecutionState> {
+    pointer.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+}
+
+@_transparent
+private func frame(_ pointer: UnsafeMutableRawPointer) -> JSFramePointer {
+    pointer.assumingMemoryBound(to: JSFrame.self)
+}
+
+private func handler(of opcode: JSOpcode) -> JSHandler {
+    switch opcode {
+    case .loadConstant: runLoadConstant
+    case .loadUndefined: runLoadUndefined
+    case .loadNull: runLoadNull
+    case .loadTrue: runLoadTrue
+    case .loadFalse: runLoadFalse
+    case .move: runMove
+    case .negate: runNegate
+    case .bitwiseNot: runBitwiseNot
+    case .not: runNot
+    case .increment: runIncrement
+    case .decrement: runDecrement
+    case .postIncrement: runPostIncrement
+    case .postDecrement: runPostDecrement
+    case .less: runLess
+    case .greater: runGreater
+    case .lessOrEqual: runLessOrEqual
+    case .greaterOrEqual: runGreaterOrEqual
+    case .strictlyEqual: runStrictlyEqual
+    case .strictlyNotEqual: runStrictlyNotEqual
+    case .jump: runJump
+    case .jumpIfTrue: runJumpIfTrue
+    case .jumpIfFalse: runJumpIfFalse
+    case .jumpIfNullish: runJumpIfNullish
+    case .jumpIfNotNullish: runJumpIfNotNullish
+    case .loop: runLoop
+    case .getVariable: runGetVariable
+    case .setVariable: runSetVariable
+    case .resolveVariable: runResolveVariable
+    case .resolveAndGetVariable: runResolveAndGetVariable
+    case .setResolvedVariable: runSetResolvedVariable
+    case .initializeVariable: runInitializeVariable
+    case .incrementVariable: runIncrementVariable
+    case .postIncrementVariable: runPostIncrementVariable
+    case .getNamed: runGetNamed
+    case .getLength: runGetLength
+    case .setNamed: runSetNamed
+    case .getElement: runGetElement
+    case .setElement: runSetElement
+    case .call: runCall
+    case .callMethod: runCallMethod
+    case .return: runReturn
+    case .add: runAdd
+    case .addNumber: runAddNumber
+    case .subtract: runSubtract
+    case .subtractNumber: runSubtractNumber
+    case .multiply: runMultiply
+    case .multiplyNumber: runMultiplyNumber
+    case .divide: runDivide
+    case .divideNumber: runDivideNumber
+    case .bitwiseAnd: runBitwiseAnd
+    case .bitwiseAndNumber: runBitwiseAndNumber
+    case .bitwiseOr: runBitwiseOr
+    case .bitwiseOrNumber: runBitwiseOrNumber
+    case .bitwiseXor: runBitwiseXor
+    case .bitwiseXorNumber: runBitwiseXorNumber
+    case .leftShift: runLeftShift
+    case .leftShiftNumber: runLeftShiftNumber
+    case .rightShift: runRightShift
+    case .rightShiftNumber: runRightShiftNumber
+    case .unsignedRightShift: runUnsignedRightShift
+    case .remainder: runRemainder
+    case .remainderNumber: runRemainderNumber
+    case .jumpIfLess: runJumpIfLess
+    case .jumpIfNotLess: runJumpIfNotLess
+    case .jumpIfLessNumber: runJumpIfLessNumber
+    case .jumpIfNotLessNumber: runJumpIfNotLessNumber
+    case .jumpIfGreater: runJumpIfGreater
+    case .jumpIfNotGreater: runJumpIfNotGreater
+    case .jumpIfGreaterNumber: runJumpIfGreaterNumber
+    case .jumpIfNotGreaterNumber: runJumpIfNotGreaterNumber
+    case .jumpIfLessOrEqual: runJumpIfLessOrEqual
+    case .jumpIfNotLessOrEqual: runJumpIfNotLessOrEqual
+    case .jumpIfGreaterOrEqual: runJumpIfGreaterOrEqual
+    case .jumpIfStrictlyEqual: runJumpIfStrictlyEqual
+    case .jumpIfStrictlyNotEqual: runJumpIfStrictlyNotEqual
+    case .unsignedRightShiftNumber: runUnsignedRightShiftNumber
+    case .jumpIfLessOrEqualNumber: runJumpIfLessOrEqualNumber
+    case .jumpIfNotLessOrEqualNumber: runJumpIfNotLessOrEqualNumber
+    case .jumpIfNotGreaterOrEqual: runJumpIfNotGreaterOrEqual
+    case .jumpIfGreaterOrEqualNumber: runJumpIfGreaterOrEqualNumber
+    case .jumpIfNotGreaterOrEqualNumber: runJumpIfNotGreaterOrEqualNumber
+    case .jumpIfStrictlyEqualNumber: runJumpIfStrictlyEqualNumber
+    case .jumpIfStrictlyNotEqualNumber: runJumpIfStrictlyNotEqualNumber
+    case .toNumber, .toNumeric: runToNumber
+    case .jumpIfNotUndefined: runJumpIfNotUndefined
+    case .switchInteger, .switchNumber: runSwitch
+    case .iteratorNext: runIteratorNext
+    case .iteratorValue: runIteratorValue
+    case .requireObject: runRequireObject
+    case .endFinally: runEndFinally
+    case .throwUninitialized, .throwConstantAssignment, .power, .instanceOf, .isIn, .typeOf, .looselyEqual,
+        .looselyNotEqual, .typeOfVariable, .decrementVariable, .postDecrementVariable, .hoistFunction,
+        .getOuterThis, .pushScope, .popScope, .copyScope, .getPrivate, .setPrivate, .deleteMember,
+        .toPropertyKey, .newArray, .appendElements, .appendSpread, .appendHoles, .newObject,
+        .newObjectFromPlan, .defineProperty, .defineComputedProperty, .newFunction, .newRegExp,
+        .appendSubstitution, .evaluate, .callWithSpread, .applyElements, .applyElementsTo, .construct,
+        .constructWithSpread, .matchPattern, .evaluateCallee, .throw, .getIterator, .iteratorRest,
+        .iteratorClose, .forInStart, .forInNext, .restObject:
+        runSlowly
+    }
+}
+
+/// The operands of an instruction, by their position in it. The opcode has position 0.
+extension UnsafePointer<Int32> {
+    @_transparent
+    func register(_ index: Int, _ registers: UnsafeMutableRawPointer) -> UnsafeMutablePointer<JSValue> {
+        (registers + Int(self[index])).assumingMemoryBound(to: JSValue.self)
+    }
+
+    @_transparent
+    func constant(_ index: Int, _ constants: UnsafeRawPointer) -> UnsafePointer<JSValue> {
+        (constants + Int(self[index])).assumingMemoryBound(to: JSValue.self)
+    }
+
+    @_transparent
+    func readCache(_ index: Int, _ caches: UnsafeMutableRawPointer) -> UnsafeMutablePointer<JSReadCache> {
+        (caches + Int(self[index])).assumingMemoryBound(to: JSReadCache.self)
+    }
+
+    @_transparent
+    func writeCache(_ index: Int, _ caches: UnsafeMutableRawPointer) -> UnsafeMutablePointer<JSWriteCache> {
+        (caches + Int(self[index])).assumingMemoryBound(to: JSWriteCache.self)
+    }
+
+    /// The cache of a variable, which is the first field of its site.
+    @_transparent
+    fileprivate func environmentCache(_ index: Int, _ variables: UnsafeMutableRawPointer)
+        -> UnsafeMutablePointer<JSEnvironmentCache>
+    {
+        (variables + Int(self[index])).assumingMemoryBound(to: JSEnvironmentCache.self)
+    }
+}
+
+extension UnsafeMutablePointer<JSEnvironmentCache> {
+    /// The binding in a record with fixed slots, which can still lack a value, or nil if the function for
+    /// the other cases has to find it.
+    @_transparent
+    fileprivate func fixedBinding(from frame: JSFramePointer) -> UnsafeMutablePointer<JSScope.Binding>? {
+        guard let start = pointee.fixedStart else { return nil }
+        return JSScope.fixedBinding(
+            from: frame.pointee.scope,
+            startLayout: start,
+            distance: Int(pointee.distance),
+            targetLayout: pointee.targetLayout.unsafelyUnwrapped,
+            slot: Int(pointee.slot)
+        )
+    }
+}
+
+extension UnsafeMutablePointer<JSEnvironmentCache> {
+    /// Where the global object has the value of the name, if the lookup from the record of `frame` has
+    /// ended there before and nothing has changed since. Nil if the function for the other cases has to
+    /// find it.
+    @_transparent
+    fileprivate func globalStorage(
+        from frame: JSFramePointer,
+        _ state: UnsafeMutablePointer<JSInterpreter.ExecutionState>
+    ) -> UnsafePointer<JSValue>? {
+        guard let place = globalPlace(from: frame.pointee.scope, epoch: state.pointee.bindingEpoch) else {
+            return nil
+        }
+        return state.pointee.globalObject.unsafelyUnwrapped._withUnsafeGuaranteedRef { object in
+            object.shapeID == place.shape ? UnsafePointer(object.cachedStorage(at: place.slot)) : nil
+        }
+    }
+
+    /// Where the global object has the value of the name as writable data, under the same conditions.
+    @_transparent
+    fileprivate func globalWriteStorage(
+        from frame: JSFramePointer,
+        _ state: UnsafeMutablePointer<JSInterpreter.ExecutionState>
+    ) -> UnsafeMutablePointer<JSValue>? {
+        guard let place = globalWritePlace(from: frame.pointee.scope, epoch: state.pointee.bindingEpoch)
+        else { return nil }
+        return state.pointee.globalObject.unsafelyUnwrapped._withUnsafeGuaranteedRef { object in
+            object.shapeID == place.shape ? object.cachedStorage(at: place.slot) : nil
+        }
+    }
+}
+
+extension UnsafeMutablePointer<JSScope.Binding> {
+    // A binding in a fixed slot is never an import.
+
+    @_transparent
+    fileprivate var isReadable: Bool {
+        pointee.flags.rawValue & JSScope.Binding.Flags.initialized.rawValue != 0
+    }
+
+    @_transparent
+    fileprivate var isWritable: Bool { pointee.flags.rawValue & 3 == 3 }
+
+    @_transparent
+    fileprivate func initialize() {
+        pointee.flags = JSScope.Binding.Flags(rawValue: pointee.flags.rawValue | 1)
+    }
+}
+
+extension UnsafePointer<JSValue> {
+    @_transparent
+    var words: UnsafePointer<JSValueWords> {
+        UnsafeRawPointer(self).assumingMemoryBound(to: JSValueWords.self)
+    }
+
+    /// If this is false, the function for the other cases still has to look at the value.
+    @_transparent
+    var isNumber: Bool { words.pointee.tag == JSValueWords.numberTag }
+
+    /// The value, which is known to be a number.
+    @_transparent
+    var number: Double { words.pointee.payload }
+
+    @_transparent
+    var isNumberOrBoolean: Bool { words.pointee.tag < JSValueWords.otherTags }
+
+    /// Whether the value holds no reference, so that it can be overwritten without releasing it and
+    /// copied part by part.
+    @_transparent
+    var isPlain: Bool { words.pointee.isPlain }
+
+    /// If this is false, the function for the other cases still has to look at the value.
+    @_transparent
+    var isObject: Bool { words.pointee.tag == JSValueWords.objectTag }
+
+    /// The value, which is known to be an object, without a reference of its own.
+    @_transparent
+    var knownObject: Unmanaged<JSObject> {
+        // The payload of an object is its address.
+        let address = UnsafeRawPointer(self).assumingMemoryBound(to: UnsafeRawPointer.self).pointee
+        return .fromOpaque(address)
+    }
+}
+
+extension UnsafeMutablePointer<JSValue> {
+    @_transparent
+    var words: UnsafeMutablePointer<JSValueWords> {
+        UnsafeMutableRawPointer(self).assumingMemoryBound(to: JSValueWords.self)
+    }
+
+    @_transparent
+    var isNumber: Bool { UnsafePointer(self).isNumber }
+
+    @_transparent
+    var number: Double { UnsafePointer(self).number }
+
+    @_transparent
+    var isNumberOrBoolean: Bool { UnsafePointer(self).isNumberOrBoolean }
+
+    @_transparent
+    var isPlain: Bool { UnsafePointer(self).isPlain }
+
+    @_transparent
+    var isNullish: Bool { isPlain && !isNumberOrBoolean }
+
+    @_transparent
+    var isBoolean: Bool { words.pointee.tag == JSValueWords.booleanTag }
+
+    /// `null` has the same tag and a payload of 1.
+    @_transparent
+    var isUndefined: Bool {
+        words.pointee.tag == JSValueWords.undefinedTag
+            && UnsafeMutableRawPointer(self).assumingMemoryBound(to: UInt8.self).pointee == 0
+    }
+
+    /// Whether a plain value counts as true, or nil for a value that is not plain.
+    @_transparent
+    var plainTruth: Bool? {
+        let tag = words.pointee.tag
+        if tag == JSValueWords.numberTag { return number != 0 && number == number }
+        if tag == JSValueWords.booleanTag {
+            return UnsafeMutableRawPointer(self).assumingMemoryBound(to: UInt8.self).pointee != 0
+        }
+        return isPlain ? false : nil
+    }
+
+    // The functions that follow store over a plain value, or in memory without a value.
+
+    @_transparent
+    func setNumber(_ number: Double) {
+        words.pointee.payload = number
+        words.pointee.tag = JSValueWords.numberTag
+    }
+
+    @_transparent
+    func setBoolean(_ value: Bool) {
+        words.pointee.payload = Double(bitPattern: value ? 1 : 0)
+        words.pointee.tag = JSValueWords.booleanTag
+    }
+
+    @_transparent
+    func setUndefined() {
+        words.pointee.payload = 0
+        words.pointee.second = 0
+        words.pointee.tag = JSValueWords.undefinedTag
+    }
+
+    @_transparent
+    func setNull() {
+        words.pointee.payload = Double(bitPattern: 1)
+        words.pointee.second = 0
+        words.pointee.tag = JSValueWords.undefinedTag
+    }
+
+    // MARK: Objects
+
+    /// If this is false, the function for the other cases still has to look at the value.
+    @_transparent
+    var isObject: Bool { UnsafePointer(self).isObject }
+
+    /// The value, which is known to be an object, without a reference of its own.
+    @_transparent
+    var knownObject: Unmanaged<JSObject> { UnsafePointer(self).knownObject }
+
+    // What follows is for values that are known to be objects.
+
+    @_transparent
+    var shapeID: UInt32 { knownObject._withUnsafeGuaranteedRef { $0.shapeID } }
+
+    @_transparent
+    func cachedStorage(at slot: UInt32) -> UnsafeMutablePointer<JSValue> {
+        knownObject._withUnsafeGuaranteedRef { $0.cachedStorage(at: slot) }
+    }
+
+    /// Nil if the object is no array.
+    @_transparent
+    var arrayLength: Int? {
+        knownObject._withUnsafeGuaranteedRef { $0.kind == .array ? $0.arrayLength : nil }
+    }
+
+    /// The storage of an element of a dense array, or nil.
+    @inline(__always)
+    func arrayElement(at number: Double) -> UnsafePointer<JSValue>? {
+        knownObject._withUnsafeGuaranteedRef { object in
+            let index = Int(JSNumber.toInt32(number))
+            guard object.kind == .array, Double(index) == number, index >= 0, index < object.elements.count
+            else { return nil }
+            return object.elements.storage(at: index)
+        }
+    }
+
+    /// Replaces an element of a dense array. Returns false if there is no such element.
+    @inline(never)
+    func storeArrayElement(at number: Double, _ value: UnsafePointer<JSValue>) -> Bool {
+        knownObject._withUnsafeGuaranteedRef { object in
+            let index = Int(JSNumber.toInt32(number))
+            guard object.kind == .array, Double(index) == number, index >= 0 else { return false }
+            return object.replaceElement(at: index, with: value.pointee)
+        }
+    }
+
+    /// Moves the value out and leaves `undefined` in the register.
+    @inline(__always)
+    func take() -> JSValue {
+        let value = move()
+        initialize(to: .undefined)
+        return value
+    }
+
+    /// Releases a value that is not plain.
+    @inline(never)
+    func clear() { _ = take() }
+
+    /// Ends a value and leaves `undefined`.
+    @inline(__always)
+    func end() {
+        if isObject {
+            let object = knownObject
+            setUndefined()
+            object.release()
+        } else if !isPlain {
+            clear()
+        }
+    }
+}
+
+/// The parts of a `JSBytecode` that entering its function reads. Each is read through `Unmanaged`, which
+/// counts no reference.
+extension Unmanaged<JSBytecode> {
+    @_transparent
+    fileprivate var isCalledPlainly: Bool { _withUnsafeGuaranteedRef { $0.isCalledPlainly } }
+
+    @_transparent
+    fileprivate var isCalledPlainlyOnObjects: Bool {
+        _withUnsafeGuaranteedRef { $0.isCalledPlainlyOnObjects }
+    }
+
+    @_transparent
+    fileprivate var registerCount: Int { _withUnsafeGuaranteedRef { $0.registerCount } }
+
+    @_transparent
+    fileprivate var parameterCount: Int { _withUnsafeGuaranteedRef { $0.parameterCount } }
+
+    @_transparent
+    fileprivate var entrySteps: Int { _withUnsafeGuaranteedRef { $0.entrySteps } }
+
+    @_transparent
+    fileprivate var strict: Bool { _withUnsafeGuaranteedRef { $0.strict } }
+
+    @_transparent
+    fileprivate var words: UnsafePointer<Int32> { _withUnsafeGuaranteedRef { UnsafePointer($0.words) } }
+
+    /// The constants, read caches and variables of the code, and its first instruction.
+    @_transparent
+    fileprivate var tables:
+        (
+            UnsafeRawPointer, UnsafeMutableRawPointer, UnsafeMutableRawPointer, UnsafePointer<Int32>
+        )
+    {
+        _withUnsafeGuaranteedRef { code in
+            (
+                UnsafeRawPointer(code.constants), UnsafeMutableRawPointer(code.readCaches.start),
+                UnsafeMutableRawPointer(code.variables.start), UnsafePointer(code.words)
+            )
+        }
+    }
+}

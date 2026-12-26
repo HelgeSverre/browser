@@ -94,7 +94,7 @@ enum JSSlotBuffer {
 
     /// Releases the first `count` values and frees the buffer.
     static func destroy(_ slots: UnsafeMutablePointer<JSValue>, _ sizeClass: UInt8, initialized count: Int) {
-        slots.deinitialize(count: count)
+        slots.deinitializeRegisters(count: count)
         free(slots, sizeClass)
     }
 }

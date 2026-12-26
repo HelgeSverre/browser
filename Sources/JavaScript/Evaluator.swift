@@ -42,32 +42,123 @@ struct JSSwitchSearch {
 
 /// A for-in loop enumerates one prototype at a time. Snapshot each holder's keys
 /// when it is reached, then check existence and enumerability at each step.
+///
+/// Most loops run over an object whose properties are all plain data and whose prototypes have no
+/// enumerable name. Those take no lookup for a key while the object keeps its shape, and none for the
+/// names of a prototype.
 final class JSPropertyEnumeration: JSReferenceHolder {
     private var holder: JSObject?
     private var keys: ArraySlice<JSString> = []
-    private var visited: Set<JSString> = []
+    /// The shape that the first holder had when its keys were listed, if each of them is an enumerable
+    /// property for as long as the holder has that shape.
+    private var plainShape: JSShape?
+    /// All keys of the first holder, and how many of them the loop reached while it had that shape.
+    private var plainKeys: [JSString] = []
+    private var plainCount = 0
+    /// The other keys of earlier holders that were properties when the loop reached them. They hide the
+    /// same names of the holders that follow.
+    private var seen: [JSString] = []
+    /// The same as a set, once a search through many of them was needed.
+    private var seenIndex: Set<JSString>?
+    private var isFirst = true
 
     init(_ subject: JSValue, using interpreter: JSInterpreter) throws {
         guard !JSInterpreter.isNullish(subject) else { return }
-        holder = try interpreter.toObject(subject)
-        if let holder { keys = try interpreter.ownStringKeys(holder)[...] }
+        let object = try interpreter.toObject(subject)
+        holder = object
+        try list(object, using: interpreter)
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(holder) }
+
+    /// Lists the keys of a holder that the loop has reached.
+    private func list(_ object: JSObject, using interpreter: JSInterpreter) throws {
+        let shape = object.shape
+        guard object.storesAllNames else {
+            keys = try interpreter.ownStringKeys(object)[...]
+            return
+        }
+        if isFirst {
+            let flags = shape.flags
+            guard flags.contains(.allPlain), !flags.contains(.dictionary), !flags.contains(.mayHoldIndexKeys)
+            else {
+                keys = object.ownStringKeys()[...]
+                return
+            }
+            var names: [JSString] = []
+            names.reserveCapacity(Int(shape.count))
+            shape.forEachProperty { key, _ in
+                if case .string(let name) = key { names.append(name) }
+            }
+            keys = names[...]
+            plainKeys = names
+            plainShape = shape
+            return
+        }
+        var hasEnumerable = false
+        shape.forEachProperty { key, property in
+            if case .string = key, property.attributes.contains(.enumerable) { hasEnumerable = true }
+        }
+        guard !hasEnumerable else {
+            keys = object.ownStringKeys()[...]
+            return
+        }
+        // None of the names is visited. They only matter if there is a holder behind this one.
+        keys = []
+        guard object.prototype != nil else { return }
+        shape.forEachProperty { key, _ in
+            if case .string(let name) = key { note(name) }
+        }
+    }
+
+    private func note(_ key: JSString) {
+        seen.append(key)
+        seenIndex?.insert(key)
+    }
+
+    private func hasSeen(_ key: JSString) -> Bool {
+        if plainKeys[..<plainCount].contains(key) { return true }
+        if seenIndex == nil, seen.count > 16 { seenIndex = Set(seen) }
+        return seenIndex?.contains(key) ?? seen.contains(key)
+    }
 
     func next(using interpreter: JSInterpreter) throws -> JSValue? {
         while let current = holder {
             while let key = keys.popFirst() {
                 try interpreter.step()
-                guard let property = try interpreter.getOwnProperty(current, .string(key)),
-                    visited.insert(key).inserted, property.enumerable
-                else { continue }
-                return .string(key)
+                if let plainShape {
+                    if current.shape === plainShape {
+                        plainCount += 1
+                        return .string(key)
+                    }
+                    self.plainShape = nil
+                }
+                guard let property = try interpreter.getOwnProperty(current, .string(key)) else { continue }
+                if isFirst {
+                    note(key)
+                    if property.enumerable { return .string(key) }
+                } else if !property.enumerable {
+                    note(key)
+                } else if !hasSeen(key) {
+                    note(key)
+                    return .string(key)
+                }
             }
             holder = try interpreter.getPrototypeOf(current)
-            if let holder { keys = try interpreter.ownStringKeys(holder)[...] }
+            isFirst = false
+            plainShape = nil
+            if let holder { try list(holder, using: interpreter) }
         }
         return nil
+    }
+}
+
+extension JSObject {
+    /// Whether the string keys of the object are the names in its shape: it has no elements, no
+    /// characters and no `length` of an array, and neither the host nor a proxy answers for it.
+    fileprivate var storesAllNames: Bool {
+        !isProxy && hostProperties == nil && elements.length == 0 && kind != .string && kind != .typedArray
+            && kind != .array && !shape.flags.contains(.hasLazy)
     }
 }
 
@@ -360,16 +451,43 @@ extension JSInterpreter {
     private func blockScope(_ block: JSBlockNode, parent scope: JSScope) throws -> JSScope {
         let inner = lexicalScope(block.declarations, in: scope)
         for node in block.declarations.functions where node.hoistsToVarScope {
-            // Annex B.3.3: the function also becomes the value of the enclosing `var`.
-            guard let name = node.name, let value = inner.bindings[name]?.value else { continue }
-            let variables = varScope(of: scope)
-            if let object = variables.object {
-                _ = try set(object, name, value, receiver: .object(object))
-            } else {
-                variables.declare(name, value)
-            }
+            try hoist(node, from: inner, parent: scope)
         }
         return inner
+    }
+
+    /// Annex B.3.3: a function of a block also becomes the value of the enclosing `var`.
+    private func hoist(_ node: JSFunctionNode, from inner: JSScope, parent scope: JSScope) throws {
+        guard let name = node.name, let value = inner.bindings[name]?.value else { return }
+        let variables = varScope(of: scope)
+        if let object = variables.object {
+            _ = try set(object, name, value, receiver: .object(object))
+        } else {
+            variables.declare(name, value)
+        }
+    }
+
+    /// Runs the statements of a clause of a `switch` in which a function declares a variable too. The
+    /// variable gets the function when its declaration is reached.
+    private func executeHoisting(_ statements: [JSStatement], in inner: JSScope, parent scope: JSScope) throws
+        -> JSCompletion
+    {
+        var value: JSValue?
+        for statement in statements {
+            var declaration = statement
+            while case .located(_, let body) = declaration { declaration = body }
+            if case .function(let node) = declaration, node.hoistsToVarScope {
+                try hoist(node, from: inner, parent: scope)
+                continue
+            }
+            switch try execute(statement, in: inner) {
+            case .normal(let result): value = result ?? value
+            case .breakTo(let label, let result): return .breakTo(label, result ?? value)
+            case .continueTo(let label, let result): return .continueTo(label, result ?? value)
+            case .returned(let result): return .returned(result)
+            }
+        }
+        return .normal(value)
     }
 
     @inline(__always)
@@ -904,8 +1022,13 @@ extension JSInterpreter {
         }
         guard let start else { return .normal(.undefined) }
         var value: JSValue = .undefined
+        let hoists = declarations.functions.contains(where: \.hoistsToVarScope)
         for clause in cases[start...] {
-            switch try executeStatements(clause.body, in: inner) {
+            let completion =
+                hoists
+                ? try executeHoisting(clause.body, in: inner, parent: scope)
+                : try executeStatements(clause.body, in: inner)
+            switch completion {
             case .normal(let result): value = result ?? value
             case .breakTo(let label, let result):
                 return label == nil ? .normal(result ?? value) : .breakTo(label, result ?? value)
@@ -1363,16 +1486,8 @@ extension JSInterpreter {
             let node = target.node.takeUnretainedValue()
             if node.isDirectCallable, !(object === evalFunction && isEvalCallee(callee)) {
                 let closure = target.closure.takeUnretainedValue()
-                if !closure.hasWith, let code = compiledCode(for: node) {
-                    return try callCompiled(
-                        code,
-                        node: node,
-                        closure: closure,
-                        function: object,
-                        this: receiver,
-                        arguments,
-                        in: scope
-                    )
+                if !closure.hasWith, let code = try compiledCode(for: node) {
+                    return try callCompiled(code, function: object, this: receiver, arguments, in: scope)
                 }
                 let calleeScope = try prepareDirectCallScope(
                     arguments,
@@ -1392,33 +1507,21 @@ extension JSInterpreter {
         return try invoke(callee, function: function, this: receiver, arguments: values, in: scope)
     }
 
-    /// Evaluates arguments into the registers of the compiled function they are for.
+    /// Evaluates arguments into the registers of the function they are for.
     @inline(never)
     private func callCompiled(
-        _ code: JSCompiledFunction,
-        node: JSFunctionNode,
-        closure: JSScope,
+        _ code: JSBytecode,
         function: JSObject,
         this: JSValue,
         _ arguments: [JSExpression],
         in scope: JSScope
     ) throws -> JSValue {
-        let registers = executionState.pointee.registerStack.reserve(code.registerCount)
-        defer { executionState.pointee.registerStack.release(registers, count: code.registerCount) }
-        for index in 0..<arguments.count {
-            let value = try evaluate(arguments[index], in: scope)
-            if index < code.parameterCount { registers[index] = value }
+        try run(code, function, count: arguments.count) { registers in
+            for index in 0..<arguments.count {
+                (registers + index).initialize(to: try evaluate(arguments[index], in: scope))
+            }
+            return this
         }
-        return try enter(
-            code,
-            node: node,
-            registers: registers,
-            closure: closure,
-            function: function,
-            this: this,
-            arguments: nil,
-            newTarget: nil
-        )
     }
 
     /// Evaluates up to 4 direct arguments in its own frame so the argument locals
@@ -1582,7 +1685,8 @@ extension JSInterpreter {
     /// Converts a member key after checking that the base can have properties.
     func propertyKey(_ key: JSValue, of base: JSValue) throws -> JSPropertyKey {
         if JSInterpreter.isNullish(base) {
-            let name = (try? toPropertyKey(key))?.description ?? "?"
+            // The key of an object is not converted, which could run a function of a script.
+            let name = if case .object = key { "?" } else { (try? toPropertyKey(key))?.description ?? "?" }
             throw JSError.type("cannot read property '\(name)' of \(base.description)")
         }
         return try toPropertyKey(key)
@@ -1694,6 +1798,13 @@ extension JSInterpreter {
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
             return try deleteMember(base, keyValue)
+        case .optionalChain(let chain):
+            // Without an object there is nothing to delete, which counts as done.
+            do { return try evaluateDelete(chain, in: scope) } catch is JSOptionalChainExit { return true }
+        case .optionalMember(let object, let key):
+            let base = try evaluate(object, in: scope)
+            if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
+            return try deleteMember(base, try evaluate(key, in: scope))
         case .superMember(let key):
             _ = try thisValue(in: scope)
             _ = try evaluate(key, in: scope)

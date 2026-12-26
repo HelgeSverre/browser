@@ -583,10 +583,12 @@ extension JSInterpreter {
                 while index >= 0 {
                     try interpreter.step()
                     let value = try interpreter.get(object, interpreter.arrayKey(index))
-                    let result = try interpreter.call(
+                    let result = try interpreter.callBack(
                         callback,
                         this: arguments.at(1),
-                        [value, .number(index), .object(object)]
+                        value,
+                        index,
+                        object
                     )
                     if JSInterpreter.toBoolean(result) { return returnsIndex ? .number(index) : value }
                     index -= 1

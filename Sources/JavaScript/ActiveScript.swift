@@ -46,7 +46,7 @@ extension JSInterpreter {
         let state = executionState
         var frame = state.pointee.frame
         while let current = frame, current != state.pointee.referrerFrame {
-            if let referrer = current.pointee.function.takeUnretainedValue().referrer { return referrer }
+            if let referrer = current.pointee.code.takeUnretainedValue().referrer { return referrer }
             frame = current.pointee.caller
         }
         return state.pointee.referrer

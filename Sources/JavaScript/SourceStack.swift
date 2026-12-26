@@ -25,21 +25,53 @@ package struct JSSourcePosition: Sendable {
     }
 }
 
-extension JSFrame {
-    var sourceFrame: JSSourceFrame {
-        JSSourceFrame(
-            functionName: function.takeUnretainedValue().name,
-            position: site?.takeUnretainedValue().position,
-            function: ObjectIdentifier(function.takeUnretainedValue())
-        )
+/// The functions on the stack at one moment, innermost first.
+///
+/// Most traces are never read, and runaway recursion can have more than 100,000 functions on the stack.
+/// So a trace only notes which instruction each function had reached, and `frames` looks up the rest.
+struct JSTrace {
+    /// A function that runs as bytecode and an instruction of it, or an index of `others`.
+    private struct Place {
+        let sites: JSCodeSites?
+        let index: Int
+    }
+
+    private var places: [Place] = []
+    private var others: [JSSourceFrame] = []
+
+    mutating func append(_ frame: JSFramePointer) {
+        let bytecode = frame.pointee.code.takeUnretainedValue()
+        let word = frame.pointee.instruction.map { $0 - UnsafePointer(bytecode.words) }
+        places.append(Place(sites: bytecode.sites, index: word ?? -1))
+    }
+
+    mutating func append(_ frame: JSSourceFrame) {
+        places.append(Place(sites: nil, index: others.count))
+        others.append(frame)
+    }
+
+    /// The functions that a trace shows. The innermost one is always among them.
+    var frames: [JSSourceFrame] {
+        var result: [JSSourceFrame] = []
+        for place in places {
+            let frame = place.sites?.frame(at: place.index) ?? others[place.index]
+            if result.isEmpty || frame.position != nil || frame.functionName != nil { result.append(frame) }
+        }
+        return result
     }
 }
 
-/// The position of a statement or call in a compiled function.
-final class JSSourceSite {
-    let position: JSSourcePosition
+/// The value of a `stack` property that nothing has read yet.
+final class JSErrorStack {
+    private let title: String
+    private let trace: JSTrace
 
-    init(_ position: JSSourcePosition) { self.position = position }
+    init(title: String, _ trace: JSTrace) {
+        self.title = title
+        self.trace = trace
+    }
+
+    var text: String { title + JSInterpreter.traceText(trace.frames) }
 }
 
 package struct JSSourceFrame: Sendable {
@@ -62,7 +94,7 @@ final class JSSourceStack {
     /// The innermost evaluated function. Compiled functions link their own frames.
     private var evaluated = JSSourceFrame(functionName: nil)
     private var callers: [JSSourceFrame] = []
-    var unwinding: [JSSourceFrame]? {
+    var unwinding: JSTrace? {
         didSet { state.pointee.hasUnwinding = unwinding != nil }
     }
     var lastException: JSExceptionDetails?
@@ -77,7 +109,12 @@ final class JSSourceStack {
         return frame
     }
 
-    var current: JSSourceFrame { compiled.map(\.pointee.sourceFrame) ?? evaluated }
+    var current: JSSourceFrame {
+        guard let compiled else { return evaluated }
+        var trace = JSTrace()
+        trace.append(compiled)
+        return trace.frames[0]
+    }
 
     func push(_ name: String?, _ function: ObjectIdentifier?) {
         let depth = state.pointee.sourceDepth
@@ -100,51 +137,38 @@ final class JSSourceStack {
         callers[depth] = JSSourceFrame(functionName: nil)
     }
 
-    var frames: [JSSourceFrame] {
-        var result: [JSSourceFrame] = []
-        func append(_ frame: JSSourceFrame) {
-            if result.isEmpty || frame.position != nil || frame.functionName != nil { result.append(frame) }
-        }
+    var trace: JSTrace {
+        var result = JSTrace()
         let depth = state.pointee.sourceDepth
         var next = state.pointee.frame
         for level in stride(from: depth, through: 0, by: -1) {
             // Compiled functions that this evaluated function called.
             while let frame = next, frame.pointee.sourceDepth == level {
-                append(frame.pointee.sourceFrame)
+                result.append(frame)
                 next = frame.pointee.caller
             }
-            append(level == depth ? evaluated : callers[level])
+            result.append(level == depth ? evaluated : callers[level])
         }
         return result
     }
 
     /// Keeps the frames of the first unwind.
     func snapshotUnwinding() {
-        if unwinding == nil { unwinding = frames }
+        if unwinding == nil { unwinding = trace }
     }
 
     @inline(__always)
     func at<T>(_ position: JSSourcePosition, _ operation: () throws -> T) rethrows -> T {
-        if let compiled { return try at(position, in: compiled, operation) }
+        // The instruction that runs the syntax has the position of a function that runs as bytecode.
+        if compiled != nil {
+            unwinding = nil
+            return try tracked(operation)
+        }
         let saved = evaluated.position
         evaluated.position = position
         unwinding = nil
         defer { evaluated.position = saved }
         return try tracked(operation)
-    }
-
-    /// Runs syntax that a compiled function leaves to the evaluator.
-    private func at<T>(
-        _ position: JSSourcePosition,
-        in frame: JSFramePointer,
-        _ operation: () throws -> T
-    ) rethrows -> T {
-        let site = JSSourceSite(position)
-        let saved = frame.pointee.site
-        frame.pointee.site = Unmanaged.passUnretained(site)
-        unwinding = nil
-        defer { frame.pointee.site = saved }
-        return try withExtendedLifetime(site) { try tracked(operation) }
     }
 
     @inline(__always)
@@ -184,7 +208,7 @@ final class JSSourceStack {
         default: message = nil
         }
         lastException = JSExceptionDetails(
-            frames: unwinding ?? [],
+            frames: unwinding?.frames ?? [],
             errorClass: errorClass,
             message: message.map { jsDisplayText($0) }
         )
@@ -196,12 +220,12 @@ extension JSContext {
         interpreter.sourceStack = JSSourceStack(state: interpreter.executionState)
     }
 
-    package var sourceFrames: [JSSourceFrame] { interpreter.sourceStack?.frames ?? [] }
+    package var sourceFrames: [JSSourceFrame] { interpreter.sourceStack?.trace.frames ?? [] }
 
     /// When a throw becomes a rejection, its original frames have already
     /// unwound. Explicit rejection instead reports the active call site.
     package var rejectionFrames: [JSSourceFrame] {
-        interpreter.sourceStack?.unwinding ?? sourceFrames
+        interpreter.sourceStack?.unwinding?.frames ?? sourceFrames
     }
 
     package func takeExceptionDetails() -> JSExceptionDetails? {
@@ -218,12 +242,9 @@ extension JSInterpreter {
         if let message = error.dataString("message"), !message.isEmpty {
             text += ": " + message
         }
-        if let sourceStack {
-            text += Self.traceText(
-                unwinding ? sourceStack.unwinding ?? sourceStack.frames : sourceStack.frames
-            )
-        }
-        error.defineOwn("stack", .hidden(.string(text)))
+        guard let sourceStack else { return error.defineOwn("stack", .hidden(.string(text))) }
+        let trace = (unwinding ? sourceStack.unwinding : nil) ?? sourceStack.trace
+        error.defineStack(JSErrorStack(title: text, trace))
     }
 
     /// `Error.captureStackTrace`. A function argument hides its topmost call and every call
@@ -233,12 +254,14 @@ extension JSInterpreter {
             let target = try interpreter.requireObject(arguments.at(0), "Error.captureStackTrace")
             var text = try interpreter.errorText(target)
             if let sourceStack = interpreter.sourceStack {
-                var frames = sourceStack.frames[...]
+                var frames = sourceStack.trace.frames[...]
                 if case .object(let function) = arguments.at(1), function.isCallable {
                     var identities: [ObjectIdentifier] = []
                     if let node = function.asFunction?.node {
                         identities.append(ObjectIdentifier(node))
-                        if let compiled = node.compiled { identities.append(ObjectIdentifier(compiled)) }
+                        if let compiled = node.compiled {
+                            identities.append(ObjectIdentifier(compiled.sites))
+                        }
                     }
                     let call = frames.firstIndex { $0.function.map(identities.contains) == true }
                     frames = call.map { frames[($0 + 1)...] } ?? []
@@ -261,7 +284,7 @@ extension JSInterpreter {
         }
     }
 
-    private static func traceText(_ frames: some Sequence<JSSourceFrame>) -> String {
+    fileprivate static func traceText(_ frames: some Sequence<JSSourceFrame>) -> String {
         var text = ""
         for frame in frames {
             guard let position = frame.position, !position.redactErrors else { continue }

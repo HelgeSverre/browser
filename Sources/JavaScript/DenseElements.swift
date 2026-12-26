@@ -57,6 +57,13 @@ struct JSDenseElements: RandomAccessCollection, MutableCollection {
         }
     }
 
+    /// The storage of an element that exists, until something changes the elements.
+    @inline(__always)
+    func storage(at index: Int) -> UnsafePointer<JSValue> {
+        assert(index < count)
+        return slots.withUnsafeBufferPointer { $0.baseAddress.unsafelyUnwrapped + (vacant &+ index) }
+    }
+
     /// The elements in `range`. They share storage with this value until one of the two changes.
     func values(in range: Range<Int>) -> ArraySlice<JSValue> {
         slots[(vacant + range.lowerBound)..<(vacant + range.upperBound)]
@@ -205,7 +212,7 @@ extension JSInterpreter {
     }
 
     /// Whether `count` new elements can simply be stored at the end of `array`.
-    private func appendsPlainly(_ count: Int, to array: JSObject) -> Bool {
+    func appendsPlainly(_ count: Int, to array: JSObject) -> Bool {
         array.isPlainArray && array.arrayLength + count <= Int(UInt32.max) && storesNewElementsPlainly(array)
     }
 

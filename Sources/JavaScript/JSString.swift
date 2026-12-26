@@ -299,6 +299,28 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         }
     }
 
+    /// Whether the string finds a code unit by its index in constant time.
+    @inline(__always)
+    var isIndexed: Bool {
+        if case .unicode = storage { return false }
+        return true
+    }
+
+    /// The code unit at `index` of a string that is not indexed, if `cache` holds its code units. Nil for
+    /// a string that is not held and for an index outside of the string.
+    @inline(__always)
+    func heldCodeUnit(at index: Int, in cache: borrowing JSCodeUnitCache) -> UInt16? {
+        guard case .unicode(let text) = storage else { return nil }
+        return cache.heldCodeUnit(of: text, at: index)
+    }
+
+    /// The length in code units, which `cache` knows without a walk for the string that it holds.
+    @inline(__always)
+    func length(in cache: borrowing JSCodeUnitCache) -> Int {
+        guard case .unicode(let text) = storage else { return length }
+        return cache.heldCount(of: text) ?? text.utf16.count
+    }
+
     func character(at index: Int) -> JSString? {
         guard let unit = codeUnit(at: index) else { return nil }
         return Self.character(unit)
@@ -579,6 +601,28 @@ struct JSCodeUnitCache {
         }
         return consider(text, base, count)
     }
+
+    /// Whether `text` is the held string.
+    @inline(__always)
+    private func holds(_ text: String) -> Bool {
+        let found = text.utf8.withContiguousStorageIfAvailable { buffer in
+            (UnsafeRawPointer(buffer.baseAddress), buffer.count)
+        }
+        guard let (base, count) = found, let base else { return false }
+        return base == bytes && count == byteCount
+    }
+
+    /// The code unit of the held string at `index`. Nil for any other string and outside of the string.
+    /// It changes nothing, so a string that is not held comes no closer to being held.
+    @inline(__always)
+    func heldCodeUnit(of text: String, at index: Int) -> UInt16? {
+        guard holds(text), index >= 0, index < units.count else { return nil }
+        return units[index]
+    }
+
+    /// The number of code units of the held string. Nil for any other string.
+    @inline(__always)
+    func heldCount(of text: String) -> Int? { holds(text) ? units.count : nil }
 
     @inline(never)
     private mutating func consider(_ text: String, _ base: UnsafeRawPointer, _ count: Int) -> Result {

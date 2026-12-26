@@ -14,8 +14,13 @@ final class JSFunctionNames {
     fileprivate(set) var captured: [ObjectIdentifier: Set<JSString>] = [:]
     /// An arrow function or evaluated syntax reads `this` from the environment.
     fileprivate(set) var capturesThis = false
-    /// The parameter list uses a name from outside that the body declares again.
-    fileprivate(set) var parametersLookPastBody = false
+    /// The body of a function with parameter expressions has a scope of its own, whose identity is the
+    /// layout of the body. The list uses a name from outside that the body declares again, a function of
+    /// the list holds a name that the body declares again, or the body declares `arguments` beside the
+    /// object. Otherwise nothing can tell the names of the body from those of the list.
+    fileprivate(set) var separatesBody = false
+    /// The names that an assignment, an update or a pattern of the function itself stores to.
+    fileprivate(set) var assigned: Set<JSString> = []
 
     /// The analysis of `node`, or nil when its nesting exhausts the native stack.
     static func names(of node: JSFunctionNode, stackLimit: NativeStackLimit) -> JSFunctionNames? {
@@ -83,18 +88,32 @@ private final class JSNameAnalysis {
             within(ObjectIdentifier(node), declared) {
                 for formal in formals { visit(formal.element, evaluated: false) }
             }
-            names.parametersLookPastBody = !names.free.isEmpty && declaresFreeName(node)
+            let held = names.captured[ObjectIdentifier(node)] ?? []
+            names.separatesBody =
+                declares(node, anyOf: names.free) || declares(node, anyOf: held)
+                || node.declarations.lexicals.contains { declared.contains(JSString($0.name)) }
+        }
+        if names.separatesBody {
+            within(ObjectIdentifier(node), declared) {
+                within(
+                    ObjectIdentifier(node.bodyScopeLayout()),
+                    Set(node.varNames.map { JSString($0) }),
+                    node.declarations
+                ) { visit(node.body) }
+            }
+            return isComplete
         }
         for name in node.varNames { declared.insert(JSString(name)) }
         within(ObjectIdentifier(node), declared, node.declarations) { visit(node.body) }
         return isComplete
     }
 
-    /// Whether the body of a function declares one of the free names found so far.
-    private func declaresFreeName(_ node: JSFunctionNode) -> Bool {
-        node.varNames.contains { names.free.contains(JSString($0)) }
-            || node.declarations.lexicals.contains { names.free.contains(JSString($0.name)) }
-            || node.declarations.functions.contains { names.free.contains(JSString($0.declarationName)) }
+    /// Whether the body of a function declares one of `names` as a variable or a function.
+    private func declares(_ node: JSFunctionNode, anyOf names: Set<JSString>) -> Bool {
+        guard !names.isEmpty else { return false }
+        return node.varNames.contains { names.contains(JSString($0)) }
+            || node.declarations.lexicals.contains { names.contains(JSString($0.name)) }
+            || node.declarations.functions.contains { names.contains(JSString($0.declarationName)) }
     }
 
     private func within(
@@ -263,7 +282,9 @@ private final class JSNameAnalysis {
 
     private func visit(_ pattern: JSPattern, evaluated: Bool) {
         switch pattern {
-        case .target(let expression): visit(expression, evaluated: evaluated)
+        case .target(let expression):
+            noteAssignment(to: expression)
+            visit(expression, evaluated: evaluated)
         case .object(let properties, let rest):
             for property in properties {
                 visit(property.key, evaluated: evaluated)
@@ -286,7 +307,16 @@ private final class JSNameAnalysis {
             isComplete = false
             return
         }
-        let evaluated = evaluated || expression.staysEvaluated
+        var evaluated = evaluated
+        var next = Optional(expression)
+        while let expression = next {
+            evaluated = evaluated || expression.staysEvaluated
+            next = visitParts(of: expression, evaluated: evaluated)
+        }
+    }
+
+    /// Visits an expression except for the operand that it returns. Long chains nest there.
+    private func visitParts(of expression: JSExpression, evaluated: Bool) -> JSExpression? {
         switch expression {
         case .literal, .importMeta, .newTarget, .regExp: break
         case .identifier(let identifier): reference(identifier.name, captured: evaluated)
@@ -313,33 +343,42 @@ private final class JSNameAnalysis {
         case .conditional(let condition, let consequent, let alternative):
             visit(condition, evaluated: evaluated)
             visit(consequent, evaluated: evaluated)
-            visit(alternative, evaluated: evaluated)
+            return alternative
         case .function(let node): visit(nested: node)
         case .class(let node): visit(node)
         case .superMember(let operand):
             names.capturesThis = true
             visit(operand, evaluated: evaluated)
-        case .unary(_, let operand), .await(let operand), .yieldStar(let operand), .spread(let operand),
-            .optionalChain(let operand), .privateMember(let operand, _),
-            .optionalPrivateMember(let operand, _), .privateIn(_, let operand):
+        case .unary(_, let operand): return operand
+        case .await(let operand), .yieldStar(let operand), .spread(let operand), .privateIn(_, let operand):
             visit(operand, evaluated: evaluated)
+        // Long chains of members and calls nest in the object and in the function.
+        case .optionalChain(let operand), .privateMember(let operand, _),
+            .optionalPrivateMember(let operand, _):
+            return operand
         case .yield(let operand): if let operand { visit(operand, evaluated: evaluated) }
         case .dynamicImport(let specifier, let options):
             visit(specifier, evaluated: evaluated)
             if let options { visit(options, evaluated: evaluated) }
         case .binary(let left, _, let right):
-            visit(left, evaluated: evaluated)
             visit(right, evaluated: evaluated)
+            return left
         case .assignment(let target, _, let value):
+            noteAssignment(to: target)
             visit(target, evaluated: evaluated)
-            visit(value, evaluated: evaluated)
+            return value
         case .member(let object, let key, _), .optionalMember(let object, let key):
-            visit(object, evaluated: evaluated)
             visit(key, evaluated: evaluated)
-        case .call(let callee, let arguments, _): visitCall(callee, arguments.expressions, evaluated)
+            return object
+        case .call(let callee, let arguments, _):
+            visitArguments(arguments.expressions, evaluated)
+            return callee
         case .optionalCall(let callee, let arguments, _), .new(let callee, let arguments):
-            visitCall(callee, arguments, evaluated)
-        case .update(let target, _, _): visit(target, evaluated: evaluated)
+            visitArguments(arguments, evaluated)
+            return callee
+        case .update(let target, _, _):
+            noteAssignment(to: target)
+            visit(target, evaluated: evaluated)
         case .superCall(let arguments):
             names.capturesThis = true
             visit(arguments, evaluated: evaluated)
@@ -347,10 +386,14 @@ private final class JSNameAnalysis {
             visit(source, evaluated: evaluated)
             visit(pattern, evaluated: evaluated)
         }
+        return nil
     }
 
-    private func visitCall(_ callee: JSExpression, _ arguments: [JSExpression], _ evaluated: Bool) {
-        visit(callee, evaluated: evaluated)
+    private func noteAssignment(to target: JSExpression) {
+        if case .identifier(let identifier) = target { names.assigned.insert(JSString(identifier.name)) }
+    }
+
+    private func visitArguments(_ arguments: [JSExpression], _ evaluated: Bool) {
         for argument in arguments {
             // The call handles its own spread arguments.
             if case .spread(let operand) = argument {

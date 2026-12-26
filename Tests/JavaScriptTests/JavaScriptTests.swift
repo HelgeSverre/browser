@@ -173,9 +173,9 @@ struct JavaScriptTests {
         let result = try context.evaluate(
             """
             function run(n) {
-                if (n > 0) { for (let i = 0; i < 1; i++) { try { return run(n - 1); } finally {} } }
+                for (let i = 0; i < 1; i++) { try { return run(n + 1); } finally {} }
             }
-            try { run(500); } catch (error) { error.name; }
+            try { run(0); } catch (error) { error.name; }
             """
         )
         #expect(result.description == "RangeError")
@@ -693,6 +693,7 @@ struct JavaScriptTests {
     @Test("nested calls and expressions fit on a small worker stack")
     func nestedEvaluationOnSmallStack() throws {
         let nested = String(repeating: "id(", count: 18) + "1" + String(repeating: ")", count: 18)
+        // Calls between functions that run as bytecode take no room on the native stack.
         let source = """
             function id(value) { return value; }
             function add(n, value) { return n ? value + add(n - 1, value) : 0; }
@@ -708,10 +709,10 @@ struct JavaScriptTests {
             let values = [1];
             for (let i = 0; i < 9; ++i) values = [values, 1];
             let error;
-            try { add(1000, 1); } catch (e) { error = e.name; }
-            [error, add(16, \(nested)), total(values)].join();
+            try { add(-1, 1); } catch (e) { error = e.name; }
+            [error, add(1000, 1), add(16, \(nested)), total(values)].join();
             """
-        #expect(try evaluate(source, stackSize: 512 * 1024) == "RangeError,16,10")
+        #expect(try evaluate(source, stackSize: 512 * 1024) == "RangeError,1000,16,10")
     }
 
     @Test("calls and constructors have independent statement nesting")
@@ -734,6 +735,17 @@ struct JavaScriptTests {
             [caught, new descend(28).value].join();
             """
         #expect(try evaluate(source, stackSize: 2 * 1024 * 1024) == "7,42")
+    }
+
+    @Test("the length of a chain of logical operators does not add to the nesting")
+    func longLogicalChains() throws {
+        let source = """
+            ['b || ', 'a && ', 'c ?? ', 'b || a && '].map(link => {
+                const chain = link.repeat(2000) + '7';
+                return new Function('a', 'b', 'c', `if (!(${chain})) return 0; return ${chain};`)(1, 0);
+            }).join();
+            """
+        #expect(try evaluate(source, stackSize: 2 * 1024 * 1024) == "7,7,7,7")
     }
 
     private func evaluate(_ source: String, stackSize: Int) throws -> String {

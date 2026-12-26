@@ -126,7 +126,7 @@ final class JSFunctionNode {
     /// The body, or an arrow function inside it, reads `this`.
     var usesThis = false
     /// The body, or an arrow function inside it, observes the function object
-    /// (`new.target`, `super`, direct `eval` or `arguments`).
+    /// (`new.target`, `super` or direct `eval`).
     var usesFunctionObject = false
     /// Whether code in this function can look up a `super` property. The home object of any other
     /// method would only form a cycle between the method and the object that has it.
@@ -143,16 +143,12 @@ final class JSFunctionNode {
     var scopeNames = JSRepeatedNames()
     /// How the names of this function relate to the code around and inside it, once analyzed.
     var names: JSFunctionNames?
-    var compiled: JSCompiledFunction? {
-        didSet {
-            compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() }
-            directCodeRaw = kind == .normal && compiled?.needsArguments == false ? compiledRaw : nil
-        }
+    /// The bytecode of the function, once a call has compiled it.
+    var compiled: JSBytecode? {
+        didSet { compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() } }
     }
     /// Raw, non-owning pointer mirroring `compiled` so calls do not retain/release.
     private(set) var compiledRaw: UnsafeMutableRawPointer?
-    /// The compiled code when a call can evaluate its arguments into the registers of the function.
-    private(set) var directCodeRaw: UnsafeMutableRawPointer?
     /// Cleared when the syntax-tree evaluator has to run this function.
     var canCompile = true
     /// The slots that the last object of this constructor used, to make room for the next one at once.

@@ -1,0 +1,834 @@
+/// How functions that run as bytecode are entered and left.
+///
+/// A call has a window of registers that hold the function, the receiver and the arguments. The registers of
+/// the function that is called start with this window, so its arguments are in place. One call inside of
+/// `execute` therefore takes a frame and registers, but no room on the native stack.
+///
+/// The function in the first register keeps its syntax, its code and its closure alive. When a function
+/// leaves, its registers hold plain values, and so do all registers in use above those of its caller.
+extension JSInterpreter {
+    // MARK: Calls from other code
+
+    /// Calls a function with a list of arguments.
+    func run(
+        _ code: JSBytecode,
+        _ function: JSObject,
+        this: JSValue,
+        _ arguments: [JSValue],
+        newTarget: JSObject?
+    ) throws -> JSValue {
+        let count =
+            code.entry.takesEveryArgument ? arguments.count : min(arguments.count, code.parameterCount)
+        return try run(code, function, count: count, newTarget: newTarget) { window in
+            for index in 0..<count { (window + index).initialize(to: arguments[index]) }
+            return this
+        }
+    }
+
+    /// Calls a function for one element of a collection. A function that a script defines usually takes the
+    /// arguments without a list.
+    @inline(__always)
+    func callBack(
+        _ function: JSValue,
+        this: JSValue,
+        count: Int,
+        _ argument: (Int) -> JSValue
+    ) throws -> JSValue {
+        if case .object(let object) = function, let code = object.enteredCode {
+            return try code._withUnsafeGuaranteedRef { code in
+                let count = code.entry.takesEveryArgument ? count : min(count, code.parameterCount)
+                return try run(code, object, count: count) { registers in
+                    for index in 0..<count { (registers + index).initialize(to: argument(index)) }
+                    return this
+                }
+            }
+        }
+        return try call(function, this: this, (0..<count).map(argument))
+    }
+
+    /// Calls a function for an element of an array, the way most methods of arrays do.
+    func callBack(
+        _ function: JSValue,
+        this: JSValue,
+        _ value: JSValue,
+        _ index: Double,
+        _ array: JSObject
+    ) throws -> JSValue {
+        try callBack(function, this: this, count: 3) { position in
+            switch position {
+            case 0: value
+            case 1: .number(index)
+            default: .object(array)
+            }
+        }
+    }
+
+    /// Calls a function after `fill` has put `count` arguments in registers. It returns the receiver.
+    @inline(__always)
+    func run(
+        _ code: JSBytecode,
+        _ function: JSObject,
+        count: Int,
+        newTarget: JSObject? = nil,
+        fill: (UnsafeMutablePointer<JSValue>) throws -> JSValue
+    ) throws -> JSValue {
+        let size = count &- JSBytecode.functionRegister
+        let window = try executionState.pointee.frameStack.reserve(size)
+        do {
+            window.initialize(to: .object(function))
+            let this = try fill(window - JSBytecode.functionRegister)
+            (window + 1).initialize(to: this)
+            let result = try run(Unmanaged.passUnretained(code), window, count, newTarget: newTarget)
+            // The function has left plain values.
+            executionState.pointee.frameStack.top = window
+            return result
+        } catch {
+            executionState.pointee.frameStack.release(window, count: size)
+            throw error
+        }
+    }
+
+    /// Runs the function of a window and returns its value.
+    @inline(never)
+    private func run(
+        _ code: Unmanaged<JSBytecode>,
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ count: Int,
+        newTarget: JSObject?
+    ) throws -> JSValue {
+        // Calls inside the loop take no room on the native stack, but the loop itself does.
+        try checkStack()
+        let caller = executionState.pointee.frame
+        do {
+            let frame = try push(
+                code,
+                window,
+                count,
+                result: window,
+                flags: .isEntry,
+                steps: 0,
+                newTarget: newTarget
+            )
+            try execute(frame)
+        } catch {
+            // No handler of the functions that have run has taken the error. The one whose start
+            // failed has run no instruction.
+            snapshotUnwinding()
+            unwind(to: caller)
+            throw error
+        }
+        return window.take()
+    }
+
+    // MARK: Frames
+
+    @inline(__always)
+    private func push(
+        _ code: Unmanaged<JSBytecode>,
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ count: Int,
+        result: UnsafeMutablePointer<JSValue>,
+        flags: JSFrame.Flags,
+        steps: Int,
+        newTarget: JSObject?
+    ) throws -> JSFramePointer {
+        if code._withUnsafeGuaranteedRef({
+            $0.isCalledPlainly || $0.isCalledPlainlyOnObjects && (window + 1).isObject
+        }) {
+            return try pushFrame(code, window, count, result: result, flags: flags, steps: steps)
+        }
+        return try prepareFrame(
+            code,
+            window,
+            count,
+            result: result,
+            flags: flags,
+            steps: steps,
+            newTarget: newTarget
+        )
+    }
+
+    /// Makes a window the registers of its function and charges `steps` besides those of the function.
+    @inline(__always)
+    private func pushFrame(
+        _ code: Unmanaged<JSBytecode>,
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ count: Int,
+        result: UnsafeMutablePointer<JSValue>,
+        flags: JSFrame.Flags,
+        steps: Int
+    ) throws -> JSFramePointer {
+        let state = executionState
+        let depth = state.pointee.callDepth
+        if depth >= limits.maximumCallDepth { try failAtMaximumDepth() }
+        let registers = window - JSBytecode.functionRegister
+        return try code._withUnsafeGuaranteedRef { code in
+            let end = registers + code.registerCount
+            try state.pointee.frameStack.reach(end)
+            let frame = try state.pointee.frameStack.push()
+            // The registers behind the parameters start as `undefined`. Those that the caller has used
+            // before can hold any value, and those above have none.
+            let top = state.pointee.frameStack.top
+            let used = min(top, end)
+            var register = registers + min(count, code.parameterCount)
+            while register < used {
+                register.store(.undefined)
+                register += 1
+            }
+            while register < end {
+                register.initialize(to: .undefined)
+                register += 1
+            }
+            if count > code.registerCount { clear(end, count: count &- code.registerCount) }
+            state.pointee.frameStack.top = max(top, end)
+            // The window keeps the function, which keeps the closure.
+            let closure = window.knownObject._withUnsafeGuaranteedRef {
+                unsafeDowncast($0, to: JSFunction.self).closureRef.unsafelyUnwrapped.toOpaque()
+            }
+            frame.start(
+                Unmanaged.passUnretained(code),
+                at: UnsafePointer(code.words),
+                registers: registers,
+                scope: closure,
+                flags: flags,
+                callerIsStrict: state.pointee.strict,
+                callerTop: top,
+                result: result,
+                caller: state.pointee.frame,
+                sourceDepth: state.pointee.sourceDepth
+            )
+            state.pointee.callDepth = depth &+ 1
+            state.pointee.strict = code.strict
+            state.pointee.frame = frame
+            try charge(steps &+ code.entrySteps)
+            return frame
+        }
+    }
+
+    @inline(never)
+    private func failAtMaximumDepth() throws { throw JSError.range("maximumCallDepth reached") }
+
+    /// The same for a function that needs more than its registers.
+    @inline(never)
+    private func prepareFrame(
+        _ code: Unmanaged<JSBytecode>,
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ count: Int,
+        result: UnsafeMutablePointer<JSValue>,
+        flags: JSFrame.Flags,
+        steps: Int,
+        newTarget: JSObject?
+    ) throws -> JSFramePointer {
+        let entry = code._withUnsafeGuaranteedRef { $0.entry }
+        guard entry.isCallable || newTarget != nil else {
+            throw JSError.type("a class constructor cannot be invoked without 'new'")
+        }
+        let registers = window - JSBytecode.functionRegister
+        let arguments = entry.takesArguments ? makeArguments(of: window, count, entry) : nil
+        var rest: JSObject?
+        if entry.takesRest {
+            // The arguments without a parameter move to the array.
+            let named = code._withUnsafeGuaranteedRef { $0.parameterCount }
+            rest = makeArray(takeWindow(registers + named, max(count - named, 0)))
+        }
+        let frame = try pushFrame(code, window, count, result: result, flags: flags, steps: steps)
+        try code._withUnsafeGuaranteedRef { code in
+            if code.needsReceiver, !code.strict {
+                let this = registers + JSBytecode.thisRegister
+                this.store(try receiver(this.pointee, strict: false))
+            }
+            if code.environment != nil { enterEnvironment(frame, newTarget: newTarget) }
+            if let rest { registers[code.parameterCount] = .object(rest) }
+            guard let arguments else { return }
+            if entry.mirrorsParameters, let node = window.pointee.scriptNode {
+                mirror(node.parameters, of: frame.pointee.environment, in: arguments, count: count)
+            }
+            registers[code.parameterCount + (entry.takesRest ? 1 : 0)] = .object(arguments)
+        }
+        return frame
+    }
+
+    /// The arguments object for a window. The arguments without a parameter move there.
+    private func makeArguments(
+        of window: UnsafeMutablePointer<JSValue>,
+        _ count: Int,
+        _ entry: JSBytecodeEntry
+    ) -> JSObject? {
+        guard case .object(let function) = window.pointee, let node = window.pointee.scriptNode else {
+            return nil
+        }
+        let start = window - JSBytecode.functionRegister
+        let isStrict = node.strict || node.formals != nil
+        let values = UnsafeBufferPointer(start: UnsafePointer(start), count: count)
+        return makeArguments(values, callee: isStrict ? nil : function)
+    }
+
+    /// Makes registers plain.
+    @inline(never)
+    func clear(_ registers: UnsafeMutablePointer<JSValue>, count: Int) {
+        for index in 0..<count { (registers + index).store(.undefined) }
+    }
+
+    /// Ends the function that returns the operand of an instruction. Returns the frame of its caller, or nil
+    /// if other code has called the function.
+    @inline(never)
+    func leave(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer? {
+        // The loop has no values of its own, so the value moves as plain memory.
+        let source = register(1, frame, pc)
+        let value = source.words.pointee
+        source.initialize(to: .undefined)
+        let flags = frame.pointee.flags.rawValue
+        if frame.pointee.scopeDepth != 0 || flags & ~JSFrame.Flags.isEntry.rawValue != 0 {
+            return leaveSpecially(frame, value)
+        }
+        let result = frame.pointee.result
+        let caller = pop(frame)
+        if !result.isPlain { result.clear() }
+        result.words.pointee = value
+        guard flags == 0, let caller else { return nil }
+        caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + JSBytecode.callLength
+        return caller
+    }
+
+    /// The same for a function with environment records and for a constructor.
+    @inline(never)
+    private func leaveSpecially(_ frame: JSFramePointer, _ words: JSValueWords) -> JSFramePointer? {
+        var value = words
+        var result = withUnsafeMutablePointer(to: &value) { pointer in
+            pointer.withMemoryRebound(to: JSValue.self, capacity: 1) { $0.move() }
+        }
+        let flags = frame.pointee.flags
+        let target = frame.pointee.result
+        if flags.contains(.constructs) {
+            let window = frame.pointee.registers
+            if case .object = result {
+            } else {
+                result = window[JSBytecode.thisRegister]
+                window[JSBytecode.functionRegister].scriptNode?.noteInstance(result)
+            }
+        }
+        if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
+        guard let caller = pop(frame) else {
+            target.store(result)
+            return nil
+        }
+        target.store(result)
+        if flags.contains(.isEntry) { return nil }
+        caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + JSBytecode.callLength
+        return caller
+    }
+
+    /// Makes the registers of a function plain and goes back to its caller.
+    @inline(__always)
+    private func pop(_ frame: JSFramePointer) -> JSFramePointer? {
+        let state = executionState
+        var register = frame.pointee.registers + JSBytecode.functionRegister
+        let end = frame.pointee.registers + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
+        while register < end {
+            if !register.isPlain { register.clear() }
+            register += 1
+        }
+        state.pointee.frameStack.top = frame.pointee.callerTop.unsafelyUnwrapped
+        state.pointee.callDepth = state.pointee.callDepth &- 1
+        state.pointee.strict = frame.pointee.callerIsStrict
+        let caller = frame.pointee.caller
+        state.pointee.frame = caller
+        state.pointee.frameStack.pop(frame)
+        return caller
+    }
+
+    /// Ends the functions that an error has left, down to `caller`.
+    @inline(never)
+    func unwind(to caller: JSFramePointer?) {
+        while let frame = executionState.pointee.frame, frame != caller {
+            leaveScopes(frame)
+            // A call that failed can have left arguments above the registers of its caller.
+            let start = frame.pointee.registers + JSBytecode.functionRegister
+            clear(start, count: executionState.pointee.frameStack.top - start)
+            _ = pop(frame)
+        }
+    }
+
+    // MARK: Instructions
+
+    // Each of these returns the frame to go on in: that of the function it has entered, or the given one if
+    // the call is complete.
+
+    @inline(never)
+    func call(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer {
+        _ = begin(frame, pc)
+        let window = register(2, frame, pc)
+        (window + 1).store(.undefined)
+        return try enter(window, Int(pc[3]), frame, pc, steps: 2)
+    }
+
+    @inline(never)
+    func callMethod(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer {
+        _ = begin(frame, pc)
+        return try enter(register(2, frame, pc), Int(pc[3]), frame, pc, steps: 2)
+    }
+
+    @inline(__always)
+    private func enter(
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ count: Int,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>,
+        steps: Int
+    ) throws -> JSFramePointer {
+        if window.isObject, let code = window.knownObject._withUnsafeGuaranteedRef({ $0.enteredCode }) {
+            return try push(
+                code,
+                window,
+                count,
+                result: register(1, frame, pc),
+                flags: .none,
+                steps: steps,
+                newTarget: nil
+            )
+        }
+        return try callOther(window, count, frame, pc, steps: steps)
+    }
+
+    /// The code of a function that a call has not entered yet, or nil if it does not run as bytecode.
+    func enterableCode(of object: JSObject) throws -> Unmanaged<JSBytecode>? {
+        guard let function = object.asFunction, let node = function.node, let closure = function.closure
+        else {
+            return nil
+        }
+        if let code = function.code { return code }
+        guard !node.isAsync, !node.isGenerator, !closure.hasWith, let code = try compiledCode(for: node)
+        else { return nil }
+        function.code = Unmanaged.passUnretained(code)
+        return function.code
+    }
+
+    /// Calls any value.
+    @inline(never)
+    private func callOther(
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ count: Int,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>,
+        steps: Int
+    ) throws -> JSFramePointer {
+        guard window.isObject else { throw notCallable(frame, pc) }
+        // The window keeps the function until the call is complete.
+        let isNative = window.knownObject._withUnsafeGuaranteedRef { $0.asFunction?.isNative == true }
+        if isNative {
+            if steps > 0 { try charge(steps) }
+            if count == 1, let length = pushElement(window) {
+                return complete(.number(length), window, frame, pc)
+            }
+            let called = try window.knownObject._withUnsafeGuaranteedRef { object -> JSFramePointer? in
+                let native = unsafeDowncast(object, to: JSNativeFunction.self)
+                guard native.forwarding == .none, let body = native.body else { return nil }
+                return try call(body, window, count, frame, pc)
+            }
+            if let called { return called }
+            return try forward(window, count, frame, pc)
+        }
+        guard case .object(let object) = window.pointee, object.isCallable else {
+            throw notCallable(frame, pc)
+        }
+        if let code = try enterableCode(of: object) {
+            return try push(
+                code,
+                window,
+                count,
+                result: register(1, frame, pc),
+                flags: .none,
+                steps: steps,
+                newTarget: nil
+            )
+        }
+        if steps > 0 { try charge(steps) }
+        return try callWithList(window, count, frame, pc)
+    }
+
+    /// Calls a function in the way that takes a list of arguments.
+    private func callWithList(
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ count: Int,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>
+    ) throws -> JSFramePointer {
+        let start = window - JSBytecode.functionRegister
+        let values = takeWindow(start, count)
+        return complete(try call(window.pointee, this: window[1], values), window, frame, pc)
+    }
+
+    /// Carries out `array.push(value)`. Returns the length, or nil if that takes the general function.
+    @inline(__always)
+    private func pushElement(_ window: UnsafeMutablePointer<JSValue>) -> Double? {
+        guard let arrayPush, window.knownObject.toOpaque() == Unmanaged.passUnretained(arrayPush).toOpaque(),
+            (window + 1).isObject
+        else { return nil }
+        let argument = window - JSBytecode.functionRegister
+        return (window + 1).knownObject._withUnsafeGuaranteedRef { array in
+            guard appendsPlainly(1, to: array) else { return nil }
+            // The array takes over the reference of the register.
+            array.appendElement(argument.take())
+            return Double(array.arrayLength)
+        }
+    }
+
+    /// Calls an intrinsic.
+    @inline(__always)
+    private func call(
+        _ body: JSBuiltinBody,
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ count: Int,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>
+    ) throws -> JSFramePointer {
+        try checkStack()
+        let arguments = window - JSBytecode.functionRegister
+        // The function gets a list that an earlier call emptied, where one is at hand.
+        var values = argumentLists.take()
+        defer { argumentLists.recycle(&values) }
+        for index in 0..<count { values.append((arguments + index).take()) }
+        return complete(try body(self, window[1], values, nil), window, frame, pc)
+    }
+
+    /// Calls a function whose only effect is another call. The window moves to the function that it calls.
+    @inline(never)
+    private func forward(
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ count: Int,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>
+    ) throws -> JSFramePointer {
+        let arguments = window - JSBytecode.functionRegister
+        guard case .object(let function) = window.pointee, let native = function.asFunction?.native else {
+            throw notCallable(frame, pc)
+        }
+        switch native.forwarding {
+        case .none:
+            guard case .bound(let target, let this) = native.callee else { break }
+            return try callBound(native, target, this, window, count, frame, pc)
+        case .call where window[1].isCallable:
+            // The receiver is the function to call, and the first argument is its receiver. Without an
+            // argument the function moves down instead: a receiver above the registers of the caller
+            // would outlive the call, where nothing ends it.
+            guard count > 0 else { return try callInPlace(window, frame, pc) }
+            window.store(.undefined)
+            return try enter(window + 1, count - 1, frame, pc, steps: 0)
+        case .apply where window[1].isCallable:
+            guard count > 0 else { return try callInPlace(window, frame, pc) }
+            let list = count > 1 && !JSInterpreter.isNullish(arguments[1]) ? (arguments + 1).take() : nil
+            window.store(.undefined)
+            if count > 2 { clear(arguments + 2, count: count - 2) }
+            return try call(window + 1, elementsOf: list, frame, pc)
+        case .reflectApply where count == 3 && arguments[0].isCallable:
+            let list = (arguments + 2).take()
+            clear(window, count: 2)
+            return try call(window + 2, elementsOf: list, frame, pc)
+        case .call, .apply, .reflectApply: break
+        }
+        return try callWithList(window, count, frame, pc)
+    }
+
+    /// Calls the receiver of a window as a function without a receiver and without arguments.
+    private func callInPlace(
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>
+    ) throws -> JSFramePointer {
+        window.store((window + 1).take())
+        return try enter(window, 0, frame, pc, steps: 0)
+    }
+
+    /// Calls the function of a window whose receiver is in place with the elements of an array-like object, or
+    /// without arguments.
+    private func call(
+        _ window: UnsafeMutablePointer<JSValue>,
+        elementsOf list: JSValue?,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>
+    ) throws -> JSFramePointer {
+        guard let list else { return try call(window, [], frame, pc) }
+        guard case .object(let array) = list, array.kind == .array, !array.hasStoredNames,
+            array.elements.isComplete, window.isObject,
+            window.knownObject._withUnsafeGuaranteedRef({ $0.enteredCode }) != nil
+        else { return try call(window, self.list(fromArrayLike: list), frame, pc) }
+        let arguments = window - JSBytecode.functionRegister
+        let count = array.elements.count
+        try executionState.pointee.frameStack.grow(to: arguments + count)
+        for index in 0..<count { (arguments + index).store(array.elements[index]) }
+        return try enter(window, count, frame, pc, steps: 0)
+    }
+
+    /// Calls the function of a window whose receiver is in place with a list of arguments.
+    private func call(
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ values: [JSValue],
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>
+    ) throws -> JSFramePointer {
+        if case .object(let object) = window.pointee, let body = object.builtinBody {
+            try checkStack()
+            return complete(try body(self, window[1], values, nil), window, frame, pc)
+        }
+        let arguments = window - JSBytecode.functionRegister
+        try executionState.pointee.frameStack.grow(to: arguments + values.count)
+        for index in 0..<values.count { (arguments + index).store(values[index]) }
+        return try enter(window, values.count, frame, pc, steps: 0)
+    }
+
+    private func callBound(
+        _ native: JSNativeFunction,
+        _ target: JSObject,
+        _ this: JSValue,
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ count: Int,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>
+    ) throws -> JSFramePointer {
+        let arguments = window - JSBytecode.functionRegister
+        let added = native.boundArguments.count
+        try executionState.pointee.frameStack.grow(to: arguments + count + added)
+        if added > 0 {
+            for index in (0..<count).reversed() {
+                (arguments + index + added).store((arguments + index).take())
+            }
+            for index in 0..<added { (arguments + index).store(native.boundArguments[index]) }
+        }
+        (window + 1).store(this)
+        // This can release the bound function, which `native` holds for the caller.
+        window.store(.object(target))
+        return try enter(window, count + added, frame, pc, steps: 0)
+    }
+
+    /// Stores the value of a call that other code has carried out. The function and the receiver stay in
+    /// the window, as they do after a function that the instructions have entered: a loop that calls the
+    /// same method of the same value again finds them in place.
+    @inline(__always)
+    private func complete(
+        _ value: JSValue,
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>
+    ) -> JSFramePointer {
+        register(1, frame, pc).store(value)
+        frame.pointee.instruction = pc + JSBytecode.callLength
+        return frame
+    }
+
+    private func notCallable(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) -> JSError {
+        let callee = bytecode(of: frame).callee(of: pc)
+        return .type("\(callee.map(JSInterpreter.describe) ?? "value") is not a function")
+    }
+
+    @inline(never)
+    func callWithSpread(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer {
+        _ = begin(frame, pc)
+        let window = register(2, frame, pc)
+        guard window.pointee.isCallable else { throw notCallable(frame, pc) }
+        try charge(2)
+        return try call(window, takeSpread(window), frame, pc)
+    }
+
+    @inline(never)
+    func applyElements(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer {
+        // The number of arguments before the array.
+        let leading = begin(frame, pc) == .applyElements ? 1 : 2
+        let window = register(2, frame, pc)
+        let count = Int(pc[3])
+        if window.isObject, (window + leading).isObject {
+            let forwarding = window.knownObject._withUnsafeGuaranteedRef { $0.asFunction?.forwarding }
+            let isCallable = (window + leading).knownObject._withUnsafeGuaranteedRef { $0.isCallable }
+            if isCallable, forwarding == (leading == 1 ? .apply : .reflectApply) {
+                window.store(.undefined)
+                if leading == 2 { (window + 1).store(.undefined) }
+                return try enter(window + leading, count - leading, frame, pc, steps: 2)
+            }
+        }
+        let elements = window - JSBytecode.functionRegister + leading
+        let values = takeWindow(elements, count - leading)
+        try executionState.pointee.frameStack.grow(to: elements + 1)
+        elements.store(.object(makeArray(values)))
+        return try callOther(window, leading + 1, frame, pc, steps: 2)
+    }
+
+    /// The elements of the array in the first argument of a window.
+    private func takeSpread(_ window: UnsafeMutablePointer<JSValue>) -> [JSValue] {
+        guard case .object(let array) = (window - JSBytecode.functionRegister).take() else { return [] }
+        return array.elements.values
+    }
+
+    @inline(never)
+    func evaluateCallee(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let syntax = bytecode(of: frame).expressions[pc[3]].pointee
+        let (function, receiver) = try evaluateCallee(syntax, in: frame.pointee.environment)
+        let window = register(1, frame, pc)
+        window.store(function)
+        (window + 1).store(receiver)
+    }
+
+    @inline(never)
+    func matchPattern(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> Bool {
+        _ = begin(frame, pc)
+        let window = register(2, frame, pc)
+        let pattern = bytecode(of: frame).patterns[pc[4]].pointee
+        guard let result = try matchLiteral(window.pointee, window[1], .regExp(pattern)) else { return false }
+        register(1, frame, pc).store(result)
+        return true
+    }
+
+    // MARK: Construction
+
+    @inline(never)
+    func construct(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer {
+        let isSpread = begin(frame, pc) == .constructWithSpread
+        let window = register(2, frame, pc)
+        let count = Int(pc[3])
+        if !isSpread, window.isObject,
+            let code = window.knownObject._withUnsafeGuaranteedRef({ $0.enteredCode }),
+            code._withUnsafeGuaranteedRef({ $0.entry.isConstructor })
+        {
+            try charge(2)
+            return try enter(code, window, count, frame, pc)
+        }
+        guard case .object(let object) = window.pointee, JSInterpreter.isConstructor(object) else {
+            let callee = bytecode(of: frame).callee(of: pc)
+            throw JSError.type("\(callee.map(JSInterpreter.describe) ?? "value") is not a constructor")
+        }
+        try charge(2)
+        let arguments = window - JSBytecode.functionRegister
+        guard !isSpread, let code = try enterableCode(of: object),
+            code._withUnsafeGuaranteedRef({ $0.entry.isConstructor })
+        else {
+            let values = isSpread ? takeSpread(window) : takeWindow(arguments, count)
+            return complete(try construct(object, values), window, frame, pc)
+        }
+        return try enter(code, window, count, frame, pc)
+    }
+
+    /// Enters the constructor in a window with a new object.
+    @inline(__always)
+    private func enter(
+        _ code: Unmanaged<JSBytecode>,
+        _ window: UnsafeMutablePointer<JSValue>,
+        _ count: Int,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>
+    ) throws -> JSFramePointer {
+        let object = window.knownObject.takeUnretainedValue()
+        var flags = JSFrame.Flags.constructs
+        if code._withUnsafeGuaranteedRef({ $0.entry.returnsObject }), object.classElements == nil {
+            // Nothing can see an object that the function does not return.
+            (window + 1).store(.undefined)
+            flags = .none
+        } else {
+            let known = data(of: object, .string("prototype"), &executionState.pointee.constructorPrototype)
+            let instance =
+                if case .object(let prototype)? = known {
+                    makeObject(prototype: prototype)
+                } else {
+                    makeObject(prototype: try prototype(forNew: object, default: objectPrototype))
+                }
+            instance.reserveSlots(object.instanceSlots)
+            (window + 1).store(.object(instance))
+            if object.classElements != nil { try initializeInstance(instance, of: object) }
+        }
+        let result = register(1, frame, pc)
+        if code._withUnsafeGuaranteedRef({ $0.isConstructedPlainly }) {
+            return try pushFrame(code, window, count, result: result, flags: flags, steps: 0)
+        }
+        return try prepareFrame(
+            code,
+            window,
+            count,
+            result: result,
+            flags: flags,
+            steps: 0,
+            newTarget: object
+        )
+    }
+}
+
+extension JSValue {
+    /// The syntax of a function that a script defines.
+    fileprivate var scriptNode: JSFunctionNode? {
+        guard case .object(let object) = self else { return nil }
+        return object.asFunction?.node
+    }
+}
+
+extension JSInterpreter {
+    /// The receiver that a function sees. Code that is not strict gets an object.
+    @inline(__always)
+    func receiver(_ this: JSValue, strict: Bool) throws -> JSValue {
+        if strict { return this }
+        switch this {
+        case .object: return this
+        case .undefined, .null: return .object(globalObject)
+        default: return .object(try toObject(this))
+        }
+    }
+
+    /// The bytecode of `node`, or nil when the evaluator has to run it.
+    @inline(__always)
+    func compiledCode(for node: JSFunctionNode) throws -> JSBytecode? {
+        if let code = node.compiled { return code }
+        return node.canCompile ? try compile(node) : nil
+    }
+
+    @inline(never)
+    private func compile(_ node: JSFunctionNode) throws -> JSBytecode? {
+        do {
+            node.compiled = try JSBytecodeCompiler.compile(
+                node,
+                stackLimit: executionState.pointee.stackLimit
+            )
+        } catch JSBytecodeCompiler.Failure.stackExhausted {
+            // A call with more room on the stack can compile the function.
+            throw JSError.range("native stack nesting is too deep")
+        } catch {
+            node.canCompile = false
+        }
+        return node.compiled
+    }
+}
+
+/// Emptied argument lists of calls to built-in functions, for the next such calls.
+///
+/// They lie in memory of their own, where taking one out is a move. An array of arrays would check on
+/// every call that nothing else refers to it.
+final class JSArgumentLists {
+    /// Calls nest as deep as the script recurses. The lists of the outermost ones serve the calls that
+    /// follow, and deeper ones allocate theirs.
+    private static let capacity = 8
+    private let lists = UnsafeMutablePointer<[JSValue]>.allocate(capacity: capacity)
+    private var count = 0
+
+    deinit {
+        removeAll()
+        lists.deallocate()
+    }
+
+    @inline(__always)
+    func take() -> [JSValue] {
+        if count == 0 { return [] }
+        count -= 1
+        return (lists + count).move()
+    }
+
+    /// Keeps the storage of an argument list for a later call. A function that kept the list
+    /// has a copy, which emptying this one leaves alone.
+    @inline(__always)
+    func recycle(_ values: inout [JSValue]) {
+        // Removing them one by one is the way that stays out of the generic code of arrays.
+        while !values.isEmpty { values.removeLast() }
+        guard count < Self.capacity else { return }
+        (lists + count).initialize(to: values)
+        count += 1
+    }
+
+    func removeAll() {
+        lists.deinitialize(count: count)
+        count = 0
+    }
+}

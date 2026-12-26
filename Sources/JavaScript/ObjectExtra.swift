@@ -15,6 +15,8 @@ final class JSObjectExtra {
     var homeObject: JSObject?
     /// The value of a lazy `name` property, if it is not the name in the source text.
     var functionName: JSString?
+    /// The value of a lazy `stack` property.
+    var errorStack: JSErrorStack?
     var nativeError: JSObject.NativeError?
 
     /// Whether releasing the record can release no script value.

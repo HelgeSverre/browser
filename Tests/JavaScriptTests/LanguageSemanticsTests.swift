@@ -961,6 +961,27 @@ struct LanguageSemanticsTests {
         #expect(muted.description == "Error: quiet")
     }
 
+    @Test("a stack that is read late describes the creation of the error, and scripts can change it before")
+    func errorStackReadLate() throws {
+        let context = JSContext()
+        context.enableSourceTracking()
+        let result = try context.evaluate(
+            """
+            function create() { return new RangeError("first"); }
+            const late = create(), replaced = create(), deleted = create(), frozen = Object.freeze(create());
+            late.message = "second";
+            replaced.stack = 1;
+            const keys = Object.getOwnPropertyNames(late).join("+");
+            const {writable, configurable} = Object.getOwnPropertyDescriptor(frozen, "stack");
+            [late.stack.startsWith("RangeError: first\\n    at create (example.js:1:"), late.stack === late.stack,
+             keys, replaced.stack, delete deleted.stack, "stack" in deleted, frozen.stack.includes("at create"),
+             writable, configurable].join();
+            """,
+            sourceName: "example.js"
+        )
+        #expect(result.description == "true,true,message+stack,1,true,false,true,false,false")
+    }
+
     @Test("a suspended finally reports the throw that rejected the async function")
     func asyncFinallyRejectionFrames() throws {
         let context = JSContext()
