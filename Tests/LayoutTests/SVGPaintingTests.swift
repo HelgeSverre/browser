@@ -1648,5 +1648,18 @@ struct SVGPaintingTests {
         let safe = try rasterAt(malformed, time: 1)
         #expect(safe.matches(10, 10, Self.lime))
         #expect(safe.matches(50, 10, Self.clear))
+
+        // Extreme finite timing values must never trap or produce NaN progress.
+        let extreme = """
+            <rect x="0" y="0" width="10" height="10" fill="rgb(255, 0, 0)">
+              <animate attributeName="x" from="0" to="40" begin="-1e20" dur="1s" repeatCount="indefinite"/>
+              <animate attributeName="y" from="0" to="10" begin="-1s" dur="1e-300" repeatCount="1e30" fill="freeze"/>
+              <set attributeName="fill" to="rgb(0, 0, 255)" dur="indefinite" end="1s" fill="remove"/>
+            </rect>
+            """
+        let extremeAt0 = try rasterAt(extreme, time: 0)
+        #expect(extremeAt0.matches(5, 15, Self.blue))
+        let extremeAt2 = try rasterAt(extreme, time: 2)
+        #expect(extremeAt2.matches(5, 15, Self.red))
     }
 }

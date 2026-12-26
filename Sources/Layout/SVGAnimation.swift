@@ -223,9 +223,16 @@ private struct SVGAnimation {
             fill = rawFill == "freeze" ? .freeze : .remove
         }
 
+        private static func clampedIteration(_ value: Double) -> Int {
+            guard value.isFinite else { return Int.max / 2 }
+            return Int(min(max(0, value), Double(Int.max / 2)))
+        }
+
         func sample(at time: Double) -> Sample? {
             guard time.isFinite, time >= begin else { return nil }
+            if let end, end < begin { return nil }
             if duration.isInfinite {
+                if let end, time >= end, fill != .freeze { return nil }
                 return Sample(progress: 0, iteration: 0)
             }
             let activeDuration = repeatCount.isInfinite ? Double.infinity : duration * repeatCount
@@ -237,24 +244,29 @@ private struct SVGAnimation {
                 guard fill == .freeze else { return nil }
                 if activeEnd == rawActiveEnd, repeatCount.isFinite {
                     if repeatCount == repeatCount.rounded(), repeatCount >= 1 {
-                        return Sample(progress: 1, iteration: Int(repeatCount) - 1)
+                        return Sample(progress: 1, iteration: Self.clampedIteration(repeatCount - 1))
                     }
                     let whole = floor(repeatCount)
-                    return Sample(progress: min(1, max(0, repeatCount - whole)), iteration: Int(whole))
+                    let fraction = (repeatCount - whole).isFinite ? min(1, max(0, repeatCount - whole)) : 0
+                    return Sample(progress: fraction, iteration: Self.clampedIteration(whole))
                 }
                 let elapsed = max(0, activeEnd - begin)
                 let whole = floor(elapsed / duration)
-                let local = elapsed - whole * duration
+                let local = elapsed.truncatingRemainder(dividingBy: duration)
                 if local == 0, elapsed > 0 {
-                    return Sample(progress: 1, iteration: max(0, Int(whole) - 1))
+                    return Sample(progress: 1, iteration: max(0, Self.clampedIteration(whole) - 1))
                 }
-                return Sample(progress: min(1, max(0, local / duration)), iteration: Int(whole))
+                let ratio = local / duration
+                let progress = ratio.isFinite ? min(1, max(0, ratio)) : 0
+                return Sample(progress: progress, iteration: Self.clampedIteration(whole))
             }
 
             let elapsed = time - begin
             let whole = floor(elapsed / duration)
-            let progress = (elapsed - whole * duration) / duration
-            return Sample(progress: min(1, max(0, progress)), iteration: Int(whole))
+            let local = elapsed.truncatingRemainder(dividingBy: duration)
+            let ratio = local / duration
+            let progress = ratio.isFinite ? min(1, max(0, ratio)) : 0
+            return Sample(progress: progress, iteration: Self.clampedIteration(whole))
         }
     }
 
