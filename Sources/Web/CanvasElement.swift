@@ -31,8 +31,9 @@ final class CanvasBindings {
 
     /// Installs the Web IDL subtype eagerly, so feature detection is stable
     /// before a page creates its first canvas capture stream.
-    func installCaptureTrack(inheriting trackPrototype: JSObject) {
-        guard captureTrackPrototype == nil else { return }
+    @discardableResult
+    func installCaptureTrack(inheriting trackPrototype: JSObject) -> JSObject {
+        if let captureTrackPrototype { return captureTrackPrototype }
         let prototype = bridge.context.installHostInterface(
             "CanvasCaptureMediaStreamTrack",
             inheriting: trackPrototype
@@ -56,6 +57,7 @@ final class CanvasBindings {
             }
         }
         captureTrackPrototype = prototype
+        return prototype
     }
 
     func installElement(inheriting html: JSObject) -> JSObject {
@@ -145,7 +147,7 @@ final class CanvasBindings {
                 if backing?.originClean == false {
                     throw JSHostException("SecurityError", "Canvas bitmap is not origin-clean")
                 }
-                guard let trackPrototype = self.captureTrackPrototype else {
+                guard let trackPrototype = self.bridge.ensureCanvasCaptureTrack() else {
                     throw JSError.host("CanvasCaptureMediaStreamTrack is unavailable")
                 }
                 let captureID = UUID()

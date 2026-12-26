@@ -267,6 +267,54 @@ final class ScriptBridge {
     private(set) lazy var mediaErrorPrototype = installMediaErrorPrototype()
     private(set) lazy var videoPlaybackQualityPrototype = installVideoPlaybackQualityPrototype()
     private(set) lazy var pipInterfaces = installPictureInPictureInterfaces()
+    private var mediaStreamsInstalled: ScriptMedia.StreamInterfaces?
+    private var canvasCaptureTrackPrototype: JSObject?
+    private var webAudioInstalled = false
+    private var webRTCInstalled = false
+    private var domExceptionType: JSHostExceptionType?
+
+    @discardableResult
+    func ensureMediaStreams() -> ScriptMedia.StreamInterfaces {
+        if let mediaStreamsInstalled { return mediaStreamsInstalled }
+        let installed = ScriptMedia.installStreams(
+            in: self,
+            domException: domExceptionType,
+            installExtras: false
+        )
+        mediaStreamsInstalled = installed
+        return installed
+    }
+
+    @discardableResult
+    func ensureCanvasCaptureTrack() -> JSObject? {
+        if let canvasCaptureTrackPrototype { return canvasCaptureTrackPrototype }
+        let streams = ensureMediaStreams()
+        let prototype = canvases.installCaptureTrack(inheriting: streams.track)
+        canvasCaptureTrackPrototype = prototype
+        return prototype
+    }
+
+    private func ensureWebAudio() {
+        guard !webAudioInstalled else { return }
+        webAudioInstalled = true
+        ScriptWebAudio.install(in: self)
+    }
+
+    private func ensureWebRTC() {
+        guard !webRTCInstalled else { return }
+        webRTCInstalled = true
+        ensureMediaStreams()
+        guard let blobPrototype = fetches.bodyPrototypes?.blob else { return }
+        ScriptWebRTC.install(
+            in: context,
+            events: events,
+            timers: timers,
+            bridge: self,
+            connections: rtcConnections,
+            blobPrototype: blobPrototype
+        )
+    }
+
     let textTracks = ScriptTextTracks()
     let videoFrames = ScriptVideoFrameCallbacks()
     weak var pictureInPictureElement: Node?
@@ -383,6 +431,7 @@ final class ScriptBridge {
         )
         history = ScriptHistory(location: location, context: context, events: events, now: now)
         navigation = ScriptNavigation(location: location, context: context, events: events)
+        var permissionOverride: (String) -> String? = { _ in nil }
         let shared = WebGlobals.installShared(
             in: context,
             rectanglePrototype: rectangles.mutable,
@@ -397,14 +446,17 @@ final class ScriptBridge {
             allowsHighEntropyValues: clientHintPolicy?.allowsHighEntropyValues ?? true,
             navigatorOverrides: navigatorOverrides,
             policyAllows: { feature in clientHintPolicy?.allowsFeature(feature) ?? true },
+            permissionStateOverride: { permissionOverride($0) },
             permissions: permissionGate
         )
+        domExceptionType = shared.domException
         matrixPrototype = shared.matrixPrototype
         textEncoding = shared.textEncoding
         webAssembly = shared.webAssembly
         performance = shared.performance
         trustedTypes = shared.trustedTypes
         stringLists = shared.stringLists
+        permissionOverride = ScriptMedia.permissionStateOverride(in: self)
         trustedTypes.policy = { [weak self] in self?.policy ?? policy }
         trustedTypes.documentURL = { [weak self] in
             self?.location.documentURL.absoluteString ?? url.absoluteString
@@ -469,25 +521,82 @@ final class ScriptBridge {
         _ = customElements
         _ = ranges
         selection.install(in: self)
-        mediaSources.install(in: self)
+        mediaSources.installLazy(in: self)
         ScriptBeacon.install(on: shared.navigator, in: self)
-        gamepads.install(on: shared.navigator, in: self)
-        mediaSession.install(on: shared.navigator, in: self)
-        let streams = ScriptMedia.installStreams(in: self, domException: shared.domException)
+        gamepads.installLazy(on: shared.navigator, in: self)
+        mediaSession.installLazy(on: shared.navigator, in: self, objectFreeze: shared.objectFreeze)
+        let streamSchema =
+            shared.domException != nil
+            ? LazyWebAPIs.mediaStreamsWithError
+            : LazyWebAPIs.mediaStreams
+        context.defineLazyGlobals(schema: streamSchema) { [weak self] _ in
+            _ = self?.ensureMediaStreams()
+        }
+        context.defineLazyGlobals(schema: LazyWebAPIs.canvasCapture) { [weak self] _ in
+            _ = self?.ensureCanvasCaptureTrack()
+        }
+        context.defineLazyGlobals(schema: LazyWebAPIs.webAudio) { [weak self] _ in
+            self?.ensureWebAudio()
+        }
+        context.defineLazyGlobals(schema: LazyWebAPIs.mediaStreamTrackEvent) { [weak self] _ in
+            _ = self?.ensureMediaStreams()
+        }
         if policy.isSecureContext {
-            ScriptMedia.install(on: shared.navigator, in: self, using: streams)
-            ScriptCookieStore.install(in: self)
-            let clipboardObject = ScriptClipboard.install(in: self)
             let navigatorObject = shared.navigator.object
-            JSHostSlot("clipboard")[navigatorObject] = .object(clipboardObject)
-            shared.navigator.interface.getter("clipboard") {
-                [weak navigatorObject, weak clipboardObject] receiver in
-                guard case .object(let object) = receiver, object === navigatorObject else {
-                    throw JSError.type("Navigator.clipboard requires a Navigator receiver")
+            let mediaDevicesSlot = JSHostSlot("mediaDevices")
+            let ensureMediaDevices: () -> JSObject = { [weak self, weak navigatorObject] in
+                if let navigatorObject, case .object(let existing)? = mediaDevicesSlot[navigatorObject] {
+                    return existing
                 }
-                return clipboardObject.map(JSValue.object) ?? .undefined
+                guard let self else {
+                    preconditionFailure("Bridge closed during MediaDevices installation")
+                }
+                let streams = self.ensureMediaStreams()
+                let devices = ScriptMedia.installDevicesObject(in: self, using: streams)
+                if let navigatorObject { mediaDevicesSlot[navigatorObject] = .object(devices) }
+                return devices
             }
-            wakeLock = ScriptWakeLock.install(on: shared.navigator, in: self)
+            context.defineLazyGlobals(schema: LazyWebAPIs.mediaDevices) { _ in _ = ensureMediaDevices() }
+            shared.navigator.defineGetter("mediaDevices") { .object(ensureMediaDevices()) }
+
+            let objectFreeze = shared.objectFreeze
+            var cookieStoreInstalled = false
+            context.defineLazyGlobals(schema: LazyWebAPIs.cookieStore) { [weak self] _ in
+                guard let self, !cookieStoreInstalled else { return }
+                cookieStoreInstalled = true
+                ScriptCookieStore.install(in: self, objectFreeze: objectFreeze)
+            }
+
+            let clipboardSlot = JSHostSlot("clipboard")
+            let ensureClipboard: () -> JSObject = { [weak self, weak navigatorObject] in
+                if let navigatorObject, case .object(let existing)? = clipboardSlot[navigatorObject] {
+                    return existing
+                }
+                guard let self else {
+                    preconditionFailure("Bridge closed during Clipboard installation")
+                }
+                let installed = ScriptClipboard.install(in: self, objectFreeze: objectFreeze)
+                if let navigatorObject { clipboardSlot[navigatorObject] = .object(installed) }
+                return installed
+            }
+            context.defineLazyGlobals(schema: LazyWebAPIs.clipboard) { _ in _ = ensureClipboard() }
+            shared.navigator.defineGetter("clipboard") { .object(ensureClipboard()) }
+
+            let wakeLockSlot = JSHostSlot("wakeLock")
+            let ensureWakeLock: () -> JSObject = { [weak self, weak navigatorObject] in
+                if let navigatorObject, case .object(let existing)? = wakeLockSlot[navigatorObject] {
+                    return existing
+                }
+                guard let self else {
+                    preconditionFailure("Bridge closed during WakeLock installation")
+                }
+                let (installed, object) = ScriptWakeLock.installInterfaces(in: self)
+                self.wakeLock = installed
+                if let navigatorObject { wakeLockSlot[navigatorObject] = .object(object) }
+                return object
+            }
+            context.defineLazyGlobals(schema: LazyWebAPIs.wakeLock) { _ in _ = ensureWakeLock() }
+            shared.navigator.defineGetter("wakeLock") { .object(ensureWakeLock()) }
         }
         installDOMParser()
         _ = mutationObservers
@@ -510,8 +619,8 @@ final class ScriptBridge {
             stringLists: stringLists,
             in: context
         )
-        history.install(in: self)
-        navigation.install(in: self)
+        history.installLazy(in: self)
+        navigation.installLazy(in: self)
         _ = styleDeclarationPrototype
         _ = ruleInterfaces
         _ = sheetPrototype
@@ -521,7 +630,7 @@ final class ScriptBridge {
         _ = mediaErrorPrototype
         _ = videoPlaybackQualityPrototype
         _ = pipInterfaces
-        textTracks.install(in: self)
+        textTracks.installLazy(in: self)
         window.hostState = windowTarget
         for type in Self.globalEventHandlerTypes {
             eventListeners.installHandler(type, on: window, target: windowTarget)
@@ -553,20 +662,19 @@ final class ScriptBridge {
         }
         observeNetworkStatus()
         installViewportMetrics()
-        self.screen.install(in: self)
+        self.screen.installLazy(in: self)
         installMediaQueries()
         installWindowDialogs()
         installComputedStyle()
         animationFrames.install(in: context)
         idleCallbacks.install(in: context)
-        ScriptWebRTC.install(
-            in: context,
-            events: events,
-            timers: timers,
-            bridge: self,
-            connections: rtcConnections,
-            blobPrototype: fetches.bodyPrototypes!.blob
-        )
+        let rtcSchema =
+            DOMException.baseType(in: context) != nil
+            ? LazyWebAPIs.webRTCWithError
+            : LazyWebAPIs.webRTC
+        context.defineLazyGlobals(schema: rtcSchema) { [weak self] _ in
+            self?.ensureWebRTC()
+        }
         installMessaging()
         fetches.install(in: context, isWindow: true) { [weak self] in
             (self?.location.url ?? url, { [weak self] in self?.documentBaseURL }, self?.policy ?? policy)

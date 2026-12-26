@@ -14,6 +14,7 @@ enum WebGlobals {
         let navigator: Navigator.Installed
         let trustedTypes: ScriptTrustedTypes
         let stringLists: DOMStringLists
+        let objectFreeze: Result<JSCallback, Error>
     }
 
     static func installShared(
@@ -30,8 +31,10 @@ enum WebGlobals {
         allowsHighEntropyValues: Bool = true,
         navigatorOverrides: NavigatorOverrides? = nil,
         policyAllows: @escaping (String) -> Bool = { _ in true },
+        permissionStateOverride: @escaping (String) -> String? = { _ in nil },
         permissions: ScriptPermissionGate? = nil
     ) -> SharedSubsystems {
+        let objectFreeze = context.objectFreeze()
         let domException = DOMException.install(in: context)
         let point = DOMPoint.install(in: context, isWindow: isWindow)
         DOMQuad.install(in: context, pointPrototype: point, rectanglePrototype: rectanglePrototype)
@@ -62,34 +65,76 @@ enum WebGlobals {
             allowsHighEntropyValues: allowsHighEntropyValues,
             overrides: navigatorOverrides,
             policyAllows: policyAllows,
-            permissions: permissions
+            permissionStateOverride: permissionStateOverride,
+            permissions: permissions,
+            objectFreeze: objectFreeze
         )
         URLBindings.install(in: context, fetches: fetches, mediaSources: mediaSources)
         fetches.now = timers.now
         fetches.installStreams(in: context, events: events)
         if isSecureContext {
-            ScriptCacheStorage.install(in: context, events: events, fetches: fetches)
+            var cachesInstalled = false
+            context.defineLazyGlobals(schema: LazyWebAPIs.cacheStorage) {
+                [weak context, weak events, weak fetches] _ in
+                guard !cachesInstalled, let context, let events, let fetches else { return }
+                cachesInstalled = true
+                ScriptCacheStorage.install(in: context, events: events, fetches: fetches)
+            }
         }
         TextEncodingStreams.install(in: context)
         ScriptAbortSignal.installTimeout(in: context, events: events, timers: timers)
-        ScriptScheduler.install(in: context, events: events, timers: timers)
-        ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: isWindow)
+        var schedulerInstalled = false
+        context.defineLazyGlobals(schema: LazyWebAPIs.scheduler) {
+            [weak context, weak events, weak timers] _ in
+            guard !schedulerInstalled, let context, let events, let timers else { return }
+            schedulerInstalled = true
+            ScriptScheduler.install(in: context, events: events, timers: timers)
+        }
+        var fileReaderInstalled = false
+        context.defineLazyGlobals(
+            schema: isWindow ? LazyWebAPIs.fileReader : LazyWebAPIs.fileReaderWorker
+        ) { [weak context, weak events, weak timers] _ in
+            guard !fileReaderInstalled, let context, let events, let timers else { return }
+            fileReaderInstalled = true
+            ScriptFileReader.install(in: context, events: events, timers: timers, isWindow: isWindow)
+        }
         let stringLists = DOMStringLists(context)
-        ScriptIndexedDB.install(in: context, events: events, timers: timers, stringLists: stringLists)
-        ScriptNotifications.install(
-            in: context,
-            events: events,
-            fetches: fetches,
-            timers: timers,
-            isWindow: isWindow,
-            permissions: permissions
-        )
-        ScriptSpeechSynthesis.install(
-            in: context,
-            events: events,
-            timers: timers,
-            isWindow: isWindow
-        )
+        var indexedDBInstalled = false
+        context.defineLazyGlobals(schema: LazyWebAPIs.indexedDB) {
+            [weak context, weak events, weak timers] _ in
+            guard !indexedDBInstalled, let context, let events, let timers else { return }
+            indexedDBInstalled = true
+            ScriptIndexedDB.install(in: context, events: events, timers: timers, stringLists: stringLists)
+        }
+        var notificationsInstalled = false
+        context.defineLazyGlobals(schema: LazyWebAPIs.notifications) {
+            [weak context, weak events, weak fetches, weak timers, weak permissions] _ in
+            guard !notificationsInstalled, let context, let events, let timers else { return }
+            notificationsInstalled = true
+            ScriptNotifications.install(
+                in: context,
+                events: events,
+                fetches: fetches,
+                timers: timers,
+                isWindow: isWindow,
+                permissions: permissions,
+                objectFreeze: objectFreeze
+            )
+        }
+        if isWindow {
+            var speechInstalled = false
+            context.defineLazyGlobals(schema: LazyWebAPIs.speechSynthesis) {
+                [weak context, weak events, weak timers] _ in
+                guard !speechInstalled, let context, let events, let timers else { return }
+                speechInstalled = true
+                ScriptSpeechSynthesis.install(
+                    in: context,
+                    events: events,
+                    timers: timers,
+                    isWindow: isWindow
+                )
+            }
+        }
         ImageBitmap.install(in: context)
         timers.install(in: context)
         return SharedSubsystems(
@@ -100,7 +145,8 @@ enum WebGlobals {
             performance: performance,
             navigator: navigator,
             trustedTypes: trustedTypes,
-            stringLists: stringLists
+            stringLists: stringLists,
+            objectFreeze: objectFreeze
         )
     }
 
@@ -109,6 +155,27 @@ enum WebGlobals {
         // No agent cluster is cross-origin isolated: it never gets SharedArrayBuffer or finer timers.
         context.globalObject.defineThrowingAccessor("crossOriginIsolated") { .boolean(false) }
         installBase64(in: context)
+        var ensureSubtle: (() -> JSObject)?
+        var cryptoInstalled = false
+        let ensureCrypto: () -> Void = { [weak context] in
+            guard !cryptoInstalled, let context else { return }
+            cryptoInstalled = true
+            ensureSubtle = installCrypto(in: context, isSecureContext: isSecureContext)
+        }
+        context.defineLazyGlobals(schema: LazyWebAPIs.crypto) { _ in ensureCrypto() }
+        if isSecureContext {
+            context.defineLazyGlobals(schema: LazyWebAPIs.subtleCrypto) { _ in
+                ensureCrypto()
+                _ = ensureSubtle?()
+            }
+        }
+    }
+
+    private static func installCrypto(
+        in context: JSContext,
+        isSecureContext: Bool
+    ) -> (() -> JSObject)? {
+        var subtleInstaller: (() -> JSObject)?
         _ = context.installHostInterface("Crypto") { interface in
             let crypto = context.makeHostObject(prototype: interface.prototype)
             context.globalObject.defineThrowingAccessor("crypto") { .object(crypto) }
@@ -148,8 +215,9 @@ enum WebGlobals {
                 }
                 return .string(UUID().uuidString.lowercased())
             }
-            ScriptSubtleCrypto.install(in: context, on: interface, crypto: crypto)
+            subtleInstaller = ScriptSubtleCrypto.installLazy(in: context, on: interface, crypto: crypto)
         }
+        return subtleInstaller
     }
 
     private static func installBase64(in context: JSContext) {

@@ -243,7 +243,19 @@ final class ScriptNavigation {
         self.events = events
     }
 
+    private var isInstalled = false
+
+    func installLazy(in bridge: ScriptBridge) {
+        self.bridge = bridge
+        bridge.context.defineLazyGlobals(schema: LazyWebAPIs.navigation) { [weak self, weak bridge] _ in
+            guard let self, let bridge else { return }
+            self.install(in: bridge)
+        }
+    }
+
     func install(in bridge: ScriptBridge) {
+        guard !isInstalled else { return }
+        isInstalled = true
         self.bridge = bridge
         let context = bridge.context
         let events = bridge.events

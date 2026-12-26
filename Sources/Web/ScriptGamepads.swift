@@ -250,7 +250,43 @@ final class ScriptGamepads: ScriptMediaRequestQueue {
 
     // MARK: Installation
 
-    func install(on navigator: Navigator.Installed, in bridge: ScriptBridge) {
+    private var isInstalled = false
+
+    func installLazy(on navigator: Navigator.Installed, in bridge: ScriptBridge) {
+        self.bridge = bridge
+        let context = bridge.context
+        context.defineLazyGlobals(schema: LazyWebAPIs.gamepads) { [weak self, weak bridge] _ in
+            guard let self, let bridge else { return }
+            self.ensureInstalled(in: bridge)
+        }
+        let navigatorObject = navigator.object
+        navigator.interface.method("getGamepads", length: 0) {
+            [weak self, weak bridge, weak context, weak navigatorObject] receiver, _ in
+            guard case .object(let target) = receiver, target === navigatorObject else {
+                throw JSError.type("Navigator.getGamepads requires a Navigator receiver")
+            }
+            guard let self, let bridge, let context else { return .undefined }
+            self.ensureInstalled(in: bridge)
+            return try context.makeArray(try self.currentGamepads())
+        }
+        for type in [Self.connected, Self.disconnected] {
+            bridge.eventListeners.installHandler(type, on: bridge.window, target: bridge.windowTarget)
+        }
+        // A page can wait for the event without ever asking for the gamepads.
+        let previous = bridge.eventListeners.didChange
+        bridge.eventListeners.didChange = { [weak self, weak bridge] in
+            previous?()
+            guard let self, observation == nil, let bridge, bridge.eventListeners.observes(Self.connected),
+                allowsGamepads(bridge)
+            else { return }
+            self.ensureInstalled(in: bridge)
+            do { try startIfNeeded() } catch { bridge.reportException(error) }
+        }
+    }
+
+    private func ensureInstalled(in bridge: ScriptBridge) {
+        guard !isInstalled else { return }
+        isInstalled = true
         self.bridge = bridge
         let context = bridge.context
         gamepadPrototype = context.installHostInterface("Gamepad") { interface in
@@ -277,6 +313,11 @@ final class ScriptGamepads: ScriptMediaRequestQueue {
             interface.getter("value") { .number(try ButtonState.from($0).reading.value) }
         }
         installEvent(in: context, events: bridge.events)
+    }
+
+    func install(on navigator: Navigator.Installed, in bridge: ScriptBridge) {
+        ensureInstalled(in: bridge)
+        let context = bridge.context
 
         let navigatorObject = navigator.object
         navigator.interface.method("getGamepads", length: 0) {

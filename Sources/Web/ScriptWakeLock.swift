@@ -122,7 +122,7 @@ final class ScriptWakeLock: JSReferenceHolder {
         activeSentinels.removeAll()
     }
 
-    static func install(on navigator: Navigator.Installed, in bridge: ScriptBridge) -> ScriptWakeLock {
+    static func installInterfaces(in bridge: ScriptBridge) -> (ScriptWakeLock, JSObject) {
         let context = bridge.context
         let wakeLock = ScriptWakeLock(bridge: bridge)
 
@@ -203,7 +203,11 @@ final class ScriptWakeLock: JSReferenceHolder {
         let wakeLockObject = context.makeHostObject(prototype: wakeLockPrototype)
         wakeLockObject.hostState = wakeLock
         wakeLock.wakeLockObject = wakeLockObject
+        return (wakeLock, wakeLockObject)
+    }
 
+    static func install(on navigator: Navigator.Installed, in bridge: ScriptBridge) -> ScriptWakeLock {
+        let (wakeLock, wakeLockObject) = installInterfaces(in: bridge)
         JSHostSlot("wakeLock")[navigator.object] = .object(wakeLockObject)
         navigator.defineGetter("wakeLock") { [weak wakeLockObject] in
             wakeLockObject.map(JSValue.object) ?? .undefined

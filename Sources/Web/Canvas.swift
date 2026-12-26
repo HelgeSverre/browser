@@ -554,7 +554,13 @@ final class CanvasRealm {
     private var bitmapRendererPrototype: JSObject!
     private let imagePrototype: JSObject
     private(set) var offscreenPrototype: JSObject!
-    private(set) var webgl: WebGLBindings!
+    private var webglBindings: WebGLBindings?
+    var webgl: WebGLBindings {
+        if let webglBindings { return webglBindings }
+        let installed = WebGLBindings(self)
+        webglBindings = installed
+        return installed
+    }
     /// Offscreen canvases with a frame that their placeholder element has not received.
     private var painted: [OffscreenCanvas] = []
 
@@ -571,7 +577,10 @@ final class CanvasRealm {
         self.blobPrototype = blobPrototype
         CanvasPath2D.install(in: context)
         imagePrototype = ImageData.install(in: context)
-        webgl = WebGLBindings(self)
+        context.defineLazyGlobals(schema: LazyWebAPIs.webGL) { [weak self] _ in
+            guard let self else { return }
+            _ = self.webgl
+        }
         let textMetricsPrototype = context.installHostInterface("TextMetrics") { metrics in
             let properties: [(String, (CanvasTextMetrics) -> Double)] = [
                 ("width", { $0.width }),

@@ -744,16 +744,17 @@ enum ScriptMedia {
     private static let streamTrackEventTrack = JSHostSlot("mediaStreamTrackEventTrack")
 
     struct StreamInterfaces {
-        fileprivate let track: JSObject
-        fileprivate let stream: JSObject
-        fileprivate let constraintError: JSObject?
+        let track: JSObject
+        let stream: JSObject
+        let constraintError: JSObject?
     }
 
     /// Tracks and streams exist in every Window realm. Only device access
     /// requires a secure context.
     static func installStreams(
         in bridge: ScriptBridge,
-        domException: JSHostExceptionType?
+        domException: JSHostExceptionType?,
+        installExtras: Bool = true
     ) -> StreamInterfaces {
         let context = bridge.context
         let constraintError = installOverconstrainedError(in: context, inheriting: domException)
@@ -769,8 +770,10 @@ enum ScriptMedia {
         )
         baseTrackPrototype[context.globalObject] = .object(trackPrototype)
         baseStreamPrototype[context.globalObject] = .object(streamPrototype)
-        bridge.canvases.installCaptureTrack(inheriting: trackPrototype)
-        ScriptWebAudio.install(in: bridge)
+        if installExtras {
+            bridge.canvases.installCaptureTrack(inheriting: trackPrototype)
+            ScriptWebAudio.install(in: bridge)
+        }
         installTrackEvent(in: context, events: bridge.events)
         return StreamInterfaces(
             track: trackPrototype,
@@ -779,11 +782,25 @@ enum ScriptMedia {
         )
     }
 
-    static func install(
-        on navigator: Navigator.Installed,
+    static func permissionStateOverride(in bridge: ScriptBridge) -> (String) -> String? {
+        { [weak bridge] name in
+            guard let bridge else { return nil }
+            if name == "display-capture" {
+                guard bridge.mediaCapture is any ScriptDisplayCaptureProvider,
+                    bridge.policy.network?.clientHints.policy?.allowsFeature(name) ?? true
+                else { return "denied" }
+                return "prompt"
+            }
+            guard name == "camera" || name == "microphone" else { return nil }
+            let kind: ScriptMediaTrack.Kind = name == "camera" ? .video : .audio
+            return bridge.captureState(for: kind)
+        }
+    }
+
+    static func installDevicesObject(
         in bridge: ScriptBridge,
         using interfaces: StreamInterfaces
-    ) {
+    ) -> JSObject {
         let context = bridge.context
         let devicePrototypes = installDeviceInfo(in: context)
         baseDevicePrototype[context.globalObject] = .object(devicePrototypes.device)
@@ -797,23 +814,25 @@ enum ScriptMedia {
         )
         ScriptDisplayCapture.install(on: devices, in: bridge)
         ScriptAudioOutput.install(on: devices, in: bridge)
+        return devices
+    }
+
+    static func install(
+        on navigator: Navigator.Installed,
+        in bridge: ScriptBridge,
+        using interfaces: StreamInterfaces
+    ) {
+        let context = bridge.context
+        let devices = installDevicesObject(in: bridge, using: interfaces)
         JSHostSlot("mediaDevices")[navigator.object] = .object(devices)
         navigator.defineGetter("mediaDevices") { [weak devices] in devices.map(JSValue.object) ?? .undefined }
         if let permissionValue = try? context.property("permissions", of: .object(navigator.object)),
             case .object(let permissions) = permissionValue
         {
-            ScriptPermissions.setStateOverride(on: permissions) { [weak bridge] name in
-                guard let bridge else { return nil }
-                if name == "display-capture" {
-                    guard bridge.mediaCapture is any ScriptDisplayCaptureProvider,
-                        bridge.policy.network?.clientHints.policy?.allowsFeature(name) ?? true
-                    else { return "denied" }
-                    return "prompt"
-                }
-                guard name == "camera" || name == "microphone" else { return nil }
-                let kind: ScriptMediaTrack.Kind = name == "camera" ? .video : .audio
-                return bridge.captureState(for: kind)
-            }
+            ScriptPermissions.setStateOverride(
+                on: permissions,
+                permissionStateOverride(in: bridge)
+            )
         }
     }
 
@@ -856,6 +875,7 @@ enum ScriptMedia {
         trackPrototype: JSObject? = nil,
         label: String = ""
     ) throws -> JSObject {
+        bridge.ensureMediaStreams()
         let context = bridge.context
         guard case .object(let base)? = baseTrackPrototype[context.globalObject] else {
             throw JSError.host("MediaStreamTrack is unavailable in this realm")
@@ -896,6 +916,7 @@ enum ScriptMedia {
     /// layer owns the receiver and uses the returned wrapper in its reference
     /// graph for as long as the remote source remains associated.
     static func makeRemoteTrack(kind: ScriptMediaTrack.Kind, in bridge: ScriptBridge) throws -> JSObject {
+        bridge.ensureMediaStreams()
         guard case .object(let prototype)? = baseTrackPrototype[bridge.context.globalObject]
         else {
             throw JSError.host("MediaStreamTrack is unavailable in this realm")
