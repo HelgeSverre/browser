@@ -618,6 +618,20 @@ final class RenderedText {
         return result
     }
 
+    /// All DOM/box node IDs touched by `selection`, regardless of whether they are currently onscreen.
+    func selectedNodeIDs(for selection: TextSelection) -> Set<ObjectIdentifier> {
+        guard let range = selectedRange(selection) else { return [] }
+        var nodes = Set<ObjectIdentifier>()
+        for (span, run) in runs[starting(at: range.location)...] {
+            if span.location >= NSMaxRange(range) { break }
+            guard run.source.selectable else { continue }
+            nodes.insert(run.source.node)
+            if let owner = run.source.owner { nodes.insert(ObjectIdentifier(owner)) }
+            nodes.insert(run.container)
+        }
+        return nodes
+    }
+
     func fragments(for selection: TextSelection, scroll: Double) -> [TextSelectionFragment] {
         guard let range = selectedRange(selection) else { return [] }
         var fragments: [TextSelectionFragment] = []

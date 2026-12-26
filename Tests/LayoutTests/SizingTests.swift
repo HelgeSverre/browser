@@ -1269,4 +1269,216 @@ import Testing
         let floated = try frames("block-start", before: "<div style=x></div>")
         #expect(floated.first.minY == floated.container.minY + 5)
     }
+
+    @Test("content-visibility: auto skips offscreen subtrees and persists last-remembered sizes")
+    func contentVisibilityAutoOffscreenSkippingAndLastRememberedSizing() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="spacer"></div>
+              <div id="auto-remember">
+                <div id="remember-child">Remembered text</div>
+              </div>
+              <div id="auto-fixed">
+                <div id="fixed-child">Fixed text</div>
+              </div>
+              <div id="auto-zero">
+                <div id="zero-child">Zero text</div>
+              </div>
+            </body>
+            """
+        )
+        let css = """
+            body { margin: 0; }
+            #spacer { height: 500px; }
+            #auto-remember {
+              content-visibility: auto;
+              width: 200px;
+              padding: 6px;
+              border: 4px solid rgb(0, 0, 0);
+              contain-intrinsic-size: auto 30px;
+            }
+            #remember-child { height: 110px; }
+            #auto-fixed {
+              content-visibility: auto;
+              width: 200px;
+              contain-intrinsic-size: 200px 25px;
+            }
+            #fixed-child { height: 90px; }
+            #auto-zero {
+              content-visibility: auto;
+              width: 200px;
+            }
+            #zero-child { height: 60px; }
+            """
+        let layout = LayoutEngine(
+            document,
+            css: css,
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fonts: [:]
+        )
+
+        func node(_ id: String) throws -> Node {
+            try #require(document.descendants.first { $0["id"] == id })
+        }
+        func id(_ name: String) throws -> ObjectIdentifier {
+            ObjectIdentifier(try node(name))
+        }
+        func paintedText(in result: LayoutResult) -> [String] {
+            result.displayList.commands.compactMap { command -> String? in
+                if case .text(let text, _, _, _, _) = command { return text }
+                return nil
+            }
+        }
+
+        let rememberChildID = try id("remember-child")
+
+        // Frame 1 (scroll 0): all three boxes are offscreen (below y=500 > 300) and skipped.
+        let initial = layout.paint(scroll: 0)
+        #expect(try initial.frames[id("auto-remember")]?.height == 50)  // 30 + (6+4)*2
+        #expect(try initial.frames[id("auto-fixed")]?.height == 25)
+        #expect(try initial.frames[id("auto-zero")]?.height == 0)
+        #expect(initial.frames[rememberChildID] == nil)
+        #expect(try initial.frames[id("fixed-child")] == nil)
+        #expect(try initial.frames[id("zero-child")] == nil)
+        #expect(!initial.hitRegions.contains { $0.nodeID == rememberChildID })
+        #expect(!paintedText(in: initial).contains { $0.contains("Remembered") })
+
+        // Frame 2 (scroll 450): all three boxes scroll into view [450, 750], lay out, paint, and hit-test.
+        let onscreen = layout.paint(scroll: 450)
+        #expect(try onscreen.frames[id("auto-remember")]?.height == 130)  // 110 + (6+4)*2
+        #expect(try onscreen.frames[id("auto-fixed")]?.height == 90)
+        #expect(try onscreen.frames[id("auto-zero")]?.height == 60)
+        #expect(onscreen.frames[rememberChildID]?.height == 110)
+        #expect(try onscreen.frames[id("fixed-child")]?.height == 90)
+        #expect(try onscreen.frames[id("zero-child")]?.height == 60)
+        #expect(onscreen.hitRegions.contains { $0.nodeID == rememberChildID })
+        #expect(paintedText(in: onscreen).contains { $0.contains("Remembered") })
+
+        // Frame 3 (scroll 0): boxes scroll offscreen again; auto <length> keeps last-remembered content size.
+        let scrolledAway = layout.paint(scroll: 0)
+        #expect(try scrolledAway.frames[id("auto-remember")]?.height == 130)  // remembered 110 + 20 extras
+        #expect(try scrolledAway.frames[id("auto-fixed")]?.height == 25)  // non-auto reverts to 25
+        #expect(try scrolledAway.frames[id("auto-zero")]?.height == 0)  // no contain-intrinsic-size reverts to 0
+        #expect(scrolledAway.frames[rememberChildID] == nil)
+        #expect(try scrolledAway.frames[id("fixed-child")] == nil)
+        #expect(try scrolledAway.frames[id("zero-child")] == nil)
+        #expect(!scrolledAway.hitRegions.contains { $0.nodeID == rememberChildID })
+        #expect(!paintedText(in: scrolledAway).contains { $0.contains("Remembered") })
+    }
+
+    @Test("content-visibility: auto stays relevant for offscreen focus, selection, and top-layer descendants")
+    func contentVisibilityAutoRelevanceSignals() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="spacer"></div>
+              <div id="focus-host">
+                <button id="focus-target">Focus me</button>
+              </div>
+              <div id="selection-host">
+                <p id="selection-target">Selectable text</p>
+              </div>
+              <div id="dialog-host">
+                <dialog id="modal-dialog"><div id="dialog-child">Modal body</div></dialog>
+              </div>
+            </body>
+            """
+        )
+        let css = """
+            body { margin: 0; }
+            #spacer { height: 600px; }
+            #focus-host, #selection-host, #dialog-host {
+              content-visibility: auto;
+              width: 200px;
+              contain-intrinsic-size: 200px 20px;
+            }
+            #focus-target { display: block; height: 50px; }
+            #selection-target { margin: 0; line-height: 40px; }
+            #dialog-child { height: 45px; }
+            """
+        let layout = LayoutEngine(
+            document,
+            css: css,
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fonts: [:]
+        )
+
+        func node(_ id: String) throws -> Node {
+            try #require(document.descendants.first { $0["id"] == id })
+        }
+        func id(_ name: String) throws -> ObjectIdentifier {
+            ObjectIdentifier(try node(name))
+        }
+
+        // Initially offscreen at scroll 0: all three auto hosts skip descendants.
+        let initial = layout.paint(scroll: 0)
+        #expect(try initial.frames[id("focus-target")] == nil)
+        #expect(try initial.frames[id("selection-target")] == nil)
+        #expect(try initial.frames[id("dialog-child")] == nil)
+
+        // 1. Focus inside offscreen auto host keeps it relevant; blurring re-skips it.
+        let button = try node("focus-target")
+        button.userActionState.insert(.focus)
+        #expect(layout.updateUserActions(.focus))
+        let focused = layout.paint(scroll: 0)
+        #expect(try focused.frames[id("focus-host")]?.height == 50)
+        #expect(try focused.frames[id("focus-target")] != nil)
+
+        button.userActionState.remove(.focus)
+        let blurred = layout.paint(scroll: 0)
+        #expect(try blurred.frames[id("focus-host")]?.height == 20)
+        #expect(try blurred.frames[id("focus-target")] == nil)
+
+        // 2. Active selection inside offscreen auto host keeps it relevant; clearing re-skips it.
+        _ = layout.paint(scroll: 550)
+        let selectionParagraph = try node("selection-target")
+        let textNode = try #require(selectionParagraph.children.first { $0.tag == "#text" })
+        let selection = try #require(
+            layout.textSelection(
+                startContainer: textNode,
+                startOffset: 0,
+                endContainer: textNode,
+                endOffset: 10,
+                scroll: 550
+            )
+        )
+        let selectedOffscreen = layout.paint(scroll: 0, selection: selection, palette: .fallback)
+        #expect(try selectedOffscreen.frames[id("selection-target")] != nil)
+        #expect(try selectedOffscreen.frames[id("selection-host")]?.height == 40)
+
+        let clearedSelection = layout.paint(scroll: 0, selection: nil, palette: .fallback)
+        #expect(try clearedSelection.frames[id("selection-target")] == nil)
+        #expect(try clearedSelection.frames[id("selection-host")]?.height == 20)
+
+        // 3. Open modal top-layer dialog inside offscreen auto host keeps it relevant; closing re-skips it.
+        let dialog = try node("modal-dialog")
+        dialog.setAttribute("open", value: "")
+        dialog.setModalDialog(true)
+        let modalLayout = LayoutEngine(
+            document,
+            css: css,
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fonts: [:]
+        )
+        let modalOpen = modalLayout.paint(scroll: 0)
+        #expect(try modalOpen.frames[id("dialog-child")] != nil)
+
+        dialog.clearModalState()
+        dialog.removeAttribute("open")
+        let closedLayout = LayoutEngine(
+            document,
+            css: css,
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fonts: [:]
+        )
+        let modalClosed = closedLayout.paint(scroll: 0)
+        #expect(try modalClosed.frames[id("dialog-child")] == nil)
+    }
 }

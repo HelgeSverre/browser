@@ -33,6 +33,7 @@ extension Engine {
         let anchors = AnchorRegistry.collect(from: root, positionTryRules: sheet.positionTryRules)
         var pending = [(root, root.frame, page, screen)]
         while let (box, frame, outerAbsolute, outerFixed) = pending.popLast() {
+            if box.skipsContents { continue }
             let content = box.formattingContent(in: frame)
             var absolute = outerAbsolute
             var fixed = outerFixed
