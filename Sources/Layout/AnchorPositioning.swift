@@ -257,16 +257,19 @@ final class AnchorRegistry {
 
     private var entriesByName: [String: [Entry]] = [:]
     private var entriesByBox: [ObjectIdentifier: [Entry]] = [:]
+    private let scopesByNode: [ObjectIdentifier: CSSAnchorScope]
     private let positionTryRules: [String: PositionTryRule]
     let hasAnchors: Bool
 
     private init(
         entriesByName: [String: [Entry]],
         entriesByBox: [ObjectIdentifier: [Entry]],
+        scopesByNode: [ObjectIdentifier: CSSAnchorScope],
         positionTryRules: [String: PositionTryRule]
     ) {
         self.entriesByName = entriesByName
         self.entriesByBox = entriesByBox
+        self.scopesByNode = scopesByNode
         self.positionTryRules = positionTryRules
         self.hasAnchors = !entriesByName.isEmpty
     }
@@ -320,9 +323,23 @@ final class AnchorRegistry {
 
         visit(root, frame: root.frame)
         guard needsAnchors else { return nil }
+        var scopesByNode: [ObjectIdentifier: CSSAnchorScope] = [:]
+        if !byName.isEmpty {
+            func collectScopes(_ box: Box) {
+                let raw = box["anchor-scope"]
+                if !raw.isEmpty, let scope = CSSAnchorScope.parse(raw), scope != .none {
+                    scopesByNode[ObjectIdentifier(box.node)] = scope
+                }
+                for child in box.styleChildren {
+                    collectScopes(child)
+                }
+            }
+            collectScopes(root)
+        }
         return AnchorRegistry(
             entriesByName: byName,
             entriesByBox: byBox,
+            scopesByNode: scopesByNode,
             positionTryRules: positionTryRules
         )
     }
@@ -819,17 +836,34 @@ final class AnchorRegistry {
         }
     }
 
-    /// CSS Anchor Positioning 1 §3.1: among acceptable anchors matching `name`,
-    /// the last one in tree order wins. The positioned element itself and its
-    /// descendants are never acceptable anchors.
+    /// Returns the nearest ancestor (inclusive when `includeSelf` is true) whose
+    /// `anchor-scope` captures `name`, or `nil` for the document scope.
+    private func scopeRoot(for node: Node, named name: String, includeSelf: Bool) -> ObjectIdentifier? {
+        guard !scopesByNode.isEmpty else { return nil }
+        var current: Node? = includeSelf ? node : node.flatTreeParent
+        while let candidate = current {
+            let id = ObjectIdentifier(candidate)
+            if let scope = scopesByNode[id], scope.scopes(name) {
+                return id
+            }
+            current = candidate.flatTreeParent
+        }
+        return nil
+    }
+
+    /// CSS Anchor Positioning 1 §2.3 & §3.1: among acceptable anchors matching `name`
+    /// in the same `anchor-scope` as `box`, the last one in tree order wins.
+    /// The positioned element itself and its descendants are never acceptable anchors.
     private func acceptableAnchor(named name: String, for box: Box) -> CGRect? {
         guard let entries = entriesByName[name] else { return nil }
         let positionedNode = box.node
+        let targetScope = scopeRoot(for: positionedNode, named: name, includeSelf: false)
         for entry in entries.reversed() {
             guard let borderBox = entry.borderBox,
                 entry.box !== box,
                 entry.node !== positionedNode,
-                !positionedNode.contains(entry.node)
+                !positionedNode.contains(entry.node),
+                scopeRoot(for: entry.node, named: name, includeSelf: true) == targetScope
             else { continue }
             return borderBox
         }

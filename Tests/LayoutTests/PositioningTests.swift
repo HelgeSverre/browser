@@ -1128,4 +1128,180 @@ struct PositioningTests {
         let rtl = try rect("rtl-area")
         #expect(rtl.minX == a3.maxX)
     }
+
+    @Test("CSS anchor-scope isolates anchor names to their scoping subtree")
+    func anchorScopeIsolation() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:400px;height:400px">
+              <div id="outer-a" style="anchor-name:--a;margin-left:10px;width:40px;height:20px"></div>
+              <div id="outer-b" style="anchor-name:--b;margin-left:10px;width:40px;height:20px"></div>
+
+              <div id="scope-1" style="anchor-scope:--a">
+                <div id="a1" style="anchor-name:--a;margin-left:80px;width:50px;height:25px"></div>
+                <div id="b1" style="anchor-name:--b;margin-left:80px;width:50px;height:25px"></div>
+                <div id="p1-a" style="position:absolute;top:anchor(--a bottom, 99px);left:anchor(--a left, 99px);width:10px;height:10px"></div>
+                <div id="p1-b" style="position:absolute;top:anchor(--b bottom, 99px);left:anchor(--b left, 99px);width:10px;height:10px"></div>
+              </div>
+
+              <div id="scope-2" style="anchor-scope:--a">
+                <div id="a2" style="anchor-name:--a;margin-left:160px;width:60px;height:20px"></div>
+                <div id="p2-a" style="position:absolute;top:anchor(--a bottom, 99px);left:anchor(--a left, 99px);width:10px;height:10px"></div>
+              </div>
+
+              <div id="scope-empty" style="anchor-scope:--a">
+                <div id="p-empty" style="position:absolute;top:anchor(--a bottom, 77px);left:anchor(--a left, 88px);width:10px;height:10px"></div>
+                <div id="p-empty-size" style="position:absolute;top:0;left:0;width:anchor-size(--a width, 33px);height:10px"></div>
+              </div>
+
+              <div id="scope-all" style="anchor-scope:all">
+                <div id="all-a" style="anchor-name:--a;margin-left:240px;width:30px;height:20px"></div>
+                <div id="p-all-a" style="position:absolute;top:anchor(--a bottom, 99px);left:anchor(--a left, 99px);width:10px;height:10px"></div>
+                <div id="p-all-b" style="position:absolute;top:anchor(--b bottom, 61px);left:anchor(--b left, 62px);width:10px;height:10px"></div>
+              </div>
+
+              <div id="p-outer-a" style="position:absolute;top:anchor(--a bottom, 99px);left:anchor(--a left, 99px);width:10px;height:10px"></div>
+              <div id="p-outer-b" style="position:absolute;top:anchor(--b bottom, 99px);left:anchor(--b left, 99px);width:10px;height:10px"></div>
+            </section>
+            """,
+            css: PositioningTests.css
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        let outerA = try rect("outer-a")
+        let a1 = try rect("a1")
+        let b1 = try rect("b1")
+        let a2 = try rect("a2")
+        let allA = try rect("all-a")
+
+        // Each scoped subtree resolves --a to its own anchor, not the last --a in tree order.
+        let p1a = try rect("p1-a")
+        #expect(p1a.minX == a1.minX)
+        #expect(p1a.minY == a1.maxY)
+
+        let p2a = try rect("p2-a")
+        #expect(p2a.minX == a2.minX)
+        #expect(p2a.minY == a2.maxY)
+
+        // --b is not listed in scope-1's anchor-scope, so it remains globally visible (b1 is last unscoped).
+        let p1b = try rect("p1-b")
+        #expect(p1b.minX == b1.minX)
+        #expect(p1b.minY == b1.maxY)
+
+        // Outward isolation: outside the scopes, --a sees outer-a rather than a1/a2/all-a.
+        let pOuterA = try rect("p-outer-a")
+        #expect(pOuterA.minX == outerA.minX)
+        #expect(pOuterA.minY == outerA.maxY)
+
+        let pOuterB = try rect("p-outer-b")
+        #expect(pOuterB.minX == b1.minX)
+        #expect(pOuterB.minY == b1.maxY)
+
+        // Inward isolation: empty scope blocks lookup of outer-a for both anchor() and anchor-size().
+        let pEmpty = try rect("p-empty")
+        #expect(pEmpty.minX == 88)
+        #expect(pEmpty.minY == 77)
+        #expect(try rect("p-empty-size").width == 33)
+
+        // anchor-scope: all scopes both --a (found inside) and --b (blocked from leaking in).
+        let pAllA = try rect("p-all-a")
+        #expect(pAllA.minX == allA.minX)
+        #expect(pAllA.minY == allA.maxY)
+
+        let pAllB = try rect("p-all-b")
+        #expect(pAllB.minX == 62)
+        #expect(pAllB.minY == 61)
+    }
+
+    @Test(
+        "CSS anchor-scope handles nested scopes, self-scoping anchors, multi-name lists, and display:contents"
+    )
+    func anchorScopeEdgeCases() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:400px;height:400px">
+              <div id="nested-outer" style="anchor-scope:--x, --y">
+                <div id="ox" style="anchor-name:--x;position:absolute;left:20px;top:20px;width:30px;height:20px"></div>
+                <div id="oy" style="anchor-name:--y;position:absolute;left:20px;top:60px;width:30px;height:20px"></div>
+                <div id="nested-inner" style="anchor-scope:--x">
+                  <div id="ix" style="anchor-name:--x;position:absolute;left:120px;top:20px;width:40px;height:20px"></div>
+                  <div id="inner-none" style="anchor-scope:none">
+                    <div id="p-inner-x" style="position:absolute;top:anchor(--x bottom, 99px);left:anchor(--x left, 99px);width:10px;height:10px"></div>
+                    <div id="p-inner-y" style="position:absolute;top:anchor(--y bottom, 99px);left:anchor(--y left, 99px);width:10px;height:10px"></div>
+                  </div>
+                </div>
+                <div id="p-outer-x" style="position:absolute;top:anchor(--x bottom, 99px);left:anchor(--x left, 99px);width:10px;height:10px"></div>
+              </div>
+
+              <div id="self-scope-anchor" style="anchor-name:--self-scoped;anchor-scope:--self-scoped;position:absolute;left:200px;top:50px;width:50px;height:30px">
+                <div id="p-child-of-anchor" style="position:absolute;top:anchor(--self-scoped bottom, 99px);left:anchor(--self-scoped left, 99px);width:10px;height:10px"></div>
+              </div>
+              <div id="p-sibling-of-anchor" style="position:absolute;top:anchor(--self-scoped bottom, 41px);left:anchor(--self-scoped left, 42px);width:10px;height:10px"></div>
+
+              <div id="global-z" style="anchor-name:--z;position:absolute;left:280px;top:10px;width:35px;height:20px"></div>
+              <div id="p-self-scope" style="anchor-scope:--z;position:absolute;top:anchor(--z bottom, 99px);left:anchor(--z left, 99px);width:10px;height:10px"></div>
+
+              <div style="display:contents;anchor-scope:--dc">
+                <div id="dc-a" style="anchor-name:--dc;position:absolute;left:50px;top:150px;width:45px;height:20px"></div>
+                <div id="p-dc-in" style="position:absolute;top:anchor(--dc bottom, 99px);left:anchor(--dc left, 99px);width:10px;height:10px"></div>
+              </div>
+              <div id="p-dc-out" style="position:absolute;top:anchor(--dc bottom, 51px);left:anchor(--dc left, 52px);width:10px;height:10px"></div>
+            </section>
+            """,
+            css: PositioningTests.css
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        let ox = try rect("ox")
+        let oy = try rect("oy")
+        let ix = try rect("ix")
+        let selfScoped = try rect("self-scope-anchor")
+        let globalZ = try rect("global-z")
+        let dcA = try rect("dc-a")
+
+        // Inner scope captures --x (and anchor-scope:none does not unscope it), while --y passes through to outer scope.
+        let pInnerX = try rect("p-inner-x")
+        #expect(pInnerX.minX == ix.minX)
+        #expect(pInnerX.minY == ix.maxY)
+
+        let pInnerY = try rect("p-inner-y")
+        #expect(pInnerY.minX == oy.minX)
+        #expect(pInnerY.minY == oy.maxY)
+
+        // Outer scope does not see ix inside nested-inner; sees ox.
+        let pOuterX = try rect("p-outer-x")
+        #expect(pOuterX.minX == ox.minX)
+        #expect(pOuterX.minY == ox.maxY)
+
+        // Element with both anchor-name and anchor-scope exposes the anchor to its descendants, not siblings.
+        let pChild = try rect("p-child-of-anchor")
+        #expect(pChild.minX == selfScoped.minX)
+        #expect(pChild.minY == selfScoped.maxY)
+
+        let pSibling = try rect("p-sibling-of-anchor")
+        #expect(pSibling.minX == 42)
+        #expect(pSibling.minY == 41)
+
+        // anchor-scope on the positioned element itself only scopes its descendants, so it still sees global --z.
+        let pSelfScope = try rect("p-self-scope")
+        #expect(pSelfScope.minX == globalZ.minX)
+        #expect(pSelfScope.minY == globalZ.maxY)
+
+        // display:contents element still establishes an anchor scope.
+        let pDcIn = try rect("p-dc-in")
+        #expect(pDcIn.minX == dcA.minX)
+        #expect(pDcIn.minY == dcA.maxY)
+
+        let pDcOut = try rect("p-dc-out")
+        #expect(pDcOut.minX == 52)
+        #expect(pDcOut.minY == 51)
+    }
 }

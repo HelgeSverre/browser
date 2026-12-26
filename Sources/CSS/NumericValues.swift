@@ -322,6 +322,8 @@ enum CSSPropertyValue {
             return ["left", "right", "none", "inline-start", "inline-end"].contains(keyword) ? keyword : nil
         case "anchor-name":
             return CSSAnchorName.normalized(input)
+        case "anchor-scope":
+            return CSSAnchorScope.normalized(input)
         case "position-anchor":
             return CSSPositionAnchor.normalized(input)
         case "position-area":
