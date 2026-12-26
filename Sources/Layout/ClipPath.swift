@@ -92,88 +92,203 @@ extension Box {
     }
 
     private func svgClipPath(_ url: String, in reference: CGRect) -> BoxClip? {
-        guard let clipElement = svgFragmentElement(url, tag: "clippath", from: node) else { return nil }
-        let units = (svgAttribute(clipElement, "clipPathUnits") ?? "userSpaceOnUse").lowercased()
-        let isObjectBBox = units == "objectboundingbox"
-        let viewport = isObjectBBox ? CGSize(width: 1, height: 1) : reference.size
-        var rootTransform = CGAffineTransform(translationX: reference.minX, y: reference.minY)
-        if isObjectBBox {
-            rootTransform = rootTransform.scaledBy(x: reference.width, y: reference.height)
+        var visitedClipPaths: Set<ObjectIdentifier> = []
+        guard
+            let resolved = resolveSVGClipPath(
+                url,
+                from: node,
+                in: reference,
+                visitedClipPaths: &visitedClipPaths
+            )
+        else { return nil }
+        guard !resolved.path.isEmpty else {
+            return BoxClip(bounds: .zero, outline: .path(resolved.path, evenOdd: false))
         }
+        return BoxClip(
+            bounds: resolved.path.boundingBoxOfPath,
+            outline: .path(resolved.path, evenOdd: resolved.evenOdd)
+        )
+    }
+
+    private func resolveSVGClipPath(
+        _ url: String,
+        from originNode: Node,
+        in reference: CGRect,
+        visitedClipPaths: inout Set<ObjectIdentifier>
+    ) -> (path: CGPath, evenOdd: Bool)? {
+        guard let clipElement = svgFragmentElement(url, tag: "clippath", from: originNode) else {
+            return nil
+        }
+        let clipID = ObjectIdentifier(clipElement)
+        guard visitedClipPaths.insert(clipID).inserted else { return nil }
+        defer { visitedClipPaths.remove(clipID) }
+
+        let units = SVGClipPathUnits(svgAttribute(clipElement, "clipPathUnits"))
+        let isObjectBBox = units == .objectBoundingBox
+        if isObjectBBox, reference.width <= 0 || reference.height <= 0 {
+            return (CGMutablePath(), false)
+        }
+        let viewport = isObjectBBox ? CGSize(width: 1, height: 1) : reference.size
+        var referenceTransform = CGAffineTransform(translationX: reference.minX, y: reference.minY)
+        if isObjectBBox {
+            referenceTransform = referenceTransform.scaledBy(x: reference.width, y: reference.height)
+        }
+        let clipTransform = SVGImage.transform(of: clipElement)
+        let rootTransform = clipTransform.concatenating(referenceTransform)
+        guard rootTransform.isFinite else { return (CGMutablePath(), false) }
+
         let combined = CGMutablePath()
-        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(clipElement)]
+        var visitedElements: Set<ObjectIdentifier> = [clipID]
         var evenOdd = false
         let baseLengths = SVGLengthContext(viewport: viewport, lengths: lengths)
 
-        func collect(from element: Node, transform: CGAffineTransform) {
-            for child in element.children where child.isElement {
-                let tag = child.tag.lowercased()
+        func collectChildren(of parent: Node, transform: CGAffineTransform) {
+            for child in parent.renderedSVGChildren {
                 let childTransform = SVGImage.transform(of: child).concatenating(transform)
-                if tag == "g" {
-                    let id = ObjectIdentifier(child)
-                    guard visited.insert(id).inserted else { continue }
-                    collect(from: child, transform: childTransform)
-                    visited.remove(id)
-                    continue
-                }
-                if tag == "use" {
-                    guard let href = child["href"] ?? child["xlink:href"],
-                        let target = svgFragmentElement(href, tag: nil, from: child)
-                    else { continue }
-                    let id = ObjectIdentifier(target)
-                    guard visited.insert(id).inserted else { continue }
-                    let dx = child["x"].flatMap { baseLengths.value($0, .horizontal) } ?? 0
-                    let dy = child["y"].flatMap { baseLengths.value($0, .vertical) } ?? 0
-                    let useTransform = CGAffineTransform(translationX: dx, y: dy).concatenating(
-                        childTransform
-                    )
-                    if target.tag.lowercased() == "g" {
-                        collect(from: target, transform: useTransform)
-                    } else {
-                        appendShape(target, transform: useTransform)
-                    }
-                    visited.remove(id)
-                    continue
-                }
-                appendShape(child, transform: childTransform)
+                guard childTransform.isFinite else { continue }
+                collectElement(child, transform: childTransform)
+            }
+        }
+
+        func collectElement(_ element: Node, transform: CGAffineTransform) {
+            guard !svgClipChildIsHidden(element) else { return }
+            let tag = SVGClipChildTag(element.tag)
+            switch tag {
+            case .group, .switchContainer:
+                let id = ObjectIdentifier(element)
+                guard visitedElements.insert(id).inserted else { return }
+                defer { visitedElements.remove(id) }
+                collectChildren(of: element, transform: transform)
+            case .use:
+                guard let href = element["href"] ?? element["xlink:href"],
+                    let target = svgFragmentElement(href, tag: nil, from: element)
+                else { return }
+                let id = ObjectIdentifier(target)
+                guard visitedElements.insert(id).inserted else { return }
+                defer { visitedElements.remove(id) }
+                let dx = element["x"].flatMap { baseLengths.value($0, .horizontal) } ?? 0
+                let dy = element["y"].flatMap { baseLengths.value($0, .vertical) } ?? 0
+                let offsetTransform = CGAffineTransform(translationX: dx, y: dy).concatenating(transform)
+                let targetTransform = SVGImage.transform(of: target).concatenating(offsetTransform)
+                guard targetTransform.isFinite else { return }
+                collectElement(target, transform: targetTransform)
+            case .shape:
+                appendShape(element, transform: transform)
             }
         }
 
         func appendShape(_ element: Node, transform: CGAffineTransform) {
             guard
-                let path = SVGImage.path(
+                let rawPath = SVGImage.path(
                     for: element,
                     number: { attr, axis in
                         element[attr].flatMap { baseLengths.value($0, axis) }
                     }
-                ), !path.isEmpty
+                ), !rawPath.isEmpty
             else { return }
-            if svgClipRuleIsEvenOdd(element) { evenOdd = true }
-            combined.addPath(path, transform: transform)
+            var t = transform
+            guard let transformed = rawPath.copy(using: &t), !transformed.isEmpty else { return }
+            let shapeEvenOdd = svgClipRuleIsEvenOdd(element)
+            if let nestedURL = nestedClipPathURL(on: element),
+                let nested = resolveSVGClipPath(
+                    nestedURL,
+                    from: element,
+                    in: reference,
+                    visitedClipPaths: &visitedClipPaths
+                )
+            {
+                let clipped = intersectClipPaths(
+                    transformed,
+                    evenOdd: shapeEvenOdd,
+                    with: nested.path,
+                    evenOdd: nested.evenOdd
+                )
+                if !clipped.isEmpty {
+                    combined.addPath(clipped)
+                }
+                return
+            }
+            if shapeEvenOdd { evenOdd = true }
+            combined.addPath(transformed)
         }
 
-        collect(from: clipElement, transform: rootTransform)
-        guard !combined.isEmpty else {
-            return BoxClip(bounds: .zero, outline: .path(combined, evenOdd: false))
+        collectChildren(of: clipElement, transform: rootTransform)
+
+        // CSS Masking 1 §7.1: a `<clipPath>`'s own `clip-path="url(#...)"` intersects its clip region.
+        if !combined.isEmpty, let nestedURL = nestedClipPathURL(on: clipElement),
+            let nested = resolveSVGClipPath(
+                nestedURL,
+                from: clipElement,
+                in: reference,
+                visitedClipPaths: &visitedClipPaths
+            )
+        {
+            let intersected = intersectClipPaths(
+                combined,
+                evenOdd: evenOdd,
+                with: nested.path,
+                evenOdd: nested.evenOdd
+            )
+            return (intersected, false)
         }
-        let bounds = combined.boundingBoxOfPath
-        return BoxClip(bounds: bounds, outline: .path(combined, evenOdd: evenOdd))
+
+        return (combined, evenOdd)
+    }
+
+    private func inlineStyleProperty(_ element: Node, _ property: String) -> String? {
+        guard let inline = element["style"] else { return nil }
+        var matched: String?
+        for part in inline.split(separator: ";") {
+            let pair = part.split(separator: ":", maxSplits: 1)
+            guard pair.count == 2 else { continue }
+            let name = pair[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.caseInsensitiveCompare(property) == .orderedSame {
+                matched = pair[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return matched
+    }
+
+    private func svgClipChildIsHidden(_ element: Node) -> Bool {
+        if let displayRaw = inlineStyleProperty(element, "display") ?? svgAttribute(element, "display"),
+            Display(displayRaw).isNone
+        {
+            return true
+        }
+        if let visibilityRaw = inlineStyleProperty(element, "visibility")
+            ?? svgAttribute(element, "visibility"),
+            Visibility(visibilityRaw).isHidden
+        {
+            return true
+        }
+        return false
     }
 
     private func svgClipRuleIsEvenOdd(_ element: Node) -> Bool {
-        if let attr = svgAttribute(element, "clip-rule"), attr.lowercased() == "evenodd" { return true }
-        if let inline = element["style"], inline.lowercased().contains("clip-rule") {
-            for part in inline.split(separator: ";") {
-                let pair = part.split(separator: ":", maxSplits: 1)
-                if pair.count == 2,
-                    pair[0].trimmingCharacters(in: .whitespaces).lowercased() == "clip-rule",
-                    pair[1].trimmingCharacters(in: .whitespaces).lowercased() == "evenodd"
-                {
-                    return true
-                }
-            }
+        if let value = inlineStyleProperty(element, "clip-rule") ?? svgAttribute(element, "clip-rule") {
+            return SVGClipRule(value) == .evenOdd
         }
         return false
+    }
+
+    private func nestedClipPathURL(on element: Node) -> String? {
+        guard let raw = inlineStyleProperty(element, "clip-path") ?? svgAttribute(element, "clip-path"),
+            let parsed = CSSClipPath(raw),
+            case .url(let url) = parsed.shape
+        else { return nil }
+        return url
+    }
+
+    private func intersectClipPaths(
+        _ first: CGPath,
+        evenOdd firstEvenOdd: Bool,
+        with second: CGPath,
+        evenOdd secondEvenOdd: Bool
+    ) -> CGPath {
+        guard !first.isEmpty, !second.isEmpty else { return CGMutablePath() }
+        let lhs = firstEvenOdd ? first.normalized(using: .evenOdd) : first.normalized(using: .winding)
+        let rhs = secondEvenOdd ? second.normalized(using: .evenOdd) : second.normalized(using: .winding)
+        return lhs.intersection(rhs, using: .winding)
     }
 
     private func referenceBox(_ box: CSSClipPath.ReferenceBox, in frame: CGRect) -> CGRect {
@@ -384,6 +499,58 @@ private struct ShapeGeometry {
             cubic = nextCubic
         }
         return path
+    }
+}
+
+/// Typed `clipPathUnits` attribute keyword for HTML `clip-path: url(#...)`.
+private enum SVGClipPathUnits: String, CaseIterable {
+    case userSpaceOnUse
+    case objectBoundingBox
+
+    init(_ raw: String?) {
+        let keyword = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self =
+            Self.allCases.first { keyword.caseInsensitiveCompare($0.rawValue) == .orderedSame }
+            ?? .userSpaceOnUse
+    }
+}
+
+/// Typed `clip-rule` keyword for HTML `clip-path: url(#...)`.
+private enum SVGClipRule: String, CaseIterable {
+    case nonzero
+    case evenOdd = "evenodd"
+
+    init(_ raw: String?) {
+        let keyword = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self =
+            Self.allCases.first { keyword.caseInsensitiveCompare($0.rawValue) == .orderedSame }
+            ?? .nonzero
+    }
+}
+
+/// Element category inside an SVG `<clipPath>` subtree.
+private enum SVGClipChildTag {
+    case group
+    case switchContainer
+    case use
+    case shape
+
+    init(_ rawTag: String) {
+        if rawTag.caseInsensitiveCompare("g") == .orderedSame {
+            self = .group
+        } else if rawTag.caseInsensitiveCompare("switch") == .orderedSame {
+            self = .switchContainer
+        } else if rawTag.caseInsensitiveCompare("use") == .orderedSame {
+            self = .use
+        } else {
+            self = .shape
+        }
+    }
+}
+
+extension CGAffineTransform {
+    fileprivate var isFinite: Bool {
+        a.isFinite && b.isFinite && c.isFinite && d.isFinite && tx.isFinite && ty.isFinite
     }
 }
 
