@@ -793,6 +793,80 @@ struct ScriptWebAudioTests {
     private static let silence = try! RTCPCMFrame(samples: [0], sampleRate: 48_000, channelCount: 1)
 
     /// Runs an async script body and returns the title it leaves behind.
+    /// A canonical RIFF/WAVE file with 16-bit PCM samples.
+    private static func wave(channels: [[Int16]], sampleRate: Int) -> Data {
+        var data = Data()
+        func append<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+        }
+        let count = channels.count
+        let frames = channels.first?.count ?? 0
+        data.append(contentsOf: Array("RIFF".utf8))
+        append(UInt32(36 + frames * count * 2))
+        data.append(contentsOf: Array("WAVEfmt ".utf8))
+        append(UInt32(16))
+        append(UInt16(1))
+        append(UInt16(count))
+        append(UInt32(sampleRate))
+        append(UInt32(sampleRate * count * 2))
+        append(UInt16(count * 2))
+        append(UInt16(16))
+        data.append(contentsOf: Array("data".utf8))
+        append(UInt32(frames * count * 2))
+        for frame in 0..<frames { for channel in channels { append(channel[frame]) } }
+        return data
+    }
+
+    @Test func decodeAudioDataDecodesTransfersAndReportsFailures() async throws {
+        let left = (0..<100).map { Int16(($0 - 50) * 300) }
+        let right = left.map { -$0 }
+        let stereo = Self.wave(channels: [left, right], sampleRate: 8000).base64EncodedString()
+        let title = try await run(
+            """
+            const bytes = Uint8Array.from(atob("\(stereo)"), c => c.charCodeAt(0));
+            const bytesAgain = bytes.slice();
+            const context = new OfflineAudioContext(1, 128, 8000);
+            const log = [];
+            let synchronous = true;
+            const input = bytes.buffer;
+            let viaCallback;
+            const pending = context.decodeAudioData(input, buffer => {
+              viaCallback = buffer;
+              log.push("success:" + !synchronous);
+            });
+            synchronous = false;
+            const decoded = await pending;
+            const left = decoded.getChannelData(0), right = decoded.getChannelData(1);
+            const exact = left.every((v, i) => Math.abs(v - (i - 50) * 300 / 32768) < 1e-6) &&
+              right.every((v, i) => Math.abs(v + (i - 50) * 300 / 32768) < 1e-6);
+            log.push(decoded instanceof AudioBuffer, decoded === viaCallback, decoded.length,
+                     decoded.numberOfChannels, decoded.sampleRate, exact, input.byteLength, input.detached);
+            log.push(await context.decodeAudioData(input).catch(e => e.name + ":" + (e instanceof DOMException)));
+
+            // The result takes the sample rate of the context.
+            const fast = await new OfflineAudioContext(1, 128, 16000).decodeAudioData(bytesAgain.buffer);
+            log.push(fast.sampleRate, Math.abs(fast.length - 200) <= 4);
+
+            let failure;
+            log.push(await context.decodeAudioData(new Uint8Array([1, 2, 3, 4]).buffer, undefined,
+              error => { failure = error; }).catch(e => e.name));
+            log.push(failure && failure.name, await context.decodeAudioData(new ArrayBuffer(0)).catch(e => e.name));
+            log.push(await context.decodeAudioData({ detached: true }).catch(e => e.name));
+            log.push(await context.decodeAudioData(5).catch(e => e.name));
+            log.push(await context.decodeAudioData(new ArrayBuffer(8), 5).catch(e => e.name));
+            document.title = log.join("|");
+            """
+        )
+        #expect(
+            title
+                == [
+                    "success:true", "true", "true", "100", "2", "8000", "true", "0", "true",
+                    "DataCloneError:true", "16000", "true", "EncodingError", "EncodingError",
+                    "EncodingError", "TypeError", "TypeError", "TypeError",
+                ].joined(separator: "|")
+        )
+    }
+
     func run(
         _ script: String,
         url: String = "https://audio.example.test/"

@@ -19,6 +19,8 @@ final class ScriptAudioContextState: ScriptEventTarget {
     /// Pending `OfflineAudioContext.suspend(time)` promises keyed by quantized frame.
     fileprivate var suspends: [Int: JSHostPromise] = [:]
     fileprivate var hasStartedRendering = false
+    /// Pending `decodeAudioData()` calls.
+    fileprivate var decodes: [UUID: PendingDecode] = [:]
     fileprivate var onStart: (() -> Void)?
 
     fileprivate init(graph: ScriptAudioGraph, object: JSObject, events: EventInterfaces) {
@@ -29,6 +31,11 @@ final class ScriptAudioContextState: ScriptEventTarget {
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         listeners.visitReferences(&graph)
+        for decode in decodes.values {
+            graph.visit(decode.promise)
+            graph.visit(decode.success)
+            graph.visit(decode.failure)
+        }
         graph.visit(destination.map(JSValue.object))
         graph.visit(listener.map(JSValue.object))
         playing.claimStorage()
@@ -45,7 +52,15 @@ final class ScriptAudioContextState: ScriptEventTarget {
         playing = []
         transitions = []
         suspends = [:]
+        decodes = [:]
     }
+}
+
+/// A `decodeAudioData()` call whose result has not arrived yet.
+private struct PendingDecode {
+    var promise: JSHostPromise
+    var success: JSValue?
+    var failure: JSValue?
 }
 
 /// Brings results of the rendering threads back to the document thread.
@@ -53,6 +68,7 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
     fileprivate enum Message: Sendable {
         case change(ScriptWebAudioContext.Change)
         case offline(ScriptOfflineAudioGraph.Outcome)
+        case decoded(UUID, Result<DecodedAudio, AudioDecodingError>)
         /// A context waiting to start may now be allowed to.
         case permission
     }
@@ -65,18 +81,20 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
     /// being rendered, and live ones that still play, feed a stream or wait to start.
     private var active: [UUID: JSObject] = [:]
     private var rendering = Set<UUID>()
+    private var decoding = Set<UUID>()
     private var isClosed = false
     private var observesActivation = false
     fileprivate var handle: ((ScriptAudioContextState, Message) -> Void)?
 
     /// A document is not settled while it waits for an offline result.
-    var hasPending: Bool { !rendering.isEmpty }
+    var hasPending: Bool { !rendering.isEmpty || !decoding.isEmpty }
     var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
 
     func observe(_ wake: @escaping @Sendable () -> Void) { inbox.observe(wake) }
 
     func deliver(before deadline: ContinuousClock.Instant?) {
         guard let (context, message) = inbox.take(before: deadline)?.message else { return }
+        if case .decoded(let id, _) = message { decoding.remove(id) }
         guard let context else {
             for state in contexts.values.compactMap(\.state) { handle?(state, message) }
             return
@@ -132,8 +150,37 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
         graph.render(destination.node.id) { [inbox] in inbox.post((context, .offline($0)), at: .now) }
     }
 
+    fileprivate func isRendering(_ state: ScriptAudioContextState) -> Bool {
+        rendering.contains(state.graph.identifier)
+    }
+
+    /// Decodes away from the document thread. The result arrives as a message for `state`.
+    fileprivate func decode(
+        _ bytes: [UInt8],
+        sampleRate: Float,
+        id: UUID,
+        for state: ScriptAudioContextState
+    ) {
+        guard !isClosed else { return }
+        decoding.insert(id)
+        setActive(true, state)
+        let context = state.graph.identifier
+        DispatchQueue.global(qos: .userInitiated).async { [inbox] in
+            let result: Result<DecodedAudio, AudioDecodingError>
+            do {
+                result = .success(try AudioDecoder.decode(bytes, sampleRate: sampleRate))
+            } catch let error as AudioDecodingError {
+                result = .failure(error)
+            } catch {
+                result = .failure(AudioDecodingError(message: "The audio data could not be decoded"))
+            }
+            inbox.post((context, .decoded(id, result)), at: .now)
+        }
+    }
+
     func cancelAll() {
         isClosed = true
+        decoding = []
         for context in contexts.values { context.state?.graph.close() }
         contexts = [:]
         active = [:]
@@ -319,6 +366,37 @@ final class ScriptWebAudio {
                 )
                 return .object(wrap(buffer, in: context))
             }
+            interface.method("decodeAudioData", length: 1) { [self] receiver, arguments in
+                try promise { context, promise in
+                    let (_, state) = try Self.require(receiver)
+                    let data = try arguments.required(0)
+                    let success = try callback(arguments.optional(1), in: context)
+                    let failure = try callback(arguments.optional(2), in: context)
+                    let bytes: [UInt8]
+                    do {
+                        bytes = try context.copiedArrayBufferBytes(data)
+                    } catch JSError.type("ArrayBuffer is detached") {
+                        // Reject directly so the TypeError captured by `copiedArrayBufferBytes` does not mask DataCloneError.
+                        try context.reject(
+                            promise,
+                            because: JSHostException("DataCloneError", "The audio data is detached")
+                        )
+                        return
+                    }
+                    do {
+                        try context.detachArrayBuffer(data)
+                    } catch {
+                        try context.reject(
+                            promise,
+                            because: JSHostException("DataCloneError", "The audio data cannot be transferred")
+                        )
+                        return
+                    }
+                    let id = UUID()
+                    state.decodes[id] = PendingDecode(promise: promise, success: success, failure: failure)
+                    tasks.decode(bytes, sampleRate: Float(state.graph.sampleRate), id: id, for: state)
+                }
+            }
             interface.getter("listener") { [nodes] in .object(try nodes.listener(of: Self.require($0).1)) }
             for (name, length, kind) in ScriptAudioNodes.factories {
                 interface.method(name, length: length) { [nodes] receiver, arguments in
@@ -457,7 +535,10 @@ final class ScriptWebAudio {
     private func updateHold(on state: ScriptAudioContextState) {
         guard let live = state.graph as? ScriptWebAudioContext else { return }
         let awaitsEnd = live.currentState == "running" && !state.playing.isEmpty
-        tasks.setActive(live.isBusy || awaitsEnd || !state.transitions.isEmpty, state)
+        tasks.setActive(
+            live.isBusy || awaitsEnd || !state.transitions.isEmpty || !state.decodes.isEmpty,
+            state
+        )
     }
 
     private func installOfflineContext(inheriting base: JSObject) {
@@ -584,6 +665,16 @@ final class ScriptWebAudio {
         return promise.value
     }
 
+    /// A nullable callback argument. A value that is not callable is a TypeError.
+    private func callback(_ value: JSValue?, in context: JSContext) throws -> JSValue? {
+        switch value {
+        case nil, .undefined?, .null?: return nil
+        case let value?:
+            _ = try context.callback(from: value)
+            return value
+        }
+    }
+
     // MARK: Delivery
 
     private func deliver(_ message: ScriptWebAudioTasks.Message, to state: ScriptAudioContextState) {
@@ -602,10 +693,45 @@ final class ScriptWebAudio {
                 if let live = state.graph as? ScriptWebAudioContext {
                     try settle(state, as: live.currentState)
                 }
+            case .decoded(let id, let result): try finishDecoding(id, result, for: state)
             case .offline(.completed(let result)): try finish(result, for: state)
             case .offline(.suspended(let frame, let ended, let rendered)):
                 try pause(at: frame, ended: ended, graph: rendered, for: state)
             }
+        } catch {
+            bridge?.reportException(error)
+        }
+    }
+
+    private func finishDecoding(
+        _ id: UUID,
+        _ result: Result<DecodedAudio, AudioDecodingError>,
+        for state: ScriptAudioContextState
+    ) throws {
+        guard let pending = state.decodes.removeValue(forKey: id) else { return }
+        let context = try context()
+        if state.graph is ScriptWebAudioContext {
+            updateHold(on: state)
+        } else {
+            tasks.setActive(tasks.isRendering(state) || !state.decodes.isEmpty, state)
+        }
+        let outcome: JSValue
+        let handler: JSValue?
+        switch result {
+        case .success(let audio):
+            let buffer = ScriptAudioBuffer(channels: audio.channels, sampleRate: audio.sampleRate)
+            outcome = .object(wrap(buffer, in: context))
+            handler = pending.success
+            try context.resolve(pending.promise, with: outcome)
+        case .failure(let failure):
+            let error = JSHostException("EncodingError", failure.message)
+            outcome = try context.rejectionValue(for: error)
+            handler = pending.failure
+            try context.reject(pending.promise, because: error)
+        }
+        guard let handler else { return }
+        do {
+            _ = try context.invoke(try context.callback(from: handler), arguments: [outcome])
         } catch {
             bridge?.reportException(error)
         }
