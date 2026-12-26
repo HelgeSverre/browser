@@ -466,6 +466,12 @@ final class RangeInterfaces {
         return .object(object)
     }
 
+    func wrap(_ staticRange: DOMStaticRange, in context: JSContext) -> JSValue {
+        let object = context.makeHostObject(prototype: self.staticRange)
+        object.hostState = RangeBox(staticRange)
+        return .object(object)
+    }
+
     func unwrap(_ value: JSValue?) throws -> DOMRange {
         guard case .object(let object) = value, let box = object.hostState as? RangeBox,
             case .live(let range) = box.state
