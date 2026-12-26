@@ -784,6 +784,18 @@ private final class PaintPass {
             result.displayList.commands.isolateScrollingText(from: contentStart, in: scrollLayer)
         }
         if frame.clip { result.displayList.commands.append(.restore) }
+        if !frame.isHidden, frame.box.allowsResize,
+            let grip = frame.box.resizeHandleRect(in: frame.bounds),
+            frame.bounds.intersects(frame.paintViewport)
+        {
+            result.displayList.commands.append(
+                contentsOf: ResizeHandle.drawCommands(
+                    in: grip.snapped(to: scale),
+                    corner: frame.box.resizeCorner,
+                    isDark: frame.box.usesDarkControlScheme
+                )
+            )
+        }
         if collecting, frame.port == nil, layers == nil, frame.effects == nil {
             recordBand(frame.box, rect: frame.rect, origin: frame.origin)
         }

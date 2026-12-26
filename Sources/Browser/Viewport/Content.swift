@@ -33,6 +33,7 @@ struct Frame: Sendable {
     private let storedLinks: [LinkRegion]
     private let storedFocusTargets: [FocusTarget]
     private let storedProgrammaticFocusTargets: [FocusTarget]
+    private let storedResizeHandles: [ResizeHandleTarget]
     var previewScrollOffset: Double = 0
     let focusDocuments: [ObjectIdentifier: ObjectIdentifier]
     let overridesNativeFocus: Set<ObjectIdentifier>
@@ -76,12 +77,14 @@ struct Frame: Sendable {
         height: Double,
         request: FrameRequest,
         searchResults: PageSearch.Results,
-        listBoxes: [ListBoxSnapshot] = []
+        listBoxes: [ListBoxSnapshot] = [],
+        resizeHandles: [ResizeHandleTarget] = []
     ) {
         self.image = image
         storedLinks = links
         storedFocusTargets = focusTargets
         storedProgrammaticFocusTargets = programmaticFocusTargets
+        storedResizeHandles = resizeHandles
         self.focusDocuments = focusDocuments
         self.overridesNativeFocus = overridesNativeFocus
         self.inputRegions = inputRegions
@@ -125,6 +128,14 @@ struct Frame: Sendable {
         let shift = CGPoint(x: 0, y: previewScrollOffset)
         return storedProgrammaticFocusTargets.map { target in
             fixed?.contains(target.id) == true ? target : target.offset(by: shift)
+        }
+    }
+
+    var resizeHandles: [ResizeHandleTarget] {
+        guard previewScrollOffset != 0 else { return storedResizeHandles }
+        let shift = CGPoint(x: 0, y: previewScrollOffset)
+        return storedResizeHandles.map { handle in
+            handle.isFixed ? handle : handle.offset(by: shift)
         }
     }
 
@@ -356,6 +367,34 @@ actor Content {
     func invalidateLayout() {
         layout = nil
         paintedLayout = nil
+    }
+
+    func applyResize(
+        nodeID: ObjectIdentifier,
+        documentID: ObjectIdentifier,
+        width: Double?,
+        height: Double?
+    ) -> Bool {
+        guard let page, ObjectIdentifier(page.document) == documentID else { return false }
+        guard
+            let element = (layout ?? paintedLayout)?.node(for: nodeID)
+                ?? Self.findElement(withID: nodeID, in: page.document)
+        else { return false }
+        let updated = ResizeHandle.updatingInlineStyle(element["style"], width: width, height: height)
+        guard element["style"] != updated else { return false }
+        guard element.setAttribute("style", value: updated) else { return false }
+        invalidateLayout()
+        return true
+    }
+
+    private static func findElement(withID id: ObjectIdentifier, in root: Node) -> Node? {
+        var stack = [root]
+        while let current = stack.popLast() {
+            if ObjectIdentifier(current) == id { return current }
+            if let shadow = current.shadowRoot { stack.append(shadow) }
+            for child in current.children.reversed() { stack.append(child) }
+        }
+        return nil
     }
 
     func close() {
@@ -606,7 +645,8 @@ actor Content {
             height: result.contentHeight,
             request: completed,
             searchResults: matches,
-            listBoxes: page.compositedListBoxes(in: result)
+            listBoxes: page.compositedListBoxes(in: result),
+            resizeHandles: layout.resizeHandles(in: size, scroll: offset)
         )
         if let scrolling, !frame.hasTextSelection, request.search.query.isEmpty,
             !request.revealSearch, request.revealTarget == nil, frame.documentViewports.isEmpty
