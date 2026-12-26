@@ -363,12 +363,50 @@ public final class LayoutEngine {
         return (snapshot, result)
     }
 
-    package func paint(scroll: Double, selection: TextSelection?, palette: SelectionPalette) -> LayoutResult {
-        guard let selection, !selection.isCollapsed else {
+    package func paint(
+        scroll: Double,
+        selection: TextSelection?,
+        customHighlights: [HighlightLayer] = [],
+        palette: SelectionPalette
+    ) -> LayoutResult {
+        let selectedFragments =
+            if let selection, !selection.isCollapsed {
+                selectionFragments(for: selection, scroll: scroll)
+            } else {
+                [TextSelectionFragment]()
+            }
+        var customLayers: [SelectionPaint.CustomLayer] = []
+        if !customHighlights.isEmpty {
+            let ordered = customHighlights.enumerated().sorted { lhs, rhs in
+                if lhs.element.priority != rhs.element.priority {
+                    return lhs.element.priority < rhs.element.priority
+                }
+                return lhs.offset < rhs.offset
+            }
+            for (_, layer) in ordered {
+                guard engine.sheet.hasHighlightStyle(named: layer.name) else { continue }
+                var fragments: [TextSelectionFragment] = []
+                for range in layer.ranges where !range.isCollapsed {
+                    fragments.append(contentsOf: selectionFragments(for: range, scroll: scroll))
+                }
+                guard !fragments.isEmpty else { continue }
+                customLayers.append(
+                    SelectionPaint.CustomLayer(
+                        name: layer.name,
+                        rectsByContainer: SelectionPaint.index(fragments)
+                    )
+                )
+            }
+        }
+        guard !selectedFragments.isEmpty || !customLayers.isEmpty else {
             return paintFrame(scroll: scroll, palette: palette)
         }
-        let fragments = selectionFragments(for: selection, scroll: scroll)
-        let highlights = fragments.isEmpty ? nil : SelectionPaint(fragments, palette: palette, engine: engine)
+        let highlights = SelectionPaint(
+            selectedFragments,
+            customHighlights: customLayers,
+            palette: palette,
+            engine: engine
+        )
         return paintFrame(scroll: scroll, selection: highlights, palette: palette)
     }
 

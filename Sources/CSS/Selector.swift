@@ -41,6 +41,14 @@ public struct ElementSelector: Sendable {
         guard source.first == ":" else { return nil }
         let doubleColon = source.hasPrefix("::")
         let identifier = String(source.dropFirst(doubleColon ? 2 : 1))
+        if doubleColon, identifier.asciiLowercased.hasPrefix("highlight("), identifier.hasSuffix(")") {
+            let start = identifier.index(identifier.startIndex, offsetBy: "highlight(".count)
+            let end = identifier.index(before: identifier.endIndex)
+            guard let name = SelectorParser.parseHighlightName(String(identifier[start..<end])) else {
+                return nil
+            }
+            return "highlight(\(name))"
+        }
         guard let written = cssUnescapeIdentifier(identifier)?.asciiLowercased,
             case let name = pseudoElementAliases[written] ?? written, pseudoElements.contains(name),
             doubleColon || legacyPseudoElements.contains(name)
@@ -1269,6 +1277,10 @@ private struct SelectorParser {
                         guard
                             parseShadowPseudoElement(name, from: colon, after: &verbatim, into: &part)
                         else { return [] }
+                    } else if pseudoElement && name == "highlight" {
+                        guard parseHighlightPseudoElement(from: colon, after: &verbatim, into: &part) else {
+                            return []
+                        }
                     } else if pseudoElement, name.hasPrefix("-webkit-"), !pseudoElements.contains(name) {
                         guard parseUnsupportedPseudoElement(name, from: colon, after: verbatim) else {
                             return []
@@ -1694,6 +1706,32 @@ private struct SelectorParser {
     }
 
     // The methods below are apart from `parse`, whose stack frame repeats for each nested selector.
+
+    static func parseHighlightName(_ argument: String, depth: Int = 0) -> String? {
+        var parser = SelectorParser(input: Array(argument), depth: depth + 1, allowsHas: false)
+        parser.skipWhitespace()
+        guard let ident = parser.identifier(), PropertySyntax.isCustomIdent(ident) else { return nil }
+        parser.skipWhitespace()
+        guard parser.next == nil else { return nil }
+        return ident
+    }
+
+    private mutating func parseHighlightPseudoElement(
+        from colon: Int,
+        after verbatim: inout Int,
+        into part: inout Compound
+    ) -> Bool {
+        guard depth == 0, slottedCompound == nil, partSelector == nil, take("("),
+            let argument = argument(),
+            let ident = Self.parseHighlightName(argument, depth: depth)
+        else { return false }
+        pseudoElement = "highlight(\(ident))"
+        part.addSpecificity(1)
+        serialized?.append(contentsOf: input[verbatim..<colon])
+        serialized?.append("::highlight(\(ident))")
+        verbatim = index
+        return true
+    }
 
     private mutating func parseShadowPseudoElement(
         _ name: String,
