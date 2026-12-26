@@ -243,7 +243,7 @@ package final class DocumentTimeline {
             switch rule.timeline {
             case .auto: return !isCanceled
             case .none: return false
-            case .scroll, .named: return !isCanceled && scrollProgress != nil
+            case .scroll, .view, .named: return !isCanceled && scrollProgress != nil
             }
         }
 
@@ -785,7 +785,7 @@ package final class DocumentTimeline {
             switch rule.timeline {
             case .auto: return !isCanceled
             case .none: return false
-            case .scroll, .named: return !isCanceled && scrollProgress != nil
+            case .scroll, .view, .named: return !isCanceled && scrollProgress != nil
             }
         }
 
@@ -3388,7 +3388,7 @@ package final class DocumentTimeline {
         recomputeLifecycleEventDeadline(at: time)
     }
 
-    // MARK: - CSS Scroll-driven Animations Phase 1
+    // MARK: - CSS Scroll-driven Animations Phase 1 & 2
 
     package struct ScrollTimelineSample: Sendable, Equatable {
         package let offset: Double
@@ -3404,10 +3404,42 @@ package final class DocumentTimeline {
         let x: ScrollTimelineSample
         let y: ScrollTimelineSample
         let writingMode: String
+        let scrollportSize: CGSize
+        let contentOrigin: CGPoint
 
         func sample(for axis: ScrollTimelineAxis) -> ScrollTimelineSample {
             axis.isHorizontal(writingMode: writingMode) ? x : y
         }
+
+        func viewMetrics(
+            for subjectFrame: CGRect,
+            axis: ScrollTimelineAxis,
+            inset: ViewTimelineInset,
+            lengths: CSSLength
+        ) -> ViewTimelineMetrics {
+            let horizontal = axis.isHorizontal(writingMode: writingMode)
+            let subjectStart =
+                horizontal
+                ? Double(subjectFrame.minX - contentOrigin.x)
+                : Double(subjectFrame.minY - contentOrigin.y)
+            let subjectSize = horizontal ? Double(subjectFrame.width) : Double(subjectFrame.height)
+            let portSize = horizontal ? Double(scrollportSize.width) : Double(scrollportSize.height)
+            let insetStart = inset.start.resolve(scrollportSize: portSize, lengths: lengths)
+            let insetEnd = inset.end.resolve(scrollportSize: portSize, lengths: lengths)
+            return ViewTimelineMetrics(
+                subjectStart: subjectStart,
+                subjectSize: subjectSize,
+                scrollportSize: portSize,
+                insetStart: insetStart,
+                insetEnd: insetEnd,
+                scrollOffset: sample(for: axis).offset
+            )
+        }
+    }
+
+    fileprivate enum NamedTimelineEntry {
+        case scroll(sample: ScrollTimelineSample, writingMode: String)
+        case view(metrics: ViewTimelineMetrics, lengths: CSSLength)
     }
 
     fileprivate func applyScrollTimelines(
@@ -3419,9 +3451,25 @@ package final class DocumentTimeline {
         var changed = false
         func visit(
             _ box: Box,
+            parentOrigin: CGPoint,
             nearest: ScrollTimelineSource,
-            named: [String: (sample: ScrollTimelineSample, writingMode: String)]
+            named: [String: NamedTimelineEntry]
         ) {
+            let origin = box.isViewportFixed ? .zero : parentOrigin
+            let boxFrame = CGRect(
+                x: origin.x + box.frame.minX,
+                y: origin.y + box.frame.minY,
+                width: box.frame.width,
+                height: box.frame.height
+            )
+            let paddingOrigin = CGPoint(
+                x: boxFrame.minX + box.border.left,
+                y: boxFrame.minY + box.border.top
+            )
+            let contentOrigin = CGPoint(
+                x: paddingOrigin.x + box.padding.left,
+                y: paddingOrigin.y + box.padding.top
+            )
             let writingMode = box["writing-mode"]
             let ownScroll: ScrollTimelineSource? =
                 if box.isScrollContainer && !box.propagatesOverflowToViewport {
@@ -3434,7 +3482,9 @@ package final class DocumentTimeline {
                             offset: abs(Double(box.scrollOffset.y)),
                             maxScroll: Double(box.scrollableExtent.height)
                         ),
-                        writingMode: writingMode
+                        writingMode: writingMode,
+                        scrollportSize: box.frame.inset(by: box.border).size,
+                        contentOrigin: paddingOrigin
                     )
                 } else if box.propagatesOverflowToViewport {
                     rootSource
@@ -3447,7 +3497,22 @@ package final class DocumentTimeline {
             if !declared.isEmpty {
                 let source = ownScroll ?? rootSource
                 for def in declared {
-                    currentNamed[def.name] = (source.sample(for: def.axis), writingMode)
+                    currentNamed[def.name] = .scroll(
+                        sample: source.sample(for: def.axis),
+                        writingMode: writingMode
+                    )
+                }
+            }
+            let declaredViews = ScrollTimeline.viewDefinitions(in: box.style)
+            if !declaredViews.isEmpty {
+                for def in declaredViews {
+                    let metrics = nearest.viewMetrics(
+                        for: boxFrame,
+                        axis: def.axis,
+                        inset: def.inset,
+                        lengths: box.lengths
+                    )
+                    currentNamed[def.name] = .view(metrics: metrics, lengths: box.lengths)
                 }
             }
 
@@ -3473,14 +3538,31 @@ package final class DocumentTimeline {
                                 maxScroll: sample.maxScroll,
                                 lengths: box.lengths
                             )
+                        case .view(let axis, let inset):
+                            let metrics = nearest.viewMetrics(
+                                for: boxFrame,
+                                axis: axis,
+                                inset: inset,
+                                lengths: box.lengths
+                            )
+                            nextProgress = anim.rule.range.viewProgress(
+                                metrics: metrics,
+                                lengths: box.lengths
+                            )
                         case .named(let name):
-                            if let entry = currentNamed[name] {
+                            switch currentNamed[name] {
+                            case .scroll(let sample, _):
                                 nextProgress = anim.rule.range.progress(
-                                    scrollOffset: entry.sample.offset,
-                                    maxScroll: entry.sample.maxScroll,
+                                    scrollOffset: sample.offset,
+                                    maxScroll: sample.maxScroll,
                                     lengths: box.lengths
                                 )
-                            } else {
+                            case .view(let metrics, let subjectLengths):
+                                nextProgress = anim.rule.range.viewProgress(
+                                    metrics: metrics,
+                                    lengths: subjectLengths
+                                )
+                            case nil:
                                 nextProgress = nil
                             }
                         }
@@ -3494,10 +3576,10 @@ package final class DocumentTimeline {
 
             let childNearest = ownScroll ?? nearest
             for child in box.children {
-                visit(child, nearest: childNearest, named: currentNamed)
+                visit(child, parentOrigin: contentOrigin, nearest: childNearest, named: currentNamed)
             }
         }
-        visit(root, nearest: rootSource, named: [:])
+        visit(root, parentOrigin: .zero, nearest: rootSource, named: [:])
         let time = now()
         if changed || needsBoxSync {
             _ = syncBoxTree(in: root, fonts: fonts, sheet: sheet, at: time)
@@ -3508,8 +3590,9 @@ package final class DocumentTimeline {
 }
 
 extension LayoutEngine {
-    /// Sample all CSS Scroll-driven Animations (`scroll()`, named `scroll-timeline`, `animation-range`)
-    /// against the current document and element scroll offsets without scheduling wall-clock timers.
+    /// Sample all CSS Scroll-driven Animations (`scroll()`, `view()`, named timelines,
+    /// `animation-range`) against the current document and element scroll offsets without
+    /// scheduling wall-clock timers.
     package func refreshScrollTimelines(scroll: Double) {
         guard let timeline = engine.timeline else { return }
         let maxRootY = max(0, contentHeight - engine.viewport.height)
@@ -3517,7 +3600,9 @@ extension LayoutEngine {
         let rootSource = DocumentTimeline.ScrollTimelineSource(
             x: DocumentTimeline.ScrollTimelineSample(offset: 0, maxScroll: 0),
             y: DocumentTimeline.ScrollTimelineSample(offset: scroll, maxScroll: maxRootY),
-            writingMode: rootWritingMode
+            writingMode: rootWritingMode,
+            scrollportSize: engine.viewport,
+            contentOrigin: .zero
         )
         timeline.applyScrollTimelines(
             in: root,

@@ -816,6 +816,7 @@ extension CSSResolvedStyle {
             ("animation-play-state", "running"), ("animation-range-end", "normal"),
             ("animation-range-start", "normal"), ("animation-timeline", "auto"),
             ("scroll-timeline-axis", "block"), ("scroll-timeline-name", "none"),
+            ("view-timeline-axis", "block"), ("view-timeline-inset", "auto"), ("view-timeline-name", "none"),
             ("background-attachment", "scroll"), ("background-origin", "padding-box"),
             ("box-decoration-break", "slice"), ("box-sizing", "content-box"), ("caption-side", "top"),
             ("color-interpolation", "srgb"), ("column-fill", "balance"), ("direction", "ltr"),
