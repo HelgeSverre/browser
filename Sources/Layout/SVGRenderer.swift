@@ -1341,17 +1341,27 @@ struct SVGRenderer {
         }
     }
 
+    private func shouldAntialiasShapes(_ style: ComputedStyle) -> Bool {
+        guard let value = style["shape-rendering"]?.lowercased() else { return true }
+        return value != "crispedges" && value != "optimizespeed"
+    }
+
     func fill(_ path: CGPath, style: ComputedStyle, bounds: CGRect) {
         let rule: CGPathFillRule = style["fill-rule"] == "evenodd" ? .evenOdd : .winding
         let opacity = svgOpacity(style["fill-opacity"])
+        let antialias = shouldAntialiasShapes(style)
         switch brush("fill", style: style, bounds: bounds) {
         case .none: return
         case .color(let color):
+            context.saveGState()
+            context.setShouldAntialias(antialias)
             context.addPath(path)
             context.setFillColor(color.multiplied(by: opacity).cgColor)
             context.drawPath(using: rule == .evenOdd ? .eoFill : .fill)
+            context.restoreGState()
         case let brush:
             context.saveGState()
+            context.setShouldAntialias(antialias)
             context.addPath(path)
             context.clip(using: rule)
             pour(brush, opacity: opacity)
@@ -1368,6 +1378,7 @@ struct SVGRenderer {
         let opacity = svgOpacity(style["stroke-opacity"])
         context.saveGState()
         defer { context.restoreGState() }
+        context.setShouldAntialias(shouldAntialiasShapes(style))
         var path = path
         // Maps user units to the units of the line width.
         var space = CGAffineTransform.identity

@@ -213,6 +213,117 @@ struct DefaultStyleTests {
         #expect(i2["border-top-style"].isEmpty)
     }
 
+    @Test func tableFrameAndRulesPresentationalAttributes() throws {
+        let frames: [(String, [String])] = [
+            ("void", ["hidden", "hidden", "hidden", "hidden"]),
+            ("above", ["solid", "hidden", "hidden", "hidden"]),
+            ("below", ["hidden", "hidden", "solid", "hidden"]),
+            ("hsides", ["solid", "hidden", "solid", "hidden"]),
+            ("lhs", ["hidden", "hidden", "hidden", "solid"]),
+            ("rhs", ["hidden", "solid", "hidden", "hidden"]),
+            ("vsides", ["hidden", "solid", "hidden", "solid"]),
+            ("box", ["solid", "solid", "solid", "solid"]),
+            ("BORDER", ["solid", "solid", "solid", "solid"]),
+        ]
+        var html = "<!doctype html><body>"
+        for (index, (value, _)) in frames.enumerated() {
+            html += #"<table id="f\#(index)" frame="\#(value)"><tr><td>x</td></tr></table>"#
+        }
+        html += """
+            <table id="finvalid" frame="bogus" border="2"><tr><td>x</td></tr></table>
+            <table id="rnone" border="1" rules="NONE"><tr><td id="rnone-c">x</td></tr></table>
+            <table id="rgroups" rules="Groups">
+              <colgroup id="cg1"><col id="col-g"></colgroup>
+              <thead id="thg"><tr><td id="thg-c">h</td></tr></thead>
+              <tbody id="tbg"><tr><td id="tbg-c">b</td></tr></tbody>
+            </table>
+            <table id="rrows" border="1" frame="hsides" rules="rows">
+              <tr id="rr-tr"><td id="rr-c">r</td></tr>
+            </table>
+            <table id="rcols" border="1" rules="cols">
+              <colgroup><col id="rc-col"></colgroup>
+              <tr><td id="rc-c">c</td></tr>
+            </table>
+            <table id="rall" rules="all"><tr><td id="ra-c">a</td></tr></table>
+            <table id="rinvalid" border="1" rules="invalid"><tr><td id="ri-c">i</td></tr></table>
+            </body>
+            """
+        let layout = LayoutEngine(
+            HTMLParser.parse(html),
+            css: "",
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fonts: [:]
+        )
+        var byID: [String: Box] = [:]
+        func visit(_ box: Box) {
+            if let id = box.node["id"] { byID[id] = box }
+            box.children.forEach(visit)
+        }
+        visit(layout.root)
+
+        let sides = ["top", "right", "bottom", "left"]
+        for (index, (value, expected)) in frames.enumerated() {
+            let table = try #require(byID["f\(index)"])
+            let actual = sides.map { table["border-\($0)-style"] }
+            #expect(actual == expected, "frame=\(value)")
+        }
+
+        // Invalid frame preserves border outset.
+        let finvalid = try #require(byID["finvalid"])
+        #expect(finvalid["border-top-style"] == "outset")
+        #expect(finvalid["border-top-width"] == "2px")
+
+        // rules="NONE" collapses table, hides outer edges, and removes cell inset borders.
+        let rnone = try #require(byID["rnone"])
+        #expect(rnone["border-collapse"] == "collapse")
+        #expect(rnone["border-top-style"] == "hidden")
+        #expect(try #require(byID["rnone-c"])["border-top-style"].isEmpty)
+
+        // rules="Groups" applies vertical borders on colgroup and horizontal borders on thead/tbody.
+        let rgroups = try #require(byID["rgroups"])
+        #expect(rgroups["border-collapse"] == "collapse")
+        #expect(rgroups["border-top-width"] == "1px")
+        #expect(rgroups["border-top-style"] == "hidden")
+        #expect(try #require(byID["cg1"])["border-left-style"] == "solid")
+        #expect(try #require(byID["cg1"])["border-right-style"] == "solid")
+        #expect(try #require(byID["thg"])["border-top-style"] == "solid")
+        #expect(try #require(byID["thg"])["border-bottom-style"] == "solid")
+        #expect(try #require(byID["tbg"])["border-top-style"] == "solid")
+        #expect(try #require(byID["tbg"])["border-bottom-style"] == "solid")
+        #expect(try #require(byID["thg-c"])["border-top-style"].isEmpty)
+
+        // rules="rows" + frame="hsides": outer top/bottom solid, left/right hidden, tr top/bottom solid.
+        let rrows = try #require(byID["rrows"])
+        #expect(sides.map { rrows["border-\($0)-style"] } == ["solid", "hidden", "solid", "hidden"])
+        #expect(try #require(byID["rr-tr"])["border-top-style"] == "solid")
+        #expect(try #require(byID["rr-tr"])["border-bottom-style"] == "solid")
+        #expect(try #require(byID["rr-c"])["border-left-style"].isEmpty)
+
+        // rules="cols" sets left/right solid on col and cells without top/bottom cell borders.
+        let rcCol = try #require(byID["rc-col"])
+        let rcCell = try #require(byID["rc-c"])
+        #expect(rcCol["border-left-style"] == "solid")
+        #expect(rcCol["border-right-style"] == "solid")
+        #expect(rcCell["border-left-style"] == "solid")
+        #expect(rcCell["border-right-style"] == "solid")
+        #expect(rcCell["border-top-style"].isEmpty)
+
+        // rules="all" sets all four cell sides to 1px solid.
+        let raCell = try #require(byID["ra-c"])
+        #expect(
+            sides.allSatisfy {
+                raCell["border-\($0)-width"] == "1px" && raCell["border-\($0)-style"] == "solid"
+            }
+        )
+
+        // Invalid rules falls back to border="1" defaults.
+        let rinvalid = try #require(byID["rinvalid"])
+        #expect(rinvalid["border-collapse"].isEmpty)
+        #expect(rinvalid["border-top-style"] == "outset")
+        #expect(try #require(byID["ri-c"])["border-top-style"] == "inset")
+    }
+
     @Test func tableInheritanceResetsInQuirksAndStandardsModes() throws {
         func styles(doctype: String, containerStyle: String, tableStyle: String = "") -> (
             table: Box, cell: Box
@@ -638,5 +749,86 @@ struct DefaultStyleTests {
         } else {
             Issue.record("Expected indicator images for select control")
         }
+    }
+
+    @Test(
+        "Color input paints native inset swatch with fallback, scheme border, disabled opacity, and appearance none"
+    )
+    func colorInputNativeSwatch() throws {
+        func findBoxes(_ html: String, css: String = "") -> [String: Box] {
+            let document = HTMLParser.parse("<!doctype html>" + html)
+            let layout = LayoutEngine(
+                document,
+                css: css,
+                viewport: CGSize(width: 400, height: 300),
+                images: [:],
+                fonts: [:]
+            )
+            var found: [String: Box] = [:]
+            func visit(_ box: Box) {
+                if let id = box.node["id"] { found[id] = box }
+                box.children.forEach(visit)
+            }
+            visit(layout.root)
+            return found
+        }
+
+        let html = """
+            <input id="valid" type="color" value="#3366cc">
+            <input id="invalid" type="color" value="not-a-color">
+            <input id="short" type="color" value="#f00">
+            <input id="dark" type="color" value="#112233" style="color-scheme: dark">
+            <input id="disabled" type="color" value="#ff0000" disabled>
+            <input id="none" type="color" value="#00ff00" style="appearance: none">
+            """
+        let boxes = findBoxes(html)
+        let bounds = CGRect(x: 0, y: 0, width: 38, height: 19)
+
+        func swatchColors(for id: String) throws -> (fill: Color, border: Color, rect: CGRect)? {
+            let box = try #require(boxes[id])
+            var commands: [DrawCommand] = []
+            box.paintColorInput(in: bounds, commands: &commands)
+            if commands.isEmpty { return nil }
+            let fill = commands.compactMap {
+                if case .fill(let r, let c, _) = $0 { return (r, c) }
+                return nil
+            }.first
+            let border = commands.compactMap {
+                if case .stroke(_, let c, _, _) = $0 { return c }
+                return nil
+            }.first
+            return (try #require(fill).1, try #require(border), try #require(fill).0)
+        }
+
+        // Valid #rrggbb paints an inset swatch with exact RGB.
+        let valid = try #require(try swatchColors(for: "valid"))
+        #expect(valid.rect.minX > bounds.minX && valid.rect.maxX < bounds.maxX)
+        #expect(valid.fill == Color(0x33 / 255.0, 0x66 / 255.0, 0xCC / 255.0, 1))
+        #expect(valid.border.w == 1)
+
+        // Invalid and shorthand values fall back to #000000 per HTML §4.10.5.1.14.
+        let invalid = try #require(try swatchColors(for: "invalid"))
+        #expect(invalid.fill == Color(0, 0, 0, 1))
+        let short = try #require(try swatchColors(for: "short"))
+        #expect(short.fill == Color(0, 0, 0, 1))
+
+        // Direct parser helper also rejects malformed inputs and accepts uppercase hex.
+        #expect(Box.parseSimpleColor("#AbCdEf") == Color(0xAB / 255.0, 0xCD / 255.0, 0xEF / 255.0, 1))
+        #expect(Box.parseSimpleColor("red") == Color(0, 0, 0, 1))
+        #expect(Box.parseSimpleColor("#12345g") == Color(0, 0, 0, 1))
+
+        // Dark color-scheme uses a lighter border than light color-scheme.
+        let dark = try #require(try swatchColors(for: "dark"))
+        #expect(dark.border.relativeLuminance > valid.border.relativeLuminance)
+
+        // Disabled input reduces swatch and border opacity.
+        let disabled = try #require(try swatchColors(for: "disabled"))
+        #expect(disabled.fill.x == 1 && disabled.fill.y == 0 && disabled.fill.z == 0)
+        #expect(disabled.fill.w == 0.5)
+        #expect(disabled.border.w == 0.5)
+
+        // appearance: none skips painting the native swatch.
+        #expect(try swatchColors(for: "none") == nil)
+        #expect(try #require(boxes["none"]).usesNativeColor == false)
     }
 }

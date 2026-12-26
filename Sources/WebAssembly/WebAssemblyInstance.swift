@@ -6,6 +6,7 @@ public final class WebAssemblyInstance {
     private let execution: WebAssemblyExecutionContext
     private var tags: [WebAssemblyTag] = []
     private var importedFunctions: [WebAssemblyFunction] = []
+    var importedFunctionCount: Int { importedFunctions.count }
     private(set) var globals: [WebAssemblyGlobalInstance] = []
     private(set) var directCallTable: UnsafeMutablePointer<DirectCallEntry>?
     private(set) var directCallCount = 0

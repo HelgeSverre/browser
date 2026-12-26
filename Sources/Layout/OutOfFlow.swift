@@ -53,30 +53,61 @@ extension Engine {
                     child.isCapturedFixed = child.positioning == .fixed && !block.isViewport
                     child.bypassedScrollers = block.scrollers
                     let pageArea = block.isViewport ? initial : block.area
-                    let anchorLayout = anchors?.apply(
-                        to: child,
-                        in: pageArea,
-                        containerDirection: block.isViewport ? root["direction"] : block.direction
-                    )
-                    let effectivePageArea = anchorLayout?.area ?? pageArea
-                    defer { anchorLayout?.restore() }
-                    // Painting and hit testing still walk the original parent chain,
-                    // except top-layer elements which use the initial containing block.
-                    position(
-                        child,
-                        in: block.isViewport
-                            ? effectivePageArea
-                            : effectivePageArea.offsetBy(dx: -content.minX, dy: -content.minY),
-                        parent: topLayer ? root : box,
-                        content: topLayer ? initial : content
-                    )
-                    if let anchors {
-                        let placed =
-                            topLayer || child.isViewportFixed
+                    let containerDirection = block.isViewport ? root["direction"] : block.direction
+                    let parentBox = topLayer ? root : box
+                    let parentContent = topLayer ? initial : content
+
+                    func place(tactics: [AnchorRegistry.FlipTactic]) -> CGRect {
+                        let anchorLayout = anchors?.apply(
+                            to: child,
+                            in: pageArea,
+                            containerDirection: containerDirection,
+                            tactics: tactics
+                        )
+                        let effectivePageArea = anchorLayout?.area ?? pageArea
+                        defer { anchorLayout?.restore() }
+                        // Painting and hit testing still walk the original parent chain,
+                        // except top-layer elements which use the initial containing block.
+                        position(
+                            child,
+                            in: block.isViewport
+                                ? effectivePageArea
+                                : effectivePageArea.offsetBy(dx: -content.minX, dy: -content.minY),
+                            parent: parentBox,
+                            content: parentContent
+                        )
+                        return topLayer || child.isViewportFixed
                             ? child.frame
                             : child.positionedFrame(at: content.origin, parentSize: frame.size)
-                        anchors.updatePositioned(child, borderBox: placed)
                     }
+
+                    func fits(_ rect: CGRect, in bounds: CGRect) -> Bool {
+                        let epsilon = 0.01
+                        return rect.minX >= bounds.minX - epsilon
+                            && rect.minY >= bounds.minY - epsilon
+                            && rect.maxX <= bounds.maxX + epsilon
+                            && rect.maxY <= bounds.maxY + epsilon
+                    }
+
+                    var placed = place(tactics: [])
+                    if anchors != nil, !fits(placed, in: pageArea) {
+                        let fallbacks = AnchorRegistry.parseTryFallbacks(child["position-try-fallbacks"])
+                        if !fallbacks.isEmpty {
+                            var matched = false
+                            for tactics in fallbacks {
+                                let candidate = place(tactics: tactics)
+                                if fits(candidate, in: pageArea) {
+                                    placed = candidate
+                                    matched = true
+                                    break
+                                }
+                            }
+                            if !matched {
+                                placed = place(tactics: [])
+                            }
+                        }
+                    }
+                    anchors?.updatePositioned(child, borderBox: placed)
                 }
                 if topLayer, let backdrop = child.backdrop {
                     position(backdrop, in: initial, parent: root, content: initial)

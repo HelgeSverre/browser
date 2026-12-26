@@ -27,6 +27,18 @@ package func parseColor(_ source: String, currentColor: SIMD4<Float>) -> SIMD4<F
         .color(source.trimmingCharacters(in: .cssWhitespace).lowercased())
 }
 
+/// Parses a CSS `scrollbar-color` pair (`<thumb> <track>`). Returns nil for `auto` or invalid values.
+package func parseScrollbarColor(_ source: String, currentColor: SIMD4<Float>) -> (
+    thumb: SIMD4<Float>, track: SIMD4<Float>
+)? {
+    let tokens = CSSComponentScanner.splitTopLevelWhitespace(source)
+    guard tokens.count == 2,
+        let thumb = parseColor(tokens[0], currentColor: currentColor),
+        let track = parseColor(tokens[1], currentColor: currentColor)
+    else { return nil }
+    return (thumb, track)
+}
+
 /// Parses a CSS color for gradient stop interpolation while preserving which
 /// sRGB-analogous channels or alpha were explicitly specified as `none` (bits 0..3).
 package func parseColorStop(_ source: String, currentColor: SIMD4<Float>) -> (

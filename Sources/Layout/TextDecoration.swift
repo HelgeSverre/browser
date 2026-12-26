@@ -619,9 +619,49 @@ struct TextEmphasis {
         "open sesame": "\u{FE46}",
     ]
 
+    struct Skip: OptionSet {
+        let rawValue: UInt8
+
+        static let spaces = Skip(rawValue: 1 << 0)
+        static let punctuation = Skip(rawValue: 1 << 1)
+        static let symbols = Skip(rawValue: 1 << 2)
+        static let narrow = Skip(rawValue: 1 << 3)
+        static let `default`: Skip = [.spaces, .punctuation]
+
+        init(rawValue: UInt8) {
+            self.rawValue = rawValue
+        }
+
+        init(_ raw: String) {
+            let tokens = splitWhitespace(raw.lowercased())
+            guard !tokens.isEmpty else {
+                self = .default
+                return
+            }
+            if tokens == ["none"] {
+                self = []
+                return
+            }
+            var result: Skip = []
+            for token in tokens {
+                switch token {
+                case "spaces": result.insert(.spaces)
+                case "punctuation": result.insert(.punctuation)
+                case "symbols": result.insert(.symbols)
+                case "narrow": result.insert(.narrow)
+                default:
+                    self = .default
+                    return
+                }
+            }
+            self = result
+        }
+    }
+
     let mark: String
     let isUnder: Bool
     let color: Color
+    let skip: Skip
     let font: CTFont
     let width: Double
 
@@ -638,6 +678,7 @@ struct TextEmphasis {
         }
         mark = resolvedMark
         isUnder = splitWhitespace(box["text-emphasis-position"]).contains("under")
+        skip = Skip(box["text-emphasis-skip"])
         let colorValue = box["text-emphasis-color"]
         if colorValue.isEmpty || colorValue.lowercased() == "currentcolor" {
             color = box.textInk
@@ -670,7 +711,7 @@ struct TextEmphasis {
         for character in text {
             let nextOffset = utf16Offset + character.utf16.count
             defer { utf16Offset = nextOffset }
-            guard !character.unicodeScalars.allSatisfy(Self.shouldSkip) else { continue }
+            guard !character.unicodeScalars.allSatisfy({ Self.shouldSkip($0, skip: skip) }) else { continue }
             let startX = CTLineGetOffsetForStringIndex(line, utf16Offset, nil)
             let endX = CTLineGetOffsetForStringIndex(line, nextOffset, nil)
             let centerX = origin.x + (startX + endX) / 2
@@ -686,11 +727,44 @@ struct TextEmphasis {
         }
     }
 
-    private static func shouldSkip(_ scalar: Unicode.Scalar) -> Bool {
-        if scalar.properties.isWhitespace { return true }
-        if CharacterSet.punctuationCharacters.contains(scalar) { return true }
+    private static func shouldSkip(_ scalar: Unicode.Scalar, skip: Skip) -> Bool {
         switch scalar.properties.generalCategory {
         case .control, .format, .nonspacingMark, .enclosingMark:
+            return true
+        default:
+            break
+        }
+        if skip.contains(.spaces), scalar.properties.isWhitespace {
+            return true
+        }
+        if skip.contains(.punctuation), CharacterSet.punctuationCharacters.contains(scalar) {
+            return true
+        }
+        if skip.contains(.symbols), CharacterSet.symbols.contains(scalar) {
+            return true
+        }
+        if skip.contains(.narrow), !isWideOrFullwidth(scalar) {
+            return true
+        }
+        return false
+    }
+
+    /// East Asian Width W/F ranges used by CSS Text Decoration 4 §3.4 `narrow` skipping.
+    private static func isWideOrFullwidth(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x1100...0x115F,
+            0x2E80...0x303E,
+            0x3041...0x33FF,
+            0x3400...0x4DBF,
+            0x4E00...0xA4CF,
+            0xAC00...0xD7A3,
+            0xF900...0xFAFF,
+            0xFE10...0xFE6F,
+            0xFF00...0xFF60,
+            0xFFE0...0xFFE6,
+            0x1F300...0x1FAFF,
+            0x20000...0x2FFFD,
+            0x30000...0x3FFFD:
             return true
         default:
             return false

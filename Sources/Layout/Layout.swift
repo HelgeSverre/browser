@@ -2742,7 +2742,7 @@ final class Engine {
             "font-family", "font-size", "font-weight", "font-width", "font-style", "color", "letter-spacing",
             "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
             "text-transform", "text-shadow",
-            "text-emphasis-style", "text-emphasis-color", "text-emphasis-position",
+            "text-emphasis-style", "text-emphasis-color", "text-emphasis-position", "text-emphasis-skip",
             "-webkit-text-fill-color", "-webkit-text-stroke-width", "-webkit-text-stroke-color",
             "paint-order",
             "overflow-wrap", "word-break", "line-break", "hyphens",
