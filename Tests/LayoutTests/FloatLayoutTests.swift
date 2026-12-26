@@ -699,6 +699,111 @@ struct FloatLayoutTests {
         #expect(third.minX - container.minX == CGFloat(x))
     }
 
+    @Test("RTL maps logical float/clear and aligns overconstrained blocks and fieldset legends to the right")
+    func rtlLogicalFloatClearAndBlockAlignment() throws {
+        // 1. float: inline-start/inline-end and clear: inline-start/inline-end in RTL.
+        let sample = fixture(
+            [
+                ("startFloat", "float:inline-start; width:40px; height:30px"),
+                ("endFloat", "float:inline-end; width:30px; height:50px"),
+                ("clearStart", "clear:inline-start; width:60px; height:10px"),
+                ("clearEnd", "clear:inline-end; width:60px; height:10px"),
+            ],
+            containerStyle: "width:200px; direction:rtl"
+        )
+        let result = render(sample)
+        let container = frame(sample.container, result)
+        let startFloat = frame(sample.nodes["startFloat"]!, result)
+        let endFloat = frame(sample.nodes["endFloat"]!, result)
+        let clearStart = frame(sample.nodes["clearStart"]!, result)
+        let clearEnd = frame(sample.nodes["clearEnd"]!, result)
+        // inline-start floats to the right edge (x = 160), inline-end floats to the left edge (x = 0).
+        #expect(startFloat.minX - container.minX == 160)
+        #expect(endFloat.minX - container.minX == 0)
+        // clear: inline-start clears the right (30px) float; clear: inline-end clears the left (50px) float.
+        #expect(clearStart.minY - container.minY == 30)
+        #expect(clearEnd.minY - container.minY == 50)
+        // Overconstrained non-auto blocks align to the right edge (200 - 60 = 140).
+        #expect(clearStart.minX - container.minX == 140)
+        #expect(clearEnd.minX - container.minX == 140)
+
+        // 2. <br style="clear: inline-start / inline-end"> in RTL clears the right / left float.
+        func brMarkY(clear: String) throws -> CGFloat {
+            let doc = HTMLParser.parse(
+                """
+                <!doctype html>
+                <div class='box'>
+                  <div class='s'></div>
+                  <div class='e'></div>
+                  a<br style='clear: \(clear)'><span class='mark'></span>
+                </div>
+                """
+            )
+            let res = LayoutEngine.render(
+                doc,
+                css: """
+                    body { margin: 0 }
+                    .box { width: 200px; direction: rtl; font: 16px/20px Menlo }
+                    .s { float: inline-start; width: 40px; height: 40px }
+                    .e { float: inline-end; width: 40px; height: 80px }
+                    .mark { display: inline-block; width: 10px; height: 10px; background: #ff0000 }
+                    """,
+                viewport: CGSize(width: 200, height: 160)
+            )
+            let mark = try #require(
+                res.displayList.commands.compactMap { command -> CGRect? in
+                    if case .fill(let rect, Color(1, 0, 0, 1), _) = command { return rect }
+                    return nil
+                }.first
+            )
+            return mark.minY
+        }
+        let yStart = try brMarkY(clear: "inline-start")
+        let yEnd = try brMarkY(clear: "inline-end")
+        #expect(yStart >= 40 && yStart < 60)
+        #expect(yEnd >= 80 && yEnd < 100)
+
+        // 3. Overconstrained non-auto blocks ignore margin-left in RTL (including overflowing blocks),
+        // while auto margins still center, and BFCs beside floats right-align inside the remaining span.
+        let blocks = fixture(
+            [
+                ("over", "width:80px; height:10px; margin:0 20px 0 10px"),
+                ("overflow", "width:240px; height:10px; margin:0 10px 0 5px"),
+                ("centered", "width:80px; height:10px; margin:0 auto"),
+                ("rFloat", "float:inline-start; width:50px; height:30px"),
+                ("bfc", "display:flow-root; width:80px; height:20px; margin:0 10px 0 0"),
+            ],
+            containerStyle: "width:200px; direction:rtl"
+        )
+        let blockResult = render(blocks)
+        let bBox = frame(blocks.container, blockResult)
+        #expect(frame(blocks.nodes["over"]!, blockResult).minX - bBox.minX == 100)
+        #expect(frame(blocks.nodes["overflow"]!, blockResult).minX - bBox.minX == -50)
+        #expect(frame(blocks.nodes["centered"]!, blockResult).minX - bBox.minX == 60)
+        // Right float occupies [150..200]; BFC (80px) right-aligns against span.right = 150 -> x = 70.
+        #expect(frame(blocks.nodes["bfc"]!, blockResult).minX - bBox.minX == 70)
+
+        // 4. <fieldset> in RTL aligns its <legend> to the right edge.
+        let fsDoc = HTMLParser.parse(
+            "<fieldset id='fs'><legend id='lg'>Title</legend></fieldset>"
+        )
+        let fsResult = LayoutEngine.render(
+            fsDoc,
+            css: """
+                body { margin: 0 }
+                #fs { direction: rtl; width: 200px; padding: 0; border: 2px solid black; margin: 0 }
+                #lg { width: 60px; height: 20px; padding: 0; margin: 0 10px 0 0 }
+                """,
+            viewport: CGSize(width: 300, height: 100)
+        )
+        let fsNode = try #require(fsDoc.descendants.first { $0["id"] == "fs" })
+        let lgNode = try #require(fsDoc.descendants.first { $0["id"] == "lg" })
+        let fsFrame = frame(fsNode, fsResult)
+        let lgFrame = frame(lgNode, fsResult)
+        // Content width 200, border-left 2: legend sits 10px from right content edge -> x = 2 + 200 - 60 - 10 = 132.
+        #expect(lgFrame.minX - fsFrame.minX == 132)
+    }
+
     private func render(_ fixture: Fixture) -> LayoutResult {
         LayoutEngine.render(fixture.document, css: fixture.css, viewport: CGSize(width: 500, height: 200))
     }

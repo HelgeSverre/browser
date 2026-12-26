@@ -90,7 +90,8 @@ extension Engine {
         _ box: Box,
         in floats: FloatContext,
         height: Double?,
-        parent: BlockParent
+        parent: BlockParent,
+        isRTL: Bool = false
     ) -> CGPoint {
         let width = floats.width
         let margin = box.margin
@@ -137,7 +138,12 @@ extension Engine {
                             parent: parent
                         )
                     }
-                    let start = box["margin-left"] == "auto" ? box.margin.left : 0
+                    let leftAuto = box["margin-left"] == "auto"
+                    let rightAuto = box["margin-right"] == "auto"
+                    if isRTL, !leftAuto, !rightAuto {
+                        return CGPoint(x: right - box.frame.width, y: y)
+                    }
+                    let start = leftAuto ? box.margin.left : 0
                     return CGPoint(x: left + start, y: y)
                 }
                 // A narrower box can be taller and reach further floats.
@@ -152,7 +158,13 @@ extension Engine {
                     availableWidth: max(minimum, width - margin.horizontal),
                     parent: parent
                 )
-                return CGPoint(x: box.margin.left, y: y)
+                let leftAuto = box["margin-left"] == "auto"
+                let rightAuto = box["margin-right"] == "auto"
+                let x =
+                    isRTL && !leftAuto && !rightAuto
+                    ? width - box.frame.width - margin.right
+                    : box.margin.left
+                return CGPoint(x: x, y: y)
             }
             y = next
         }

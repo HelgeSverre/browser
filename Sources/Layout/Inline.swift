@@ -353,7 +353,10 @@ extension Engine {
                     }
                     if item.isMarkerPart, item.node.data.last == " " { collapsingSpace = true }
                 } else if item.node.tag == "br" {
-                    output.forceBreak(in: context, clear: clearMode(of: item))
+                    output.forceBreak(
+                        in: context,
+                        clear: clearMode(of: item, isRTL: container.directionKind.isRTL)
+                    )
                     collapsingSpace = true
                 } else if item.node.tag == "ruby" {
                     for pair in RubyLayout.buildPairs(for: item, width: width, engine: self) {
@@ -409,10 +412,11 @@ extension Engine {
                 width: textW + box.extras.width,
                 height: targetCap + box.extras.height
             )
+            let isRTL = container.directionKind.isRTL
             let side: FloatSide =
-                floatSide(of: box) ?? (container.directionKind.isRTL ? .right : .left)
+                floatSide(of: box, isRTL: isRTL) ?? (isRTL ? .right : .left)
             let outerWidth = box.frame.width + box.margin.horizontal
-            let startY = floats.cleared(max(y, floats.latestTop), by: clearMode(of: box))
+            let startY = floats.cleared(max(y, floats.latestTop), by: clearMode(of: box, isRTL: isRTL))
             let span = floats.span(at: startY, lineHeight: lineH)
             let x = side == .left ? span.left : span.right - outerWidth
             if align == .borderBox {
@@ -458,7 +462,7 @@ extension Engine {
                 width: textW + box.extras.width,
                 height: lineH + box.extras.height
             )
-            placeFloat(box, in: floats, at: y)
+            placeFloat(box, in: floats, at: y, isRTL: container.directionKind.isRTL)
             marginBoxBottom = box.frame.maxY + box.margin.bottom
             baseline =
                 box.frame.minY + box.border.top + box.padding.top
@@ -933,7 +937,7 @@ private struct InlineLineAccumulator {
         {
             deferredFloats.append(box)
         } else {
-            engine.placeFloat(box, in: floats, at: cursor)
+            engine.placeFloat(box, in: floats, at: cursor, isRTL: container.directionKind.isRTL)
             updateSpan()
         }
     }
@@ -1465,7 +1469,10 @@ private struct InlineLineAccumulator {
         } else if reason == .forced || !items.isEmpty {
             paintCurrentLine()
             if let floats, !deferredFloats.isEmpty {
-                for box in deferredFloats { engine.placeFloat(box, in: floats, at: cursor) }
+                let isRTL = container.directionKind.isRTL
+                for box in deferredFloats {
+                    engine.placeFloat(box, in: floats, at: cursor, isRTL: isRTL)
+                }
                 deferredFloats.removeAll(keepingCapacity: true)
             }
             if reason != .end { updateSpan() }
