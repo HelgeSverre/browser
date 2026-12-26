@@ -1322,11 +1322,17 @@ struct FlexTests {
         #expect(xs(container: "\(rowRev); justify-content:right") == [130, 160])
         #expect(xs(container: "\(rowRev); justify-content:space-between") == [0, 160])
 
-        // Overflow with safe/space-* alignment pins the start edge (right for RTL row, left for row-reverse).
+        // Overflow with safe/space-* alignment pins the writing-mode start edge (right for RTL).
         let overflowItems = ["flex:0 0 80px; height:20px", "flex:0 0 60px; height:20px"]
         #expect(
             xs(
                 container: "display:flex; direction:rtl; width:100px; justify-content:safe center",
+                items: overflowItems
+            ) == [20, -40]
+        )
+        #expect(
+            xs(
+                container: "display:flex; direction:rtl; width:100px; justify-content:safe left",
                 items: overflowItems
             ) == [20, -40]
         )
@@ -1340,6 +1346,13 @@ struct FlexTests {
             xs(
                 container:
                     "display:flex; direction:rtl; flex-direction:row-reverse; width:100px; justify-content:safe center",
+                items: overflowItems
+            ) == [-40, 40]
+        )
+        #expect(
+            xs(
+                container:
+                    "display:flex; direction:rtl; flex-direction:row-reverse; width:100px; justify-content:space-between",
                 items: overflowItems
             ) == [0, 80]
         )

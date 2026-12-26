@@ -1050,18 +1050,19 @@ extension Engine {
         )
         let alignment = BoxAlignment(rawAlignment)
         if isRightToLeft {
+            if free < 0,
+                alignment.isSafe || alignment.kind == .spaceAround
+                    || alignment.kind == .spaceEvenly
+            {
+                return (free, spacing)
+            }
             switch alignment.kind {
             case .start, .end, .selfStart, .selfEnd:
                 return (free - start, spacing)
             case .left, .right:
-                break
+                return (start, spacing)
             default:
-                if free < 0,
-                    alignment.isSafe || alignment.kind == .spaceAround
-                        || alignment.kind == .spaceEvenly
-                {
-                    return (isReversed ? free : 0, spacing)
-                }
+                break
             }
         }
         guard isReversed, !alignment.ignoresReversal(free: free) else {
