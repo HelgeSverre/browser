@@ -69,12 +69,13 @@ struct FirstLetterStyle {
             guard let raw else { return nil }
             let tokens = splitWhitespace(raw.lowercased())
             guard !tokens.isEmpty, tokens != ["normal"], tokens.count <= 2 else { return nil }
-            guard let size = Double(tokens[0]), size.isFinite, size >= 1 else { return nil }
+            guard let size = cssNumber(tokens[0]), size.isFinite, size >= 1 else { return nil }
             let sink: Int
             if tokens.count == 2 {
                 switch tokens[1] {
                 case "drop":
-                    sink = max(1, Int(floor(size)))
+                    guard let floored = Int(exactly: floor(size)), floored >= 1 else { return nil }
+                    sink = floored
                 case "raise":
                     sink = 1
                 default:
@@ -86,7 +87,8 @@ struct FirstLetterStyle {
                     sink = parsed
                 }
             } else {
-                sink = max(1, Int(floor(size)))
+                guard let floored = Int(exactly: floor(size)), floored >= 1 else { return nil }
+                sink = floored
             }
             return InitialLetter(size: size, sink: sink)
         }
@@ -372,6 +374,7 @@ struct FirstLetterStyle {
             let containerCap = container.capHeight > 0 ? container.capHeight : container.fontSize * 0.72
             let targetCap = (spec.size - 1) * container.lineHeight + containerCap
             let scaledSize = targetCap / capRatio
+            guard scaledSize.isFinite, scaledSize > 0 else { return base }
             merged["font-size"] = "\(scaledSize)px"
             return Box(
                 node: textBox.node,

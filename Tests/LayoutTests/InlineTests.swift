@@ -2219,6 +2219,9 @@ struct InlineTests {
         #expect(FirstLetterStyle.InitialLetter.parse("0") == nil)
         #expect(FirstLetterStyle.InitialLetter.parse("3 0") == nil)
         #expect(FirstLetterStyle.InitialLetter.parse("3 2 extra") == nil)
+        #expect(FirstLetterStyle.InitialLetter.parse("1e30") == nil)
+        #expect(FirstLetterStyle.InitialLetter.parse("1e30 drop") == nil)
+        #expect(FirstLetterStyle.InitialLetter.parse("0x1p4") == nil)
         #expect(FirstLetterStyle.InitialLetter.parseAlign("border-box") == .borderBox)
         #expect(FirstLetterStyle.InitialLetter.parseAlign("leading ideographic") == .ideographic)
     }
