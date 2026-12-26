@@ -9,6 +9,7 @@ final class TextEditing {
     weak var geometry: ClientGeometry?
     weak var scrollOffsets: ElementScrollOffsets?
     var onHostEdit: (() -> Void)?
+    var selectionProvider: (() -> (range: DOMRange?, update: (DOMRange) -> Void))?
     private var uncommittedValue: DOMString?
     private var preferredX: Double?
     private var dragAnchor: Range<Int>?
@@ -564,39 +565,12 @@ final class TextEditing {
             let details = InputEventDetails(data: text, inputType: "insertText")
             guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
             let before = HostSnapshot.capture(host)
-            if let range = activeRange, let document = host.nodeDocument {
-                if !range.collapsed { range.deleteContents() }
-                if !text.isEmpty {
-                    let node = Node(tag: "#text", data: text)
-                    if range.startContainer.isText {
-                        let target = range.startContainer
-                        let offset = max(0, min(range.startOffset, target.data.utf16.count))
-                        let idx = String.Index(utf16Offset: offset, in: target.data)
-                        target.data.insert(contentsOf: text, at: idx)
-                        let endOffset = offset + text.utf16.count
-                        let next = DOMRange(document: document)
-                        try? next.setStart(target, endOffset)
-                        try? next.setEnd(target, endOffset)
-                        updateSelection(next)
-                    } else {
-                        try? range.insertNode(node)
-                        if let parent = node.parent,
-                            let pos = parent.children.firstIndex(where: { $0 === node })
-                        {
-                            let next = DOMRange(document: document)
-                            try? next.setStart(parent, pos + 1)
-                            try? next.setEnd(parent, pos + 1)
-                            updateSelection(next)
-                        }
-                    }
-                }
-            } else if !text.isEmpty {
-                if let last = host.children.last, last.isText {
-                    last.data += text
-                } else {
-                    _ = host.append(Node(tag: "#text", data: text))
-                }
-            }
+            Self.insertTextInHost(
+                text,
+                in: host,
+                range: activeRange,
+                updateSelection: updateSelection
+            )
             recordHostMutation(for: host, before: before)
             onHostEdit?()
             try host.dispatchInput(details)
@@ -606,19 +580,7 @@ final class TextEditing {
             let details = InputEventDetails(data: nil, inputType: "insertLineBreak")
             guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
             let before = HostSnapshot.capture(host)
-            let br = Node(tag: "br", namespace: .html)
-            if let range = activeRange, let document = host.nodeDocument {
-                if !range.collapsed { range.deleteContents() }
-                try? range.insertNode(br)
-                if let parent = br.parent, let pos = parent.children.firstIndex(where: { $0 === br }) {
-                    let next = DOMRange(document: document)
-                    try? next.setStart(parent, pos + 1)
-                    try? next.setEnd(parent, pos + 1)
-                    updateSelection(next)
-                }
-            } else {
-                _ = host.append(br)
-            }
+            Self.insertLineBreakInHost(in: host, range: activeRange, updateSelection: updateSelection)
             recordHostMutation(for: host, before: before)
             onHostEdit?()
             try host.dispatchInput(details)
@@ -631,62 +593,12 @@ final class TextEditing {
             )
             guard try host.dispatchBeforeInput(details), host.isEditable else { return false }
             let before = HostSnapshot.capture(host)
-            var changed = false
-            if let range = activeRange, let document = host.nodeDocument {
-                if !range.collapsed {
-                    range.deleteContents()
-                    let collapsed = DOMRange(document: document)
-                    try? collapsed.setStart(range.startContainer, range.startOffset)
-                    try? collapsed.setEnd(range.startContainer, range.startOffset)
-                    updateSelection(collapsed)
-                    changed = true
-                } else if range.startContainer.isText {
-                    let target = range.startContainer
-                    let offset = max(0, min(range.startOffset, target.data.utf16.count))
-                    if backward && offset > 0 {
-                        let cursor = String.Index(utf16Offset: offset, in: target.data)
-                        let prev = target.data.index(before: cursor)
-                        let newOffset = target.data.utf16.distance(from: target.data.startIndex, to: prev)
-                        target.data.removeSubrange(prev..<cursor)
-                        let collapsed = DOMRange(document: document)
-                        if target.data.isEmpty, let parent = target.parent,
-                            let pos = parent.children.firstIndex(where: { $0 === target })
-                        {
-                            _ = parent.remove(target)
-                            try? collapsed.setStart(parent, pos)
-                            try? collapsed.setEnd(parent, pos)
-                        } else {
-                            try? collapsed.setStart(target, newOffset)
-                            try? collapsed.setEnd(target, newOffset)
-                        }
-                        updateSelection(collapsed)
-                        changed = true
-                    } else if !backward && offset < target.data.utf16.count {
-                        let cursor = String.Index(utf16Offset: offset, in: target.data)
-                        let next = target.data.index(after: cursor)
-                        target.data.removeSubrange(cursor..<next)
-                        let collapsed = DOMRange(document: document)
-                        if target.data.isEmpty, let parent = target.parent,
-                            let pos = parent.children.firstIndex(where: { $0 === target })
-                        {
-                            _ = parent.remove(target)
-                            try? collapsed.setStart(parent, pos)
-                            try? collapsed.setEnd(parent, pos)
-                        } else {
-                            try? collapsed.setStart(target, offset)
-                            try? collapsed.setEnd(target, offset)
-                        }
-                        updateSelection(collapsed)
-                        changed = true
-                    } else {
-                        changed = Self.deleteBoundaryChild(in: host, backward: backward)
-                    }
-                } else {
-                    changed = Self.deleteBoundaryChild(in: host, backward: backward)
-                }
-            } else {
-                changed = Self.deleteBoundaryChild(in: host, backward: backward)
-            }
+            let changed = Self.deleteInHost(
+                backward: backward,
+                in: host,
+                range: activeRange,
+                updateSelection: updateSelection
+            )
             if changed {
                 recordHostMutation(for: host, before: before)
                 onHostEdit?()
@@ -840,6 +752,233 @@ final class TextEditing {
         return true
     }
 
+    private func activeHostSelection(in host: Node) -> (range: DOMRange?, update: (DOMRange) -> Void) {
+        guard let provided = selectionProvider?() else { return (nil, { _ in }) }
+        let active = provided.range.flatMap {
+            Self.isInside($0.startContainer, of: host) && Self.isInside($0.endContainer, of: host)
+                ? $0 : nil
+        }
+        return (active, provided.update)
+    }
+
+    private static func collapseCaret(
+        to node: Node,
+        offset: Int,
+        in document: Node,
+        updateSelection: (DOMRange) -> Void
+    ) {
+        let collapsed = DOMRange(document: document)
+        try? collapsed.setStart(node, offset)
+        try? collapsed.setEnd(node, offset)
+        updateSelection(collapsed)
+    }
+
+    private static func insertTextInHost(
+        _ text: String,
+        in host: Node,
+        range: DOMRange?,
+        updateSelection: (DOMRange) -> Void
+    ) {
+        if let range, let document = host.nodeDocument {
+            if !range.collapsed {
+                range.deleteContents()
+                collapseCaret(
+                    to: range.startContainer,
+                    offset: range.startOffset,
+                    in: document,
+                    updateSelection: updateSelection
+                )
+            }
+            if !text.isEmpty {
+                if range.startContainer.isText {
+                    let target = range.startContainer
+                    let offset = max(0, min(range.startOffset, target.data.utf16.count))
+                    let idx = String.Index(utf16Offset: offset, in: target.data)
+                    target.data.insert(contentsOf: text, at: idx)
+                    collapseCaret(
+                        to: target,
+                        offset: offset + text.utf16.count,
+                        in: document,
+                        updateSelection: updateSelection
+                    )
+                } else {
+                    let node = Node(tag: "#text", data: text)
+                    try? range.insertNode(node)
+                    collapseCaret(
+                        to: node,
+                        offset: text.utf16.count,
+                        in: document,
+                        updateSelection: updateSelection
+                    )
+                }
+            }
+        } else if !text.isEmpty {
+            if let last = host.children.last, last.isText {
+                last.data += text
+            } else {
+                _ = host.append(Node(tag: "#text", data: text))
+            }
+        }
+    }
+
+    private static func insertLineBreakInHost(
+        in host: Node,
+        range: DOMRange?,
+        updateSelection: (DOMRange) -> Void
+    ) {
+        let br = Node(tag: "br", namespace: .html)
+        if let range, let document = host.nodeDocument {
+            if !range.collapsed { range.deleteContents() }
+            try? range.insertNode(br)
+            if let parent = br.parent, let pos = parent.children.firstIndex(where: { $0 === br }) {
+                collapseCaret(to: parent, offset: pos + 1, in: document, updateSelection: updateSelection)
+            }
+        } else {
+            _ = host.append(br)
+        }
+    }
+
+    private static func deleteInHost(
+        backward: Bool,
+        in host: Node,
+        range: DOMRange?,
+        updateSelection: (DOMRange) -> Void
+    ) -> Bool {
+        guard let range, let document = host.nodeDocument else {
+            return deleteBoundaryChild(in: host, backward: backward)
+        }
+        if !range.collapsed {
+            range.deleteContents()
+            collapseCaret(
+                to: range.startContainer,
+                offset: range.startOffset,
+                in: document,
+                updateSelection: updateSelection
+            )
+            return true
+        }
+        if range.startContainer.isText {
+            let target = range.startContainer
+            let offset = max(0, min(range.startOffset, target.data.utf16.count))
+            if backward && offset > 0 {
+                let cursor = String.Index(utf16Offset: offset, in: target.data)
+                let prev = target.data.index(before: cursor)
+                let newOffset = target.data.utf16.distance(from: target.data.startIndex, to: prev)
+                target.data.removeSubrange(prev..<cursor)
+                if target.data.isEmpty, let parent = target.parent,
+                    let pos = parent.children.firstIndex(where: { $0 === target })
+                {
+                    _ = parent.remove(target)
+                    collapseCaret(to: parent, offset: pos, in: document, updateSelection: updateSelection)
+                } else {
+                    collapseCaret(
+                        to: target,
+                        offset: newOffset,
+                        in: document,
+                        updateSelection: updateSelection
+                    )
+                }
+                return true
+            }
+            if !backward && offset < target.data.utf16.count {
+                let cursor = String.Index(utf16Offset: offset, in: target.data)
+                let next = target.data.index(after: cursor)
+                target.data.removeSubrange(cursor..<next)
+                if target.data.isEmpty, let parent = target.parent,
+                    let pos = parent.children.firstIndex(where: { $0 === target })
+                {
+                    _ = parent.remove(target)
+                    collapseCaret(to: parent, offset: pos, in: document, updateSelection: updateSelection)
+                } else {
+                    collapseCaret(to: target, offset: offset, in: document, updateSelection: updateSelection)
+                }
+                return true
+            }
+        }
+        guard
+            let leaf = adjacentEditableLeaf(
+                from: range.startContainer,
+                offset: range.startOffset,
+                backward: backward,
+                within: host
+            )
+        else {
+            return false
+        }
+        if leaf.tag == "br" {
+            if let parent = leaf.parent, let pos = parent.children.firstIndex(where: { $0 === leaf }) {
+                _ = parent.remove(leaf)
+                collapseCaret(to: parent, offset: pos, in: document, updateSelection: updateSelection)
+                return true
+            }
+            return false
+        }
+        guard leaf.isText, !leaf.data.isEmpty else { return false }
+        if backward {
+            leaf.data.removeLast()
+            if leaf.data.isEmpty, let parent = leaf.parent,
+                let pos = parent.children.firstIndex(where: { $0 === leaf })
+            {
+                _ = parent.remove(leaf)
+                collapseCaret(to: parent, offset: pos, in: document, updateSelection: updateSelection)
+            } else {
+                collapseCaret(
+                    to: leaf,
+                    offset: leaf.data.utf16.count,
+                    in: document,
+                    updateSelection: updateSelection
+                )
+            }
+        } else {
+            leaf.data.removeFirst()
+            if leaf.data.isEmpty, let parent = leaf.parent,
+                let pos = parent.children.firstIndex(where: { $0 === leaf })
+            {
+                _ = parent.remove(leaf)
+                collapseCaret(to: parent, offset: pos, in: document, updateSelection: updateSelection)
+            } else {
+                collapseCaret(to: leaf, offset: 0, in: document, updateSelection: updateSelection)
+            }
+        }
+        return true
+    }
+
+    private static func adjacentEditableLeaf(
+        from node: Node,
+        offset: Int,
+        backward: Bool,
+        within host: Node
+    ) -> Node? {
+        var leaves: [Node] = []
+        func collect(_ current: Node) {
+            if current.isText {
+                if !current.data.isEmpty { leaves.append(current) }
+            } else if current.tag == "br" {
+                leaves.append(current)
+            } else {
+                for child in current.children { collect(child) }
+            }
+        }
+        collect(host)
+        let caret = DOMRange.BoundaryPoint(node: node, offset: offset)
+        if backward {
+            return leaves.last { leaf in
+                guard leaf !== node else { return false }
+                let end = DOMRange.BoundaryPoint(
+                    node: leaf,
+                    offset: leaf.isText ? leaf.data.utf16.count : 0
+                )
+                return DOMRange.comparePoints(end, caret) < 0
+            }
+        } else {
+            return leaves.first { leaf in
+                guard leaf !== node else { return false }
+                let start = DOMRange.BoundaryPoint(node: leaf, offset: 0)
+                return DOMRange.comparePoints(start, caret) >= 0
+            }
+        }
+    }
+
     private static func deleteBoundaryChild(in host: Node, backward: Bool) -> Bool {
         if backward {
             guard let last = host.children.last else { return false }
@@ -907,11 +1046,13 @@ final class TextEditing {
                         return nil
                     }
                     let before = HostSnapshot.capture(field)
-                    if let last = field.children.last, last.isText {
-                        last.data += text
-                    } else {
-                        _ = field.append(Node(tag: "#text", data: text))
-                    }
+                    let (activeRange, updateSelection) = activeHostSelection(in: field)
+                    Self.insertTextInHost(
+                        text,
+                        in: field,
+                        range: activeRange,
+                        updateSelection: updateSelection
+                    )
                     recordHostMutation(for: field, before: before)
                     onHostEdit?()
                     try field.dispatchInput(details)
@@ -1067,6 +1208,18 @@ final class TextEditing {
                     stack.undo.append(current)
                     next.restore(into: host)
                 }
+                let (activeRange, updateSelection) = activeHostSelection(in: host)
+                if activeRange == nil, let document = host.nodeDocument {
+                    let (provided, _) = selectionProvider?() ?? (nil, { _ in })
+                    if provided != nil {
+                        Self.collapseCaret(
+                            to: host,
+                            offset: host.children.count,
+                            in: document,
+                            updateSelection: updateSelection
+                        )
+                    }
+                }
                 onHostEdit?()
                 try host.dispatchInput(details)
                 return true
@@ -1093,22 +1246,34 @@ final class TextEditing {
         let details = edit.event
         guard try host.dispatchBeforeInput(details), focused(), host.isEditable else { return true }
         let before = HostSnapshot.capture(host)
+        let (activeRange, updateSelection) = activeHostSelection(in: host)
         var changed = false
         switch edit {
         case .insert(let text):
-            if let last = host.children.last, last.isText {
-                last.data += text
-            } else {
-                _ = host.append(Node(tag: "#text", data: text))
-            }
+            Self.insertTextInHost(
+                text,
+                in: host,
+                range: activeRange,
+                updateSelection: updateSelection
+            )
             changed = true
         case .lineBreak:
-            _ = host.append(Node(tag: "br", namespace: .html))
+            Self.insertLineBreakInHost(in: host, range: activeRange, updateSelection: updateSelection)
             changed = true
         case .delete(_, backward: true):
-            changed = Self.deleteBoundaryChild(in: host, backward: true)
+            changed = Self.deleteInHost(
+                backward: true,
+                in: host,
+                range: activeRange,
+                updateSelection: updateSelection
+            )
         case .delete(_, backward: false):
-            changed = Self.deleteBoundaryChild(in: host, backward: false)
+            changed = Self.deleteInHost(
+                backward: false,
+                in: host,
+                range: activeRange,
+                updateSelection: updateSelection
+            )
         case .paste, .cut:
             break
         }

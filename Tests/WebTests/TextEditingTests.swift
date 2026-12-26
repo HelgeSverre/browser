@@ -1196,4 +1196,143 @@ import Testing
         #expect(control == #"true|true|false|"abc\n"|true|true|bc"#)
         #expect(page.diagnostics.isEmpty)
     }
+
+    @Test func editingHostHonorsLiveDOMSelectionAcrossNestedNodes() async throws {
+        let page = Page(
+            html: """
+                <div id="host" contenteditable><span>abcd</span></div>
+                <script>
+                  window.cancelNext = false;
+                  document.getElementById("host").addEventListener("beforeinput", e => {
+                    if (window.cancelNext) e.preventDefault();
+                  });
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: LayoutViewport(size: CGSize(width: 320, height: 160))
+        )
+        let host = try #require(page.document.descendants.first { $0["id"] == "host" })
+        let scripts = try #require(page.scripts)
+        func send(_ action: DocumentInput.Action) async throws {
+            let event = DocumentInput(documentID: ObjectIdentifier(page.document), action: action)
+            _ = try await page.runDueTask(session: session, input: event)
+        }
+        func key(_ name: String, meta: Bool = false, shift: Bool = false) async throws {
+            var details = KeyboardEventDetails(key: name, code: name)
+            details.modifiers.metaKey = meta
+            details.modifiers.shiftKey = shift
+            try await send(.key(details, down: true))
+        }
+        func eval(_ source: String) throws -> String {
+            try scripts.context.evaluate(source).description
+        }
+
+        // 1. Collapsed caret inside nested <span>: typing, Backspace, forward Delete, and Enter.
+        try await send(.focus(ObjectIdentifier(host)))
+        _ = try eval(
+            """
+            (() => {
+              const t = document.getElementById('host').firstChild.firstChild;
+              const r = document.createRange();
+              r.setStart(t, 2); r.setEnd(t, 2);
+              const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            })()
+            """
+        )
+        try await key("X")
+        #expect(host.textContent == "abXcd")
+        #expect(try eval("getSelection().anchorOffset") == "3")
+
+        try await key("Backspace")
+        #expect(host.textContent == "abcd")
+        #expect(try eval("getSelection().anchorOffset") == "2")
+
+        try await key("Delete")
+        #expect(host.textContent == "abd")
+        #expect(try eval("getSelection().anchorOffset") == "2")
+
+        // Backspace across nested boundary when at offset 0 of second sibling span.
+        _ = try eval(
+            """
+            (() => {
+              const h = document.getElementById('host');
+              h.innerHTML = '<span>ab</span><span>cd</span>';
+              const r = document.createRange();
+              r.setStart(h.lastChild.firstChild, 0);
+              r.setEnd(h.lastChild.firstChild, 0);
+              const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            })()
+            """
+        )
+        try await key("Backspace")
+        #expect(host.textContent == "acd")
+
+        // 2. Cross-node non-collapsed selection: typing replaces, Backspace deletes, undo/redo restores.
+        _ = try eval(
+            """
+            (() => {
+              const h = document.getElementById('host');
+              h.innerHTML = '<b>hel</b><i>world</i>';
+              const r = document.createRange();
+              r.setStart(h.firstChild.firstChild, 2);
+              r.setEnd(h.lastChild.firstChild, 2);
+              const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            })()
+            """
+        )
+        // Cancel beforeinput prevents cross-node mutation.
+        _ = try eval("window.cancelNext = true")
+        try await key("Z")
+        #expect(host.textContent == "helworld")
+        _ = try eval("window.cancelNext = false")
+
+        // Replace cross-node selection with "X", then undo/redo.
+        try await key("X")
+        #expect(host.textContent == "heXrld")
+        let replacedHTML = try eval("document.getElementById('host').innerHTML")
+        try await key("z", meta: true)
+        #expect(host.textContent == "helworld")
+        #expect(try eval("document.getElementById('host').innerHTML") == "<b>hel</b><i>world</i>")
+        try await key("z", meta: true, shift: true)
+        #expect(try eval("document.getElementById('host').innerHTML") == replacedHTML)
+
+        // Backspace on cross-node selection deletes cleanly without removing host.
+        _ = try eval(
+            """
+            (() => {
+              const h = document.getElementById('host');
+              h.innerHTML = '<b>hel</b> <i>world</i>';
+              const r = document.createRange();
+              r.setStart(h.firstChild.firstChild, 1);
+              r.setEnd(h.lastChild.firstChild, 3);
+              const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            })()
+            """
+        )
+        try await key("Backspace")
+        #expect(host.textContent == "hld")
+        #expect(host.parent != nil)
+
+        // Direct text insertion (.insert) honors live DOM caret inside nested span.
+        _ = try eval(
+            """
+            (() => {
+              const h = document.getElementById('host');
+              h.innerHTML = '<span>ac</span>';
+              const r = document.createRange();
+              r.setStart(h.firstChild.firstChild, 1);
+              r.setEnd(h.firstChild.firstChild, 1);
+              const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+            })()
+            """
+        )
+        try await send(.edit(.insert("b", replacing: nil, composing: false), target: ObjectIdentifier(host)))
+        #expect(host.textContent == "abc")
+        #expect(page.diagnostics.isEmpty)
+    }
 }
