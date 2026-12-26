@@ -1210,13 +1210,14 @@ struct DocumentTimelinePipelineTests {
                 <div id="contain-box"></div>
                 <div id="exit-box"></div>
                 <div id="inset-subject"><div id="inset-child"></div></div>
+                <div id="asym-subject"><div id="asym-child"></div></div>
                 <div id="bottom"></div>
                 """,
             css: """
                 body { margin: 0 }
                 @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
                 #top { height: 240px; }
-                #cover-box, #entry-box, #contain-box, #exit-box, #inset-subject {
+                #cover-box, #entry-box, #contain-box, #exit-box, #inset-subject, #asym-subject {
                     position: absolute; left: 0; top: 240px; width: 40px; height: 80px; opacity: 0;
                     animation: fade linear;
                 }
@@ -1227,6 +1228,9 @@ struct DocumentTimelinePipelineTests {
                 #inset-subject { view-timeline: --inset-subj y 20px 20px; animation: none; opacity: 1; }
                 #inset-child { width: 20px; height: 20px; opacity: 0;
                                animation: fade linear; animation-timeline: --inset-subj; animation-range: cover; }
+                #asym-subject { view-timeline: --asym-subj y 40px 10px; animation: none; opacity: 1; }
+                #asym-child { width: 20px; height: 20px; opacity: 0;
+                              animation: fade linear; animation-timeline: --asym-subj; animation-range: cover; }
                 #bottom { height: 600px; }
                 """,
             timeline: timeline
@@ -1268,6 +1272,14 @@ struct DocumentTimelinePipelineTests {
         #expect(abs(try opacity(of: "cover-box") - 1.0) < 0.01)
         #expect(abs(try opacity(of: "exit-box") - 1.0) < 0.01)
         #expect(abs(try opacity(of: "inset-child") - 1.0) < 0.01)
+
+        // Asymmetric inset 40px 10px: cover = [240 - 160 + 40, 240 + 80 - 10] = [120, 310] (midpoint = 215).
+        layout.refreshScrollTimelines(scroll: 120)
+        #expect(abs(try opacity(of: "asym-child") - 0.0) < 0.01)
+        layout.refreshScrollTimelines(scroll: 215)
+        #expect(abs(try opacity(of: "asym-child") - 0.5) < 0.01)
+        layout.refreshScrollTimelines(scroll: 310)
+        #expect(abs(try opacity(of: "asym-child") - 1.0) < 0.01)
         #expect(timeline.nextStyleTick == nil)
     }
 }

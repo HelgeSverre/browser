@@ -114,9 +114,8 @@ package enum AnimationRangeEdge: Sendable, Equatable {
         case .length(let number, let unit):
             return lengths.resolve("\(CSSPropertyValue.serialize(number))\(unit)", basis: clampedMax)
                 ?? (isEnd ? clampedMax : 0)
-        case .named(let name, let offset):
-            let fallback = name == .cover ? (isEnd ? clampedMax : 0) : (isEnd ? clampedMax : 0)
-            return fallback + offset.resolve(span: clampedMax, lengths: lengths)
+        case .named(_, let offset):
+            return offset.resolve(span: clampedMax, lengths: lengths)
         }
     }
 
@@ -165,10 +164,10 @@ package struct ViewTimelineMetrics: Sendable, Equatable {
         self.scrollOffset = scrollOffset.isFinite ? scrollOffset : 0
     }
 
-    private var coverStart: Double { subjectStart - scrollportSize + insetEnd }
-    private var coverEnd: Double { subjectStart + subjectSize - insetStart }
-    private var entryEnd: Double { subjectStart + subjectSize - scrollportSize + insetEnd }
-    private var exitStart: Double { subjectStart - insetStart }
+    private var coverStart: Double { subjectStart - scrollportSize + insetStart }
+    private var coverEnd: Double { subjectStart + subjectSize - insetEnd }
+    private var entryEnd: Double { subjectStart + subjectSize - scrollportSize + insetStart }
+    private var exitStart: Double { subjectStart - insetEnd }
 
     package var cover: (start: Double, end: Double) { (coverStart, coverEnd) }
 

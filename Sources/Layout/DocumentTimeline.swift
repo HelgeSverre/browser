@@ -3462,9 +3462,13 @@ package final class DocumentTimeline {
                 width: box.frame.width,
                 height: box.frame.height
             )
+            let paddingOrigin = CGPoint(
+                x: boxFrame.minX + box.border.left,
+                y: boxFrame.minY + box.border.top
+            )
             let contentOrigin = CGPoint(
-                x: boxFrame.minX + box.border.left + box.padding.left,
-                y: boxFrame.minY + box.border.top + box.padding.top
+                x: paddingOrigin.x + box.padding.left,
+                y: paddingOrigin.y + box.padding.top
             )
             let writingMode = box["writing-mode"]
             let ownScroll: ScrollTimelineSource? =
@@ -3480,7 +3484,7 @@ package final class DocumentTimeline {
                         ),
                         writingMode: writingMode,
                         scrollportSize: box.frame.inset(by: box.border).size,
-                        contentOrigin: contentOrigin
+                        contentOrigin: paddingOrigin
                     )
                 } else if box.propagatesOverflowToViewport {
                     rootSource

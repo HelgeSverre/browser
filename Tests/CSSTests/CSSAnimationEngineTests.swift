@@ -1629,5 +1629,24 @@ struct CSSAnimationEngineTests {
             scrollOffset: 100
         )
         #expect(contain.viewProgress(metrics: degenerate) == 1)
+
+        // Asymmetric inset: first value insets entry/start edge (bottom), second insets exit/end edge (top).
+        let asymmetric = ViewTimelineMetrics(
+            subjectStart: 240,
+            subjectSize: 80,
+            scrollportSize: 160,
+            insetStart: 40,
+            insetEnd: 10
+        )
+        #expect(asymmetric.cover == (120, 310))
+        #expect(asymmetric.bounds(for: .entry) == (120, 200))
+        #expect(asymmetric.bounds(for: .exit) == (230, 310))
+
+        // Named range edge resolved against maxScroll does not double-add maxScroll.
+        let lengths = CSSLength(fontSize: 16, viewport: .zero)
+        #expect(
+            AnimationRangeEdge.named(.cover, offset: .percentage(1))
+                .resolve(maxScroll: 100, lengths: lengths, isEnd: true) == 100
+        )
     }
 }
