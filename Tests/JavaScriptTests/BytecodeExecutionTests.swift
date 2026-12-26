@@ -286,6 +286,31 @@ struct BytecodeExecutionTests {
                 "class A { get x() { return a; } static y = b; } const o = new A(), e = Object.create(Object.create(null)); let s = ''; for (let i = 0; i < 3; i++) s += o.x + '' + o.none + A.y + e.x; return s;",
                 "2undefined3undefined2undefined3undefined2undefined3undefined"
             ),
+            // The register for the value of a call holds an object or a string before the call.
+            (
+                "let o = {n: 0}; for (let i = 0; i < 5; i++) o = (x => ({n: x.n + i}))(o); let s = ''; const f = (x, y) => x + y; for (let i = 0; i < 4; i++) s = f(s, i); return o.n + s;",
+                "100123"
+            ),
+            // A call without a receiver follows a call of a method in the same registers.
+            (
+                "'use strict'; const o = {m(x) { return this === o ? x : -100; }}, f = function (x) { return this === undefined ? x : -100; }; let s = 0; for (let i = 0; i < 4; i++) { s += o.m(i); s += f(i); s += o.m(f(i)); } return s;",
+                "18"
+            ),
+            // A register that holds a string or an object takes a number or a Boolean next.
+            (
+                "let s = 0, k; const keys = ['x', 'yy', 'zzz']; for (let i = 0; i < 6; i++) { k = keys[i % 3]; s += k.length; k = i & 3; s += k; k = {v: i}; k = -i; k = 't' + i; k = !i; s += k ? 10 : 1; k = [i]; k = i < 3; } return s + String(k);",
+                "34false"
+            ),
+            // The length of an array and a property of an object replace the array and the object.
+            (
+                "const lists = [[1, 2, 3], [], [4]]; let s = ''; for (let i = 0; i < 6; i++) { let x = lists[i % 3]; x = x.length; s += x; let y = {next: {next: null, v: i}, v: 0}; y = y.next; y = y.v; s += y; } return s;",
+                "300112330415"
+            ),
+            // A loop calls built-in methods of the same string, array and object again.
+            (
+                "const t = 'abcdef', list = [3, 1, 2]; let s = ''; for (let i = 0; i < 4; i++) { s += t.charCodeAt(i) + t.charAt(i) + list.indexOf(i) + Math.max(i, 2); } return s;",
+                "97a-1298b1299c22100d03"
+            ),
             // Runaway recursion ends in an error that a script can catch, and leaves nothing behind.
             (
                 "let n = 0; function f() { n++; return f() + 1; } const g = {get x() { return this.x; }}, t = f => { try { f(); } catch (e) { return e.name; } }; return t(f) + (n > 10) + t(() => g.x) + t(function m() { return [1].map(m); }) + a;",
@@ -476,6 +501,11 @@ struct BytecodeExecutionTests {
             "for (let i = 0; i < 3; i++) { f(a); ({m: f}).m(a); f(f(a), f(a)); }",
             "a.f = f; for (let i = 0; i < 3; i++) a.f(a); (x => x)(a.f(a));",
             "a.f = f; for (let i = 0; i < 3; i++) a.f(i ? a.f(a) : g);",
+            "let x = a; x = f(x); x = Object.is(x, x); x = [a].map(f); x = f(a);",
+            "a.f = f; let x = a.f(a); x = f(a); x = a.f(x); f(x);",
+            "for (let i = 0; i < 3; i++) { [a].indexOf(a); a.hasOwnProperty('x'); Object.keys(a); }",
+            "let x; for (let i = 0; i < 3; i++) { x = a; x = i + 1; x = [a]; x = i < 2; x = {a}; x = -i; }",
+            "let x; for (let i = 0; i < 3; i++) { x = [a, a]; x = x.length; x = {a}; x = x.a; x = {a}; }",
         ]
     )
     func arguments(call: String) throws {

@@ -1,0 +1,32 @@
+#!/bin/bash
+# Checks an optimized build of the JavaScript engine: every function that carries out an instruction of
+# bytecode has to pass control on with a jump.
+#
+#   agent/js-tail-calls [<binary>]        default: .build/release/js
+#
+# The functions in Sources/JavaScript/Execute.swift end with a call of the function for the next
+# instruction, which the compiler turns into a jump. A call that stays a call takes room on the native
+# stack for every instruction, until a loop ends in a RangeError. This lists each call from one of
+# these functions to another one, and each call through a register, and fails if there is one.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+binary=${1:-.build/release/js}
+[[ -x $binary ]] || { echo "agent/js-tail-calls: no binary at $binary; build it with -c release" >&2; exit 66; }
+xcrun llvm-objdump -d --no-show-raw-insn "$binary" | xcrun swift-demangle --simplified | awk '
+    function instruction(name) { return name ~ /(^| )run[A-Z][A-Za-z]*\(_:_:_:_:_:_:_:_:\)/ }
+    /^[0-9a-f]+ <.*>:$/ {
+        current = $0
+        sub(/^[0-9a-f]+ </, "", current)
+        sub(/>:$/, "", current)
+        checked = instruction(current)
+        if (checked) functions++
+        next
+    }
+    !checked { next }
+    # The general case calls the one function that returns where to go on.
+    /\tbl\t/ && /closure #1 in runSlowly/ { next }
+    /\tblr/ || (/\tbl\t/ && instruction($0)) { print current ": " $0; calls++ }
+    END {
+        print functions " functions, " calls + 0 " calls that are no jumps"
+        if (functions == 0 || calls > 0) exit 1
+    }'

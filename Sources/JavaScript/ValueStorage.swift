@@ -63,4 +63,12 @@ struct JSValueWords {
     /// Whether the value is a number, a Boolean, null or undefined. The last two have the largest tags.
     @_transparent
     var isPlain: Bool { Int16(bitPattern: tag &+ JSValueWords.otherTags) >= 0 }
+
+    /// Whether the two are the same value with the same references: the same object, or the same bits
+    /// throughout. Equal values can differ in bits that their kind leaves unused.
+    @inline(__always)
+    func isSame(as other: JSValueWords) -> Bool {
+        guard tag == other.tag, payload.bitPattern == other.payload.bitPattern else { return false }
+        return tag == JSValueWords.objectTag || second == other.second
+    }
 }

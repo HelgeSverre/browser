@@ -93,6 +93,17 @@ final class JSInterpreter {
         var frame: JSFramePointer?
         /// Whether the source stack holds the frames of an error that is unwinding.
         var hasUnwinding = false
+        /// The interpreter that owns this state, for the instructions of bytecode, which get the state
+        /// alone. It holds no reference.
+        var interpreter: Unmanaged<JSInterpreter>?
+        /// `JSExecutionLimits.maximumCallDepth`, where a call inside of bytecode reads it.
+        var maximumCallDepth = Int.max
+        /// The table of the functions that carry out the instructions of bytecode.
+        var handlers: UnsafePointer<JSHandler>?
+        /// The error that has ended the instructions that `execute` ran.
+        var failure: (any Error)?
+        /// Where the instructions go on in a build that calls them in a loop.
+        var resume = JSResumePoint()
     }
 
     let limits: JSExecutionLimits
@@ -215,6 +226,7 @@ final class JSInterpreter {
         self.limits = limits
         executionState = UnsafeMutablePointer<ExecutionState>.allocate(capacity: 1)
         executionState.initialize(to: ExecutionState())
+        executionState.pointee.maximumCallDepth = limits.maximumCallDepth
         objectPrototype = JSObject(prototype: nil)
         functionPrototype = JSNativeFunction(
             .builtin(constructs: false, initialName: ""),

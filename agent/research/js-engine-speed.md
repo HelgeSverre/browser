@@ -568,9 +568,54 @@ Step 7:
 | `ExecutionState.sourceDepth` | Not next to `frame` | A frame stores both next to each other. The compiler read them with one load, which had to wait for the store of `frame` before it. |
 | Private names | Looked up by the string of the code, without a conversion to `String` | |
 | Typed arrays | `getElement` and `setElement` read and write numbers without taking a reference to the object | The general way copied each operand, which made these loops slower than in the tree. |
-| Calls from the tree | A small function that the tree calls costs about 225 instructions more than when it ran in the tree itself | Functions with `switch` or `try` that call small functions in a loop are slower than before until step 8 compiles them. |
+| Calls from the tree | A small function that the tree calls cost about 225 instructions more than when it ran in the tree itself, and costs about 170 now | Functions with `switch` or `try` that call small functions in a loop are slower than before until step 8 compiles them. |
 
-The debug frame of `execute` takes 13.8 KB. Recursion of plain functions ends after 174,760 calls on any native stack, including one of 512 KB, because the region for frames is full. A function with 1,000 locals gets 22,280 calls. Recursion through `map`, getters, proxies and `toString` still uses the native stack and ends in a RangeError at about the depth of the tree.
+Step 7, the loop after a check of why calls were slower than in the tree. It replaces what the rows above and the steps before say about `execute`, its jump table and its native frame:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Cause, part 1 | The call and the return were long: a call of a function with one operator took 420 machine instructions, 129 of them in `call`, 135 in `leave` and its release, and 54 to copy the function into the window with counted references | Instruction counts were below the tree, so only cycles showed it. |
+| Cause, part 2 | The `switch` loop had one indirect jump for all instructions, which the processor predicts badly as soon as different instructions follow each other. Kernels with the same count of machine instructions: 16 moves of one kind 239 M cycles, two kinds in turn 316 M, four 379 M, eight 414 M, sixteen 447 M. A toy interpreter in Swift takes 1.8 cycles for each instruction with one or two kinds, 4.0 with four and 4.8 with sixteen, and 1.75 for any mix when every instruction ends in its own jump | The compiler keeps one jump for a `switch` on arm64, whatever the options for duplicating the tail (`-tail-dup-pred-size`, `-tail-dup-succ-size`, `-tail-dup-indirect-size`). |
+| Cause, part 3 | A return in a recursion is mispredicted, about 13 cycles each | Inherent while one loop runs all functions. It stays. |
+| Dispatch | One function for each instruction (`run…` in `Execute.swift`). It ends by calling the function of the next instruction through `jsHandlers`, which the optimizer turns into a jump. `execute` only starts the chain | Each instruction has its own indirect jump. |
+| Signature | `JSHandler` is `@convention(c)` and takes eight pointers: state, instruction, registers, frame, constants, read caches, variable caches, table | They stay in registers from one instruction to the next. Swift 6 rejects references to thin Swift functions. |
+| No calls in a handler | A handler that makes a call that returns gets a native frame on every path. Everything that needs a call is in a function of its own that the handler jumps to: `runSlowly` (any instruction, through `perform`, which holds the old `switch` with the general functions), `runFrequentSlowly`, `runCallSlowly`, `runCopy`, `runClearingTarget`, `runClearingWindow`, `runGetLengthOver`, `runLeaving`. They read the frame again and jump on (`resume`) | The common handlers have no prologue: `add` 27 machine instructions, `addNumber` 23, `move` 23, `increment` 14, `jumpIfNotLessNumber` 19, `loop` 14, `return` 57, `call` 122. |
+| No `throws` in a handler | An error goes to `ExecutionState.failure` and the chain ends. `execute` throws it | A throwing function cannot be left with a jump. |
+| Handlers that convert to an integer | Not inlined into the C entry point | There the compiler calls the conversion instead of using its instruction, which makes a frame. |
+| Merged functions | The slow functions that differ only in the function they call are one function with a `switch` | The linker merged them into one with a pointer parameter, and the call through it was no jump: a loop of built-in calls ended in a RangeError. |
+| Check | `agent/js-tail-calls [<binary>]` lists every call from a handler that is no jump in a release build, and fails if there is one. If one is missed, the periodic check of the native stack in the loop charge ends the script with a RangeError | |
+| Debug builds | No jumps there: a handler stores where to go on in `ExecutionState.resume` and returns, and `execute` loops. Debug frames: `execute` 640 bytes, `perform` 1.7 KB, `runSlowly` 256 bytes | The frame of the old `execute` was 13.8 KB. |
+| Entering | `runCall` and `runCallMethod` enter a function with a plain entry themselves: one test of the code, the depth and the region, then stores into the frame in place (`JSFrame.start`), with no reference counted | |
+| Leaving | `runReturn` moves the value as plain memory when no register of the function holds a string or an object. `runLeaving` ends the others, also for a function that the tree or a built-in has started | |
+| Function and receiver | Stay in the window after a call, also after a call of a built-in. A copy of a value onto itself does nothing (`JSValueWords.isSame`) | A loop that calls the same function or method counts no reference for it. |
+| Verifier | The register for the value of a call lies below the arguments | The function may use the registers of the arguments. |
+| A register that changes kind | An instruction that computes a number or a Boolean into a register with a string or an object jumps to `runClearingTarget` and runs again. `getLength` into the register of its array has `runGetLengthOver` | The general path for these was up to 340 machine instructions for each such instruction. |
+| `ExecutionState` | New fields `interpreter`, `maximumCallDepth`, `handlers`, `failure`, `resume` | Handlers reach everything through the state. |
+
+Measured on an M2 Max, best of five runs, million cycles (million instructions), tree before #1658 / step 7 as it was / now / qjs:
+
+| Kernel | Tree | Step 7 before | Now | qjs |
+|---|---:|---:|---:|---:|
+| Empty loop | 127 (808) | 89 (286) | 57 (246) | 293 (708) |
+| Call of a function that adds | 281 (1856) | 329 (1548) | 189 (1057) | 460 (1551) |
+| `fib` | 173 (915) | 213 (894) | 163 (851) | 181 (650) |
+| Method call | 543 (3173) | 531 (2518) | 238 (1319) | 547 (1969) |
+| Mixed arithmetic | 1126 (6891) | 450 (1819) | 271 (1549) | 1501 (3450) |
+| Built-in method of a string | 723 (3915) | 882 (3830) | 734 (3607) | 556 (2076) |
+| `Math.imul` | 685 (3743) | 707 (2997) | 607 (3140) | 536 (1783) |
+| Function called from the tree | 281 (1856) | 403 (2431) | 377 (2363) | 459 (1551) |
+| Closure made in a loop | 916 (4345) | 907 (4190) | 926 (4334) | 395 (2288) |
+
+All 81 sections of `agent/js-bench`: 1.21 times the speed of the tree by cycles and 1.25 by instructions (step 7 before: 1.12 and 1.21). 33 sections take more than 5% fewer cycles and six take more: `numbers/number-text` 1.15, `strings/char-codes` 1.14, `strings/concatenate` 1.11, `classes/construct-derived` 1.08, `meta/indirect-eval-and-function` 1.08, `strings/json` 1.06. `calls/recursion` 0.92, `calls/plain-calls` 0.59, `calls/closures` 0.89, `classes/method-calls` 0.95, `classes/super-methods` 0.99. Against qjs: `plain-calls` 0.40, `recursion` 0.87, `call-apply-bind` 0.68, `closures` 1.03, `method-calls` 5.2.
+
+What limits the rest:
+
+- The six sections spend their time in calls of built-ins, string concatenation and comparisons of strings, which are the general functions in both engines. They take 3 to 7% more machine instructions than the tree: a built-in still gets a list, a read of a global name takes about 170 instructions, and a comparison of strings goes through `runSlowly`. `construct-derived` runs in the evaluator.
+- `classes/method-calls` (5.2 times the cycles of qjs) iterates with `for…of`, which runs in the tree until step 8 and takes about 1,450 cycles for each element there, before and after. The same calls in a counted loop take 331 M cycles against 685 M in qjs. A closure made in every iteration of a loop takes as long as in the tree, in `makeFunction` and the environment record.
+- A function that the tree calls costs about 30 cycles and 170 instructions more for each call than in the tree (`run`, `execute`, an entry frame). `js.bytecode-switch` 1.24, `js.bytecode-table` 1.18, `js.bytecode-traced` 1.26 and `js.tree-visitor` 1.10 of the tree are this case: their outer function has `switch`, `try` or a default parameter and runs in the tree until step 8. They were 1.68, 1.61, 1.65 and 1.12.
+- The position of the native stack changes cycle counts of the same binary by up to 15% (the length of the environment moves it). Compare the best of runs with different lengths, as `agent/output/js-speed/best.py` does for several result files.
+
+Recursion of plain functions ends after 174,762 calls on any native stack, including one of 512 KB, because the region for frames is full. Recursion through `map`, getters, proxies and `toString` still uses the native stack and ends in a RangeError at about the depth of the tree (249, 330, 167 and 267 on 512 KB).
 
 Operand kinds that the remaining groups need, all one word each: entries of further tables (switches, jump tables), and a small immediate (completion kind, resume point). The verifier checks each index against the count of its array.
 

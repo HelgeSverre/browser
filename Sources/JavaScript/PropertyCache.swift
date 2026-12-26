@@ -139,7 +139,7 @@ extension JSSiteCache<JSReadEntry> {
     /// The storage of the data property that the first entry of a cache finds for an object, on the
     /// object or on one of its prototypes, for a use that ends before any other code runs. Nil if the
     /// entry is for other objects or for another kind of property.
-    @inline(never)
+    @inline(__always)
     static func inheritedData(_ cache: UnsafeMutablePointer<Self>, of object: Unmanaged<JSObject>)
         -> UnsafeMutablePointer<JSValue>?
     {

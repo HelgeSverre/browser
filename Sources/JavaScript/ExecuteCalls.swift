@@ -169,7 +169,7 @@ extension JSInterpreter {
             let used = min(top, end)
             var register = registers + min(count, code.parameterCount)
             while register < used {
-                try register.storeUndefined()
+                register.store(.undefined)
                 register += 1
             }
             while register < end {
@@ -272,8 +272,8 @@ extension JSInterpreter {
             return leaveSpecially(frame, value)
         }
         let result = frame.pointee.result
-        let caller = try pop(frame)
-        if !result.isPlain { try result.clear() }
+        let caller = pop(frame)
+        if !result.isPlain { result.clear() }
         result.words.pointee = value
         guard flags == 0, let caller else { return nil }
         caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + JSBytecode.callLength
@@ -298,7 +298,7 @@ extension JSInterpreter {
             }
         }
         if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
-        guard let caller = try? pop(frame) else {
+        guard let caller = pop(frame) else {
             target.store(result)
             return nil
         }
@@ -308,15 +308,14 @@ extension JSInterpreter {
         return caller
     }
 
-    /// Makes the registers of a function plain and goes back to its caller. It does not throw, as for the
-    /// functions that the loop calls.
+    /// Makes the registers of a function plain and goes back to its caller.
     @inline(__always)
-    private func pop(_ frame: JSFramePointer) throws -> JSFramePointer? {
+    private func pop(_ frame: JSFramePointer) -> JSFramePointer? {
         let state = executionState
         var register = frame.pointee.registers + JSBytecode.functionRegister
         let end = frame.pointee.registers + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
         while register < end {
-            if !register.isPlain { try register.clear() }
+            if !register.isPlain { register.clear() }
             register += 1
         }
         state.pointee.frameStack.top = frame.pointee.callerTop.unsafelyUnwrapped
@@ -336,7 +335,7 @@ extension JSInterpreter {
             // A call that failed can have left arguments above the registers of its caller.
             let start = frame.pointee.registers + JSBytecode.functionRegister
             clear(start, count: executionState.pointee.frameStack.top - start)
-            _ = try? pop(frame)
+            _ = pop(frame)
         }
     }
 
@@ -349,7 +348,7 @@ extension JSInterpreter {
     func call(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer {
         _ = begin(frame, pc)
         let window = register(2, frame, pc)
-        try (window + 1).storeUndefined()
+        (window + 1).store(.undefined)
         return try enter(window, Int(pc[3]), frame, pc, steps: 2)
     }
 
@@ -610,7 +609,9 @@ extension JSInterpreter {
         )
     }
 
-    /// Stores the value of a call that other code has carried out.
+    /// Stores the value of a call that other code has carried out. The function and the receiver stay in
+    /// the window, as they do after a function that the instructions have entered: a loop that calls the
+    /// same method of the same value again finds them in place.
     @inline(__always)
     private func complete(
         _ value: JSValue,
@@ -618,8 +619,6 @@ extension JSInterpreter {
         _ frame: JSFramePointer,
         _ pc: UnsafePointer<Int32>
     ) -> JSFramePointer {
-        window.store(.undefined)
-        (window + 1).store(.undefined)
         register(1, frame, pc).store(value)
         frame.pointee.instruction = pc + JSBytecode.callLength
         return frame
