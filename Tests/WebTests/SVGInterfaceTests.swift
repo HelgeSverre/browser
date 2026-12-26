@@ -438,4 +438,60 @@ struct SVGInterfaceTests {
         )
         #expect(result == "passed")
     }
+
+    @Test func clientRectsAndPointerHitTestingWorkForInlineSVGElements() async throws {
+        let result = try await failures(
+            """
+            <style>
+              body { margin: 0; }
+              #cssMoved { transform: translate(15px, 5px); }
+            </style>
+            <svg id="s" width="100" height="100" viewBox="0 0 50 50" style="margin-left: 20px; margin-top: 10px;">
+              <defs>
+                <rect id="defRect" x="0" y="0" width="10" height="10"/>
+              </defs>
+              <rect id="plain" x="5" y="5" width="10" height="10" fill="red"/>
+              <g id="grp" transform="translate(10, 0)">
+                <circle id="circ" cx="20" cy="10" r="5" fill="blue"/>
+              </g>
+              <rect id="cssMoved" x="0" y="20" width="10" height="10" fill="green"/>
+              <rect id="ghost" x="5" y="5" width="10" height="10" fill="purple" pointer-events="none"/>
+              <rect id="hidden" x="0" y="0" width="10" height="10" style="display: none;"/>
+              <use id="used" href="#defRect" x="30" y="30" fill="orange"/>
+            </svg>
+            """,
+            """
+            const box = sel => {
+              const r = find(sel).getBoundingClientRect();
+              return [r.x, r.y, r.width, r.height];
+            };
+            // viewBox 0 0 50 50 in 100x100 scales by 2, offset by (20, 10).
+            near("plain", box("#plain"), [30, 20, 20, 20]);
+            same("plain clientRects length", find("#plain").getClientRects().length, 1);
+            // circle at (20,10) r=5 inside translate(10,0) -> (25..35, 5..15) * 2 + (20,10) = (70, 20, 20, 20).
+            near("circle", box("#circ"), [70, 20, 20, 20]);
+            near("group", box("#grp"), [70, 20, 20, 20]);
+            // cssMoved: (0,20,10,10) + translate(15,5) -> (15,25,10,10) * 2 + (20,10) = (50, 60, 20, 20).
+            near("cssMoved", box("#cssMoved"), [50, 60, 20, 20]);
+            // <use> referencing #defRect at (30,30) -> (30,30,10,10) * 2 + (20,10) = (80, 70, 20, 20).
+            near("use", box("#used"), [80, 70, 20, 20]);
+            // Unrendered <defs> child and display: none return empty rects.
+            same("defRect count", find("#defRect").getClientRects().length, 0);
+            near("defRect", box("#defRect"), [0, 0, 0, 0]);
+            same("hidden count", find("#hidden").getClientRects().length, 0);
+            near("hidden", box("#hidden"), [0, 0, 0, 0]);
+
+            // Hit-testing skips #ghost (pointer-events: none) and hits #plain underneath.
+            same("hit plain", document.elementFromPoint(40, 30)?.id, "plain");
+            const stack = document.elementsFromPoint(40, 30).map(e => e.id);
+            check("stack has plain", stack.includes("plain"));
+            check("stack skips ghost", !stack.includes("ghost"));
+            check("stack has svg", stack.includes("s"));
+            same("hit circle", document.elementFromPoint(80, 30)?.id, "circ");
+            same("hit cssMoved", document.elementFromPoint(60, 70)?.id, "cssMoved");
+            same("hit use", document.elementFromPoint(90, 80)?.id, "used");
+            """
+        )
+        #expect(result == "passed")
+    }
 }
