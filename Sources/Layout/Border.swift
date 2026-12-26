@@ -1,4 +1,5 @@
 import CSS
+import CoreGraphics
 import Foundation
 import Graphics
 
@@ -59,8 +60,18 @@ extension Box {
         slice: InlineSlice = .whole,
         viewport: CGRect,
         scale: Double,
+        images: [String: DecodedImage] = [:],
         commands: inout [DrawCommand]
     ) {
+        if paintBorderImage(
+            in: rect,
+            slice: slice,
+            scale: scale,
+            images: images,
+            commands: &commands
+        ) {
+            return
+        }
         let border = slice.edges(self.border)
         guard border.horizontal + border.vertical > 0 else { return }
         func side(styleKey: String, colorKey: String, width: Double) -> BorderSide {
@@ -89,6 +100,364 @@ extension Box {
             scale: scale,
             commands: &commands
         )
+    }
+
+    /// CSS Backgrounds 3 §6: 9-slice `border-image` painting for raster images and CSS gradients.
+    /// Returns `false` when `border-image-source` is `none`, invalid, or unloaded so the caller
+    /// falls back to normal border painting.
+    private func paintBorderImage(
+        in rect: CGRect,
+        slice: InlineSlice,
+        scale: Double,
+        images: [String: DecodedImage],
+        commands: inout [DrawCommand]
+    ) -> Bool {
+        let rawSource = self["border-image-source"].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawSource.isEmpty, rawSource.lowercased() != "none" else { return false }
+        let border = slice.edges(self.border)
+        let borderWidths = (top: border.top, right: border.right, bottom: border.bottom, left: border.left)
+        let outsetSpec = BorderImageOutset.parse(self["border-image-outset"]) ?? .initial
+        let outset = outsetSpec.resolve(borderWidths: borderWidths) { lengths.resolve($0, basis: 0) }
+        let area = CGRect(
+            x: rect.minX - outset.left,
+            y: rect.minY - outset.top,
+            width: max(0, rect.width + outset.left + outset.right),
+            height: max(0, rect.height + outset.top + outset.bottom)
+        )
+        guard area.width > 0, area.height > 0 else { return false }
+
+        let resolvedLayer = resolveImageLayer(rawSource, box: self, images: images, scale: scale)
+        let source: BorderImageSource
+        func gradientSource(_ text: String) -> BorderImageSource? {
+            guard
+                let geometry = BackgroundGeometry(
+                    box: self,
+                    area: CGRect(origin: .zero, size: area.size),
+                    visible: CGRect(origin: .zero, size: area.size),
+                    intrinsic: nil,
+                    scale: scale,
+                    size: "100% 100%",
+                    positionX: "0%",
+                    positionY: "0%",
+                    repeatValue: "no-repeat"
+                ),
+                let gradient = Gradient(text.lowercased(), box: self, geometry: geometry)
+            else { return nil }
+            return .gradient(gradient, size: area.size)
+        }
+        switch resolvedLayer {
+        case .image(let decoded):
+            let bitmap =
+                decoded.rasterize != nil
+                ? decoded.bitmap(for: area.size, scale: scale)
+                : decoded.bitmap
+            let size = CGSize(width: bitmap.width, height: bitmap.height)
+            guard size.width > 0, size.height > 0 else { return false }
+            source = .raster(bitmap, size: size)
+        case .gradient(let gradientCSS):
+            guard let gradient = gradientSource(gradientCSS) else { return false }
+            source = gradient
+        case nil:
+            guard let gradient = gradientSource(rawSource) else { return false }
+            source = gradient
+        case .empty:
+            return false
+        }
+
+        let sliceSpec = BorderImageSlice.parse(self["border-image-slice"]) ?? .initial
+        let widthSpec = BorderImageWidth.parse(self["border-image-width"]) ?? .initial
+        let repeatSpec = BorderImageRepeat.parse(self["border-image-repeat"]) ?? .initial
+
+        let imageSize = source.size
+        let slices = sliceSpec.resolve(in: imageSize)
+        let widths = widthSpec.resolve(
+            in: area.size,
+            borderWidths: borderWidths,
+            slices: slices
+        ) { raw, basis in lengths.resolve(raw, basis: basis) }
+
+        let srcMidW = max(0, Double(imageSize.width) - slices.left - slices.right)
+        let srcMidH = max(0, Double(imageSize.height) - slices.top - slices.bottom)
+        let dstMidW = max(0, Double(area.width) - widths.left - widths.right)
+        let dstMidH = max(0, Double(area.height) - widths.top - widths.bottom)
+
+        let srcXs = (0.0, slices.left, Double(imageSize.width) - slices.right)
+        let srcYs = (0.0, slices.top, Double(imageSize.height) - slices.bottom)
+        let dstXs = (Double(area.minX), Double(area.minX) + widths.left, Double(area.maxX) - widths.right)
+        let dstYs = (Double(area.minY), Double(area.minY) + widths.top, Double(area.maxY) - widths.bottom)
+
+        func emitCorner(
+            sx: Double,
+            sy: Double,
+            sw: Double,
+            sh: Double,
+            dx: Double,
+            dy: Double,
+            dw: Double,
+            dh: Double
+        ) {
+            guard sw > 0, sh > 0, dw > 0, dh > 0 else { return }
+            source.draw(
+                from: CGRect(x: sx, y: sy, width: sw, height: sh),
+                into: CGRect(x: dx, y: dy, width: dw, height: dh),
+                commands: &commands
+            )
+        }
+
+        // Four corners (always stretched into their corner boxes).
+        emitCorner(
+            sx: srcXs.0,
+            sy: srcYs.0,
+            sw: slices.left,
+            sh: slices.top,
+            dx: dstXs.0,
+            dy: dstYs.0,
+            dw: widths.left,
+            dh: widths.top
+        )
+        emitCorner(
+            sx: srcXs.2,
+            sy: srcYs.0,
+            sw: slices.right,
+            sh: slices.top,
+            dx: dstXs.2,
+            dy: dstYs.0,
+            dw: widths.right,
+            dh: widths.top
+        )
+        emitCorner(
+            sx: srcXs.0,
+            sy: srcYs.2,
+            sw: slices.left,
+            sh: slices.bottom,
+            dx: dstXs.0,
+            dy: dstYs.2,
+            dw: widths.left,
+            dh: widths.bottom
+        )
+        emitCorner(
+            sx: srcXs.2,
+            sy: srcYs.2,
+            sw: slices.right,
+            sh: slices.bottom,
+            dx: dstXs.2,
+            dy: dstYs.2,
+            dw: widths.right,
+            dh: widths.bottom
+        )
+
+        // Four edges honoring border-image-repeat (stretch / repeat / round / space).
+        source.drawEdge(
+            from: CGRect(x: srcXs.1, y: srcYs.0, width: srcMidW, height: slices.top),
+            into: CGRect(x: dstXs.1, y: dstYs.0, width: dstMidW, height: widths.top),
+            horizontal: repeatSpec.horizontal,
+            vertical: .stretch,
+            commands: &commands
+        )
+        source.drawEdge(
+            from: CGRect(x: srcXs.1, y: srcYs.2, width: srcMidW, height: slices.bottom),
+            into: CGRect(x: dstXs.1, y: dstYs.2, width: dstMidW, height: widths.bottom),
+            horizontal: repeatSpec.horizontal,
+            vertical: .stretch,
+            commands: &commands
+        )
+        source.drawEdge(
+            from: CGRect(x: srcXs.0, y: srcYs.1, width: slices.left, height: srcMidH),
+            into: CGRect(x: dstXs.0, y: dstYs.1, width: widths.left, height: dstMidH),
+            horizontal: .stretch,
+            vertical: repeatSpec.vertical,
+            commands: &commands
+        )
+        source.drawEdge(
+            from: CGRect(x: srcXs.2, y: srcYs.1, width: slices.right, height: srcMidH),
+            into: CGRect(x: dstXs.2, y: dstYs.1, width: widths.right, height: dstMidH),
+            horizontal: .stretch,
+            vertical: repeatSpec.vertical,
+            commands: &commands
+        )
+
+        // Optional center slice when `fill` is specified.
+        if sliceSpec.fill {
+            source.drawEdge(
+                from: CGRect(x: srcXs.1, y: srcYs.1, width: srcMidW, height: srcMidH),
+                into: CGRect(x: dstXs.1, y: dstYs.1, width: dstMidW, height: dstMidH),
+                horizontal: repeatSpec.horizontal,
+                vertical: repeatSpec.vertical,
+                commands: &commands
+            )
+        }
+        return true
+    }
+}
+
+private enum BorderImageSource {
+    case raster(CGImage, size: CGSize)
+    case gradient(Gradient, size: CGSize)
+
+    var size: CGSize {
+        switch self {
+        case .raster(_, let size), .gradient(_, let size): return size
+        }
+    }
+
+    func draw(from src: CGRect, into dst: CGRect, commands: inout [DrawCommand]) {
+        guard src.width > 0, src.height > 0, dst.width > 0, dst.height > 0 else { return }
+        switch self {
+        case .raster(let image, _):
+            guard let cropped = crop(image, to: src) else { return }
+            commands.append(.image(cropped, dst))
+        case .gradient(let gradient, let fullSize):
+            let sx = dst.width / src.width
+            let sy = dst.height / src.height
+            let tx = dst.minX - src.minX * sx
+            let ty = dst.minY - src.minY * sy
+            var effects = GroupEffects(opacity: 1)
+            effects.transform = Transform3D(CGAffineTransform(a: sx, b: 0, c: 0, d: sy, tx: tx, ty: ty))
+            commands.append(.clip(dst, radii: .zero))
+            commands.append(
+                .group(
+                    bounds: dst,
+                    effects: effects,
+                    commands: [.gradient(gradient, CGRect(origin: .zero, size: fullSize))]
+                )
+            )
+            commands.append(.restore)
+        }
+    }
+
+    func drawEdge(
+        from src: CGRect,
+        into dst: CGRect,
+        horizontal: BorderImageRepeat.Mode,
+        vertical: BorderImageRepeat.Mode,
+        commands: inout [DrawCommand]
+    ) {
+        guard src.width > 0, src.height > 0, dst.width > 0, dst.height > 0 else { return }
+        if horizontal == .stretch && vertical == .stretch {
+            draw(from: src, into: dst, commands: &commands)
+            return
+        }
+        // Derive the natural tile size preserving aspect ratio when one axis stretches.
+        let naturalWidth: Double
+        let naturalHeight: Double
+        if vertical == .stretch {
+            let ratio = Double(dst.height) / Double(src.height)
+            naturalWidth = Double(src.width) * ratio
+            naturalHeight = Double(dst.height)
+        } else if horizontal == .stretch {
+            let ratio = Double(dst.width) / Double(src.width)
+            naturalWidth = Double(dst.width)
+            naturalHeight = Double(src.height) * ratio
+        } else {
+            naturalWidth = Double(src.width)
+            naturalHeight = Double(src.height)
+        }
+
+        let xLayout = Self.tileAxis(
+            mode: horizontal,
+            start: Double(dst.minX),
+            extent: Double(dst.width),
+            tile: naturalWidth
+        )
+        let yLayout = Self.tileAxis(
+            mode: vertical,
+            start: Double(dst.minY),
+            extent: Double(dst.height),
+            tile: naturalHeight
+        )
+
+        if case .raster(let image, _) = self {
+            guard let cropped = crop(image, to: src) else { return }
+            let tileSize = CGSize(width: xLayout.tileSize, height: yLayout.tileSize)
+            let spacing = CGSize(width: xLayout.gap, height: yLayout.gap)
+            let pattern = TilePattern(size: tileSize, spacing: spacing)
+            guard pattern.isValid else {
+                commands.append(.image(cropped, dst))
+                return
+            }
+            let tileRect = CGRect(
+                x: xLayout.origin,
+                y: yLayout.origin,
+                width: xLayout.span,
+                height: yLayout.span
+            )
+            commands.append(.clip(dst, radii: .zero))
+            commands.append(.tile(cropped, tileRect, pattern: pattern))
+            commands.append(.restore)
+            return
+        }
+
+        // Gradient fallback: emit each tile slot directly inside the edge clip.
+        let maxTilesPerAxis = 256
+        guard xLayout.count <= maxTilesPerAxis, yLayout.count <= maxTilesPerAxis else {
+            draw(from: src, into: dst, commands: &commands)
+            return
+        }
+        commands.append(.clip(dst, radii: .zero))
+        for row in 0..<yLayout.count {
+            let y = yLayout.origin + Double(row) * (yLayout.tileSize + yLayout.gap)
+            for col in 0..<xLayout.count {
+                let x = xLayout.origin + Double(col) * (xLayout.tileSize + xLayout.gap)
+                draw(
+                    from: src,
+                    into: CGRect(x: x, y: y, width: xLayout.tileSize, height: yLayout.tileSize),
+                    commands: &commands
+                )
+            }
+        }
+        commands.append(.restore)
+    }
+
+    private func crop(_ image: CGImage, to rect: CGRect) -> CGImage? {
+        let clamped = rect.integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard !clamped.isNull, clamped.width >= 1, clamped.height >= 1 else { return nil }
+        return image.cropping(to: clamped)
+    }
+
+    private struct AxisTiling {
+        let origin: Double
+        let tileSize: Double
+        let gap: Double
+        let count: Int
+        var span: Double {
+            count <= 0 ? 0 : Double(count) * tileSize + Double(max(0, count - 1)) * gap
+        }
+    }
+
+    private static func tileAxis(
+        mode: BorderImageRepeat.Mode,
+        start: Double,
+        extent: Double,
+        tile: Double
+    ) -> AxisTiling {
+        guard tile > 0, extent > 0 else {
+            return AxisTiling(origin: start, tileSize: extent, gap: 0, count: 1)
+        }
+        let ratio = extent / tile
+        guard ratio.isFinite, ratio >= 0 else {
+            return AxisTiling(origin: start, tileSize: extent, gap: 0, count: 1)
+        }
+        let safeMax = Double(Int32.max / 2)
+        switch mode {
+        case .stretch:
+            return AxisTiling(origin: start, tileSize: extent, gap: 0, count: 1)
+        case .round:
+            let count = max(1, Int(min(ratio.rounded(), safeMax)))
+            return AxisTiling(origin: start, tileSize: extent / Double(count), gap: 0, count: count)
+        case .repeat:
+            let clamped = min(floor(ratio), safeMax)
+            let remainder = extent - clamped * tile
+            let count = max(1, Int(clamped) + (remainder > 0 ? 2 : 0))
+            let origin = remainder > 0 ? start + (remainder - tile) / 2 : start
+            return AxisTiling(origin: origin, tileSize: tile, gap: 0, count: count)
+        case .space:
+            let count = Int(min(floor(ratio), safeMax))
+            guard count >= 1 else {
+                return AxisTiling(origin: start + (extent - tile) / 2, tileSize: tile, gap: 0, count: 1)
+            }
+            let gap = (extent - Double(count) * tile) / Double(count + 1)
+            return AxisTiling(origin: start + gap, tileSize: tile, gap: gap, count: count)
+        }
     }
 }
 

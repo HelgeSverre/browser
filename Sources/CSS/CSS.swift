@@ -2219,7 +2219,9 @@ private let tableQuirksResetDeclarations: [Declaration] =
         "white-space-collapse", "text-wrap-mode", "text-wrap-style", "text-align",
     ] + CSSFontVariant.longhands).map { Declaration(name: $0, value: "initial", important: false) }
 
-private let imageProperties = ["background-image", "mask-image", "list-style-image", "content"]
+private let imageProperties = [
+    "background-image", "border-image-source", "mask-image", "list-style-image", "content",
+]
 
 private func presentationDeclarations(_ node: Node) -> [Declaration] {
     switch node.namespace {
