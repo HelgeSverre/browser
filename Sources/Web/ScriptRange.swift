@@ -75,6 +75,13 @@ final class RangeInterfaces {
     let staticRange: JSObject
     let range: JSObject
 
+    static func requireAbstractRange(_ value: JSValue?) throws -> JSObject {
+        guard case .object(let object) = value, object.hostState is RangeBox else {
+            throw JSError.type("Expected an AbstractRange")
+        }
+        return object
+    }
+
     init(_ bridge: ScriptBridge) {
         let context = bridge.context
 
