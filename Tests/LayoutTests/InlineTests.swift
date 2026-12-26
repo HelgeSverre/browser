@@ -2122,4 +2122,104 @@ struct InlineTests {
         #expect(itemFirst.color == Color(1, 0, 0, 1) && itemFirst.size == 20)
         #expect(listItem.runs.contains { $0.text == "tem" && $0.color == Color(0, 0, 0, 1) && $0.size == 12 })
     }
+
+    @Test("initial-letter sizes drop, sunken/raised, and raise caps and wraps lines per sink count")
+    func initialLetterDropCapSizingAndFloatPlacement() throws {
+        func renderDropCap(
+            _ html: String,
+            css: String,
+            width: Double = 240
+        ) -> [(text: String, size: Double, x: Double, y: Double)] {
+            let document = HTMLParser.parse(html)
+            let engine = LayoutEngine(
+                document,
+                css: "body { margin: 0; }\n" + css,
+                viewport: CGSize(width: width, height: 300),
+                images: [:],
+                fonts: [:]
+            )
+            let result = engine.paint(scroll: 0)
+            return result.displayList.commands.compactMap { command in
+                guard case .text(let text, let font, _, let origin, _) = command else { return nil }
+                return (text, Double(CTFontGetSize(font)), Double(origin.x), Double(origin.y))
+            }
+        }
+
+        let baseCSS = "p { margin: 0; font: 12px/16px Menlo; color: rgb(0, 0, 0); }"
+        let text = "Alpha<br>Beta<br>Gamma<br>Delta"
+
+        // 1. initial-letter: 3 (drop cap: size=3, sink=3)
+        let drop = renderDropCap(
+            "<p>\(text)</p>",
+            css: baseCSS + " p::first-letter { initial-letter: 3; }"
+        )
+        let dropCap = try #require(drop.first { $0.text == "A" })
+        #expect(dropCap.size > 40)
+        let dropLpha = try #require(drop.first { $0.text == "lpha" })
+        let dropBeta = try #require(drop.first { $0.text == "Beta" })
+        let dropGamma = try #require(drop.first { $0.text == "Gamma" })
+        let dropDelta = try #require(drop.first { $0.text == "Delta" })
+        // Lines 1–3 are indented right of the drop cap; line 4 wraps back to x == 0.
+        #expect(dropLpha.x > 10)
+        #expect(dropBeta.x == dropLpha.x)
+        #expect(dropGamma.x == dropLpha.x)
+        #expect(dropDelta.x == 0)
+        // Drop cap baseline aligns with line 3's baseline.
+        #expect(abs(dropCap.y - dropGamma.y) < 0.5)
+
+        // 2. initial-letter: 3 2 (raised/dropped: size=3, sink=2)
+        let sunken = renderDropCap(
+            "<p>\(text)</p>",
+            css: baseCSS + " p::first-letter { initial-letter: 3 2; }"
+        )
+        let sunkCap = try #require(sunken.first { $0.text == "A" })
+        #expect(abs(sunkCap.size - dropCap.size) < 0.1)
+        let sunkLpha = try #require(sunken.first { $0.text == "lpha" })
+        let sunkBeta = try #require(sunken.first { $0.text == "Beta" })
+        let sunkGamma = try #require(sunken.first { $0.text == "Gamma" })
+        // Lines 1–2 are indented; line 3 wraps back to x == 0.
+        #expect(sunkLpha.x > 10)
+        #expect(sunkBeta.x == sunkLpha.x)
+        #expect(sunkGamma.x == 0)
+        #expect(abs(sunkCap.y - sunkBeta.y) < 0.5)
+        // Line 1 is shifted down by (3 - 2) * lineHeight = 16px to make room for the raised cap.
+        #expect(abs((sunkLpha.y - dropLpha.y) - 16) < 0.5)
+
+        // 3. initial-letter: 3 raise (size=3, sink=1)
+        let raised = renderDropCap(
+            "<p>\(text)</p>",
+            css: baseCSS + " p::first-letter { initial-letter: 3 raise; }"
+        )
+        let raiseCap = try #require(raised.first { $0.text == "A" })
+        let raiseLpha = try #require(raised.first { $0.text == "lpha" })
+        let raiseBeta = try #require(raised.first { $0.text == "Beta" })
+        #expect(abs(raiseCap.size - dropCap.size) < 0.1)
+        #expect(raiseLpha.x > 10)
+        #expect(raiseBeta.x == 0)
+        #expect(abs(raiseCap.y - raiseLpha.y) < 0.5)
+        #expect(abs((raiseLpha.y - dropLpha.y) - 32) < 0.5)
+
+        // 4. initial-letter: normal and invalid initial-letter: 0 are no-ops.
+        for value in ["normal", "0", "-2", "2 invalid"] {
+            let noop = renderDropCap(
+                "<p>\(text)</p>",
+                css: baseCSS + " p::first-letter { initial-letter: \(value); }"
+            )
+            #expect(noop.allSatisfy { $0.size == 12 }, "\(value)")
+            let a = try #require(noop.first { $0.text == "A" })
+            let lpha = try #require(noop.first { $0.text == "lpha" })
+            let beta = try #require(noop.first { $0.text == "Beta" })
+            #expect(a.x == 0 && lpha.y == a.y && beta.x == 0, "\(value)")
+        }
+
+        // 5. Parser checks for drop keyword and align values.
+        #expect(FirstLetterStyle.InitialLetter.parse("3 drop") == .init(size: 3, sink: 3))
+        #expect(FirstLetterStyle.InitialLetter.parse("2.5") == .init(size: 2.5, sink: 2))
+        #expect(FirstLetterStyle.InitialLetter.parse("3 raise") == .init(size: 3, sink: 1))
+        #expect(FirstLetterStyle.InitialLetter.parse("0") == nil)
+        #expect(FirstLetterStyle.InitialLetter.parse("3 0") == nil)
+        #expect(FirstLetterStyle.InitialLetter.parse("3 2 extra") == nil)
+        #expect(FirstLetterStyle.InitialLetter.parseAlign("border-box") == .borderBox)
+        #expect(FirstLetterStyle.InitialLetter.parseAlign("leading ideographic") == .ideographic)
+    }
 }

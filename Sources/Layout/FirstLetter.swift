@@ -33,6 +33,8 @@ struct FirstLetterStyle {
         "box-decoration-break", "box-shadow",
         // Float & clear (CSS Pseudo-Elements 4 §2.2: `float` turns ::first-letter into a drop cap)
         "float", "clear",
+        // Initial letter (CSS Inline 3 §3)
+        "initial-letter", "initial-letter-align",
         // Text & inline spacing properties
         "letter-spacing", "line-height", "paint-order", "text-decoration-color",
         "text-decoration-line", "text-decoration-skip-ink", "text-decoration-style",
@@ -51,6 +53,57 @@ struct FirstLetterStyle {
         case split(prefix: String, remainder: String)
     }
 
+    /// CSS Inline 3 §3.1: `normal | <number [1,∞]> [<integer [1,∞]> | drop | raise]?`.
+    struct InitialLetter: Equatable, Sendable {
+        enum Align: String, Equatable, Sendable {
+            case borderBox = "border-box"
+            case alphabetic
+            case ideographic
+            case hanging
+        }
+
+        let size: Double
+        let sink: Int
+
+        static func parse(_ raw: String?) -> InitialLetter? {
+            guard let raw else { return nil }
+            let tokens = splitWhitespace(raw.lowercased())
+            guard !tokens.isEmpty, tokens != ["normal"], tokens.count <= 2 else { return nil }
+            guard let size = Double(tokens[0]), size.isFinite, size >= 1 else { return nil }
+            let sink: Int
+            if tokens.count == 2 {
+                switch tokens[1] {
+                case "drop":
+                    sink = max(1, Int(floor(size)))
+                case "raise":
+                    sink = 1
+                default:
+                    var bytes = tokens[1].utf8[...]
+                    if bytes.first == 0x2B { bytes = bytes.dropFirst() }
+                    guard !bytes.isEmpty, bytes.allSatisfy({ (0x30...0x39).contains($0) }),
+                        let parsed = Int(String(decoding: bytes, as: UTF8.self)), parsed >= 1
+                    else { return nil }
+                    sink = parsed
+                }
+            } else {
+                sink = max(1, Int(floor(size)))
+            }
+            return InitialLetter(size: size, sink: sink)
+        }
+
+        static func parseAlign(_ raw: String?) -> Align {
+            guard let raw else { return .alphabetic }
+            var tokens = splitWhitespace(raw.lowercased())
+            guard !tokens.isEmpty else { return .alphabetic }
+            if tokens.count == 1, tokens[0] == "border-box" { return .borderBox }
+            if tokens.count == 2, tokens[0] == "leading" { tokens.removeFirst() }
+            guard tokens.count == 1, let align = Align(rawValue: tokens[0]), align != .borderBox else {
+                return .alphabetic
+            }
+            return align
+        }
+    }
+
     let declarations: [String: String]
 
     var floatSide: String? {
@@ -64,6 +117,16 @@ struct FirstLetterStyle {
     }
 
     var isFloat: Bool { floatSide != nil }
+
+    var initialLetter: InitialLetter? {
+        InitialLetter.parse(declarations["initial-letter"])
+    }
+
+    var initialLetterAlign: InitialLetter.Align {
+        InitialLetter.parseAlign(declarations["initial-letter-align"])
+    }
+
+    var isDropCap: Bool { isFloat || initialLetter != nil }
 
     private init(declarations: [String: String]) {
         self.declarations = declarations
@@ -285,10 +348,10 @@ struct FirstLetterStyle {
         }
         for (property, value) in declarations {
             // CSS Pseudo-Elements 4 §2.2: vertical-align only applies when float is none.
-            if property == "vertical-align", isFloat { continue }
+            if property == "vertical-align", isDropCap { continue }
             merged[property] = value
         }
-        if isFloat {
+        if isDropCap {
             merged["display"] = "block"
         } else {
             merged["display"] = "inline"
@@ -296,12 +359,28 @@ struct FirstLetterStyle {
         if declarations["font-size"] != nil || firstLine?.declarations["font-size"] != nil {
             merged = engine.resolvedFontSize(in: merged, parent: parent)
         }
-        return Box(
+        let base = Box(
             node: textBox.node,
             style: merged,
             parent: parent,
             engine: engine
         )
+        if let spec = initialLetter {
+            let baseSize = base.fontSize > 0 ? base.fontSize : container.fontSize
+            let baseCap = base.capHeight
+            let capRatio = baseCap > 0 ? (baseCap / baseSize) : 0.72
+            let containerCap = container.capHeight > 0 ? container.capHeight : container.fontSize * 0.72
+            let targetCap = (spec.size - 1) * container.lineHeight + containerCap
+            let scaledSize = targetCap / capRatio
+            merged["font-size"] = "\(scaledSize)px"
+            return Box(
+                node: textBox.node,
+                style: merged,
+                parent: parent,
+                engine: engine
+            )
+        }
+        return base
     }
 
     private static func isCollapsibleASCIIWhitespace(_ byte: UInt8) -> Bool {
