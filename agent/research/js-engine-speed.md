@@ -668,7 +668,7 @@ After the review of steps 5 to 10:
 | `delete` of an optional chain | `delete o?.a` and `delete o?.a?.b` delete, and give `true` without an object. The evaluator does the same | Both engines evaluated the chain and gave `true`. |
 | A member of `null` or `undefined` | The TypeError does not convert a key that is an object to name it | The conversion ran `toString` of a script before the error. |
 | A function in a block | Declares no variable of the function if a `let`, `const` or `class` of a block around it has its name, also where that declaration follows. The parser takes the variable back (`BlockState.hoistedFunctions`). It does declare one beside a catch parameter that is a plain name | The variable took the place of the later declaration in the record, as a binding with a value that can be assigned. |
-| Not changed | A function declared in a `case` of a `switch` declares a variable of the function, which never gets the function. Both engines and the tree before #1658 do this | The rule assigns it when the declaration is reached, which blocks do at their start. It needs its own change in the parser and both engines. |
+| A function in a clause of a `switch` | The variable of the function with its name gets the function when the declaration is reached (`hoistIfDeclaration`, and `executeHoisting` in the evaluator). A block still does this at its start | The variable stayed `undefined` in both engines, and in the tree before #1658. |
 
 Kernels of step 10, best of five runs, million cycles (million instructions):
 

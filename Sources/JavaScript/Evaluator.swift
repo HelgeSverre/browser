@@ -451,16 +451,43 @@ extension JSInterpreter {
     private func blockScope(_ block: JSBlockNode, parent scope: JSScope) throws -> JSScope {
         let inner = lexicalScope(block.declarations, in: scope)
         for node in block.declarations.functions where node.hoistsToVarScope {
-            // Annex B.3.3: the function also becomes the value of the enclosing `var`.
-            guard let name = node.name, let value = inner.bindings[name]?.value else { continue }
-            let variables = varScope(of: scope)
-            if let object = variables.object {
-                _ = try set(object, name, value, receiver: .object(object))
-            } else {
-                variables.declare(name, value)
-            }
+            try hoist(node, from: inner, parent: scope)
         }
         return inner
+    }
+
+    /// Annex B.3.3: a function of a block also becomes the value of the enclosing `var`.
+    private func hoist(_ node: JSFunctionNode, from inner: JSScope, parent scope: JSScope) throws {
+        guard let name = node.name, let value = inner.bindings[name]?.value else { return }
+        let variables = varScope(of: scope)
+        if let object = variables.object {
+            _ = try set(object, name, value, receiver: .object(object))
+        } else {
+            variables.declare(name, value)
+        }
+    }
+
+    /// Runs the statements of a clause of a `switch` in which a function declares a variable too. The
+    /// variable gets the function when its declaration is reached.
+    private func executeHoisting(_ statements: [JSStatement], in inner: JSScope, parent scope: JSScope) throws
+        -> JSCompletion
+    {
+        var value: JSValue?
+        for statement in statements {
+            var declaration = statement
+            while case .located(_, let body) = declaration { declaration = body }
+            if case .function(let node) = declaration, node.hoistsToVarScope {
+                try hoist(node, from: inner, parent: scope)
+                continue
+            }
+            switch try execute(statement, in: inner) {
+            case .normal(let result): value = result ?? value
+            case .breakTo(let label, let result): return .breakTo(label, result ?? value)
+            case .continueTo(let label, let result): return .continueTo(label, result ?? value)
+            case .returned(let result): return .returned(result)
+            }
+        }
+        return .normal(value)
     }
 
     @inline(__always)
@@ -995,8 +1022,13 @@ extension JSInterpreter {
         }
         guard let start else { return .normal(.undefined) }
         var value: JSValue = .undefined
+        let hoists = declarations.functions.contains(where: \.hoistsToVarScope)
         for clause in cases[start...] {
-            switch try executeStatements(clause.body, in: inner) {
+            let completion =
+                hoists
+                ? try executeHoisting(clause.body, in: inner, parent: scope)
+                : try executeStatements(clause.body, in: inner)
+            switch completion {
             case .normal(let result): value = result ?? value
             case .breakTo(let label, let result):
                 return label == nil ? .normal(result ?? value) : .breakTo(label, result ?? value)

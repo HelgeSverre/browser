@@ -425,16 +425,36 @@ struct JSBytecodeCompiler {
             let register = resolve(name)?.register ?? register()
             assembler.emit(.newFunction, .register(register), .function(function))
             initialize(name, register)
-            guard hoisting, function.hoistsToVarScope else { continue }
-            guard let variable = scopes[variableScope][JSString(name)] else {
-                throw Failure.unsupportedSyntax
-            }
-            if let target = variable.register {
-                move(register, into: target)
-            } else {
-                assembler.emit(.hoistFunction, .name(JSString(name), name.packedASCII), .register(register))
-            }
+            if hoisting, function.hoistsToVarScope { try hoist(name, from: register) }
         }
+    }
+
+    /// Gives the variable of the function the value that a function of a block has in a register.
+    private mutating func hoist(_ name: String, from register: Int) throws {
+        guard let variable = scopes[variableScope][JSString(name)] else { throw Failure.unsupportedSyntax }
+        if let target = variable.register {
+            move(register, into: target)
+        } else {
+            assembler.emit(.hoistFunction, .name(JSString(name), name.packedASCII), .register(register))
+        }
+    }
+
+    /// A function declared in a clause of a `switch` also becomes the value of the variable with its name
+    /// when its declaration is reached.
+    private mutating func hoistIfDeclaration(_ statement: JSStatement) throws {
+        var statement = statement
+        while case .located(_, let body) = statement { statement = body }
+        guard case .function(let node) = statement, node.hoistsToVarScope else { return }
+        let name = node.declarationName
+        let firstTemporary = nextRegister
+        defer { nextRegister = firstTemporary }
+        var source = resolve(name)?.register
+        if source == nil {
+            let value = register()
+            assembler.emit(.getVariable, .register(value), variable(name))
+            source = value
+        }
+        if let source { try hoist(name, from: source) }
     }
 
     /// The name in the innermost scope that has it, or nil for one from outside of the function.
@@ -1025,7 +1045,12 @@ struct JSBytecodeCompiler {
             }
             for (index, clause) in cases.enumerated() {
                 compiler.assembler.bind(clauses[index])
-                try compiler.apart { for statement in clause.body { try $0.statement(statement) } }
+                try compiler.apart {
+                    for statement in clause.body {
+                        try $0.statement(statement)
+                        try $0.hoistIfDeclaration(statement)
+                    }
+                }
             }
             compiler.enclosures.removeLast()
             compiler.assembler.bind(end)

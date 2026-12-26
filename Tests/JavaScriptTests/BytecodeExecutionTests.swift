@@ -1113,6 +1113,19 @@ struct BytecodeExecutionTests {
             // It does declare one beside a catch parameter that is a plain name.
             ("try { throw 1; } catch (e) { { function e() {} } } return typeof e;", "function"),
             ("try { throw 1; } catch ({e}) { { function e() {} } } return typeof e;", "undefined"),
+            // A function in a clause of a switch gives the variable its value where it is declared.
+            (
+                "var r = typeof f; switch (1) { case 0: function f() {} case 1: r += typeof f; break; } return r + typeof f;",
+                "undefinedfunctionundefined"
+            ),
+            (
+                "const k = []; for (var i = 0; i < 2; i++) { k.push(typeof b); switch (2) { default: function b() {} } } return k + typeof b;",
+                "undefined,functionfunction"
+            ),
+            (
+                "switch (0) { case 0: break; function f() {} } switch (0) { case 0: function g() {} } return typeof f + typeof g;",
+                "undefinedfunction"
+            ),
             // The length of an array hides the same name of the objects behind it.
             (
                 "const k = []; for (const n in Object.setPrototypeOf([], {length: 1, d: 1})) k.push(n); for (const n in Object.setPrototypeOf({e: 1}, Object.setPrototypeOf([], {length: 1, d: 1}))) k.push(n); return k.join();",
