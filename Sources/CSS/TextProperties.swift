@@ -46,6 +46,12 @@ extension CSSPropertyValue {
             }
             guard let vertical else { return nil }
             return "\(vertical) \(horizontal ?? "right")"
+        case "text-emphasis-skip":
+            if tokens == ["none"] { return "none" }
+            guard !tokens.isEmpty, Set(tokens).count == tokens.count,
+                tokens.allSatisfy(emphasisSkipValues.contains)
+            else { return nil }
+            return emphasisSkipValues.filter(tokens.contains).joined(separator: " ")
         case "text-decoration-line":
             if tokens == ["none"] { return "none" }
             guard !tokens.isEmpty, Set(tokens).count == tokens.count,
@@ -288,6 +294,8 @@ let textDecorationLonghands = [
 ]
 
 let textEmphasisLonghands = ["text-emphasis-style", "text-emphasis-color"]
+
+private let emphasisSkipValues = ["spaces", "punctuation", "symbols", "narrow"]
 
 let textBoxLonghands = ["text-box-trim", "text-box-edge"]
 

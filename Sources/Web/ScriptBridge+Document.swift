@@ -520,6 +520,29 @@ extension ScriptBridge {
                 object.hostState = ScriptCaretPosition(node: hit.node, offset: hit.offset, rect: hit.rect)
                 return .object(object)
             }
+
+            prototype.method("caretRangeFromPoint", length: 2) { [weak self] receiver, arguments in
+                guard let self else { return .null }
+                let scope = try scopeRoot(from: receiver)
+                guard arguments.count >= 2 else {
+                    throw JSError.type("caretRangeFromPoint requires x and y coordinates")
+                }
+                let x = try context.number(arguments[0])
+                let y = try context.number(arguments[1])
+                guard scope.root(composed: true) === document, let geometry = clientGeometry,
+                    let hit = geometry.caretPosition(at: CGPoint(x: x, y: y), in: document)
+                else {
+                    return .null
+                }
+                let range = DOMRange(document: document)
+                do {
+                    try range.setStart(hit.node, hit.offset)
+                    range.collapse(toStart: true)
+                } catch {
+                    return .null
+                }
+                return ranges.wrap(range, in: context)
+            }
         }
     }
 

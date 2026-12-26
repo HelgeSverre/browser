@@ -1153,6 +1153,105 @@ import Testing
         #expect(ltr.matches(autoEmpty))
         #expect(rtl.matches(shadowChild))
         #expect(!ElementSelector(":dir(unknown)").matches(html))
+
+        // HTML §2.6.8: dir="auto" inspects controlValue for <textarea> and
+        // auto-capable <input> types (text, search, tel, url, email).
+        let inputRTL = Node(
+            tag: "input",
+            attributes: ["dir": "auto", "value": "123 \u{05E9}\u{05DC}\u{05D5}\u{05DD}"]
+        )
+        let inputSearchRTL = Node(
+            tag: "input",
+            attributes: [
+                "dir": "auto", "type": "search", "value": "\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}",
+            ]
+        )
+        let inputTelRTL = Node(
+            tag: "input",
+            attributes: ["dir": "auto", "type": "tel", "value": "\u{05E9}\u{05DC}\u{05D5}\u{05DD}"]
+        )
+        let inputTelDefault = Node(
+            tag: "input",
+            attributes: ["type": "tel", "value": "\u{05E9}\u{05DC}\u{05D5}\u{05DD}"]
+        )
+        let inputURLLTR = Node(
+            tag: "input",
+            attributes: [
+                "dir": "auto", "type": "url",
+                "value": "https://example.test/\u{05E9}\u{05DC}\u{05D5}\u{05DD}",
+            ]
+        )
+        let inputEmailRTL = Node(
+            tag: "input",
+            attributes: ["dir": "auto", "type": "email", "value": "\u{05D0}@example.test"]
+        )
+        let inputPassword = Node(
+            tag: "input",
+            attributes: ["dir": "auto", "type": "password", "value": "\u{05E9}\u{05DC}\u{05D5}\u{05DD}"]
+        )
+        let inputEmpty = Node(tag: "input", attributes: ["dir": "auto", "type": "text", "value": ""])
+        let inputExplicitLTR = Node(
+            tag: "input",
+            attributes: ["dir": "ltr", "value": "\u{05E9}\u{05DC}\u{05D5}\u{05DD}"]
+        )
+        let inputIsolated = Node(
+            tag: "input",
+            attributes: [
+                "dir": "auto", "type": "text",
+                "value": "\u{2066}\u{05E9}\u{05DC}\u{05D5}\u{05DD}\u{2069} abc",
+            ]
+        )
+
+        let textarea = Node(tag: "textarea", attributes: ["dir": "auto"])
+        textarea.append(Node(tag: "#text", data: "\u{05E9}\u{05DC}\u{05D5}\u{05DD}"))
+        let textareaEmpty = Node(tag: "textarea", attributes: ["dir": "auto"])
+        let bdiParent = Node(tag: "div", attributes: ["dir": "auto"])
+        let bdiChild = Node(tag: "bdi")
+        bdiChild.append(Node(tag: "#text", data: "\u{05E9}\u{05DC}\u{05D5}\u{05DD}"))
+        bdiParent.append(bdiChild)
+        bdiParent.append(Node(tag: "#text", data: "hello"))
+
+        for node in [
+            inputRTL, inputSearchRTL, inputTelRTL, inputTelDefault, inputURLLTR, inputEmailRTL,
+            inputPassword, inputEmpty, inputExplicitLTR, inputIsolated, textarea, textareaEmpty,
+            bdiParent,
+        ] {
+            html.append(node)
+        }
+
+        #expect(rtl.matches(inputRTL))
+        #expect(rtl.matches(inputSearchRTL))
+        #expect(rtl.matches(inputTelRTL))
+        #expect(ltr.matches(inputTelDefault))
+        #expect(ltr.matches(inputURLLTR))
+        #expect(rtl.matches(inputEmailRTL))
+        #expect(ltr.matches(inputPassword))
+        #expect(ltr.matches(inputEmpty))
+        #expect(ltr.matches(inputExplicitLTR))
+        #expect(ltr.matches(inputIsolated))
+        #expect(ltr.matches(bdiParent))
+        #expect(rtl.matches(bdiChild))
+
+        #expect(rtl.matches(textarea))
+        #expect(ltr.matches(textareaEmpty))
+
+        // Live controlValue mutation updates :dir() matching without touching child text nodes.
+        textarea.setControlValue("hello world")
+        #expect(ltr.matches(textarea))
+        #expect(!rtl.matches(textarea))
+        inputRTL.setControlValue("updated")
+        #expect(ltr.matches(inputRTL))
+        #expect(!rtl.matches(inputRTL))
+        textareaEmpty.setControlValue("123 \u{0645}\u{0631}\u{062D}\u{0628}\u{0627}")
+        #expect(rtl.matches(textareaEmpty))
+        #expect(!ltr.matches(textareaEmpty))
+
+        // Verify :dir() registers .controlValue dependency for live style invalidation.
+        let dirSheet = StyleSheet(":dir(rtl) { color: red; }", viewportWidth: 800)
+        #expect(dirSheet.userActions.contains(.controlValue))
+        #expect(dirSheet.attributeSelectorNames.contains("dir"))
+        #expect(dirSheet.attributeSelectorNames.contains("type"))
+        #expect(dirSheet.attributeSelectorNames.contains("value"))
     }
 
     @Test func langMatchesInheritedAndSubtaggedLanguageRanges() throws {

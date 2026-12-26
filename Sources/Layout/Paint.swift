@@ -1237,7 +1237,8 @@ private final class PaintPass {
                         from: filterStart,
                         clippedTo: innerClip,
                         in3DContext: false,
-                        recording: recording
+                        recording: recording,
+                        referenceBounds: frame.bounds
                     )
                     result.displayList.commands.append(.restore)
                     var outerEffects = effects
@@ -1269,7 +1270,8 @@ private final class PaintPass {
                     from: start,
                     clippedTo: inTransform ? .infinite : canvas,
                     in3DContext: in3DContext,
-                    recording: recording
+                    recording: recording,
+                    referenceBounds: frame.bounds
                 )
             }
         } else if clipsDirectly {
@@ -1316,7 +1318,8 @@ private final class PaintPass {
 
     private func hasInlineContent(_ box: Box) -> Bool {
         !box.lines.isEmpty || !box.interactionFragments.isEmpty || box.isReplaced || box.select != nil
-            || box.usesNativeRange || box.isFileInput || inlineLayers[ObjectIdentifier(box.node)] != nil
+            || box.usesNativeRange || box.isFileInput || box.usesNativeColor
+            || inlineLayers[ObjectIdentifier(box.node)] != nil
     }
 
     private func childContext(
@@ -1787,6 +1790,12 @@ private final class PaintPass {
         }
         if box.usesNativeMeter, !target.isHidden, target.bounds.intersects(target.viewport) {
             box.paintMeter(in: target.space.snapped(target.content), commands: &result.displayList.commands)
+        }
+        if box.usesNativeColor, !target.isHidden, target.bounds.intersects(target.viewport) {
+            box.paintColorInput(
+                in: target.space.snapped(target.content),
+                commands: &result.displayList.commands
+            )
         }
         if let field = box.textGeometry, !target.isHidden {
             paintTextControl(field, in: target)
@@ -2409,9 +2418,11 @@ extension Array where Element == DrawCommand {
         from start: Int,
         clippedTo clip: CGRect = .infinite,
         in3DContext: Bool = false,
-        recording: ScrollSnapshot.Recording? = nil
+        recording: ScrollSnapshot.Recording? = nil,
+        referenceBounds: CGRect? = nil
     ) {
-        guard start < count || effects.backdrop != nil else { return }
+        let generatesPixels = effects.generatesPixelsWithoutInput
+        guard start < count || effects.backdrop != nil || generatesPixels else { return }
         guard !effects.isAlwaysTransparent else {
             removeSubrange(start...)
             return
@@ -2423,7 +2434,10 @@ extension Array where Element == DrawCommand {
         effects.hasDescendantTransformEffect = hasDescendantTransform
         effects.readsBackdrop = effects.readsBackdrop(under: contents)
         let hasLiveTransform = effects.transformEffect != nil || hasDescendantTransform
-        guard var bounds = effects.paintBounds(of: contents) else {
+        guard
+            var bounds = effects.paintBounds(of: contents)
+                ?? (generatesPixels ? referenceBounds : nil)
+        else {
             if hasLiveTransform {
                 append(.group(bounds: .null, effects: effects, commands: contents))
             }

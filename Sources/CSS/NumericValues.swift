@@ -310,7 +310,7 @@ enum CSSPropertyValue {
             return serializedCSSString(string.value)
         case "text-decoration", "text-decoration-line", "text-decoration-style",
             "text-decoration-thickness", "text-decoration-skip-ink",
-            "text-emphasis", "text-emphasis-style", "text-emphasis-position",
+            "text-emphasis", "text-emphasis-style", "text-emphasis-position", "text-emphasis-skip",
             "text-box", "text-box-trim", "text-box-edge",
             "text-align", "text-align-last",
             "text-justify", "text-indent", "text-transform",
@@ -628,6 +628,8 @@ enum CSSPropertyValue {
             return keyword(input, in: ["auto", "smooth"])
         case "scrollbar-width":
             return keyword(input, in: ["auto", "thin", "none"])
+        case "scrollbar-color":
+            return normalizedScrollbarColor(input)
         case "scrollbar-gutter":
             return normalizedScrollbarGutter(input)
         case let property where ScrollProperty.applies(to: property):
@@ -655,7 +657,7 @@ enum CSSPropertyValue {
         "overflow-wrap", "word-break", "line-break", "hyphens", "hyphenate-character",
         "hyphenate-limit-chars",
         "text-decoration-line", "text-decoration-style", "text-decoration-thickness",
-        "text-emphasis-style", "text-emphasis-position",
+        "text-emphasis-style", "text-emphasis-position", "text-emphasis-skip",
         "text-align",
         "text-align-last", "text-justify", "text-indent", "text-transform",
         "-webkit-line-clamp", "-webkit-box-orient", "-webkit-box-pack", "-webkit-box-align",
@@ -737,6 +739,18 @@ enum CSSPropertyValue {
             }
         }
         return tokens.joined(separator: " ")
+    }
+
+    private static func normalizedScrollbarColor(_ input: String) -> String? {
+        let tokens = CSSComponentScanner.splitTopLevelWhitespace(input)
+        if tokens.count == 1, tokens[0].asciiLowercased == "auto" {
+            return "auto"
+        }
+        guard tokens.count == 2,
+            let thumb = serializedSpecifiedCSSColor(tokens[0]),
+            let track = serializedSpecifiedCSSColor(tokens[1])
+        else { return nil }
+        return "\(thumb) \(track)"
     }
 
     private static func normalizedScrollbarGutter(_ input: String) -> String? {

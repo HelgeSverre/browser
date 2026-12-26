@@ -344,4 +344,168 @@ struct ScrollbarGutterTests {
             ).isEmpty
         )
     }
+
+    @Test(
+        "applies scrollbar-color thumb and track colors including currentcolor, light-dark, and system colors"
+    )
+    func scrollbarColorPainting() throws {
+        let html = """
+            <div id="custom-classic"><div class="wide-tall"></div></div>
+            <div id="custom-overlay"><div class="tall"></div></div>
+            <div id="transparent-track"><div class="tall"></div></div>
+            <div id="parent-current"><div id="child-current"><div class="tall"></div></div></div>
+            <div id="scheme-light"><div class="tall"></div></div>
+            <div id="scheme-dark"><div class="tall"></div></div>
+            <div id="system-light"><div class="tall"></div></div>
+            <div id="system-dark"><div class="tall"></div></div>
+            <div id="auto-override"><div class="tall"></div></div>
+            """
+        let css = """
+            body { margin: 0 }
+            #custom-classic, #custom-overlay, #transparent-track, #child-current,
+            #scheme-light, #scheme-dark, #system-light, #system-dark, #auto-override {
+              width: 200px;
+              height: 100px;
+              overflow-y: auto;
+            }
+            #custom-classic { overflow: auto; scrollbar-color: rgb(255, 0, 0) rgb(0, 0, 255); }
+            #custom-overlay { scrollbar-color: rgb(0, 128, 0) rgb(255, 255, 0); }
+            #transparent-track { scrollbar-color: rgb(200, 100, 50) transparent; }
+            #parent-current { color: rgb(255, 0, 0); scrollbar-color: currentcolor rgb(10, 20, 30); }
+            #child-current { color: rgb(0, 200, 0); }
+            #scheme-light {
+              color-scheme: light;
+              scrollbar-color: light-dark(rgb(10, 20, 30), rgb(210, 220, 230)) light-dark(rgb(240, 240, 240), rgb(20, 20, 20));
+            }
+            #scheme-dark {
+              color-scheme: dark;
+              scrollbar-color: light-dark(rgb(10, 20, 30), rgb(210, 220, 230)) light-dark(rgb(240, 240, 240), rgb(20, 20, 20));
+            }
+            #system-light { color-scheme: light; scrollbar-color: CanvasText Canvas; }
+            #system-dark { color-scheme: dark; scrollbar-color: CanvasText Canvas; }
+            #auto-override { scrollbar-color: auto; }
+            .wide-tall { width: 320px; height: 240px }
+            .tall { height: 240px }
+            """
+        let (_, classic) = makeLayout(html, css: css, scrollbarStyle: .classic)
+        let (_, overlay) = makeLayout(html, css: css, scrollbarStyle: .overlay)
+        let port = CGRect(x: 0, y: 0, width: 200, height: 100)
+
+        func approx(_ a: Color, _ b: Color) -> Bool {
+            abs(a.x - b.x) < 0.01 && abs(a.y - b.y) < 0.01 && abs(a.z - b.z) < 0.01 && abs(a.w - b.w) < 0.01
+        }
+
+        // Classic mode paints both tracks, corner, and both thumbs with custom colors.
+        let classicFills = fills(
+            in: Scrollbar.drawCommands(
+                for: try box(id: "custom-classic", in: classic),
+                in: port,
+                style: .classic,
+                scale: 1
+            )
+        )
+        #expect(classicFills.count == 5)
+        let red = Color(1, 0, 0, 1)
+        let blue = Color(0, 0, 1, 1)
+        #expect(approx(classicFills[0].color, blue))
+        #expect(approx(classicFills[1].color, blue))
+        #expect(approx(classicFills[2].color, blue))
+        #expect(approx(classicFills[3].color, red))
+        #expect(approx(classicFills[4].color, red))
+
+        // Overlay mode also respects explicit scrollbar-color for both track and thumb.
+        let overlayFills = fills(
+            in: Scrollbar.drawCommands(
+                for: try box(id: "custom-overlay", in: overlay),
+                in: port,
+                style: .overlay,
+                scale: 1
+            )
+        )
+        #expect(overlayFills.count == 2)
+        #expect(approx(overlayFills[0].color, Color(1, 1, 0, 1)))
+        #expect(approx(overlayFills[1].color, Color(0, 128.0 / 255.0, 0, 1)))
+
+        // Transparent track omits track fill while still painting the thumb.
+        let transparentFills = fills(
+            in: Scrollbar.drawCommands(
+                for: try box(id: "transparent-track", in: classic),
+                in: port,
+                style: .classic,
+                scale: 1
+            )
+        )
+        #expect(transparentFills.count == 1)
+        #expect(approx(transparentFills[0].color, Color(200.0 / 255.0, 100.0 / 255.0, 50.0 / 255.0, 1)))
+
+        // Inherited currentcolor resolves against the child's own color property.
+        let inheritedFills = fills(
+            in: Scrollbar.drawCommands(
+                for: try box(id: "child-current", in: classic),
+                in: port,
+                style: .classic,
+                scale: 1
+            )
+        )
+        #expect(inheritedFills.count == 2)
+        #expect(approx(inheritedFills[0].color, Color(10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0, 1)))
+        #expect(approx(inheritedFills[1].color, Color(0, 200.0 / 255.0, 0, 1)))
+
+        // light-dark() follows the element's used color-scheme.
+        let lightFills = fills(
+            in: Scrollbar.drawCommands(
+                for: try box(id: "scheme-light", in: classic),
+                in: port,
+                style: .classic,
+                scale: 1
+            )
+        )
+        let darkFills = fills(
+            in: Scrollbar.drawCommands(
+                for: try box(id: "scheme-dark", in: classic),
+                in: port,
+                style: .classic,
+                scale: 1
+            )
+        )
+        #expect(approx(lightFills[0].color, Color(240.0 / 255.0, 240.0 / 255.0, 240.0 / 255.0, 1)))
+        #expect(approx(lightFills[1].color, Color(10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0, 1)))
+        #expect(approx(darkFills[0].color, Color(20.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0, 1)))
+        #expect(approx(darkFills[1].color, Color(210.0 / 255.0, 220.0 / 255.0, 230.0 / 255.0, 1)))
+
+        // System colors resolve differently in light and dark color schemes.
+        let sysLightFills = fills(
+            in: Scrollbar.drawCommands(
+                for: try box(id: "system-light", in: classic),
+                in: port,
+                style: .classic,
+                scale: 1
+            )
+        )
+        let sysDarkFills = fills(
+            in: Scrollbar.drawCommands(
+                for: try box(id: "system-dark", in: classic),
+                in: port,
+                style: .classic,
+                scale: 1
+            )
+        )
+        #expect(sysLightFills.count == 2)
+        #expect(sysDarkFills.count == 2)
+        #expect(sysLightFills[0].color.x > sysDarkFills[0].color.x)
+        #expect(sysLightFills[1].color.x < sysDarkFills[1].color.x)
+
+        // Explicit auto keeps default chrome colors.
+        let autoFills = fills(
+            in: Scrollbar.drawCommands(
+                for: try box(id: "auto-override", in: classic),
+                in: port,
+                style: .classic,
+                scale: 1
+            )
+        )
+        #expect(autoFills.count == 2)
+        #expect(approx(autoFills[0].color, Color(0.95, 0.95, 0.95, 0.85)))
+        #expect(approx(autoFills[1].color, Color(0.45, 0.45, 0.45, 0.65)))
+    }
 }

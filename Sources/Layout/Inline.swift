@@ -862,12 +862,29 @@ extension Engine {
             } else {
                 let line1Baseline = startY + container.fontMetrics.baseline(lineHeight: lineH)
                 let sinkBaseline = line1Baseline + Double(initialLetter.sink - 1) * lineH
-                let capTop = sinkBaseline - targetCap
+                switch align {
+                case .hanging:
+                    // Match SVGBaseline's fallback hanging offset (ascent * 0.8) since font BASE
+                    // tables are rarely present. Anchor the hanging baseline to line 1 for drop
+                    // caps (size <= sink) and shift it upward for raised/sunken caps (size > sink)
+                    // so the cap does not extend below the excluded sink lines.
+                    let line1Hanging = line1Baseline - container.fontMetrics.ascent * 0.8
+                    let raise = max(0, initialLetter.size - Double(initialLetter.sink)) * lineH
+                    baseline = (line1Hanging - raise) + box.fontMetrics.ascent * 0.8
+                case .ideographic:
+                    // Match SVGBaseline's ideographic-under offset (-descent in Y-up coordinates,
+                    // i.e. +descent below the alphabetic baseline in Y-down coordinates). Align
+                    // the initial letter's ideographic baseline with the sink line's.
+                    let sinkIdeographic = sinkBaseline + container.fontMetrics.descent
+                    baseline = sinkIdeographic - box.fontMetrics.descent
+                case .alphabetic, .borderBox:
+                    baseline = sinkBaseline
+                }
+                let contentTop = baseline - targetCap
                 box.frame.origin = CGPoint(
                     x: x + box.margin.left,
-                    y: capTop - box.border.top - box.padding.top
+                    y: contentTop - box.border.top - box.padding.top
                 )
-                baseline = sinkBaseline
             }
             let exclusionHeight =
                 Double(initialLetter.sink) * lineH + box.margin.vertical + box.extras.height
