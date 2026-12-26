@@ -180,6 +180,8 @@ extension Engine {
             && height == nil
         var endsWithClearance = false
 
+        let isRTL = box.directionKind.isRTL
+
         // HTML §15.5.8: the first in-flow <legend> child of a <fieldset> straddles its top border.
         let renderedLegend =
             box.node.namespace == .html && box.node.tag == "fieldset"
@@ -191,7 +193,12 @@ extension Engine {
         if let legend = renderedLegend {
             layout(legend, width: width, height: nil, fitContentWidth: true)
             let legendMargin = preparedMargin(of: legend, available: width)
-            let legendX = Self.blockHorizontalOffset(for: legend, textAlign: .start, availableWidth: width)
+            let legendX = Self.blockHorizontalOffset(
+                for: legend,
+                textAlign: .start,
+                availableWidth: width,
+                isRTL: isRTL
+            )
             let legendOuterHeight = legend.frame.height + legendMargin.vertical
             let borderTopInset = max(0, (legendOuterHeight - box.border.top) / 2)
             let legendBorderY =
@@ -331,7 +338,7 @@ extension Engine {
 
             let margin = preparedMargin(of: child, available: width)
             adjoining.include(margin.top)
-            let clearance = context.cleared(-.infinity, by: clearMode(of: child))
+            let clearance = context.cleared(-.infinity, by: clearMode(of: child, isRTL: isRTL))
             let joinsStart = collapseStart && !hasInFlowBox && clearance <= 0
             let placement = BlockParent(
                 floats: context,
@@ -348,15 +355,25 @@ extension Engine {
             propagatedFirstLine = descendsFirstLine ? activeFirstLine : nil
             defer { propagatedFirstLine = previousFirstLine }
             if context.bottom > placement.top, child.establishesFormattingContext {
-                origin = layoutBesideFloats(child, in: context, height: height, parent: placement)
+                origin = layoutBesideFloats(
+                    child,
+                    in: context,
+                    height: height,
+                    parent: placement,
+                    isRTL: isRTL
+                )
             } else {
                 layout(child, width: width, height: height, parent: placement)
                 let x = Self.blockHorizontalOffset(
                     for: child,
                     textAlign: box.textAlignKind,
-                    availableWidth: width
+                    availableWidth: width,
+                    isRTL: isRTL
                 )
                 origin = CGPoint(x: x, y: placement.top)
+            }
+            if isRTL, origin.x < 0 {
+                box.startOverflow = max(box.startOverflow, -origin.x)
             }
             let top = origin.y
             adjoining = joinsStart ? AdjoiningMargins() : placement.start
@@ -573,11 +590,11 @@ extension Engine {
 }
 
 extension Engine {
-    func placeFloat(_ child: Box, in context: FloatContext, at initialY: Double) {
-        guard let side = floatSide(of: child) else { return }
+    func placeFloat(_ child: Box, in context: FloatContext, at initialY: Double, isRTL: Bool = false) {
+        guard let side = floatSide(of: child, isRTL: isRTL) else { return }
         let margin = child.margin
         let outerWidth = child.frame.width + margin.horizontal
-        var y = context.cleared(max(initialY, context.latestTop), by: clearMode(of: child))
+        var y = context.cleared(max(initialY, context.latestTop), by: clearMode(of: child, isRTL: isRTL))
 
         var span = context.span(at: y, lineHeight: child.lineHeight)
         while outerWidth > span.width, span.width < context.width, let next = context.nextBottom(after: y) {
@@ -595,10 +612,13 @@ extension Engine {
         return child.margin
     }
 
-    func floatSide(of box: Box) -> FloatSide? {
+    /// CSS Logical 1 §4.1: `inline-start`/`inline-end` map against the containing block's direction.
+    func floatSide(of box: Box, isRTL: Bool = false) -> FloatSide? {
         switch box.floatSideKind {
-        case .left, .inlineStart: return .left
-        case .right, .inlineEnd: return .right
+        case .left: return .left
+        case .right: return .right
+        case .inlineStart: return isRTL ? .right : .left
+        case .inlineEnd: return isRTL ? .left : .right
         default: return nil
         }
     }
@@ -607,20 +627,25 @@ extension Engine {
         box.blockifyDisplay()
     }
 
-    func clearMode(of box: Box) -> ClearMode {
+    /// CSS Logical 1 §4.1: `inline-start`/`inline-end` clear against the containing block's direction.
+    func clearMode(of box: Box, isRTL: Bool = false) -> ClearMode {
         switch box.clearSideKind {
-        case .left, .inlineStart: return .left
-        case .right, .inlineEnd: return .right
+        case .left: return .left
+        case .right: return .right
+        case .inlineStart: return isRTL ? .right : .left
+        case .inlineEnd: return isRTL ? .left : .right
         case .both: return .both
         default: return .none
         }
     }
 
-    /// HTML §15.3.4: `-webkit-center` and `-webkit-right` align non-auto-margin block children.
+    /// HTML §15.3.4 and CSS 2.2 §10.3.3: align non-auto-margin block children.
+    /// Overconstrained blocks ignore `margin-right` in LTR and `margin-left` in RTL.
     fileprivate static func blockHorizontalOffset(
         for child: Box,
         textAlign: TextAlign,
-        availableWidth: Double
+        availableWidth: Double,
+        isRTL: Bool = false
     ) -> Double {
         let leftAuto = child["margin-left"] == "auto"
         let rightAuto = child["margin-right"] == "auto"
@@ -629,7 +654,9 @@ extension Engine {
         switch textAlign {
         case .webkitCenter: return child.margin.left + (free / 2).layoutUnit()
         case .webkitRight: return child.margin.left + free
-        default: return child.margin.left
+        case .webkitLeft: return child.margin.left
+        default:
+            return isRTL ? availableWidth - child.frame.width - child.margin.right : child.margin.left
         }
     }
 }
