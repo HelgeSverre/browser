@@ -40,6 +40,11 @@ enum NavigatedDocument {
         {
             return document
         }
+        if response.url.isFileURL,
+            let document = FileServerDocument.localContent(for: response)
+        {
+            return document
+        }
         guard let type = response.mimeType?.trimmingCharacters(in: .whitespaces).lowercased()
         else { return nil }
         if let xml = xmlContentType(type) {
@@ -150,6 +155,7 @@ enum NavigatedDocument {
         // Only a document from the web may request the image again. Use the bytes that arrived.
         let source =
             response.url.isGopherAddress || response.url.isGeminiAddress || response.url.isFileServerAddress
+                || response.url.isFileURL
             ? "data:\(response.mimeType ?? "");base64,\(response.data.base64EncodedString())"
             : response.url.absoluteString
         let document = HTMLParser.parse(

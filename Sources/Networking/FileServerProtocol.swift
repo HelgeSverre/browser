@@ -72,15 +72,21 @@ final class FileServerProtocol: URLProtocol, @unchecked Sendable {
 }
 
 /// What a tab does with a file. File servers send no media type.
-enum FileType {
-    /// Show images, HTML and anything that reads as text. Save the rest.
-    static func fields(for path: Data, startingWith head: Data) -> [String: String] {
+package enum FileType {
+    /// Show images, HTML, XML/SVG and anything that reads as text. Save the rest.
+    package static func fields(for path: Data, startingWith head: Data) -> [String: String] {
         let name = LineReply.filename(in: path)
         if let type = GopherAddress.imageType(head) { return ["Content-Type": type] }
         if isText(head) {
             return switch name.split(separator: ".").last?.lowercased() {
             case "html", "htm": ["Content-Type": "text/html"]
             case "svg": ["Content-Type": "image/svg+xml"]
+            case "xhtml", "xht": ["Content-Type": "application/xhtml+xml"]
+            case "xml": ["Content-Type": "application/xml"]
+            case "css": ["Content-Type": "text/css"]
+            case "js", "mjs", "cjs": ["Content-Type": "text/javascript"]
+            case "json": ["Content-Type": "application/json"]
+            case "vtt": ["Content-Type": "text/vtt"]
             default: ["Content-Type": "text/plain"]
             }
         }

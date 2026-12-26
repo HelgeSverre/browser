@@ -24,12 +24,30 @@ package struct FileActions: OptionSet, Codable, Hashable, Sendable {
 package struct FileAccess: Codable, Hashable, Sendable {
     package enum Verdict: Sendable { case allowed, refused, unknown }
 
+    /// Who refused an action.
+    package enum Refusal: Codable, Hashable, Sendable {
+        /// The account's file permissions refused it.
+        case account
+        /// The volume is read-only or the item is locked.
+        case disk
+        /// macOS privacy settings refused it.
+        case macOS
+        /// A server refused it, with the server's message.
+        case server(String)
+    }
+
     package var allowed: FileActions
     package var refused: FileActions
+    /// Maps individual `FileActions` bit values (as decimal strings for object JSON) to who refused them.
+    private var refusalReasons: [String: Refusal]
 
-    package init(allowed: FileActions = [], refused: FileActions = []) {
+    package init(allowed: FileActions = [], refused: FileActions = [], refusedBy reason: Refusal? = nil) {
         self.allowed = allowed
         self.refused = refused
+        self.refusalReasons = [:]
+        if let reason {
+            recordRefusal(reason, for: refused)
+        }
     }
 
     package static let unknown = Self()
@@ -37,6 +55,55 @@ package struct FileAccess: Codable, Hashable, Sendable {
     package func verdict(on action: FileActions) -> Verdict {
         if !refused.isDisjoint(with: action) { return .refused }
         return allowed.isSuperset(of: action) ? .allowed : .unknown
+    }
+
+    /// Marks `action` as allowed and clears any recorded refusal for it.
+    package mutating func allow(_ action: FileActions) {
+        allowed.insert(action)
+        refused.subtract(action)
+        for bit in Self.bits(in: action) {
+            refusalReasons.removeValue(forKey: String(bit))
+        }
+    }
+
+    /// Marks `action` as refused by `reason` and removes it from `allowed`.
+    package mutating func refuse(_ action: FileActions, by reason: Refusal) {
+        refused.insert(action)
+        allowed.subtract(action)
+        recordRefusal(reason, for: action)
+    }
+
+    /// Who refused `action`, if recorded.
+    package func refusal(for action: FileActions) -> Refusal? {
+        guard !refused.isDisjoint(with: action) else { return nil }
+        for bit in Self.bits(in: action) {
+            if let reason = refusalReasons[String(bit)] { return reason }
+        }
+        return nil
+    }
+
+    private mutating func recordRefusal(_ reason: Refusal, for action: FileActions) {
+        for bit in Self.bits(in: action) {
+            refusalReasons[String(bit)] = reason
+        }
+    }
+
+    private static func bits(in action: FileActions) -> [UInt8] {
+        (0..<8).compactMap { shift in
+            let mask = UInt8(1) << shift
+            return action.rawValue & mask != 0 ? mask : nil
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case allowed, refused, refusalReasons
+    }
+
+    package init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        allowed = try container.decode(FileActions.self, forKey: .allowed)
+        refused = try container.decode(FileActions.self, forKey: .refused)
+        refusalReasons = try container.decodeIfPresent([String: Refusal].self, forKey: .refusalReasons) ?? [:]
     }
 }
 

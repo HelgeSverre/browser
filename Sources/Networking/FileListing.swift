@@ -57,13 +57,30 @@ package struct FileListing: Codable, Equatable, Sendable {
         var isSelfOrParent: Bool { name.elementsEqual(".".utf8) || name.elementsEqual("..".utf8) }
     }
 
+    package let place: FilePlace?
+    package let path: Data
     package let entries: [Entry]
     /// What the account may do in the directory itself.
     package let access: FileAccess
+    /// Available space on the volume or server share, in bytes, when known.
+    package let freeSpace: Int64?
+    /// When this directory was read.
+    package let readAt: Date
 
-    package init(_ entries: [Entry], access: FileAccess = .unknown) {
+    package init(
+        _ entries: [Entry],
+        access: FileAccess = .unknown,
+        place: FilePlace? = nil,
+        path: Data = Data(),
+        freeSpace: Int64? = nil,
+        readAt: Date = Date(timeIntervalSince1970: 0)
+    ) {
+        self.place = place
+        self.path = path
         self.entries = entries.filter { !$0.isSelfOrParent }
         self.access = access
+        self.freeSpace = freeSpace
+        self.readAt = readAt
     }
 
     package init?(body: Data) {
@@ -71,7 +88,7 @@ package struct FileListing: Codable, Equatable, Sendable {
         self = listing
     }
 
-    var body: Data { (try? JSONEncoder().encode(self)) ?? Data() }
+    package var body: Data { (try? JSONEncoder().encode(self)) ?? Data() }
 }
 
 /// When a file was changed or created.
