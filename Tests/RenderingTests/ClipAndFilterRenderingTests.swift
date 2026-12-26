@@ -1234,6 +1234,91 @@ struct ClipAndFilterRenderingTests {
     }
 
     @Test(
+        "overflow-clip-margin selects visual box and expands overflow: clip without affecting hidden",
+        arguments: [false, true]
+    )
+    func overflowClipMarginRendering(metal: Bool) throws {
+        if metal && MTLCreateSystemDefaultDevice() == nil { return }
+        let size = CGSize(width: 120, height: 80)
+
+        // 1. Default overflow: clip clips at padding-box ([25, 75) x [25, 55));
+        //    overflow-clip-margin: 10px expands to [15, 85) x [15, 65).
+        let expanded = try render(
+            "<div class='clip'><div class='fill'></div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                .clip { position: absolute; left: 20px; top: 20px; width: 40px; height: 20px;
+                        padding: 5px; border: 5px solid transparent;
+                        overflow: clip; overflow-clip-margin: 10px; }
+                .fill { position: absolute; left: -20px; top: -20px; width: 100px; height: 80px;
+                        background: rgb(255, 0, 0); }
+                """,
+            size: size,
+            metal: metal
+        )
+        #expect(pixel(expanded, x: 18, y: 35) == [255, 0, 0, 255])
+        #expect(pixel(expanded, x: 82, y: 35) == [255, 0, 0, 255])
+        #expect(pixel(expanded, x: 12, y: 35) == [255, 255, 255, 255])
+        #expect(pixel(expanded, x: 88, y: 35) == [255, 255, 255, 255])
+
+        // 2. content-box clips strictly inside padding ([30, 70) x [30, 50)).
+        let contentBox = try render(
+            "<div class='clip'><div class='fill'></div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                .clip { position: absolute; left: 20px; top: 20px; width: 40px; height: 20px;
+                        padding: 5px; border: 5px solid transparent;
+                        overflow: clip; overflow-clip-margin: content-box; }
+                .fill { position: absolute; left: -20px; top: -20px; width: 100px; height: 80px;
+                        background: rgb(0, 128, 0); }
+                """,
+            size: size,
+            metal: metal
+        )
+        #expect(pixel(contentBox, x: 35, y: 40) == [0, 128, 0, 255])
+        #expect(pixel(contentBox, x: 27, y: 40) == [255, 255, 255, 255])
+
+        // 3. border-box + 5px expands 5px past border edge ([15, 85)).
+        let borderBox = try render(
+            "<div class='clip'><div class='fill'></div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                .clip { position: absolute; left: 20px; top: 20px; width: 40px; height: 20px;
+                        padding: 5px; border: 5px solid transparent;
+                        overflow: clip; overflow-clip-margin: border-box 5px; }
+                .fill { position: absolute; left: -20px; top: -20px; width: 100px; height: 80px;
+                        background: rgb(0, 0, 255); }
+                """,
+            size: size,
+            metal: metal
+        )
+        #expect(pixel(borderBox, x: 17, y: 35) == [0, 0, 255, 255])
+        #expect(pixel(borderBox, x: 13, y: 35) == [255, 255, 255, 255])
+
+        // 4. Negative length is rejected and overflow: hidden ignores overflow-clip-margin.
+        let ignored = try render(
+            "<div class='neg'><div class='fill'></div></div><div class='hid'><div class='fill'></div></div>",
+            css: """
+                body { margin: 0; background: white; }
+                .neg { position: absolute; left: 20px; top: 10px; width: 20px; height: 20px;
+                       overflow: clip; overflow-clip-margin: -10px; }
+                .hid { position: absolute; left: 70px; top: 10px; width: 20px; height: 20px;
+                       overflow: hidden; overflow-clip-margin: 15px; }
+                .fill { position: absolute; left: -10px; top: 0; width: 40px; height: 20px;
+                        background: rgb(255, 0, 0); }
+                """,
+            size: size,
+            metal: metal
+        )
+        // Negative length leaves padding-box ([20, 40)) intact (not shrunk to empty).
+        #expect(pixel(ignored, x: 30, y: 20) == [255, 0, 0, 255])
+        #expect(pixel(ignored, x: 15, y: 20) == [255, 255, 255, 255])
+        // overflow: hidden ignores overflow-clip-margin: 15px ([70, 90) stays clipped).
+        #expect(pixel(ignored, x: 80, y: 20) == [255, 0, 0, 255])
+        #expect(pixel(ignored, x: 65, y: 20) == [255, 255, 255, 255])
+    }
+
+    @Test(
         "SVG feDiffuseLighting and feSpecularLighting support distant, point, and spot lights with Software and Metal parity"
     )
     func svgFilterLightingPrimitives() throws {

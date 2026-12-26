@@ -450,4 +450,56 @@ struct ObservedGeometryTests {
         engine.paintObserver = { didPaint }
         return engine
     }
+
+    @Test("overflow-clip-margin updates recorded overflow clips for overflow: clip only")
+    func overflowClipMarginGeometry() throws {
+        let document = HTMLParser.parse(
+            """
+            <div id="pad"><div class="child"></div></div>
+            <div id="content"><div class="child"></div></div>
+            <div id="border"><div class="child"></div></div>
+            <div id="neg"><div class="child"></div></div>
+            <div id="hidden"><div class="child"></div></div>
+            <div id="xaxis"><div class="child"></div></div>
+            <div id="calc"><div class="child"></div></div>
+            """
+        )
+        let css = """
+            body { margin: 0 }
+            div { position: absolute; left: 20px; top: 20px; width: 40px; height: 20px;
+                  padding: 5px; border: 5px solid black; }
+            #pad { overflow: clip; overflow-clip-margin: 10px }
+            #content { overflow: clip; overflow-clip-margin: content-box }
+            #border { overflow: clip; overflow-clip-margin: border-box 5px }
+            #neg { overflow: clip; overflow-clip-margin: -10px }
+            #hidden { overflow: hidden; overflow-clip-margin: 15px }
+            #xaxis { overflow-x: clip; overflow-y: visible; overflow-clip-margin: 8px }
+            #calc { overflow: clip; overflow-clip-margin: calc(10vw - 5px) }
+            .child { position: static; width: 10px; height: 10px }
+            """
+        let engine = layout(document, css: css, viewport: CGSize(width: 200, height: 200))
+        func clip(for id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            func find(_ box: Box) -> Box? {
+                if box.node === node { return box }
+                for child in box.children {
+                    if let hit = find(child) { return hit }
+                }
+                return nil
+            }
+            let box = try #require(find(engine.root))
+            return box.overflowClip(in: CGRect(x: 20, y: 20, width: 60, height: 40))
+        }
+
+        // Frame [20, 80) x [20, 60), border 5 -> padding [25, 75) x [25, 55), content [30, 70) x [30, 50).
+        #expect(try clip(for: "pad") == CGRect(x: 15, y: 15, width: 70, height: 50))
+        #expect(try clip(for: "content") == CGRect(x: 30, y: 30, width: 40, height: 20))
+        #expect(try clip(for: "border") == CGRect(x: 15, y: 15, width: 70, height: 50))
+        #expect(try clip(for: "neg") == CGRect(x: 25, y: 25, width: 50, height: 30))
+        #expect(try clip(for: "hidden") == CGRect(x: 25, y: 25, width: 50, height: 30))
+        let xAxis = try clip(for: "xaxis")
+        #expect(xAxis.minX == 17 && xAxis.maxX == 83 && xAxis.minY == CGRect.infinite.minY)
+        // Viewport width is 200px, so calc(10vw - 5px) resolves to 15px (must not be rejected against .zero).
+        #expect(try clip(for: "calc") == CGRect(x: 10, y: 10, width: 80, height: 60))
+    }
 }
