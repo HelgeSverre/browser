@@ -2249,6 +2249,31 @@ struct ViewportTests {
             try await drag(from: rtlStart, to: CGPoint(x: rtlStart.x - 20, y: rtlStart.y + 10))
             #expect(await report("rtl") == "width: 80px; height: 40px|false")
             #expect(viewport.frameData?.resizeHandles[3].borderSize == CGSize(width: 80, height: 40))
+
+            // Resigning key window mid-drag cancels resizeDrag cleanly so subsequent moves/drags work.
+            let cancelHandle = try #require(viewport.frameData?.resizeHandles[0])
+            let cancelStart = CGPoint(x: cancelHandle.rect.midX, y: cancelHandle.rect.midY)
+            viewport.mouseDown(with: try mouse(.leftMouseDown, at: cancelStart))
+            viewport.windowDidResignKey()
+            let afterResign = viewport.frameData?.resizeHandles[0].borderSize
+            viewport.mouseDragged(
+                with: try mouse(.leftMouseDragged, at: CGPoint(x: cancelStart.x + 30, y: cancelStart.y + 20))
+            )
+            await settle()
+            #expect(viewport.frameData?.resizeHandles[0].borderSize == afterResign)
+
+            // A mouseMoved event mid-drag (left button already released) also clears resizeDrag.
+            let movedHandle = try #require(viewport.frameData?.resizeHandles[0])
+            let movedStart = CGPoint(x: movedHandle.rect.midX, y: movedHandle.rect.midY)
+            viewport.mouseDown(with: try mouse(.leftMouseDown, at: movedStart))
+            viewport.mouseMoved(
+                with: try mouse(.mouseMoved, at: CGPoint(x: movedStart.x + 25, y: movedStart.y + 15))
+            )
+            viewport.mouseDragged(
+                with: try mouse(.leftMouseDragged, at: CGPoint(x: movedStart.x + 40, y: movedStart.y + 40))
+            )
+            await settle()
+            #expect(viewport.frameData?.resizeHandles[0].borderSize == afterResign)
         }
     }
 }

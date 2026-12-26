@@ -299,6 +299,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         linkHover = nil
         pressedDocumentID = nil
         pressedViewportOrigin = .zero
+        resizeDrag = nil
         if pointer != nil, window?.isKeyWindow == true { NSCursor.arrow.set() }
         pointer = nil
         retargetedPointer = false
@@ -977,6 +978,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         )
         pressedDocumentID = nil
         pressedViewportOrigin = .zero
+        resizeDrag = nil
     }
 
     func windowDidBecomeKey() {
@@ -1074,7 +1076,9 @@ final class Viewport: NSView, NSMenuItemValidation {
         retargetedPointer = false
         if let drag = resizeDrag {
             guard let frame = frameData else {
-                if phase == .up || phase == .cancel { resizeDrag = nil }
+                if phase == .up || phase == .cancel || (phase == .move && event.type == .mouseMoved) {
+                    resizeDrag = nil
+                }
                 return
             }
             if phase == .move, event.type == .leftMouseDragged {
@@ -1098,7 +1102,9 @@ final class Viewport: NSView, NSMenuItemValidation {
                 )
                 return
             }
-            if phase == .up && event.type == .leftMouseUp || phase == .cancel {
+            if phase == .up && event.type == .leftMouseUp || phase == .cancel
+                || (phase == .move && event.type == .mouseMoved)
+            {
                 resizeDrag = nil
                 let inside = bounds.contains(point)
                 let overScroller = scroller.trackEdge(at: inside ? point : nil)

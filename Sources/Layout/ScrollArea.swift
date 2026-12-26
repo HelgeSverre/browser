@@ -341,6 +341,8 @@ extension LayoutEngine {
             parentSize: CGSize,
             parentHasDefiniteHeight: Bool,
             clip: CGRect,
+            absoluteClip: CGRect,
+            fixedClip: CGRect,
             isFixed: Bool,
             visibility: String,
             pointerEvents: String
@@ -352,7 +354,7 @@ extension LayoutEngine {
                 return
             }
             let effectiveFixed = isFixed || box.isViewportFixed || box.isTopLayer
-            let frameOrigin = box.isViewportFixed ? CGPoint.zero : origin
+            let frameOrigin = box.isViewportFixed || box.isTopLayer ? CGPoint.zero : origin
             let frame = box.positionedFrame(at: frameOrigin, parentSize: parentSize)
             if !box.isGenerated, !Box.isVisibilityHidden(ownVisibility), ownPointerEvents != "none",
                 box.allowsResize,
@@ -386,7 +388,10 @@ extension LayoutEngine {
                 box.clipsContents && !box.propagatesOverflowToViewport
                 ? clip.intersection(box.overflowClip(in: frame))
                 : clip
-            guard !childClip.isNull && !childClip.isEmpty else { return }
+            let containsFixed = box.establishesFixedContainingBlock
+            let nextAbsoluteClip = containsFixed || box.positioning != .static ? childClip : absoluteClip
+            let nextFixedClip = containsFixed ? childClip : fixedClip
+            let skipsNormalChildren = childClip.isNull || childClip.isEmpty
             let childOrigin =
                 box.isScrollContainer
                 ? box.scrolledContent(in: frame).origin
@@ -396,13 +401,23 @@ extension LayoutEngine {
                 || box.value("height", parentHasDefiniteHeight ? parentSize.height : 0) != nil
             let contentSize = box.contentBox(in: frame).size
             for child in box.children {
+                let childIsFixed = child.isViewportFixed || child.isTopLayer
+                let childEffectiveClip =
+                    childIsFixed
+                    ? viewportBounds
+                    : child.positioning == .fixed
+                        ? nextFixedClip
+                        : child.positioning == .absolute ? nextAbsoluteClip : childClip
+                if skipsNormalChildren && childEffectiveClip.isEmpty && child.children.isEmpty { continue }
                 visit(
                     child,
-                    origin: child.isViewportFixed ? .zero : childOrigin,
-                    parentSize: child.isViewportFixed ? activeViewport : contentSize,
-                    parentHasDefiniteHeight: child.isViewportFixed ? true : ownHeightDefinite,
-                    clip: child.isViewportFixed ? viewportBounds : childClip,
-                    isFixed: effectiveFixed,
+                    origin: childIsFixed ? .zero : child.attachmentOrigin(childOrigin),
+                    parentSize: childIsFixed ? activeViewport : contentSize,
+                    parentHasDefiniteHeight: childIsFixed ? true : ownHeightDefinite,
+                    clip: childEffectiveClip,
+                    absoluteClip: nextAbsoluteClip,
+                    fixedClip: nextFixedClip,
+                    isFixed: effectiveFixed || childIsFixed,
                     visibility: ownVisibility,
                     pointerEvents: ownPointerEvents
                 )
@@ -414,6 +429,8 @@ extension LayoutEngine {
             parentSize: activeViewport,
             parentHasDefiniteHeight: true,
             clip: viewportBounds,
+            absoluteClip: viewportBounds,
+            fixedClip: viewportBounds,
             isFixed: false,
             visibility: "visible",
             pointerEvents: "auto"

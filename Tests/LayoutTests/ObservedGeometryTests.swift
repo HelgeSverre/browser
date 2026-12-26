@@ -387,6 +387,47 @@ struct ObservedGeometryTests {
             updated
                 == "color: red; background: url(data:image/svg+xml;utf8,<svg/>); height: 25px; width: 120px"
         )
+
+        // Fixed resizable descendants survive an offscreen/clipped ancestor, and bypassed
+        // absolute boxes use their attachment origin instead of the scroller's content origin.
+        let fixedDoc = HTMLParser.parse(
+            """
+            <div style="overflow:hidden;height:0">
+              <div style="height:20px">
+                <textarea id="fixed-ta" style="position:fixed;left:10px;top:10px;width:80px;height:40px;resize:both"></textarea>
+              </div>
+            </div>
+            <section style="position:relative;width:200px;height:120px">
+              <div id="scroller" style="overflow:auto;width:100px;height:40px">
+                <div style="height:200px">
+                  <div id="bypass" style="position:absolute;left:20px;top:30px;width:60px;height:30px;overflow:auto;resize:both"></div>
+                </div>
+              </div>
+            </section>
+            """
+        )
+        let fixedEngine = layout(
+            fixedDoc,
+            css: "body { margin:0 }",
+            viewport: CGSize(width: 240, height: 200)
+        )
+        let scrollerID = try #require(
+            fixedDoc.descendants.first { $0["id"] == "scroller" }.map(ObjectIdentifier.init)
+        )
+        _ = fixedEngine.paint(scroll: 0)
+        _ = fixedEngine.scroll(at: scrollerID, by: CGVector(dx: 0, dy: 40))
+        let fixedHandles = fixedEngine.resizeHandles(in: CGSize(width: 240, height: 200))
+        let fixedID = try #require(
+            fixedDoc.descendants.first { $0["id"] == "fixed-ta" }.map(ObjectIdentifier.init)
+        )
+        let bypassID = try #require(
+            fixedDoc.descendants.first { $0["id"] == "bypass" }.map(ObjectIdentifier.init)
+        )
+        #expect(fixedHandles.contains { $0.nodeID == fixedID && $0.isFixed })
+        let bypassHandle = try #require(fixedHandles.first { $0.nodeID == bypassID })
+        // Bypassed absolute box sits at left:20, top:30 (unscrolled by #scroller), width:60, height:30.
+        #expect(bypassHandle.rect.maxX == 80)
+        #expect(bypassHandle.rect.maxY == 60)
     }
 
     private func layout(
