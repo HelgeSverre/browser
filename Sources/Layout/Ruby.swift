@@ -3,14 +3,14 @@ import DOM
 import Foundation
 import Graphics
 
-/// A single styled text run belonging to either a ruby base or `<rt>` annotation.
+/// A single styled text run belonging to either a ruby base or annotation.
 struct RubyRun {
     let box: Box
     let text: String
     let width: Double
 }
 
-/// A run positioned relative to the left edge of its atomic ruby pair box.
+/// A run positioned relative to the left edge of its slot inside an atomic ruby box.
 struct RubyPositionedRun {
     let box: Box
     let text: String
@@ -18,146 +18,681 @@ struct RubyPositionedRun {
     let extraLetterSpacing: Double
 }
 
-/// Pre-measured layout for one atomic base + `<rt>` annotation pair inside `<ruby>`.
+/// A horizontal slot of runs positioned within an atomic ruby layout box.
+struct RubySlot {
+    let runs: [RubyRun]
+    let runsWidth: Double
+    let xOffset: Double
+    let slotWidth: Double
+    let align: RubyAlign
+}
+
+/// One vertical annotation track placed either `.over` or `.under` the base line.
+struct RubyAnnotationTrack {
+    let side: RubyPosition
+    let slots: [RubySlot]
+    let height: Double
+    /// Distance from the top edge of the pair box to this track's text baseline.
+    let baseline: Double
+}
+
+/// Pre-measured layout for one atomic ruby unit (a single base+annotations pair, or a
+/// multi-base segment bound together by a spanning `<rtc>` annotation).
 struct RubyPairLayout {
     let box: Box
     let ruby: Box
-    let base: [RubyRun]
-    let annotation: [RubyRun]
-    let baseWidth: Double
-    let annotationWidth: Double
+    let baseSlots: [RubySlot]
+    let overTracks: [RubyAnnotationTrack]
+    let underTracks: [RubyAnnotationTrack]
     let width: Double
     let height: Double
     /// Distance from the top edge of the pair box to the base text baseline.
     let baseline: Double
-    /// Distance from the top edge of the pair box to the annotation baseline.
-    let annotationBaseline: Double
-    let isUnder: Bool
-    let baseAlign: RubyAlign
-    let annotationAlign: RubyAlign
+
+    /// All annotation tracks (over tracks top-to-bottom, then under tracks top-to-bottom).
+    var annotationTracks: [RubyAnnotationTrack] { overTracks + underTracks }
+}
+
+private enum RubyChildTag {
+    case rb
+    case rbc
+    case rt
+    case rtc
+    case rp
+    case text
+    case other
+
+    init(_ tag: String) {
+        switch tag {
+        case "rb": self = .rb
+        case "rbc": self = .rbc
+        case "rt": self = .rt
+        case "rtc": self = .rtc
+        case "rp": self = .rp
+        case "#text": self = .text
+        default: self = .other
+        }
+    }
 }
 
 enum RubyLayout {
-    /// Decomposes a `<ruby>` box into atomic base + `<rt>` annotation pairs.
+    private struct RawBase {
+        let boxes: [Box]
+        let element: Box?
+    }
+
+    private struct RawAnnotation {
+        let boxes: [Box]
+        let element: Box?
+    }
+
+    private enum RawLevelKind {
+        case parallel([RawAnnotation])
+        case spanning([Box])
+    }
+
+    private struct RawLevel {
+        let kind: RawLevelKind
+        let container: Box?
+    }
+
+    private struct RawSegment {
+        let bases: [RawBase]
+        let levels: [RawLevel]
+    }
+
+    /// Decomposes a `<ruby>` box into atomic `RubyPairLayout` units per CSS Ruby 1 §2.2 & §4.1.
     ///
-    /// `<rp>` fallback parentheses and `display: none` subtrees are skipped.
-    /// Empty `<rt>` elements do not reserve extra vertical track height.
+    /// Supports:
+    /// - Simple `<ruby>漢<rt>かん</rt></ruby>` and multi-pair `<ruby>AB<rt>ab</rt>CD<rt>cd</rt></ruby>`
+    /// - Explicit `<rb>` bases paired 1:1 with parallel `<rt>` entries (bare or inside `<rtc>`)
+    /// - Multiple `<rtc>` annotation levels with simultaneous `over` and `under` tracks
+    /// - Text-only spanning `<rtc>` annotations spanning all bases in the segment
+    /// - `<rp>` fallback suppression and empty `<rt>`/`<rtc>` collapse (no wasted track height)
     static func buildPairs(for ruby: Box, width availableWidth: Double, engine: Engine) -> [RubyPairLayout] {
-        let isUnder = ruby.rubyPositionKind == .under
-        let rubyAlign = ruby.rubyAlignKind
-        var rawPairs: [(base: [Box], annotation: [Box], annotationBox: Box?)] = []
-        var pendingBase: [Box] = []
-
-        func collectTextBoxes(from box: Box, into target: inout [Box]) {
-            guard !box.displayKind.isNone, box.node.tag != "rp" else { return }
-            if box.node.tag == "#text" {
-                target.append(box)
-                return
-            }
-            for child in box.children {
-                collectTextBoxes(from: child, into: &target)
-            }
-        }
-
-        func flushPendingBase(with annotation: [Box], annotationBox: Box?) {
-            if !pendingBase.isEmpty || !annotation.isEmpty {
-                rawPairs.append((base: pendingBase, annotation: annotation, annotationBox: annotationBox))
-                pendingBase.removeAll(keepingCapacity: true)
-            }
-        }
-
-        func walk(_ box: Box) {
-            for child in box.children {
-                let tag = child.node.tag
-                guard !child.displayKind.isNone, tag != "rp" else { continue }
-                if tag == "rt" {
-                    var annotation: [Box] = []
-                    collectTextBoxes(from: child, into: &annotation)
-                    flushPendingBase(with: annotation, annotationBox: child)
-                } else if tag == "#text" {
-                    pendingBase.append(child)
-                } else {
-                    walk(child)
-                }
-            }
-        }
-
-        walk(ruby)
-        if !pendingBase.isEmpty {
-            rawPairs.append((base: pendingBase, annotation: [], annotationBox: nil))
-        }
-
+        let segments = segmentChildren(of: ruby)
         var result: [RubyPairLayout] = []
-        result.reserveCapacity(rawPairs.count)
-        for pair in rawPairs {
-            let baseRuns = measureRuns(pair.base, width: availableWidth, engine: engine)
-            let annotationRuns = measureRuns(pair.annotation, width: availableWidth, engine: engine)
-            let hasBase = baseRuns.contains { !$0.text.isEmpty }
-            let hasAnnotation = annotationRuns.contains { !$0.text.isEmpty }
-            guard hasBase || hasAnnotation else { continue }
-
-            let baseWidth = baseRuns.reduce(0.0) { $0 + $1.width }
-            let annotationWidth = annotationRuns.reduce(0.0) { $0 + $1.width }
-            let pairWidth = max(baseWidth, annotationWidth)
-
-            let baseHeight = baseRuns.reduce(0.0) { max($0, $1.box.lineHeight) }
-            let resolvedBaseHeight = hasBase ? baseHeight : ruby.lineHeight
-            let baseBaseline =
-                hasBase
-                ? baseRuns.reduce(0.0) {
-                    max($0, $1.box.fontMetrics.baseline(lineHeight: resolvedBaseHeight))
-                }
-                : ruby.fontMetrics.baseline(lineHeight: resolvedBaseHeight)
-
-            let totalHeight: Double
-            let resolvedBaseBaseline: Double
-            let resolvedAnnotationBaseline: Double
-            if hasAnnotation {
-                let annotationHeight = annotationRuns.reduce(0.0) { max($0, $1.box.lineHeight) }
-                let annotationBaseline = annotationRuns.reduce(0.0) {
-                    max($0, $1.box.fontMetrics.baseline(lineHeight: annotationHeight))
-                }
-                totalHeight = resolvedBaseHeight + annotationHeight
-                if isUnder {
-                    resolvedBaseBaseline = baseBaseline
-                    resolvedAnnotationBaseline = resolvedBaseHeight + annotationBaseline
-                } else {
-                    resolvedAnnotationBaseline = annotationBaseline
-                    resolvedBaseBaseline = annotationHeight + baseBaseline
-                }
-            } else {
-                totalHeight = resolvedBaseHeight
-                resolvedBaseBaseline = baseBaseline
-                resolvedAnnotationBaseline = 0
-            }
-
-            let pairBox = Box(node: ruby.node, style: [:], parent: nil, engine: engine)
-            let verticalAlign = ruby["vertical-align"]
-            if !verticalAlign.isEmpty { pairBox.style["vertical-align"] = verticalAlign }
-            pairBox.frame.size = CGSize(width: pairWidth, height: totalHeight)
-            let annotationAlign = pair.annotationBox?.rubyAlignKind ?? rubyAlign
+        for segment in segments {
             result.append(
-                RubyPairLayout(
-                    box: pairBox,
-                    ruby: ruby,
-                    base: baseRuns,
-                    annotation: annotationRuns,
-                    baseWidth: baseWidth,
-                    annotationWidth: annotationWidth,
-                    width: pairWidth,
-                    height: totalHeight,
-                    baseline: resolvedBaseBaseline,
-                    annotationBaseline: resolvedAnnotationBaseline,
-                    isUnder: isUnder,
-                    baseAlign: rubyAlign,
-                    annotationAlign: annotationAlign
-                )
+                contentsOf: layoutSegment(segment, ruby: ruby, width: availableWidth, engine: engine)
             )
         }
         return result
     }
 
-    /// Positions `runs` inside a ruby pair box of `totalWidth` according to CSS Ruby 1 §4.1.
+    // MARK: - CSS Ruby 1 §2.2 Segmentation
+
+    private static func segmentChildren(of ruby: Box) -> [RawSegment] {
+        var segments: [RawSegment] = []
+        var currentBases: [RawBase] = []
+        var currentLevels: [RawLevel] = []
+        var pendingImplicitBase: [Box] = []
+        var pendingImplicitRTs: [RawAnnotation] = []
+
+        func hasAnnotations() -> Bool {
+            !currentLevels.isEmpty || !pendingImplicitRTs.isEmpty
+        }
+
+        func flushImplicitBase() {
+            guard !pendingImplicitBase.isEmpty else { return }
+            if hasMeaningfulText(pendingImplicitBase) {
+                currentBases.append(RawBase(boxes: pendingImplicitBase, element: nil))
+            }
+            pendingImplicitBase.removeAll(keepingCapacity: true)
+        }
+
+        func flushImplicitRTs() {
+            guard !pendingImplicitRTs.isEmpty else { return }
+            currentLevels.append(RawLevel(kind: .parallel(pendingImplicitRTs), container: nil))
+            pendingImplicitRTs.removeAll(keepingCapacity: true)
+        }
+
+        func flushSegment() {
+            flushImplicitBase()
+            flushImplicitRTs()
+            if !currentBases.isEmpty || !currentLevels.isEmpty {
+                segments.append(RawSegment(bases: currentBases, levels: currentLevels))
+                currentBases.removeAll(keepingCapacity: true)
+                currentLevels.removeAll(keepingCapacity: true)
+            }
+        }
+
+        func parseRTC(_ rtc: Box) -> RawLevel {
+            var hasExplicitRT = false
+            for child in rtc.children {
+                guard !child.displayKind.isNone else { continue }
+                if RubyChildTag(child.node.tag) == .rt {
+                    hasExplicitRT = true
+                    break
+                }
+            }
+            if !hasExplicitRT {
+                let boxes = collectTextBoxes(from: rtc)
+                return RawLevel(kind: .spanning(boxes), container: rtc)
+            }
+            var entries: [RawAnnotation] = []
+            var pendingAnon: [Box] = []
+            func flushAnon() {
+                guard !pendingAnon.isEmpty else { return }
+                if hasMeaningfulText(pendingAnon) {
+                    entries.append(RawAnnotation(boxes: pendingAnon, element: rtc))
+                }
+                pendingAnon.removeAll(keepingCapacity: true)
+            }
+            for child in rtc.children {
+                guard !child.displayKind.isNone else { continue }
+                switch RubyChildTag(child.node.tag) {
+                case .rp:
+                    continue
+                case .rt:
+                    flushAnon()
+                    entries.append(RawAnnotation(boxes: collectTextBoxes(from: child), element: child))
+                default:
+                    let textBoxes = collectTextBoxes(from: child)
+                    if hasMeaningfulText(textBoxes) || !pendingAnon.isEmpty {
+                        pendingAnon.append(contentsOf: textBoxes)
+                    }
+                }
+            }
+            flushAnon()
+            return RawLevel(kind: .parallel(entries), container: rtc)
+        }
+
+        func walkChildren(of container: Box) {
+            for child in container.children {
+                guard !child.displayKind.isNone else { continue }
+                switch RubyChildTag(child.node.tag) {
+                case .rp:
+                    continue
+                case .rb:
+                    if hasAnnotations() { flushSegment() }
+                    flushImplicitBase()
+                    currentBases.append(RawBase(boxes: collectTextBoxes(from: child), element: child))
+                case .rbc:
+                    if hasAnnotations() { flushSegment() }
+                    flushImplicitBase()
+                    for rbChild in child.children {
+                        guard !rbChild.displayKind.isNone else { continue }
+                        switch RubyChildTag(rbChild.node.tag) {
+                        case .rp:
+                            continue
+                        case .rb:
+                            currentBases.append(
+                                RawBase(boxes: collectTextBoxes(from: rbChild), element: rbChild)
+                            )
+                        default:
+                            let textBoxes = collectTextBoxes(from: rbChild)
+                            if hasMeaningfulText(textBoxes) {
+                                currentBases.append(RawBase(boxes: textBoxes, element: rbChild))
+                            }
+                        }
+                    }
+                case .rt:
+                    flushImplicitBase()
+                    pendingImplicitRTs.append(
+                        RawAnnotation(boxes: collectTextBoxes(from: child), element: child)
+                    )
+                case .rtc:
+                    flushImplicitBase()
+                    flushImplicitRTs()
+                    currentLevels.append(parseRTC(child))
+                case .text:
+                    if isCollapsibleWhitespaceOnly(child) {
+                        // Ignore inter-element whitespace between structured ruby children
+                        // (`</rb> <rb>`, `</rb> <rtc>`, `</rt> <rt>`, `</rtc> <rtc>`).
+                        if hasAnnotations() || (!currentBases.isEmpty && pendingImplicitBase.isEmpty) {
+                            continue
+                        }
+                    } else if hasAnnotations() {
+                        flushSegment()
+                    }
+                    pendingImplicitBase.append(child)
+                case .other:
+                    if containsRubyStructure(child) {
+                        walkChildren(of: child)
+                    } else {
+                        let textBoxes = collectTextBoxes(from: child)
+                        if hasAnnotations() {
+                            guard hasMeaningfulText(textBoxes) else { continue }
+                            flushSegment()
+                        } else if !currentBases.isEmpty && pendingImplicitBase.isEmpty {
+                            guard hasMeaningfulText(textBoxes) else { continue }
+                        }
+                        pendingImplicitBase.append(contentsOf: textBoxes)
+                    }
+                }
+            }
+        }
+
+        walkChildren(of: ruby)
+        flushSegment()
+        return segments
+    }
+
+    private static func containsRubyStructure(_ box: Box) -> Bool {
+        var stack = box.children
+        while let current = stack.popLast() {
+            guard !current.displayKind.isNone else { continue }
+            switch RubyChildTag(current.node.tag) {
+            case .rb, .rbc, .rt, .rtc:
+                return true
+            case .rp, .text:
+                continue
+            case .other:
+                stack.append(contentsOf: current.children)
+            }
+        }
+        return false
+    }
+
+    private static func collectTextBoxes(from root: Box) -> [Box] {
+        var result: [Box] = []
+        var stack: [Box] = [root]
+        while let current = stack.popLast() {
+            guard !current.displayKind.isNone else { continue }
+            let tag = RubyChildTag(current.node.tag)
+            guard tag != .rp else { continue }
+            if tag == .text {
+                result.append(current)
+                continue
+            }
+            for child in current.children.reversed() {
+                stack.append(child)
+            }
+        }
+        return result
+    }
+
+    private static func isCollapsibleWhitespaceOnly(_ box: Box) -> Bool {
+        guard RubyChildTag(box.node.tag) == .text else { return false }
+        let mode = box.whiteSpaceCollapseKind
+        guard mode == .collapse || mode == .preserveBreaks else { return false }
+        return box.node.data.allSatisfy(isASCIIWhitespace)
+    }
+
+    private static func hasMeaningfulText(_ boxes: [Box]) -> Bool {
+        boxes.contains { !isCollapsibleWhitespaceOnly($0) && !$0.node.data.isEmpty }
+    }
+
+    // MARK: - CSS Ruby 1 §4.1 Level Side Assignment & Layout
+
+    private static func resolveLevelSides(
+        for levels: [RawLevel],
+        ruby: Box,
+        engine: Engine
+    ) -> [RubyPosition] {
+        var sides: [RubyPosition] = []
+        sides.reserveCapacity(levels.count)
+        let rubyDefault = ruby.rubyPositionKind
+        for (index, level) in levels.enumerated() {
+            if let container = level.container {
+                let ownStyle = engine.sheet.style(for: container.node, inheriting: [:])
+                if ownStyle["ruby-position"] != nil {
+                    sides.append(container.rubyPositionKind)
+                } else if index == 0 {
+                    sides.append(container.rubyPositionKind)
+                } else {
+                    // CSS Ruby 1 §4.1: an unspecified subsequent `<rtc>` alternates opposite the previous level.
+                    let previous = sides[index - 1]
+                    sides.append(previous == .over ? .under : .over)
+                }
+            } else {
+                // Bare `<rt>` annotation level (no explicit `<rtc>`): honor explicit position on single `<rt>`
+                // if declared, otherwise inherit from `<ruby>` or alternate when following another level.
+                var explicit: RubyPosition?
+                if case .parallel(let items) = level.kind, items.count == 1, let rt = items[0].element {
+                    let ownStyle = engine.sheet.style(for: rt.node, inheriting: [:])
+                    if ownStyle["ruby-position"] != nil {
+                        explicit = rt.rubyPositionKind
+                    }
+                }
+                if let explicit {
+                    sides.append(explicit)
+                } else if index == 0 {
+                    sides.append(rubyDefault)
+                } else {
+                    let previous = sides[index - 1]
+                    sides.append(previous == .over ? .under : .over)
+                }
+            }
+        }
+        return sides
+    }
+
+    private struct MeasuredLevel {
+        enum Kind {
+            case parallel([(runs: [RubyRun], width: Double, align: RubyAlign)])
+            case spanning(runs: [RubyRun], width: Double, align: RubyAlign)
+        }
+        let side: RubyPosition
+        let kind: Kind
+    }
+
+    private static func layoutSegment(
+        _ segment: RawSegment,
+        ruby: Box,
+        width availableWidth: Double,
+        engine: Engine
+    ) -> [RubyPairLayout] {
+        let rubyAlign = ruby.rubyAlignKind
+        let sides = resolveLevelSides(for: segment.levels, ruby: ruby, engine: engine)
+
+        let measuredBases: [(runs: [RubyRun], width: Double, align: RubyAlign)] = segment.bases.map { base in
+            let runs = measureRuns(base.boxes, width: availableWidth, engine: engine)
+            let w = runs.reduce(0.0) { $0 + $1.width }
+            return (runs, w, base.element?.rubyAlignKind ?? rubyAlign)
+        }
+
+        var measuredLevels: [MeasuredLevel] = []
+        measuredLevels.reserveCapacity(segment.levels.count)
+        var maxParallelCount = 0
+        var hasSpanning = false
+
+        for (index, level) in segment.levels.enumerated() {
+            let side = sides[index]
+            switch level.kind {
+            case .parallel(let annotations):
+                maxParallelCount = max(maxParallelCount, annotations.count)
+                let measured = annotations.map { ann -> (runs: [RubyRun], width: Double, align: RubyAlign) in
+                    let runs = measureRuns(ann.boxes, width: availableWidth, engine: engine)
+                    let w = runs.reduce(0.0) { $0 + $1.width }
+                    let align = ann.element?.rubyAlignKind ?? level.container?.rubyAlignKind ?? rubyAlign
+                    return (runs, w, align)
+                }
+                measuredLevels.append(MeasuredLevel(side: side, kind: .parallel(measured)))
+            case .spanning(let boxes):
+                let runs = measureRuns(boxes, width: availableWidth, engine: engine)
+                let w = runs.reduce(0.0) { $0 + $1.width }
+                let align = level.container?.rubyAlignKind ?? rubyAlign
+                if !runs.isEmpty {
+                    hasSpanning = true
+                    measuredLevels.append(
+                        MeasuredLevel(side: side, kind: .spanning(runs: runs, width: w, align: align))
+                    )
+                }
+            }
+        }
+
+        let colCount = max(measuredBases.count, maxParallelCount)
+        if !hasSpanning {
+            // Without spanning `<rtc>` annotations, emit one atomic `RubyPairLayout` per paired column
+            // so inline line-breaking can wrap cleanly between ruby base-annotation pairs.
+            var pairs: [RubyPairLayout] = []
+            pairs.reserveCapacity(colCount)
+            for col in 0..<colCount {
+                let baseEntry =
+                    col < measuredBases.count
+                    ? measuredBases[col]
+                    : (runs: [RubyRun](), width: 0.0, align: rubyAlign)
+                var colLevels: [(side: RubyPosition, runs: [RubyRun], width: Double, align: RubyAlign)] = []
+                for level in measuredLevels {
+                    guard case .parallel(let items) = level.kind, col < items.count else { continue }
+                    let item = items[col]
+                    if !item.runs.isEmpty {
+                        colLevels.append((level.side, item.runs, item.width, item.align))
+                    }
+                }
+                let hasBase = baseEntry.runs.contains { !$0.text.isEmpty }
+                guard hasBase || !colLevels.isEmpty else { continue }
+
+                let maxAnnWidth = colLevels.reduce(0.0) { max($0, $1.width) }
+                let pairWidth = max(baseEntry.width, maxAnnWidth)
+                let baseSlots: [RubySlot] =
+                    hasBase
+                    ? [
+                        RubySlot(
+                            runs: baseEntry.runs,
+                            runsWidth: baseEntry.width,
+                            xOffset: 0,
+                            slotWidth: pairWidth,
+                            align: baseEntry.align
+                        )
+                    ]
+                    : []
+                let trackInputs = colLevels.map { level in
+                    TrackInput(
+                        side: level.side,
+                        slots: [
+                            RubySlot(
+                                runs: level.runs,
+                                runsWidth: level.width,
+                                xOffset: 0,
+                                slotWidth: pairWidth,
+                                align: level.align
+                            )
+                        ]
+                    )
+                }
+                pairs.append(
+                    assembleLayout(
+                        ruby: ruby,
+                        width: pairWidth,
+                        baseSlots: baseSlots,
+                        trackInputs: trackInputs,
+                        engine: engine
+                    )
+                )
+            }
+            return pairs
+        }
+
+        // Segment contains at least one spanning `<rtc>`: lay out all columns together in a single
+        // atomic `RubyPairLayout` so spanning annotations align across the full combined base width.
+        var colWidths = [Double](repeating: 0, count: colCount)
+        for col in 0..<colCount {
+            var w = col < measuredBases.count ? measuredBases[col].width : 0
+            for level in measuredLevels {
+                if case .parallel(let items) = level.kind, col < items.count {
+                    w = max(w, items[col].width)
+                }
+            }
+            colWidths[col] = w
+        }
+        let columnsSum = colWidths.reduce(0, +)
+        var maxSpanWidth = 0.0
+        for level in measuredLevels {
+            if case .spanning(_, let w, _) = level.kind {
+                maxSpanWidth = max(maxSpanWidth, w)
+            }
+        }
+        let totalWidth = max(columnsSum, maxSpanWidth)
+
+        // Distribute any excess width from a wider spanning `<rtc>` across the base columns.
+        var colOffsets = [Double](repeating: 0, count: colCount)
+        var colSlotWidths = colWidths
+        if colCount > 0 {
+            let extra = max(0, totalWidth - columnsSum)
+            switch rubyAlign {
+            case .start:
+                var x = 0.0
+                for col in 0..<colCount {
+                    colOffsets[col] = x
+                    x += colWidths[col]
+                }
+            case .center:
+                var x = extra / 2
+                for col in 0..<colCount {
+                    colOffsets[col] = x
+                    x += colWidths[col]
+                }
+            case .spaceBetween:
+                if colCount == 1 {
+                    colOffsets[0] = 0
+                    colSlotWidths[0] = totalWidth
+                } else {
+                    let gap = extra / Double(colCount - 1)
+                    var x = 0.0
+                    for col in 0..<colCount {
+                        colOffsets[col] = x
+                        x += colWidths[col] + gap
+                    }
+                }
+            case .spaceAround:
+                let share = extra / Double(colCount)
+                var x = 0.0
+                for col in 0..<colCount {
+                    let slotW = colWidths[col] + share
+                    colOffsets[col] = x
+                    colSlotWidths[col] = slotW
+                    x += slotW
+                }
+            }
+        }
+
+        var baseSlots: [RubySlot] = []
+        for col in 0..<colCount where col < measuredBases.count {
+            let base = measuredBases[col]
+            guard base.runs.contains(where: { !$0.text.isEmpty }) else { continue }
+            baseSlots.append(
+                RubySlot(
+                    runs: base.runs,
+                    runsWidth: base.width,
+                    xOffset: colOffsets[col],
+                    slotWidth: colSlotWidths[col],
+                    align: base.align
+                )
+            )
+        }
+
+        var trackInputs: [TrackInput] = []
+        for level in measuredLevels {
+            switch level.kind {
+            case .parallel(let items):
+                var slots: [RubySlot] = []
+                for col in 0..<min(colCount, items.count) {
+                    let item = items[col]
+                    guard item.runs.contains(where: { !$0.text.isEmpty }) else { continue }
+                    slots.append(
+                        RubySlot(
+                            runs: item.runs,
+                            runsWidth: item.width,
+                            xOffset: colOffsets[col],
+                            slotWidth: colSlotWidths[col],
+                            align: item.align
+                        )
+                    )
+                }
+                if !slots.isEmpty {
+                    trackInputs.append(TrackInput(side: level.side, slots: slots))
+                }
+            case .spanning(let runs, let width, let align):
+                guard runs.contains(where: { !$0.text.isEmpty }) else { continue }
+                trackInputs.append(
+                    TrackInput(
+                        side: level.side,
+                        slots: [
+                            RubySlot(
+                                runs: runs,
+                                runsWidth: width,
+                                xOffset: 0,
+                                slotWidth: totalWidth,
+                                align: align
+                            )
+                        ]
+                    )
+                )
+            }
+        }
+
+        guard !baseSlots.isEmpty || !trackInputs.isEmpty else { return [] }
+        return [
+            assembleLayout(
+                ruby: ruby,
+                width: totalWidth,
+                baseSlots: baseSlots,
+                trackInputs: trackInputs,
+                engine: engine
+            )
+        ]
+    }
+
+    private struct TrackInput {
+        let side: RubyPosition
+        let slots: [RubySlot]
+    }
+
+    private static func assembleLayout(
+        ruby: Box,
+        width totalWidth: Double,
+        baseSlots: [RubySlot],
+        trackInputs: [TrackInput],
+        engine: Engine
+    ) -> RubyPairLayout {
+        let allBaseRuns = baseSlots.flatMap(\.runs)
+        let hasBase = allBaseRuns.contains { !$0.text.isEmpty }
+        let baseHeight = hasBase ? allBaseRuns.reduce(0.0) { max($0, $1.box.lineHeight) } : ruby.lineHeight
+        let baseLocalBaseline =
+            hasBase
+            ? allBaseRuns.reduce(0.0) { max($0, $1.box.fontMetrics.baseline(lineHeight: baseHeight)) }
+            : ruby.fontMetrics.baseline(lineHeight: baseHeight)
+
+        func trackMetrics(_ slots: [RubySlot]) -> (height: Double, baseline: Double) {
+            let runs = slots.flatMap(\.runs)
+            let h = runs.reduce(0.0) { max($0, $1.box.lineHeight) }
+            let b = runs.reduce(0.0) { max($0, $1.box.fontMetrics.baseline(lineHeight: h)) }
+            return (h, b)
+        }
+
+        // CSS Ruby 1 §4.1: over tracks stack outward from the base (first declared is closest to base,
+        // so visual top-to-bottom order reverses them); under tracks stack downward from the base.
+        let overInputs = trackInputs.filter { $0.side == .over }.reversed()
+        let underInputs = trackInputs.filter { $0.side == .under }
+
+        var cursorY = 0.0
+        var overTracks: [RubyAnnotationTrack] = []
+        overTracks.reserveCapacity(overInputs.count)
+        for input in overInputs {
+            let m = trackMetrics(input.slots)
+            overTracks.append(
+                RubyAnnotationTrack(
+                    side: .over,
+                    slots: input.slots,
+                    height: m.height,
+                    baseline: cursorY + m.baseline
+                )
+            )
+            cursorY += m.height
+        }
+
+        let resolvedBaseBaseline = cursorY + baseLocalBaseline
+        cursorY += baseHeight
+
+        var underTracks: [RubyAnnotationTrack] = []
+        underTracks.reserveCapacity(underInputs.count)
+        for input in underInputs {
+            let m = trackMetrics(input.slots)
+            underTracks.append(
+                RubyAnnotationTrack(
+                    side: .under,
+                    slots: input.slots,
+                    height: m.height,
+                    baseline: cursorY + m.baseline
+                )
+            )
+            cursorY += m.height
+        }
+
+        let totalHeight = cursorY
+        let pairBox = Box(node: ruby.node, style: [:], parent: nil, engine: engine)
+        let verticalAlign = ruby["vertical-align"]
+        if !verticalAlign.isEmpty { pairBox.style["vertical-align"] = verticalAlign }
+        pairBox.frame.size = CGSize(width: totalWidth, height: totalHeight)
+
+        return RubyPairLayout(
+            box: pairBox,
+            ruby: ruby,
+            baseSlots: baseSlots,
+            overTracks: overTracks,
+            underTracks: underTracks,
+            width: totalWidth,
+            height: totalHeight,
+            baseline: resolvedBaseBaseline
+        )
+    }
+
+    // MARK: - Horizontal Alignment & Run Measurement
+
+    /// Positions `runs` inside a ruby slot of `totalWidth` according to CSS Ruby 1 §4.2.
     static func positionedRuns(
         _ runs: [RubyRun],
         totalWidth: Double,
