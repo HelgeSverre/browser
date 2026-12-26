@@ -1871,4 +1871,97 @@ struct SVGPaintingTests {
         #expect(defaultLine.matches(12, 26, Self.red))
         #expect(defaultLine.matches(12, 32, Self.clear))
     }
+
+    @Test("SVG text honors text-decoration-style values (solid, double, dotted, dashed, wavy)")
+    func svgTextDecorationStyles() throws {
+        let box = CGSize(width: 140, height: 50)
+        func renderStyle(_ style: String, line: String = "underline", tag: String = "text") throws -> Raster {
+            let content =
+                tag == "tspan"
+                ? """
+                <text x="4" y="26" font-size="22" fill="rgb(0,0,255)">\
+                <tspan style="text-decoration: \(line) \(style); text-decoration-color: rgb(255,0,0); \
+                text-decoration-thickness: 2px; text-underline-offset: 4px">HHHHHH</tspan></text>
+                """
+                : """
+                <text x="4" y="26" font-size="22" fill="rgb(0,0,255)"
+                      style="text-decoration: \(line) \(style); text-decoration-color: rgb(255,0,0); \
+                      text-decoration-thickness: 2px; text-underline-offset: 4px">HHHHHH</text>
+                """
+            return try raster(content, size: box)
+        }
+
+        let styles = ["solid", "double", "dotted", "dashed", "wavy"]
+        var rasters: [String: Raster] = [:]
+        for style in styles {
+            rasters[style] = try renderStyle(style)
+        }
+
+        // All 5 styles produce pairwise distinct rendered output.
+        for i in styles.indices {
+            for j in (i + 1)..<styles.count {
+                let lhs = rasters[styles[i]]!.bytes
+                let rhs = rasters[styles[j]]!.bytes
+                #expect(lhs != rhs, "Expected \(styles[i]) and \(styles[j]) to differ")
+            }
+        }
+
+        func redColumns(in r: Raster, y: Int, xRange: Range<Int>) -> [Bool] {
+            xRange.map { x in r[x, y][0] > 180 && r[x, y][2] < 40 }
+        }
+        func transitions(_ flags: [Bool]) -> Int {
+            zip(flags, flags.dropFirst()).filter { $0 != $1 }.count
+        }
+        func redCount(in r: Raster, y: Int, xRange: Range<Int>) -> Int {
+            redColumns(in: r, y: y, xRange: xRange).filter { $0 }.count
+        }
+
+        let xRange = 6..<90
+
+        // Solid: continuous horizontal band at y=31.
+        let solidRow = redColumns(in: rasters["solid"]!, y: 31, xRange: xRange)
+        #expect(solidRow.allSatisfy { $0 })
+
+        // Double: two separate continuous bands (y=31 and y=34) with a clear gap between (y=32).
+        #expect(redColumns(in: rasters["double"]!, y: 31, xRange: xRange).allSatisfy { $0 })
+        #expect(redCount(in: rasters["double"]!, y: 32, xRange: xRange) == 0)
+        #expect(redColumns(in: rasters["double"]!, y: 34, xRange: xRange).allSatisfy { $0 })
+
+        // Dotted & dashed: alternating marks and gaps along y=31, with dotted having more transitions than dashed.
+        let dottedRow = redColumns(in: rasters["dotted"]!, y: 31, xRange: xRange)
+        let dashedRow = redColumns(in: rasters["dashed"]!, y: 31, xRange: xRange)
+        let dottedTrans = transitions(dottedRow)
+        let dashedTrans = transitions(dashedRow)
+        #expect(dottedTrans > dashedTrans)
+        #expect(dashedTrans >= 6)
+
+        // Wavy: spans multiple vertical rows beyond the flat solid band (y=30..31).
+        let wavy = rasters["wavy"]!
+        let wavyYRange = 30..<38
+        let coveredRows = wavyYRange.filter { redCount(in: wavy, y: $0, xRange: xRange) > 0 }
+        #expect(coveredRows.count >= 4)
+
+        // <tspan> also honors text-decoration-style and matches <text>.
+        let tspanDashed = try renderStyle("dashed", tag: "tspan")
+        #expect(tspanDashed.bytes == rasters["dashed"]!.bytes)
+
+        // Overline and line-through also support wavy/double without crashing and differ from solid.
+        #expect(
+            try renderStyle("double", line: "overline").bytes != renderStyle("solid", line: "overline").bytes
+        )
+        #expect(
+            try renderStyle("wavy", line: "line-through").bytes
+                != renderStyle("solid", line: "line-through").bytes
+        )
+
+        // Large coordinates where x + step == x in IEEE-754 Double must terminate cleanly.
+        let farText = try raster(
+            """
+            <text x="4e16" y="26" font-size="22"
+                  style="text-decoration: underline dotted; text-decoration-thickness: 2px">AAAA</text>
+            """,
+            size: box
+        )
+        #expect(farText.bytes.count == Int(box.width) * Int(box.height) * 4)
+    }
 }
