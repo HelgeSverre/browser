@@ -230,8 +230,11 @@ struct ResourceLoadingTests {
             "/dir/a.js", "/dir/b.js", "/dir/c.js", "/one/d.js", "/one/e.js", "/one/f.js", "/one/g.js",
             "/one/h.js", "/two/i.js", "/three/j.js",
         ]
-        #expect(ModuleLoadingProtocol.paths.sorted() == expected.sorted())
+        let paths = Set(ModuleLoadingProtocol.paths)
+        #expect(Set(expected).isSubset(of: paths))
         #expect(expected.allSatisfy { ModuleLoadingProtocol.referrer(of: $0) == url })
+        // Speculative preload scanning resolves static markup before later scripts mutate <base>.
+        #expect(paths.subtracting(expected).isSubset(of: ["/one/i.js", "/one/j.js"]))
     }
 
     @Test("Only a script that could not be fetched fires an error, and only an external one fires load")
