@@ -153,6 +153,8 @@ struct JSBytecodeCompiler {
     /// Whether the code being compiled can run before the constructor of a class that extends another one
     /// has its `this`.
     private var canLackThis = false
+    /// The registers of the next resource that the innermost scope with resources declares.
+    private var nextResource = 0
     /// The registers up to here belong to names, and those above to temporaries.
     private var nameLimit = 0
     private var nextRegister = 0
@@ -224,6 +226,7 @@ struct JSBytecodeCompiler {
             && (names.separatesBody || !node.declarations.lexicals.contains { $0.name == "arguments" })
         entry.mirrorsParameters =
             entry.takesArguments && !node.strict && node.formals == nil && !node.parameters.isEmpty
+            && (names.exposesArguments || changesParameters)
         if entry.mirrorsParameters { captured.formUnion(node.parameters.map { JSString($0) }) }
         var declared: [JSString: Name] = [:]
         var parameterCount = node.parameters.count
@@ -307,9 +310,11 @@ struct JSBytecodeCompiler {
         }
         if names.separatesBody { enterBody() }
         try functions(node.declarations.functions)
-        for statement in node.body {
-            try self.statement(statement)
-            if statement.isSuperCall { canLackThis = false }
+        try disposing(node.body) { compiler in
+            for statement in compiler.node.body {
+                try compiler.statement(statement)
+                if statement.isSuperCall { compiler.canLackThis = false }
+            }
         }
         let result = register()
         assembler.position = nil
@@ -326,6 +331,15 @@ struct JSBytecodeCompiler {
             entry: entry,
             entrySteps: steps
         )
+    }
+
+    /// Whether a parameter can get another value than its argument.
+    private var changesParameters: Bool {
+        let functions = node.declarations.functions
+        return node.parameters.contains { name in
+            names.assigned.contains(JSString(name)) || node.varNames.contains(name)
+                || functions.contains { $0.declarationName == name }
+        }
     }
 
     // MARK: Names and registers
@@ -669,7 +683,6 @@ struct JSBytecodeCompiler {
                 try compiler.iterations(end, next, while: condition) { try $0.statement(body) }
             }
         case .for(let initializer, let test, let update, let body, let perIteration, _):
-            if initializer?.isResourceDeclaration == true { throw Failure.unsupported(.resourceDeclaration) }
             func compile(_ compiler: inout JSBytecodeCompiler, copiesRecord: Bool) throws {
                 if let initializer { try compiler.statement(initializer) }
                 if copiesRecord { compiler.assembler.emit(.copyScope) }
@@ -685,7 +698,12 @@ struct JSBytecodeCompiler {
                 }
             }
             if let layout = perIteration.first?.layout {
-                try scoped(layout, perIteration) { try compile(&$0, copiesRecord: $1) }
+                try scoped(layout, perIteration) { compiler, hasRecord in
+                    // Resources are constants, so all iterations can share their record.
+                    let resources = initializer.map { [$0] } ?? []
+                    let copiesRecord = hasRecord && resources.first?.isResourceDeclaration != true
+                    try compiler.disposing(resources) { try compile(&$0, copiesRecord: copiesRecord) }
+                }
             } else {
                 try compile(&self, copiesRecord: false)
             }
@@ -711,7 +729,6 @@ struct JSBytecodeCompiler {
             try classDefinition(node, into: Destination(register: register, isScratch: true))
             initialize(name, register)
         case .forIn(let kind, let target, let object, let body, let iteration, let layout):
-            if kind?.isResource == true { throw Failure.unsupported(.resourceDeclaration) }
             if iteration == .awaitOf { throw Failure.unsupported(.suspends) }
             try iterate(kind, target, object, body, isOf: iteration == .of, layout, labels)
         case .try(let block, let parameter, let handler, let finalizer):
@@ -727,7 +744,9 @@ struct JSBytecodeCompiler {
         let declarations = block.declarations
         try scoped(declarations.layout, declarations.lexicals, declarations.functions) { compiler, _ in
             try compiler.functions(declarations.functions, hoisting: true)
-            for statement in block.statements { try compiler.statement(statement) }
+            try compiler.disposing(block.statements) { compiler in
+                for statement in block.statements { try compiler.statement(statement) }
+            }
         }
     }
 
@@ -849,8 +868,15 @@ struct JSBytecodeCompiler {
     }
 
     private mutating func variables(_ kind: JSVariableKind, _ declarators: [JSVariableDeclarator]) throws {
-        if kind.isResource { throw Failure.unsupported(.resourceDeclaration) }
         for declarator in declarators {
+            if kind.isResource {
+                let resource = Destination(register: nextResource, isScratch: true)
+                nextResource += 2
+                try value(declarator.initializer ?? .literal(.undefined), into: resource)
+                assembler.emit(.getDisposer, .register(resource.register))
+                initialize(declarator.name, resource.register)
+                continue
+            }
             if let pattern = declarator.pattern {
                 let firstTemporary = nextRegister
                 let source = try operand(declarator.initializer ?? .literal(.undefined))
@@ -905,7 +931,8 @@ struct JSBytecodeCompiler {
     ) throws {
         let isLexical = kind != nil && kind != .var
         let lexicals =
-            isLexical ? target.boundNames.map { JSLexicalName(name: $0, isConstant: kind == .const) } : []
+            isLexical
+            ? target.boundNames.map { JSLexicalName(name: $0, isConstant: kind?.isConstant == true) } : []
         let captured = names.captured[ObjectIdentifier(layout)] ?? []
         var declared: [JSString: Name] = [:]
         declare(lexicals, [], captured, in: &declared)
@@ -960,14 +987,20 @@ struct JSBytecodeCompiler {
         assembler.bind(covered)
         if let record { enter(record) }
         enclosures.append(.target(Target(labels: labels, end: nil, next: next, recordCount: records.count)))
-        if item != nil, case .target(.identifier(let identifier)) = target {
-            markInitialized(identifier.name)
-        } else {
-            let firstTemporary = nextRegister
-            try store(value, to: try self.target(target, mode), mode)
-            nextRegister = firstTemporary
+        let steps = try disposing(count: kind?.isResource == true ? 1 : 0) { compiler in
+            if kind?.isResource == true {
+                compiler.move(value, into: compiler.nextResource)
+                compiler.assembler.emit(.getDisposer, .register(compiler.nextResource))
+            }
+            if item != nil, case .target(.identifier(let identifier)) = target {
+                compiler.markInitialized(identifier.name)
+            } else {
+                let firstTemporary = compiler.nextRegister
+                try compiler.store(value, to: try compiler.target(target, mode), mode)
+                compiler.nextRegister = firstTemporary
+            }
+            return try compiler.apart { try $0.statement(body) }
         }
-        let steps = try apart { try $0.statement(body) }
         enclosures.removeLast()
         assembler.bind(next)
         if record != nil { leaveRecord() }
@@ -992,24 +1025,26 @@ struct JSBytecodeCompiler {
 
     // MARK: Try
 
-    /// A `try` statement. Its `finally` block is compiled once. Two registers tell the block how it was
-    /// entered and carry a value through it, and the code behind the block goes on accordingly.
     private mutating func attempt(
         _ block: JSBlockNode,
         _ parameter: JSPattern?,
         _ handler: JSBlockNode?,
         _ finalizer: JSBlockNode?
     ) throws {
-        var detour: Int?
-        if finalizer != nil {
-            let registers = register()
-            let entry = assembler.makeLabel()
-            detours.append(
-                Detour(registers: registers, value: register(), entry: entry, recordCount: records.count)
-            )
-            detour = detours.count - 1
-            enclosures.append(.detour(detours.count - 1))
+        guard let finalizer else { return try guarded(block, parameter, handler) }
+        try finally {
+            try $0.guarded(block, parameter, handler)
+        } _: { compiler, _ in
+            try compiler.block(finalizer)
         }
+    }
+
+    /// A `try` statement up to its `finally` block.
+    private mutating func guarded(
+        _ block: JSBlockNode,
+        _ parameter: JSPattern?,
+        _ handler: JSBlockNode?
+    ) throws {
         let start = assembler.makeLabel()
         let end = assembler.makeLabel()
         let done = assembler.makeLabel()
@@ -1032,8 +1067,25 @@ struct JSBytecodeCompiler {
             )
         }
         assembler.bind(done)
-        guard let detour, let finalizer, let entry = detours[detour].entry else { return }
-        let registers = detours[detour].registers
+    }
+
+    /// Compiles `body` and a `finally` block that each way out of it goes through. The block is compiled
+    /// once. Two registers, which `finalizer` gets, tell the block how it was entered and carry a value
+    /// through it, and the code behind the block goes on accordingly.
+    private mutating func finally<Value>(
+        _ body: (inout JSBytecodeCompiler) throws -> Value,
+        _ finalizer: (inout JSBytecodeCompiler, _ registers: Int) throws -> Void
+    ) throws -> Value {
+        let registers = register()
+        let entry = assembler.makeLabel()
+        let detour = detours.count
+        detours.append(
+            Detour(registers: registers, value: register(), entry: entry, recordCount: records.count)
+        )
+        enclosures.append(.detour(detour))
+        let start = assembler.makeLabel()
+        assembler.bind(start)
+        let value = try body(&self)
         enclosures.removeLast()
         let covered = assembler.makeLabel()
         assembler.bind(covered)
@@ -1047,7 +1099,7 @@ struct JSBytecodeCompiler {
             register: registers,
             scopeDepth: records.count
         )
-        try self.block(finalizer)
+        try finalizer(&self, registers)
         assembler.emit(.endFinally, .register(registers))
         for (number, exit) in detours[detour].exits.enumerated() {
             let other = assembler.makeLabel()
@@ -1060,6 +1112,42 @@ struct JSBytecodeCompiler {
             let carried = exit.exit == .return ? detours[detour].value : nil
             leave(exit.exit, records: records.count, value: carried)
             assembler.bind(other)
+        }
+        return value
+    }
+
+    /// Compiles the code of a scope that `statements` declare the resources of. They are disposed of on
+    /// each way out.
+    private mutating func disposing(
+        _ statements: [JSStatement],
+        _ body: (inout JSBytecodeCompiler) throws -> Void
+    ) throws {
+        var count = 0
+        for statement in statements where statement.isResourceDeclaration {
+            count += statement.declaredResources
+        }
+        try disposing(count: count, body)
+    }
+
+    private mutating func disposing<Value>(
+        count: Int,
+        _ body: (inout JSBytecodeCompiler) throws -> Value
+    ) throws -> Value {
+        if count == 0 { return try body(&self) }
+        let enclosing = nextResource
+        defer { nextResource = enclosing }
+        let resources = register()
+        for _ in 1..<(2 * count) { _ = register() }
+        nextResource = resources
+        // A scope that is entered again starts without resources.
+        for index in 0..<count { assembler.emit(.loadUndefined, .register(resources + 2 * index + 1)) }
+        return try finally(body) { compiler, registers in
+            compiler.assembler.emit(
+                .dispose,
+                .register(registers),
+                .register(resources),
+                .count(2 * count)
+            )
         }
     }
 
@@ -2897,6 +2985,14 @@ extension JSExpression {
 }
 
 extension JSStatement {
+    /// The number of names that a declaration has.
+    fileprivate var declaredResources: Int {
+        var statement = self
+        while case .located(_, let body) = statement { statement = body }
+        if case .variable(_, let declarators) = statement { return declarators.count }
+        return 0
+    }
+
     /// Whether the statement is a call of `super()`, after which a constructor has its `this`.
     fileprivate var isSuperCall: Bool {
         var statement = self

@@ -163,4 +163,44 @@ extension JSInterpreter {
         if executionState.pointee.hasSourceStack { sourceStack?.unwinding = pending.unwinding }
         throw pending.failure ?? JSThrow(value: value)
     }
+
+    // MARK: Resources
+
+    @inline(never)
+    func getDisposer(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let resource = register(1, frame, pc)
+        let value = resource.pointee
+        let method =
+            JSInterpreter.isNullish(value) ? .undefined : try disposalMethod(of: value, isAsync: false).0
+        (resource + 1).store(method)
+    }
+
+    @inline(never)
+    func dispose(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let completion = register(1, frame, pc)
+        let window = register(2, frame, pc)
+        for index in stride(from: Int(pc[3]) - 2, through: 0, by: -2) {
+            let value = (window + index).take()
+            let method = (window + index + 1).take()
+            if case .undefined = method { continue }
+            do {
+                _ = try call(method, this: value, [])
+            } catch {
+                // No other method runs for an error that a script cannot observe.
+                guard let thrown = catchValue(for: error) else { throw error }
+                snapshotUnwinding()
+                if case .number(JSExceptionHandler.thrownCompletion) = completion.pointee {
+                    let both = JSValue.object(makeSuppressedError(thrown, completion[1]))
+                    (completion + 1).store(both)
+                    hold(nil, frame, pc[1])
+                } else {
+                    completion.store(.number(JSExceptionHandler.thrownCompletion))
+                    (completion + 1).store(thrown)
+                    hold(error, frame, pc[1])
+                }
+            }
+        }
+    }
 }

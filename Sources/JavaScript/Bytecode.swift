@@ -277,6 +277,13 @@ enum JSOpcode: UInt8, CaseIterable {
     /// Ends a `finally` block. Its registers hold how the block was entered and a value. It throws the
     /// error again that entered it, and otherwise goes on, where jumps compare the first register.
     case endFinally
+    // A resource lives in two registers: the value and the method that disposes of it, which is
+    // `undefined` if there is nothing to do.
+    /// Finds the method for the value of a resource.
+    case getDisposer
+    /// Disposes of the resources in a window, the last one first, at the start of a `finally` block with
+    /// the registers of the first operand. An error replaces the way in which the block was entered.
+    case dispose
 }
 
 /// What the word of an operand means.
@@ -375,7 +382,8 @@ extension JSOpcode {
         case .getIterator: Format(.pair, .source)
         case .iteratorNext: Format(.destination, .pair, .jump)
         case .iteratorValue, .iteratorRest: Format(.destination, .pair)
-        case .iteratorClose, .endFinally: Format(.pair)
+        case .iteratorClose, .endFinally, .getDisposer: Format(.pair)
+        case .dispose: Format(.pair, .window, .count)
         case .forInStart: Format(.destination, .source)
         case .forInNext: Format(.destination, .source, .jump)
         case .requireObject: Format(.source, .count)

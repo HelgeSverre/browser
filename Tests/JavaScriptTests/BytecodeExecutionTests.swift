@@ -1097,8 +1097,7 @@ struct BytecodeExecutionTests {
             ("function () { return eval('1'); }", .directEval),
             ("function () { return () => eval('1'); }", .directEval),
             ("function (o) { with (o) return a; }", .with),
-            ("function (o) { using a = o; }", .resourceDeclaration),
-            ("function (l) { for (using a of l); }", .resourceDeclaration),
+            ("function (o) { using a = o; }", nil), ("function (l) { for (using a of l); }", nil),
         ] as [(String, JSEvaluatorReason?)]
     )
     func forms(source: String, reason: JSEvaluatorReason?) throws {
@@ -1344,6 +1343,41 @@ struct BytecodeExecutionTests {
             (
                 "class L extends Array { constructor(n) { super(n); this.push(1); } } class M extends Map { constructor(e) { super(e); } get(k) { return super.get(k) ?? 'none'; } } class E extends TypeError {} function F() { return {f: 1}; } class G extends F { g = 2; constructor() { super(); this.h = 3; } } const l = new L(2), m = new M([[1, 2]]), e = new E('text', {cause: 4}), g = new G(); return [l.length, l instanceof L, l.map(x => x) instanceof L, m.get(1), m.get(2), e.message, e.cause, e instanceof E, g.f + g.g + g.h, g instanceof G].join();",
                 "3,true,true,2,none,text,4,true,6,false"
+            ),
+            // Resources are disposed of on every way out of their scope, the last one first.
+            (
+                "const log = [], make = (n, e) => ({n, [Symbol.dispose]() { log.push('-' + n); if (e) throw e; }}), show = v => v instanceof SuppressedError ? '(' + show(v.error) + ' ' + show(v.suppressed) + ')' : v.name ?? v, run = f => { try { log.push('=' + f()); } catch (e) { log.push('!' + show(e)); } }; run(() => { using a = make('a'), b = null; using c = make('c'); log.push('body'); return a.n + b + c.n; }); run(() => { for (let i = 0; i < 4; i++) { using a = make(i); if (i === 1) continue; if (i === 2) break; log.push('i' + i); } log.push('after'); for (const x of [5, 6]) { using a = make(x); return 'r' + a.n; } }); run(() => { let f; { using a = make('a'); f = () => a.n; } return f(); }); return log.join();",
+                "body,-c,-a,=anullc,i0,-0,-1,-2,after,-5,=r5,-a,=a"
+            ),
+            // An error of a disposal hides an earlier one but keeps it, and replaces any other way out.
+            (
+                "const log = [], make = (n, e) => ({n, [Symbol.dispose]() { log.push('-' + n); if (e) throw e; }}), show = v => v instanceof SuppressedError ? '(' + show(v.error) + ' ' + show(v.suppressed) + ')' : v.name ?? v, run = f => { try { log.push('=' + f()); } catch (e) { log.push('!' + show(e)); } }; run(() => { using a = make('a', 'A'), b = make('b', 'B'), c = make('c'); throw 'x'; }); run(() => { using a = make('a', 'A'); return 1; }); run(() => { using a = make('a', 'A'); null.x; }); run(() => { using a = make('a'); null.x; }); run(() => { try { throw 'x'; } finally { using a = make('a', 'A'); } }); run(() => { try { throw 'x'; } finally { try { using a = make('a', 'A'); } catch {} } }); run(() => { l: { using a = make('a', 'A'); break l; } }); return log.join();",
+                "-c,-b,-a,!(A (B x)),-a,!A,-a,!(A TypeError),-a,!TypeError,-a,!A,-a,!x,-a,!A"
+            ),
+            // Only what has been declared is disposed of, by the method that the value had then.
+            (
+                "const log = [], make = (n, e) => ({n, [Symbol.dispose]() { log.push('-' + n); if (e) throw e; }}), show = v => v instanceof SuppressedError ? '(' + show(v.error) + ' ' + show(v.suppressed) + ')' : v.name ?? v, run = f => { try { log.push('=' + f()); } catch (e) { log.push('!' + show(e)); } }; run(() => { for (let i = 0; i < 3; i++) try { if (i) throw i; using a = make('a'); } catch (e) { log.push('c' + e); } }); run(() => { using a = make('a'), b = (() => { throw 'i'; })(), c = make('c'); }); run(() => { using a = make('a'); using b = {}; }); run(() => { using a = 1; }); run(() => { using a = {[Symbol.dispose]: 1}; }); run(() => { const o = make('o'); using a = o; o[Symbol.dispose] = () => log.push('no'); }); run(() => { using a = a; }); run(() => { using a = make('a'); a = 1; }); return log.join();",
+                "-a,c1,c2,=undefined,-a,!i,-a,!TypeError,!TypeError,!TypeError,-o,=undefined,!ReferenceError,-a,!TypeError"
+            ),
+            // A resource of a loop head lives as long as the loop, and one of `for…of` as long as an iteration, before a close.
+            (
+                "const log = [], make = (n, e) => ({n, [Symbol.dispose]() { log.push('-' + n); if (e) throw e; }}), show = v => v instanceof SuppressedError ? '(' + show(v.error) + ' ' + show(v.suppressed) + ')' : v.name ?? v, run = f => { try { log.push('=' + f()); } catch (e) { log.push('!' + show(e)); } }; const list = (...l) => ({[Symbol.iterator]() { let i = 0; return {next: () => ({value: l[i++], done: i > l.length}), return() { log.push('close'); return {}; }}; }}); run(() => { let n = 0; const f = []; for (using a = make('h'); n < 2; n++) f.push(() => a.n + n); return f.map(g => g()).join(''); }); run(() => { for (using a = make('t'); (() => { throw 'x'; })();); }); run(() => { for (using a of [make('a'), null, make('b')]) { if (!a) continue; log.push(a.n); } }); run(() => { for (using a of list(make('a'), make('b'))) return a.n; }); run(() => { for (using a of list(make('a', 'A'))) throw 'x'; }); run(() => { for (using a of list(1)); }); o: for (const x of list(1, 2)) for (using a of list(make('q'), make('r'))) { if (x === 2) break o; continue o; } return log.join();",
+                "-h,=h2h2,-t,!x,a,-a,b,-b,=undefined,-a,close,=a,-a,close,!(A x),close,!TypeError,-q,close,-q,close,close"
+            ),
+            // The elements of an arguments object stand for the parameters, however either changes.
+            (
+                "const out = []; out.push((function (a, b) { a = 9; (() => { b = 8; })(); return [...arguments, arguments.length]; })(1, 2, 3), (function (a) { var a = 5; return arguments[0]; })(1), (function (a) { function a() {} return typeof arguments[0]; })(1), (function (a) { for (a in {k: 1}); return arguments[0]; })(1), (function (a, b) { arguments[0]++; [arguments[1]] = [7]; return [a, b]; })(1, 2), (function (a) { (x => { x[0] = 5; })(arguments); return a; })(1), (function (a, f) { arguments[1](); return a; })(1, function () { this[0] = 6; }), (function (a) { (() => { arguments[0] = 3; })(); return a; })(1), (function (a, a) { a = 6; return [arguments[0], arguments[1]]; })(1, 2), (function (a, b) { b = 6; arguments[1] = 7; return [b, arguments.length]; })(1)); return out.join(' ');",
+                "9,8,3,3 5 function k 2,7 5 6 3 1,6 6,1"
+            ),
+            // An element that is deleted or becomes read-only no longer stands for its parameter.
+            (
+                "const out = []; for (const change of [l => { delete l[0]; }, l => Object.freeze(l), l => Object.defineProperty(l, 0, {writable: false}), l => Object.defineProperty(l, 0, {value: 4}), l => Object.defineProperty(l, 0, {get: () => 'g'})]) out.push((function (a) { a = 2; change(arguments); a = 3; return a + ':' + arguments[0]; })(1)); return out.join();",
+                "3:undefined,3:2,3:2,3:3,3:g"
+            ),
+            // Functions in a parameter list do not see what the body declares, and those of the body do.
+            (
+                "function f(a, g = () => a, s = v => { a = v; }) { var a; const old = a; a = 5; s(7); return [old, a, g(), (() => a)()]; } var x = 1; function h(g = () => x) { let x = 2; return [x, g()]; } function k(g = () => arguments[1]) { var arguments = 3; return [arguments, g()]; } function m(a = b, b) {} let e; try { m(); } catch (t) { e = t.name; } return [f(1), h(), k(undefined, 4), (function ({a, b: [c = a] = []} = {}, ...r) { return () => [a, c, r]; })({a: 1}, 4, 5)(), e].join();",
+                "1,5,7,5,2,1,3,4,1,1,4,5,ReferenceError"
             ),
             // `call` and `apply` without arguments.
             (

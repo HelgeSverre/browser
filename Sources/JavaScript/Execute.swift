@@ -399,6 +399,12 @@ extension JSInterpreter {
         case .endFinally:
             try endFinally(frame, pc)
             length = 2
+        case .getDisposer:
+            try getDisposer(frame, pc)
+            length = 2
+        case .dispose:
+            try dispose(frame, pc)
+            length = 4
         }
         return (frame, pc + length)
     }
@@ -1976,7 +1982,7 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
         .applyElementsTo, .construct,
         .constructWithSpread, .superCall, .superCallWithSpread, .getSuperConstructor, .bindOuterThis,
         .matchPattern, .throw, .getIterator, .iteratorRest,
-        .iteratorClose, .forInStart, .forInNext, .restObject:
+        .iteratorClose, .forInStart, .forInNext, .restObject, .getDisposer, .dispose:
         runSlowly
     }
 }

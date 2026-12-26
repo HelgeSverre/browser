@@ -27,8 +27,12 @@ final class JSFunctionNames {
     /// the list holds a name that the body declares again, or the body declares `arguments` beside the
     /// object. Otherwise nothing can tell the names of the body from those of the list.
     fileprivate(set) var separatesBody = false
-    /// The names that an assignment, an update or a pattern of the function itself stores to.
+    /// The names that an assignment, an update or a pattern of the function stores to, and names from
+    /// outside of a nested function to which that does.
     fileprivate(set) var assigned: Set<JSString> = []
+    /// The arguments object is more than the source of its own elements: something can store to it, or
+    /// other code can get it.
+    fileprivate(set) var exposesArguments = false
 
     /// The analysis of `node`, or nil when its nesting exhausts the native stack.
     static func names(of node: JSFunctionNode, stackLimit: NativeStackLimit) -> JSFunctionNames? {
@@ -132,6 +136,8 @@ private final class JSNameAnalysis {
         let ownName = node.bindsOwnName ? node.name.map { JSString($0) } : nil
         for name in inner.free where name != ownName {
             reference(name, captured: true)
+            if inner.assigned.contains(name) { names.assigned.insert(name) }
+            if name == "arguments" { names.exposesArguments = true }
         }
     }
 
@@ -298,7 +304,9 @@ private final class JSNameAnalysis {
         switch expression {
         case .literal, .importMeta, .regExp, .this: break
         case .newTarget: names.usesNewTarget = true
-        case .identifier(let identifier): reference(identifier.name, captured: false)
+        case .identifier(let identifier):
+            reference(identifier.name, captured: false)
+            if identifier.name == "arguments" { names.exposesArguments = true }
         case .array(let elements):
             for case let element? in elements {
                 // The literal handles its own spread elements.
@@ -317,6 +325,7 @@ private final class JSNameAnalysis {
             visit(expressions)
         case .taggedTemplate(let tag, _, let expressions):
             visit(expressions)
+            noteReceiver(of: tag)
             return tag
         case .conditional(let condition, let consequent, let alternative):
             visit(condition)
@@ -344,14 +353,19 @@ private final class JSNameAnalysis {
             noteAssignment(to: target)
             visit(target)
             return value
+        case .member(.identifier(let identifier), let key, _) where identifier.name == "arguments":
+            visit(key)
+            reference(identifier.name, captured: false)
         case .member(let object, let key, _), .optionalMember(let object, let key):
             visit(key)
             return object
         case .call(let callee, let arguments, _):
             visitArguments(arguments.expressions)
+            noteReceiver(of: callee)
             return callee
         case .optionalCall(let callee, let arguments, _), .new(let callee, let arguments):
             visitArguments(arguments)
+            noteReceiver(of: callee)
             return callee
         case .update(let target, _, _):
             noteAssignment(to: target)
@@ -369,6 +383,14 @@ private final class JSNameAnalysis {
 
     private func noteAssignment(to target: JSExpression) {
         if case .identifier(let identifier) = target { names.assigned.insert(JSString(identifier.name)) }
+        noteReceiver(of: target)
+    }
+
+    /// Notes an arguments object whose member is called or assigned.
+    private func noteReceiver(of member: JSExpression) {
+        if case .member(.identifier(let identifier), _, _) = member, identifier.name == "arguments" {
+            names.exposesArguments = true
+        }
     }
 
     private func visitArguments(_ arguments: [JSExpression]) {

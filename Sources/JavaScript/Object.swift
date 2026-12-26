@@ -1151,7 +1151,7 @@ public class JSObject: CustomStringConvertible {
             }
         case .arguments:
             guard let index = JSObject.arrayIndex(key), let name = mappedParameters[index],
-                let binding = parameterScope?.binding(named: name),
+                let binding = parameterScope?.bindings[name],
                 var property = storedProperty(.string(key))
             else { break }
             property.slot = .data(binding.value)
@@ -1244,13 +1244,13 @@ public class JSObject: CustomStringConvertible {
             arrayLength = max(arrayLength, index + 1)
         }
         setStored(.string(key), property, origin: origin)
-        if extra != nil, !mappedParameters.isEmpty, let index = JSObject.arrayIndex(key),
+        if extra != nil, mappedParameters.count > 0, let index = JSObject.arrayIndex(key),
             let name = mappedParameters[index]
         {
             if case .data(let value) = property.slot {
-                _ = parameterScope?.withBinding(packed: name.packedASCII, name: name) { $0.value = value }
+                _ = parameterScope?.withBinding(named: name) { $0.value = value }
             }
-            if property.isAccessor || !property.writable { mappedParameters[index] = nil }
+            if property.isAccessor || !property.writable { mappedParameters.remove(at: index) }
         }
     }
 
@@ -1270,7 +1270,9 @@ public class JSObject: CustomStringConvertible {
             return
         }
         removeStored(.string(key))
-        if extra != nil, let index = JSObject.arrayIndex(key) { mappedParameters[index] = nil }
+        if extra != nil, mappedParameters.count > 0, let index = JSObject.arrayIndex(key) {
+            mappedParameters.remove(at: index)
+        }
     }
 
     /// Moves dense elements from `index` onwards into stored properties.

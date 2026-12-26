@@ -10,7 +10,7 @@ final class JSObjectExtra {
     /// through a private name.
     var hostSlots: [JSPrivateName: JSValue] = [:]
     var parameterScope: JSScope?
-    var mappedParameters: [Int: String] = [:]
+    var mappedParameters = JSMappedParameters()
     var homeObject: JSObject?
     /// The value of a lazy `name` property, if it is not the name in the source text.
     var functionName: JSString?
@@ -43,6 +43,27 @@ final class JSObjectExtra {
             for value in hostSlots.values { graph.visit(value) }
         }
         if let hostState, let record = hostState as? any JSReferenceHolder { graph.visit(record: record) }
+    }
+}
+
+/// The parameters that the elements of a non-strict arguments object stand for. The object shares the
+/// list of its function until an element loses its parameter.
+struct JSMappedParameters {
+    private var names: [JSIdentifier?] = []
+    /// The number of elements that can have one.
+    private(set) var count = 0
+
+    init() {}
+
+    init(_ names: [JSIdentifier?], count: Int) {
+        self.names = names
+        self.count = min(count, names.count)
+    }
+
+    subscript(index: Int) -> JSIdentifier? { index < count ? names[index] : nil }
+
+    mutating func remove(at index: Int) {
+        if index < count { names[index] = nil }
     }
 }
 
@@ -89,9 +110,9 @@ extension JSObject {
     }
 
     /// Maps an index key of a non-strict arguments object to the parameter it mirrors.
-    var mappedParameters: [Int: String] {
+    var mappedParameters: JSMappedParameters {
         _read {
-            if let extra { yield extra.mappedParameters } else { yield Dictionary() }
+            if let extra { yield extra.mappedParameters } else { yield JSMappedParameters() }
         }
         _modify { yield &ensureExtra().mappedParameters }
     }

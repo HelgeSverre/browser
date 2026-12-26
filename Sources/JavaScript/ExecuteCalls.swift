@@ -254,7 +254,7 @@ extension JSInterpreter {
             if let rest { registers[code.parameterCount] = .object(rest) }
             guard let arguments else { return }
             if entry.mirrorsParameters, let node = window.pointee.scriptNode {
-                mirror(node.parameters, of: frame.pointee.environment, in: arguments, count: count)
+                mirror(node, in: frame.pointee.environment, arguments, count: count)
             }
             registers[code.parameterCount + (entry.takesRest ? 1 : 0)] = .object(arguments)
         }
@@ -292,6 +292,7 @@ extension JSInterpreter {
         source.initialize(to: .undefined)
         let flags = frame.pointee.flags.rawValue
         if frame.pointee.scopeDepth != 0 || flags & ~JSFrame.Flags.isEntry.rawValue != 0 {
+            if let caller = leaveConstructor(frame, value) { return caller }
             return try leaveSpecially(frame, value)
         }
         let result = frame.pointee.result
@@ -299,6 +300,32 @@ extension JSInterpreter {
         if !result.isPlain { result.clear() }
         result.words.pointee = value
         guard flags == 0, let caller else { return nil }
+        caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + JSBytecode.callLength
+        return caller
+    }
+
+    /// Ends a constructor that has no records of its own and returns the object that it has made. Does
+    /// nothing and returns nil if the constructor needs more than that.
+    private func leaveConstructor(_ frame: JSFramePointer, _ value: JSValueWords) -> JSFramePointer? {
+        let flags = frame.pointee.flags
+        let this = frame.pointee.registers + JSBytecode.thisRegister
+        guard frame.pointee.scopeDepth == 0, flags.contains(.constructs), !flags.contains(.isEntry),
+            value.isPlain, !flags.contains(.isDerived) || value.isUndefined, this.isObject
+        else { return nil }
+        if flags.contains(.isNewTarget) {
+            (this - 1).knownObject._withUnsafeGuaranteedRef { constructor in
+                let node = unsafeDowncast(constructor, to: JSFunction.self).nodeRef
+                this.knownObject._withUnsafeGuaranteedRef { object in
+                    node?._withUnsafeGuaranteedRef { $0.noteInstance(object) }
+                }
+            }
+        }
+        let object = this.words.pointee
+        this.initialize(to: .undefined)
+        let result = frame.pointee.result
+        guard let caller = pop(frame) else { return nil }
+        if !result.isPlain { result.clear() }
+        result.words.pointee = object
         caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + JSBytecode.callLength
         return caller
     }
@@ -320,7 +347,9 @@ extension JSInterpreter {
                     flags.contains(.isDerived)
                     ? try constructed(frame, result) : registers[JSBytecode.thisRegister]
                 if flags.contains(.isNewTarget) {
-                    registers[JSBytecode.functionRegister].scriptNode?.noteInstance(result)
+                    if case .object(let object) = result {
+                        registers[JSBytecode.functionRegister].scriptNode?.noteInstance(object)
+                    }
                 }
             }
         }
@@ -717,9 +746,12 @@ extension JSInterpreter {
         case .constructWithSpread:
             return try construct(window, elements: takeSpread(window), of: nil, frame, pc)
         default:
-            guard case .object(let target) = window[1] else { return frame }
-            if opcode == .superCall { return try construct(window, count, of: target, frame, pc) }
-            return try construct(window, elements: takeSpread(window), of: target, frame, pc)
+            // The constructor keeps its `new.target` in another register, or in its record.
+            guard let target = (window + 1).unretainedObject else { return frame }
+            return try target._withUnsafeGuaranteedRef { target in
+                if opcode == .superCall { return try construct(window, count, of: target, frame, pc) }
+                return try construct(window, elements: takeSpread(window), of: target, frame, pc)
+            }
         }
     }
 
@@ -867,15 +899,15 @@ extension JSInterpreter {
     @inline(never)
     func getSuperConstructor(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
-        var constructor: JSObject?
-        if case .object(let function) = frame.pointee.registers[JSBytecode.functionRegister] {
-            constructor = function
-        }
-        if constructor?.asFunction?.node?.isArrow == true {
-            constructor = functionScope(of: frame.pointee.environment)?.function
-        }
-        guard let constructor else { return }
-        register(1, frame, pc).store(superConstructor(of: constructor))
+        let parent =
+            if bytecode(of: frame).entry.isDerived {
+                (frame.pointee.registers + JSBytecode.functionRegister).knownObject
+                    ._withUnsafeGuaranteedRef { superConstructor(of: $0) }
+            } else {
+                // An arrow function belongs to the constructor around it.
+                functionScope(of: frame.pointee.environment)?.function.map(superConstructor)
+            }
+        register(1, frame, pc).store(parent ?? .null)
     }
 
     /// Gives a constructor its `this`, from an instruction of the constructor or of an arrow function in it.

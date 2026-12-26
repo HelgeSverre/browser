@@ -71,8 +71,6 @@ enum JSEvaluatorReason {
     /// Direct `eval` in the function or in one inside it can reach every name.
     case directEval
     case with
-    /// A declaration with `using`.
-    case resourceDeclaration
 }
 
 final class JSFunctionNode {
@@ -119,6 +117,15 @@ final class JSFunctionNode {
     /// Packed identifiers matching `parameters` and `varNames`.
     var parameterIdentifiers: [JSIdentifier] = []
     var varIdentifiers: [JSIdentifier] = []
+    /// The parameter that each element of a non-strict arguments object stands for. A repeated name
+    /// belongs to its last parameter only.
+    private(set) lazy var mirroredParameters: [JSIdentifier?] = {
+        var seen: Set<JSString> = []
+        let names = parameters.reversed().map { name in
+            seen.insert(JSString(name)).inserted ? JSIdentifier(name) : nil
+        }
+        return names.reversed()
+    }()
     /// The parameter list when it has a default value, a pattern or a rest parameter.
     var formals: [JSParameter]?
     /// The value of the `length` property: the parameters before the first default or rest.
@@ -226,8 +233,7 @@ final class JSFunctionNode {
 
     /// Learns from an object that `new` returns for this constructor, and takes back room that it did
     /// not need. An object that is used like a map says nothing about the next.
-    func noteInstance(_ value: JSValue) {
-        guard case .object(let object) = value else { return }
+    func noteInstance(_ object: JSObject) {
         object.trimSlots()
         guard !object.shape.isDictionary else { return }
         let count = UInt8(clamping: object.shape.slotCount)

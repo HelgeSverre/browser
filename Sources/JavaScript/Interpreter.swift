@@ -1509,7 +1509,7 @@ final class JSInterpreter {
             return index < object.elements.count ? object.elements[index] : nil
         case .arguments:
             if let name = object.mappedParameters[index] {
-                return object.parameterScope?.binding(named: name)?.value
+                return object.parameterScope?.bindings[name]?.value
             }
             if let packed = PackedASCII.integer(index),
                 let value = object.storedData(packed: packed)
@@ -1880,7 +1880,7 @@ final class JSInterpreter {
                     defer { callDepth -= 1 }
                     let result = try construct(parent, arguments, newTarget: target)
                     if case .object(let object) = result { try initializeInstance(object, of: constructor) }
-                    if target === constructor { node.noteInstance(result) }
+                    if target === constructor, case .object(let object) = result { node.noteInstance(object) }
                     return result
                 }
                 if !closure.hasWith, let code = try compiledCode(for: node) {
@@ -1909,7 +1909,7 @@ final class JSInterpreter {
                 guard let this = scope.thisValue else {
                     throw JSError.reference("'super' must be called before a derived constructor returns")
                 }
-                if target === constructor { node.noteInstance(this) }
+                if target === constructor, case .object(let object) = this { node.noteInstance(object) }
                 return this
             }
             // An ordinary constructor has a non-configurable data prototype.
@@ -1938,7 +1938,7 @@ final class JSInterpreter {
                 newTarget: target
             )
             if case .object = result { return result }
-            if target === constructor { node.noteInstance(.object(object)) }
+            if target === constructor { node.noteInstance(object) }
             return .object(object)
         }
         guard let native = function.native else { throw JSError.type("value is not a constructor") }
@@ -2470,7 +2470,7 @@ final class JSInterpreter {
             let object = arguments.withUnsafeBufferPointer {
                 makeArguments($0, callee: isMapped ? function : nil)
             }
-            if isMapped { mirror(node.parameters, of: scope, in: object, count: arguments.count) }
+            if isMapped { mirror(node, in: scope, object, count: arguments.count) }
             scope.declare("arguments", .object(object))
         }
         var bodyScope = scope
@@ -2558,16 +2558,12 @@ final class JSInterpreter {
     }
 
     /// Makes the first `count` elements of an arguments object stand for the parameters in `scope`.
-    func mirror(_ parameters: [String], of scope: JSScope, in object: JSObject, count: Int) {
-        guard count > 0, !parameters.isEmpty else { return }
-        object.parameterScope = scope
+    func mirror(_ node: JSFunctionNode, in scope: JSScope, _ object: JSObject, count: Int) {
+        guard count > 0, !node.parameters.isEmpty else { return }
+        let extra = object.ensureExtra()
+        extra.parameterScope = scope
+        extra.mappedParameters = JSMappedParameters(node.mirroredParameters, count: count)
         registerScope(scope)
-        // A repeated name mirrors only its last parameter, even if that argument was omitted.
-        var mapped: Set<JSString> = []
-        for index in parameters.indices.reversed() {
-            let name = parameters[index]
-            if mapped.insert(JSString(name)).inserted, index < count { object.mappedParameters[index] = name }
-        }
     }
 
     // MARK: Declarations

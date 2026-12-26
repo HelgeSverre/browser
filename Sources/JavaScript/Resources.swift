@@ -13,6 +13,12 @@ extension JSInterpreter {
             if isAsync { scope.resources.append(.init(value: .undefined, method: nil, kind: .async)) }
             return
         }
+        let (method, hint) = try disposalMethod(of: value, isAsync: isAsync)
+        scope.resources.append(.init(value: value, method: method, kind: hint))
+    }
+
+    /// The method that disposes of a value, which is not null or undefined.
+    func disposalMethod(of value: JSValue, isAsync: Bool) throws -> (JSValue, JSDisposableResource.Kind) {
         guard case .object(let object) = value else { throw JSError.type("a resource must be an object") }
         var method = isAsync ? try get(object, .symbol(symbols.asyncDispose)) : .undefined
         var hint: JSDisposableResource.Kind = .async
@@ -23,7 +29,7 @@ extension JSInterpreter {
         guard Self.isCallable(method) else {
             throw JSError.type("a resource needs a callable disposal method")
         }
-        scope.resources.append(.init(value: value, method: method, kind: hint))
+        return (method, hint)
     }
 
     func makeSuppressedError(
