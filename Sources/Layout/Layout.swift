@@ -1616,7 +1616,7 @@ final class Box {
         if key == "font-size" { return cascadedStyle.followsParentFontSize }
         guard cascadedStyle[key] == parent.cascadedStyle[key] else { return false }
         guard let sheet, cascadedStyle[key] != nil else { return true }
-        let source = isGenerated ? (node.parent ?? node) : node
+        let source = (isGenerated || (isAnonymousBox && pseudoElement != nil)) ? (node.parent ?? node) : node
         let rules = sheet.match(source, pseudoElement: pseudoElement)
         let own = sheet.style(for: rules, inheriting: [:])
         if key == "font-weight" {
@@ -2039,8 +2039,9 @@ final class Engine {
 
     func reflow(_ box: Box, parent: Box? = nil, rebuilding elements: Set<ObjectIdentifier> = []) -> Box {
         let flattened = box.childrenBeforeFlattening != nil
-        if elements.contains(ObjectIdentifier(box.node))
-            || (elements.isEmpty && (box.hasViewportTypography || flattened))
+        if !box.isAnonymousBox,
+            elements.contains(ObjectIdentifier(box.node))
+                || (elements.isEmpty && (box.hasViewportTypography || flattened))
         {
             return build(box.node, parent: parent)
         }
@@ -2082,7 +2083,7 @@ final class Engine {
         for index in box.children.indices {
             box.children[index] = reflow(
                 box.children[index],
-                parent: box.isAnonymousBox ? parent : box,
+                parent: box.isAnonymousBox && box.pseudoElement == nil ? parent : box,
                 rebuilding: elements
             )
         }
@@ -2172,31 +2173,41 @@ final class Engine {
                 box.children.append(generated)
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
             }
-            let contentChildren: [Node]
+            let skippedTags: Set<String> = [
+                "#comment", "head", "meta", "link", "style", "script", "template", "title", "base",
+            ]
             if node.isHTMLDetails {
                 let summary = node.disclosureSummary
-                if node["open"] == nil {
-                    contentChildren = summary.map { [$0] } ?? []
-                } else if let summary {
-                    contentChildren = [summary] + node.flatTreeChildren.filter { $0 !== summary }
-                } else {
-                    contentChildren = node.flatTreeChildren
+                if let summary {
+                    let item = build(summary, parent: box)
+                    if item.display == "none" {
+                        box.hiddenChildren.append(summary)
+                    } else {
+                        box.children.append(item)
+                    }
+                }
+                if node["open"] != nil {
+                    let bodyNodes = node.flatTreeChildren.filter {
+                        $0 !== summary && !skippedTags.contains($0.tag)
+                    }
+                    if let wrapper = buildDetailsContent(for: node, parent: box, children: bodyNodes) {
+                        box.children.append(wrapper)
+                        box.hasViewportTypography =
+                            box.hasViewportTypography || wrapper.hasViewportTypography
+                    }
                 }
             } else {
-                contentChildren = node.flatTreeChildren
-            }
-            // Siblings share the same inherited values, containers and root font.
-            // Keep reuse local to this parent and this pass through its children.
-            let siblings = contentChildren.count > 1 ? SiblingStyles() : nil
-            for child in contentChildren
-            where !["#comment", "head", "meta", "link", "style", "script", "template", "title", "base"]
-                .contains(child.tag)
-            {
-                let item = build(child, parent: box, siblings: siblings)
-                if item.display == "none" {
-                    box.hiddenChildren.append(child)
-                } else {
-                    box.children.append(item)
+                let contentChildren = node.flatTreeChildren
+                // Siblings share the same inherited values, containers and root font.
+                // Keep reuse local to this parent and this pass through its children.
+                let siblings = contentChildren.count > 1 ? SiblingStyles() : nil
+                for child in contentChildren where !skippedTags.contains(child.tag) {
+                    let item = build(child, parent: box, siblings: siblings)
+                    if item.display == "none" {
+                        box.hiddenChildren.append(child)
+                    } else {
+                        box.children.append(item)
+                    }
                 }
             }
             if let generated = buildGenerated("after", for: node, parent: box) {
@@ -2317,6 +2328,37 @@ final class Engine {
             ].contains { key in cascaded[key].map(CSSLength.dependsOnViewport) ?? false }
     }
 
+    private func buildDetailsContent(for node: Node, parent: Box, children: [Node]) -> Box? {
+        let rules = sheet.match(node, pseudoElement: "details-content")
+        let cascaded = cascadedStyle(for: node, parent: parent, rules: rules)
+        let style = resolvedFontSize(in: cascaded, parent: parent)
+        guard style["display"] != "none" else {
+            parent.hiddenChildren.append(contentsOf: children)
+            return nil
+        }
+        let wrapperNode = Node(tag: "#anonymous-box")
+        wrapperNode.parent = node
+        let wrapper = Box(
+            node: wrapperNode,
+            style: style,
+            parent: parent,
+            engine: self,
+            pseudoElement: "details-content"
+        )
+        wrapper.hasViewportTypography = hasViewportTypography(cascaded)
+        let siblings = children.count > 1 ? SiblingStyles() : nil
+        for child in children {
+            let item = build(child, parent: wrapper, siblings: siblings)
+            if item.display == "none" {
+                wrapper.hiddenChildren.append(child)
+            } else {
+                wrapper.children.append(item)
+            }
+        }
+        prepareFormattingChildren(of: wrapper)
+        return wrapper
+    }
+
     private func buildBackdrop(for node: Node, parent: Box) -> Box? {
         let cascaded = cascadedStyle(for: node, parent: parent, pseudoElement: "backdrop")
         let style = resolvedFontSize(in: cascaded, parent: parent)
@@ -2383,7 +2425,9 @@ final class Engine {
             return style
         }
 
-        let source = node.tag == "#generated" ? node.parent ?? node : node
+        let source =
+            (node.tag == "#generated" || (node.tag == "#anonymous-box" && pseudoElement != nil))
+            ? node.parent ?? node : node
         if pseudoElement == "marker", let parent { return markerStyle(for: source, parent: parent) }
         let rules: StyleSheet.MatchedRules
         if let pseudoElement {
@@ -2505,7 +2549,7 @@ final class Engine {
         let isAncestor: Bool
         if let changedIDs = update.changedIDs, let ancestorIDs = update.ancestorIDs {
             let isGeneratedChanged =
-                box.isGenerated
+                (box.isGenerated || box.pseudoElement != nil)
                 && box.node.parent.map { changedIDs.contains(ObjectIdentifier($0)) } == true
             let isSelfChanged = changedIDs.contains(nodeID) || isGeneratedChanged
             isAncestor = ancestorIDs.contains(nodeID) || box.isAnonymousBox
@@ -2526,7 +2570,7 @@ final class Engine {
             return false
         }
         if box.backdrop != nil, shouldRecascade { return false }
-        if box.isAnonymousBox {
+        if box.isAnonymousBox && box.pseudoElement == nil {
             for child in box.styleChildren
             where !updatePaintStyles(
                 child,
@@ -2605,10 +2649,10 @@ final class Engine {
                     }
                 }
                 box.color = parseColor(box.style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
-                if box.isGenerated || box.node.isElement {
+                if box.isGenerated || box.pseudoElement != nil || box.node.isElement {
                     update.changedBoxes.append((box, parent))
                 }
-            } else if box.isGenerated || box.node.isElement,
+            } else if box.isGenerated || box.pseudoElement != nil || box.node.isElement,
                 let animName = box.cascadedStyle["animation-name"],
                 !animName.isEmpty, animName.lowercased() != "none"
             {

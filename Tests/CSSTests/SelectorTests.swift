@@ -722,6 +722,39 @@ import Testing
         #expect(style["color"] == "red")
     }
 
+    @Test func detailsContentPseudoElementMatches() {
+        #expect(StyleSheet.supports("selector(::details-content)"))
+        #expect(StyleSheet.supports("selector(details::details-content)"))
+        #expect(StyleSheet.supports("selector(details[open]::details-content)"))
+        #expect(ElementSelector.pseudoElementName("::details-content") == "details-content")
+
+        let closed = Node(tag: "details")
+        let opened = Node(tag: "details", attributes: ["open": ""])
+        let sheet = StyleSheet(
+            """
+            details::details-content { padding: 12px; color: navy; }
+            details[open]::details-content { background-color: ivory; }
+            """,
+            viewportWidth: 320
+        )
+
+        let closedStyle = sheet.style(
+            for: sheet.match(closed, pseudoElement: "details-content"),
+            inheriting: [:]
+        )
+        #expect(closedStyle["padding-top"] == "12px")
+        #expect(closedStyle["color"] == "navy")
+        #expect(closedStyle["background-color"] == nil)
+
+        let openStyle = sheet.style(
+            for: sheet.match(opened, pseudoElement: "details-content"),
+            inheriting: [:]
+        )
+        #expect(openStyle["padding-top"] == "12px")
+        #expect(openStyle["color"] == "navy")
+        #expect(openStyle["background-color"] == "ivory")
+    }
+
     @Test func formControlPartPseudoElementsMatch() {
         #expect(StyleSheet.supports("selector(input::file-selector-button)"))
         #expect(StyleSheet.supports("selector(input::-webkit-file-upload-button)"))
