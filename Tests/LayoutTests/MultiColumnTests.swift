@@ -330,4 +330,99 @@ struct MultiColumnTests {
         #expect(abs(balFragments[1].sourceRect.height - 60) <= 2)
         #expect(abs(try frame(of: "m", in: balDoc, result: balResult).height - 60) <= 2)
     }
+
+    @Test("RTL multi-column places columns right-to-left, overflows leftward, and aligns column rules")
+    func rtlColumnOrderingAndRules() throws {
+        // 1. 3-column block layout with 10px gap: col 0 at 220, col 1 at 110, col 2 at 0;
+        // rules sit at midpoints 215 and 105.
+        let (doc, result, layout) = render(
+            """
+            <div id="m"><div id="a"></div><div id="b"></div><div id="c"></div></div>
+            """,
+            css: """
+                #m { direction: rtl; width: 320px; column-count: 3; column-gap: 10px; column-rule: 2px solid rgb(255, 0, 0); }
+                #m > div { height: 40px; }
+                """
+        )
+        #expect(try frame(of: "a", in: doc, result: result) == CGRect(x: 220, y: 0, width: 100, height: 40))
+        #expect(try frame(of: "b", in: doc, result: result) == CGRect(x: 110, y: 0, width: 100, height: 40))
+        #expect(try frame(of: "c", in: doc, result: result) == CGRect(x: 0, y: 0, width: 100, height: 40))
+        let rules = try box(of: "m", in: layout).columnRules
+        #expect(rules.map(\.x) == [215, 105])
+        let paintedRuleXs = result.displayList.commands.compactMap { command -> Double? in
+            if case .fill(let rect, let color, _) = command,
+                rect.width == 2, rect.height == 40, color.x > 0.9, color.y < 0.1
+            {
+                return Double(rect.midX)
+            }
+            return nil
+        }
+        #expect(paintedRuleXs == [215, 105])
+
+        // 2. Partial population in RTL: 2 items in 3 columns populate rightmost two columns only,
+        // with a single rule between them (at x = 215).
+        let (partialDoc, partialResult, partialLayout) = render(
+            """
+            <div id="m"><div id="a"></div><div id="b"></div></div>
+            """,
+            css: """
+                #m { direction: rtl; width: 320px; column-count: 3; column-gap: 10px; column-rule: 2px solid rgb(255, 0, 0); }
+                #m > div { height: 40px; }
+                """
+        )
+        #expect(try frame(of: "a", in: partialDoc, result: partialResult).minX == 220)
+        #expect(try frame(of: "b", in: partialDoc, result: partialResult).minX == 110)
+        #expect(try box(of: "m", in: partialLayout).columnRules.map(\.x) == [215])
+
+        // 3. Overflow columns advance leftward into negative x and place overflow rules between them.
+        let (ovDoc, ovResult, ovLayout) = render(
+            """
+            <div id="m"><div id="a"></div><div id="b"></div><div id="c"></div></div>
+            """,
+            css: """
+                #m { direction: rtl; width: 210px; height: 40px; column-count: 2; column-gap: 10px; column-fill: auto; column-rule: 2px solid rgb(255, 0, 0); }
+                #m > div { height: 40px; }
+                """
+        )
+        #expect(try frame(of: "a", in: ovDoc, result: ovResult).minX == 110)
+        #expect(try frame(of: "b", in: ovDoc, result: ovResult).minX == 0)
+        #expect(try frame(of: "c", in: ovDoc, result: ovResult).minX == -110)
+        let ovBox = try box(of: "m", in: ovLayout)
+        #expect(ovBox.columnRules.map(\.x) == [105, -5])
+        #expect(ovBox.startOverflow == 110)
+
+        // 4. Multi-line fragmented paragraph and pure inline content place column 0 on the right.
+        let (_, _, fragLayout) = render(
+            """
+            <div id="m">
+              <p id="p">one<br>two<br>three<br>four</p>
+            </div>
+            """,
+            css: """
+                #m { direction: rtl; width: 220px; column-count: 2; column-gap: 20px; }
+                p { margin: 0; font-size: 16px; line-height: 20px; }
+                """
+        )
+        let fragP = try box(of: "p", in: fragLayout)
+        let fragments = try #require(fragP.columnFragments)
+        #expect(fragments.count == 2)
+        #expect(fragments[0].destination.x == 120)
+        #expect(fragments[1].destination.x == 0)
+        #expect(try box(of: "m", in: fragLayout).columnRules.map(\.x) == [110])
+
+        let (_, _, inlineLayout) = render(
+            """
+            <div id="m">one<br>two<br>three<br>four</div>
+            """,
+            css: """
+                #m { direction: rtl; width: 220px; column-count: 2; column-gap: 20px; font-size: 16px; line-height: 20px; }
+                """
+        )
+        let inlineBox = try box(of: "m", in: inlineLayout)
+        let inlineFrags = try #require(inlineBox.columnFragments)
+        #expect(inlineFrags.count == 2)
+        #expect(inlineFrags[0].destination.x == 120)
+        #expect(inlineFrags[1].destination.x == 0)
+        #expect(inlineBox.columnRules.map(\.x) == [110])
+    }
 }
