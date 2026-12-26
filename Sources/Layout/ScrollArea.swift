@@ -249,15 +249,25 @@ extension LayoutEngine {
             scrollPadding: box.scrollPadding(in: portSize),
             writingMode: writingMode,
             snapType: snapType,
-            isViewport: false
+            isViewport: false,
+            scrollOrigin: box.scrollOrigin
         )
+        let limit = box.scrollLimit
+        let xLimit: Double =
+            limit.x < 0
+            ? (maxOffset.x < 0 ? Double(maxOffset.x) : Double(limit.x))
+            : Double(maxOffset.x)
+        let yLimit: Double =
+            limit.y < 0
+            ? (maxOffset.y < 0 ? Double(maxOffset.y) : Double(limit.y))
+            : Double(maxOffset.y)
         let x =
             snapType.snapsX(writingMode: writingMode)
             ? ScrollSnap.snapAxis(
                 targets: targets.x,
                 from: Double(from.x),
                 proposed: Double(proposed.x),
-                maxOffset: Double(maxOffset.x),
+                maxOffset: xLimit,
                 portSize: Double(portSize.width),
                 strictness: snapType.strictness
             )
@@ -268,7 +278,7 @@ extension LayoutEngine {
                 targets: targets.y,
                 from: Double(from.y),
                 proposed: Double(proposed.y),
-                maxOffset: Double(maxOffset.y),
+                maxOffset: yLimit,
                 portSize: Double(portSize.height),
                 strictness: snapType.strictness
             )

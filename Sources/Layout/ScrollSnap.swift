@@ -181,13 +181,18 @@ enum ScrollSnap {
         scrollPadding: Edges,
         writingMode: String,
         snapType: ScrollSnapType,
-        isViewport: Bool
+        isViewport: Bool,
+        scrollOrigin: CGPoint = .zero
     ) -> (x: [ScrollSnapTarget], y: [ScrollSnapTarget]) {
         guard snapType.isActive, portSize.width > 0 || portSize.height > 0 else { return ([], []) }
         let snapsX = snapType.snapsX(writingMode: writingMode)
         let snapsY = snapType.snapsY(writingMode: writingMode)
         guard snapsX || snapsY else { return ([], []) }
 
+        let mode = WritingMode(writingMode)
+        let rtl = container.directionKind.isRTL
+        let xReversed = mode.isVertical ? mode.isBlockRightToLeft : rtl
+        let yReversed = mode.isVertical && (rtl != mode.isSidewaysLR)
         let portRect = CGRect(origin: .zero, size: portSize).inset(by: scrollPadding)
         var xTargets: [ScrollSnapTarget] = []
         var yTargets: [ScrollSnapTarget] = []
@@ -202,12 +207,26 @@ enum ScrollSnap {
                     let area = frame.outset(by: box.scrollMargin)
                     let always = box.scrollSnapStop == .always
                     if snapsX,
-                        let target = axisOffset(area: area, port: portRect, alignment: alignX, isX: true)
+                        let target = axisOffset(
+                            area: area,
+                            port: portRect,
+                            alignment: alignX,
+                            isX: true,
+                            isReversed: xReversed,
+                            scrollOrigin: Double(scrollOrigin.x)
+                        )
                     {
                         xTargets.append(ScrollSnapTarget(offset: target, always: always))
                     }
                     if snapsY,
-                        let target = axisOffset(area: area, port: portRect, alignment: alignY, isX: false)
+                        let target = axisOffset(
+                            area: area,
+                            port: portRect,
+                            alignment: alignY,
+                            isX: false,
+                            isReversed: yReversed,
+                            scrollOrigin: Double(scrollOrigin.y)
+                        )
                     {
                         yTargets.append(ScrollSnapTarget(offset: target, always: always))
                     }
@@ -231,18 +250,22 @@ enum ScrollSnap {
         area: CGRect,
         port: CGRect,
         alignment: ScrollSnapAlignment,
-        isX: Bool
+        isX: Bool,
+        isReversed: Bool = false,
+        scrollOrigin: Double = 0
     ) -> Double? {
         let areaStart = isX ? Double(area.minX) : Double(area.minY)
         let areaEnd = isX ? Double(area.maxX) : Double(area.maxY)
         let portStart = isX ? Double(port.minX) : Double(port.minY)
         let portEnd = isX ? Double(port.maxX) : Double(port.maxY)
+        let raw: Double
         switch alignment {
         case .none: return nil
-        case .start: return areaStart - portStart
-        case .end: return areaEnd - portEnd
-        case .center: return (areaStart + areaEnd) / 2 - (portStart + portEnd) / 2
+        case .start: raw = isReversed ? areaEnd - portEnd : areaStart - portStart
+        case .end: raw = isReversed ? areaStart - portStart : areaEnd - portEnd
+        case .center: raw = (areaStart + areaEnd) / 2 - (portStart + portEnd) / 2
         }
+        return raw - scrollOrigin
     }
 
     static func snapAxis(
@@ -253,15 +276,21 @@ enum ScrollSnap {
         portSize: Double,
         strictness: ScrollSnapStrictness
     ) -> Double {
-        let upper = max(0, maxOffset.isFinite ? maxOffset : 0)
-        let clampedProposed = min(upper, max(0, proposed.isFinite ? proposed : 0))
-        let clampedFrom = min(upper, max(0, from.isFinite ? from : 0))
+        let limit = maxOffset.isFinite ? maxOffset : 0
+        let lower = min(0, limit)
+        let upper = max(0, limit)
+        func clamp(_ value: Double) -> Double {
+            let finite = value.isFinite ? value : 0
+            return min(upper, max(lower, finite))
+        }
+        let clampedProposed = clamp(proposed)
+        let clampedFrom = clamp(from)
         guard !rawTargets.isEmpty else { return clampedProposed }
 
         // Clamp every snap position to the reachable scroll range and deduplicate,
         // preserving `always` if any coincident target specifies it.
         let sorted = rawTargets.map {
-            ScrollSnapTarget(offset: min(upper, max(0, $0.offset)), always: $0.always)
+            ScrollSnapTarget(offset: clamp($0.offset), always: $0.always)
         }
         .sorted { $0.offset < $1.offset }
         var targets: [ScrollSnapTarget] = []
@@ -293,10 +322,11 @@ enum ScrollSnap {
             }
         }
 
-        // Choose nearest valid snap position (tie-break deterministically to smaller offset).
-        var nearest = targets[0]
+        // Choose nearest valid snap position (tie-break deterministically toward scroll origin).
+        let ordered = limit < 0 ? Array(targets.reversed()) : targets
+        var nearest = ordered[0]
         var bestDistance = abs(nearest.offset - clampedProposed)
-        for target in targets.dropFirst() {
+        for target in ordered.dropFirst() {
             let distance = abs(target.offset - clampedProposed)
             if distance < bestDistance - 1e-6 {
                 nearest = target
