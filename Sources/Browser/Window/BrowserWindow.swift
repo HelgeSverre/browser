@@ -270,7 +270,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         tabs[tab.id] = nil
         tab.host = nil
         tab.viewport.removeFromSuperview()
-        removeInternalView(for: tab.id)
+        removeInternalView(for: tab.id, closingTerminal: false)
         if let removed = fileViews.removeValue(forKey: tab.id) {
             removed.cancelSearch()
             removed.removeFromSuperview()
@@ -333,10 +333,43 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         showContent(of: tab)
     }
 
-    private func removeInternalView(for id: TabID) {
+    private func removeInternalView(for id: TabID, closingTerminal: Bool) {
         if let oldView = internalViews.removeValue(forKey: id) {
-            (oldView as? TerminalPage)?.close()
+            if let terminal = oldView as? TerminalPage {
+                terminal.clearHostCallbacks()
+                if closingTerminal {
+                    terminal.close()
+                    if tabs[id]?.terminalPage === terminal { tabs[id]?.terminalPage = nil }
+                }
+            }
             oldView.removeFromSuperview()
+        }
+    }
+
+    private func bindTerminalCallbacks(of terminal: TerminalPage, for tab: BrowserTab) {
+        terminal.onTitle = { [weak tab] title in tab?.updateInternalTitle(title) }
+        terminal.onOpenLink = { [weak self, weak tab] url in
+            guard let self, let tab else { return }
+            self.tab(
+                tab,
+                opensTabFor: url,
+                from: InternalPage.terminal.url,
+                selected: true,
+                withOpener: false
+            )
+        }
+        terminal.onHoverLink = { [weak self, weak tab] url in
+            guard let self, let tab, tab === selectedTab else { return }
+            guard let url, let area = linkStatus.pill.superview, let window else {
+                linkStatus.withdraw()
+                return
+            }
+            let pointer = area.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            linkStatus.show(url, pointer: pointer)
+        }
+        terminal.onClose = { [weak self, weak tab] in
+            guard let self, let tab else { return }
+            self.close(tab)
         }
     }
 
@@ -344,7 +377,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     /// tab swaps what is visible; the viewport stays in the container so the next load has a real width.
     private func showContent(of tab: BrowserTab) {
         if let folder = tab.folder {
-            removeInternalView(for: tab.id)
+            removeInternalView(for: tab.id, closingTerminal: true)
             if let existing = fileViews[tab.id] {
                 let previousIsLocal = existing.model.place?.isLocal
                 if existing.lastFolderGeneration != tab.folderGeneration {
@@ -382,45 +415,33 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 removed.cancelSearch()
                 removed.removeFromSuperview()
             }
-            removeInternalView(for: tab.id)
-            let view = InternalPageView.make(
-                page,
-                settings: profile.settings,
-                permissions: profile.permissions,
-                credentials: profile.credentials,
-                history: history,
-                adBlocker: adBlocker,
-                terminalRuntime: browser?.terminalRuntime ?? TerminalRuntime(),
-                show: { [weak tab] in tab?.show($0) },
-                onTitle: { [weak tab] title in tab?.updateInternalTitle(title) },
-                onOpenLink: { [weak self, weak tab] url in
-                    guard let self, let tab else { return }
-                    self.tab(
-                        tab,
-                        opensTabFor: url,
-                        from: InternalPage.terminal.url,
-                        selected: true,
-                        withOpener: false
-                    )
-                },
-                onHoverLink: { [weak self, weak tab] url in
-                    guard let self, let tab, tab === selectedTab else { return }
-                    guard let url, let area = linkStatus.pill.superview, let window else {
-                        linkStatus.withdraw()
-                        return
-                    }
-                    let pointer = area.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-                    linkStatus.show(url, pointer: pointer)
-                },
-                onClose: { [weak self, weak tab] in
-                    guard let self, let tab else { return }
-                    self.close(tab)
+            let view: NSView
+            if page == .terminal, let existing = tab.terminalPage {
+                removeInternalView(for: tab.id, closingTerminal: false)
+                bindTerminalCallbacks(of: existing, for: tab)
+                view = existing
+            } else {
+                removeInternalView(for: tab.id, closingTerminal: true)
+                let created = InternalPageView.make(
+                    page,
+                    settings: profile.settings,
+                    permissions: profile.permissions,
+                    credentials: profile.credentials,
+                    history: history,
+                    adBlocker: adBlocker,
+                    terminalRuntime: browser?.terminalRuntime ?? TerminalRuntime(),
+                    show: { [weak tab] in tab?.show($0) }
+                )
+                if let terminal = created as? TerminalPage {
+                    tab.terminalPage = terminal
+                    bindTerminalCallbacks(of: terminal, for: tab)
                 }
-            )
+                view = created
+            }
             internalViews[tab.id] = view
             pages.add(view)
         } else {
-            removeInternalView(for: tab.id)
+            removeInternalView(for: tab.id, closingTerminal: true)
             if let removed = fileViews.removeValue(forKey: tab.id) {
                 removed.cancelSearch()
                 removed.removeFromSuperview()
@@ -670,6 +691,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     func closeTerminalSessions() {
         for case let page as TerminalPage in internalViews.values {
             page.close()
+        }
+        for tab in tabs.values {
+            tab.stopTerminal()
         }
     }
 

@@ -11,6 +11,10 @@ final class TerminalPage: NSView {
     let session: TerminalSession
     let canvas: TerminalCanvasView
     let findBar = TerminalFindBar()
+    var onTitle: @MainActor (String) -> Void
+    var onOpenLink: @MainActor (URL) -> Void
+    var onHoverLink: @MainActor (URL?) -> Void
+    var onClose: @MainActor () -> Void
     private var errorBanner: NSTextField?
     private var isClosed = false
 
@@ -25,6 +29,10 @@ final class TerminalPage: NSView {
         onHoverLink: @escaping @MainActor (URL?) -> Void = { _ in },
         onClose: @escaping @MainActor () -> Void
     ) {
+        self.onTitle = onTitle
+        self.onOpenLink = onOpenLink
+        self.onHoverLink = onHoverLink
+        self.onClose = onClose
         var launch = LaunchSpec.loginShell(cwd: NSHomeDirectory())
         launch.environment["TERM_PROGRAM"] = "Browser"
         session = TerminalSession(launch: launch, startsAtFirstGrid: true)
@@ -51,29 +59,37 @@ final class TerminalPage: NSView {
         addSubview(findBar)
         canvas.attach(findBar: findBar)
         canvas.showsLinkTargetPreview = false
-        canvas.onHoverLink = { url in onHoverLink(url) }
+        canvas.onHoverLink = { [weak self] url in self?.onHoverLink(url) }
         nextKeyView = canvas
 
         if rendering == nil {
             showError(runtime.renderingError ?? "Metal renderer unavailable")
         }
 
-        canvas.onTitle = { title in onTitle(title) }
-        canvas.onOpenLink = { url in
-            onOpenLink(url)
+        canvas.onTitle = { [weak self] title in self?.onTitle(title) }
+        canvas.onOpenLink = { [weak self] url in
+            guard let self else { return false }
+            self.onOpenLink(url)
             return true
         }
         session.onLaunchFailure = { [weak self] failure in
             self?.showError("Failed to start shell: \(failure)")
         }
-        session.onEnd = { end in
+        session.onEnd = { [weak self] end in
             if end.closesPane {
-                onClose()
+                self?.onClose()
             }
         }
         session.onStatus = { status in
             fputs("[about:terminal] \(status)\n", stderr)
         }
+    }
+
+    func clearHostCallbacks() {
+        onTitle = { _ in }
+        onOpenLink = { _ in }
+        onHoverLink = { _ in }
+        onClose = {}
     }
 
     required init?(coder: NSCoder) { nil }
