@@ -145,8 +145,13 @@ extension Engine {
                     let image = source.bitmap(for: geometry.pattern.size, scale: scale)
                     command =
                         repeats[index] == "no-repeat"
-                        ? .image(image, geometry.bounds)
-                        : .tile(image, geometry.bounds, pattern: geometry.pattern)
+                        ? .image(image, geometry.bounds, sampling: box.imageSampling)
+                        : .tile(
+                            image,
+                            geometry.bounds,
+                            pattern: geometry.pattern,
+                            sampling: box.imageSampling
+                        )
                 } else if let gradient = Gradient(gradientLayer, box: box, geometry: geometry) {
                     command = .gradient(gradient, geometry.bounds)
                 } else if layer == "none" || !cssImageResourceURLs(in: layer).isEmpty {

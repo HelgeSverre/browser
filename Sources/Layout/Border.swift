@@ -153,7 +153,7 @@ extension Box {
                 : decoded.bitmap
             let size = CGSize(width: bitmap.width, height: bitmap.height)
             guard size.width > 0, size.height > 0 else { return false }
-            source = .raster(bitmap, size: size)
+            source = .raster(bitmap, size: size, sampling: imageSampling)
         case .gradient(let gradientCSS):
             guard let gradient = gradientSource(gradientCSS) else { return false }
             source = gradient
@@ -291,21 +291,21 @@ extension Box {
 }
 
 private enum BorderImageSource {
-    case raster(CGImage, size: CGSize)
+    case raster(CGImage, size: CGSize, sampling: BitmapSampling)
     case gradient(Gradient, size: CGSize)
 
     var size: CGSize {
         switch self {
-        case .raster(_, let size), .gradient(_, let size): return size
+        case .raster(_, let size, _), .gradient(_, let size): return size
         }
     }
 
     func draw(from src: CGRect, into dst: CGRect, commands: inout [DrawCommand]) {
         guard src.width > 0, src.height > 0, dst.width > 0, dst.height > 0 else { return }
         switch self {
-        case .raster(let image, _):
+        case .raster(let image, _, let sampling):
             guard let cropped = crop(image, to: src) else { return }
-            commands.append(.image(cropped, dst))
+            commands.append(.image(cropped, dst, sampling: sampling))
         case .gradient(let gradient, let fullSize):
             let sx = dst.width / src.width
             let sy = dst.height / src.height
@@ -366,13 +366,13 @@ private enum BorderImageSource {
             tile: naturalHeight
         )
 
-        if case .raster(let image, _) = self {
+        if case .raster(let image, _, let sampling) = self {
             guard let cropped = crop(image, to: src) else { return }
             let tileSize = CGSize(width: xLayout.tileSize, height: yLayout.tileSize)
             let spacing = CGSize(width: xLayout.gap, height: yLayout.gap)
             let pattern = TilePattern(size: tileSize, spacing: spacing)
             guard pattern.isValid else {
-                commands.append(.image(cropped, dst))
+                commands.append(.image(cropped, dst, sampling: sampling))
                 return
             }
             let tileRect = CGRect(
@@ -382,7 +382,7 @@ private enum BorderImageSource {
                 height: yLayout.span
             )
             commands.append(.clip(dst, radii: .zero))
-            commands.append(.tile(cropped, tileRect, pattern: pattern))
+            commands.append(.tile(cropped, tileRect, pattern: pattern, sampling: sampling))
             commands.append(.restore)
             return
         }

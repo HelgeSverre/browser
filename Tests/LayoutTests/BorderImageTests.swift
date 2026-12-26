@@ -205,4 +205,108 @@ struct BorderImageTests {
         }
         #expect(hasBlueStroke)
     }
+
+    /// A solid picture whose pixels EXIF orientation would turn from `raw` into `shown` dimensions.
+    private func orientedPicture(shown: CGSize, raw: CGSize) throws -> DecodedImage {
+        func solid(_ size: CGSize) throws -> CGImage {
+            let context = try #require(
+                CGContext(
+                    data: nil,
+                    width: Int(size.width),
+                    height: Int(size.height),
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+            )
+            context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+            context.fill(CGRect(origin: .zero, size: size))
+            return try #require(context.makeImage())
+        }
+        var picture = DecodedImage(try solid(shown))
+        picture.unoriented = (bitmap: try solid(raw), naturalSize: raw, cropSource: nil)
+        return picture
+    }
+
+    private func paintedCommands(_ css: String, body: String, images: [String: DecodedImage]) -> [DrawCommand]
+    {
+        LayoutEngine(
+            HTMLParser.parse("<!DOCTYPE html><body>\(body)</body>"),
+            sheet: LayoutEngine.styleSheet(css: css, scriptingEnabled: false, viewportWidth: 200),
+            viewport: CGSize(width: 200, height: 200),
+            images: images,
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay
+        ).paint(scroll: 0).displayList.commands
+    }
+
+    private func samplingName(_ sampling: BitmapSampling) -> String {
+        switch sampling {
+        case .auto: "auto"
+        case .pixelated: "pixelated"
+        case .crispEdges: "crisp-edges"
+        default: "other"
+        }
+    }
+
+    /// CSS Images 3 `image-orientation` and `image-rendering` apply to `border-image-source`.
+    @Test(
+        "border-image samples and orients its picture like other images",
+        arguments: [
+            ("", CGSize(width: 16, height: 6), "auto"),
+            ("image-orientation: none;", CGSize(width: 6, height: 16), "auto"),
+            ("image-rendering: pixelated;", CGSize(width: 16, height: 6), "pixelated"),
+            (
+                "image-rendering: crisp-edges; image-orientation: none;", CGSize(width: 6, height: 16),
+                "crisp-edges"
+            ),
+        ]
+    )
+    func borderImageOrientationAndSampling(css: String, centre: CGSize, sampling: String) throws {
+        let picture = try orientedPicture(
+            shown: CGSize(width: 20, height: 10),
+            raw: CGSize(width: 10, height: 20)
+        )
+        let commands = paintedCommands(
+            """
+            body { margin: 0 }
+            #box {
+              width: 60px; height: 40px; border: 10px solid blue;
+              border-image: url(frame.png) 2 fill; \(css)
+            }
+            """,
+            body: "<div id='box'></div>",
+            images: ["frame.png": picture]
+        )
+        let centreArea = CGRect(x: 10, y: 10, width: 60, height: 40)
+        let drawn = commands.compactMap { command -> (CGImage, BitmapSampling)? in
+            guard case .image(let image, let rect, let used) = command, rect == centreArea else { return nil }
+            return (image, used)
+        }
+        let fill = try #require(drawn.first)
+        #expect(CGSize(width: fill.0.width, height: fill.0.height) == centre)
+        #expect(samplingName(fill.1) == sampling)
+        // Every slice of the frame is sampled alike, including repeated edges.
+        let tiled = paintedCommands(
+            """
+            body { margin: 0 }
+            #box {
+              width: 60px; height: 40px; border: 10px solid blue;
+              border-image: url(frame.png) 2 repeat; \(css)
+            }
+            """,
+            body: "<div id='box'></div>",
+            images: ["frame.png": picture]
+        )
+        let samplings = tiled.compactMap { command -> String? in
+            switch command {
+            case .image(_, _, let used), .tile(_, _, _, let used): samplingName(used)
+            default: nil
+            }
+        }
+        #expect(samplings.count == 8)
+        #expect(Set(samplings) == [sampling])
+    }
 }
