@@ -1921,4 +1921,300 @@ struct CSSAnimationEngineTests {
             CSSInterpolation.interpolate(property: "rx", from: "auto", to: "10px", progress: 0.75) == "10px"
         )
     }
+
+    @Test("interpolates offset-path, object-view-box, overflow-clip-margin, and border-image properties")
+    func offsetPathViewBoxClipMarginAndBorderImageInterpolation() {
+        // 1. offset-path: ray() + basic shapes / path() / shape().
+        #expect(CSSInterpolation.kind(for: "offset-path") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "offset-path") == "none")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-path",
+                from: "ray(0deg)",
+                to: "ray(90deg)",
+                progress: 0.5
+            ) == "ray(45deg)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-path",
+                from: "ray(0deg farthest-side contain at 0% 20%)",
+                to: "ray(180deg farthest-side contain at 100% 80%)",
+                progress: 0.5
+            ) == "ray(90deg farthest-side contain at 50% 50%)"
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "offset-path",
+                "ray(90deg closest-side)",
+                "ray(0.25turn)"
+            )
+        )
+        // Mismatched ray() size, contain, or position presence falls back to discrete.
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "offset-path",
+                from: "ray(0deg closest-side)",
+                to: "ray(90deg farthest-side)"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "offset-path",
+                from: "ray(0deg contain)",
+                to: "ray(90deg)"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "offset-path",
+                from: "ray(0deg)",
+                to: "ray(90deg at 50% 50%)"
+            )
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-path",
+                from: "circle(20px at 0% 50%)",
+                to: "circle(60px at 100% 50%)",
+                progress: 0.5
+            ) == "circle(40px at 50% 50%)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-path",
+                from: #"path("M 0 0 L 100 0")"#,
+                to: #"path("M 0 0 L 200 100")"#,
+                progress: 0.5
+            ) == #"path("M 0 0 L 150 50")"#
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-path",
+                from: "shape(from 0px 0px, line to 100px 0px)",
+                to: "shape(from 0px 0px, line to 200px 100px)",
+                progress: 0.5
+            ) == "shape(from 0px 0px, line to 150px 50px)"
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "offset-path",
+                from: "none",
+                to: "ray(90deg)"
+            )
+        )
+
+        // 2. object-view-box: inset() / rect() / xywh() without round.
+        #expect(CSSInterpolation.kind(for: "object-view-box") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "object-view-box") == "none")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "object-view-box",
+                from: "inset(10px 20px)",
+                to: "inset(30px 60px)",
+                progress: 0.5
+            ) == "inset(20px 40px)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "object-view-box",
+                from: "xywh(10px 20px 60px 40px)",
+                to: "xywh(30px 40px 80px 60px)",
+                progress: 0.5
+            ) == "inset(30px calc(100% - 90px) calc(100% - 80px) 20px)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "object-view-box",
+                from: "rect(0px 100px 100px 0px)",
+                to: "inset(20px 20px 20px 20px)",
+                progress: 0.5
+            ) == "inset(10px calc(50% - 40px) calc(50% - 40px) 10px)"
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "object-view-box",
+                "inset(10px)",
+                "inset(10px 10px 10px 10px)"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "object-view-box",
+                from: "none",
+                to: "inset(10px)"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "object-view-box",
+                from: "inset(10px round 5px)",
+                to: "inset(20px round 10px)"
+            )
+        )
+
+        // 3. overflow-clip-margin: matching <visual-box> + non-negative <length>.
+        #expect(CSSInterpolation.kind(for: "overflow-clip-margin") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "overflow-clip-margin") == "0px")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "overflow-clip-margin",
+                from: "10px",
+                to: "padding-box 30px",
+                progress: 0.5
+            ) == "20px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "overflow-clip-margin",
+                from: "content-box 10px",
+                to: "content-box 50px",
+                progress: 0.25
+            ) == "content-box 20px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "overflow-clip-margin",
+                from: "border-box 10px",
+                to: "border-box 20px",
+                progress: -2.0
+            ) == "border-box 0px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "overflow-clip-margin",
+                underlying: "content-box 10px",
+                effect: "content-box 5px",
+                operation: .add
+            ) == "content-box 15px"
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "overflow-clip-margin",
+                "0px",
+                "padding-box"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "overflow-clip-margin",
+                from: "content-box 10px",
+                to: "border-box 20px"
+            )
+        )
+
+        // 4. border-image-slice: 4-side <number> | <percentage> with matching fill.
+        #expect(CSSInterpolation.kind(for: "border-image-slice") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "border-image-slice") == "100%")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-image-slice",
+                from: "10 20",
+                to: "30 60 50 100",
+                progress: 0.5
+            ) == "20 40 30 60"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-image-slice",
+                from: "10% fill",
+                to: "50% fill",
+                progress: 0.5
+            ) == "30% fill"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "border-image-slice",
+                underlying: "10 20",
+                effect: "5",
+                operation: .add
+            ) == "15 25"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "border-image-slice", "20", "20 20 20 20"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "border-image-slice",
+                from: "10 fill",
+                to: "20"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "border-image-slice",
+                from: "10",
+                to: "20%"
+            )
+        )
+
+        // 5. border-image-width: 4-side <length-percentage> | <number> | auto.
+        #expect(CSSInterpolation.kind(for: "border-image-width") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "border-image-width") == "1")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-image-width",
+                from: "10px auto 2 20%",
+                to: "30px auto 4 40px",
+                progress: 0.5
+            ) == "20px auto 3 calc(10% + 20px)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "border-image-width",
+                underlying: "1 auto",
+                effect: "2 auto",
+                operation: .add
+            ) == "3 auto"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "border-image-width", "1", "1 1 1 1"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "border-image-width",
+                from: "auto",
+                to: "10px"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "border-image-width",
+                from: "1",
+                to: "10px"
+            )
+        )
+
+        // 6. border-image-outset: 4-side <length> | <number>.
+        #expect(CSSInterpolation.kind(for: "border-image-outset") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "border-image-outset") == "0")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-image-outset",
+                from: "0 10px",
+                to: "2 30px",
+                progress: 0.5
+            ) == "1 20px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-image-outset",
+                from: "10px",
+                to: "20px",
+                progress: -2.0
+            ) == "0px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "border-image-outset",
+                underlying: "1 4px",
+                effect: "2 6px",
+                operation: .add
+            ) == "3 10px"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "border-image-outset", "0", "0 0 0 0"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "border-image-outset",
+                from: "1",
+                to: "10px"
+            )
+        )
+    }
 }
