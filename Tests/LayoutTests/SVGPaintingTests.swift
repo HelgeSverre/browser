@@ -522,6 +522,60 @@ struct SVGPaintingTests {
         #expect((70..<76).contains { image.matches(1, $0, Self.blue) })
     }
 
+    @Test("SVG textPath supports side=right, method=stretch, and inline path attribute")
+    func textPathSideMethodAndInlinePath() throws {
+        // 1. Inline path attribute takes precedence over href (SVG 2 §11.8).
+        let inlineVsHref = """
+            <path id="ignored" d="M 0 10 L 100 10"/>
+            <text font-family="Helvetica" font-size="16" fill="red">\
+            <textPath href="#ignored" path="M 0 80 L 100 80" startOffset="10">H</textPath></text>
+            """
+        let inlineLayout = try layout(inlineVsHref)
+        let inlineChar = try #require(inlineLayout.characters.first)
+        #expect(inlineChar.isRendered)
+        #expect(abs(inlineChar.origin.y - 80) < 0.5)
+        #expect(abs(inlineChar.origin.x - 10) < 0.5)
+
+        // 2. side="right" traverses the path in reverse with tangent rotated by 180°.
+        let leftPath = """
+            <text font-family="Helvetica" font-size="16" fill="red">\
+            <textPath path="M 0 50 L 100 50" side="left" startOffset="10">H</textPath></text>
+            """
+        let rightPath = """
+            <text font-family="Helvetica" font-size="16" fill="red">\
+            <textPath path="M 0 50 L 100 50" side="right" startOffset="10">H</textPath></text>
+            """
+        let leftChar = try #require(try layout(leftPath).characters.first)
+        let rightChar = try #require(try layout(rightPath).characters.first)
+        #expect(abs(leftChar.rotation) < 0.1)
+        #expect(abs(rightChar.rotation - 180) < 0.1)
+        #expect(leftChar.origin.x < 20)
+        #expect(rightChar.origin.x > 80)
+
+        // Rendered ink appears on opposite sides of the y=50 baseline.
+        let leftInk = try raster(leftPath, size: CGSize(width: 100, height: 100)).ink
+        let rightInk = try raster(rightPath, size: CGSize(width: 100, height: 100)).ink
+        #expect(leftInk.midY < 50)
+        #expect(rightInk.midY > 50)
+
+        // 3. method="stretch" fits wide glyph endpoints along a curved path, reducing stretch factor on tight curves.
+        let alignCurve = """
+            <text font-family="Helvetica" font-size="30" fill="red">\
+            <textPath path="M 10 80 Q 50 0 90 80" method="align" startOffset="40%">W</textPath></text>
+            """
+        let stretchCurve = """
+            <text font-family="Helvetica" font-size="30" fill="red">\
+            <textPath path="M 10 80 Q 50 0 90 80" method="stretch" startOffset="40%">W</textPath></text>
+            """
+        let alignChar = try #require(try layout(alignCurve).characters.first)
+        let stretchChar = try #require(try layout(stretchCurve).characters.first)
+        #expect(abs(alignChar.stretch - 1.0) < 1e-6)
+        #expect(stretchChar.stretch < 0.99 && stretchChar.stretch > 0.3)
+        let alignRaster = try raster(alignCurve, size: CGSize(width: 100, height: 100))
+        let stretchRaster = try raster(stretchCurve, size: CGSize(width: 100, height: 100))
+        #expect(alignRaster.bytes != stretchRaster.bytes)
+    }
+
     @Test func filesUseTheirOwnStyleSheets() throws {
         let document = HTMLParser.parse(
             """

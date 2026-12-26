@@ -351,8 +351,8 @@ package struct SVGTextLayout {
         for path in paths where path.range.upperBound < count {
             // Text after a path starts a new chunk where the path ends.
             let next = path.range.upperBound
-            guard let measure = path.element.svgTextPath(in: fragment, style: path.style)?.measure,
-                let end = measure.point(at: measure.length)?.point
+            guard let resolved = path.element.svgTextPath(in: fragment, style: path.style),
+                let end = resolved.point(at: resolved.measure.length)?.point
             else { continue }
             if x[next] == nil { x[next] = end.x }
             if y[next] == nil { y[next] = end.y }
@@ -462,15 +462,45 @@ package struct SVGTextLayout {
         }
     }
 
-    private mutating func place(_ range: Range<Int>, on path: (measure: SVGPathMeasure, offset: Double)?) {
+    private mutating func place(_ range: Range<Int>, on path: ResolvedTextPath?) {
         for index in range where characters[index].startsCluster {
             let character = characters[index]
             let middle = (path?.offset ?? 0) + character.origin.x + character.advance / 2
-            guard let path, middle >= 0, middle <= path.measure.length,
-                let (point, angle) = path.measure.point(at: middle)
-            else {
+            guard let path, let (point, angle) = path.point(at: middle) else {
                 characters[index].isRendered = false
                 continue
+            }
+            if path.method == .stretch, character.advance > 0, character.advance.isFinite {
+                let half = character.advance / 2
+                let d0 = max(0, middle - half)
+                let d1 = min(path.measure.length, middle + half)
+                if d1 > d0,
+                    let p0 = path.point(at: d0)?.point,
+                    let p1 = path.point(at: d1)?.point
+                {
+                    let dx = p1.x - p0.x
+                    let dy = p1.y - p0.y
+                    let chord = hypot(dx, dy)
+                    let fullSpan = d1 - d0
+                    let targetChord =
+                        fullSpan > 0 && fullSpan < character.advance
+                        ? chord * (character.advance / fullSpan) : chord
+                    if chord > 0, chord.isFinite, targetChord > 0, targetChord.isFinite {
+                        let chordAngle = atan2(dy, dx)
+                        let mid = CGPoint(x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2)
+                        let factor = targetChord / character.advance
+                        characters[index].origin = CGPoint(
+                            x: mid.x - cos(chordAngle) * targetChord / 2
+                                - sin(chordAngle) * character.origin.y,
+                            y: mid.y - sin(chordAngle) * targetChord / 2
+                                + cos(chordAngle) * character.origin.y
+                        )
+                        characters[index].advance = targetChord
+                        characters[index].stretch *= factor
+                        characters[index].rotation += chordAngle * 180 / .pi
+                        continue
+                    }
+                }
             }
             // Center the glyph on the point, then move it away from the path by its baseline offset.
             characters[index].origin = CGPoint(
@@ -479,6 +509,52 @@ package struct SVGTextLayout {
             )
             characters[index].rotation += angle * 180 / .pi
         }
+    }
+}
+
+private enum TextPathSide: String {
+    case left
+    case right
+
+    init(_ raw: String?) {
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !normalized.isEmpty
+        else {
+            self = .left
+            return
+        }
+        self = Self(rawValue: normalized) ?? .left
+    }
+}
+
+private enum TextPathMethod: String {
+    case align
+    case stretch
+
+    init(_ raw: String?) {
+        guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !normalized.isEmpty
+        else {
+            self = .align
+            return
+        }
+        self = Self(rawValue: normalized) ?? .align
+    }
+}
+
+private struct ResolvedTextPath {
+    let measure: SVGPathMeasure
+    let offset: Double
+    let side: TextPathSide
+    let method: TextPathMethod
+
+    /// Evaluates position and tangent angle at `distance` along the textPath direction.
+    /// For `side="right"`, traversal runs from `measure.length` backwards with tangent rotated by π.
+    func point(at distance: Double) -> (point: CGPoint, angle: Double)? {
+        guard distance.isFinite, distance >= 0, distance <= measure.length else { return nil }
+        let sampleDistance = side == .right ? measure.length - distance : distance
+        guard let (pt, angle) = measure.point(at: sampleDistance) else { return nil }
+        return (pt, side == .right ? angle + .pi : angle)
     }
 }
 
@@ -511,31 +587,56 @@ package func svgListTokens(_ text: String?) -> [String] {
 }
 
 extension Node {
-    /// SVG 2 §11.8. The outline a `textPath` refers to and where its text starts along it.
+    /// SVG 2 §11.8. The outline a `textPath` follows (preferring inline `path` over `href`),
+    /// where its text starts along it, its `side`, and its layout `method`.
     fileprivate func svgTextPath(
         in fragment: SVGBounds,
         style: ComputedStyle
-    ) -> (measure: SVGPathMeasure, offset: Double)? {
-        guard let shape = fragment.element(svgReference), shape.namespace == .svg else { return nil }
-        let shapeStyle = fragment.styleOfReference(shape) ?? [:]
-        guard
-            let outline = SVGImage.measurablePath(
-                for: shape,
-                style: shapeStyle,
-                lengths: fragment.lengths(of: shape, style: shapeStyle)
-            )
-        else { return nil }
-        var transform = fragment.elementTransform(of: shape, style: shapeStyle)
-        let measure = SVGPathMeasure(outline.copy(using: &transform) ?? outline)
-        guard let start = self["startOffset"] else { return (measure, 0) }
+    ) -> ResolvedTextPath? {
+        let measure: SVGPathMeasure
+        let declaredLength: Double?
+        if let rawInline = self["path"]?.trimmingCharacters(in: .whitespacesAndNewlines), !rawInline.isEmpty {
+            guard let inlinePath = svgPathData(rawInline) else { return nil }
+            measure = SVGPathMeasure(inlinePath)
+            declaredLength = self["pathLength"].flatMap(Double.init)
+        } else {
+            guard let shape = fragment.element(svgReference), shape.namespace == .svg else { return nil }
+            let shapeStyle = fragment.styleOfReference(shape) ?? [:]
+            guard
+                let outline = SVGImage.measurablePath(
+                    for: shape,
+                    style: shapeStyle,
+                    lengths: fragment.lengths(of: shape, style: shapeStyle)
+                )
+            else { return nil }
+            var transform = fragment.elementTransform(of: shape, style: shapeStyle)
+            measure = SVGPathMeasure(outline.copy(using: &transform) ?? outline)
+            declaredLength = shape["pathLength"].flatMap(Double.init)
+        }
+        guard measure.length.isFinite, measure.length > 0 else { return nil }
+        let side = TextPathSide(self["side"])
+        let method = TextPathMethod(self["method"])
+        guard let start = self["startOffset"] else {
+            return ResolvedTextPath(measure: measure, offset: 0, side: side, method: method)
+        }
         if let (number, unit) = svgDimension(start), unit == "%" {
-            return (measure, measure.length * number / 100)
+            return ResolvedTextPath(
+                measure: measure,
+                offset: measure.length * number / 100,
+                side: side,
+                method: method
+            )
         }
         let offset = fragment.lengths(of: self, style: style).value(start, .horizontal) ?? 0
         // An author's path length rescales distances along the path.
-        guard let declared = shape["pathLength"].flatMap(Double.init), declared > 0 else {
-            return (measure, offset)
+        guard let declared = declaredLength, declared > 0, declared.isFinite else {
+            return ResolvedTextPath(measure: measure, offset: offset, side: side, method: method)
         }
-        return (measure, offset * measure.length / declared)
+        return ResolvedTextPath(
+            measure: measure,
+            offset: offset * measure.length / declared,
+            side: side,
+            method: method
+        )
     }
 }
