@@ -278,8 +278,10 @@ public final class LayoutEngine {
         let controlsChanged = newStyle != engine.scrollbarStyle
         guard size != engine.viewport || newScale != engine.scale || controlsChanged else { return }
         textIndex = nil
+        let nextSheet = engine.sheet.resized(to: size)
         let fontsChanged = engine.fonts.resize(to: size)
-        let mediaChanged = fontsChanged || engine.sheet.mediaChanges(at: size)
+        let featureValuesChanged = engine.fonts.updateFeatureValues(nextSheet.fontFeatureValues)
+        let mediaChanged = fontsChanged || featureValuesChanged || engine.sheet.mediaChanges(at: size)
         let recascade =
             controlsChanged || newScale != engine.scale || mediaChanged || engine.hasQueryContainers
         // A selector that was outside its media range may have changed while
@@ -288,7 +290,7 @@ public final class LayoutEngine {
         engine.scrollbarStyle = newStyle
         engine.scale = newScale
         engine.viewport = size
-        engine.sheet = engine.sheet.resized(to: size)
+        engine.sheet = nextSheet
         root = recascade ? engine.build(root.node) : engine.reflow(root)
         engine.layoutDocument(root)
         if recascade { userActionMatcher = engine.sheet.userActionMatcher(in: root.node) }

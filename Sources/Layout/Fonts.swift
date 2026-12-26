@@ -27,23 +27,46 @@ final class FontBook {
     private var pageAxes: [ObjectIdentifier: [VariationAxis]] = [:]
     private var viewportWidth: Double
     private var viewportHeight: Double?
+    private var featureValues: CSSFontFeatureValues
 
-    convenience init(fonts: [String: [Data]]) {
-        self.init(sources: FontSource.sources(fonts), viewportWidth: 0)
+    convenience init(fonts: [String: [Data]], featureValues: CSSFontFeatureValues = .empty) {
+        self.init(sources: FontSource.sources(fonts), viewportWidth: 0, featureValues: featureValues)
     }
 
-    convenience init(sources: [FontSource], viewport: CGSize) {
-        self.init(sources: sources, viewportWidth: viewport.width, viewportHeight: viewport.height)
+    convenience init(
+        sources: [FontSource],
+        viewport: CGSize,
+        featureValues: CSSFontFeatureValues = .empty
+    ) {
+        self.init(
+            sources: sources,
+            viewportWidth: viewport.width,
+            viewportHeight: viewport.height,
+            featureValues: featureValues
+        )
     }
 
-    init(sources: [FontSource], viewportWidth: Double, viewportHeight: Double? = nil) {
+    init(
+        sources: [FontSource],
+        viewportWidth: Double,
+        viewportHeight: Double? = nil,
+        featureValues: CSSFontFeatureValues = .empty
+    ) {
         self.viewportWidth = viewportWidth
         self.viewportHeight = viewportHeight
+        self.featureValues = featureValues
         for source in sources {
             if source.file?.descriptors.isEmpty == true { continue }
             let key = Self.normalized(source.family)
             pageFaces[key, default: []].append(source)
         }
+    }
+
+    func updateFeatureValues(_ featureValues: CSSFontFeatureValues) -> Bool {
+        guard self.featureValues != featureValues else { return false }
+        self.featureValues = featureValues
+        resolved.removeAll(keepingCapacity: true)
+        return true
     }
 
     func resize(to size: CGSize) -> Bool {
@@ -93,6 +116,7 @@ final class FontBook {
         var faces: [FontCascade.Face] = []
         for requested in cssFontFamilies(request.family) {
             let key = Self.normalized(requested)
+            let familyRequest = request.resolvingAlternates(for: requested, using: featureValues)
             if let entries = pageFaces[key] {
                 // Tied descriptors form a composite face, in reverse rule order.
                 let active = entries.reversed().filter {
@@ -101,32 +125,34 @@ final class FontBook {
                 }
                 if !active.isEmpty {
                     let matched = CSSFontWidth.match(
-                        request.width,
+                        familyRequest.width,
                         in: active.compactMap { $0.rule?.matchingWidth }
                     )
                     let ranked = active.filter { $0.rule?.matchingWidth.contains(matched) ?? true }.sorted {
-                        Self.rank($0.rule, for: request) < Self.rank($1.rule, for: request)
+                        Self.rank($0.rule, for: familyRequest) < Self.rank($1.rule, for: familyRequest)
                     }
-                    faces += ranked.compactMap { face($0, for: request, matchedWidth: matched) }
+                    faces += ranked.compactMap { face($0, for: familyRequest, matchedWidth: matched) }
                     continue
                 }
             }
-            if let systemFont = Self.systemCache.font(named: key, for: request) {
+            if let systemFont = Self.systemCache.font(named: key, for: familyRequest) {
                 return FontCascade(
                     faces: faces,
                     fallback: systemFont,
-                    requestedSize: request.size,
-                    sizeAdjust: request.details?.sizeAdjust
+                    requestedSize: familyRequest.size,
+                    sizeAdjust: familyRequest.details?.sizeAdjust
                 )
             }
         }
+        let fallbackRequest = request.clearingAlternates()
         let fallback =
-            Self.systemCache.font(named: "serif", for: request) ?? Self.systemCache.systemUI(for: request)
+            Self.systemCache.font(named: "serif", for: fallbackRequest)
+            ?? Self.systemCache.systemUI(for: fallbackRequest)
         return FontCascade(
             faces: faces,
             fallback: fallback,
-            requestedSize: request.size,
-            sizeAdjust: request.details?.sizeAdjust
+            requestedSize: fallbackRequest.size,
+            sizeAdjust: fallbackRequest.details?.sizeAdjust
         )
     }
 

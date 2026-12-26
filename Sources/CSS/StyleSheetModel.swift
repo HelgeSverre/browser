@@ -259,6 +259,7 @@ struct ParsedStyleSheet: Sendable {
     var registrations: [RegisteredPropertyRule] = []
     var keyframes: [KeyframesRule] = []
     var fontFaces: [FontFaceRule] = []
+    var fontFeatureValues: [FontFeatureValuesRule] = []
     var counterStyles: [CounterStyleRule] = []
 
     static func += (lhs: inout ParsedStyleSheet, rhs: ParsedStyleSheet) {
@@ -266,6 +267,7 @@ struct ParsedStyleSheet: Sendable {
         lhs.registrations += rhs.registrations
         lhs.keyframes += rhs.keyframes
         lhs.fontFaces += rhs.fontFaces
+        lhs.fontFeatureValues += rhs.fontFeatureValues
         lhs.counterStyles += rhs.counterStyles
     }
 }
@@ -341,6 +343,9 @@ package struct ParsedAuthorStyleSheet: Sendable {
         }
         for i in result.keyframes.indices { result.keyframes[i].media = condition(result.keyframes[i].media) }
         for i in result.fontFaces.indices { result.fontFaces[i].media = condition(result.fontFaces[i].media) }
+        for i in result.fontFeatureValues.indices {
+            result.fontFeatureValues[i].media = condition(result.fontFeatureValues[i].media)
+        }
         for i in result.counterStyles.indices {
             result.counterStyles[i].media = condition(result.counterStyles[i].media)
         }
