@@ -283,11 +283,15 @@ struct TypeReflectionTests {
             const tbl64 = new WebAssembly.Table({ element: "funcref", initial: 1n, maximum: 3n, address: "i64" });
             const tTbl64 = tbl64.type();
 
-            // Global: immutable & mutable across value types
+            // Global: immutable & mutable across value types including GC reference types
             const gI32 = new WebAssembly.Global({ value: "i32", mutable: false }, 7);
             const gI64 = new WebAssembly.Global({ value: "i64", mutable: true }, 9n);
             const gFunc = new WebAssembly.Global({ value: "anyfunc", mutable: true });
             const gExt = new WebAssembly.Global({ value: "externref", mutable: false }, {});
+            const gAnyDefault = new WebAssembly.Global({ value: "anyref", mutable: true });
+            gAnyDefault.value = 5;
+            const gAnyInit = new WebAssembly.Global({ value: "anyref", mutable: true }, 5);
+            const gI31 = new WebAssembly.Global({ value: "i31ref", mutable: true }, 7);
             const gRoundTrip = new WebAssembly.Global(gI64.type(), 12n);
 
             // Tag: custom + JSTag + round-trip
@@ -322,6 +326,13 @@ struct TypeReflectionTests {
                 JSON.stringify(gI64.type()) === JSON.stringify({ value: "i64", mutable: true }),
                 JSON.stringify(gFunc.type()) === JSON.stringify({ value: "funcref", mutable: true }),
                 JSON.stringify(gExt.type()) === JSON.stringify({ value: "externref", mutable: false }),
+                JSON.stringify(gAnyDefault.type()) === JSON.stringify({ value: "anyref", mutable: true }),
+                gAnyDefault.value === 5,
+                JSON.stringify(gAnyInit.type()) === JSON.stringify({ value: "anyref", mutable: true }),
+                JSON.stringify(gI31.type()) === JSON.stringify({ value: "i31ref", mutable: true }),
+                gI31.value === 7,
+                expectTypeError(() => new WebAssembly.Global({ value: "i31ref" }, {})),
+                expectTypeError(() => { gI31.value = {}; }),
                 gRoundTrip.value === 12n && gRoundTrip.type().mutable === true,
                 expectTypeError(() => WebAssembly.Global.prototype.type.call({})),
                 WebAssembly.Global.prototype.type.length === 0,

@@ -371,7 +371,12 @@ extension WebAssemblyHost {
             } else {
                 initial = try host.guestValue(input, as: type)
             }
-            let global = WebAssemblyGlobalInstance(initial, mutable: mutable)
+            let global: WebAssemblyGlobalInstance
+            do {
+                global = try WebAssemblyGlobalInstance(initial, mutable: mutable, declared: type)
+            } catch WebAssemblyTrap.typeMismatch {
+                throw JSError.type("Incompatible WebAssembly global value")
+            }
             object.hostState = global
             host.remember(object, as: .global(global.identity))
         }

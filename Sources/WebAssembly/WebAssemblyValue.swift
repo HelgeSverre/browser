@@ -76,6 +76,17 @@ public final class WebAssemblyGlobalInstance {
         self.init(value, mutable: mutable, owner: nil)
     }
 
+    package convenience init(
+        _ value: WebAssemblyValue,
+        mutable: Bool = false,
+        declared: WebAssemblyValueType
+    ) throws {
+        guard value.matches(declared, in: []) else {
+            throw WebAssemblyTrap.typeMismatch
+        }
+        self.init(value, mutable: mutable, owner: nil, declared: declared)
+    }
+
     init(
         _ value: WebAssemblyValue,
         mutable: Bool,
