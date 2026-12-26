@@ -23,11 +23,11 @@ struct PositioningTests {
         let document: Node
         let engine: LayoutEngine
 
-        init(_ body: String, images: [String: CGImage] = [:]) {
+        init(_ body: String, css: String = PositioningTests.css, images: [String: CGImage] = [:]) {
             document = HTMLParser.parse("<body>\(body)</body>")
             engine = LayoutEngine(
                 document,
-                css: PositioningTests.css,
+                css: css,
                 viewport: CGSize(width: 300, height: 200),
                 images: images,
                 fonts: [:]
@@ -854,6 +854,67 @@ struct PositioningTests {
         #expect(startBox.style["left"] == "anchor(left)")
     }
 
+    @Test("position-try-fallbacks resolves @position-try names, combined tactics, and position-try-order")
+    func positionTryNamedFallbacks() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:300px;height:200px">
+              <div id="a1" style="anchor-name:--a1;position:absolute;left:40px;top:150px;width:60px;height:30px"></div>
+              <div id="named" style="position:absolute;position-anchor:--a1;position-area:bottom;position-try-fallbacks:--above;width:60px;height:40px"></div>
+              <div id="combined" style="position:absolute;position-anchor:--a1;position-area:bottom;position-try-fallbacks:--missing, --below flip-block;width:60px;height:40px"></div>
+            </section>
+            <section style="position:relative;width:300px;height:200px">
+              <div id="a2" style="anchor-name:--a2;position:absolute;left:40px;top:150px;width:60px;height:30px"></div>
+              <div id="inset" style="position:absolute;position-anchor:--a2;position-area:bottom;position-try-fallbacks:--pinned;width:60px;height:40px"></div>
+              <div id="unknown" style="position:absolute;position-anchor:--a2;position-area:bottom;position-try-fallbacks:--missing;width:60px;height:40px"></div>
+            </section>
+            <section style="position:relative;width:300px;height:200px">
+              <div id="a3" style="anchor-name:--a3;position:absolute;left:200px;top:150px;width:40px;height:30px"></div>
+              <div id="authored" style="position:absolute;position-anchor:--a3;position-area:bottom;position-try-fallbacks:--right, --left;width:30px;height:40px"></div>
+              <div id="ordered" style="position:absolute;position-anchor:--a3;position-area:bottom;position-try-fallbacks:--right, --left;position-try-order:most-width;width:30px;height:40px"></div>
+            </section>
+            """,
+            css: PositioningTests.css + """
+                @position-try --above { position-area: top; width: 20px; }
+                @position-try --below { position-area: bottom; width: 25px; }
+                @position-try --left { position-area: left; }
+                @position-try --right { position-area: right; }
+                @position-try --pinned { position-area: none; top: 5px; left: 7px; margin-left: 3px; }
+                """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        // The rule's position-area and width replace the box's own when the base overflows.
+        let a1 = try rect("a1")
+        let named = try rect("named")
+        #expect(named.maxY == a1.minY)
+        #expect(named.width == 20)
+
+        // `--below flip-block` applies the tactic to the rule's values: bottom flips to top.
+        let combined = try rect("combined")
+        #expect(combined.maxY == a1.minY)
+        #expect(combined.width == 25)
+
+        // Plain inset descriptors position the box without any anchor function.
+        let inset = try rect("inset")
+        let section2 = try rect("a2").minX - 40
+        #expect(inset.minX == section2 + 7 + 3)
+        #expect(inset.minY == (try rect("a2").minY - 150) + 5)
+
+        // A name without a rule is ignored, so the base placement remains.
+        let a2 = try rect("a2")
+        #expect(try rect("unknown").minY == a2.maxY)
+
+        // position-try-order sorts named candidates by their position-area size.
+        let a3 = try rect("a3")
+        #expect(try rect("authored").minX == a3.maxX)
+        #expect(try rect("ordered").maxX == a3.minX)
+    }
+
     @Test(
         "position-try-order and position-visibility parse, order fallback candidates, and evaluate visibility"
     )
@@ -921,28 +982,28 @@ struct PositioningTests {
                 for: try findBox("order-height"),
                 in: containing,
                 containerDirection: .ltr
-            ) == [[.flipBlock], [.flipInline]]
+            ).map(\.tactics) == [[.flipBlock], [.flipInline]]
         )
         #expect(
             registry.orderedTryFallbacks(
                 for: try findBox("order-width"),
                 in: containing,
                 containerDirection: .ltr
-            ) == [[.flipInline], [.flipBlock]]
+            ).map(\.tactics) == [[.flipInline], [.flipBlock]]
         )
         #expect(
             registry.orderedTryFallbacks(
                 for: try findBox("order-normal"),
                 in: containing,
                 containerDirection: .ltr
-            ) == [[.flipInline], [.flipBlock]]
+            ).map(\.tactics) == [[.flipInline], [.flipBlock]]
         )
         #expect(
             registry.orderedTryFallbacks(
                 for: try findBox("order-vertical"),
                 in: containing,
                 containerDirection: .ltr
-            ) == [[.flipBlock], [.flipInline]]
+            ).map(\.tactics) == [[.flipBlock], [.flipInline]]
         )
 
         // Tie-breaking preserves authored order.

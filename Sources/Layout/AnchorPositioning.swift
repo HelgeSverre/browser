@@ -43,28 +43,42 @@ final class AnchorRegistry {
         ("max-width", "max-height"),
     ]
 
-    /// Parses built-in flip tactics from `position-try-fallbacks`, skipping any
-    /// `@position-try` dashed-ident references (outside scope) and rejecting
-    /// malformed or duplicate-tactic options.
-    static func parseTryFallbacks(_ raw: String) -> [[FlipTactic]] {
+    /// One comma-separated `position-try-fallbacks` option: an optional `@position-try`
+    /// name combined with flip tactics that apply to that rule's values.
+    struct TryOption: Equatable, Sendable {
+        var rule: String?
+        var tactics: [FlipTactic] = []
+    }
+
+    /// Parses `position-try-fallbacks` options: `[<dashed-ident> || <try-tactic>+]#`.
+    /// Rejects malformed options and options that repeat a tactic. Whether a name
+    /// refers to an existing `@position-try` rule is decided by `tryOptions(for:)`.
+    static func parseTryFallbacks(_ raw: String) -> [TryOption] {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.asciiLowercased != "none" else { return [] }
-        var options: [[FlipTactic]] = []
+        var options: [TryOption] = []
         for entry in trimmed.split(separator: ",") {
-            let tokens = splitWhitespace(String(entry).asciiLowercased)
-            guard !tokens.isEmpty, tokens.count <= 3 else { continue }
-            var tactics: [FlipTactic] = []
+            let tokens = splitWhitespace(String(entry))
+            guard !tokens.isEmpty else { continue }
+            var option = TryOption()
             var valid = true
             for token in tokens {
-                guard let tactic = FlipTactic(rawValue: token), !tactics.contains(tactic) else {
+                if CSSAnchorName.isDashedIdent(token) {
+                    guard option.rule == nil else {
+                        valid = false
+                        break
+                    }
+                    option.rule = token
+                } else if let tactic = FlipTactic(rawValue: token.asciiLowercased),
+                    !option.tactics.contains(tactic)
+                {
+                    option.tactics.append(tactic)
+                } else {
                     valid = false
                     break
                 }
-                tactics.append(tactic)
             }
-            if valid, !tactics.isEmpty {
-                options.append(tactics)
-            }
+            if valid { options.append(option) }
         }
         return options
     }
@@ -98,40 +112,50 @@ final class AnchorRegistry {
         }.map(\.element.value)
     }
 
-    /// Returns `box`'s `position-try-fallbacks` ordered by `position-try-order`
-    /// using the candidate `position-area` rects in `containingBlock`.
+    private func rule(named name: String?) -> PositionTryRule? {
+        name.flatMap { positionTryRules[$0] }
+    }
+
+    /// Returns `box`'s `position-try-fallbacks` options that refer to defined
+    /// `@position-try` rules, ordered by `position-try-order` using each candidate's
+    /// `position-area` rect in `containingBlock`. A candidate without a usable
+    /// `position-area` is measured as the whole containing block.
     func orderedTryFallbacks(
         for box: Box,
         in containingBlock: CGRect,
         containerDirection: TextDirection
-    ) -> [[FlipTactic]] {
-        let fallbacks = Self.parseTryFallbacks(box["position-try-fallbacks"])
-        let order = Self.parseTryOrder(box["position-try-order"])
-        guard fallbacks.count > 1,
-            order != .normal,
-            let positionArea = CSSPositionArea(box["position-area"]),
-            let name = CSSPositionAnchor.name(from: box["position-anchor"]),
-            let anchor = acceptableAnchor(named: name, for: box)
-        else {
-            return fallbacks
+    ) -> [TryOption] {
+        let fallbacks = Self.parseTryFallbacks(box["position-try-fallbacks"]).filter {
+            $0.rule == nil || rule(named: $0.rule) != nil
         }
+        let order = Self.parseTryOrder(box["position-try-order"])
+        guard fallbacks.count > 1, order != .normal else { return fallbacks }
         let containerRTL = containerDirection.isRTL
         let selfRTL = box.directionKind.isRTL
-        let baseRanges = Self.gridRanges(
-            for: positionArea,
-            containerRTL: containerRTL,
-            selfRTL: selfRTL
-        )
         let isVertical = box.writingModeKind.isVertical
-        let scored = fallbacks.map { tactics in
-            let ranges = Self.applyFlipTactics(tactics, to: baseRanges, containerRTL: containerRTL)
+        let scored = fallbacks.map { option in
+            let declarations = rule(named: option.rule)?.declarations ?? [:]
+            guard let positionArea = CSSPositionArea(declarations["position-area"] ?? box["position-area"]),
+                let name = CSSPositionAnchor.name(
+                    from: declarations["position-anchor"] ?? box["position-anchor"]
+                ),
+                let anchor = acceptableAnchor(named: name, for: box)
+            else {
+                return (value: option, rect: containingBlock)
+            }
+            let baseRanges = Self.gridRanges(
+                for: positionArea,
+                containerRTL: containerRTL,
+                selfRTL: selfRTL
+            )
+            let ranges = Self.applyFlipTactics(option.tactics, to: baseRanges, containerRTL: containerRTL)
             let area = Self.areaRect(
                 rowRange: ranges.row,
                 colRange: ranges.column,
                 in: containingBlock,
                 anchor: anchor
             )
-            return (value: tactics, rect: area)
+            return (value: option, rect: area)
         }
         return Self.sortCandidates(scored, order: order, isVerticalWritingMode: isVertical)
     }
@@ -263,15 +287,24 @@ final class AnchorRegistry {
 
     private var entriesByName: [String: [Entry]] = [:]
     private var entriesByBox: [ObjectIdentifier: [Entry]] = [:]
+    private let positionTryRules: [String: PositionTryRule]
     let hasAnchors: Bool
 
-    private init(entriesByName: [String: [Entry]], entriesByBox: [ObjectIdentifier: [Entry]]) {
+    private init(
+        entriesByName: [String: [Entry]],
+        entriesByBox: [ObjectIdentifier: [Entry]],
+        positionTryRules: [String: PositionTryRule]
+    ) {
         self.entriesByName = entriesByName
         self.entriesByBox = entriesByBox
+        self.positionTryRules = positionTryRules
         self.hasAnchors = !entriesByName.isEmpty
     }
 
-    static func collect(from root: Box) -> AnchorRegistry? {
+    static func collect(
+        from root: Box,
+        positionTryRules: [String: PositionTryRule] = [:]
+    ) -> AnchorRegistry? {
         var needsAnchors = false
         var byName: [String: [Entry]] = [:]
         var byBox: [ObjectIdentifier: [Entry]] = [:]
@@ -317,7 +350,11 @@ final class AnchorRegistry {
 
         visit(root, frame: root.frame)
         guard needsAnchors else { return nil }
-        return AnchorRegistry(entriesByName: byName, entriesByBox: byBox)
+        return AnchorRegistry(
+            entriesByName: byName,
+            entriesByBox: byBox,
+            positionTryRules: positionTryRules
+        )
     }
 
     func updatePositioned(_ box: Box, borderBox: CGRect) {
@@ -337,9 +374,15 @@ final class AnchorRegistry {
         to box: Box,
         in containingBlock: CGRect,
         containerDirection: TextDirection,
-        tactics: [FlipTactic] = []
+        option: TryOption = TryOption()
     ) -> AnchorLayoutOverride? {
-        let defaultAnchor = CSSPositionAnchor.name(from: box["position-anchor"])
+        let tactics = option.tactics
+        let tryRule = rule(named: option.rule)
+        // A `@position-try` rule replaces the box's own values before any flip tactic applies.
+        func specified(_ property: String) -> String? {
+            tryRule?.declarations[property] ?? box.style[property]
+        }
+        let defaultAnchor = CSSPositionAnchor.name(from: specified("position-anchor") ?? "")
         let containerRTL = containerDirection.isRTL
         let selfRTL = box.directionKind.isRTL
         var properties: [String: String?] = [:]
@@ -350,15 +393,15 @@ final class AnchorRegistry {
             if let entry = properties[property] {
                 return entry ?? ""
             }
-            return box[property]
+            return specified(property) ?? ""
         }
 
         // Capture base alignment, insets, margins, and sizes before applying any flip tactics.
-        var justifySelf = box.style["justify-self"]
-        var alignSelf = box.style["align-self"]
+        var justifySelf = specified("justify-self")
+        var alignSelf = specified("align-self")
 
         var effectiveArea: CGRect?
-        let rawArea = box["position-area"]
+        let rawArea = specified("position-area") ?? ""
         if !rawArea.isEmpty, rawArea != "none",
             let positionArea = CSSPositionArea(rawArea),
             let name = defaultAnchor,
@@ -398,7 +441,7 @@ final class AnchorRegistry {
         var insets: [String: String?] = [:]
         var anchorInsets: [String: ResolvedAnchorSide] = [:]
         for property in Self.insetProperties {
-            let raw = box.style[property]
+            let raw = specified(property)
             insets[property] = raw
             if let text = raw, text.asciiLowercased.hasPrefix("anchor("),
                 let function = CSSAnchorFunction(text)
@@ -414,10 +457,10 @@ final class AnchorRegistry {
         var margins: [String: String?] = [:]
         var resolvedSizes: [String: String?] = [:]
         for property in Self.marginProperties {
-            margins[property] = box.style[property]
+            margins[property] = specified(property)
         }
         for property in Self.sizeProperties {
-            let raw = box[property]
+            let raw = specified(property) ?? ""
             if raw.asciiLowercased.hasPrefix("anchor-size("),
                 let function = CSSAnchorSizeFunction(raw)
             {
@@ -428,7 +471,7 @@ final class AnchorRegistry {
                     defaultAnchor: defaultAnchor
                 )
             } else {
-                resolvedSizes[property] = box.style[property]
+                resolvedSizes[property] = specified(property)
             }
         }
 
@@ -446,7 +489,7 @@ final class AnchorRegistry {
         }
 
         let insetArea = effectiveArea ?? containingBlock
-        if !tactics.isEmpty {
+        if !tactics.isEmpty || tryRule != nil {
             for property in Self.insetProperties {
                 if let side = anchorInsets[property] {
                     override(

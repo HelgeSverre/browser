@@ -973,11 +973,12 @@ struct StyleSheetTests {
         for rule in [
             "@import", "@namespace", "@layer", "@media", "@MEDIA", "@container", "@supports",
             "@scope", "@starting-style", "@font-face", "@keyframes", "@-webkit-keyframes", "@property",
+            "@position-try",
         ] {
             #expect(StyleSheet.supports("at-rule(\(rule))"), "\(rule)")
         }
         for rule in [
-            "@charset", "@page", "@position-try", "@unknown",
+            "@charset", "@page", "@unknown",
             "media", "@ media", "@media; foo: bar", "@", "\"@media\"", "",
         ] {
             #expect(!StyleSheet.supports("at-rule(\(rule))"), "\(rule)")
@@ -986,7 +987,7 @@ struct StyleSheetTests {
         #expect(StyleSheet.supports("font-format(woff2) and font-tech(variations) and at-rule(@layer)"))
         #expect(StyleSheet.supports("font-format(svg) or at-rule(@container)"))
         #expect(StyleSheet.supports("not (font-format('woff2'))"))
-        #expect(StyleSheet.supports("not at-rule(@position-try)"))
+        #expect(StyleSheet.supports("not at-rule(@page)"))
         #expect(!StyleSheet.supports("font-format(woff2) and at-rule(@page)"))
 
         let sheet = StyleSheet(
@@ -1003,7 +1004,44 @@ struct StyleSheetTests {
         let style = sheet.style(for: Node(tag: "p"))
         #expect(style["color"] == "green")
         #expect(style["background-color"] == "blue")
-        #expect(style["border-top-style"] == "none")
+        #expect(style["border-top-style"] == "solid")
+    }
+
+    @Test("@position-try keeps only valid descriptors and the last rule of a name per viewport")
+    func positionTryRules() {
+        let sheet = StyleSheet(
+            """
+            @position-try --a { top: 1px; inset-inline-start: 2px; block-size: 3px; position-area: top;
+                color: red; width: 5px !important; position-area: nonsense; margin: 4px; }
+            @position-try --a { left: 9px; justify-self: anchor-center; }
+            @position-try --wide { top: 7px }
+            @media (min-width: 800px) { @position-try --wide { top: 8px } }
+            @position-try nodash { top: 1px }
+            @position-try --b { bogus: 1; }
+            """,
+            viewportWidth: 640
+        )
+        #expect(
+            sheet.positionTryRules["--a"]?.declarations == ["left": "9px", "justify-self": "anchor-center"]
+        )
+        #expect(sheet.positionTryRules["--wide"]?.declarations == ["top": "7px"])
+        #expect(sheet.positionTryRules["nodash"] == nil)
+        #expect(sheet.positionTryRules["--b"]?.declarations == [:])
+        #expect(sheet.resized(to: 900).positionTryRules["--wide"]?.declarations == ["top": "8px"])
+
+        let single = StyleSheet(
+            """
+            @position-try --x { top: 1px; inset-inline-start: 2px; block-size: 3px; margin: 4px;
+                color: red; width: 5px !important; position-area: nonsense; position-area: top; }
+            """,
+            viewportWidth: 640
+        )
+        #expect(
+            single.positionTryRules["--x"]?.declarations == [
+                "top": "1px", "left": "2px", "height": "3px", "margin-top": "4px",
+                "margin-right": "4px", "margin-bottom": "4px", "margin-left": "4px", "position-area": "top",
+            ]
+        )
     }
 
     @Test("grid placement shorthands cascade as line longhands")
