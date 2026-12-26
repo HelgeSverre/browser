@@ -2225,4 +2225,110 @@ struct InlineTests {
         #expect(FirstLetterStyle.InitialLetter.parseAlign("border-box") == .borderBox)
         #expect(FirstLetterStyle.InitialLetter.parseAlign("leading ideographic") == .ideographic)
     }
+
+    @Test(
+        "HTML ruby annotations support over/under positioning, rp hiding, centering, empty rt, and wrapping between pairs"
+    )
+    func htmlRubyAnnotationLayout() throws {
+        func runWidth(_ run: Run) -> Double {
+            let line = CTLineCreateWithAttributedString(
+                NSAttributedString(string: run.text, attributes: [.font: run.font])
+            )
+            return CTLineGetTypographicBounds(line, nil, nil, nil)
+        }
+        let baseCSS = "font:16px/20px Menlo"
+
+        // 1. Default ruby-position: over places <rt> above base at 50% size and aligns base baseline with siblings.
+        let over = render(
+            "<p style='margin:0'>Pre <ruby>Base<rt>note</rt></ruby> Post</p><p style='margin:0'>Next</p>",
+            style: baseCSS,
+            width: 300
+        )
+        let plain = render(
+            "<p style='margin:0'>Pre Base Post</p><p style='margin:0'>Next</p>",
+            style: baseCSS,
+            width: 300
+        )
+        let pre = try #require(over.runs.first { $0.text.hasPrefix("Pre") })
+        let base = try #require(over.runs.first { $0.text == "Base" })
+        let note = try #require(over.runs.first { $0.text == "note" })
+        let post = try #require(over.runs.first { $0.text.hasSuffix("Post") })
+        let overNext = try #require(over.runs.first { $0.text == "Next" })
+        let plainBase = try #require(plain.runs.first { $0.text.contains("Base") })
+        let plainNext = try #require(plain.runs.first { $0.text == "Next" })
+
+        #expect(CTFontGetSize(note.font) == 8)
+        #expect(note.origin.y < base.origin.y)
+        #expect(base.origin.y == pre.origin.y)
+        #expect(post.origin.y == pre.origin.y)
+        // Line height expands above by <rt>'s line height (8px) relative to plain text.
+        #expect(abs((base.origin.y - plainBase.origin.y) - 8) < 0.01)
+        #expect(abs((overNext.origin.y - plainNext.origin.y) - 8) < 0.01)
+
+        // 2. <rp> fallback parentheses are hidden (never measured or painted).
+        let withRP = render(
+            "<p style='margin:0'><ruby>Base<rp>(</rp><rt>note</rt><rp>)</rp></ruby></p>",
+            style: baseCSS,
+            width: 300
+        )
+        #expect(!withRP.runs.contains { $0.text.contains("(") || $0.text.contains(")") })
+        #expect(withRP.runs.map(\.text) == ["Base", "note"])
+
+        // 3. ruby-position: under places <rt> below base baseline and expands descent below.
+        let under = render(
+            "<p style='margin:0'>Pre <ruby style='ruby-position:under'>Base<rt>note</rt></ruby> Post</p><p style='margin:0'>Next</p>",
+            style: baseCSS,
+            width: 300
+        )
+        let uPre = try #require(under.runs.first { $0.text.hasPrefix("Pre") })
+        let uBase = try #require(under.runs.first { $0.text == "Base" })
+        let uNote = try #require(under.runs.first { $0.text == "note" })
+        let uNext = try #require(under.runs.first { $0.text == "Next" })
+        #expect(uNote.origin.y > uBase.origin.y)
+        #expect(uBase.origin.y == uPre.origin.y)
+        #expect(uBase.origin.y == plainBase.origin.y)
+        #expect(abs((uNext.origin.y - plainNext.origin.y) - 8) < 0.01)
+
+        // 4. Annotation wider than base centers base horizontally and advances sibling text past annotation width.
+        let wide = render(
+            "<p style='margin:0'><ruby>X<rt>longannotation</rt></ruby>!</p>",
+            style: baseCSS,
+            width: 300
+        )
+        let wBase = try #require(wide.runs.first { $0.text == "X" })
+        let wNote = try #require(wide.runs.first { $0.text == "longannotation" })
+        let wBang = try #require(wide.runs.first { $0.text == "!" })
+        let wBaseWidth = runWidth(wBase)
+        let wNoteWidth = runWidth(wNote)
+        #expect(wNoteWidth > wBaseWidth)
+        let wBaseMidX = Double(wBase.origin.x) + wBaseWidth / 2
+        let wNoteMidX = Double(wNote.origin.x) + wNoteWidth / 2
+        #expect(abs(wBaseMidX - wNoteMidX) < 0.5)
+        #expect(abs(Double(wBang.origin.x) - (Double(wNote.origin.x) + wNoteWidth)) < 0.5)
+
+        // 5. Multiple pairs wrap between pairs (keeping each base+rt atomic), and empty <rt> adds no extra height.
+        let multi = render(
+            "<p style='margin:0'><ruby>AB<rt>ab</rt>CD<rt>cd</rt></ruby></p>",
+            style: baseCSS,
+            width: 32
+        )
+        let abBase = try #require(multi.runs.first { $0.text == "AB" })
+        let abNote = try #require(multi.runs.first { $0.text == "ab" })
+        let cdBase = try #require(multi.runs.first { $0.text == "CD" })
+        let cdNote = try #require(multi.runs.first { $0.text == "cd" })
+        #expect(abNote.origin.y < abBase.origin.y)
+        #expect(cdNote.origin.y < cdBase.origin.y)
+        #expect(cdBase.origin.y > abBase.origin.y)
+        #expect(cdNote.origin.y > abBase.origin.y)
+
+        let emptyRT = render(
+            "<p style='margin:0'><ruby>Plain<rt></rt></ruby></p><p style='margin:0'>Next</p>",
+            style: baseCSS,
+            width: 300
+        )
+        let eBase = try #require(emptyRT.runs.first { $0.text == "Plain" })
+        let eNext = try #require(emptyRT.runs.first { $0.text == "Next" })
+        #expect(eBase.origin.y == plainBase.origin.y)
+        #expect(eNext.origin.y == plainNext.origin.y)
+    }
 }
