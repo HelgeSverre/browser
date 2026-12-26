@@ -26,7 +26,7 @@ final class PositionStyleValue: StyleValueState {
     }
 }
 
-/// Supported color spaces for `CSSColorValue` subclasses and `.to(colorSpace)`.
+/// Supported color spaces for the 7 fixed `CSSColorValue` subclasses.
 enum TypedColorSpace: String, CaseIterable {
     case rgb
     case hsl
@@ -38,7 +38,7 @@ enum TypedColorSpace: String, CaseIterable {
 
     init?(colorSpaceName: String) {
         switch colorSpaceName.asciiLowercased {
-        case "rgb", "srgb": self = .rgb
+        case "rgb": self = .rgb
         case "hsl": self = .hsl
         case "hwb": self = .hwb
         case "lab": self = .lab
@@ -107,27 +107,93 @@ enum TypedColorSpace: String, CaseIterable {
     }
 }
 
-/// CSS Color 5 / Typed OM backing state for `CSSColorValue` and all 7 subclasses.
-final class ColorStyleValue: StyleValueState {
+/// Predefined color spaces supported by CSS Color 4/5 `color(...)` (`CSSColor`).
+enum PredefinedColorFunctionSpace: String, CaseIterable {
+    case srgb
+    case srgbLinear = "srgb-linear"
+    case displayP3 = "display-p3"
+    case a98RGB = "a98-rgb"
+    case prophotoRGB = "prophoto-rgb"
+    case rec2020
+    case xyz
+    case xyzD50 = "xyz-d50"
+    case xyzD65 = "xyz-d65"
+
+    init?(colorSpaceName: String) {
+        self.init(rawValue: colorSpaceName.asciiLowercased)
+    }
+
+    /// CSS Color 4 §15.5: `xyz` is an alias of `xyz-d65` and serializes as `xyz-d65`.
+    var canonicalName: String {
+        self == .xyz ? "xyz-d65" : rawValue
+    }
+}
+
+/// Unified conversion target for `CSSColorValue.prototype.to(colorSpace)`.
+enum ColorConversionTarget {
+    case subclass(TypedColorSpace)
+    case predefined(PredefinedColorFunctionSpace)
+
+    init?(colorSpaceName: String) {
+        if let subclass = TypedColorSpace(colorSpaceName: colorSpaceName) {
+            self = .subclass(subclass)
+        } else if let predefined = PredefinedColorFunctionSpace(colorSpaceName: colorSpaceName) {
+            self = .predefined(predefined)
+        } else {
+            return nil
+        }
+    }
+}
+
+/// Base backing state for `CSSColorValue` so `StylePropertyMap` recognizes all color subclasses,
+/// including both the 7 named subclasses and `CSSColor`.
+class ColorStyleValue: StyleValueState {
+    var alpha: JSObject
+
+    init(alpha: JSObject) {
+        self.alpha = alpha
+    }
+
+    override func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(.object(alpha))
+    }
+
+    func serializeAlpha(_ object: JSObject, context: JSContext) throws -> String? {
+        if let keyword = object.hostState as? KeywordStyleValue { return keyword.value }
+        if let unit = object.hostState as? UnitStyleValue {
+            let value = unit.unit == "percent" ? unit.value / 100 : unit.value
+            if abs(value - 1) < 1e-12 { return nil }
+            return try object.typedValue()?.text(context) ?? "1"
+        }
+        return try object.typedValue()?.text(context)
+    }
+
+    static func formatNumber(_ value: Double) -> String {
+        let cleaned = abs(value) < 1e-12 ? 0 : value
+        return CSSTypedNumber.unit(cleaned, "number").cssText
+    }
+}
+
+/// CSS Color 5 / Typed OM backing state for the 7 named `CSSColorValue` subclasses.
+final class FixedColorStyleValue: ColorStyleValue {
     let space: TypedColorSpace
     var c0: JSObject
     var c1: JSObject
     var c2: JSObject
-    var alpha: JSObject
 
     init(space: TypedColorSpace, c0: JSObject, c1: JSObject, c2: JSObject, alpha: JSObject) {
         self.space = space
         self.c0 = c0
         self.c1 = c1
         self.c2 = c2
-        self.alpha = alpha
+        super.init(alpha: alpha)
     }
 
     override func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(.object(c0))
         graph.visit(.object(c1))
         graph.visit(.object(c2))
-        graph.visit(.object(alpha))
+        super.visitReferences(&graph)
     }
 
     override func text(_ context: JSContext) throws -> String {
@@ -151,24 +217,55 @@ final class ColorStyleValue: StyleValueState {
         }
         return try object.typedValue()?.text(context) ?? "0"
     }
+}
 
-    private func serializeAlpha(_ object: JSObject, context: JSContext) throws -> String? {
-        if let keyword = object.hostState as? KeywordStyleValue { return keyword.value }
-        if let unit = object.hostState as? UnitStyleValue {
-            let value = unit.unit == "percent" ? unit.value / 100 : unit.value
-            if abs(value - 1) < 1e-12 { return nil }
-            return try object.typedValue()?.text(context) ?? "1"
-        }
-        return try object.typedValue()?.text(context)
+/// CSS Color 5 / Typed OM backing state for `CSSColor` (`color(<colorspace> <channels...> [/ <alpha>])`).
+final class ColorFunctionStyleValue: ColorStyleValue {
+    /// A `CSSKeywordValue` holding the predefined space name or `<dashed-ident>`.
+    var colorSpace: JSObject
+    /// Channel `CSSNumericValue` or `CSSKeywordValue('none')` objects.
+    var channels: [JSObject]
+    /// Cached live array wrapper exposed via `.channels`.
+    var channelsObject: JSObject?
+
+    init(colorSpace: JSObject, channels: [JSObject], alpha: JSObject) {
+        self.colorSpace = colorSpace
+        self.channels = channels
+        super.init(alpha: alpha)
     }
 
-    private static func formatNumber(_ value: Double) -> String {
-        let cleaned = abs(value) < 1e-12 ? 0 : value
-        return CSSTypedNumber.unit(cleaned, "number").cssText
+    var colorSpaceName: String {
+        (colorSpace.hostState as? KeywordStyleValue)?.value ?? ""
+    }
+
+    override func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(.object(colorSpace))
+        channels.claimStorage()
+        for channel in channels { graph.visit(.object(channel)) }
+        if let channelsObject { graph.visit(.object(channelsObject)) }
+        super.visitReferences(&graph)
+    }
+
+    override func text(_ context: JSContext) throws -> String {
+        let rawSpace = colorSpaceName
+        let serializedSpace: String
+        if let predefined = PredefinedColorFunctionSpace(colorSpaceName: rawSpace) {
+            serializedSpace = predefined.canonicalName
+        } else {
+            serializedSpace = rawSpace
+        }
+        let channelParts = try channels.map { channel -> String in
+            if let keyword = channel.hostState as? KeywordStyleValue { return keyword.value }
+            return try channel.typedValue()?.text(context) ?? "0"
+        }
+        let body = ([serializedSpace] + channelParts).joined(separator: " ")
+        let alphaText = try serializeAlpha(alpha, context: context)
+        let suffix = alphaText.map { " / \($0)" } ?? ""
+        return "color(\(body)\(suffix))"
     }
 }
 
-/// Exact CSS Color 4 color space math using unclamped linear sRGB as the 3D connection space.
+/// Exact CSS Color 4 color space math using unclamped CIE XYZ D65 as the 3D connection space.
 private enum TypedColorMath {
     private static let kappa = 24389.0 / 27.0
     private static let epsilon = 216.0 / 24389.0
@@ -198,17 +295,17 @@ private enum TypedColorMath {
 
     static func linearSRGBToXYZD65(_ c: SIMD3<Double>) -> SIMD3<Double> {
         SIMD3(
-            0.4123907992659595 * c.x + 0.3575843393838780 * c.y + 0.1804807884018343 * c.z,
-            0.21263900587151036 * c.x + 0.7151686787677560 * c.y + 0.07219231536073371 * c.z,
-            0.01933081871559185 * c.x + 0.11919477979462599 * c.y + 0.9505321522496607 * c.z
+            0.41239079926595934 * c.x + 0.357584339383878 * c.y + 0.1804807884018343 * c.z,
+            0.21263900587151036 * c.x + 0.715168678767756 * c.y + 0.07219231536073371 * c.z,
+            0.01933081871559185 * c.x + 0.11919477979462598 * c.y + 0.9505321522496607 * c.z
         )
     }
 
     static func xyzD65ToLinearSRGB(_ c: SIMD3<Double>) -> SIMD3<Double> {
         SIMD3(
-            3.2409699419045213 * c.x - 1.5373831775700935 * c.y - 0.4986107602930033 * c.z,
-            -0.9692436362808798 * c.x + 1.8759675015077206 * c.y + 0.04155505740717561 * c.z,
-            0.05563007969699361 * c.x - 0.20397695888897657 * c.y + 1.0569715142428786 * c.z
+            3.2409699419045226 * c.x - 1.537383177570094 * c.y - 0.4986107602930034 * c.z,
+            -0.9692436362808796 * c.x + 1.8759675015077202 * c.y + 0.04155505740717559 * c.z,
+            0.05563007969699366 * c.x - 0.20397695888897652 * c.y + 1.0569715142428786 * c.z
         )
     }
 
@@ -228,24 +325,24 @@ private enum TypedColorMath {
         )
     }
 
-    static func labToLinearSRGB(_ lab: SIMD3<Double>) -> SIMD3<Double> {
+    static func labToXYZD65(_ lab: SIMD3<Double>) -> SIMD3<Double> {
         let f1 = (lab.x + 16.0) / 116.0
         let f0 = lab.y / 500.0 + f1
         let f2 = f1 - lab.z / 200.0
         let x = f0 * f0 * f0 > epsilon ? f0 * f0 * f0 : (116.0 * f0 - 16.0) / kappa
         let y = lab.x > kappa * epsilon ? f1 * f1 * f1 : lab.x / kappa
         let z = f2 * f2 * f2 > epsilon ? f2 * f2 * f2 : (116.0 * f2 - 16.0) / kappa
-        return xyzD65ToLinearSRGB(xyzD50ToD65(SIMD3(x, y, z) * d50White))
+        return xyzD50ToD65(SIMD3(x, y, z) * d50White)
     }
 
-    static func linearSRGBToLab(_ linear: SIMD3<Double>) -> SIMD3<Double> {
-        let xyz = xyzD65ToD50(linearSRGBToXYZD65(linear)) / d50White
+    static func xyzD65ToLab(_ xyz: SIMD3<Double>) -> SIMD3<Double> {
+        let scaled = xyzD65ToD50(xyz) / d50White
         func f(_ t: Double) -> Double {
             t > epsilon ? cbrt(t) : (kappa * t + 16.0) / 116.0
         }
-        let fx = f(xyz.x)
-        let fy = f(xyz.y)
-        let fz = f(xyz.z)
+        let fx = f(scaled.x)
+        let fy = f(scaled.y)
+        let fz = f(scaled.z)
         return SIMD3(116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz))
     }
 
@@ -344,57 +441,175 @@ private enum TypedColorMath {
         return (hue, white * 100, black * 100)
     }
 
-    static func toLinearSRGB(space: TypedColorSpace, c0: Double, c1: Double, c2: Double) -> SIMD3<Double> {
+    static func toXYZD65(space: TypedColorSpace, c0: Double, c1: Double, c2: Double) -> SIMD3<Double> {
         switch space {
         case .rgb:
-            return srgbToLinear(SIMD3(c0, c1, c2))
+            return linearSRGBToXYZD65(srgbToLinear(SIMD3(c0, c1, c2)))
         case .hsl:
-            return srgbToLinear(hslToSRGB(h: c0, sPercent: c1, lPercent: c2))
+            return linearSRGBToXYZD65(srgbToLinear(hslToSRGB(h: c0, sPercent: c1, lPercent: c2)))
         case .hwb:
-            return srgbToLinear(hwbToSRGB(h: c0, wPercent: c1, bPercent: c2))
+            return linearSRGBToXYZD65(srgbToLinear(hwbToSRGB(h: c0, wPercent: c1, bPercent: c2)))
         case .lab:
-            return labToLinearSRGB(SIMD3(c0, c1, c2))
+            return labToXYZD65(SIMD3(c0, c1, c2))
         case .lch:
             let rad = c2 * .pi / 180
-            return labToLinearSRGB(SIMD3(c0, c1 * cos(rad), c1 * sin(rad)))
+            return labToXYZD65(SIMD3(c0, c1 * cos(rad), c1 * sin(rad)))
         case .oklab:
-            return oklabToLinearSRGB(SIMD3(c0, c1, c2))
+            return linearSRGBToXYZD65(oklabToLinearSRGB(SIMD3(c0, c1, c2)))
         case .oklch:
             let rad = c2 * .pi / 180
-            return oklabToLinearSRGB(SIMD3(c0, c1 * cos(rad), c1 * sin(rad)))
+            return linearSRGBToXYZD65(oklabToLinearSRGB(SIMD3(c0, c1 * cos(rad), c1 * sin(rad))))
         }
     }
 
-    static func fromLinearSRGB(_ linear: SIMD3<Double>, to space: TypedColorSpace) -> (Double, Double, Double)
-    {
+    static func fromXYZD65(_ xyz: SIMD3<Double>, to space: TypedColorSpace) -> (Double, Double, Double) {
         func clean(_ v: Double) -> Double { abs(v) < 1e-12 ? 0 : v }
         switch space {
         case .rgb:
-            let srgb = linearToSRGB(linear)
+            let srgb = linearToSRGB(xyzD65ToLinearSRGB(xyz))
             return (clean(srgb.x), clean(srgb.y), clean(srgb.z))
         case .hsl:
-            let hsl = srgbToHSL(linearToSRGB(linear))
+            let hsl = srgbToHSL(linearToSRGB(xyzD65ToLinearSRGB(xyz)))
             return (clean(hsl.h), clean(hsl.sPercent), clean(hsl.lPercent))
         case .hwb:
-            let hwb = srgbToHWB(linearToSRGB(linear))
+            let hwb = srgbToHWB(linearToSRGB(xyzD65ToLinearSRGB(xyz)))
             return (clean(hwb.h), clean(hwb.wPercent), clean(hwb.bPercent))
         case .lab:
-            let lab = linearSRGBToLab(linear)
+            let lab = xyzD65ToLab(xyz)
             return (clean(lab.x), clean(lab.y), clean(lab.z))
         case .lch:
-            let lab = linearSRGBToLab(linear)
+            let lab = xyzD65ToLab(xyz)
             let chroma = hypot(lab.y, lab.z)
             let hue = chroma < 1e-4 ? 0 : normalizeHue(atan2(lab.z, lab.y) * 180 / .pi)
             return (clean(lab.x), clean(chroma), clean(hue))
         case .oklab:
-            let oklab = linearSRGBToOKLab(linear)
+            let oklab = linearSRGBToOKLab(xyzD65ToLinearSRGB(xyz))
             return (clean(oklab.x), clean(oklab.y), clean(oklab.z))
         case .oklch:
-            let oklab = linearSRGBToOKLab(linear)
+            let oklab = linearSRGBToOKLab(xyzD65ToLinearSRGB(xyz))
             let chroma = hypot(oklab.y, oklab.z)
             let hue = chroma < 1e-6 ? 0 : normalizeHue(atan2(oklab.z, oklab.y) * 180 / .pi)
             return (clean(oklab.x), clean(chroma), clean(hue))
         }
+    }
+
+    static func toXYZD65(
+        predefined space: PredefinedColorFunctionSpace,
+        c0: Double,
+        c1: Double,
+        c2: Double
+    ) -> SIMD3<Double> {
+        let c = SIMD3(c0, c1, c2)
+        switch space {
+        case .srgb:
+            return linearSRGBToXYZD65(srgbToLinear(c))
+        case .srgbLinear:
+            return linearSRGBToXYZD65(c)
+        case .displayP3:
+            let lin = srgbToLinear(c)
+            return SIMD3(
+                0.4865709486482162 * lin.x + 0.26566769316909306 * lin.y + 0.1982172852343625 * lin.z,
+                0.2289745640697488 * lin.x + 0.6917385218365064 * lin.y + 0.079286914093745 * lin.z,
+                0.04511338185890264 * lin.y + 1.043944368900976 * lin.z
+            )
+        case .a98RGB:
+            func invA98(_ v: Double) -> Double { (v < 0 ? -1 : 1) * pow(abs(v), 563.0 / 256.0) }
+            let lin = SIMD3(invA98(c.x), invA98(c.y), invA98(c.z))
+            return SIMD3(
+                0.5766690429101305 * lin.x + 0.1855582379065463 * lin.y + 0.1882286462349947 * lin.z,
+                0.29734497525053605 * lin.x + 0.6273635662554661 * lin.y + 0.07529145849399788 * lin.z,
+                0.02703136138641234 * lin.x + 0.07068885253582723 * lin.y + 0.9913375368376388 * lin.z
+            )
+        case .prophotoRGB:
+            func invProPhoto(_ v: Double) -> Double {
+                let a = abs(v)
+                return a <= 16.0 / 512.0 ? v / 16.0 : (v < 0 ? -1 : 1) * pow(a, 1.8)
+            }
+            let lin = SIMD3(invProPhoto(c.x), invProPhoto(c.y), invProPhoto(c.z))
+            let xyzD50 = SIMD3(
+                0.7977604896723027 * lin.x + 0.13518583717574031 * lin.y + 0.0313493495815248 * lin.z,
+                0.2880711282292934 * lin.x + 0.7118432178101014 * lin.y + 0.00008565396060525902 * lin.z,
+                0.8251046025104601 * lin.z
+            )
+            return xyzD50ToD65(xyzD50)
+        case .rec2020:
+            func invRec2020(_ v: Double) -> Double {
+                let alpha = 1.09929682680944
+                let beta = 0.018053968510807
+                let a = abs(v)
+                return a < beta * 4.5 ? v / 4.5 : (v < 0 ? -1 : 1) * pow((a + alpha - 1) / alpha, 1 / 0.45)
+            }
+            let lin = SIMD3(invRec2020(c.x), invRec2020(c.y), invRec2020(c.z))
+            return SIMD3(
+                0.6369580483012914 * lin.x + 0.14461690358620832 * lin.y + 0.1688809751641721 * lin.z,
+                0.2627002120112671 * lin.x + 0.6779980715188708 * lin.y + 0.05930171646986196 * lin.z,
+                0.028072693049087428 * lin.y + 1.060985057710791 * lin.z
+            )
+        case .xyz, .xyzD65:
+            return c
+        case .xyzD50:
+            return xyzD50ToD65(c)
+        }
+    }
+
+    static func fromXYZD65(
+        _ xyz: SIMD3<Double>,
+        to predefined: PredefinedColorFunctionSpace
+    ) -> (Double, Double, Double) {
+        func clean(_ v: Double) -> Double { abs(v) < 1e-12 ? 0 : v }
+        let out: SIMD3<Double>
+        switch predefined {
+        case .srgb:
+            out = linearToSRGB(xyzD65ToLinearSRGB(xyz))
+        case .srgbLinear:
+            out = xyzD65ToLinearSRGB(xyz)
+        case .displayP3:
+            let lin = SIMD3(
+                2.493496911941425 * xyz.x - 0.9313836179191239 * xyz.y - 0.40271078445071684 * xyz.z,
+                -0.8294889695615747 * xyz.x + 1.7626640603183463 * xyz.y + 0.023624685841943577 * xyz.z,
+                0.03584583024378447 * xyz.x - 0.07617238926804182 * xyz.y + 0.9568845240076872 * xyz.z
+            )
+            out = linearToSRGB(lin)
+        case .a98RGB:
+            let lin = SIMD3(
+                2.0415879038107465 * xyz.x - 0.5650069742788596 * xyz.y - 0.34473135077832956 * xyz.z,
+                -0.9692436362808798 * xyz.x + 1.8759675015077206 * xyz.y + 0.04155505740717561 * xyz.z,
+                0.013444280632031142 * xyz.x - 0.11836239223101838 * xyz.y + 1.0151749943912054 * xyz.z
+            )
+            func enc(_ v: Double) -> Double { (v < 0 ? -1 : 1) * pow(abs(v), 256.0 / 563.0) }
+            out = SIMD3(enc(lin.x), enc(lin.y), enc(lin.z))
+        case .prophotoRGB:
+            let xyzD50 = xyzD65ToD50(xyz)
+            let lin = SIMD3(
+                1.3457989731028281 * xyzD50.x - 0.25560752214902 * xyzD50.y - 0.05110628506753401 * xyzD50.z,
+                -0.5446224939028347 * xyzD50.x + 1.5082327413132781 * xyzD50.y + 0.02053603239147973
+                    * xyzD50.z,
+                1.2119675456389454 * xyzD50.z
+            )
+            func enc(_ v: Double) -> Double {
+                let a = abs(v)
+                return a >= 1.0 / 512.0 ? (v < 0 ? -1 : 1) * pow(a, 1.0 / 1.8) : 16.0 * v
+            }
+            out = SIMD3(enc(lin.x), enc(lin.y), enc(lin.z))
+        case .rec2020:
+            let lin = SIMD3(
+                1.7166511879712674 * xyz.x - 0.35567078377639233 * xyz.y - 0.25336628137365974 * xyz.z,
+                -0.6666843518324892 * xyz.x + 1.6164812366349395 * xyz.y + 0.01576854581391113 * xyz.z,
+                0.017639857445310783 * xyz.x - 0.042770613257808524 * xyz.y + 0.9421031212354738 * xyz.z
+            )
+            func enc(_ v: Double) -> Double {
+                let alpha = 1.09929682680944
+                let beta = 0.018053968510807
+                let a = abs(v)
+                return a > beta ? (v < 0 ? -1 : 1) * (alpha * pow(a, 0.45) - (alpha - 1)) : 4.5 * v
+            }
+            out = SIMD3(enc(lin.x), enc(lin.y), enc(lin.z))
+        case .xyz, .xyzD65:
+            out = xyz
+        case .xyzD50:
+            out = xyzD65ToD50(xyz)
+        }
+        return (clean(out.x), clean(out.y), clean(out.z))
     }
 }
 
@@ -475,11 +690,8 @@ extension TypedOMInterfaces {
                 let state: ColorStyleValue = try Self.state(receiver, .color)
                 guard let self else { throw JSError.host("Context closed") }
                 guard let arg = arguments.first else { throw JSError.type("Missing color space") }
-                let spaceName = try context.string(arg)
-                guard let target = TypedColorSpace(colorSpaceName: spaceName) else {
-                    throw JSError.type("Unknown CSS color space '\(spaceName)'")
-                }
-                return .object(try convert(state, to: target))
+                let spaceName = try extractKeywordish(arg)
+                return .object(try convert(state, to: spaceName))
             }
         }
         installStatic("parse", on: base, length: 1) { interfaces, arguments in
@@ -493,6 +705,7 @@ extension TypedOMInterfaces {
         for space in TypedColorSpace.allCases {
             installColorSubclass(space)
         }
+        installCSSColorInterface()
     }
 
     private func installColorSubclass(_ space: TypedColorSpace) {
@@ -502,19 +715,12 @@ extension TypedOMInterfaces {
             let c0 = try interfaces.colorChannel(arguments[0], kind: kinds.0)
             let c1 = try interfaces.colorChannel(arguments[1], kind: kinds.1)
             let c2 = try interfaces.colorChannel(arguments[2], kind: kinds.2)
-            let alpha: JSObject
-            if arguments.count > 3, case .undefined = arguments[3] {
-                alpha = interfaces.make(.number(1))
-            } else if arguments.count > 3 {
-                alpha = try interfaces.colorChannel(arguments[3], kind: .percentOrNumber(percentReference: 1))
-            } else {
-                alpha = interfaces.make(.number(1))
-            }
-            return ColorStyleValue(space: space, c0: c0, c1: c1, c2: c2, alpha: alpha)
+            let alpha = try interfaces.optionalColorAlpha(arguments.dropFirst(3).first)
+            return FixedColorStyleValue(space: space, c0: c0, c1: c1, c2: c2, alpha: alpha)
         }
 
-        func requireSpace(_ receiver: JSValue) throws -> ColorStyleValue {
-            let state: ColorStyleValue = try Self.state(receiver, space.interfaceKind)
+        func requireSpace(_ receiver: JSValue) throws -> FixedColorStyleValue {
+            let state: FixedColorStyleValue = try Self.state(receiver, space.interfaceKind)
             guard state.space == space else {
                 throw JSError.type("Expected a \(space.interfaceKind.rawValue)")
             }
@@ -555,6 +761,139 @@ extension TypedOMInterfaces {
                 }
             }
         )
+    }
+
+    private func installCSSColorInterface() {
+        let interface = install(.colorFunction, inheriting: .color, length: 2) { interfaces, arguments in
+            let colorSpace = try interfaces.validatedColorFunctionSpace(arguments[0])
+            let channels = try interfaces.validatedColorChannels(arguments[1])
+            let alpha = try interfaces.optionalColorAlpha(arguments.dropFirst(2).first)
+            return ColorFunctionStyleValue(colorSpace: colorSpace, channels: channels, alpha: alpha)
+        }
+
+        func requireColorFunction(_ receiver: JSValue) throws -> ColorFunctionStyleValue {
+            try Self.state(receiver, .colorFunction)
+        }
+
+        interface.accessor(
+            "colorSpace",
+            get: { .object(try requireColorFunction($0).colorSpace) },
+            set: { [weak self] receiver, value in
+                let state = try requireColorFunction(receiver)
+                if let self { state.colorSpace = try validatedColorFunctionSpace(value) }
+            }
+        )
+        interface.accessor(
+            "channels",
+            get: { [weak self] receiver in
+                let state = try requireColorFunction(receiver)
+                guard let self else { throw JSError.host("Context closed") }
+                return .object(try liveChannelsObject(for: state))
+            },
+            set: { [weak self] receiver, value in
+                let state = try requireColorFunction(receiver)
+                if let self { state.channels = try validatedColorChannels(value) }
+            }
+        )
+        interface.accessor(
+            "alpha",
+            get: { .object(try requireColorFunction($0).alpha) },
+            set: { [weak self] receiver, value in
+                let state = try requireColorFunction(receiver)
+                if let self {
+                    state.alpha = try colorChannel(value, kind: .percentOrNumber(percentReference: 1))
+                }
+            }
+        )
+    }
+
+    private func liveChannelsObject(for state: ColorFunctionStyleValue) throws -> JSObject {
+        if let existing = state.channelsObject { return existing }
+        let object: JSObject
+        if case .object(let ctor) = context.globalObject["Array"],
+            case .object(let proto) = ctor["prototype"]
+        {
+            object = context.makeHostObject(prototype: proto)
+        } else {
+            object = try context.makeObject()
+        }
+        object.defineThrowingAccessor(
+            "length",
+            getter: { [weak state] in .number(Double(state?.channels.count ?? 0)) },
+            setter: { [weak self, weak state] value in
+                guard let self, let state else { return }
+                let raw = try context.number(value)
+                guard raw.isFinite, raw >= 0, raw == raw.rounded(.towardZero), raw <= Double(Int.max) else {
+                    throw JSError.range("Invalid channels array length")
+                }
+                let target = Int(raw)
+                if target < state.channels.count {
+                    state.channels.removeSubrange(target..<state.channels.count)
+                } else if target > state.channels.count {
+                    throw JSError.type("Cannot extend CSSColor channels with empty slots")
+                }
+            }
+        )
+        object.defineLiveProperties(
+            writable: true,
+            indexed: true,
+            setIndex: { [weak self, weak state] index, value in
+                guard let self, let state else { return }
+                guard index <= state.channels.count else {
+                    throw JSError.range("The index is past the end of CSSColor channels")
+                }
+                let channel = try colorChannel(value, kind: .percentOrNumber(percentReference: 1))
+                if index == state.channels.count {
+                    state.channels.append(channel)
+                } else {
+                    state.channels[index] = channel
+                }
+            },
+            keys: { [weak state] in state?.channels.indices.map(String.init) ?? [] },
+            value: { [weak state] key in
+                guard let state, let index = Int(key), String(index) == key,
+                    state.channels.indices.contains(index)
+                else { return nil }
+                return .object(state.channels[index])
+            }
+        )
+        state.channelsObject = object
+        return object
+    }
+
+    private func optionalColorAlpha(_ value: JSValue?) throws -> JSObject {
+        guard let value else { return make(.number(1)) }
+        if case .undefined = value { return make(.number(1)) }
+        return try colorChannel(value, kind: .percentOrNumber(percentReference: 1))
+    }
+
+    private func extractKeywordish(_ value: JSValue) throws -> String {
+        if case .object(let object) = value, let keyword = object.hostState as? KeywordStyleValue {
+            return keyword.value
+        }
+        return try context.string(value)
+    }
+
+    private func validatedColorFunctionSpace(_ value: JSValue) throws -> JSObject {
+        let name = try extractKeywordish(value)
+        if let predefined = PredefinedColorFunctionSpace(colorSpaceName: name) {
+            return make(.keyword, KeywordStyleValue(predefined.canonicalName))
+        }
+        if name.hasPrefix("--"), CSSTypedValue.isProperty(name) {
+            return make(.keyword, KeywordStyleValue(name))
+        }
+        throw JSError.type("Invalid CSSColor color space '\(name)'")
+    }
+
+    private func validatedColorChannels(_ value: JSValue) throws -> [JSObject] {
+        var channels: [JSObject] = []
+        let iterable = try context.forEachIterable(value) { item in
+            channels.append(try colorChannel(item, kind: .percentOrNumber(percentReference: 1)))
+        }
+        guard iterable else {
+            throw JSError.type("Expected a sequence of color channel values")
+        }
+        return channels
     }
 
     private func colorChannel(_ value: JSValue, kind: TypedColorSpace.ChannelKind) throws -> JSObject {
@@ -616,24 +955,85 @@ extension TypedOMInterfaces {
         }
     }
 
-    private func convert(_ source: ColorStyleValue, to target: TypedColorSpace) throws -> JSObject {
-        let kinds = source.space.channelKinds
-        let v0 = try resolveChannelValue(source.c0, kind: kinds.0)
-        let v1 = try resolveChannelValue(source.c1, kind: kinds.1)
-        let v2 = try resolveChannelValue(source.c2, kind: kinds.2)
+    private func convert(_ source: ColorStyleValue, to targetName: String) throws -> JSObject {
         let alphaValue = min(
             1,
             max(0, try resolveChannelValue(source.alpha, kind: .percentOrNumber(percentReference: 1)))
         )
 
-        let out: (Double, Double, Double)
-        if source.space == target {
-            out = (v0, v1, v2)
-        } else {
-            let linear = TypedColorMath.toLinearSRGB(space: source.space, c0: v0, c1: v1, c2: v2)
-            out = TypedColorMath.fromLinearSRGB(linear, to: target)
+        // Same-space clone for custom dashed-ident CSSColor spaces.
+        if let customSource = source as? ColorFunctionStyleValue,
+            PredefinedColorFunctionSpace(colorSpaceName: customSource.colorSpaceName) == nil
+        {
+            if targetName == customSource.colorSpaceName {
+                let clonedChannels = try customSource.channels.map { ch -> JSObject in
+                    if let kw = ch.hostState as? KeywordStyleValue {
+                        return make(.keyword, KeywordStyleValue(kw.value))
+                    }
+                    let val = try resolveChannelValue(ch, kind: .percentOrNumber(percentReference: 1))
+                    return make(.number(val))
+                }
+                return makeColorFunction(
+                    spaceName: customSource.colorSpaceName,
+                    channels: clonedChannels,
+                    alpha: make(.number(alphaValue))
+                )
+            }
+            throw JSError.type("Cannot convert custom CSS color space '\(customSource.colorSpaceName)'")
         }
-        return makeColor(space: target, c0: out.0, c1: out.1, c2: out.2, alpha: alphaValue)
+
+        guard let target = ColorConversionTarget(colorSpaceName: targetName) else {
+            throw JSError.type("Unknown CSS color space '\(targetName)'")
+        }
+
+        let xyz: SIMD3<Double>
+        if let fixed = source as? FixedColorStyleValue {
+            let kinds = fixed.space.channelKinds
+            let v0 = try resolveChannelValue(fixed.c0, kind: kinds.0)
+            let v1 = try resolveChannelValue(fixed.c1, kind: kinds.1)
+            let v2 = try resolveChannelValue(fixed.c2, kind: kinds.2)
+            if case .subclass(let targetSpace) = target, targetSpace == fixed.space {
+                return makeColor(space: targetSpace, c0: v0, c1: v1, c2: v2, alpha: alphaValue)
+            }
+            xyz = TypedColorMath.toXYZD65(space: fixed.space, c0: v0, c1: v1, c2: v2)
+        } else if let fn = source as? ColorFunctionStyleValue {
+            guard let sourceSpace = PredefinedColorFunctionSpace(colorSpaceName: fn.colorSpaceName) else {
+                throw JSError.type("Cannot convert custom CSS color space '\(fn.colorSpaceName)'")
+            }
+            let channelKind = TypedColorSpace.ChannelKind.percentOrNumber(percentReference: 1)
+            let v0 = fn.channels.count > 0 ? try resolveChannelValue(fn.channels[0], kind: channelKind) : 0
+            let v1 = fn.channels.count > 1 ? try resolveChannelValue(fn.channels[1], kind: channelKind) : 0
+            let v2 = fn.channels.count > 2 ? try resolveChannelValue(fn.channels[2], kind: channelKind) : 0
+            if case .predefined(let targetPredefined) = target,
+                sourceSpace.canonicalName == targetPredefined.canonicalName
+            {
+                return makeColorFunction(
+                    spaceName: targetPredefined.canonicalName,
+                    c0: v0,
+                    c1: v1,
+                    c2: v2,
+                    alpha: alphaValue
+                )
+            }
+            xyz = TypedColorMath.toXYZD65(predefined: sourceSpace, c0: v0, c1: v1, c2: v2)
+        } else {
+            throw JSError.type("Unsupported CSSColorValue state")
+        }
+
+        switch target {
+        case .subclass(let targetSpace):
+            let out = TypedColorMath.fromXYZD65(xyz, to: targetSpace)
+            return makeColor(space: targetSpace, c0: out.0, c1: out.1, c2: out.2, alpha: alphaValue)
+        case .predefined(let targetPredefined):
+            let out = TypedColorMath.fromXYZD65(xyz, to: targetPredefined)
+            return makeColorFunction(
+                spaceName: targetPredefined.canonicalName,
+                c0: out.0,
+                c1: out.1,
+                c2: out.2,
+                alpha: alphaValue
+            )
+        }
     }
 
     private func makeColor(
@@ -667,7 +1067,36 @@ extension TypedOMInterfaces {
         let alphaObj = make(.number(alpha))
         return make(
             space.interfaceKind,
-            ColorStyleValue(space: space, c0: o0, c1: o1, c2: o2, alpha: alphaObj)
+            FixedColorStyleValue(space: space, c0: o0, c1: o1, c2: o2, alpha: alphaObj)
+        )
+    }
+
+    private func makeColorFunction(
+        spaceName: String,
+        c0: Double,
+        c1: Double,
+        c2: Double,
+        alpha: Double
+    ) -> JSObject {
+        makeColorFunction(
+            spaceName: spaceName,
+            channels: [make(.number(c0)), make(.number(c1)), make(.number(c2))],
+            alpha: make(.number(alpha))
+        )
+    }
+
+    private func makeColorFunction(
+        spaceName: String,
+        channels: [JSObject],
+        alpha: JSObject
+    ) -> JSObject {
+        make(
+            .colorFunction,
+            ColorFunctionStyleValue(
+                colorSpace: make(.keyword, KeywordStyleValue(spaceName)),
+                channels: channels,
+                alpha: alpha
+            )
         )
     }
 
@@ -678,6 +1107,7 @@ extension TypedOMInterfaces {
         guard !trimmed.isEmpty else { return nil }
         let lower = trimmed.asciiLowercased
         if lower == "currentcolor" { return make(.keyword, KeywordStyleValue("currentcolor")) }
+        if let parsed = parseColorFunction(trimmed) { return parsed }
         if let parsed = parseFunctionalColor(lower) { return parsed }
         guard let rgba = parseColor(trimmed) else { return nil }
         return makeColor(
@@ -687,6 +1117,69 @@ extension TypedOMInterfaces {
             c2: Double(rgba.z),
             alpha: Double(rgba.w)
         )
+    }
+
+    private func parseColorFunction(_ trimmed: String) -> JSObject? {
+        guard let open = trimmed.firstIndex(of: "("), trimmed.last == ")" else { return nil }
+        let name = String(trimmed[..<open]).asciiLowercased
+        guard name == "color" else { return nil }
+        let body = String(trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerBody = body.asciiLowercased
+        // Relative colors (`color(from ...)`) fall back to resolved CSSRGB via `parseColor`.
+        if lowerBody.hasPrefix("from ") || lowerBody.hasPrefix("from\t") || lowerBody.hasPrefix("from\n") {
+            return nil
+        }
+        // Reject comma-separated arguments inside color().
+        guard splitTopLevel(body, separator: ",").count == 1 else { return nil }
+        let slashParts = splitTopLevel(body, separator: "/")
+        guard slashParts.count == 1 || slashParts.count == 2 else { return nil }
+        if slashParts.count == 2, slashParts[1].isEmpty { return nil }
+
+        let mainTokens = splitTopLevelWhitespace(slashParts[0])
+        guard let rawSpace = mainTokens.first else { return nil }
+        let channelTokens = Array(mainTokens.dropFirst())
+
+        let canonicalSpace: String
+        if let predefined = PredefinedColorFunctionSpace(colorSpaceName: rawSpace) {
+            guard channelTokens.count == 3 else { return nil }
+            canonicalSpace = predefined.canonicalName
+        } else if rawSpace.hasPrefix("--"), CSSTypedValue.isProperty(rawSpace) {
+            guard !channelTokens.isEmpty else { return nil }
+            canonicalSpace = rawSpace
+        } else {
+            return nil
+        }
+
+        var parsedChannels: [JSObject] = []
+        parsedChannels.reserveCapacity(channelTokens.count)
+        for token in channelTokens {
+            guard
+                let parsed = parseColorToken(
+                    token.asciiLowercased,
+                    kind: .percentOrNumber(percentReference: 1),
+                    isRGB: false
+                )
+            else { return nil }
+            parsedChannels.append(parsed)
+        }
+
+        let alpha: JSObject
+        if slashParts.count == 2 {
+            let alphaTokens = splitTopLevelWhitespace(slashParts[1])
+            guard alphaTokens.count == 1,
+                let parsedAlpha = parseColorToken(
+                    alphaTokens[0].asciiLowercased,
+                    kind: .percentOrNumber(percentReference: 1),
+                    isRGB: false
+                )
+            else { return nil }
+            alpha = parsedAlpha
+        } else {
+            alpha = make(.number(1))
+        }
+
+        return makeColorFunction(spaceName: canonicalSpace, channels: parsedChannels, alpha: alpha)
     }
 
     private func parseFunctionalColor(_ lower: String) -> JSObject? {
@@ -732,7 +1225,7 @@ extension TypedOMInterfaces {
         }
         return make(
             space.interfaceKind,
-            ColorStyleValue(space: space, c0: c0, c1: c1, c2: c2, alpha: alpha)
+            FixedColorStyleValue(space: space, c0: c0, c1: c1, c2: c2, alpha: alpha)
         )
     }
 
