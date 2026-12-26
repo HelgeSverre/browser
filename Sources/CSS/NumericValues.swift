@@ -497,6 +497,29 @@ enum CSSPropertyValue {
             return normalizedContainerShorthand(input)
         case "background-image", "mask-image":
             return normalizedBackgroundImages(input)
+        case "border-image":
+            guard let values = parseBorderImageShorthand(input) else { return nil }
+            return serializeBorderImage(
+                source: values[0],
+                slice: values[1],
+                width: values[2],
+                outset: values[3],
+                repeatMode: values[4]
+            )
+        case "border-image-source":
+            return normalizedBackgroundImage(input)
+        case "border-image-slice":
+            guard BorderImageSlice.parse(input) != nil else { return nil }
+            return splitWhitespace(input).map(\.asciiLowercased).joined(separator: " ")
+        case "border-image-width":
+            guard BorderImageWidth.parse(input) != nil else { return nil }
+            return splitWhitespace(input).map(\.asciiLowercased).joined(separator: " ")
+        case "border-image-outset":
+            guard BorderImageOutset.parse(input) != nil else { return nil }
+            return splitWhitespace(input).map(\.asciiLowercased).joined(separator: " ")
+        case "border-image-repeat":
+            guard BorderImageRepeat.parse(input) != nil else { return nil }
+            return splitWhitespace(input).map(\.asciiLowercased).joined(separator: " ")
         case "transform":
             return normalizedTransform(input)
         case "transform-box":

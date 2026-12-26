@@ -1793,4 +1793,129 @@ struct DeclarationTests {
         #expect(child["text-box-trim"] == nil)
         #expect(child["text-box-edge"] == "ex alphabetic")
     }
+
+    @Test("border-image shorthand expands, resets omitted longhands, validates, and serializes")
+    func borderImageShorthandAndValidation() {
+        let sheet = StyleSheet(
+            """
+            .full { border-image: url("frame.png") 30 fill / 10px 20px / 5px round space; }
+            .reordered { border-image: round 20% linear-gradient(red, blue); }
+            .no-spaces { border-image: url(a.png) 15/2/4px repeat; }
+            .omitted-width { border-image: url(a.png) 25 / / 6px; }
+            .fill-first { border-image: fill 10 20 / auto; }
+            .reset {
+                border-image-source: url("old.png");
+                border-image-slice: 40 fill;
+                border-image-width: 8px;
+                border-image-outset: 4px;
+                border-image-repeat: round;
+                border-image: url("new.png");
+            }
+            .slash-in-url { border-image: url("dir/frame.png") 12 / 3px; }
+            .reject {
+                border-image: url("keep.png") 10 / 2px / 1px round;
+                border-image: /;
+                border-image: / 10px;
+                border-image: 10 /;
+                border-image: 10 / round;
+                border-image: 10 / /;
+                border-image: 10 / 2px /;
+                border-image: 10 / 2px / 3px / 4px;
+                border-image: -10;
+                border-image: 10 / -2;
+                border-image: 10 / 2 / -3px;
+                border-image: 10 / 2 / 50%;
+                border-image: 10 fill 20;
+                border-image: fill;
+                border-image: 1 2 3 4 5;
+                border-image: round round stretch;
+                border-image: url(a.png) url(b.png);
+                border-image: 10 url(a.png) 20;
+                border-image: 10px;
+            }
+            """,
+            viewportWidth: 320
+        )
+
+        let full = sheet.style(for: Node(tag: "div", attributes: ["class": "full"]))
+        #expect(full["border-image-source"] == #"url("frame.png")"#)
+        #expect(full["border-image-slice"] == "30 fill")
+        #expect(full["border-image-width"] == "10px 20px")
+        #expect(full["border-image-outset"] == "5px")
+        #expect(full["border-image-repeat"] == "round space")
+
+        let reordered = sheet.style(for: Node(tag: "div", attributes: ["class": "reordered"]))
+        #expect(reordered["border-image-source"] == "linear-gradient(red, blue)")
+        #expect(reordered["border-image-slice"] == "20%")
+        #expect(reordered["border-image-width"] == "1")
+        #expect(reordered["border-image-outset"] == "0")
+        #expect(reordered["border-image-repeat"] == "round")
+
+        let noSpaces = sheet.style(for: Node(tag: "div", attributes: ["class": "no-spaces"]))
+        #expect(noSpaces["border-image-source"] == #"url("a.png")"#)
+        #expect(noSpaces["border-image-slice"] == "15")
+        #expect(noSpaces["border-image-width"] == "2")
+        #expect(noSpaces["border-image-outset"] == "4px")
+        #expect(noSpaces["border-image-repeat"] == "repeat")
+
+        let omittedWidth = sheet.style(for: Node(tag: "div", attributes: ["class": "omitted-width"]))
+        #expect(omittedWidth["border-image-slice"] == "25")
+        #expect(omittedWidth["border-image-width"] == "1")
+        #expect(omittedWidth["border-image-outset"] == "6px")
+
+        let fillFirst = sheet.style(for: Node(tag: "div", attributes: ["class": "fill-first"]))
+        #expect(fillFirst["border-image-source"] == "none")
+        #expect(fillFirst["border-image-slice"] == "fill 10 20")
+        #expect(fillFirst["border-image-width"] == "auto")
+
+        // Omitted longhands reset to initial values.
+        let reset = sheet.style(for: Node(tag: "div", attributes: ["class": "reset"]))
+        #expect(reset["border-image-source"] == #"url("new.png")"#)
+        #expect(reset["border-image-slice"] == "100%")
+        #expect(reset["border-image-width"] == "1")
+        #expect(reset["border-image-outset"] == "0")
+        #expect(reset["border-image-repeat"] == "stretch")
+
+        let slashInURL = sheet.style(for: Node(tag: "div", attributes: ["class": "slash-in-url"]))
+        #expect(slashInURL["border-image-source"] == #"url("dir/frame.png")"#)
+        #expect(slashInURL["border-image-slice"] == "12")
+        #expect(slashInURL["border-image-width"] == "3px")
+
+        // Invalid declarations leave the earlier valid shorthand intact.
+        let reject = sheet.style(for: Node(tag: "div", attributes: ["class": "reject"]))
+        #expect(reject["border-image-source"] == #"url("keep.png")"#)
+        #expect(reject["border-image-slice"] == "10")
+        #expect(reject["border-image-width"] == "2px")
+        #expect(reject["border-image-outset"] == "1px")
+        #expect(reject["border-image-repeat"] == "round")
+
+        // CSS.supports() for shorthand and longhands.
+        #expect(StyleSheet.supports("border-image: url(a.png) 30 / 10px / 5px round"))
+        #expect(StyleSheet.supports("border-image: 30 / / 5px"))
+        #expect(StyleSheet.supports("border-image-slice: 10% 20% fill"))
+        #expect(StyleSheet.supports("border-image-width: auto 2 10% 5px"))
+        #expect(StyleSheet.supports("border-image-outset: 0 2 5px"))
+        #expect(StyleSheet.supports("border-image-repeat: space round"))
+        #expect(!StyleSheet.supports("border-image: 10 / /"))
+        #expect(!StyleSheet.supports("border-image: 10 fill 20"))
+        #expect(!StyleSheet.supports("border-image-slice: -10"))
+        #expect(!StyleSheet.supports("border-image-slice: 10px"))
+        #expect(!StyleSheet.supports("border-image-outset: 50%"))
+        #expect(!StyleSheet.supports("border-image-repeat: invalid"))
+
+        // CSSOM shorthand serialization.
+        let fullDecl = StyleSheet.inlineStyle(#"border-image: url("a.png") 30 fill / 10px / 5px round"#)
+        #expect(
+            fullDecl.value(for: "border-image")
+                == #"url("a.png") 30 fill / 10px / 5px round"#
+        )
+        let omittedDecl = StyleSheet.inlineStyle(#"border-image: url("a.png") 25 / / 6px"#)
+        #expect(omittedDecl.value(for: "border-image") == #"url("a.png") 25 / / 6px"#)
+        let resetDecl = StyleSheet.inlineStyle("border-image: none")
+        #expect(resetDecl.value(for: "border-image") == "none")
+        let mixedDecl = StyleSheet.inlineStyle(
+            #"border-image: url("a.png") 10; border-image-repeat: round !important;"#
+        )
+        #expect(mixedDecl.value(for: "border-image") == "")
+    }
 }

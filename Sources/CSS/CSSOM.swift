@@ -472,6 +472,7 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             "border-style": sides.map { "border-\($0)-style" },
             "border-color": sides.map { "border-\($0)-color" },
             "border-radius": borderRadiusLonghands,
+            "border-image": borderImageLonghands,
             "border": borderLeafLonghands,
             "border-top": ["border-top-width", "border-top-style", "border-top-color"],
             "border-right": ["border-right-width", "border-right-style", "border-right-color"],
@@ -540,7 +541,7 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
         let orderedShorthands = [
             "margin", "padding", "inset", "scroll-margin", "scroll-padding",
             "border", "border-top", "border-right", "border-bottom", "border-left",
-            "border-width", "border-style", "border-color", "border-radius",
+            "border-width", "border-style", "border-color", "border-radius", "border-image",
             "outline", "columns", "column-rule", "overflow", "overscroll-behavior", "gap",
             "place-content", "place-items", "place-self", "flex-flow",
             "list-style", "text-decoration", "white-space", "text-wrap", "container",
@@ -713,6 +714,14 @@ package struct CSSStyleDeclaration: Sendable, Equatable {
             let x = quad(radii.map { $0.first ?? "0px" })
             let y = quad(radii.map { $0.last ?? "0px" })
             return x == y ? x : x + " / " + y
+        case "border-image":
+            return serializeBorderImage(
+                source: value("border-image-source"),
+                slice: value("border-image-slice"),
+                width: value("border-image-width"),
+                outset: value("border-image-outset"),
+                repeatMode: value("border-image-repeat")
+            )
         case "border":
             let lines = sides.map { borderLine("border-" + $0) }
             return lines.allSatisfy { $0 == lines[0] } ? lines[0] : ""

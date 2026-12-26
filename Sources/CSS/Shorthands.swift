@@ -339,6 +339,15 @@ extension CSSParser {
             output.append(declaration("column-gap", column))
         case "grid-row-gap": output.append(declaration("row-gap", value))
         case "grid-column-gap": output.append(declaration("column-gap", value))
+        case "border-image":
+            if expandPendingOrWide(longhands: borderImageLonghands) { return }
+            guard let values = parseBorderImageShorthand(value) else { return }
+            output.append(contentsOf: zip(borderImageLonghands, values).map(declaration))
+        case "border-image-source", "border-image-slice", "border-image-width",
+            "border-image-outset", "border-image-repeat":
+            if expandPendingOrWide(longhands: [name]) { return }
+            guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
+            output.append(declaration(name, normalized))
         case "border-radius", "border-top-left-radius", "border-top-right-radius",
             "border-bottom-right-radius", "border-bottom-left-radius",
             "border-start-start-radius", "border-start-end-radius",
@@ -533,6 +542,192 @@ let borderRadiusLonghands = [
     "border-top-left-radius", "border-top-right-radius",
     "border-bottom-right-radius", "border-bottom-left-radius",
 ]
+let borderImageLonghands = [
+    "border-image-source", "border-image-slice", "border-image-width",
+    "border-image-outset", "border-image-repeat",
+]
+private let borderImageRepeatKeywords: Set<String> = ["stretch", "repeat", "round", "space"]
+
+/// CSS Backgrounds 3 §6.7:
+/// `<'border-image-source'> || <'border-image-slice'> [ / <'border-image-width'> | / <'border-image-width'>? / <'border-image-outset'> ]? || <'border-image-repeat'>`.
+/// Returns the 5 longhand values in `borderImageLonghands` order, omitting nothing
+/// (omitted longhands reset to their initial values).
+func parseBorderImageShorthand(_ raw: String) -> [String]? {
+    guard let tokens = borderImageTokens(raw) else { return nil }
+    var source: String?
+    var slice: String?
+    var width: String?
+    var outset: String?
+    var repeatMode: String?
+    var sawSliceGroup = false
+
+    func isBoundary(_ token: String) -> Bool {
+        token == "/" || borderImageRepeatKeywords.contains(token.asciiLowercased)
+            || normalizedBackgroundImage(token) != nil
+    }
+
+    var index = 0
+    while index < tokens.count {
+        let token = tokens[index]
+        if token == "/" { return nil }
+        if let image = normalizedBackgroundImage(token) {
+            guard source == nil else { return nil }
+            source = image
+            index += 1
+            continue
+        }
+        if borderImageRepeatKeywords.contains(token.asciiLowercased) {
+            guard repeatMode == nil else { return nil }
+            var parts = [token.asciiLowercased]
+            index += 1
+            if index < tokens.count, borderImageRepeatKeywords.contains(tokens[index].asciiLowercased) {
+                parts.append(tokens[index].asciiLowercased)
+                index += 1
+            }
+            let joined = parts.joined(separator: " ")
+            guard BorderImageRepeat.parse(joined) != nil else { return nil }
+            repeatMode = joined
+            continue
+        }
+        guard !sawSliceGroup else { return nil }
+        sawSliceGroup = true
+
+        var sliceTokens: [String] = []
+        while index < tokens.count, !isBoundary(tokens[index]) {
+            sliceTokens.append(tokens[index].asciiLowercased)
+            index += 1
+        }
+        guard !sliceTokens.isEmpty else { return nil }
+        let sliceText = sliceTokens.joined(separator: " ")
+        guard BorderImageSlice.parse(sliceText) != nil else { return nil }
+        slice = sliceText
+
+        if index < tokens.count, tokens[index] == "/" {
+            index += 1
+            var widthTokens: [String] = []
+            while index < tokens.count, !isBoundary(tokens[index]) {
+                widthTokens.append(tokens[index].asciiLowercased)
+                index += 1
+            }
+            if !widthTokens.isEmpty {
+                let widthText = widthTokens.joined(separator: " ")
+                guard BorderImageWidth.parse(widthText) != nil else { return nil }
+                width = widthText
+            } else {
+                // Omitted width is only valid with a second slash (`slice / / outset`).
+                guard index < tokens.count, tokens[index] == "/" else { return nil }
+            }
+            if index < tokens.count, tokens[index] == "/" {
+                index += 1
+                var outsetTokens: [String] = []
+                while index < tokens.count, !isBoundary(tokens[index]) {
+                    outsetTokens.append(tokens[index].asciiLowercased)
+                    index += 1
+                }
+                guard !outsetTokens.isEmpty else { return nil }
+                if index < tokens.count, tokens[index] == "/" { return nil }
+                let outsetText = outsetTokens.joined(separator: " ")
+                guard BorderImageOutset.parse(outsetText) != nil else { return nil }
+                outset = outsetText
+            }
+        }
+    }
+
+    guard source != nil || sawSliceGroup || repeatMode != nil else { return nil }
+    return [
+        source ?? "none",
+        slice ?? "100%",
+        width ?? "1",
+        outset ?? "0",
+        repeatMode ?? "stretch",
+    ]
+}
+
+/// Serializes the 5 `border-image` longhands in CSS Backgrounds 3 §6.7 order,
+/// omitting trailing/default values when possible.
+func serializeBorderImage(
+    source: String,
+    slice: String,
+    width: String,
+    outset: String,
+    repeatMode: String
+) -> String {
+    var parts: [String] = []
+    if source != "none" { parts.append(source) }
+    if outset != "0" {
+        if width != "1" {
+            parts.append("\(slice) / \(width) / \(outset)")
+        } else {
+            parts.append("\(slice) / / \(outset)")
+        }
+    } else if width != "1" {
+        parts.append("\(slice) / \(width)")
+    } else if slice != "100%" {
+        parts.append(slice)
+    }
+    if repeatMode != "stretch" { parts.append(repeatMode) }
+    return parts.isEmpty ? "none" : parts.joined(separator: " ")
+}
+
+private func borderImageTokens(_ raw: String) -> [String]? {
+    var tokens: [String] = []
+    var current = ""
+    var depth = 0
+    var quote: Character?
+    var escaped = false
+    for ch in raw {
+        if escaped {
+            current.append(ch)
+            escaped = false
+            continue
+        }
+        if ch == "\\" {
+            current.append(ch)
+            escaped = true
+            continue
+        }
+        if let q = quote {
+            current.append(ch)
+            if ch == q { quote = nil }
+            continue
+        }
+        if ch == "\"" || ch == "'" {
+            current.append(ch)
+            quote = ch
+            continue
+        }
+        if ch == "(" {
+            depth += 1
+            current.append(ch)
+            continue
+        }
+        if ch == ")" {
+            guard depth > 0 else { return nil }
+            depth -= 1
+            current.append(ch)
+            continue
+        }
+        if depth == 0 && ch == "/" {
+            if !current.isEmpty {
+                tokens.append(current)
+                current = ""
+            }
+            tokens.append("/")
+            continue
+        }
+        if depth == 0 && isCSSWhitespace(ch) {
+            if !current.isEmpty {
+                tokens.append(current)
+                current = ""
+            }
+            continue
+        }
+        current.append(ch)
+    }
+    guard quote == nil, depth == 0 else { return nil }
+    if !current.isEmpty { tokens.append(current) }
+    return tokens.isEmpty ? nil : tokens
+}
 private let borderLonghands = [
     "border-width", "border-style", "border-color",
     "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
