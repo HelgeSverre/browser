@@ -46,7 +46,7 @@ func resolveImageLayer(
         case .url(let url):
             guard
                 let raw = images[url]?
-                    .oriented(ignoringEXIF: box["image-orientation"] == "none")
+                    .oriented(ignoringEXIF: box.imageOrientationKind == .none)
             else { return .empty }
             return .image(raw.scaledByResolution(selected.resolution))
         }
@@ -54,7 +54,7 @@ func resolveImageLayer(
     if let url = cssResourceURLs(in: trimmed).first?.value {
         guard
             let raw = images[url]?
-                .oriented(ignoringEXIF: box["image-orientation"] == "none")
+                .oriented(ignoringEXIF: box.imageOrientationKind == .none)
         else { return .empty }
         return .image(raw)
     }
@@ -77,10 +77,10 @@ extension Box {
     }
 
     func backgroundBox(_ value: String, in rect: CGRect, slice: InlineSlice = .whole) -> CGRect {
-        switch value {
-        case "border-box": rect
-        case "content-box": rect.inset(by: slice.edges(border)).inset(by: slice.edges(padding))
-        default: rect.inset(by: slice.edges(border))
+        switch BackgroundBox(value, default: .paddingBox) {
+        case .borderBox: rect
+        case .contentBox: rect.inset(by: slice.edges(border)).inset(by: slice.edges(padding))
+        case .paddingBox, .text: rect.inset(by: slice.edges(border))
         }
     }
 }
@@ -149,12 +149,17 @@ extension Engine {
         func clip(_ index: Int) -> (CGRect, CornerRadii) {
             if root != nil { return (canvas, .zero) }
             if let tableCell { return (space.snapped(tableCell), .zero) }
-            var clip = clips[index] == "text" ? "border-box" : clips[index]
-            if insideBorders, clip == "border-box" { clip = "padding-box" }
+            let rawClip = BackgroundBox(clips[index], default: .borderBox)
+            let clipKind = rawClip == .text ? .borderBox : rawClip
+            let clip =
+                insideBorders && clipKind == .borderBox
+                ? "padding-box" : clipKind == .borderBox ? "border-box" : clips[index]
             let bounds = box.backgroundBox(clip, in: rect, slice: slice)
             return (space.snapped(bounds), radii.inset(from: rect, to: bounds))
         }
-        func clipsToText(_ index: Int) -> Bool { textMask != nil && clips[index] == "text" }
+        func clipsToText(_ index: Int) -> Bool {
+            textMask != nil && BackgroundBox(clips[index], default: .borderBox) == .text
+        }
         // CSS Backgrounds 4 §2.4. Consecutive layers clipped to the text share one mask.
         var textLayersStart: Int?
         func maskTextLayers(in commands: inout [DrawCommand]) {
@@ -208,13 +213,13 @@ extension Engine {
                     (root ?? box).backgroundBox(origins[index], in: rect, slice: slice)
                 }
             let area: CGRect
-            switch attachments[index] {
-            case "fixed":
+            switch BackgroundAttachment(attachments[index]) {
+            case .fixed:
                 area = fixedArea ?? canvas
-            case "local":
+            case .local:
                 let scrolled = positioningBox.offsetBy(dx: -box.contentScroll.x, dy: -box.contentScroll.y)
                 area = space.snapped(scrolled)
-            default:
+            case .scroll:
                 area = space.snapped(positioningBox)
             }
             let trimmedLayer = layer.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -226,7 +231,7 @@ extension Engine {
                     switch source {
                     case .url(let url):
                         if let raw = images[url]?.oriented(
-                            ignoringEXIF: box["image-orientation"] == "none"
+                            ignoringEXIF: box.imageOrientationKind == .none
                         ) {
                             return (raw, nil)
                         }
@@ -368,7 +373,7 @@ extension Engine {
                     switch candidate {
                     case .url(let url):
                         if let image = images[url]?.oriented(
-                            ignoringEXIF: box["image-orientation"] == "none"
+                            ignoringEXIF: box.imageOrientationKind == .none
                         ) {
                             let bitmap = image.bitmap(for: geometry.pattern.size, scale: scale)
                             let sampling = box.imageSampling

@@ -273,8 +273,8 @@ private final class PaintPass {
     /// CSS Color Adjustment 1 §2.2: the root element's used `color-scheme`
     /// selects the light or dark system `Canvas` background color.
     private func canvasBaseColor() -> Color {
-        let schemes = splitWhitespace((html?["color-scheme"] ?? "").lowercased())
-        let isDark = schemes.contains("dark") && (engine.sheet.prefersDark || !schemes.contains("light"))
+        let schemes = splitWhitespace(html?["color-scheme"] ?? "").map(ColorSchemeKeyword.init)
+        let isDark = schemes.contains(.dark) && (engine.sheet.prefersDark || !schemes.contains(.light))
         return isDark
             ? Color(Float(0x12) / 255, Float(0x12) / 255, Float(0x12) / 255, 1)
             : Color(repeating: 1)
@@ -518,7 +518,7 @@ private final class PaintPass {
         let transform3D: Transform3DState
         let observationParent: ObjectIdentifier?
         let enclosingPort: ScrollPort?
-        let inheritedVisibility: String
+        let inheritedVisibility: Visibility
         let ancestorTextVisible: Bool
         let flow: FlowPaint?
         let fixedBackgroundArea: CGRect?
@@ -528,7 +528,7 @@ private final class PaintPass {
             transform3D: Transform3DState,
             observationParent: ObjectIdentifier?,
             enclosingPort: ScrollPort?,
-            inheritedVisibility: String,
+            inheritedVisibility: Visibility,
             ancestorTextVisible: Bool,
             flow: FlowPaint?,
             fixedBackgroundArea: CGRect? = nil
@@ -549,7 +549,7 @@ private final class PaintPass {
                 transform3D: .root,
                 observationParent: nil,
                 enclosingPort: nil,
-                inheritedVisibility: "",
+                inheritedVisibility: .visible,
                 ancestorTextVisible: true,
                 flow: nil
             )
@@ -566,7 +566,7 @@ private final class PaintPass {
         let space: PaintSpace
         let paintViewport: CGRect
         let port: ScrollPort?
-        let visibility: String
+        let visibility: Visibility
         let textVisible: Bool
         let isHidden: Bool
         let enteredFixed: Bool
@@ -608,7 +608,7 @@ private final class PaintPass {
             space: PaintSpace,
             paintViewport: CGRect,
             port: ScrollPort?,
-            visibility: String,
+            visibility: Visibility,
             textVisible: Bool,
             isHidden: Bool,
             enteredFixed: Bool,
@@ -762,9 +762,9 @@ private final class PaintPass {
                         paintChild(child, in: frame, bandChecked: bandChecked)
                     } else if engine.floatSide(of: child) != nil {
                         layers.floats.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
-                    } else if child.display.hasPrefix("inline") {
+                    } else if child.displayKind == .inline || child.displayKind.isInlinePrefixed {
                         layers.inline.append { self.paintChild(child, in: frame, bandChecked: bandChecked) }
-                    } else if child.display != "block" || child.clipsContents || child.hasTransformEffect
+                    } else if child.displayKind != .block || child.clipsContents || child.hasTransformEffect
                         || child.isReplaced && child.hasBorderRadius
                     {
                         paintChild(child, in: frame, bandChecked: bandChecked)
@@ -870,24 +870,25 @@ private final class PaintPass {
         }
         let cursor = box["cursor"]
         let pointerEvents = box["pointer-events"]
-        let visibility = box["visibility"].isEmpty ? inheritedVisibility : box["visibility"]
+        let visibilityRaw = box["visibility"]
+        let visibility = visibilityRaw.isEmpty ? inheritedVisibility : Visibility(visibilityRaw)
         if retained == nil, !box.isGenerated {
             interactions.record(
                 box.node,
                 bounds: rect,
-                usesOwnBounds: box.display != "inline",
+                usesOwnBounds: box.displayKind != .inline,
                 cursor: cursor,
                 pointerEvents: pointerEvents,
-                visibility: visibility
+                visibility: visibilityRaw.isEmpty ? context.inheritedVisibility.rawKeyword : visibilityRaw
             )
         }
         let clipPath = box.clipPath(in: local)
         let pageClip = clipPath.map { $0.offset(by: space.map(.zero).origin) }
         let observe = observesGeometry && retained == nil && !box.isGenerated
         if observe { result.ancestorClips.record(box, parent: observationParent, path: pageClip?.bounds) }
-        let isHidden = Box.isVisibilityHidden(visibility)
+        let isHidden = visibility.isHidden
         if isHidden && box.isCollapsedTrack || box.isInCollapsedTrack { return nil }
-        if isHidden, !Box.isVisibilityHidden(inheritedVisibility), !engine.hasVisibleDescendant(box) {
+        if isHidden, !inheritedVisibility.isHidden, !engine.hasVisibleDescendant(box) {
             return nil
         }
         // Enter every parent before its ordinary and deferred descendants.
@@ -1328,7 +1329,7 @@ private final class PaintPass {
         transform3D: Transform3DState,
         observationParent: ObjectIdentifier?,
         port: ScrollPort?,
-        visibility: String,
+        visibility: Visibility,
         textVisible: Bool,
         flow: FlowPaint?,
         fixedBackgroundArea: CGRect?
@@ -1389,7 +1390,7 @@ private final class PaintPass {
         at point: CGPoint,
         in space: PaintSpace,
         viewport: CGRect,
-        visibility: String,
+        visibility: Visibility,
         inTransform: Bool
     ) {
         guard let borders = box.tableState?.borders else { return }
@@ -1540,17 +1541,17 @@ private final class PaintPass {
         at point: CGPoint,
         in space: PaintSpace,
         viewport: CGRect,
-        visibility inherited: String,
+        visibility inherited: Visibility,
         inTransform: Bool
     ) {
         visitChildren(of: box, inTransform: inTransform) { child, bandChecked in
             guard child.isTableCell || child.isTableTrack, !child.leavesTableLayer else { return }
             let id = ObjectIdentifier(child)
             if !inTransform, !bandChecked, retained?.bands[id]?.misses(visible) == true { return }
-            let visibility = child["visibility"].isEmpty ? inherited : child["visibility"]
+            let visibility = child["visibility"].isEmpty ? inherited : child.visibilityKind
             // A hidden row can have visible cells; collapsed tracks always hide their cells.
             if child.isInCollapsedTrack
-                || Box.isVisibilityHidden(visibility) && (child.isTableCell || child.isCollapsedTrack)
+                || visibility.isHidden && (child.isTableCell || child.isCollapsedTrack)
             {
                 return
             }
@@ -1610,7 +1611,9 @@ private final class PaintPass {
                 shadow.coveredByOpaqueBackground =
                     shadow.blur == 0 && shadow.spread > 0 && box !== canvasSource
                     && box.border.horizontal == 0 && box.border.vertical == 0
-                    && ["", "border-box"].contains(box["background-clip"].lowercased())
+                    && (box["background-clip"].isEmpty
+                        || (!box["background-clip"].contains(",")
+                            && BackgroundBox(box["background-clip"], default: .paddingBox) == .borderBox))
                     && box.backgroundColor?.w == 1
                 result.displayList.commands.append(.shadow(shadow))
             }
@@ -2513,12 +2516,22 @@ extension GroupEffects {
     fileprivate var currentTransform: Transform3D { transformEffect?(.now).transform ?? transform }
 }
 
+extension Visibility {
+    fileprivate var rawKeyword: String {
+        switch self {
+        case .visible: "visible"
+        case .hidden: "hidden"
+        case .collapse: "collapse"
+        }
+    }
+}
+
 extension Box {
     var imageSampling: BitmapSampling {
-        switch self["image-rendering"] {
-        case "pixelated": .pixelated
-        case "crisp-edges", "optimizespeed": .crispEdges
-        default: .auto
+        switch imageRenderingKind {
+        case .pixelated: .pixelated
+        case .crispEdges: .crispEdges
+        case .auto, .smooth, .highQuality: .auto
         }
     }
 }

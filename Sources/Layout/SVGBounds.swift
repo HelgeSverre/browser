@@ -205,7 +205,7 @@ struct SVGBounds {
     func style(of node: Node) -> ComputedStyle? {
         var style = rootStyle
         for ancestor in node.elementAncestors.prefix(while: { $0 !== root }).reversed() {
-            guard style["display"] != "none" else { return nil }
+            guard !style.displayKind.isNone else { return nil }
             style = self.style(of: ancestor, inheriting: style)
         }
         return style
@@ -216,12 +216,12 @@ struct SVGBounds {
     func styleOfReference(_ node: Node) -> ComputedStyle? {
         let ancestors = node.elementAncestors
         guard !ancestors.contains(where: { $0 === root }) else {
-            return style(of: node).flatMap { $0["display"] == "none" ? nil : $0 }
+            return style(of: node).flatMap { $0.displayKind.isNone ? nil : $0 }
         }
         var style: ComputedStyle = [:]
         for ancestor in ancestors.reversed() {
             style = self.style(of: ancestor, inheriting: style)
-            if style["display"] == "none" { return nil }
+            if style.displayKind.isNone { return nil }
         }
         return style
     }
@@ -472,7 +472,7 @@ struct SVGBounds {
         isRoot: Bool,
         activeMarkers: Set<ObjectIdentifier>
     ) -> CGRect? {
-        guard stack.hasSpace, style["display"] != "none", svgOpacity(style["opacity"]) > 0 else {
+        guard stack.hasSpace, !style.displayKind.isNone, svgOpacity(style["opacity"]) > 0 else {
             return nil
         }
         let currentTransform: CGAffineTransform
@@ -553,20 +553,20 @@ struct SVGBounds {
                 activeMarkers: activeMarkers
             )
         case "image":
-            guard (style["visibility"] ?? "visible") == "visible",
+            guard style.visibilityKind == .visible,
                 node.svgImageSource != nil,
                 let frame = imageFrame(of: node, style: style, lengths: lengths(style, in: outerViewport)),
                 frame.width > 0, frame.height > 0
             else { return nil }
             return frame.applying(currentTransform)
         case "text":
-            guard (style["visibility"] ?? "visible") == "visible",
+            guard style.visibilityKind == .visible,
                 let textBounds = textLayout(of: node)?.bounds(of: node),
                 !textBounds.isNull, !textBounds.isEmpty
             else { return nil }
             return textBounds.applying(currentTransform)
         case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
-            guard (style["visibility"] ?? "visible") == "visible" else { return nil }
+            guard style.visibilityKind == .visible else { return nil }
             let lengths = self.lengths(style, in: outerViewport)
             let isDashed = (style["stroke-dasharray"] ?? "none") != "none"
             guard
@@ -592,7 +592,7 @@ struct SVGBounds {
                 let stroke = SVGStroke(style, lengths: lengths)
             {
                 let strokeBounds: CGRect?
-                if style["vector-effect"] == "non-scaling-stroke" {
+                if style.vectorEffectKind == .nonScalingStroke {
                     strokeBounds = path.copy(using: &matrix).map {
                         stroke.outline(of: $0, node: node).boundingBoxOfPath
                     }
@@ -669,7 +669,7 @@ struct SVGBounds {
 
     /// SVG stroke bounding box in the element's own user space (CSS Transforms 1 §7.2).
     private func strokeBox(of node: Node, style: ComputedStyle) -> CGRect? {
-        guard stack.hasSpace, style["display"] != "none" else { return nil }
+        guard stack.hasSpace, !style.displayKind.isNone else { return nil }
         switch node.tag {
         case "svg", "g", "a", "switch",
             "symbol" where instance?.target === node:
@@ -714,7 +714,7 @@ struct SVGBounds {
     /// descendants in the element's own user space. Strokes and clipping do not affect it.
     /// Returns nil when nothing in the subtree is rendered.
     func box(of node: Node, style: ComputedStyle) -> CGRect? {
-        guard stack.hasSpace, style["display"] != "none" else { return nil }
+        guard stack.hasSpace, !style.displayKind.isNone else { return nil }
         switch node.tag {
         case "svg", "g", "a", "switch",
             "symbol" where instance?.target === node:
@@ -836,7 +836,7 @@ struct SVGBounds {
 
     /// Returns nil when the text element is not rendered.
     func textLayout(of text: Node) -> SVGTextLayout? {
-        guard let style = style(of: text), style["display"] != "none" else { return nil }
+        guard let style = style(of: text), !style.displayKind.isNone else { return nil }
         return SVGTextLayout(text, style: style, in: self)
     }
 
@@ -909,7 +909,7 @@ extension LayoutEngine {
     /// outermost `svg` element. Returns nil when the element is not rendered.
     package func svgTransform(of node: Node, toOutermost: Bool) -> CGAffineTransform? {
         guard let fragment = svgFragment(of: node), let style = fragment.style(of: node),
-            style["display"] != "none"
+            !style.displayKind.isNone
         else { return nil }
         return fragment.transform(from: node, toOutermost: toOutermost)
     }
@@ -950,7 +950,7 @@ extension LayoutEngine {
             if ancestor === fragment.root { break }
             if Self.nonRenderedSVGContainers.contains(ancestor.tag.lowercased()) { return [] }
         }
-        guard let style = fragment.style(of: node), style["display"] != "none",
+        guard let style = fragment.style(of: node), !style.displayKind.isNone,
             let localBox = fragment.box(of: node, style: style), !localBox.isNull
         else { return [] }
         let toViewport = fragment.transform(from: node, toOutermost: true).concatenating(contentTransform)
@@ -978,14 +978,16 @@ extension LayoutEngine {
             outerViewport: CGSize,
             in fragment: SVGBounds,
             targetNode: Node?,
-            inheritedPointerEvents: String
+            inheritedPointerEvents: PointerEvents
         ) {
             let isInstancedSymbol = node.tag == "symbol" && fragment.instance?.target === node
-            guard style["display"] != "none",
+            guard !style.displayKind.isNone,
                 isInstancedSymbol || !Self.nonRenderedSVGContainers.contains(node.tag.lowercased())
             else { return }
-            let pointerEvents = (style["pointer-events"] ?? node["pointer-events"] ?? inheritedPointerEvents)
-                .lowercased()
+            let pointerEvents =
+                style["pointer-events"].map(PointerEvents.init)
+                ?? node["pointer-events"].map(PointerEvents.init)
+                ?? inheritedPointerEvents
             let isRoot = node === fragment.root && targetNode == nil
             let isNestedViewport = node.tag == "svg" && !isRoot
             let ownTransform = fragment.elementTransform(of: node, style: style, viewport: outerViewport)
@@ -999,7 +1001,10 @@ extension LayoutEngine {
                 if SVGViewBox.disablesRendering(node["viewBox"]) { return }
                 let nested = fragment.viewport(of: node, style: style, in: outerViewport)
                 guard nested.frame.width > 0, nested.frame.height > 0 else { return }
-                let clips = !["visible", "auto"].contains(style["overflow-x"] ?? node["overflow"] ?? "hidden")
+                let overflow =
+                    style["overflow-x"].map { OverflowMode($0, default: .hidden) }
+                    ?? OverflowMode(node["overflow"] ?? "hidden", default: .hidden)
+                let clips = overflow != .visible && overflow != .auto
                 if clips {
                     let frameTransform = ownTransform.concatenating(parentTransform)
                     if abs(frameTransform.a * frameTransform.d - frameTransform.b * frameTransform.c) > 1e-12
@@ -1062,9 +1067,12 @@ extension LayoutEngine {
                     inheritedPointerEvents: pointerEvents
                 )
             case "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
-                guard pointerEvents != "none" else { return }
-                let visible = (style["visibility"] ?? "visible") == "visible"
-                if pointerEvents.hasPrefix("visible"), !visible { return }
+                guard !pointerEvents.isNone else { return }
+                let visible = style.visibilityKind == .visible
+                let checksVisibility =
+                    pointerEvents == .visiblePainted || pointerEvents == .visibleFill
+                    || pointerEvents == .visibleStroke || pointerEvents == .visible
+                if checksVisibility, !visible { return }
                 guard
                     abs(currentTransform.a * currentTransform.d - currentTransform.b * currentTransform.c)
                         > 1e-12
@@ -1084,23 +1092,23 @@ extension LayoutEngine {
                 let testFill: Bool
                 let testStroke: Bool
                 switch pointerEvents {
-                case "all", "visible":
+                case .all, .visible:
                     testFill = true
                     testStroke = true
-                case "fill", "visiblefill":
+                case .fill, .visibleFill:
                     testFill = true
                     testStroke = false
-                case "stroke", "visiblestroke":
+                case .stroke, .visibleStroke:
                     testFill = false
                     testStroke = true
-                case "bounding-box":
+                case .boundingBox:
                     if path.boundingBoxOfPath.contains(localPoint) { hits.append(emitTarget) }
                     return
                 default:
                     testFill = hasFill
                     testStroke = hasStroke
                 }
-                let rule: CGPathFillRule = style["fill-rule"] == "evenodd" ? .evenOdd : .winding
+                let rule: CGPathFillRule = style.fillRuleKind == .evenodd ? .evenOdd : .winding
                 let hitFill = testFill && path.contains(localPoint, using: rule)
                 let hitStroke =
                     testStroke
@@ -1108,8 +1116,11 @@ extension LayoutEngine {
                         ?? false)
                 if hitFill || hitStroke { hits.append(emitTarget) }
             case "image", "foreignobject", "foreignObject", "text":
-                guard pointerEvents != "none" else { return }
-                if pointerEvents.hasPrefix("visible"), (style["visibility"] ?? "visible") != "visible" {
+                guard !pointerEvents.isNone else { return }
+                let checksVisibility =
+                    pointerEvents == .visiblePainted || pointerEvents == .visibleFill
+                    || pointerEvents == .visibleStroke || pointerEvents == .visible
+                if checksVisibility, style.visibilityKind != .visible {
                     return
                 }
                 guard
@@ -1132,7 +1143,7 @@ extension LayoutEngine {
             outerViewport: fragment.rootSize,
             in: fragment,
             targetNode: nil,
-            inheritedPointerEvents: "visiblePainted"
+            inheritedPointerEvents: .visiblePainted
         )
         return hits.reversed()
     }

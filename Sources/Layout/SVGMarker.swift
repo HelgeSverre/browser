@@ -99,7 +99,10 @@ struct SVGMarker {
             orient = cssAngle(orientText, allowingUnitless: true).map { .angle($0 * .pi / 180) } ?? .angle(0)
         }
 
-        clipsOverflow = !["visible", "auto"].contains(style["overflow-x"] ?? element["overflow"] ?? "hidden")
+        let overflow =
+            style["overflow-x"].map { OverflowMode($0, default: .hidden) }
+            ?? OverflowMode(element["overflow"] ?? "hidden", default: .hidden)
+        clipsOverflow = overflow != .visible && overflow != .auto
     }
 
     /// Maps the marker viewport (origin at `0,0`, size `markerWidth x markerHeight`) onto `vertex`.

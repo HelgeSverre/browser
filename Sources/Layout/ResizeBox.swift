@@ -17,8 +17,7 @@ package struct ResizeBox {
         guard !box.isInlineContainer else { return }
         let rect = box.contentBox(in: frame)
         contentRect = CGRect(origin: CGPoint(x: box.padding.left, y: box.padding.top), size: rect.size)
-        let mode = box["writing-mode"]
-        let vertical = mode.hasPrefix("vertical-") || mode.hasPrefix("sideways-")
+        let vertical = box.writingModeKind.isVertical
         func logical(_ size: CGSize) -> CGSize {
             vertical ? CGSize(width: size.height, height: size.width) : size
         }
@@ -43,7 +42,7 @@ extension Box {
             guard !box.isGenerated, box.node.tag != "#text", result.count < targets.count else { return }
             let frame = box.positionedFrame(at: origin, parentSize: parentSize)
             let id = ObjectIdentifier(box.node)
-            if targets.contains(id), box.display != "contents" {
+            if targets.contains(id), !box.displayKind.isContents {
                 result[id] = ResizeBox(box, frame: frame, scale: scale)
             }
             let content = box.formattingContent(in: frame)

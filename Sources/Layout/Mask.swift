@@ -79,11 +79,11 @@ extension Engine {
         for index in layers.indices.reversed() {
             let layer = layers[index]
             let composite = maskComposite(in: composites[index])
-            let mode = modes[index].lowercased()
+            let mode = MaskMode(modes[index])
             let isSVGMask = maskFragmentReference(in: layer) != nil
             // SVGRenderer.rasterizeMask already converts SVG <mask> bitmaps to luminance
             // alpha when needed, so do not apply luminance conversion a second time.
-            let isLuminance = !isSVGMask && mode == "luminance"
+            let isLuminance = !isSVGMask && mode == .luminance
 
             var fragments: [(command: DrawCommand, bounds: CGRect, clip: CGRect)] = []
             for area in areas {
@@ -95,7 +95,7 @@ extension Engine {
                         continue
                     }
                     let usesAlphaMode: Bool? =
-                        mode == "alpha" ? true : (mode == "luminance" ? false : nil)
+                        mode == .alpha ? true : (mode == .luminance ? false : nil)
                     guard
                         let raster = SVGRenderer.rasterizeMask(
                             maskElement,

@@ -44,9 +44,24 @@ package final class ElementScrollOffsets {
     }
 }
 
+extension OverflowMode {
+    /// Parses an `overflow` keyword with an explicit fallback for empty or unrecognized values
+    /// (such as SVG's user-agent default of `.hidden`).
+    init(_ raw: String, default fallback: OverflowMode) {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "visible": self = .visible
+        case "hidden": self = .hidden
+        case "clip": self = .clip
+        case "scroll": self = .scroll
+        case "auto": self = .auto
+        default: self = fallback
+        }
+    }
+}
+
 struct Overflow {
-    let x: String
-    let y: String
+    let x: OverflowMode
+    let y: OverflowMode
     let clipsX: Bool
     let clipsY: Bool
     let scrollable: Bool
@@ -54,19 +69,19 @@ struct Overflow {
     let allowsWheelY: Bool
 
     init(style: ComputedStyle, node: Node) {
-        let x = style["overflow-x"] ?? "visible"
-        let y = style["overflow-y"] ?? "visible"
+        let x = style.overflowXMode
+        let y = style.overflowYMode
         self.x = x
         self.y = y
         // The private editor clips and scrolls even with visible outer overflow.
         let editor = node.isTextEntryControl
         let multiline = editor && node.tag == "textarea"
-        clipsX = editor || x != "visible"
-        clipsY = editor || y != "visible"
-        allowsWheelX = x == "auto" || x == "scroll" || multiline && x == "visible"
-        allowsWheelY = y == "auto" || y == "scroll" || multiline && y == "visible"
+        clipsX = editor || x.clips
+        clipsY = editor || y.clips
+        allowsWheelX = x.scrolls || multiline && x == .visible
+        allowsWheelY = y.scrolls || multiline && y == .visible
         // The cascade computes both axes as scrollable when either one is.
-        scrollable = editor || allowsWheelX || allowsWheelY || x == "hidden" || y == "hidden"
+        scrollable = editor || allowsWheelX || allowsWheelY || x == .hidden || y == .hidden
     }
 
     func clip(_ padding: CGRect) -> CGRect {
@@ -211,12 +226,12 @@ extension Box {
                 // do not invent spurious cross-axis scrollbars.
                 if initialOverflowsX {
                     overflowExtent.width += used.width - innerUsed.width
-                } else if overflow.x == "scroll" {
+                } else if overflow.x == .scroll {
                     overflowExtent.width = max(overflowExtent.width, maxCornerX - innerUsed.width)
                 }
                 if initialOverflowsY {
                     overflowExtent.height += used.height - innerUsed.height
-                } else if overflow.y == "scroll" {
+                } else if overflow.y == .scroll {
                     overflowExtent.height = max(overflowExtent.height, maxCornerY - innerUsed.height)
                 }
             }
@@ -244,7 +259,7 @@ extension Box {
     private var reachableStartOverflow: Double {
         guard startOverflow > 0 else { return 0 }
         let source = node.tag == "#document" ? children.first { $0.node.tag == "html" } : self
-        return source?["direction"].lowercased() == "rtl" ? startOverflow : 0
+        return source?.directionKind.isRTL == true ? startOverflow : 0
     }
 
     var scrollableExtent: CGSize {
@@ -255,11 +270,11 @@ extension Box {
     // Keep them signed in the document store and translate only when positioning content.
     private var scrollOrigin: CGPoint {
         guard overflowExtent != .zero, isScrollContainer else { return .zero }
-        let rtl = self["direction"].lowercased() == "rtl"
-        let mode = self["writing-mode"].lowercased()
-        let vertical = mode.hasPrefix("vertical-") || mode.hasPrefix("sideways-")
-        let fromRight = vertical ? mode.hasSuffix("-rl") : rtl
-        let fromBottom = vertical && (rtl != (mode == "sideways-lr"))
+        let rtl = directionKind.isRTL
+        let mode = writingModeKind
+        let vertical = mode.isVertical
+        let fromRight = vertical ? mode.isBlockRightToLeft : rtl
+        let fromBottom = vertical && (rtl != mode.isSidewaysLR)
         return CGPoint(x: fromRight ? overflowExtent.width : 0, y: fromBottom ? overflowExtent.height : 0)
     }
 

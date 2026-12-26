@@ -33,7 +33,7 @@ extension Box {
     }
 
     var preserves3D: Bool {
-        guard self["transform-style"].lowercased() == "preserve-3d", !isInlineContainer else { return false }
+        guard transformStyleKind == .preserve3D, !isInlineContainer else { return false }
         // CSS Transforms 2 §5: grouping properties force the used value to flat.
         if clipsContents || hasClipPath || hasImageMask || blendMode != .normal || hasBackdropFilter {
             return false
@@ -42,12 +42,12 @@ extension Box {
         if !opacity.isEmpty, opacity != "1", (normalizedComponent(opacity) ?? 1) < 1 { return false }
         let filter = self["filter"]
         if !filter.isEmpty, filter != "none", !(CSSColorFilter.parse(filter) ?? []).isEmpty { return false }
-        if self["isolation"].lowercased() == "isolate" { return false }
+        if isolationKind == .isolate { return false }
         return true
     }
 
     var hidesBackface: Bool {
-        self["backface-visibility"].lowercased() == "hidden" && !isInlineContainer
+        backfaceVisibilityKind == .hidden && !isInlineContainer
     }
 
     /// CSS Transforms 2 §4.1: perspective applies to direct children about
