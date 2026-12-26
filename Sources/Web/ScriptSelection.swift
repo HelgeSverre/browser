@@ -10,7 +10,7 @@ final class DocumentSelection: JSReferenceHolder {
         case backward
     }
 
-    private weak var bridge: ScriptBridge?
+    private(set) weak var bridge: ScriptBridge?
     private(set) var range: DOMRange?
     private var rangeObject: JSObject?
     private var storedDirection: Direction = .none
@@ -389,13 +389,13 @@ final class DocumentSelection: JSReferenceHolder {
             }
 
             interface.method("modify", length: 0) { [weak context] receiver, arguments in
-                _ = try require(receiver)
-                if let context {
-                    for arg in arguments.prefix(3) {
-                        if case .undefined = arg { continue }
-                        _ = try context.string(arg)
-                    }
+                let selection = try require(receiver)
+                guard let context else { return .undefined }
+                // Every argument is converted, an absent one as the string "undefined".
+                let names = try (0..<3).map {
+                    try context.string($0 < arguments.count ? arguments[$0] : .undefined)
                 }
+                selection.modify(alter: names[0], direction: names[1], granularity: names[2])
                 return .undefined
             }
 
