@@ -764,8 +764,9 @@ extension LayoutEngine {
             targetNode: Node?,
             inheritedPointerEvents: String
         ) {
+            let isInstancedSymbol = node.tag == "symbol" && fragment.instance?.target === node
             guard style["display"] != "none",
-                !Self.nonRenderedSVGContainers.contains(node.tag.lowercased())
+                isInstancedSymbol || !Self.nonRenderedSVGContainers.contains(node.tag.lowercased())
             else { return }
             let pointerEvents = (style["pointer-events"] ?? node["pointer-events"] ?? inheritedPointerEvents)
                 .lowercased()

@@ -449,6 +449,9 @@ struct SVGInterfaceTests {
             <svg id="s" width="100" height="100" viewBox="0 0 50 50" style="margin-left: 20px; margin-top: 10px;">
               <defs>
                 <rect id="defRect" x="0" y="0" width="10" height="10"/>
+                <symbol id="sym" viewBox="0 0 10 10">
+                  <rect width="10" height="10" fill="teal"/>
+                </symbol>
               </defs>
               <rect id="plain" x="5" y="5" width="10" height="10" fill="red"/>
               <g id="grp" transform="translate(10, 0)">
@@ -458,6 +461,7 @@ struct SVGInterfaceTests {
               <rect id="ghost" x="5" y="5" width="10" height="10" fill="purple" pointer-events="none"/>
               <rect id="hidden" x="0" y="0" width="10" height="10" style="display: none;"/>
               <use id="used" href="#defRect" x="30" y="30" fill="orange"/>
+              <use id="usedSym" href="#sym" x="35" y="0" width="10" height="10"/>
             </svg>
             """,
             """
@@ -490,6 +494,7 @@ struct SVGInterfaceTests {
             same("hit circle", document.elementFromPoint(80, 30)?.id, "circ");
             same("hit cssMoved", document.elementFromPoint(60, 70)?.id, "cssMoved");
             same("hit use", document.elementFromPoint(90, 80)?.id, "used");
+            same("hit symbol use", document.elementFromPoint(100, 20)?.id, "usedSym");
             """
         )
         #expect(result == "passed")
