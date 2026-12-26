@@ -85,8 +85,10 @@ private struct Generator {
     /// their own, neither defined by a specification nor aliases of another name.
     private static let supplementalProperties = [
         "-webkit-box-decoration-break",
+        "-webkit-font-smoothing",
         "-webkit-mask-position-x",
         "-webkit-mask-position-y",
+        "-webkit-tap-highlight-color",
     ]
 
     init(repositoryRoot: URL) throws {

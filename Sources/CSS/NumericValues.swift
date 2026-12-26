@@ -250,6 +250,8 @@ enum CSSPropertyValue {
         case "box-decoration-break", "-webkit-box-decoration-break":
             let keyword = input.asciiLowercased
             return keyword == "slice" || keyword == "clone" ? keyword : nil
+        case "-webkit-font-smoothing":
+            return keyword(input, in: ["auto", "none", "antialiased", "subpixel-antialiased"])
         case "overflow-wrap":
             return keyword(input, in: ["normal", "break-word", "anywhere"])
         case "word-break":
@@ -437,7 +439,8 @@ enum CSSPropertyValue {
         case "color", "background-color", "border-top-color", "border-left-color", "border-right-color",
             "border-bottom-color", "border-inline-start-color", "border-inline-end-color",
             "border-block-start-color", "border-block-end-color",
-            "outline-color", "column-rule-color", "caret-color", "text-emphasis-color":
+            "outline-color", "column-rule-color", "caret-color", "text-emphasis-color",
+            "-webkit-tap-highlight-color":
             let lower = input.asciiLowercased
             if name == "caret-color", lower == "auto" { return lower }
             return serializedSpecifiedCSSColor(input)
