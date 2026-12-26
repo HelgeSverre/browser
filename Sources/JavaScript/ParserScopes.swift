@@ -94,6 +94,61 @@ struct JSDeclaredNames<Use: OptionSet> {
     }
 }
 
+/// Finds the function that declares each name that checked functions mention.
+///
+/// The mentions of a name that no scope has declared yet form a chain, the last one first. A scope that ends
+/// takes those that lie inside of it from the chains of the names that it declares. So each mention is
+/// looked at once, however deep the functions nest.
+struct JSOpenMentions {
+    private struct Link {
+        /// The function that has the mention, as the number of functions around it.
+        let depth: Int32
+        /// The number of the open mention of the same name before this one plus one, or zero.
+        let outer: Int32
+    }
+
+    private var links: [Link] = []
+    /// The number of the last open mention of each name plus one, by the number of the name.
+    private var last: [Int32] = []
+
+    /// Notes a mention of a name in a function at `depth`, whose mentions start at `start`, unless the
+    /// function has an open one already.
+    mutating func add(_ name: JSName, from start: Int, at depth: Int, in source: JSCheckedSource) {
+        let number = Int(name.number)
+        if number >= last.count {
+            let count = max(64, number + 1, last.count * 2)
+            last.append(contentsOf: repeatElement(0, count: count - last.count))
+        }
+        let outer = last[number]
+        guard outer <= start || links[Int(outer) - 1].depth != depth else { return }
+        source.mentions.append(JSMention(name: name))
+        links.append(Link(depth: Int32(depth), outer: outer))
+        last[number] = Int32(links.count)
+    }
+
+    /// Settles that a scope of the function at `depth`, whose mentions start at `start`, declares a name.
+    mutating func resolve(_ name: JSName, from start: Int, at depth: Int, in source: JSCheckedSource) {
+        let number = Int(name.number)
+        guard number < last.count else { return }
+        while last[number] > start {
+            let index = Int(last[number]) - 1
+            source.mentions[index].declaredDepth = Int32(depth)
+            last[number] = links[index].outer
+        }
+    }
+
+    /// Forgets the mentions from `start` on.
+    mutating func remove(from start: Int, in source: JSCheckedSource) {
+        guard start < source.mentions.count else { return }
+        for index in (start..<links.count).reversed() {
+            let number = Int(source.mentions[index].name.number)
+            if last[number] == index + 1 { last[number] = links[index].outer }
+        }
+        links.removeSubrange(start...)
+        source.mentions.removeSubrange(start...)
+    }
+}
+
 extension JSParser {
     /// What a block declares a name as.
     struct BlockUse: OptionSet {
@@ -106,18 +161,10 @@ extension JSParser {
         /// A `var` in this block or in a block nested inside it.
         static let variable = BlockUse(rawValue: 8)
         static let catchParameter = BlockUse(rawValue: 16)
-        /// An expression mentions the name. The parser notes this only for functions that it checks.
-        static let mentioned = BlockUse(rawValue: 32)
 
-        /// What the block around one that ends learns about a name.
-        func passedOn(isFunctionTop: Bool) -> BlockUse {
-            guard isFunctionTop else {
-                return intersection(
-                    isDisjoint(with: [.lexical, .function, .catchParameter])
-                        ? [.variable, .mentioned] : .variable
-                )
-            }
-            return self == .mentioned ? .mentioned : []
+        /// Whether the block has a binding of its own, and does not only contain the `var` of a function.
+        func isDeclared(isFunctionTop: Bool) -> Bool {
+            isFunctionTop || !isDisjoint(with: [.lexical, .function, .catchParameter])
         }
     }
 
@@ -147,6 +194,8 @@ extension JSParser {
         /// How many names and hoisted functions there were before the block.
         let firstName: Int
         let firstHoisted: Int
+        /// How many names checked functions had mentioned before the block.
+        let firstMention: Int
         /// The declarations of the tree, if the parser builds one.
         var declarations: JSDeclarations?
         /// Whether a statement of the block itself declares a resource.
@@ -200,6 +249,8 @@ extension JSParser {
         /// The number of the outermost block of the function.
         var firstBlock = 0
         var firstName = 0
+        /// How many names checked functions had mentioned before this one.
+        var firstMention = 0
 
         init(strict: Bool, isFunction: Bool, depth: Int = 0) {
             self.strict = strict
@@ -238,6 +289,7 @@ extension JSParser {
                 catchIsSimple: catchIsSimple,
                 firstName: blockNames.count,
                 firstHoisted: state.hoisted.count,
+                firstMention: checked.mentions.count,
                 declarations: isBuilding ? JSDeclarations() : nil
             )
         )
@@ -250,14 +302,22 @@ extension JSParser {
     @discardableResult
     func endBlock() -> JSDeclarations? {
         let block = blocks.removeLast()
-        blockNames.endScope(from: block.firstName) { $0.passedOn(isFunctionTop: block.isFunctionTop) }
+        if !isBuilding, checked.mentions.count > block.firstMention {
+            for entry in blockNames.entries[block.firstName...]
+            where entry.uses.isDeclared(isFunctionTop: block.isFunctionTop) {
+                mentions.resolve(entry.name, from: block.firstMention, at: state.depth, in: checked)
+            }
+        }
+        blockNames.endScope(from: block.firstName) {
+            block.isFunctionTop ? [] : $0.intersection(.variable)
+        }
         return block.declarations
     }
 
     /// Notes that an expression mentions a name, which can come from outside of a checked function.
     @inline(__always)
     func mention(_ name: JSName) {
-        if !isBuilding { blockNames.declare(name, as: .mentioned, in: blocks.count - 1) }
+        if !isBuilding { mentions.add(name, from: state.firstMention, at: state.depth, in: checked) }
     }
 
     /// Whether only one block of the function or program is open.
@@ -285,16 +345,32 @@ extension JSParser {
         return endBlock()
     }
 
-    /// The sizes of the stacks of scopes.
-    var openScopes: (blocks: Int, blockNames: Int, functionNames: Int) {
-        (blocks.count, blockNames.count, functionNames.count)
+    /// The sizes of the stacks of scopes and of what checked functions left.
+    struct OpenScopes {
+        let blocks: Int
+        let blockNames: Int
+        let functionNames: Int
+        let mentions: Int
+        let functions: Int
     }
 
-    /// Drops the scopes that an attempt left open when it failed.
-    func closeScopes(to sizes: (blocks: Int, blockNames: Int, functionNames: Int)) {
+    var openScopes: OpenScopes {
+        OpenScopes(
+            blocks: blocks.count,
+            blockNames: blockNames.count,
+            functionNames: functionNames.count,
+            mentions: checked.mentions.count,
+            functions: checked.functions.count
+        )
+    }
+
+    /// Drops the scopes that an attempt left open when it failed, and the functions that it checked.
+    func closeScopes(to sizes: OpenScopes) {
         blocks.removeLast(blocks.count - sizes.blocks)
         blockNames.removeScopes(from: sizes.blockNames)
         functionNames.removeScopes(from: sizes.functionNames)
+        mentions.remove(from: sizes.mentions, in: checked)
+        checked.functions.removeSubrange(sizes.functions...)
     }
 
     // MARK: Declarations
@@ -333,7 +409,7 @@ extension JSParser {
     func declareLexical(_ name: JSName, isConstant: Bool) throws {
         guard name != .let else { throw JSSyntaxFailure("'let' cannot be a lexically bound name") }
         let number = blocks.count - 1
-        guard blockNames.uses(of: name, in: number).isSubset(of: .mentioned),
+        guard blockNames.uses(of: name, in: number).isEmpty,
             !blocks[number].isFunctionTop
                 || !functionNames.uses(of: name, in: state.depth).contains(.parameter)
         else { throw alreadyDeclared(name) }

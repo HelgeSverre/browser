@@ -49,10 +49,10 @@ final class JSLexer {
     /// discarded.
     private(set) var failure: (any Error)?
 
-    init(_ source: JSSourceText, isModule: Bool = false) {
+    init(_ source: JSSourceText, names: JSNameTable = JSNameTable(), isModule: Bool = false) {
         self.source = source
+        self.names = names
         self.isModule = isModule
-        names = source.names
         bytes = source.bytes
         end = source.count
     }

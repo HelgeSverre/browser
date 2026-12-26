@@ -189,6 +189,8 @@ final class JSInterpreter {
     /// The string that a script indexes repeatedly.
     var codeUnits = JSCodeUnitCache()
     let argumentLists = JSArgumentLists()
+    /// Empty tables of the last parser that built a function, for the next one.
+    var spareParserScopes = JSParser.Scopes()
     /// Initial `%ArrayIteratorPrototype%.next`, used to guard fast array destructuring.
     var initialArrayIteratorNext: JSObject?
     var generatorPrototypeObject = JSObject(prototype: nil)
@@ -438,13 +440,13 @@ final class JSInterpreter {
         guard source.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
         }
-        let text = JSSourceText(source, isModule: goal == .module)
+        let text = JSCheckedSource(JSSourceText(source), isModule: goal == .module)
         let locations = sourceName.map {
-            JSParseLocations(sourceStart ?? JSSourcePosition(address: $0), source: text)
+            JSParseLocations(sourceStart ?? JSSourcePosition(address: $0), source: text.text)
         }
         do {
             let parser = JSParser(
-                lexer: JSLexer(text, isModule: goal == .module),
+                text,
                 maximumTokens: limits.maximumTokens,
                 strict: strict,
                 goal: goal,

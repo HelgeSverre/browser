@@ -611,14 +611,14 @@ extension JSParser {
                 replaceCurrent(literal)
                 advance()
                 let offset = token.range.lowerBound
-                if let expression = lexer.source.regularExpressions[offset] {
-                    if isBuilding { lexer.source.regularExpressions[offset] = nil }
+                if let expression = checked.regularExpressions[offset] {
+                    if isBuilding { checked.regularExpressions[offset] = nil }
                     return operand(.regExp(expression))
                 }
                 let source = JSString(pattern)
                 let program = try JSInterpreter.compileRegExp(source, flags)
                 let expression = JSRegExpState(source: source, program: program)
-                if !isBuilding { lexer.source.regularExpressions[offset] = expression }
+                if !isBuilding { checked.regularExpressions[offset] = expression }
                 return operand(.regExp(expression))
             } catch var failure as JSSyntaxFailure {
                 failure.sourceOffset = token.range.lowerBound

@@ -73,6 +73,8 @@ final class JSParser {
     }
 
     private(set) var lexer: JSLexer
+    /// The source of the lexer with what the parser learned from the functions that it checked.
+    private(set) var checked: JSCheckedSource
     let names: JSNameTable
     private let maximumTokens: Int
     var sourcePositions: JSParseLocations?
@@ -89,8 +91,16 @@ final class JSParser {
     var immediateOffset = -1
     var state: FunctionState
     var blocks: [Block] = []
-    var blockNames = JSDeclaredNames<BlockUse>()
-    var functionNames = JSDeclaredNames<FunctionUse>()
+    var scopes = Scopes()
+    var blockNames: JSDeclaredNames<BlockUse> {
+        @inline(__always) _read { yield scopes.blocks }
+        @inline(__always) _modify { yield &scopes.blocks }
+    }
+    var functionNames: JSDeclaredNames<FunctionUse> {
+        @inline(__always) _read { yield scopes.functions }
+        @inline(__always) _modify { yield &scopes.functions }
+    }
+    var mentions = JSOpenMentions()
     private let stackLimit: NativeStackLimit
     /// Where the last expression in parentheses starts, and how many tokens end with it.
     var lastParenthesized = (start: -1, end: -1)
@@ -130,7 +140,7 @@ final class JSParser {
     }
 
     init(
-        lexer: JSLexer,
+        _ source: JSCheckedSource,
         maximumTokens: Int,
         strict: Bool = false,
         goal: Goal = .script,
@@ -138,8 +148,9 @@ final class JSParser {
         context: EvalContext? = nil
     ) {
         self.stackLimit = NativeStackLimit()
-        self.lexer = lexer
-        self.names = lexer.names
+        self.checked = source
+        self.lexer = JSLexer(source.text, names: source.names, isModule: goal == .module)
+        self.names = source.names
         self.maximumTokens = maximumTokens
         self.goal = goal
         if let context {
@@ -154,7 +165,7 @@ final class JSParser {
         self.state.allowsSuperCall = context.allowsSuperCall
         self.state.allowsNewTarget = context.allowsNewTarget
         self.state.forbidsArguments = context.forbidsArguments
-        self.privateNames = PrivateNames(lexer.names)
+        self.privateNames = PrivateNames(source.names)
         self.privateNames.outer = context.privateNames
     }
 
@@ -169,7 +180,8 @@ final class JSParser {
         let source = function.source
         let summary = function.summary
         stackLimit = NativeStackLimit()
-        lexer = JSLexer(source, isModule: source.isModule)
+        checked = source
+        lexer = JSLexer(source.text, names: source.names, isModule: source.isModule)
         lexer.seek(to: summary.start)
         names = source.names
         maximumTokens = .max
@@ -184,16 +196,6 @@ final class JSParser {
         state.allowsNewTarget = true
         privateNames = PrivateNames(source.names)
         privateNames.areChecked = true
-        if let scopes = source.spareScopes {
-            source.spareScopes = nil
-            blockNames = scopes.blocks
-            functionNames = scopes.functions
-        }
-    }
-
-    /// Leaves the tables of scopes for the next function of the source.
-    func returnScopes() {
-        lexer.source.spareScopes = Scopes(blocks: blockNames, functions: functionNames)
     }
 
     /// Parses a script, a module or the source given to `eval`.
@@ -275,7 +277,7 @@ final class JSParser {
         var context = EvalContext()
         context.dynamicImportReferrer = referrer
         let parser = JSParser(
-            lexer: JSLexer(JSSourceText(head)),
+            JSCheckedSource(JSSourceText(head)),
             maximumTokens: limits.maximumTokens,
             context: context
         )
@@ -436,7 +438,9 @@ final class JSParser {
 
     /// Goes on with another source at the end of this one.
     func continueParsing(in source: String) {
-        lexer = JSLexer(JSSourceText(source, names: names))
+        checked = JSCheckedSource(JSSourceText(source), names: names)
+        mentions = JSOpenMentions()
+        lexer = JSLexer(checked.text, names: names)
         lookahead = Lookahead()
         deferredErrors.removeAll()
         nonArrowStarts.removeAll()

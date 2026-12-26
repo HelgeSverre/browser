@@ -1,4 +1,4 @@
-/// The UTF-8 of one source, which its functions keep for their own text and for parsing them later.
+/// The UTF-8 of one source, which its functions keep for their own text.
 ///
 /// Offsets into a source count bytes. Zero bytes follow the text, so that code may read a few bytes past
 /// any offset without a check.
@@ -7,23 +7,8 @@ final class JSSourceText {
 
     let bytes: UnsafePointer<UInt8>
     let count: Int
-    let names: JSNameTable
-    let isModule: Bool
 
-    /// What the parser learned from functions whose trees it did not build, in the order of the source.
-    var functions: [JSFunctionSummary] = []
-    /// The names that those functions use without declaring them.
-    var freeNames: [JSName] = []
-    /// The regular expressions of functions that have been checked, by their offsets.
-    var regularExpressions: [Int: JSRegExpState] = [:]
-    /// Finds the positions that trees of the source hold. Nil when nothing needs them.
-    var locations: JSParseLocations?
-    /// Empty tables of a parser that is done, for the next one.
-    var spareScopes: JSParser.Scopes?
-
-    init(_ text: String, isModule: Bool = false, names: JSNameTable = JSNameTable()) {
-        self.isModule = isModule
-        self.names = names
+    init(_ text: String) {
         var text = text
         (bytes, count) = text.withUTF8 { source in
             let copy = UnsafeMutablePointer<UInt8>.allocate(capacity: source.count + Self.padding)
@@ -132,99 +117,181 @@ final class JSNameTable {
         }
     }
 
-    private struct Storage {
-        var texts: [String] = []
-        /// The same texts as the engine keeps them, once something has asked for them.
-        var strings: [JSString?] = []
-        var keys: [Key] = []
-        /// The number of a name plus one, at the place that its hash gives or behind it.
-        var slots = [UInt32](repeating: 0, count: 256)
+    private struct Name {
+        let key: Key
+        let text: String
     }
 
-    /// A table with nothing but the keywords and the known names.
-    private static let known: Storage = {
-        let table = JSNameTable(Storage())
-        for kind in JSTokenKind.keywords { _ = table.intern(kind.spelling) }
-        for name in JSKnownName.allCases {
-            let interned = table.intern(String(describing: name))
-            assert(interned == name)
+    /// The names that only this table has. Their numbers start behind the known ones. The lexer looks up
+    /// every name of a source, so names and slots lie in memory that needs no reference counting.
+    private var own = UnsafeMutableBufferPointer<Name>(start: nil, count: 0)
+    private var ownCount = 0
+    /// The same names as the engine keeps them, once something has asked for them.
+    private var strings: [JSString?] = []
+    /// The index of an own name plus one, at the place that its hash gives or behind it. Empty as long as
+    /// there are so few names that a search finds them as fast. Many sources are one short function.
+    private var slots = UnsafeMutableBufferPointer<UInt32>(start: nil, count: 0)
+    private let known = JSNameTable.known
+
+    /// The keywords and the known names, which all tables share and none changes. It is never freed.
+    private struct Known {
+        static let mask = 255
+        /// The names by number. Finding a name reads only keys, which needs no reference counting.
+        let names: UnsafePointer<Name>
+        let strings: UnsafePointer<JSString>
+        /// The number of a name plus one, at the place that its hash gives or behind it.
+        let slots: UnsafePointer<UInt32>
+
+        init() {
+            let texts =
+                JSTokenKind.keywords.map(\.spelling) + JSKnownName.allCases.map { String(describing: $0) }
+            assert(texts.count == JSNameTable.knownCount && texts.count * 2 <= Self.mask)
+            let names = UnsafeMutablePointer<Name>.allocate(capacity: texts.count)
+            let strings = UnsafeMutablePointer<JSString>.allocate(capacity: texts.count)
+            let slots = UnsafeMutablePointer<UInt32>.allocate(capacity: Self.mask + 1)
+            slots.initialize(repeating: 0, count: Self.mask + 1)
+            for (number, text) in texts.enumerated() {
+                let key = JSNameTable.withPadding(text) { Key($0, count: $1) }
+                (names + number).initialize(to: Name(key: key, text: text))
+                (strings + number).initialize(to: JSString(text))
+                JSNameTable.place(number, hash: key.hash, in: slots, mask: Self.mask)
+            }
+            self.names = UnsafePointer(names)
+            self.strings = UnsafePointer(strings)
+            self.slots = UnsafePointer(slots)
         }
-        return table.storage
-    }()
+    }
 
-    private var storage: Storage
+    nonisolated(unsafe) private static let known = Known()
+    @inline(__always)
+    private static var knownCount: Int { Int(JSKnownName.__proto__.rawValue) + 1 }
 
-    private init(_ storage: Storage) { self.storage = storage }
-    convenience init() { self.init(Self.known) }
+    deinit {
+        UnsafeMutableBufferPointer(rebasing: own[..<ownCount]).deinitialize()
+        own.deallocate()
+        slots.deallocate()
+    }
 
     /// How many names the table has.
-    var count: Int { storage.texts.count }
+    var count: Int { Self.knownCount + ownCount }
 
-    subscript(name: JSName) -> String { storage.texts[Int(name.number)] }
+    subscript(name: JSName) -> String {
+        let index = Int(name.number) - Self.knownCount
+        return index < 0 ? known.names[Int(name.number)].text : own[index].text
+    }
 
     func string(_ name: JSName) -> JSString {
-        let number = Int(name.number)
-        while storage.strings.count <= number { storage.strings.append(nil) }
-        if let string = storage.strings[number] { return string }
-        let string = JSString(storage.texts[number])
-        storage.strings[number] = string
+        let index = Int(name.number) - Self.knownCount
+        if index < 0 { return known.strings[Int(name.number)] }
+        while strings.count <= index { strings.append(nil) }
+        if let string = strings[index] { return string }
+        let string = JSString(own[index].text)
+        strings[index] = string
         return string
     }
 
     /// The key of a short ASCII name in the engine's own maps.
     func packed(_ name: JSName) -> PackedASCII? {
-        let key = storage.keys[Int(name.number)]
+        let index = Int(name.number) - Self.knownCount
+        let key = index < 0 ? known.names[Int(name.number)].key : own[index].key
         guard key.isShort, key.isASCII else { return nil }
         return PackedASCII(word0: key.word0, word1: key.word1, length: UInt8(key.count), state: 1)
     }
 
     func intern(_ text: String) -> JSName {
-        var bytes = Array(text.utf8)
-        let count = bytes.count
-        bytes.append(contentsOf: repeatElement(0, count: 16))
-        return bytes.withUnsafeBufferPointer { intern($0.baseAddress!, count: count) }
+        Self.withPadding(text) { intern($0, count: $1) }
     }
 
     /// The name with the UTF-8 at `bytes`, which has at least 16 readable bytes.
     func intern(_ bytes: UnsafePointer<UInt8>, count: Int) -> JSName {
         let key = Key(bytes, count: count)
-        let mask = storage.slots.count - 1
-        var slot = key.hash & mask
-        while true {
-            let entry = storage.slots[slot]
-            if entry == 0 { break }
-            let number = Int(entry) - 1
-            if storage.keys[number] == key, key.isShort || matches(number, bytes) {
-                return JSName(number: entry - 1)
+        let hash = key.hash
+        if let index = Self.find(key, hash, bytes, in: known.names, slots: known.slots, mask: Known.mask) {
+            return JSName(number: UInt32(index))
+        }
+        var found: Int?
+        if let first = own.baseAddress {
+            if let places = slots.baseAddress {
+                found = Self.find(key, hash, bytes, in: first, slots: places, mask: slots.count - 1)
+            } else {
+                found = (0..<ownCount).first { Self.isName(first + $0, key, bytes) }
             }
+        }
+        return JSName(number: UInt32(Self.knownCount + (found ?? append(key, hash, bytes))))
+    }
+
+    private func append(_ key: Key, _ hash: Int, _ bytes: UnsafePointer<UInt8>) -> Int {
+        if ownCount == own.count {
+            let larger = UnsafeMutableBufferPointer<Name>.allocate(capacity: max(2, ownCount * 2))
+            _ = larger.moveInitialize(fromContentsOf: own)
+            own.deallocate()
+            own = larger
+        }
+        let text = String(decoding: UnsafeBufferPointer(start: bytes, count: key.count), as: UTF8.self)
+        own.initializeElement(at: ownCount, to: Name(key: key, text: text))
+        ownCount += 1
+        if ownCount > 8, ownCount * 2 > slots.count {
+            let count = max(64, slots.count * 4)
+            slots.deallocate()
+            slots = .allocate(capacity: count)
+            slots.initialize(repeating: 0)
+            for index in 0..<ownCount { place(index, hash: own[index].key.hash) }
+        } else if !slots.isEmpty {
+            place(ownCount - 1, hash: hash)
+        }
+        return ownCount - 1
+    }
+
+    private func place(_ index: Int, hash: Int) {
+        Self.place(index, hash: hash, in: slots.baseAddress!, mask: slots.count - 1)
+    }
+
+    /// The index of the name with a key and the UTF-8 at `bytes`, if it is there.
+    @inline(__always)
+    private static func find(
+        _ key: Key,
+        _ hash: Int,
+        _ bytes: UnsafePointer<UInt8>,
+        in names: UnsafePointer<Name>,
+        slots: UnsafePointer<UInt32>,
+        mask: Int
+    ) -> Int? {
+        var slot = hash & mask
+        while slots[slot] != 0 {
+            let index = Int(slots[slot]) - 1
+            if isName(names + index, key, bytes) { return index }
             slot = (slot + 1) & mask
         }
-        let number = storage.texts.count
-        storage.texts.append(String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self))
-        storage.keys.append(key)
-        storage.slots[slot] = UInt32(number + 1)
-        if storage.texts.count * 2 > storage.slots.count { grow() }
-        return JSName(number: UInt32(number))
+        return nil
+    }
+
+    @inline(__always)
+    private static func isName(_ name: UnsafePointer<Name>, _ key: Key, _ bytes: UnsafePointer<UInt8>) -> Bool
+    {
+        name.pointee.key == key && (key.isShort || hasText(name, bytes))
     }
 
     /// Whether the text of a name is `bytes`, for a length that is already known to be the same.
-    private func matches(_ number: Int, _ bytes: UnsafePointer<UInt8>) -> Bool {
-        var index = 0
-        for byte in storage.texts[number].utf8 {
-            guard byte == bytes[index] else { return false }
-            index += 1
-        }
-        return true
+    private static func hasText(_ name: UnsafePointer<Name>, _ bytes: UnsafePointer<UInt8>) -> Bool {
+        name.pointee.text.utf8.elementsEqual(
+            UnsafeBufferPointer(start: bytes, count: name.pointee.key.count)
+        )
     }
 
-    private func grow() {
-        var slots = [UInt32](repeating: 0, count: storage.slots.count * 4)
-        let mask = slots.count - 1
-        for (number, key) in storage.keys.enumerated() {
-            var slot = key.hash & mask
-            while slots[slot] != 0 { slot = (slot + 1) & mask }
-            slots[slot] = UInt32(number + 1)
-        }
-        storage.slots = slots
+    private static func place(_ index: Int, hash: Int, in slots: UnsafeMutablePointer<UInt32>, mask: Int) {
+        var slot = hash & mask
+        while slots[slot] != 0 { slot = (slot + 1) & mask }
+        slots[slot] = UInt32(index + 1)
+    }
+
+    /// Calls `body` with the UTF-8 of a text, behind which it can read further bytes, and its length.
+    private static func withPadding<Result>(
+        _ text: String,
+        _ body: (UnsafePointer<UInt8>, Int) -> Result
+    ) -> Result {
+        var bytes = Array(text.utf8)
+        let count = bytes.count
+        bytes.append(contentsOf: repeatElement(0, count: 16))
+        return bytes.withUnsafeBufferPointer { body($0.baseAddress!, count) }
     }
 }

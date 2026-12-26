@@ -474,7 +474,8 @@ extension JSParser {
                 isGenerator: isGenerator
             )
             if let name { try declareFunction(node, name: name, isPlain: true) }
-            guard let node, let declarations = endBlock() else { return .empty }
+            let declarations = endBlock()
+            guard let node, let declarations else { return .empty }
             return .block(JSBlockNode(statements: [.function(node)], declarations: declarations))
         case .body: throw JSSyntaxFailure("a function declaration cannot be a statement body")
         }

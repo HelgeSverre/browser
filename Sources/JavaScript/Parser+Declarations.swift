@@ -68,16 +68,16 @@ extension JSParser {
             inner.allowsYield = isGenerator
             guard consume(.leftBrace) else { throw JSSyntaxFailure("expected function body") }
             try finish(isBuilding ? node : nil, name: name)
-            if let summary { endSummary(summary, isArrow: false) }
+            if let summary {
+                endSummary(summary, isArrow: false, ownName: bindsOwnName ? name : nil)
+                outer.isOpen = outer.isOpen || inner.flags.contains(.isOpen)
+            }
             if let parameterCount, inner.parameterCount != parameterCount || inner.hasRestParameter {
                 throw JSSyntaxFailure("wrong number of accessor parameters")
             }
             return summary
         }
-        if let summary {
-            if let node { note(summary, in: node) }
-            mentionNames(ofSummary: summary, except: bindsOwnName ? name : nil)
-        }
+        if let node, let summary { note(summary, in: node) }
         if let node, let start { node.source = source(from: start) }
         return node
     }
@@ -360,6 +360,7 @@ extension JSParser {
             inner.allowsNewTarget = true
             inner.forbidsArguments = true
             inner.isStaticBlock = isStaticBlock
+            inner.firstMention = checked.mentions.count
             state = inner
             defer { state = outer }
             beginBody()
@@ -402,9 +403,6 @@ extension JSParser {
         let errors = deferredErrors.count
         let uses = privateNames.frames.last?.used.count
         let scopes = openScopes
-        let source = lexer.source
-        let functions = source.functions.count
-        let freeNames = source.freeNames.count
         advance()
         do {
             try formalParameters(of: node)
@@ -414,8 +412,6 @@ extension JSParser {
         }
         goBack(to: start)
         closeScopes(to: scopes)
-        source.functions.removeSubrange(functions...)
-        source.freeNames.removeSubrange(freeNames...)
         nonArrowStarts.insert(candidate)
         lastParenthesized = previousGroup
         deferredErrors.removeSubrange(errors...)
@@ -447,8 +443,8 @@ extension JSParser {
             return nil
         }
         let runsAtOnce = start.offset == immediateOffset
-        let checked = checkedFunction()
-        if case .build = purpose, checked == nil {
+        let summarized = checkedFunction()
+        if case .build = purpose, summarized == nil {
             goBack(to: start)
             return nil
         }
@@ -456,12 +452,12 @@ extension JSParser {
         node?.isArrow = true
         node?.dynamicImportReferrer = sourceReferrer
         node?.isAsync = isAsync
-        if let node, let checked {
+        if let node, let summarized {
             if runsAtOnce {
-                purpose = .build(nextFunction: checked + 1)
+                purpose = .build(nextFunction: summarized + 1)
             } else {
-                skip(node, summary: checked)
-                state.noteArrow(lexer.source.functions[checked].flags)
+                skip(node, summary: summarized)
+                state.noteArrow(checked.functions[summarized].flags)
                 node.source = source(from: start.offset)
                 return operand(function: node)
             }
@@ -489,11 +485,14 @@ extension JSParser {
             guard try arrowFunction(isBuilding ? node : nil, isAsync: isAsync, allowIn: allowIn) else {
                 if let summary {
                     endBlock()
-                    lexer.source.functions.removeSubrange(summary...)
+                    checked.functions.removeSubrange(summary...)
                 }
                 return false
             }
-            if let summary { endSummary(summary, isArrow: true, allowIn: allowIn) }
+            if let summary {
+                endSummary(summary, isArrow: true, allowIn: allowIn)
+                outer.isOpen = outer.isOpen || inner.flags.contains(.isOpen)
+            }
             outer.noteArrow(inner.flags)
             return true
         }
@@ -501,10 +500,7 @@ extension JSParser {
             goBack(to: start)
             return nil
         }
-        if let summary {
-            if let node { note(summary, in: node) }
-            mentionNames(ofSummary: summary)
-        }
+        if let node, let summary { note(summary, in: node) }
         node?.source = source(from: start.offset)
         return operand(function: node)
     }

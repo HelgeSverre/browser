@@ -22,7 +22,8 @@ struct UnparsedFunctionTests {
             "class A { x = arguments }", "try {}", "switch (a) { case 1: using b = c }",
             "delete a?.#b", "const a", "for (const [a];;) ;", "(a, a) => 1", "async () => { (await) => 1 }",
             "function* g() { function yield() {} yield => 1 }", "({ get a(b) {} })", "({ set a(...b) {} })",
-            "import.meta", "let let = 1",
+            "import.meta", "let let = 1", "let a; if (b) function c() {} let a",
+            "if (a) function b() {} else function c() {} let d; { var d }",
         ]
     )
     func earlyErrors(_ body: String) throws {
@@ -127,6 +128,20 @@ struct UnparsedFunctionTests {
             ("function f() { return class A { static n() { return () => A.name } } } f().n()()", "A"),
             ("function f(o) { with (o) { return () => a } } f({ a: 2 })()", "2"),
             (
+                "function f() { if (0) function a() {} else function b() {} } function g() { return 1 } typeof f + g()",
+                "function1"
+            ),
+            ("function f() { if (1) function a() {} let a = 2; return a } f()", "2"),
+            ("function f() { let a = 3; return () => { if (0) function b() {} return a } } f()()", "3"),
+            ("function f(a) { return () => { { let a = 1 } return a } } f(4)()", "4"),
+            ("function f(a) { return () => { a; { let a = 1; return () => a } } } f(4)()()", "1"),
+            ("function f(a) { return (b = a) => { var a = 1; return b + a } } f(4)()", "5"),
+            ("function f(a) { return () => { (a, b); (a, 1); return (() => a)() } } var b = 0; f(4)()", "4"),
+            (
+                "function f(a) { return [function a() { return typeof a }, a] } let [g, h] = f(4); g() + h",
+                "function4"
+            ),
+            (
                 "function f() { return { a: () => ({ b } = { b: 3 }), c: () => b }; var b } let o = f(); o.a(); o.c()",
                 "3"
             ),
@@ -134,6 +149,41 @@ struct UnparsedFunctionTests {
     )
     func names(_ source: String, _ result: String) throws {
         #expect(try evaluate(source) == result)
+    }
+
+    @Test(
+        "an export needs a declaration and not only a function that mentions the name",
+        arguments: [
+            "function f() { return a }", "let b = () => a", "class B { c() { a } }", "{ let a; (() => a) }",
+        ]
+    )
+    func undeclaredExports(_ source: String) throws {
+        func parse(_ source: String) throws {
+            _ = try JSContext().parseModule(source, sourceName: "test", importMeta: JSObject())
+        }
+        #expect(throws: (any Error).self) { try parse("export { a }; \(source)") }
+        try parse("export { a }; \(source); var a")
+    }
+
+    @Test("each function keeps its own names and not those of the functions inside, until it has its tree")
+    func retainedNames() throws {
+        let depth = 20
+        let context = JSContext()
+        let program = try context.interpreter.parse(
+            (0..<depth).map { "function f\($0)() { a\($0); b\($0); a\($0); " }.joined()
+                + String(repeating: "}", count: depth) + "f0"
+        )
+        let node = try #require(program.declarations.functions.first)
+        weak var source: JSCheckedSource?
+        do {
+            let function = try #require(node.unparsed)
+            #expect(function.source.mentions.count == 2 * depth)
+            #expect(function.names.free.count == 2 * depth)
+            source = function.source
+        }
+        #expect(source != nil)
+        node.unparsed = nil
+        #expect(source == nil)
     }
 
     @Test("a strict function in sloppy code is strict before and after its first call")
