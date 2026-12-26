@@ -84,6 +84,12 @@ enum WebGlobals {
             isWindow: isWindow,
             permissions: permissions
         )
+        ScriptSpeechSynthesis.install(
+            in: context,
+            events: events,
+            timers: timers,
+            isWindow: isWindow
+        )
         ImageBitmap.install(in: context)
         timers.install(in: context)
         return SharedSubsystems(
