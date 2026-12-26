@@ -1,11 +1,42 @@
 import CSS
 import CoreGraphics
+import DOM
+import HTML
 import Testing
 
 @testable import Layout
 
 @Suite("Style Keywords and Anchor Overrides")
 struct StyleKeywordsTests {
+    @Test("Box.blockifyDisplay preserves unrecognized display strings and updates computed flags")
+    func blockifyDisplayPreservesUnknown() {
+        let doc = HTMLParser.parse("<div id=a></div><div id=b></div>")
+        let layout = LayoutEngine(
+            doc,
+            css: "#a { display: inline-flex; } #b { display: inline; }",
+            viewport: CGSize(width: 200, height: 100),
+            images: [:],
+            fonts: [:]
+        )
+        var found: [String: Box] = [:]
+        func visit(_ box: Box) {
+            if let id = box.node["id"] { found[id] = box }
+            box.children.forEach(visit)
+        }
+        visit(layout.root)
+        let boxA = found["a"]!
+        let boxB = found["b"]!
+        #expect(boxA.display == "inline-flex")
+        #expect(boxA.isFlex)
+        boxA.blockifyDisplay()
+        #expect(boxA.display == "flex")
+        #expect(boxA.isFlex)
+
+        boxB.display = "run-in"
+        #expect(boxB.displayKind == .other)
+        boxB.blockifyDisplay()
+        #expect(boxB.display == "run-in")
+    }
     @Test("Display parsing, normalization, and classification")
     func displayParsingAndClassification() {
         #expect(Display(nil) == .inline)

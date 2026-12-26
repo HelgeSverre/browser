@@ -1293,7 +1293,12 @@ final class Box {
         return lengths.resolve(value, basis: basis)?.layoutUnit()
     }
     func value(_ key: String, _ basis: Double, overrides: AnchorLayoutOverride? = nil) -> Double? {
-        let raw = overrides.map { $0.value(for: key, in: style) } ?? style[key]
+        let raw: String? =
+            if let overrides {
+                overrides.value(for: key, in: style)
+            } else {
+                style[key]
+            }
         guard let raw, !raw.isEmpty else { return nil }
         return length(raw, basis)
     }
@@ -3295,7 +3300,13 @@ final class Engine {
         let specifiedWidth = forcedWidth ?? preferred ?? definiteWidth
         var transferredWidth: Double?
         if specifiedWidth == nil, let specifiedHeight, let ratio {
-            transferredWidth = self.width(of: box, through: ratio, height: specifiedHeight, in: width)
+            transferredWidth = self.width(
+                of: box,
+                through: ratio,
+                height: specifiedHeight,
+                in: width,
+                overrides: overrides
+            )
         }
         lazy var fittedWidth = shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)
         var outer: Double
@@ -3303,7 +3314,7 @@ final class Engine {
             outer = resolved
         } else if box.isTable {
             outer = fittedTableWidth(of: box, available: available)
-        } else if let filled = box.widthFromRatio(filling: available, height: height) {
+        } else if let filled = box.widthFromRatio(filling: available, height: height, overrides: overrides) {
             outer = filled
         } else if fitContentWidth {
             outer = fittedWidth
@@ -3339,22 +3350,14 @@ final class Engine {
                     forLimit: true
                 )
             }
-            if overrides != nil {
-                outer = box.clampWidth(
-                    outer,
-                    in: width,
-                    defaultMax: keywordMax ?? .infinity,
-                    overrides: overrides
-                )
-            } else {
-                outer = box.clampWidth(
-                    outer,
-                    through: definiteWidth == nil ? ratio : nil,
-                    in: width,
-                    height: height,
-                    defaultMax: keywordMax ?? .infinity
-                )
-            }
+            outer = box.clampWidth(
+                outer,
+                through: definiteWidth == nil ? ratio : nil,
+                in: width,
+                height: height,
+                defaultMax: keywordMax ?? .infinity,
+                overrides: overrides
+            )
             if let keywordMin { outer = max(outer, keywordMin) }
         }
         if box.isTable { outer = max(outer, minimumTableWidth(of: box, width: available)) }
@@ -3636,7 +3639,9 @@ final class Engine {
     ) -> BoxAlignment {
         let raw = overrides?.string(for: property, in: child.style) ?? child[property]
         let alignment = BoxAlignment(raw)
-        if alignment.position.isEmpty || alignment.kind == .auto {
+        if alignment.position.isEmpty
+            || (!alignment.isSafe && !alignment.isUnsafe && alignment.kind == .auto)
+        {
             return BoxAlignment("normal")
         }
         return alignment

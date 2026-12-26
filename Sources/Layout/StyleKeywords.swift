@@ -981,7 +981,11 @@ extension Box {
     }
 
     func blockifyDisplay() {
-        displayKind = displayKind.blockified
+        let current = displayKind
+        let blockified = current.blockified
+        if blockified != current {
+            displayKind = blockified
+        }
     }
 
     var directionKind: TextDirection { style.directionKind }
