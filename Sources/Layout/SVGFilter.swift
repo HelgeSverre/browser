@@ -377,6 +377,52 @@ func svgFilterGraph(
                 )
             )
 
+        case "fediffuselighting":
+            let surfaceScale = parseSVGNumber(svgAttribute(child, "surfaceScale")) ?? 1
+            let diffuseConstant = max(0, parseSVGNumber(svgAttribute(child, "diffuseConstant")) ?? 1)
+            let lightingColor = resolveFilterColor(
+                child,
+                property: "lighting-color",
+                fallback: Color(1, 1, 1, 1),
+                style: childStyle,
+                currentColor: currentColor
+            )
+            primitives.append(
+                .diffuseLighting(
+                    input: parseFilterInput(svgAttribute(child, "in")),
+                    surfaceScale: surfaceScale,
+                    diffuseConstant: diffuseConstant,
+                    lightingColor: lightingColor,
+                    light: parseLightSource(child),
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
+        case "fespecularlighting":
+            let surfaceScale = parseSVGNumber(svgAttribute(child, "surfaceScale")) ?? 1
+            let specularConstant = max(0, parseSVGNumber(svgAttribute(child, "specularConstant")) ?? 1)
+            let specularExponent = max(0, parseSVGNumber(svgAttribute(child, "specularExponent")) ?? 1)
+            let lightingColor = resolveFilterColor(
+                child,
+                property: "lighting-color",
+                fallback: Color(1, 1, 1, 1),
+                style: childStyle,
+                currentColor: currentColor
+            )
+            primitives.append(
+                .specularLighting(
+                    input: parseFilterInput(svgAttribute(child, "in")),
+                    surfaceScale: surfaceScale,
+                    specularConstant: specularConstant,
+                    specularExponent: specularExponent,
+                    lightingColor: lightingColor,
+                    light: parseLightSource(child),
+                    subregion: subregion,
+                    result: result
+                )
+            )
+
         default:
             continue
         }
@@ -529,16 +575,32 @@ private func inlineStyleValue(_ element: Node, property: String) -> String? {
     return matched
 }
 
-private func resolveFloodColor(_ element: Node, style: ComputedStyle?, currentColor: Color) -> Color {
+private func resolveFilterColor(
+    _ element: Node,
+    property: String,
+    fallback: Color,
+    style: ComputedStyle?,
+    currentColor: Color
+) -> Color {
     let rawColor =
-        style?["flood-color"]
-        ?? inlineStyleValue(element, property: "flood-color")
-        ?? svgAttribute(element, "flood-color")
+        style?[property]
+        ?? inlineStyleValue(element, property: property)
+        ?? svgAttribute(element, property)
+    return rawColor.flatMap { parseColor($0, currentColor: currentColor) } ?? fallback
+}
+
+private func resolveFloodColor(_ element: Node, style: ComputedStyle?, currentColor: Color) -> Color {
     let rawOpacity =
         style?["flood-opacity"]
         ?? inlineStyleValue(element, property: "flood-opacity")
         ?? svgAttribute(element, "flood-opacity")
-    var color = rawColor.flatMap { parseColor($0, currentColor: currentColor) } ?? Color(0, 0, 0, 1)
+    var color = resolveFilterColor(
+        element,
+        property: "flood-color",
+        fallback: Color(0, 0, 0, 1),
+        style: style,
+        currentColor: currentColor
+    )
     if let rawOpacity {
         let trimmed = rawOpacity.trimmingCharacters(in: .whitespacesAndNewlines)
         let alpha: Double?
@@ -552,6 +614,38 @@ private func resolveFloodColor(_ element: Node, style: ComputedStyle?, currentCo
         }
     }
     return color
+}
+
+private func parseLightSource(_ element: Node) -> SVGFilterGraph.LightSource? {
+    for child in element.children where child.isElement {
+        switch child.tag.lowercased() {
+        case "fedistantlight":
+            return .distant(
+                azimuth: parseSVGNumber(svgAttribute(child, "azimuth")) ?? 0,
+                elevation: parseSVGNumber(svgAttribute(child, "elevation")) ?? 0
+            )
+        case "fepointlight":
+            return .point(
+                x: parseSVGNumber(svgAttribute(child, "x")) ?? 0,
+                y: parseSVGNumber(svgAttribute(child, "y")) ?? 0,
+                z: parseSVGNumber(svgAttribute(child, "z")) ?? 0
+            )
+        case "fespotlight":
+            return .spot(
+                x: parseSVGNumber(svgAttribute(child, "x")) ?? 0,
+                y: parseSVGNumber(svgAttribute(child, "y")) ?? 0,
+                z: parseSVGNumber(svgAttribute(child, "z")) ?? 0,
+                pointsAtX: parseSVGNumber(svgAttribute(child, "pointsAtX")) ?? 0,
+                pointsAtY: parseSVGNumber(svgAttribute(child, "pointsAtY")) ?? 0,
+                pointsAtZ: parseSVGNumber(svgAttribute(child, "pointsAtZ")) ?? 0,
+                specularExponent: max(0, parseSVGNumber(svgAttribute(child, "specularExponent")) ?? 1),
+                limitingConeAngle: parseSVGNumber(svgAttribute(child, "limitingConeAngle"))
+            )
+        default:
+            continue
+        }
+    }
+    return nil
 }
 
 private func parseTransferFunction(_ element: Node) -> SVGFilterGraph.TransferFunction {
