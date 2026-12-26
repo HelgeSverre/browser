@@ -486,6 +486,23 @@ final class ScriptMediaTrack: ScriptEventTarget {
         outputGate.setEnabled(value)
     }
 
+    /// The hints the Content Hints specification defines for a track's kind. The empty string
+    /// means that the page expresses no preference.
+    var supportedContentHints: [String] {
+        switch kind {
+        case .audio: ["", "speech", "speech-recognition", "music"]
+        case .video: ["", "motion", "detail", "text"]
+        }
+    }
+
+    private(set) var contentHint = ""
+
+    /// Stores `hint` when it is valid for the kind of this track; any other value is ignored.
+    func setContentHint(_ hint: String) {
+        guard supportedContentHints.contains(hint) else { return }
+        contentHint = hint
+    }
+
     func addPresentationFrameHandler(for owner: AnyObject, _ handler: @escaping (RTCTrackRawFrame) -> Void) {
         if captureSource != nil {
             setOutgoingFrameHandler(for: owner, handler)
@@ -614,6 +631,7 @@ final class ScriptMediaTrack: ScriptEventTarget {
             events: events
         )
         copy.setEnabled(enabled)
+        copy.contentHint = contentHint
         copy.muted = muted
         copy.ended = ended
         return copy
@@ -936,7 +954,15 @@ enum ScriptMedia {
                 value in
                 try ScriptMediaTrack.require(receiver).1.setEnabled(value.isTruthy)
             }
-            interface.accessor("contentHint", get: { _ in .string("") }) { _, _ in }
+            interface.accessor(
+                "contentHint",
+                get: { .string(try ScriptMediaTrack.require($0).1.contentHint) }
+            ) {
+                [weak context] receiver, value in
+                guard let context else { throw JSError.host("Context closed") }
+                let track = try ScriptMediaTrack.require(receiver).1
+                track.setContentHint(try context.string(value))
+            }
             for type in ["ended", "mute", "unmute", "overconstrained"] {
                 interface.accessor(
                     "on" + type,
