@@ -784,6 +784,20 @@ private final class PaintPass {
             result.displayList.commands.isolateScrollingText(from: contentStart, in: scrollLayer)
         }
         if frame.clip { result.displayList.commands.append(.restore) }
+        if !frame.isHidden, frame.box.isScrollContainer,
+            frame.bounds.intersects(frame.paintViewport)
+        {
+            let paddingBox = frame.bounds.inset(by: frame.box.border)
+            let scrollbarCommands = Scrollbar.drawCommands(
+                for: frame.box,
+                in: paddingBox,
+                style: engine.scrollbarStyle,
+                scale: scale
+            )
+            if !scrollbarCommands.isEmpty {
+                result.displayList.commands.append(contentsOf: scrollbarCommands)
+            }
+        }
         if !frame.isHidden, frame.box.allowsResize,
             let grip = frame.box.resizeHandleRect(in: frame.bounds),
             frame.bounds.intersects(frame.paintViewport)

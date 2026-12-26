@@ -32,6 +32,7 @@ package final class PreparedLayout {
             scrollOffsets: scrollOffsets
         )
         engine.scrollbarStyle = scrollbarStyle
+        scrollOffsets.scrollbarStyle = scrollbarStyle
         engine.visitedLink = visitedLink
         engine.imageProvider = imageProvider
         engine.canvasProvider = canvasProvider
