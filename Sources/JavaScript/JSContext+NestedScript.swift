@@ -5,7 +5,10 @@ extension JSContext {
         try requireLive()
         guard interpreter.activations > 0 else { throw JSError.host("No active script") }
         do {
-            _ = try interpreter.run(interpreter.parse(source, sourceName: sourceName))
+            _ = try interpreter.run(
+                interpreter.parse(source, sourceName: sourceName),
+                wantsValue: false
+            )
         } catch let diagnostic as JSSyntaxDiagnostic {
             throw JSError.syntax(diagnostic.message)
         }

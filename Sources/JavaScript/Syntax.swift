@@ -71,6 +71,16 @@ enum JSEvaluatorReason {
     case with
 }
 
+/// What sets the code of a script, of a module or of the source for `eval` apart from that of a function.
+struct JSProgramCode {
+    /// Whether the caller gets the value of the last statement that has one.
+    let keepsValue: Bool
+    /// The names of the code that a record from outside of it holds.
+    var lexicals: [JSLexicalName] = []
+    /// The functions that become properties of the global object when the code starts.
+    var functions: [JSFunctionNode] = []
+}
+
 final class JSFunctionNode {
     /// A slice keeps the shared script scalars alive without retaining the token cache.
     /// Dynamic functions parse the two wrapped strings independently.
@@ -98,6 +108,8 @@ final class JSFunctionNode {
     }
 
     var kind = Kind.normal
+    /// Nil for a function.
+    var program: JSProgramCode?
     /// The constructor of a class that declares none.
     var isDefaultConstructor = false
     var name: String?
@@ -274,6 +286,8 @@ final class JSClassNode {
     var members: [JSClassMember] = []
     /// The private names the class body declares.
     var privateNames: [String] = []
+    /// Whether the name of the class is in a record although nothing says that a member uses it.
+    var keepsNameInRecord = false
 
     /// The record around the members, which has the private names and the name of the class.
     private(set) lazy var environment = JSBlockEnvironment(
@@ -302,6 +316,8 @@ final class JSTemplateSite {
 
 final class JSProgramNode {
     var hasTopLevelAwait = false
+    /// The code outside of functions, or an arrow function there, calls `eval` directly.
+    var usesDirectEval = false
     var body: [JSStatement] = []
     var sourceName: String?
     var dynamicImportReferrer: JSDynamicImportReferrer?
@@ -311,6 +327,20 @@ final class JSProgramNode {
     var moduleImports: [JSImportEntry] = []
     var moduleExports: [JSExportEntry] = []
     var moduleRequests: [JSModuleRequest] = []
+
+    /// The statements as those of an arrow function, which has the `this` of the record around it. Other
+    /// code declares the names of a script and of a module in that record.
+    func function(_ code: JSProgramCode) -> JSFunctionNode {
+        let node = JSFunctionNode()
+        node.program = code
+        node.body = body
+        node.strict = strict
+        node.isArrow = true
+        node.isAsync = hasTopLevelAwait
+        node.usesDirectEval = usesDirectEval
+        node.dynamicImportReferrer = dynamicImportReferrer
+        return node
+    }
 }
 
 final class JSBlockNode {

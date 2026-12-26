@@ -55,6 +55,9 @@ private final class JSNameAnalysis {
     private let stackLimit: NativeStackLimit
     private var scopes: [Scope] = []
     private var isComplete = true
+    /// A program has no name of its own in a register, except for those of its blocks. Its functions
+    /// outside of these matter to it no more than the rest of the program does to them.
+    private var isProgram = false
     /// Whether the function mentions `arguments` at all.
     private var usesArguments = false
 
@@ -65,6 +68,7 @@ private final class JSNameAnalysis {
         var declared = Set(node.parameters.map { JSString($0) })
         if node.usesArguments, !node.isArrow { declared.insert("arguments") }
         usesArguments = node.usesArguments
+        isProgram = node.program != nil
         if node.usesDirectEval { names.isOpen = true }
         if let formals = node.formals {
             // The expressions of a parameter list do not see what the body declares.
@@ -87,7 +91,10 @@ private final class JSNameAnalysis {
             return isComplete
         }
         for name in node.varNames { declared.insert(JSString(name)) }
-        within(ObjectIdentifier(node), declared, node.declarations) { visit(node.body) }
+        within(ObjectIdentifier(node), declared, node.declarations) {
+            for function in node.program?.functions ?? [] { visit(nested: function) }
+            visit(node.body)
+        }
         return isComplete
     }
 
@@ -102,14 +109,14 @@ private final class JSNameAnalysis {
     private func within(
         _ identity: ObjectIdentifier,
         _ names: Set<JSString> = [],
-        _ declarations: JSDeclarations = JSDeclarations(),
+        _ declarations: JSDeclarations? = nil,
         _ body: () -> Void
     ) {
         var names = names
-        for lexical in declarations.lexicals { names.insert(JSString(lexical.name)) }
-        for function in declarations.functions { names.insert(JSString(function.declarationName)) }
+        for lexical in declarations?.lexicals ?? [] { names.insert(JSString(lexical.name)) }
+        for function in declarations?.functions ?? [] { names.insert(JSString(function.declarationName)) }
         if !names.isEmpty { scopes.append(Scope(identity: identity, names: names)) }
-        for function in declarations.functions { visit(nested: function) }
+        for function in declarations?.functions ?? [] { visit(nested: function) }
         body()
         if !names.isEmpty { scopes.removeLast() }
     }
@@ -125,6 +132,7 @@ private final class JSNameAnalysis {
     }
 
     private func visit(nested node: JSFunctionNode) {
+        if isProgram, scopes.isEmpty { return }
         guard let inner = JSFunctionNames.names(of: node, stackLimit: stackLimit) else {
             isComplete = false
             return
@@ -145,6 +153,13 @@ private final class JSNameAnalysis {
     }
 
     private func visit(_ node: JSClassNode) {
+        if isProgram, scopes.isEmpty {
+            // Finding out whether the members use the name of the class takes longer than a record for it.
+            node.keepsNameInRecord = node.name != nil
+            if let heritage = node.heritage { visit(heritage) }
+            for member in node.members { visit(member.key) }
+            return
+        }
         within(ObjectIdentifier(node.layout), node.name.map { [JSString($0)] } ?? []) {
             if let heritage = node.heritage { visit(heritage) }
             visit(nested: node.constructor)

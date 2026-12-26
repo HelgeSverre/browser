@@ -330,7 +330,7 @@ final class JSAsyncExecution: JSReferenceHolder {
         case .labeled(let label, let body):
             execute(body, labels: labels + [label]) { result in
                 if case .success(.breakTo(let target, let value)) = result, target == label {
-                    completion(.success(.normal(value ?? .undefined)))
+                    completion(.success(.normal(value)))
                 } else {
                     completion(result)
                 }

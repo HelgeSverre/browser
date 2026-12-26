@@ -893,14 +893,14 @@ Keep the period with two compilers (steps 4 to 9) short: a language fix in that 
 
 ### 4.0 Finished code
 
-Steps 1 to 7 of 4.3 are done, and step 13 with them. This section says how the code works where it differs from 4.1 to 4.4, and replaces older statements there.
+Steps 1 to 10 of 4.3 are done, and step 13 with them. This section says how the code works where it differs from 4.1 to 4.4, and replaces older statements there.
 
 Steps 1 and 2, benchmarks and expressions:
 
 | Topic | Finished code | Reason |
 |---|---|---|
 | Benchmarks | `collections/yield-star-chain`, `async/async-no-await`, `calls/top-level-loop` and `classes/fields-and-super` in `agent/js-bench/language.js`. The generator loop and the await loop are `collections/generators` and `async/await-loop` | Those two existed. |
-| Outcome of a function | `JSBytecodeCompiler.compile` throws `Failure.unsupported(JSEvaluatorReason)`, and `JSFunctionNode.evaluatorReason` keeps it. The cases left after step 7 are `suspends`, `directEval` and `with`. `suspends` now means an async generator, `for await` or `await using`. The test `forms` lists every form of a function with its reason, or none | The plan names only the cases that remain after step 12. Each step takes one away. |
+| Outcome of a function | `JSBytecodeCompiler.compile` throws `Failure.unsupported(JSEvaluatorReason)`, and `JSFunctionNode.evaluatorReason` keeps it. The cases left after step 8 are `directEval` and `with`. The test `forms` lists every form of a function with its reason, or none | The plan names only the cases that remain after step 12. Each step takes one away. |
 | `staysEvaluated` | Gone since step 4, with the opcode `evaluate` | `super()` was the last expression without instructions. |
 | `new.target` | A constructor that uses it has a register for it (`JSBytecodeEntry.newTargetRegister`), filled after the frame is entered. An arrow function reads it from the function around it with `getOuterNewTarget` | A register costs a function without it nothing. |
 | `super.a` and `super[k]` | `getSuperBase` finds the prototype of the home object after the key and before the value. `getSuperNamed` reads through a cache like `getNamed`, with the receiver in an operand of its own. `getSuper` and `setSuper` are the general functions | The standard fixes this order. Methods read far more names of `super` than they assign. |
@@ -971,6 +971,33 @@ Step 7, async functions:
 | `awaitValue` for native code | In `Intrinsics+Promise.swift`. The evaluator and `Array.fromAsync` use it | |
 | Cycles | A coroutine reports what it holds in every state except `running`, where the frame has it. Coroutines and scopes pass on what they release, so a chain of 300,000 waiting functions is freed without deep recursion | |
 
+Step 8, async generators, `for await` and `await using`:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Async generators | A `JSCoroutine` with `requests`, the calls of `next`, `return` and `throw` that have no answer yet. While it runs, a request only joins the list. `yieldAsync` settles the promise of the oldest one and goes on with the next, or stops the generator | Settling a promise can run a script that makes another request, so the generator counts as running until it has stopped. |
+| A generator that has ended | State `draining`: it answers what is left one by one. For a `return` it waits for the value and goes on in a job, without a frame | |
+| `return` into a stopped generator | The compiler emits an `await` of the value on the way out behind the `yield`, in the same handler ranges, as 4.2 says | |
+| `yield*` in an async generator | A loop of `delegate`, `await`, `iteratorResult` and `yieldAsync`. The register of the operation says which method `delegate` calls | Each of its waits is an ordinary `await`. |
+| `for await` | `getAsyncIterator`, `asyncNext`, `await`, `iteratorResult`, and on the way out `asyncClose`, `await`, `checkClosed` | |
+| A synchronous source of `for await` | `JSObject.synchronousIterator` marks the wrapper around it. The loop waits for the value itself and makes no result object and no function | The value of the source is what the promise of the wrapper would settle with. The order of the jobs stays the same. |
+| `await using` | A `finally` block with a loop: `disposeNext` disposes of resources until there is something to wait for. Each resource has a third register that says whether its method returns that. An error in the `await` arrives at a handler with `disposalFailed`, which joins it to an earlier one | |
+| Closing a synchronous source | It is closed when the promise of one of its values rejects, which node does not do yet | The current standard says so. |
+
+Steps 9 and 10, scripts, indirect `eval` and modules:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Form of a program | `JSProgramNode.function` makes an arrow function of the statements, with `JSProgramCode`: whether the last value is wanted, the names that the record of a module already has, and the functions that an `eval` puts on the global object. It is compiled and called like any other function | One path for code. `this` comes from the record around it. |
+| Variables | `var` and functions of a script stay properties of the global object, and top-level `let`, `const` and classes are in the record of the global scope. Names of blocks and loops are in registers | Other scripts see the first two. |
+| Layout of the global scope | Fixed again after each script has added its names, with `JSScope.fixLayout`. Slots stay where they are | Reads of a top-level `let` in functions and scripts take the direct path of `getVariable`. |
+| Value of the last statement | A register (`completion`), only if the caller wants it. A statement with a body starts with `undefined`, a `finally` block keeps the value of the `try` unless a jump leaves it, and a jump out of a labelled statement keeps the value from before it. `JSContext.evaluate` has `wantsValue`, which script elements, nested scripts and workers turn off. A module returns the value only to `JSModuleGraph.evaluate` | |
+| Functions that an `eval` declares in blocks | `hoistGlobalFunction` | There is no local variable for them. |
+| Modules | The record gets its layout at the end of linking, when all names and imports are there. Top-level `await` makes the module an async function, whose promise the graph observes | |
+| Imports | `JSEnvironmentCache` remembers the record and the slot of the module that has the variable, for the layout from which it was read. The importing module holds that record | An import is an entry without a value in its own record, and following it by name took most of the time of a call to an imported function. |
+| Known difference | A script that only mentions the name `eval` counts as one with a direct `eval` and stays with the evaluator until step 11 | |
+| Constants and names of a function | The assembler compares the first twelve one by one and makes a table only for more. Its lists get their buffers when they are first used, and `finish` does not copy them | Most of the time of compiling a short script was dictionaries and copies. |
+
 Kernels, best of five runs, million cycles (million instructions). `Before` is the shell before this change:
 
 | Kernel | Now | Before | qjs |
@@ -1028,6 +1055,24 @@ Kernels, best of five runs, million cycles (million instructions). `Before` is t
 | `await` of the call of an async function that awaits too, 500,000 | 1472 (7282) | 19486 (86364) | 1428 (8546) |
 | `await` of the call of an async function that does not await | 1292 (6118) | 25639 (115957) | 1525 (8981) |
 | `await` of a call that throws, in `try` | 1676 (5516) | 16722 (73713) | 920 (5274) |
+| `for await` over an async generator, 300,000 values | 1035 (5129) | 10749 (45935) | 1054 (6324) |
+| `await g.next()` on an async generator | 1052 (5182) | 13537 (59652) | 1060 (6331) |
+| `for await` over an array | 1162 (5783) | 7188 (32311) | 1036 (6173) |
+| `yield*` in an async generator, 150,000 values | 1095 (5372) | 6660 (29717) | 843 (5056) |
+| `for await` over an object with an async `next` | 617 (2976) | 5347 (24240) | 577 (3214) |
+| A new async generator with one value, 100,000 | 964 (4661) | 7043 (30399) | 699 (4148) |
+| `await using` in a block, 200,000 | 351 (1648) | 6248 (29668) | none |
+| Loop at the top level, `let` in a block, 20 million rounds | 827 (2738) | 9985 (53784) | 2612 (6222) |
+| Loop at the top level, top-level `let`, 6 million | 359 (1695) | 2858 (16115) | 798 (1947) |
+| Loop at the top level, top-level `var`, 6 million | 463 (2426) | 6510 (32517) | 772 (1961) |
+| `for-of` at the top level | 236 (1380) | 3266 (14999) | 345 (1178) |
+| Indirect `eval` of a loop | 2373 (10589) | 2587 (12778) | 895 (3075) |
+| Indirect `eval` of `1 + n`, 150,000 | 2313 (11257) | 1460 (7274) | 439 (2204) |
+| Indirect `eval` of three declarations and a call, 60,000 | 6773 (22407) | 4308 (15455) | 925 (3306) |
+| Calls of a function of a module that changes its `let`, 4 million | 534 (2259) | 2789 (12970) | 767 (2378) |
+| Calls of imported functions at the top level, 2 million | 451 (2295) | 3872 (16625) | 529 (1511) |
+| The same with a class, in a function | 1631 (6688) | 2740 (11202) | 1308 (4372) |
+| `await` at the top level of a module, 1 million | 356 (1564) | 25279 (110642) | 1665 (8893) |
 
 300,000 async calls that wait at the same time, each with an array, take 306 MB instead of 772 MB, and 2,668 instead of 12,159 million cycles.
 
@@ -1042,6 +1087,8 @@ What limits the rest:
 - **Creating a generator** takes twice as long as in qjs. It is three allocations, for the object, the coroutine and the registers, and an entry in the list of the realm, because a stopped function can be part of a cycle. A profile shows reference counting and `malloc` at the top. This also decides spread, patterns and short loops over new generators.
 - **`next()` called by a script** takes 1.2 times as long, for the result object. A loop makes none.
 - **A pipeline of generators** takes 1.2 times as long. About a quarter of the time is the two copies of the registers and the code that enters and leaves a frame. Resuming on registers in the heap would save the copies.
+- **Async generators** take 1.0 to 1.4 times as long as in qjs with fewer instructions. A new one is the slowest, for the same reason as a generator.
+- **An indirect `eval` of a line or two** takes 1.5 to 1.6 times as long as before this change, 2 to 5 microseconds more, because its code is compiled and then runs once. A third of the time of the call is the compiler, and the profile of that has only small allocations left. An `eval` with a loop, or with functions that are called more than once, is faster than before.
 - **Errors that go through `await`** take 1.8 times as long, with the same number of instructions. The list of unhandled rejections holds promises weakly, and the functions of the Swift runtime for weak references are at the top of a profile.
 
 Sections of `agent/js-bench` that changed, best of six rounds at two positions of the native stack, thousand cycles (thousand instructions):

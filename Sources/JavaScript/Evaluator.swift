@@ -378,7 +378,7 @@ extension JSInterpreter {
         case .labeled(let label, let body):
             let completion = try execute(body, in: scope, labels: labels + [label])
             if case .breakTo(let target, let value) = completion, target == label {
-                return .normal(value ?? .undefined)
+                return .normal(value)
             }
             return completion
         case .with(let object, let body):

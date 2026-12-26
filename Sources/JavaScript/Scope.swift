@@ -440,6 +440,10 @@ final class JSScope {
         }
     }
 
+    /// Makes the layout stand for the names that the record has now. Only a record that shares its layout
+    /// with no other one can do this again after it has got more names, which leave the others in place.
+    func fixLayout() { bindings.fix() }
+
     /// Whether the bindings are those of the layout, each in the slot that the layout gives it.
     var hasFixedLayout: Bool { bindings.isFixed }
 

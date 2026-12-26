@@ -45,6 +45,9 @@ struct JSBytecodeAssembler {
 
     private var words: [Int32] = []
     private var constants: [JSValue] = []
+    // Where a value or a name is among those that the code has. Most functions have so few that comparing
+    // each of them takes less time than a table, which starts with the first one after `searchLimit`.
+    private static let searchLimit = 12
     private var numbers: [UInt64: Int] = [:]
     private var strings: [JSString: Int] = [:]
     private var tables = JSCodeTables()
@@ -63,16 +66,13 @@ struct JSBytecodeAssembler {
     private var tableJumps: [(word: Int, instruction: Int, label: Int)] = []
     private var handlers: [(handler: JSExceptionHandler, start: Label, end: Label, target: Label?)] = []
 
-    /// Most functions fill the first buffers of these lists. Growing them from nothing would take longer
-    /// than writing the instructions.
-    init() {
-        words.reserveCapacity(120)
-        labels.reserveCapacity(12)
-        positions.reserveCapacity(12)
-        jumps.reserveCapacity(10)
-    }
+    // Most functions that need one of these lists fill its first buffer. Growing it from nothing would
+    // take longer than writing the instructions.
+
+    init() { words.reserveCapacity(120) }
 
     mutating func makeLabel() -> Label {
+        if labels.isEmpty { labels.reserveCapacity(12) }
         labels.append(nil)
         return Label(index: labels.count - 1)
     }
@@ -125,6 +125,7 @@ struct JSBytecodeAssembler {
         precondition(operands.count == kinds.count, "\(opcode) has \(kinds.count) operands")
         let instruction = words.count
         if position?.identity != emittedPosition {
+            if positions.isEmpty { positions.reserveCapacity(12) }
             positions.append(JSPositionEntry(word: instruction, position: position?.position))
             emittedPosition = position?.identity
         }
@@ -138,22 +139,14 @@ struct JSBytecodeAssembler {
             case (.constant, .constant(let value)), (.number, .constant(let value)):
                 words.append(JSBytecode.operand(ofValue: self.index(of: value)))
             case (.jump, .label(let label)), (.backJump, .label(let label)):
+                if jumps.isEmpty { jumps.reserveCapacity(10) }
                 jumps.append((words.count, instruction, label.index))
                 words.append(0)
             case (.cost, .cost(let count)), (.count, .count(let count)),
                 (.arguments, .arguments(let count)):
                 words.append(Int32(count))
             case (.name, .name(let text, let packed)):
-                let index = names[text] ?? tables.names.count
-                if index == tables.names.count {
-                    if index == 0 {
-                        names.reserveCapacity(12)
-                        tables.names.reserveCapacity(12)
-                    }
-                    names[text] = index
-                    tables.names.append(JSPropertyName(text: text, packed: packed ?? text.packedASCII))
-                }
-                words.append(Int32(index))
+                words.append(Int32(self.index(of: text, packed)))
             case (.property, .property(let property)): append(property, to: \.properties)
             case (.plan, .plan(let plan)): append(plan, to: \.plans)
             case (.function, .function(let node)): append(node, to: \.functions)
@@ -205,24 +198,55 @@ struct JSBytecodeAssembler {
     /// Equal numbers and strings share a constant. The two zeros are different numbers.
     private mutating func index(of value: JSValue) -> Int {
         let next = constants.count
-        let index: Int
-        switch value {
-        case .number(let number):
-            index = numbers[number.bitPattern] ?? next
-            numbers[number.bitPattern] = index
-        case .string(let text):
-            index = strings[text] ?? next
-            strings[text] = index
-        default: index = next
+        if next < Self.searchLimit {
+            for index in 0..<next where Self.areSame(constants[index], value) { return index }
+        } else {
+            if next == Self.searchLimit { for index in 0..<next { remember(constants[index], at: index) } }
+            switch value {
+            case .number(let number): if let index = numbers[number.bitPattern] { return index }
+            case .string(let text): if let index = strings[text] { return index }
+            default: break
+            }
+            remember(value, at: next)
         }
-        if index == next {
-            if index == 0 { constants.reserveCapacity(8) }
-            constants.append(value)
-        }
-        return index
+        if next == 0 { constants.reserveCapacity(8) }
+        constants.append(value)
+        return next
     }
 
-    consuming func finish(
+    private static func areSame(_ left: JSValue, _ right: JSValue) -> Bool {
+        switch (left, right) {
+        case (.number(let left), .number(let right)): left.bitPattern == right.bitPattern
+        case (.string(let left), .string(let right)): left == right
+        default: false
+        }
+    }
+
+    private mutating func remember(_ constant: JSValue, at index: Int) {
+        switch constant {
+        case .number(let number): numbers[number.bitPattern] = index
+        case .string(let text): strings[text] = index
+        default: break
+        }
+    }
+
+    private mutating func index(of name: JSString, _ packed: PackedASCII?) -> Int {
+        let next = tables.names.count
+        if next < Self.searchLimit {
+            for index in 0..<next where tables.names[index].text == name { return index }
+        } else {
+            if next == Self.searchLimit { for index in 0..<next { names[tables.names[index].text] = index } }
+            if let index = names[name] { return index }
+            names[name] = next
+        }
+        if next == 0 { tables.names.reserveCapacity(Self.searchLimit) }
+        tables.names.append(JSPropertyName(text: name, packed: packed ?? name.packedASCII))
+        return next
+    }
+
+    /// Makes the code of the instructions, after which this is of no more use. It is not consuming, because
+    /// that would copy the lists of an assembler that a compiler has.
+    mutating func finish(
         name: String?,
         strict: Bool,
         referrer: JSDynamicImportReferrer?,

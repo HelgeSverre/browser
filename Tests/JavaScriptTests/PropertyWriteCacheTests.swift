@@ -47,7 +47,8 @@ struct PropertyWriteCacheTests {
                 const first = objects(), second = objects();
                 """
         )
-        let baseline = try context.cacheMisses(in: "function other() {}")
+        try context.evaluate("function other() {}")
+        let baseline = try context.cacheMisses(in: "other()")
         #expect(try context.cacheMisses(in: "writeAll(first)") - baseline <= 4)
         #expect(try context.cacheMisses(in: "writeAll(second)") - baseline <= 0)
         #expect(try context.evaluate("sum(first) + sum(second)").description == "999000")

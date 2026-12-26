@@ -598,7 +598,8 @@ final class ScriptBridge {
                 source,
                 sourceName: sourceName,
                 sourceStart: sourceStart,
-                hostDefined: modules.hostDefined(for: options)
+                hostDefined: modules.hostDefined(for: options),
+                wantsValue: false
             )
         }
     }

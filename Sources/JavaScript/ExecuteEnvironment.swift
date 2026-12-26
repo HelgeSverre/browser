@@ -17,6 +17,9 @@ extension JSInterpreter {
         if let binding = variable.cache.binding(from: frame.pointee.scope, self) {
             return register(1, frame, pc).store(binding.pointee.value)
         }
+        if let binding = variable.cache.importedBinding(from: frame.pointee.scope) {
+            return register(1, frame, pc).store(binding.pointee.value)
+        }
         if let value = variable.cache.globalValue(from: frame.pointee.scope, self) {
             return register(1, frame, pc).store(value)
         }
@@ -184,6 +187,13 @@ extension JSInterpreter {
     func hoistFunction(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         let name = bytecode(of: frame).names[pc[1]].pointee.text.text
         varScope(of: frame.pointee.environment).declare(name, register(2, frame, pc).pointee)
+    }
+
+    @inline(never)
+    func hoistGlobalFunction(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let name = JSPropertyKey.string(bytecode(of: frame).names[pc[1]].pointee.text)
+        _ = try set(globalObject, name, register(2, frame, pc).pointee, receiver: .object(globalObject))
     }
 
     @inline(never)

@@ -233,6 +233,9 @@ extension JSInterpreter {
         case .hoistFunction:
             try hoistFunction(frame, pc)
             length = 3
+        case .hoistGlobalFunction:
+            try hoistGlobalFunction(frame, pc)
+            length = 3
         case .deleteVariable:
             try deleteVariable(frame, pc)
             length = 3
@@ -2017,6 +2020,7 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .throwUninitialized, .throwConstantAssignment, .throwReferenceError, .power, .instanceOf, .isIn,
         .typeOf, .looselyEqual,
         .looselyNotEqual, .typeOfVariable, .decrementVariable, .postDecrementVariable, .hoistFunction,
+        .hoistGlobalFunction,
         .deleteVariable, .getOuterThis, .getOuterNewTarget, .importMeta, .pushScope, .popScope, .copyScope,
         .beginClass, .classKey, .finishClass, .setStrict, .getSuperBase,
         .getSuperNamed, .getSuper, .setSuper, .deleteMember,

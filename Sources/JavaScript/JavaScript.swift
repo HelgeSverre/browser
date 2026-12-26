@@ -224,7 +224,8 @@ public final class JSContext {
         _ source: String,
         sourceName: String?,
         sourceStart: JSSourcePosition? = nil,
-        hostDefined: Int? = nil
+        hostDefined: Int? = nil,
+        wantsValue: Bool = true
     ) throws -> JSValue {
         try perform {
             var context = JSParser.EvalContext()
@@ -235,7 +236,8 @@ public final class JSContext {
                     sourceName: sourceName,
                     sourceStart: sourceStart,
                     context: context
-                )
+                ),
+                wantsValue: wantsValue
             )
         }
     }

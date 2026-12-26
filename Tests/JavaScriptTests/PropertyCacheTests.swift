@@ -44,7 +44,8 @@ struct PropertyCacheTests {
                 function readAll() { for (let i = 0; i < 1000; i++) read(objects[i]); }
                 """
         )
-        let baseline = try context.cacheMisses(in: "function other() {}")
+        try context.evaluate("function other() {}")
+        let baseline = try context.cacheMisses(in: "other()")
         #expect(try context.cacheMisses(in: "readAll()") - baseline <= 2)
         #expect(try context.cacheMisses(in: "readAll()") - baseline <= 0)
     }

@@ -138,6 +138,8 @@ enum JSOpcode: UInt8, CaseIterable {
     case postDecrementVariable
     /// Assigns the function of a block to the `var` of the function around it.
     case hoistFunction
+    /// The same for the property of the global object that is the variable of a script.
+    case hoistGlobalFunction
     /// `delete name` for a name that the function does not declare.
     case deleteVariable
     /// The `this` of the function around an arrow function.
@@ -491,7 +493,7 @@ extension JSOpcode {
         case .setVariable, .initializeVariable: Format(.variable, .source)
         case .resolveAndGetVariable: Format(.destination, .destination, .variable)
         case .setResolvedVariable: Format(.variable, .source, .source)
-        case .hoistFunction: Format(.name, .source)
+        case .hoistFunction, .hoistGlobalFunction: Format(.name, .source)
         case .getOuterThis, .getOuterNewTarget, .importMeta: Format(.destination)
         case .pushScope: Format(.block)
         case .popScope, .copyScope: Format()
@@ -640,7 +642,10 @@ struct JSCodeTable<Element> {
     fileprivate init(_ elements: [Element]) {
         count = elements.count
         start = Self.allocate(count)
-        for index in elements.indices { (start + index).initialize(to: elements[index]) }
+        guard count > 0 else { return }
+        elements.withUnsafeBufferPointer {
+            start.initialize(from: $0.baseAddress.unsafelyUnwrapped, count: $0.count)
+        }
     }
 
     fileprivate init(repeating element: Element, count: Int) {
@@ -759,11 +764,9 @@ final class JSBytecode {
         entrySteps: Int = 1
     ) {
         wordCount = words.count
-        self.words = .allocate(capacity: max(words.count, 1))
-        for index in words.indices { (self.words + index).initialize(to: words[index]) }
+        self.words = Self.copy(words)
         constantCount = constants.count
-        self.constants = .allocate(capacity: max(constants.count, 1))
-        for index in constants.indices { (self.constants + index).initialize(to: constants[index]) }
+        self.constants = Self.copy(constants)
         sites = JSCodeSites(name: name, positions)
         names = JSCodeTable(tables.names)
         properties = JSCodeTable(tables.properties)
@@ -796,6 +799,14 @@ final class JSBytecode {
         self.registerCount = registerCount
         self.needsReceiver = needsReceiver
         self.entrySteps = entrySteps
+    }
+
+    private static func copy<Element>(_ elements: [Element]) -> UnsafeMutablePointer<Element> {
+        let start = UnsafeMutablePointer<Element>.allocate(capacity: max(elements.count, 1))
+        elements.withUnsafeBufferPointer {
+            if let first = $0.baseAddress { start.initialize(from: first, count: $0.count) }
+        }
+        return start
     }
 
     deinit {

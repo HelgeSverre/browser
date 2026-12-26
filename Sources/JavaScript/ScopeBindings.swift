@@ -152,7 +152,7 @@ struct JSBindings: ~Copyable {
     /// The slots, each of which has an initialized value.
     private var slotCount: UInt32 = 0
     private var sizeClass: UInt8 = 0
-    /// Whether the names are still those of the layout that the bindings were copied from.
+    /// Whether the names are still those that the layout of the record stands for, each in its slot.
     private(set) var isFixed = false
 
     init() {}
@@ -281,7 +281,8 @@ struct JSBindings: ~Copyable {
         slotCount = UInt32(count)
     }
 
-    /// Declares that every record which copies these bindings has the same names in the same slots.
+    /// Declares that the names are those of the layout of the record. A record that copies these bindings
+    /// has them in the same slots.
     mutating func fix() { isFixed = true }
 
     /// Gives up every binding. The room for them stays.

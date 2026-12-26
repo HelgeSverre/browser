@@ -5,7 +5,8 @@ import Testing
 @Suite("Bytecode")
 struct BytecodeTests {
     private func finish(_ assembler: JSBytecodeAssembler, registerCount: Int) -> JSBytecode {
-        assembler.finish(
+        var assembler = assembler
+        return assembler.finish(
             name: nil,
             strict: true,
             referrer: nil,

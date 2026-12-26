@@ -245,6 +245,7 @@ final class JSParser {
         try tokens.checkFailure(at: index)
         try checkDeferredErrors()
         program.strict = state.strict
+        program.usesDirectEval = state.usesDirectEval
         program.varNames = state.varNames
         program.declarations = top.declarations
         if goal == .module {

@@ -475,18 +475,26 @@ final class JSInterpreter {
     }
 
     /// Runs a script in the global scope. Uncaught exceptions surface as `JSThrow` or `JSError`.
-    func run(_ program: JSProgramNode) throws -> JSValue {
+    func run(_ program: JSProgramNode, wantsValue: Bool = true) throws -> JSValue {
         beginActivation()
-        let saved = beginCode(strict: program.strict, referrer: program.dynamicImportReferrer)
-        defer {
-            endCode(saved)
-            endActivation()
-        }
+        defer { endActivation() }
         try instantiateGlobalDeclarations(of: program)
+        if let value = try run(program.function(JSProgramCode(keepsValue: wantsValue)), in: globalScope) {
+            return value
+        }
+        let saved = beginCode(strict: program.strict, referrer: program.dynamicImportReferrer)
+        defer { endCode(saved) }
         if case .normal(let value) = try executeList(program.body, in: globalScope) {
             return value ?? .undefined
         }
         return .undefined
+    }
+
+    /// Runs the code of a program in a record that has its names. Returns nil if the evaluator has to do it.
+    func run(_ program: JSFunctionNode, in scope: JSScope) throws -> JSValue? {
+        guard let code = try compiledCode(for: program) else { return nil }
+        let function = makeFunction(program, scope: scope)
+        return try run(code, function, this: .undefined, [], newTarget: nil)
     }
 
     /// Calls a host-retained callback. The outermost invocation starts an execution
@@ -2653,9 +2661,14 @@ final class JSInterpreter {
                 mutable: !lexical.isConstant
             )
         }
+        globalScope.fixLayout()
         for node in program.declarations.functions {
             guard let name = node.name else { continue }
-            createGlobalFunctionBinding(name, makeFunction(node, scope: globalScope), deletable: false)
+            createGlobalFunctionBinding(
+                name,
+                .object(makeFunction(node, scope: globalScope)),
+                deletable: false
+            )
         }
         for name in program.varNames where globalObject.ownProperty(name) == nil {
             globalObject.defineOwn(name, JSProperty(slot: .data(.undefined), configurable: false))
@@ -2671,14 +2684,14 @@ final class JSInterpreter {
     }
 
     /// `CreateGlobalFunctionBinding`.
-    private func createGlobalFunctionBinding(_ name: String, _ function: JSObject, deletable: Bool) {
+    private func createGlobalFunctionBinding(_ name: String, _ function: JSValue, deletable: Bool) {
         if let existing = globalObject.ownProperty(name), !existing.configurable {
             // A non-configurable global keeps its attributes and takes the new function as its value.
             var updated = existing
-            updated.slot = .data(.object(function))
+            updated.slot = .data(function)
             globalObject.defineOwn(name, updated)
         } else {
-            globalObject.defineOwn(name, JSProperty(slot: .data(.object(function)), configurable: deletable))
+            globalObject.defineOwn(name, JSProperty(slot: .data(function), configurable: deletable))
         }
     }
 
@@ -3244,6 +3257,7 @@ final class JSInterpreter {
         } catch let failure as JSSyntaxFailure {
             throw JSThrow(value: .object(makeError("SyntaxError", failure.message)))
         }
+        if !isDirect, let value = try runIndirectly(program) { return value }
         let outer = callerScope ?? globalScope
         let scope = makeScope(parent: outer)
         let variables: JSScope
@@ -3258,7 +3272,72 @@ final class JSInterpreter {
             variables.hasDynamicLayout = true
             bindingEpoch &+= 1
         }
-        // `EvalDeclarationInstantiation`.
+        try checkEvalDeclarations(of: program, from: outer, to: variables)
+        let isGlobal = variables === globalObjectScope
+        instantiate(JSDeclarations(lexicals: program.declarations.lexicals), in: scope)
+        for node in program.declarations.functions {
+            guard let name = node.name else { continue }
+            let function = makeFunction(node, scope: scope)
+            if isGlobal {
+                createGlobalFunctionBinding(name, .object(function), deletable: true)
+            } else if let object = variables.object {
+                object.defineOwn(name, JSProperty(slot: .data(.object(function))))
+            } else if variables.bindings[name] != nil {
+                variables.bindings[name]?.value = .object(function)
+            } else {
+                variables.bindings[name] = JSScope.Binding(
+                    value: .object(function),
+                    deletable: !program.strict
+                )
+            }
+        }
+        if let object = variables.object {
+            for name in program.varNames where object.ownProperty(name) == nil {
+                object.defineOwn(name, JSProperty(slot: .data(.undefined)))
+            }
+        } else {
+            for name in program.varNames where variables.bindings[name] == nil {
+                variables.bindings[name] = JSScope.Binding(value: .undefined, deletable: !program.strict)
+            }
+        }
+        let savedStrict = strict
+        strict = program.strict
+        defer { strict = savedStrict }
+        if case .normal(let value) = try executeList(program.body, in: scope) { return value ?? .undefined }
+        return .undefined
+    }
+
+    /// Runs the source of an indirect `eval`. Returns nil, with nothing done, if the evaluator has to do it.
+    private func runIndirectly(_ program: JSProgramNode) throws -> JSValue? {
+        var code = JSProgramCode(keepsValue: true)
+        if !program.strict { code.functions = program.declarations.functions }
+        let node = program.function(code)
+        if program.strict {
+            node.varNames = program.varNames
+            node.declarations = program.declarations
+        } else {
+            node.declarations = JSDeclarations(lexicals: program.declarations.lexicals)
+        }
+        guard try compiledCode(for: node) != nil else { return nil }
+        if !program.strict {
+            try checkEvalDeclarations(of: program, from: globalScope, to: globalObjectScope)
+            // The code gives them their values.
+            for function in code.functions {
+                createGlobalFunctionBinding(function.declarationName, .undefined, deletable: true)
+            }
+            for name in program.varNames where globalObject.ownProperty(name) == nil {
+                globalObject.defineOwn(name, JSProperty(slot: .data(.undefined)))
+            }
+        }
+        return try run(node, in: globalScope)
+    }
+
+    /// The part of `EvalDeclarationInstantiation` that can fail, for code whose variables go to `variables`.
+    private func checkEvalDeclarations(
+        of program: JSProgramNode,
+        from outer: JSScope,
+        to variables: JSScope
+    ) throws {
         let functionNames = program.declarations.functions.compactMap(\.name)
         if !program.strict {
             let declared = program.varNames + functionNames
@@ -3288,36 +3367,5 @@ final class JSInterpreter {
                 throw JSError.type("cannot declare global variable '\(name)'")
             }
         }
-        instantiate(JSDeclarations(lexicals: program.declarations.lexicals), in: scope)
-        for node in program.declarations.functions {
-            guard let name = node.name else { continue }
-            let function = makeFunction(node, scope: scope)
-            if isGlobal {
-                createGlobalFunctionBinding(name, function, deletable: true)
-            } else if let object = variables.object {
-                object.defineOwn(name, JSProperty(slot: .data(.object(function))))
-            } else if variables.bindings[name] != nil {
-                variables.bindings[name]?.value = .object(function)
-            } else {
-                variables.bindings[name] = JSScope.Binding(
-                    value: .object(function),
-                    deletable: !program.strict
-                )
-            }
-        }
-        if let object = variables.object {
-            for name in program.varNames where object.ownProperty(name) == nil {
-                object.defineOwn(name, JSProperty(slot: .data(.undefined)))
-            }
-        } else {
-            for name in program.varNames where variables.bindings[name] == nil {
-                variables.bindings[name] = JSScope.Binding(value: .undefined, deletable: !program.strict)
-            }
-        }
-        let savedStrict = strict
-        strict = program.strict
-        defer { strict = savedStrict }
-        if case .normal(let value) = try executeList(program.body, in: scope) { return value ?? .undefined }
-        return .undefined
     }
 }

@@ -153,6 +153,8 @@ struct JSBytecodeCompiler {
     private var links: [Link] = []
     /// The register that has `new.target`, unless the function is an arrow function or does not use it.
     private var newTargetRegister: Int?
+    /// The register that has the value of the last statement of a program with one, if the caller gets it.
+    private var completion: Int?
     /// Whether the code being compiled can run before the constructor of a class that extends another one
     /// has its `this`.
     private var canLackThis = false
@@ -237,10 +239,10 @@ struct JSBytecodeCompiler {
             && (names.exposesArguments || changesParameters)
         if entry.mirrorsParameters { captured.formUnion(node.parameters.map { JSString($0) }) }
         var declared: [JSString: Name] = [:]
-        declared.reserveCapacity(
+        let nameCount =
             node.parameters.count + node.varNames.count + node.declarations.lexicals.count
-                + node.declarations.functions.count
-        )
+            + node.declarations.functions.count
+        if nameCount > 0 { declared.reserveCapacity(nameCount) }
         var parameterCount = node.parameters.count
         // The register behind those that a call fills.
         var arguments: Int?
@@ -285,6 +287,7 @@ struct JSBytecodeCompiler {
         scopes.append(declared)
         if names.usesNewTarget, !node.isArrow { entry.newTargetRegister = register() }
         newTargetRegister = entry.newTargetRegister
+        if node.program?.keepsValue == true { completion = register() }
         nameLimit = nextRegister
         let needsReceiver = !node.isArrow && (node.usesThis || node.usesFunctionObject)
         // What an arrow function gives a constructor is found where the constructor itself is.
@@ -322,17 +325,27 @@ struct JSBytecodeCompiler {
         }
         if names.separatesBody { enterBody() }
         try functions(node.declarations.functions)
+        for function in node.program?.functions ?? [] {
+            let value = register()
+            assembler.emit(.newFunction, .register(value), .function(function))
+            try hoist(function.declarationName, from: value)
+            nextRegister = nameLimit
+        }
         if node.isGenerator { assembler.emit(.createGenerator, .count(nextRegister)) }
-        try disposing(node.body, node.declarations.lexicals) { compiler in
+        try disposing(node.body, node.program?.lexicals ?? node.declarations.lexicals) { compiler in
             for statement in compiler.node.body {
                 try compiler.statement(statement)
                 if compiler.canLackThis, statement.isSuperCall { compiler.canLackThis = false }
             }
         }
-        let result = register()
         assembler.position = nil
-        assembler.emit(.loadUndefined, .register(result))
-        assembler.emit(returnOpcode, .register(result))
+        if let completion {
+            assembler.emit(returnOpcode, .register(completion))
+        } else {
+            let result = register()
+            assembler.emit(.loadUndefined, .register(result))
+            assembler.emit(returnOpcode, .register(result))
+        }
         return assembler.finish(
             name: node.name ?? node.inferredName,
             strict: node.strict,
@@ -502,7 +515,13 @@ struct JSBytecodeCompiler {
     /// Gives the variable of the function the value that a function of a block has in a register.
     private mutating func hoist(_ name: String, from register: Int) throws {
         guard let variable = scopes[variableScope][JSString(name)] else {
-            preconditionFailure("a function of a block has a variable")
+            assert(node.program != nil, "a function of a block has a variable")
+            assembler.emit(
+                .hoistGlobalFunction,
+                .name(JSString(name), name.packedASCII),
+                .register(register)
+            )
+            return
         }
         if let target = variable.register {
             move(register, into: target)
@@ -579,9 +598,16 @@ struct JSBytecodeCompiler {
         defer { nextRegister = firstTemporary }
         // The members find the private names and the name of the class in a record.
         let hasRecord =
-            !node.privateNames.isEmpty || names.captured[ObjectIdentifier(node.layout)]?.isEmpty == false
+            !node.privateNames.isEmpty || node.keepsNameInRecord
+            || names.captured[ObjectIdentifier(node.layout)]?.isEmpty == false
+        let keys = node.members.compactMap { member -> (key: JSExpression, isStatic: Bool)? in
+            guard case .computed(let key) = member.key else { return nil }
+            return (key, member.isStatic)
+        }
+        let parts = keys.map(\.key) + (node.heritage.map { [$0] } ?? [])
+        // Only these parts are compiled here and can use a name.
         var declared: [JSString: Name] = [:]
-        if let name = node.name {
+        if !parts.isEmpty, let name = node.name {
             // The name has no value before the class is complete, so nothing here can read it.
             declared[JSString(name)] =
                 hasRecord
@@ -589,7 +615,7 @@ struct JSBytecodeCompiler {
                 : Name(register: register(), isConstant: true, isInitialized: false)
         }
         if hasRecord {
-            for name in node.environment.names.privateNames {
+            for name in node.environment.names.privateNames where !parts.isEmpty {
                 declared[JSString(name.identifier.name)] = Name(register: nil, record: records.count)
             }
             assembler.emit(.pushScope, .block(node.environment))
@@ -597,11 +623,6 @@ struct JSBytecodeCompiler {
             variablesOfRecords.append([:])
         }
         scopes.append(declared)
-        let keys = node.members.compactMap { member -> (key: JSExpression, isStatic: Bool)? in
-            guard case .computed(let key) = member.key else { return nil }
-            return (key, member.isStatic)
-        }
-        let parts = keys.map(\.key) + (node.heritage.map { [$0] } ?? [])
         let needsStrictCode = !self.node.strict && !isInClass && !parts.allSatisfy(\.onlyReads)
         if needsStrictCode {
             assembler.emit(.setStrict, .count(1))
@@ -663,6 +684,7 @@ struct JSBytecodeCompiler {
         case .located, .empty, .debugger, .function, .block, .labeled: break
         default: steps += 1
         }
+        if completion != nil, statement.startsWithoutValue { forgetCompletion() }
         switch statement {
         case .located(let position, let body):
             let enclosing = assembler.position
@@ -671,7 +693,12 @@ struct JSBytecodeCompiler {
             assembler.position = enclosing
         case .empty, .debugger: break
         case .function(let node): try hoist(node)
-        case .expression(let expression): try effect(expression)
+        case .expression(let expression):
+            if let completion {
+                try value(expression, into: Destination(register: completion, isScratch: true))
+            } else {
+                try effect(expression)
+            }
         case .block(let block): try self.block(block)
         case .variable(let kind, let declarators): try variables(kind, declarators)
         case .return(let expression):
@@ -696,7 +723,11 @@ struct JSBytecodeCompiler {
             }
         case .for(let initializer, let test, let update, let body, let perIteration, _):
             func compile(_ compiler: inout JSBytecodeCompiler, copiesRecord: Bool) throws {
-                if let initializer { try compiler.statement(initializer) }
+                if case .expression(let expression)? = initializer {
+                    try compiler.effect(expression)
+                } else if let initializer {
+                    try compiler.statement(initializer)
+                }
                 if copiesRecord { compiler.assembler.emit(.copyScope) }
                 try compiler.loop(labels) { compiler, end, next in
                     if let test { try compiler.jump(to: end, if: test, is: false) }
@@ -749,8 +780,13 @@ struct JSBytecodeCompiler {
         case .switch(let subject, let cases, let declarations, _):
             try choose(subject, cases, declarations)
         case .with: throw Failure.unsupported(.with)
-        case .moduleDefault: preconditionFailure("a function exports nothing")
+        case .moduleDefault(let expression): initialize("*default*", try operand(expression))
         }
+    }
+
+    /// A statement that has no value of its own yet hides the one of the statement before it.
+    private mutating func forgetCompletion() {
+        if let completion { assembler.emit(.loadUndefined, .register(completion)) }
     }
 
     private mutating func block(_ block: JSBlockNode) throws {
@@ -1127,7 +1163,15 @@ struct JSBytecodeCompiler {
         try finally {
             try $0.guarded(block, parameter, handler)
         } _: { compiler, _ in
+            // The value of this block matters only if a jump leaves it.
+            let kept = compiler.completion.map { completion in
+                let kept = compiler.register()
+                compiler.move(completion, into: kept)
+                compiler.forgetCompletion()
+                return kept
+            }
             try compiler.block(finalizer)
+            if let kept, let completion = compiler.completion { compiler.move(kept, into: completion) }
         }
     }
 
@@ -1148,6 +1192,7 @@ struct JSBytecodeCompiler {
             let entry = assembler.makeLabel()
             assembler.bind(entry)
             let depth = records.count
+            forgetCompletion()
             let caught = try self.handler(handler, parameter)
             assembler.addHandler(
                 .catch,
@@ -3287,6 +3332,14 @@ extension JSExpression {
 }
 
 extension JSStatement {
+    /// Whether the value of the statement is `undefined` if no statement in it has one.
+    fileprivate var startsWithoutValue: Bool {
+        switch self {
+        case .if, .while, .doWhile, .for, .forIn, .switch, .try, .with: true
+        default: false
+        }
+    }
+
     /// The number of names that a declaration of resources has, and whether it is one of `await using`.
     fileprivate var declaredResources: (count: Int, awaits: Bool) {
         var statement = self

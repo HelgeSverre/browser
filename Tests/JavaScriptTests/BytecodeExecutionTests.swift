@@ -1688,27 +1688,282 @@ struct BytecodeExecutionTests {
         #expect(try context.evaluate("log.length").description == "0")
     }
 
+    /// Notes what happens in `lines`.
+    private static let helpers = """
+        const lines = [], log = v => { lines.push(String(v)); };
+        const show = r => log(r.value + (r.done ? '+' : '-'));
+        const fails = f => { try { f(); log('no error'); } catch (e) { log('!' + (e?.name ?? e)); } };
+        const source = o => ({
+            n: 0, [Symbol.iterator]() { return this; }, next() { return {done: false, value: this.n++}; },
+            return() { log('closed'); return {done: true}; }, ...o,
+        });
+        """
+
     /// Runs statements twice: with the functions as bytecode, and with a direct eval in place of each `E`,
     /// which leaves the function to the evaluator of the syntax tree.
     private func log(of body: String, _ expected: String) throws -> Bool {
-        let helpers = """
-            const lines = [], log = v => { lines.push(String(v)); };
-            const show = r => log(r.value + (r.done ? '+' : '-'));
-            const fails = f => { try { f(); log('no error'); } catch (e) { log('!' + (e?.name ?? e)); } };
-            const source = o => ({
-                n: 0, [Symbol.iterator]() { return this; }, next() { return {done: false, value: this.n++}; },
-                return() { log('closed'); return {done: true}; }, ...o,
-            });
-            """
         return try ["", "eval('');"].allSatisfy { statement in
             let context = JSContext()
             let code = body.replacingOccurrences(of: "{E", with: "{" + statement)
-            try context.evaluate("\(helpers) (() => { \(code) })()")
+            try context.evaluate("\(Self.helpers) (() => { \(code) })()")
             try context.performMicrotaskCheckpoint()
             let found = try context.evaluate("lines.join(' ')").description
             if found != expected { Issue.record("found \(found)") }
             return found == expected
         }
+    }
+
+    @Test(
+        "The value of a script and of an indirect eval is that of the last statement with one",
+        arguments: [
+            ("", "undefined"),
+            ("var a = 1;", "undefined"),
+            ("1; var a = 2;", "1"),
+            ("1; let b = 2;", "1"),
+            ("1; ;", "1"),
+            ("1; {}", "1"),
+            ("1; function f() {}", "1"),
+            ("1; class C {}", "1"),
+            ("{ 1; { 2; } var a; }", "2"),
+            // Statements whose value is undefined until a statement in them has one.
+            ("1; if (false) 2;", "undefined"),
+            ("1; if (true) {}", "undefined"),
+            ("1; if (true) 2; else 3;", "2"),
+            ("1; if (0) 2; else {}", "undefined"),
+            ("1; while (false) 2;", "undefined"),
+            ("1; do { 2; } while (false);", "2"),
+            ("1; for (let i = 0; i < 3; i++) i;", "2"),
+            ("1; for (let i = 0; i < 3; i++) {}", "undefined"),
+            ("1; for (2; false; 3) 4;", "undefined"), ("1; for (const x of []) x;", "undefined"),
+            ("1; for (const x of [4, 5]) x;", "5"),
+            ("1; for (const x in {k: 1}) x;", "k"),
+            ("1; switch (1) { }", "undefined"),
+            ("1; switch (1) { case 1: 2; case 2: 3; }", "3"),
+            ("1; switch (1) { case 1: 2; break; case 2: 3; }", "2"),
+            ("1; switch (1) { case 1: { 2; } default: var a; }", "2"),
+            // A jump keeps the value of the statement before it.
+            ("1; do { 2; break; 3; } while (true);", "2"),
+            ("1; do { break; } while (true);", "undefined"),
+            ("for (let i = 0; i < 3; i++) { i; if (i == 1) continue; if (i == 2) break; }", "undefined"),
+            ("for (let i = 0; i < 3; i++) { i; if (i == 1) break; }", "undefined"),
+            ("1; L: { 2; break L; }", "2"),
+            ("1; L: { break L; }", "1"),
+            ("L: for (const x of [1, 2]) { x; for (;;) { x * 10; continue L; } }", "20"),
+            ("1; L: { 2; { break L; } 3; }", "2"),
+            ("1; L: ;", "1"),
+            // A finally block gives its value only if a jump leaves it.
+            ("1; try { 2; } finally { 3; }", "2"),
+            ("1; try { } finally { 3; }", "undefined"),
+            ("1; try { throw 2; } catch (e) { }", "undefined"),
+            ("1; try { 2; throw 3; } catch (e) { e; }", "3"),
+            ("1; try { 2; throw 3; } catch { var a; } finally { 4; }", "undefined"),
+            ("do { 2; try { 3; } finally { 4; break; } } while (false);", "4"),
+            ("do { 2; try { 3; } finally { break; } } while (false);", "undefined"),
+            ("do { 2; try { 3; break; } finally { 4; } } while (false);", "3"),
+            ("L: { try { 1; } finally { try { 2; break L; } finally { 3; } } }", "2"),
+            ("1; try { do { 2; break; } while (0); } finally { 5; }", "2"),
+            // Expressions.
+            ("var f = () => 1; f(), 2;", "2"),
+            ("let o = {n: 1}; o.n++;", "1"),
+            ("let o = {n: 1}; ++o.n; o.n = 5;", "5"),
+            ("var x = 3; x += 1;", "4"),
+            ("'use strict'; (() => this === globalThis)();", "true"),
+            ("`t${1}`;", "t1"),
+            ("null;", "null"),
+        ]
+    )
+    func completionValues(source: String, expected: String) throws {
+        // The evaluator of the syntax tree runs code with a direct eval.
+        for source in [source, "eval(''); " + source] {
+            #expect(try JSContext().evaluate(source).description == expected)
+            let context = JSContext()
+            context.setGlobal("source", value: .string(source))
+            #expect(try context.evaluate("(0, eval)(source)").description == expected)
+        }
+    }
+
+    @Test(
+        "Which code outside of functions the evaluator of the syntax tree runs",
+        arguments: [
+            ("var a = 1; let b = a; class C {} for (const c of [b]) { () => c; } 'use strict';", nil),
+            ("{ using a = null; } label: { break label; } function f() { return eval('1'); }", nil),
+            ("await 1; for await (const a of []); await using b = null; export default 1;", nil),
+            ("import a from 'a'; import.meta; export { a }; export default class {}", nil),
+            ("eval('1');", .directEval), ("() => eval('1');", .directEval), ("with ({}) a;", .with),
+        ] as [(String, JSEvaluatorReason?)]
+    )
+    func programForms(source: String, reason: JSEvaluatorReason?) throws {
+        let context = JSContext()
+        let module = try? context.parseModule(source, sourceName: "module", importMeta: JSObject())
+        let program = try module?.program ?? context.interpreter.parse(source)
+        let node = program.function(
+            JSProgramCode(keepsValue: true, lexicals: program.declarations.lexicals)
+        )
+        var found: JSEvaluatorReason?
+        do {
+            _ = try JSBytecodeCompiler.compile(
+                node,
+                stackLimit: context.interpreter.executionState.pointee.stackLimit
+            )
+        } catch JSBytecodeCompiler.Failure.unsupported(let reason) { found = reason }
+        #expect(found == reason)
+    }
+
+    @Test(
+        "Code outside of functions declares and uses its names like the language says",
+        arguments: [
+            (
+                "log(typeof f + typeof v + f()); function f() { return typeof v; } var v = 1; log(f()); const d = Object.getOwnPropertyDescriptor(globalThis, 'v'); log(d.configurable + d.value); log('d' in globalThis);",
+                "functionundefinedundefined number 1 false"
+            ),
+            (
+                "fails(() => late); fails(() => { late = 1; }); try { late; } catch (e) { log(e.name); } let late = 2; const get = () => late; late++; log(get()); const k = 1; fails(() => { k = 2; });",
+                "!ReferenceError !ReferenceError ReferenceError 3 !TypeError"
+            ),
+            (
+                "log(typeof b); { log(b()); function b() { return 1; } b = 2; } log(b()); switch (0) { default: function s() {} } log(typeof s);",
+                "undefined 1 1 function"
+            ),
+            (
+                "class C { static s = C.name; static get() { return C; } } const D = C; C = null; log(D.s + (D.get() === D) + C); const E = class { static n = this.name; }; log(E.n);",
+                "Ctruenull E"
+            ),
+            (
+                "const fs = []; for (let i = 0; i < 3; i++) { fs.push(() => i); } for (const [a, b = a] of [[1], [2, 3]]) fs.push(() => a + b); log(fs.map(f => f()));",
+                "0,1,2,2,5"
+            ),
+            (
+                "Object.defineProperty(globalThis, 'a', {get() { return 'got'; }, set(v) { log('set' + v); }, configurable: true}); a = 1; log(a); a += 2; Object.defineProperty(globalThis, 'r', {value: 1}); r = 2; log(r);",
+                "set1 got setgot2 1"
+            ),
+            (
+                "log(typeof none); try { none; } catch (e) { log(e.name); } none = 1; log(delete none); log(typeof none); log(this === globalThis); log((() => this === globalThis)()); log(typeof arguments);",
+                "undefined ReferenceError true undefined true true undefined"
+            ),
+            (
+                "{ using a = {[Symbol.dispose]() { log('a'); }}; log('in'); } log('out');",
+                "in a out"
+            ),
+            (
+                "outer: for (const o of source({})) { try { for (const i of source({})) { if (o) break outer; continue outer; } } finally { log('f' + o); } }",
+                "closed f0 closed f1 closed"
+            ),
+        ]
+    )
+    func scriptRules(source: String, expected: String) throws {
+        for source in [source, "eval(''); " + source] {
+            let context = JSContext()
+            try context.evaluate(Self.helpers)
+            try context.evaluate(source)
+            #expect(try context.evaluate("lines.join(' ')").description == expected)
+        }
+    }
+
+    @Test("An indirect eval declares variables of the global object and keeps its other names")
+    func indirectEvals() throws {
+        let context = JSContext()
+        try context.evaluate(Self.helpers)
+        try context.evaluate(
+            """
+            var run = eval, taken = 1; let own = 1;
+            log(run('var v = 1; let l = 2; function f() { return l; } { function g() { return v; } } f() + g()'));
+            log([typeof v, typeof l, typeof f, typeof g, f() + g()]);
+            log(Object.getOwnPropertyDescriptor(globalThis, 'v').configurable && delete f && typeof f);
+            log(run('"use strict"; var sv = 3; function sf() { return sv; } sf()') + typeof sv + typeof sf);
+            for (const s of ['var own', 'function own() {}', '{ var own; }', 'function NaN() {}', 'break', 'await 1']) fails(() => run(s));
+            log(run('let own = 5; let taken = 6; own + taken') + own + taken);
+            log(run('this') === globalThis && run("'use strict'; this") === globalThis);
+            log(run('run("run(\\'1 + 1\\') + 1") + 1'));
+            log(run('try { throw 1; } catch (c) { var c = 2; } c'));
+            fails(() => run('throw new RangeError()'));
+            log(run('n = 0; for (var i = 0; i < 3; i++) n += i; () => n')());
+            """
+        )
+        #expect(
+            try context.evaluate("lines.join(' ')").description == """
+                3 number,undefined,function,function,3 undefined 3undefinedundefined !SyntaxError !SyntaxError \
+                !SyntaxError !TypeError !SyntaxError !SyntaxError 13 true 4 undefined !RangeError 3
+                """
+        )
+    }
+
+    @Test(
+        "Modules declare their names, see imports change and wait at the top level",
+        arguments: [
+            (
+                "import d, { n, add, o as p, later } from 'dep'; import * as all from 'dep'; log(n + add() + n + all.n); log(p === all.o); log(d()); log(later()); fails(() => { n = 5; }); fails(() => n++); fails(() => { [n] = [1]; }); fails(() => { all.n = 1; }); log(typeof n + typeof this);",
+                "3 true def l !TypeError !TypeError !TypeError !TypeError numberundefined"
+            ),
+            (
+                "log(typeof f); fails(() => l); try { l; } catch (e) { log(e.name); } var v = 1; let l = 2; function f() { return v + l; } l++; log(f()); log(typeof globalThis.v); { function b() {} } log(typeof b); try { none = 1; } catch (e) { log(e.name); }",
+                "function !ReferenceError ReferenceError 4 undefined undefined ReferenceError"
+            ),
+            (
+                "import { n, add } from 'dep'; log(await n); const x = [await 1, ...await [2], `${await 3}`]; add(); log(x.join() + n); for (let i = 0; i < 2; i++) { const f = () => i; await 0; log(f()); } try { await Promise.reject('r'); } catch (e) { log(e); } finally { await 0; log('f'); } class C { [await 'k'] = 1; } log(new C().k);",
+                "0 1,2,31 0 1 r f 1"
+            ),
+            (
+                "for await (const x of [1, Promise.resolve(2)]) log(x); await using r = {async [Symbol.asyncDispose]() { await 0; log('r'); }}; L: { await 0; break L; } switch (await 1) { case 1: log('c'); } Promise.resolve().then(() => log('j')); await 0; log('e');",
+                "1 2 c j e r"
+            ),
+            (
+                "import { early as soon, first as again, n, add } from 'entry'; export { early }; export let first = 1; export { n, add } from 'dep'; const read = () => { try { return soon; } catch (e) { return e.name; } }; const sum = () => n + again; log(read() + read()); let early = 'set'; log(read()); early = 'changed'; log(read()); for (let i = 0; i < 3; i++) { add(); first++; log(sum()); }",
+                "ReferenceErrorReferenceError set changed 3 5 7"
+            ),
+            (
+                "export default (class { static n = this.name; }); import self from 'entry'; log(self.n + self.name); export { l as 'a b' }; import { 'a b' as q } from 'entry'; let l = 1; log(q); l = 2; log(q);",
+                "defaultdefault 1 2"
+            ),
+        ]
+    )
+    func moduleRules(source: String, expected: String) throws {
+        for source in [source, "eval(''); " + source] {
+            let context = JSContext()
+            try context.evaluate(Self.helpers)
+            let sources = [
+                "entry": source,
+                "dep":
+                    "export let n = 0; export const o = {}; export const add = () => ++n; export { later }; let l = 'l'; function later() { return l; } export default () => 'def';",
+            ]
+            let records = try sources.mapValues {
+                try context.parseModule($0, sourceName: "module", importMeta: JSObject())
+            }
+            let graph = try context.makeModuleGraph(records: records) { $1 }
+            try graph.evaluateScript("entry")
+            #expect(try context.performMicrotaskCheckpoint().uncaughtErrors.isEmpty)
+            #expect(try context.evaluate("lines.join(' ')").description == expected)
+        }
+    }
+
+    @Test("Errors that leave code outside of functions keep nothing of it")
+    func failingPrograms() throws {
+        let context = JSContext()
+        for source in [
+            "for (const a of [1, 2]) { try { [a, {}].map(() => { throw 1; }); } finally { a; } }", "null.x;",
+            "(0, eval)('for (const x of [[]]) x.y.z;')", "{ using a = {[Symbol.dispose]() { throw 1; }}; }",
+        ] {
+            #expect(throws: (any Error).self) { try context.evaluate(source) }
+            #expect(context.interpreter.executionState.pointee.frame == nil)
+            #expect(context.interpreter.executionState.pointee.callDepth == 0)
+            #expect(context.interpreter.pendingErrors.isEmpty)
+        }
+        let limited = JSContext(limits: .init(maximumSteps: 2000))
+        for source in ["for (;;);", "(0, eval)('try { for (;;); } finally { ran = 1; }')"] {
+            #expect(throws: JSError.budgetExceeded("maximumSteps reached")) { try limited.evaluate(source) }
+            #expect(limited.interpreter.executionState.pointee.frame == nil)
+        }
+        #expect(try limited.evaluate("typeof ran").description == "undefined")
+        weak var tracked: JSObject?
+        do {
+            let object = JSObject(prototype: nil)
+            tracked = object
+            context.setGlobal("payload", value: .object(object))
+        }
+        #expect(throws: (any Error).self) {
+            try context.evaluate("{ const held = [payload]; delete globalThis.payload; [held, null.x]; }")
+        }
+        context.collectCycles()
+        #expect(tracked == nil)
     }
 
     @Test("Long chains of members, calls and assignments compile without nesting")
