@@ -210,4 +210,73 @@ import Testing
             } == "<b>custom</b>"
         )
     }
+
+    @Test func modifyMovesAndExtendsTheFocusByGranularity() async throws {
+        let page = Page(
+            html: """
+                <p id=a>Hello brave world. Second sentence.</p>
+                <p id=b>Line <b>two</b> here</p>
+                <div id=c>x<br>y</div>
+                <script>
+                  const s = getSelection();
+                  const a = document.getElementById("a").firstChild;
+                  const c = document.getElementById("c");
+                  const log = [];
+                  const at = () => (s.focusNode.parentNode.id || s.focusNode.parentNode.tagName) + ":" + s.focusOffset;
+                  function step(alter, direction, granularity) {
+                    s.modify(alter, direction, granularity);
+                    log.push(`${at()}${s.isCollapsed ? "" : "/" + s.direction + "[" + s.toString() + "]"}`);
+                  }
+                  s.collapse(a, 0);
+                  step("move", "forward", "character");
+                  step("move", "right", "character");
+                  step("move", "left", "character");
+                  step("move", "forward", "word");
+                  step("extend", "forward", "word");
+                  step("extend", "backward", "character");
+                  step("move", "backward", "character");
+                  step("move", "forward", "sentence");
+                  step("move", "forward", "sentence");
+                  step("move", "backward", "sentence");
+                  step("move", "backward", "lineboundary");
+                  step("move", "forward", "lineboundary");
+                  s.collapse(a, 3);
+                  step("move", "forward", "line");
+                  step("move", "backward", "line");
+                  s.collapse(a, 7);
+                  step("move", "forward", "line");
+                  s.collapse(a, 0);
+                  step("move", "forward", "paragraph");
+                  step("move", "forward", "documentboundary");
+                  step("move", "backward", "documentboundary");
+                  s.collapse(c.firstChild, 0);
+                  step("move", "forward", "line");
+                  s.collapse(a, 30);
+                  step("extend", "forward", "line");
+                  step("extend", "backward", "documentboundary");
+                  step("extend", "forward", "sentenceboundary");
+                  const before = at();
+                  s.modify("bogus", "forward", "character");
+                  s.modify("move", "sideways", "character");
+                  s.modify("move", "forward", "page");
+                  s.modify();
+                  log.push(at() === before);
+                  s.removeAllRanges();
+                  s.modify("move", "forward", "character");
+                  log.push(s.rangeCount);
+                  try { Selection.prototype.modify.call({}, "move", "forward", "character"); }
+                  catch (e) { log.push(e instanceof TypeError); }
+                  document.title = log.join("|");
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "a:1|a:2|a:1|a:5|a:11/forward[ brave]|a:10/forward[ brav]|a:5|a:18|a:35|a:19|a:0|a:35|b:3|a:3|B:2|a:35|c:1|a:0|c:0|b:5/forward[ence. Line two here]|a:0/backward[Hello brave world. Second sent]|a:18/backward[ Second sent]|true|0|true"
+        )
+    }
 }
