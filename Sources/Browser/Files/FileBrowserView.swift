@@ -149,7 +149,7 @@ final class FileBrowserView: KitView {
             guard let self, let first = self.table.selectedRecords.first,
                 self.model.verdict(for: .rename, on: first.entry).isUsable
             else { return }
-            self.hooks.onRename?(self.model.state.url, first.entry)
+            self.hooks.onRename?(first.directoryURL, first.entry)
         }
         table.onTrashShortcut = { [weak self] in
             guard let self else { return }
@@ -158,11 +158,11 @@ final class FileBrowserView: KitView {
             if self.model.place?.offers.contains(.trash) == true {
                 guard selected.allSatisfy({ self.model.verdict(for: .trash, on: $0.entry).isUsable })
                 else { return }
-                self.hooks.onTrash?(self.model.state.url, selected.map(\.entry))
+                self.dispatchTrash(selected)
             } else if self.model.place?.offers.contains(.delete) == true {
                 guard selected.allSatisfy({ self.model.verdict(for: .delete, on: $0.entry).isUsable })
                 else { return }
-                self.hooks.onDelete?(self.model.state.url, selected.map(\.entry))
+                self.dispatchDelete(selected)
             }
         }
         table.onUndoShortcut = { [weak self] in
@@ -172,7 +172,7 @@ final class FileBrowserView: KitView {
             guard let self else { return }
             let selected = self.table.selectedRecords
             guard !selected.isEmpty else { return }
-            self.hooks.onCopyItems?(self.model.state.url, selected.map(\.entry))
+            self.dispatchCopyItems(selected)
         }
         table.onPasteShortcut = { [weak self] in
             guard let self else { return }
@@ -180,7 +180,7 @@ final class FileBrowserView: KitView {
         }
         table.onRenameCommit = { [weak self] record, newName in
             guard let self else { return }
-            self.hooks.onRenameCommit?(self.model.state.url, record.entry, newName)
+            self.hooks.onRenameCommit?(record.directoryURL, record.entry, newName)
         }
         table.onDropFiles = { [weak self] targetFolder, urls, isCopy in
             guard let self else { return }
@@ -407,8 +407,13 @@ final class FileBrowserView: KitView {
     }
 
     @discardableResult
-    func beginInlineRename(forName name: Data? = nil) -> Bool {
-        table.beginInlineRename(forName: name)
+    func beginInlineRename(forURL url: URL) -> Bool {
+        table.beginInlineRename(forURL: url)
+    }
+
+    @discardableResult
+    func beginInlineRename(forName name: Data? = nil, in directoryURL: URL? = nil) -> Bool {
+        table.beginInlineRename(forName: name, in: directoryURL)
     }
 
     func undoLastChange() {
@@ -443,18 +448,20 @@ final class FileBrowserView: KitView {
         controller.onDidCreateOrRename = { [weak self] name, startRename in
             guard let self, startRename else { return }
             let nameData = Data(name.utf8)
-            if self.table.beginInlineRename(forName: nameData) {
+            if self.table.beginInlineRename(forName: nameData, in: self.model.state.url) {
                 self.pendingRenameName = nil
             } else {
                 self.pendingRenameName = nameData
             }
         }
         controller.onRefreshNeeded = { [weak self] url in
-            guard let self, self.model.state.url == url else { return }
-            self.handleLiveDirectoryChange()
+            self?.handleMutationRefresh(for: url)
         }
         controller.onRefusalSyncNeeded = { [weak self] url in
-            guard let self, self.model.state.url == url else { return }
+            guard let self,
+                FileMutationController.normalizedURLPath(self.model.state.url)
+                    == FileMutationController.normalizedURLPath(url)
+            else { return }
             self.syncRefusals(for: url)
         }
 
@@ -465,8 +472,8 @@ final class FileBrowserView: KitView {
             }
             _ = self
         }
-        hooks.onRename = { [weak self] _, entry in
-            self?.table.beginInlineRename(forName: entry.name)
+        hooks.onRename = { [weak self] folderURL, entry in
+            self?.table.beginInlineRename(forName: entry.name, in: folderURL)
         }
         hooks.onRenameCommit = { [weak controller] folderURL, entry, newName in
             guard let controller else { return }
@@ -677,20 +684,36 @@ final class FileBrowserView: KitView {
         controller: FileMutationController,
         isCopy: Bool
     ) {
-        let firstName = entries.count == 1 ? FileBrowserModel.decodeName(entries[0].name) : nil
-        let disablingSources = entries.compactMap { entry -> URL? in
-            guard entry.kind == .directory else { return nil }
-            return model.place?.entryURL(for: entry, in: folderURL)
+        presentDestinationSheet(
+            verb: verb,
+            items: entries.map { (entry: $0, directoryURL: folderURL) },
+            currentFolder: folderURL,
+            controller: controller,
+            isCopy: isCopy
+        )
+    }
+
+    func presentDestinationSheet(
+        verb: String,
+        items: [(entry: FileListing.Entry, directoryURL: URL)],
+        currentFolder: URL,
+        controller: FileMutationController,
+        isCopy: Bool
+    ) {
+        let firstName = items.count == 1 ? FileBrowserModel.decodeName(items[0].entry.name) : nil
+        let disablingSources = items.compactMap { item -> URL? in
+            guard item.entry.kind == .directory else { return nil }
+            return model.place?.entryURL(for: item.entry, in: item.directoryURL)
         }
         let sheet = FileMovePopoverView(
             verb: verb,
-            itemCount: entries.count,
+            itemCount: items.count,
             itemName: firstName,
-            currentFolder: folderURL,
+            currentFolder: currentFolder,
             disablingSources: disablingSources,
             loadRows: { query in
                 await controller.destinationRows(
-                    around: folderURL,
+                    around: currentFolder,
                     searchQuery: query,
                     disablingSources: disablingSources
                 )
@@ -704,9 +727,9 @@ final class FileBrowserView: KitView {
             guard let controller else { return }
             Task { @MainActor in
                 if isCopy {
-                    _ = await controller.copy(entries: entries, from: folderURL, to: destination)
+                    _ = await controller.copy(items: items, to: destination)
                 } else {
-                    _ = await controller.move(entries: entries, from: folderURL, to: destination)
+                    _ = await controller.move(items: items, to: destination)
                 }
             }
         }
@@ -872,7 +895,7 @@ final class FileBrowserView: KitView {
         syncBody()
         table.update(model: model, preservingSelection: preservingSelection)
         if let pending = pendingRenameName {
-            if table.beginInlineRename(forName: pending) {
+            if table.beginInlineRename(forName: pending, in: model.state.url) {
                 pendingRenameName = nil
             }
         }
@@ -894,13 +917,74 @@ final class FileBrowserView: KitView {
         watcher.watch(url: url)
     }
 
-    private func handleLiveDirectoryChange() {
-        guard !model.isRecursiveSearchActive else { return }
+    private static func isSameOrDescendant(_ url: URL, of root: URL) -> Bool {
+        let candidate = FileMutationController.normalizedURLPath(url)
+        let base = FileMutationController.normalizedURLPath(root)
+        if candidate == base { return true }
+        let prefix = base.hasSuffix("/") ? base : base + "/"
+        return candidate.hasPrefix(prefix)
+    }
+
+    private func handleMutationRefresh(for url: URL) {
+        if model.isRecursiveSearchActive {
+            guard Self.isSameOrDescendant(url, of: model.state.url) else { return }
+            refreshRootListingInBackground()
+            refreshActiveRecursiveSearch()
+            return
+        }
+        guard
+            FileMutationController.normalizedURLPath(model.state.url)
+                == FileMutationController.normalizedURLPath(url)
+        else { return }
+        handleLiveDirectoryChange()
+    }
+
+    private func refreshRootListingInBackground() {
         guard case .loaded(let url, _) = model.state, let liveRefresh = hooks.onLiveRefresh else { return }
         liveRefreshTask?.cancel()
         liveRefreshTask = Task { @MainActor [weak self] in
             guard let listing = await liveRefresh(url), !Task.isCancelled, let self else { return }
-            guard self.model.state.url == url, !self.model.isRecursiveSearchActive else { return }
+            guard
+                FileMutationController.normalizedURLPath(self.model.state.url)
+                    == FileMutationController.normalizedURLPath(url)
+            else { return }
+            self.applyState(.loaded(url: url, listing: listing), preservingSelection: true)
+        }
+    }
+
+    private func refreshActiveRecursiveSearch() {
+        guard model.isRecursiveSearchActive else { return }
+        let query = model.searchState.query
+        guard !query.isEmpty, let start = hooks.onStartRecursiveSearch else { return }
+        let rootURL = model.state.url
+        model.beginRecursiveSearch(query: query)
+        syncBody()
+        table.update(model: model, preservingSelection: false)
+        syncDetailsPanel()
+        rebuildFooterActions()
+        updateFooterTexts()
+        needsLayout = true
+
+        let stream = start(rootURL, query)
+        searchController.start(stream: stream) { [weak self] event in
+            self?.handleSearchEvent(event)
+        }
+    }
+
+    private func handleLiveDirectoryChange() {
+        if model.isRecursiveSearchActive {
+            refreshRootListingInBackground()
+            return
+        }
+        guard case .loaded(let url, _) = model.state, let liveRefresh = hooks.onLiveRefresh else { return }
+        liveRefreshTask?.cancel()
+        liveRefreshTask = Task { @MainActor [weak self] in
+            guard let listing = await liveRefresh(url), !Task.isCancelled, let self else { return }
+            guard
+                FileMutationController.normalizedURLPath(self.model.state.url)
+                    == FileMutationController.normalizedURLPath(url),
+                !self.model.isRecursiveSearchActive
+            else { return }
             self.applyState(.loaded(url: url, listing: listing), preservingSelection: true)
         }
     }
@@ -1162,6 +1246,118 @@ final class FileBrowserView: KitView {
         needsLayout = true
     }
 
+    private func recordsGroupedByDirectory(_ selected: [FileEntryRecord]) -> [(URL, [FileListing.Entry])] {
+        var order: [String] = []
+        var byKey: [String: (URL, [FileListing.Entry])] = [:]
+        for record in selected {
+            let key = FileMutationController.normalizedURLPath(record.directoryURL)
+            if var existing = byKey[key] {
+                existing.1.append(record.entry)
+                byKey[key] = existing
+            } else {
+                order.append(key)
+                byKey[key] = (record.directoryURL, [record.entry])
+            }
+        }
+        return order.compactMap { byKey[$0] }
+    }
+
+    private func dispatchMove(_ selected: [FileEntryRecord]) {
+        guard !selected.isEmpty, hooks.onMove != nil else { return }
+        let groups = recordsGroupedByDirectory(selected)
+        if groups.count == 1 {
+            hooks.onMove?(groups[0].0, groups[0].1)
+        } else if let controller = mutationController {
+            let items = selected.map { (entry: $0.entry, directoryURL: $0.directoryURL) }
+            presentDestinationSheet(
+                verb: "Move",
+                items: items,
+                currentFolder: model.state.url,
+                controller: controller,
+                isCopy: false
+            )
+        } else {
+            for (dir, entries) in groups { hooks.onMove?(dir, entries) }
+        }
+    }
+
+    private func dispatchCopyTo(_ selected: [FileEntryRecord]) {
+        guard !selected.isEmpty, hooks.onCopyTo != nil else { return }
+        let groups = recordsGroupedByDirectory(selected)
+        if groups.count == 1 {
+            hooks.onCopyTo?(groups[0].0, groups[0].1)
+        } else if let controller = mutationController {
+            let items = selected.map { (entry: $0.entry, directoryURL: $0.directoryURL) }
+            presentDestinationSheet(
+                verb: "Copy",
+                items: items,
+                currentFolder: model.state.url,
+                controller: controller,
+                isCopy: true
+            )
+        } else {
+            for (dir, entries) in groups { hooks.onCopyTo?(dir, entries) }
+        }
+    }
+
+    private func dispatchDuplicate(_ selected: [FileEntryRecord]) {
+        guard !selected.isEmpty, hooks.onDuplicate != nil else { return }
+        let groups = recordsGroupedByDirectory(selected)
+        if groups.count == 1 {
+            hooks.onDuplicate?(groups[0].0, groups[0].1)
+        } else if let controller = mutationController {
+            let items = selected.map { (entry: $0.entry, directoryURL: $0.directoryURL) }
+            Task { @MainActor in
+                _ = await controller.duplicate(items: items)
+            }
+        } else {
+            for (dir, entries) in groups { hooks.onDuplicate?(dir, entries) }
+        }
+    }
+
+    private func dispatchCopyItems(_ selected: [FileEntryRecord]) {
+        guard !selected.isEmpty, hooks.onCopyItems != nil else { return }
+        let groups = recordsGroupedByDirectory(selected)
+        if groups.count == 1 {
+            hooks.onCopyItems?(groups[0].0, groups[0].1)
+        } else if mutationController != nil, let place = model.place {
+            let urls = selected.compactMap { place.entryURL(for: $0.entry, in: $0.directoryURL) }
+            FileMutationController.writeFileURLs(urls, to: .general)
+        } else {
+            for (dir, entries) in groups { hooks.onCopyItems?(dir, entries) }
+        }
+    }
+
+    private func dispatchTrash(_ selected: [FileEntryRecord]) {
+        guard !selected.isEmpty, hooks.onTrash != nil else { return }
+        let groups = recordsGroupedByDirectory(selected)
+        if groups.count == 1 {
+            hooks.onTrash?(groups[0].0, groups[0].1)
+        } else if let controller = mutationController {
+            let items = selected.map { (entry: $0.entry, directoryURL: $0.directoryURL) }
+            Task { @MainActor in
+                _ = await controller.trashOrDelete(items: items)
+            }
+        } else {
+            for (dir, entries) in groups { hooks.onTrash?(dir, entries) }
+        }
+    }
+
+    private func dispatchDelete(_ selected: [FileEntryRecord]) {
+        guard !selected.isEmpty, hooks.onDelete != nil else { return }
+        let groups = recordsGroupedByDirectory(selected)
+        if groups.count == 1 {
+            hooks.onDelete?(groups[0].0, groups[0].1)
+        } else if let controller = mutationController {
+            let items = selected.map { (entry: $0.entry, directoryURL: $0.directoryURL) }
+            Task { @MainActor in
+                _ = await controller.trashOrDelete(items: items)
+            }
+        } else {
+            for (dir, entries) in groups { hooks.onDelete?(dir, entries) }
+        }
+    }
+
     private func performBarAction(_ id: FileBarActionID) {
         let selected = table.selectedRecords
         switch id {
@@ -1172,11 +1368,11 @@ final class FileBrowserView: KitView {
         case .rename:
             if let first = selected.first { hooks.onRename?(first.directoryURL, first.entry) }
         case .move:
-            if let first = selected.first { hooks.onMove?(first.directoryURL, selected.map(\.entry)) }
+            dispatchMove(selected)
         case .trash:
-            if let first = selected.first { hooks.onTrash?(first.directoryURL, selected.map(\.entry)) }
+            dispatchTrash(selected)
         case .delete:
-            if let first = selected.first { hooks.onDelete?(first.directoryURL, selected.map(\.entry)) }
+            dispatchDelete(selected)
         case .details:
             toggleDetails()
         case .stopSearch:
@@ -1380,7 +1576,6 @@ final class FileBrowserView: KitView {
     func itemMenuElements(for selected: [FileEntryRecord]) -> [MenuElement] {
         guard let place = model.place, !selected.isEmpty else { return [] }
         let single = selected.count == 1 ? selected[0] : nil
-        let targetDir = single?.directoryURL ?? selected[0].directoryURL
         let urls = selected.map(\.url)
         var elements: [MenuElement] = []
         var nextID = 0
@@ -1518,29 +1713,33 @@ final class FileBrowserView: KitView {
                     id: "move"
                 )
             )
-        } else if moveVerdict.isUsable, let onMove = hooks.onMove {
+        } else if moveVerdict.isUsable, hooks.onMove != nil {
             mutationItems.append(
-                makeItem("Move to…", id: "move") { onMove(targetDir, selected.map(\.entry)) }
+                makeItem("Move to…", id: "move") { [weak self] in
+                    self?.dispatchMove(selected)
+                }
             )
         }
-        if place.isLocal, let onCopyTo = hooks.onCopyTo {
+        if place.isLocal, hooks.onCopyTo != nil {
             mutationItems.append(
-                makeItem("Copy to…", id: "copy-to") {
-                    onCopyTo(self.model.state.url, selected.map(\.entry))
+                makeItem("Copy to…", id: "copy-to") { [weak self] in
+                    self?.dispatchCopyTo(selected)
                 }
             )
         }
         let dupVerdict =
             single.map { model.verdict(for: .duplicate, on: $0.entry) } ?? model.verdict(for: .duplicate)
-        if dupVerdict.isUsable, let onDup = hooks.onDuplicate {
+        if dupVerdict.isUsable, hooks.onDuplicate != nil {
             mutationItems.append(
-                makeItem("Duplicate", id: "duplicate") { onDup(targetDir, selected.map(\.entry)) }
+                makeItem("Duplicate", id: "duplicate") { [weak self] in
+                    self?.dispatchDuplicate(selected)
+                }
             )
         }
-        if place.isLocal, let onCopyItems = hooks.onCopyItems {
+        if place.isLocal, hooks.onCopyItems != nil {
             mutationItems.append(
-                makeItem("Copy", shortcut: "⌘C", id: "copy") {
-                    onCopyItems(self.model.state.url, selected.map(\.entry))
+                makeItem("Copy", shortcut: "⌘C", id: "copy") { [weak self] in
+                    self?.dispatchCopyItems(selected)
                 }
             )
         }
@@ -1556,10 +1755,10 @@ final class FileBrowserView: KitView {
                         id: "trash"
                     )
                 )
-            } else if trashVerdict.isUsable, let onTrash = hooks.onTrash {
+            } else if trashVerdict.isUsable, hooks.onTrash != nil {
                 mutationItems.append(
-                    makeItem("Move to Trash", shortcut: "⌘⌫", id: "trash") {
-                        onTrash(targetDir, selected.map(\.entry))
+                    makeItem("Move to Trash", shortcut: "⌘⌫", id: "trash") { [weak self] in
+                        self?.dispatchTrash(selected)
                     }
                 )
             }
@@ -1575,10 +1774,10 @@ final class FileBrowserView: KitView {
                         id: "delete"
                     )
                 )
-            } else if delVerdict.isUsable, let onDelete = hooks.onDelete {
+            } else if delVerdict.isUsable, hooks.onDelete != nil {
                 mutationItems.append(
-                    makeItem("Delete…", shortcut: "⌘⌫", id: "delete") {
-                        onDelete(targetDir, selected.map(\.entry))
+                    makeItem("Delete…", shortcut: "⌘⌫", id: "delete") { [weak self] in
+                        self?.dispatchDelete(selected)
                     }
                 )
             }
@@ -1616,7 +1815,7 @@ final class FileBrowserView: KitView {
             } else if permVerdict.isUsable, let onPerm = hooks.onChangePermissions {
                 elements.append(
                     makeItem("Permissions…", id: "permissions") {
-                        onPerm(self.model.state.url, single.entry)
+                        onPerm(single.directoryURL, single.entry)
                     }
                 )
             }

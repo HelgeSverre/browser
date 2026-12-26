@@ -343,17 +343,53 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
         }
     }
 
-    /// Starts Finder-style inline editing on the row matching `name` (or currently selected single row).
+    /// Starts Finder-style inline editing on the row matching `url`.
     @discardableResult
-    func beginInlineRename(forName name: Data? = nil) -> Bool {
+    func beginInlineRename(forURL url: URL) -> Bool {
+        let targetPath = FileMutationController.normalizedURLPath(url)
+        guard
+            let row = (0..<model.visibleCount).first(where: {
+                FileMutationController.normalizedURLPath(model.record(at: $0).url) == targetPath
+            })
+        else { return false }
+        return beginInlineRename(atRow: row)
+    }
+
+    /// Starts Finder-style inline editing on the row matching `name` (optionally scoped to `directoryURL`,
+    /// or the currently selected single row when `name` is nil).
+    @discardableResult
+    func beginInlineRename(forName name: Data? = nil, in directoryURL: URL? = nil) -> Bool {
         let targetRow: Int?
         if let name {
-            targetRow = (0..<model.visibleCount).first { model.record(at: $0).entry.name == name }
+            if let directoryURL {
+                let targetDirPath = FileMutationController.normalizedURLPath(directoryURL)
+                targetRow = (0..<model.visibleCount).first {
+                    let record = model.record(at: $0)
+                    return record.entry.name == name
+                        && FileMutationController.normalizedURLPath(record.directoryURL) == targetDirPath
+                }
+            } else {
+                let selected = tableView.selectedRowIndexes
+                if selected.count == 1, let row = selected.first,
+                    row >= 0, row < model.visibleCount,
+                    model.record(at: row).entry.name == name
+                {
+                    targetRow = row
+                } else {
+                    targetRow = (0..<model.visibleCount).first { model.record(at: $0).entry.name == name }
+                }
+            }
         } else {
             let selected = tableView.selectedRowIndexes
             targetRow = selected.count == 1 ? selected.first : nil
         }
-        guard let row = targetRow, row >= 0, row < model.visibleCount else { return false }
+        guard let row = targetRow else { return false }
+        return beginInlineRename(atRow: row)
+    }
+
+    @discardableResult
+    private func beginInlineRename(atRow row: Int) -> Bool {
+        guard row >= 0, row < model.visibleCount else { return false }
         endInlineRename()
         tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         tableView.scrollRowToVisible(row)
@@ -496,8 +532,7 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
         guard row >= 0, row < model.visibleCount, let place = model.place, place.isLocal else { return nil }
-        let record = model.record(at: row)
-        return place.entryURL(for: record.entry, in: model.state.url) as NSURL?
+        return model.record(at: row).url as NSURL
     }
 
     func tableView(
@@ -523,7 +558,7 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
         let targetFolder: URL?
         if dropOperation == .on, row >= 0, row < model.visibleCount, model.record(at: row).isFolder {
             setDropHighlight(row)
-            targetFolder = place.entryURL(for: model.record(at: row).entry, in: model.state.url)
+            targetFolder = model.record(at: row).url
         } else {
             tableView.setDropRow(-1, dropOperation: .on)
             setDropHighlight(-1)
@@ -559,7 +594,7 @@ final class FileBrowserTable: NSView, NSTableViewDataSource, NSTableViewDelegate
 
         let targetFolder: URL?
         if dropOperation == .on, row >= 0, row < model.visibleCount, model.record(at: row).isFolder {
-            targetFolder = place.entryURL(for: model.record(at: row).entry, in: model.state.url)
+            targetFolder = model.record(at: row).url
         } else {
             targetFolder = nil
         }
