@@ -26,9 +26,21 @@ import { parseArgs } from "node:util";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "../..");
-const defaultBrowser = existsSync(join(root, ".build/release/Browser"))
-    ? join(root, ".build/release/Browser")
-    : "/Users/helge/code/helge-browser/.build/release/Browser";
+function resolveDefaultBrowser() {
+    const local = join(root, ".build/release/Browser");
+    if (existsSync(local)) return local;
+    const probe = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+        cwd: root,
+        encoding: "utf8",
+    });
+    if (probe.status === 0) {
+        const shared = join(dirname(probe.stdout.trim()), ".build/release/Browser");
+        if (existsSync(shared)) return shared;
+    }
+    return local;
+}
+
+const defaultBrowser = resolveDefaultBrowser();
 const defaultChrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const workDir = join(root, "agent/output/media-bench");
 
@@ -375,13 +387,6 @@ const median = (values) => {
     return nums.length % 2 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
 };
 
-const percentile = (values, p) => {
-    const nums = values.filter((v) => typeof v === "number" && Number.isFinite(v)).toSorted((a, b) => a - b);
-    if (!nums.length) return null;
-    const idx = Math.min(nums.length - 1, Math.max(0, Math.ceil((p / 100) * nums.length) - 1));
-    return nums[idx];
-};
-
 async function measureCpu(sampler, pid, fn) {
     const before = await sampler.sample(pid);
     const t0 = performance.now();
@@ -720,18 +725,24 @@ const rtcThroughputExpr = `(async () => {
     await opened;
     const t0 = performance.now();
     let sent = 0;
+    let stopped = false;
+    let pumpTimer = null;
     const pump = () => {
+        if (stopped) return;
         while (sent < totalBytes && dcA.bufferedAmount < 1024 * 1024) {
             dcA.send(chunk);
             sent += chunkSize;
         }
         if (sent < totalBytes) {
-            setTimeout(pump, 1);
+            pumpTimer = setTimeout(pump, 1);
         }
     };
     dcA.onbufferedamountlow = pump;
     pump();
     await Promise.race([finished, new Promise((r) => setTimeout(r, 15000))]);
+    stopped = true;
+    if (pumpTimer !== null) clearTimeout(pumpTimer);
+    dcA.onbufferedamountlow = null;
     const elapsedMs = performance.now() - t0;
     a.close();
     b.close();
@@ -947,6 +958,7 @@ function fmt(val, unit = "", digits = 1) {
 
 function ratioStr(b, c, lowerIsBetter = true) {
     if (b === null || c === null || !Number.isFinite(b) || !Number.isFinite(c) || c === 0) return "–";
+    if (!lowerIsBetter && b === 0) return c > 0 ? "– ⚠" : "–";
     const r = lowerIsBetter ? b / c : c / b;
     return `${r.toFixed(2)}×${r > 2.0 ? " ⚠" : ""}`;
 }
