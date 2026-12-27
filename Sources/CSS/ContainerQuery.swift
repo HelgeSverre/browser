@@ -79,7 +79,7 @@ package struct ContainerQuery: Sendable {
 
     package func matches(in containers: [ContainerSnapshot], rootFontSize: Double = 16) -> Bool {
         let queriesSize = requiresInline || requiresBlock
-        for container in containers {
+        for (index, container) in containers.enumerated() {
             if let name, !container.names.contains(name) { continue }
             if queriesSize {
                 // CSS Containment 3 §3.1: orientation/aspect-ratio require both
@@ -90,12 +90,15 @@ package struct ContainerQuery: Sendable {
                     continue
                 }
             }
+            let parentCustomProperties =
+                index + 1 < containers.count ? containers[index + 1].customProperties : nil
             return expression.evaluate(
                 width: container.width,
                 height: container.height,
                 fontSize: container.fontSize,
                 rootFontSize: rootFontSize,
-                customProperties: container.customProperties
+                customProperties: container.customProperties,
+                parentCustomProperties: parentCustomProperties
             ).matches
         }
         return false
@@ -229,18 +232,36 @@ private enum StyleRangeOperand: Sendable {
         return (name, nil)
     }
 
+    static func resolveProperty(
+        _ name: String,
+        in customProperties: [String: String]
+    ) -> String? {
+        guard let raw = customProperties[name] else { return nil }
+        var visited: Set<String> = [name]
+        return expandVars(in: raw, customProperties: customProperties, visited: &visited)
+    }
+
+    static func expandValue(
+        _ source: String,
+        customProperties: [String: String]
+    ) -> String? {
+        var visited: Set<String> = []
+        return expandVars(in: source, customProperties: customProperties, visited: &visited)
+    }
+
     private static func resolveVar(
         name: String,
         fallback: String?,
         customProperties: [String: String],
         visited: inout Set<String>
     ) -> String? {
+        guard NativeStackLimit().hasSpace else { return nil }
         if let raw = customProperties[name] {
             guard visited.insert(name).inserted else { return nil }
             defer { visited.remove(name) }
             return expandVars(in: raw, customProperties: customProperties, visited: &visited)
         }
-        guard let fallback, !fallback.isEmpty else { return nil }
+        guard let fallback else { return nil }
         return expandVars(in: fallback, customProperties: customProperties, visited: &visited)
     }
 
@@ -249,6 +270,7 @@ private enum StyleRangeOperand: Sendable {
         customProperties: [String: String],
         visited: inout Set<String>
     ) -> String? {
+        guard NativeStackLimit().hasSpace else { return nil }
         guard source.containsFunction({ $0 == "var" }) else { return source }
         var result = ""
         var index = source.startIndex
@@ -363,16 +385,25 @@ private indirect enum ContainerConditionExpression: Sendable {
         height: Double?,
         fontSize: Double,
         rootFontSize: Double,
-        customProperties: [String: String]
+        customProperties: [String: String],
+        parentCustomProperties: [String: String]? = nil
     ) -> MediaTruth {
         switch self {
         case .constant(let truth):
             return truth
         case .styleExists(let name):
-            return customProperties[name] != nil ? .true : .false
+            return StyleRangeOperand.resolveProperty(name, in: customProperties) != nil ? .true : .false
         case .styleEquals(let name, let expected):
-            guard let actual = customProperties[name] else { return .false }
-            return actual.trimmingCSSWhitespace() == expected ? .true : .false
+            return Self.evaluateStyleEquals(
+                name: name,
+                expected: expected,
+                width: width,
+                height: height,
+                fontSize: fontSize,
+                rootFontSize: rootFontSize,
+                customProperties: customProperties,
+                parentCustomProperties: parentCustomProperties
+            )
         case .styleRange(let lhs, let comparison, let rhs):
             guard
                 let leftValue = lhs.resolve(
@@ -452,7 +483,8 @@ private indirect enum ContainerConditionExpression: Sendable {
                 height: height,
                 fontSize: fontSize,
                 rootFontSize: rootFontSize,
-                customProperties: customProperties
+                customProperties: customProperties,
+                parentCustomProperties: parentCustomProperties
             ).negated()
         case .conjunction(let lhs, let rhs):
             return lhs.evaluate(
@@ -460,14 +492,16 @@ private indirect enum ContainerConditionExpression: Sendable {
                 height: height,
                 fontSize: fontSize,
                 rootFontSize: rootFontSize,
-                customProperties: customProperties
+                customProperties: customProperties,
+                parentCustomProperties: parentCustomProperties
             ).and(
                 rhs.evaluate(
                     width: width,
                     height: height,
                     fontSize: fontSize,
                     rootFontSize: rootFontSize,
-                    customProperties: customProperties
+                    customProperties: customProperties,
+                    parentCustomProperties: parentCustomProperties
                 )
             )
         case .disjunction(let lhs, let rhs):
@@ -476,17 +510,133 @@ private indirect enum ContainerConditionExpression: Sendable {
                 height: height,
                 fontSize: fontSize,
                 rootFontSize: rootFontSize,
-                customProperties: customProperties
+                customProperties: customProperties,
+                parentCustomProperties: parentCustomProperties
             ).or(
                 rhs.evaluate(
                     width: width,
                     height: height,
                     fontSize: fontSize,
                     rootFontSize: rootFontSize,
-                    customProperties: customProperties
+                    customProperties: customProperties,
+                    parentCustomProperties: parentCustomProperties
                 )
             )
         }
+    }
+
+    /// CSS Conditional 5 §2: evaluates `style(--prop: value)` with `var()` substitution
+    /// on both sides, CSS-wide keywords (`initial`, `unset`, `inherit`, `revert`, `revert-layer`),
+    /// and computed-value equality for compatible numeric/length/percentage/angle values.
+    private static func evaluateStyleEquals(
+        name: String,
+        expected: String,
+        width: Double?,
+        height: Double?,
+        fontSize: Double,
+        rootFontSize: Double,
+        customProperties: [String: String],
+        parentCustomProperties: [String: String]?
+    ) -> MediaTruth {
+        let actualResolved = StyleRangeOperand.resolveProperty(name, in: customProperties)
+        let keyword = expected.trimmingCSSWhitespace().asciiLowercased
+        switch keyword {
+        case "initial":
+            return actualResolved == nil ? .true : .false
+        case "inherit", "unset", "revert", "revert-layer":
+            let parentResolved = parentCustomProperties.flatMap {
+                StyleRangeOperand.resolveProperty(name, in: $0)
+            }
+            if actualResolved == nil && parentResolved == nil { return .true }
+            guard let actual = actualResolved, let parent = parentResolved else { return .false }
+            return compareStyleValues(
+                actual,
+                parent,
+                width: width,
+                height: height,
+                fontSize: fontSize,
+                rootFontSize: rootFontSize
+            )
+        default:
+            break
+        }
+
+        guard let actual = actualResolved,
+            let expectedResolved = StyleRangeOperand.expandValue(expected, customProperties: customProperties)
+        else { return .false }
+
+        return compareStyleValues(
+            actual,
+            expectedResolved,
+            width: width,
+            height: height,
+            fontSize: fontSize,
+            rootFontSize: rootFontSize
+        )
+    }
+
+    private static func compareStyleValues(
+        _ lhs: String,
+        _ rhs: String,
+        width: Double?,
+        height: Double?,
+        fontSize: Double,
+        rootFontSize: Double
+    ) -> MediaTruth {
+        if let leftValue = StyleRangeValue.evaluate(
+            lhs,
+            fontSize: fontSize,
+            rootFontSize: rootFontSize,
+            width: width,
+            height: height
+        ),
+            let rightValue = StyleRangeValue.evaluate(
+                rhs,
+                fontSize: fontSize,
+                rootFontSize: rootFontSize,
+                width: width,
+                height: height
+            )
+        {
+            let truth = leftValue.compare(to: rightValue, using: .equal)
+            return truth == .true ? .true : .false
+        }
+        return normalizeStyleTokens(lhs) == normalizeStyleTokens(rhs) ? .true : .false
+    }
+
+    /// Normalizes token whitespace outside quoted strings while preserving case sensitivity.
+    private static func normalizeStyleTokens(_ source: String) -> String {
+        let trimmed = source.trimmingCSSWhitespace()
+        guard !trimmed.isEmpty else { return "" }
+        var result = ""
+        result.reserveCapacity(trimmed.count)
+        var pendingSpace = false
+        var index = trimmed.startIndex
+        while index < trimmed.endIndex {
+            let ch = trimmed[index]
+            if ch == "\"" || ch == "'" {
+                if pendingSpace {
+                    result.append(" ")
+                    pendingSpace = false
+                }
+                if let quoted = quotedString(in: trimmed, from: index) {
+                    result += trimmed[index..<quoted.end]
+                    index = quoted.end
+                    continue
+                }
+            }
+            if isCSSWhitespace(ch) {
+                pendingSpace = true
+            } else {
+                if pendingSpace {
+                    result.append(" ")
+                    pendingSpace = false
+                }
+                result.append(ch)
+            }
+            index = trimmed.index(after: index)
+        }
+        return result
     }
 }
 

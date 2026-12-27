@@ -60,7 +60,7 @@ struct ShapeOutsideTests {
         #expect(!StyleSheet.supports("shape-outside: half-border-box"))
         #expect(!StyleSheet.supports("shape-outside: circle(50%) fill-box"))
         #expect(!StyleSheet.supports("shape-outside: path(\"M 0 0 L 10 10 Z\")"))
-        #expect(!StyleSheet.supports("shape-outside: url(#clip)"))
+        #expect(!StyleSheet.supports("shape-outside: url(#clip) margin-box"))
         #expect(!StyleSheet.supports("shape-outside: border-box content-box"))
         #expect(!StyleSheet.supports("shape-outside: circle(-5px)"))
 
