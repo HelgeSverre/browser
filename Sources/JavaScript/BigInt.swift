@@ -1,12 +1,13 @@
 /// An ECMAScript integer.
 ///
-/// Those that fit into 128 bits are stored in the value itself. Others have their magnitude in an object.
-/// Every integer has only one of the two forms.
+/// Those that fit into 112 signed bits are stored in the value itself (15 bytes, stride 16, keeping
+/// `JSValue` at 15 bytes / stride 16). Others have their magnitude in an object. Every integer has
+/// only one of the two forms.
 public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible {
     // The words of a storage that a value can reach never change.
     private enum Value: @unchecked Sendable {
-        /// The halves of an `Int128`, whose own alignment would make every script value larger.
-        case small(low: UInt64, high: Int64)
+        /// A signed 112-bit two's-complement integer (`-2^111 ... 2^111 - 1`).
+        case small(low: UInt64, mid: UInt32, high: Int16)
         case large(JSBigIntStorage)
     }
 
@@ -19,30 +20,53 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
             Int.max / UInt64.bitWidth
         ) * UInt64.bitWidth
     private static var tooLarge: JSError { .range("BigInt exceeds the supported size") }
-    static let zero = JSBigInt(0 as Int128)
-    static let one = JSBigInt(1 as Int128)
+    private static var smallMin: Int128 { -(Int128(1) << 111) }
+    static let zero = JSBigInt(small: 0)
+    static let one = JSBigInt(small: 1)
+
+    /// Whether `number` fits in the inline signed 112-bit representation (`-2^111 ... 2^111 - 1`).
+    @inline(__always)
+    private static func fitsSmall(_ number: Int128) -> Bool {
+        (number << 16) >> 16 == number
+    }
 
     @inline(__always)
-    private init(_ number: Int128) {
+    private init(small number: Int128) {
+        assert(Self.fitsSmall(number))
         value = .small(
             low: UInt64(truncatingIfNeeded: number),
-            high: Int64(truncatingIfNeeded: number >> 64)
+            mid: UInt32(truncatingIfNeeded: number >> 64),
+            high: Int16(truncatingIfNeeded: number >> 96)
         )
+    }
+
+    @inline(__always)
+    private static func fromInt128(_ number: Int128) -> Self {
+        if fitsSmall(number) { return Self(small: number) }
+        let magnitude = number.magnitude
+        let low = UInt64(truncatingIfNeeded: magnitude)
+        let high = UInt64(truncatingIfNeeded: magnitude >> 64)
+        let count = high != 0 ? 2 : 1
+        let storage = JSBigIntStorage.make(count: count)
+        storage.words[0] = low
+        if count == 2 { storage.words[1] = high }
+        storage.finish(count: count, number < 0)
+        return Self(storage)
     }
 
     /// The integer, if it is stored in the value.
     @inline(__always)
     private var small: Int128? {
-        guard case .small(let low, let high) = value else { return nil }
-        return Int128(high) << 64 | Int128(low)
+        guard case .small(let low, let mid, let high) = value else { return nil }
+        return Int128(high) << 96 | Int128(mid) << 64 | Int128(low)
     }
 
     /// Calls `body` with the magnitude, whose words stay in place for the call.
     @inline(__always)
     private func withMagnitude<Result>(_ body: (JSMagnitude) throws -> Result) rethrows -> Result {
         switch value {
-        case .small(let low, let high):
-            let magnitude = (Int128(high) << 64 | Int128(low)).magnitude
+        case .small(let low, let mid, let high):
+            let magnitude = (Int128(high) << 96 | Int128(mid) << 64 | Int128(low)).magnitude
             let words = (UInt64(truncatingIfNeeded: magnitude), UInt64(truncatingIfNeeded: magnitude >> 64))
             return try withUnsafeBytes(of: words) { bytes in
                 let count = words.1 != 0 ? 2 : words.0 != 0 ? 1 : 0
@@ -64,10 +88,12 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
                 let words = words.baseAddress.unsafelyUnwrapped
                 words.initialize(repeating: 0, count: 2)
                 let isNegative = try body(words)
-                if let small = small(words, count, isNegative) { return small }
-                let storage = JSBigIntStorage.make(count: 2)
-                storage.words.update(from: words, count: 2)
-                storage.finish(count: 2, isNegative)
+                var used = count
+                while used > 0, words[used - 1] == 0 { used -= 1 }
+                if let small = small(words, used, isNegative) { return small }
+                let storage = JSBigIntStorage.make(count: used)
+                storage.words.update(from: words, count: used)
+                storage.finish(count: used, isNegative)
                 return Self(storage)
             }
         }
@@ -87,10 +113,13 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     @inline(__always)
     private static func small(_ words: UnsafePointer<UInt64>, _ count: Int, _ isNegative: Bool) -> Self? {
         guard count <= 2 else { return nil }
+        let low = count > 0 ? words[0] : 0
         let high = count > 1 ? words[1] : 0
-        let number = UInt128(high) << 64 | UInt128(count > 0 ? words[0] : 0)
-        if high >> 63 == 0 { return Self(isNegative ? -Int128(number) : Int128(number)) }
-        return isNegative && number == Int128.min.magnitude ? Self(Int128.min) : nil
+        if high >> 47 == 0 {
+            let number = UInt128(high) << 64 | UInt128(low)
+            return Self(small: isNegative ? -Int128(number) : Int128(number))
+        }
+        return isNegative && high == (1 << 47) && low == 0 ? Self(small: smallMin) : nil
     }
 
     var isLarge: Bool {
@@ -107,8 +136,8 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
 
     public static func == (a: Self, b: Self) -> Bool {
         switch (a.value, b.value) {
-        case (.small(let low, let high), .small(let otherLow, let otherHigh)):
-            return low == otherLow && high == otherHigh
+        case (.small(let low, let mid, let high), .small(let otherLow, let otherMid, let otherHigh)):
+            return low == otherLow && mid == otherMid && high == otherHigh
         case (.large(let a), .large(let b)):
             return a.magnitude.isNegative == b.magnitude.isNegative && a.magnitude.compare(b.magnitude) == 0
         default: return false
@@ -140,12 +169,13 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
             throw JSError.range("BigInt requires an integral number")
         }
         if let integer = Int64(exactly: number) {
-            self.init(Int128(integer))
+            self.init(small: Int128(integer))
             return
         }
         let shift = Int(number.exponent) - Double.significandBitCount
         let significand = number.significandBitPattern | (1 << Double.significandBitCount)
-        self = try Self(Int128(number < 0 ? -Int64(significand) : Int64(significand))).shiftedLeft(by: shift)
+        self = try Self(small: Int128(number < 0 ? -Int64(significand) : Int64(significand)))
+            .shiftedLeft(by: shift)
     }
 
     /// The nearest number.
@@ -176,13 +206,18 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     }
 
     package init(bitPattern: UInt64, signed: Bool) {
-        value = .small(low: bitPattern, high: signed ? Int64(bitPattern: bitPattern) >> 63 : 0)
+        let sign = signed ? Int64(bitPattern: bitPattern) >> 63 : 0
+        value = .small(
+            low: bitPattern,
+            mid: UInt32(truncatingIfNeeded: sign),
+            high: Int16(truncatingIfNeeded: sign)
+        )
     }
 
     /// Both signed and unsigned 64-bit stores retain the same low word.
     package var lowWord: UInt64 {
         switch value {
-        case .small(let low, _): return low
+        case .small(let low, _, _): return low
         case .large(let storage):
             let magnitude = storage.magnitude
             return magnitude.isNegative ? 0 &- magnitude[0] : magnitude[0]
@@ -261,7 +296,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
             scale = overflow ? radix : product
             chunk = chunk * radix + UInt64(digit)
         }
-        if magnitude.isEmpty { return .integer(Self(isNegative ? -Int128(chunk) : Int128(chunk))) }
+        if magnitude.isEmpty { return .integer(Self(small: isNegative ? -Int128(chunk) : Int128(chunk))) }
         if magnitude.count <= maximumWords { appendChunk() }
         let integer =
             magnitude.count > maximumWords
@@ -314,7 +349,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     // MARK: Arithmetic
 
     static prefix func - (value: Self) -> Self {
-        if let small = value.small, small != .min { return Self(-small) }
+        if let small = value.small, small != smallMin { return Self(small: -small) }
         return value.withMagnitude { magnitude in
             // The magnitude has the size of one that exists.
             try! make(count: magnitude.count) { words in
@@ -326,19 +361,13 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
 
     @inline(__always)
     func adding(_ other: Self) throws -> Self {
-        if let a = small, let b = other.small {
-            let (sum, overflow) = a.addingReportingOverflow(b)
-            if !overflow { return Self(sum) }
-        }
+        if let a = small, let b = other.small { return Self.fromInt128(a &+ b) }
         return try sum(other, negated: false)
     }
 
     @inline(__always)
     func subtracting(_ other: Self) throws -> Self {
-        if let a = small, let b = other.small {
-            let (difference, overflow) = a.subtractingReportingOverflow(b)
-            if !overflow { return Self(difference) }
-        }
+        if let a = small, let b = other.small { return Self.fromInt128(a &- b) }
         return try sum(other, negated: true)
     }
 
@@ -364,11 +393,17 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     }
 
     func multiplied(by other: Self) throws -> Self {
-        if case .small(let a, let high) = value, case .small(let b, let otherHigh) = other.value,
-            high == Int64(bitPattern: a) >> 63, otherHigh == Int64(bitPattern: b) >> 63
+        if case .small(let a, let mid, let high) = value,
+            case .small(let b, let otherMid, let otherHigh) = other.value
         {
-            let product = Int64(bitPattern: a).multipliedFullWidth(by: Int64(bitPattern: b))
-            return Self(Int128(product.high) << 64 | Int128(product.low))
+            let aSign = Int64(bitPattern: a) >> 63
+            let bSign = Int64(bitPattern: b) >> 63
+            if mid == UInt32(truncatingIfNeeded: aSign), high == Int16(truncatingIfNeeded: aSign),
+                otherMid == UInt32(truncatingIfNeeded: bSign), otherHigh == Int16(truncatingIfNeeded: bSign)
+            {
+                let product = Int64(bitPattern: a).multipliedFullWidth(by: Int64(bitPattern: b))
+                return Self.fromInt128(Int128(product.high) << 64 | Int128(product.low))
+            }
         }
         return try withMagnitude { a in
             try other.withMagnitude { b in
@@ -411,12 +446,18 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     /// The quotient, rounded toward zero, or the remainder, which has the sign of the dividend.
     func divided(by divisor: Self, wantsRemainder: Bool) throws -> Self {
         guard divisor != .zero else { throw JSError.range("BigInt division by zero") }
-        if case .small(let a, let high) = value, case .small(let b, let otherHigh) = divisor.value,
-            high == Int64(bitPattern: a) >> 63, otherHigh == Int64(bitPattern: b) >> 63
+        if case .small(let a, let mid, let high) = value,
+            case .small(let b, let otherMid, let otherHigh) = divisor.value
         {
-            // The quotient of the smallest integer and -1 needs one bit more.
-            let (a, b) = (Int64(bitPattern: a), Int64(bitPattern: b))
-            if b != -1 { return Self(Int128(wantsRemainder ? a % b : a / b)) }
+            let aSign = Int64(bitPattern: a) >> 63
+            let bSign = Int64(bitPattern: b) >> 63
+            if mid == UInt32(truncatingIfNeeded: aSign), high == Int16(truncatingIfNeeded: aSign),
+                otherMid == UInt32(truncatingIfNeeded: bSign), otherHigh == Int16(truncatingIfNeeded: bSign)
+            {
+                // The quotient of the smallest Int64 and -1 needs one bit more (fits in Int112).
+                let (a, b) = (Int64(bitPattern: a), Int64(bitPattern: b))
+                if b != -1 { return Self(small: Int128(wantsRemainder ? a % b : a / b)) }
+            }
         }
         return try withMagnitude { a in
             try divisor.withMagnitude { b in
@@ -424,7 +465,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
                 if b.count == 1 {
                     if wantsRemainder {
                         let remainder = Int128(a.divide(by: b[0], quotient: nil))
-                        return Self(a.isNegative ? -remainder : remainder)
+                        return Self(small: a.isNegative ? -remainder : remainder)
                     }
                     return try Self.make(count: a.count) { words in
                         _ = a.divide(by: b[0], quotient: words)
@@ -464,7 +505,10 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     }
 
     private func shiftedLeft(by count: Int) throws -> Self {
-        if let small, count < 127, (small << count) >> count == small { return Self(small << count) }
+        if let small, count < 112 {
+            let shifted = small &<< count
+            if Self.fitsSmall(shifted), shifted >> count == small { return Self(small: shifted) }
+        }
         return try withMagnitude { magnitude in
             guard magnitude.bitCount <= Self.maximumBits - count else { throw Self.tooLarge }
             let (whole, bits) = (count / 64, UInt64(count % 64))
@@ -483,7 +527,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     }
 
     private func shiftedRight(by count: Int) throws -> Self {
-        if let small { return Self(small >> min(count, 127)) }
+        if let small { return Self(small: small >> min(count, 111)) }
         return try withMagnitude { magnitude in
             let (whole, bits) = (count / 64, UInt64(count % 64))
             guard whole < magnitude.count else { return magnitude.isNegative ? -.one : .zero }
@@ -520,10 +564,18 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     }
 
     func bitwise(_ operation: BitwiseOperation, _ other: Self) throws -> Self {
-        if case .small(let low, let high) = value, case .small(let otherLow, let otherHigh) = other.value {
+        if case .small(let low, let mid, let high) = value,
+            case .small(let otherLow, let otherMid, let otherHigh) = other.value
+        {
             return Self(
                 low: operation.apply(low, otherLow),
-                high: operation.apply(UInt64(bitPattern: high), UInt64(bitPattern: otherHigh))
+                mid: UInt32(truncatingIfNeeded: operation.apply(UInt64(mid), UInt64(otherMid))),
+                high: Int16(
+                    truncatingIfNeeded: operation.apply(
+                        UInt64(bitPattern: Int64(high)),
+                        UInt64(bitPattern: Int64(otherHigh))
+                    )
+                )
             )
         }
         return try withMagnitude { a in
@@ -539,7 +591,9 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         }
     }
 
-    private init(low: UInt64, high: UInt64) { value = .small(low: low, high: Int64(bitPattern: high)) }
+    private init(low: UInt64, mid: UInt32, high: Int16) {
+        value = .small(low: low, mid: mid, high: high)
+    }
 
     /// `BigInt.asIntN` and `BigInt.asUintN`.
     func truncated(to bits: Int, signed: Bool) throws -> Self {
@@ -548,7 +602,8 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
             let unused = UInt64(64 - bits)
             let high = lowWord << unused
             return signed
-                ? Self(Int128(Int64(bitPattern: high) >> Int64(unused))) : Self(Int128(high >> unused))
+                ? Self(small: Int128(Int64(bitPattern: high) >> Int64(unused)))
+                : Self(small: Int128(high >> unused))
         }
         return try withMagnitude { magnitude in
             if bits > magnitude.bitCount && (signed || !magnitude.isNegative) { return self }

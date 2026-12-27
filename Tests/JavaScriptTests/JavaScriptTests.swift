@@ -3292,10 +3292,12 @@ struct JavaScriptTests {
         #expect(try bounded.evaluate("count").description == "3")
     }
 
-    @Test("JSString packed ASCII invariant preserves equality, hashing, indexing, and 24-byte layout")
+    @Test("JSString packed ASCII invariant preserves equality, hashing, indexing, and 16-byte layout")
     func jsStringPackedASCII() {
-        #expect(MemoryLayout<JSString>.stride == 24)
-        #expect(MemoryLayout<JSValue>.stride == 24)
+        #expect(MemoryLayout<JSString>.stride == 16)
+        #expect(MemoryLayout<JSValue>.stride == 16)
+        #expect(MemoryLayout<JSBigInt>.stride == 16)
+        #expect(MemoryLayout<JSScope.Binding>.stride == 16)
 
         let empty = JSString("")
         #expect(empty.packedASCII == nil)
@@ -3308,6 +3310,9 @@ struct JavaScriptTests {
             "xy",
             "01234567",
             "012345678",
+            "0123456789abc",
+            "0123456789abcd",
+            "0123456789abcde",
             "0123456789abcdef",
             "a\u{0}b\u{0}c",
         ]
@@ -3316,10 +3321,12 @@ struct JavaScriptTests {
             let fromUTF16 = JSString(utf16: sample.utf16)
             #expect(js == fromUTF16)
             #expect(js.hashValue == fromUTF16.hashValue)
+            #expect(js.keyHash == fromUTF16.keyHash)
             #expect(js.text == sample)
             #expect(js.asciiText == sample)
             #expect(js.length == sample.utf8.count)
             #expect(!js.isEmpty)
+            #expect((js.packedWords != nil) == (sample.utf8.count <= JSString.maxInlineASCII))
             let packed = js.packedASCII
             #expect(packed != nil)
             if let packed {
@@ -3332,7 +3339,33 @@ struct JavaScriptTests {
             #expect(js.codeUnit(at: sample.utf16.count) == nil)
         }
 
-        // Concatenation stays packed up to 16 bytes and spills cleanly to .ascii at 17 bytes.
+        // Inline UTF-16 boundary: up to 6 code units inline (.short), 7+ on heap (.wide).
+        for count in 1...9 {
+            let sample = String(repeating: "\u{00E9}", count: count)
+            let js = JSString(sample)
+            let fromUTF16 = JSString(utf16: sample.utf16)
+            #expect(js == fromUTF16)
+            #expect(js.hashValue == fromUTF16.hashValue)
+            #expect(js.keyHash == fromUTF16.keyHash)
+            #expect(js.text == sample)
+            #expect(js.length == count)
+            #expect((js.inlineWords != nil) == (count <= JSString.maxInlineUTF16))
+            for index in 0..<count {
+                #expect(js.codeUnit(at: index) == 0x00E9)
+            }
+        }
+
+        // Concatenation stays inline up to 13 ASCII bytes and spills cleanly to narrow at 14 bytes,
+        // while packedASCII continues to cover 14..16 byte ASCII keys for FastStringMap/JSShape.
+        let combined13 = JSString("abcdefg") + JSString("012345")
+        #expect(combined13.packedWords != nil)
+        #expect(combined13 == JSString("abcdefg012345"))
+        let combined14 = combined13 + JSString("6")
+        #expect(combined14.packedWords == nil)
+        #expect(combined14.packedASCII != nil)
+        #expect(combined14 == JSString("abcdefg0123456"))
+        #expect(combined14.keyHash == JSString("abcdefg0123456").keyHash)
+
         let left8 = JSString("abcdefgh")
         let right8 = JSString("01234567")
         let combined16 = left8 + right8

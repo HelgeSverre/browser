@@ -747,6 +747,8 @@ private func runCopy(
         } else {
             target.words.pointee = source.words.pointee
         }
+    } else if source.words.pointee.isReferenceFree, target.words.pointee.isReferenceFree {
+        target.words.pointee = source.words.pointee
     } else {
         target.store(source.pointee)
     }
@@ -764,7 +766,7 @@ private func runCopyObject(
     _ source: UnsafePointer<JSValue>
 ) {
     _ = source.knownObject.retain()
-    target.words.pointee = source.words.pointee
+    target.copyPayloadAndTag(from: source)
     resume(s, pc, frame(f))
 }
 
@@ -779,7 +781,11 @@ private func runCopyOverObject(
     _ source: UnsafePointer<JSValue>
 ) {
     let old = target.knownObject
-    target.words.pointee = source.words.pointee
+    if source.isNumberOrBoolean {
+        target.copyPayloadAndTag(from: source)
+    } else {
+        target.words.pointee = source.words.pointee
+    }
     old.release()
     resume(s, pc, frame(f))
 }
@@ -799,6 +805,10 @@ private func copy(
     _ t: T
 ) {
     if target.isPlain {
+        if source.isNumberOrBoolean {
+            target.copyPayloadAndTag(from: source)
+            return next(s, pc, r, f, k, c, v, t)
+        }
         if source.isPlain {
             target.words.pointee = source.words.pointee
             return next(s, pc, r, f, k, c, v, t)
@@ -1246,8 +1256,14 @@ private func branchEqual(
 private func runEqualSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let opcode = unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self)
     let hasConstant = opcode == .jumpIfStrictlyEqualNumber || opcode == .jumpIfStrictlyNotEqualNumber
+    let left = pc.register(1, r)
     let right = hasConstant ? pc.constant(2, k) : UnsafePointer(pc.register(2, r))
-    let isEqual = JSInterpreter.isStrictlyEqual(pc.register(1, r).pointee, right.pointee)
+    let isEqual: Bool
+    if left.words.pointee.isInlineString || right.words.pointee.isInlineString {
+        isEqual = left.words.pointee.isSame(as: right.words.pointee)
+    } else {
+        isEqual = JSInterpreter.isStrictlyEqual(left.pointee, right.pointee)
+    }
     let jumps = isEqual == (opcode == .jumpIfStrictlyEqual || opcode == .jumpIfStrictlyEqualNumber)
     next(s, pc + (jumps ? Int(pc[3]) : 4), r, f, k, c, v, t)
 }
@@ -2511,14 +2527,16 @@ extension UnsafeMutablePointer<JSValue> {
     @_transparent
     func setUndefined() {
         words.pointee.payload = 0
-        words.pointee.second = 0
+        words.pointee.upper = 0
+        words.pointee.high = 0
         words.pointee.tag = JSValueWords.undefinedTag
     }
 
     @_transparent
     func setNull() {
         words.pointee.payload = Double(bitPattern: 1)
-        words.pointee.second = 0
+        words.pointee.upper = 0
+        words.pointee.high = 0
         words.pointee.tag = JSValueWords.undefinedTag
     }
 

@@ -195,7 +195,7 @@ struct JSTextBuffer: ~Copyable {
             self.isWide = false
             guard count > 0 else { return "" }
             let storage = storage.take()
-            if let storage, isWide || size > 16, size + size / 4 + 32 >= room {
+            if let storage, isWide || size > JSString.maxInlineASCII, size + size / 4 + 32 >= room {
                 storage.endWriting(at: size)
                 return JSString(storage, count: count, isWide: isWide)
             }

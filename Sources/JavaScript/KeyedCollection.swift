@@ -108,20 +108,32 @@ final class JSCollection {
     @inline(__always)
     private var buckets: UnsafeMutablePointer<UInt32> { hashes + 2 &* capacity }
 
-    /// Slot buffers of 6 and of 12 values have room for the hashes of 5 and of 10 entries with one value.
-    private static let smallCapacities = (one: 5, two: 10)
+    /// Slot buffers of 8 and 12 values hold 6 and 9 Set entries (1 value + 4-byte hash each),
+    /// and a 12-value buffer holds 5 Map entries (2 values + 4-byte hash each).
+    private static let smallSetCapacities = (one: 6, two: 9)
+    private static let smallMapCapacity = 5
 
     /// Creates empty storage for at least `needed` entries.
     private func allocate(_ needed: Int) {
-        let small = Self.smallCapacities
         let bytesPerEntry = valuesPerEntry * MemoryLayout<JSValue>.stride
         used = 0
         first = 0
         count = 0
         bucketMask = 0
-        if needed <= (isSet ? small.two : small.one) {
-            capacity = isSet && needed > small.one ? small.two : small.one
-            sizeClass = JSSlotBuffer.sizeClass(for: capacity * valuesPerEntry + 1)
+        let smallLimit = isSet ? Self.smallSetCapacities.two : Self.smallMapCapacity
+        if needed <= smallLimit {
+            capacity =
+                isSet
+                ? (needed > Self.smallSetCapacities.one
+                    ? Self.smallSetCapacities.two : Self.smallSetCapacities.one)
+                : Self.smallMapCapacity
+            let hashBytes = capacity * MemoryLayout<UInt32>.stride
+            let hashSlots = (hashBytes + MemoryLayout<JSValue>.stride - 1) / MemoryLayout<JSValue>.stride
+            sizeClass = JSSlotBuffer.sizeClass(for: capacity * valuesPerEntry + hashSlots)
+            assert(
+                JSSlotBuffer.capacity(of: sizeClass) * MemoryLayout<JSValue>.stride
+                    >= capacity * (bytesPerEntry + MemoryLayout<UInt32>.stride)
+            )
             values = JSSlotBuffer.allocate(sizeClass)
         } else {
             capacity = 16

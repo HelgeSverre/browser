@@ -2,12 +2,7 @@ extension UnsafePointer<JSValue> {
     /// Whether the value holds no reference, so that it can be overwritten without releasing it and
     /// copied byte by byte.
     @inline(__always)
-    var holdsPlainData: Bool {
-        switch pointee {
-        case .number, .undefined, .null, .boolean: return true
-        default: return false
-        }
-    }
+    var holdsPlainData: Bool { words.pointee.isReferenceFree }
 }
 
 extension UnsafeMutablePointer<JSValue> {
@@ -38,31 +33,51 @@ extension UnsafeMutablePointer<JSValue> {
 
 /// The parts of a `JSValue` in memory, for code that reads or writes them one by one.
 ///
-/// The compiler puts the case of a value in the top bits of its last two bytes. Those of a number have
-/// no other bits set. A reader still has to treat a value with an unexpected tag correctly, by looking
-/// at the value itself.
+/// The compiler puts the case of a value in the top three bits of byte 14 (`tag`), keeping `JSValue`
+/// at 15 bytes (stride 16) so `JSScope.Binding` shares byte 15 for its flags and also has stride 16.
+/// Numbers have no other tag bits set. A reader still has to treat a value with an unexpected tag
+/// correctly, by looking at the value itself.
 struct JSValueWords {
     /// The bits of a number, or a Boolean in the lowest byte.
     var payload: Double
-    var second: UInt64
-    var tag: UInt16
+    var upper: UInt32
+    var high: UInt16
+    var tag: UInt8
 
     @_transparent
-    static var numberTag: UInt16 { 0x2000 }
+    static var kindMask: UInt8 { 0xE0 }
     @_transparent
-    static var booleanTag: UInt16 { 0 }
+    static var numberTag: UInt8 { 0x20 }
+    @_transparent
+    static var booleanTag: UInt8 { 0 }
     /// Values with a smaller tag are numbers and Booleans.
     @_transparent
-    static var otherTags: UInt16 { 0x4000 }
+    static var otherTags: UInt8 { 0x40 }
+    /// Inline 112-bit `JSBigInt` has this tag; heap `JSBigInt` has `0x41`.
+    @_transparent
+    static var smallBigIntTag: UInt8 { 0x40 }
+    /// Every `JSString` has this tag in byte 14. In byte 13 (top byte of `high`), top two bits `0x40`
+    /// mark heap strings (`narrow`/`wide`), while `0x00` (`packed`/`short`) and `0x80` (`empty`) are inline.
+    @_transparent
+    static var stringTag: UInt8 { 0x60 }
     /// The payload of an object is its address.
     @_transparent
-    static var objectTag: UInt16 { 0x8000 }
+    static var objectTag: UInt8 { 0x80 }
     /// `undefined` has this tag and no other bit set. `null` has it too, and a payload of 1.
     @_transparent
-    static var undefinedTag: UInt16 { 0xC000 }
+    static var undefinedTag: UInt8 { 0xC0 }
     /// Whether the value is a number, a Boolean, null or undefined. The last two have the largest tags.
     @_transparent
-    var isPlain: Bool { Int16(bitPattern: tag &+ JSValueWords.otherTags) >= 0 }
+    var isPlain: Bool { Int8(bitPattern: tag &+ JSValueWords.otherTags) >= 0 }
+
+    /// Whether the value is an inline string (`packed`, `short`, or `empty`), holding no heap reference
+    /// and having canonical bits across all 15 bytes.
+    @_transparent
+    var isInlineString: Bool { tag == JSValueWords.stringTag && (high & 0xC000) != 0x4000 }
+
+    /// Whether the value owns no heap reference (plain values, inline strings, and inline 112-bit BigInts).
+    @_transparent
+    var isReferenceFree: Bool { isPlain || isInlineString || tag == JSValueWords.smallBigIntTag }
 
     /// Whether the value is `undefined`. A value whose bits differ from the usual ones can be, too.
     @_transparent
@@ -73,15 +88,26 @@ struct JSValueWords {
     @inline(__always)
     func isSame(as other: JSValueWords) -> Bool {
         guard tag == other.tag, payload.bitPattern == other.payload.bitPattern else { return false }
-        return tag == JSValueWords.objectTag || second == other.second
+        return tag == JSValueWords.objectTag || tag < JSValueWords.otherTags
+            || (upper == other.upper && high == other.high)
     }
 }
 
 extension UnsafeMutablePointer<JSValue> {
+    /// Copies a number, Boolean, or object (whose bytes 8..13 are unused by Swift's enum layout).
+    /// Do not call for `undefined` or `null`, whose enum switch inspects bytes 8..13 for zero.
+    @_transparent
+    func copyPayloadAndTag(from value: UnsafePointer<JSValue>) {
+        words.pointee.payload = value.words.pointee.payload
+        words.pointee.tag = value.words.pointee.tag
+    }
+
     /// Copies a value to memory without one.
     @inline(__always)
     func initializeCopy(of value: UnsafePointer<JSValue>) {
-        if value.isPlain {
+        if value.isNumberOrBoolean {
+            copyPayloadAndTag(from: value)
+        } else if value.words.pointee.isReferenceFree {
             words.initialize(to: value.words.pointee)
         } else {
             initialize(to: value.pointee)

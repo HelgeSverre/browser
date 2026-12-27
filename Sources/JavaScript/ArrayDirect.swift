@@ -84,8 +84,9 @@ enum JSValueSearch {
             return nil
         }
         let sought = target.pointee
-        let tag = target.words.pointee.tag & 0xE000
-        for index in start..<max(start, end) where (values + index).words.pointee.tag & 0xE000 == tag {
+        let tag = target.words.pointee.tag & JSValueWords.kindMask
+        for index in start..<max(start, end)
+        where (values + index).words.pointee.tag & JSValueWords.kindMask == tag {
             if JSInterpreter.isStrictlyEqual(values[index], sought) { return index }
         }
         return nil

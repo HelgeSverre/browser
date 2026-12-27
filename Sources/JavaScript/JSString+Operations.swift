@@ -162,13 +162,13 @@ extension JSString {
             for unit in units { bits |= unit }
             return bits < 0x80 ? JSString(units: units) : JSString(storage, count: count, isWide: true)
         }
-        if count > 16 {
+        if count > JSString.maxInlineASCII {
             let storage = JSTextStorage.make(count: count, capacity: count)
             var target = Target(bytes: storage.bytes, units: nil)
             write(&target)
             return JSString(storage, count: count, isWide: false)
         }
-        return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 16) { buffer in
+        return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: JSString.maxInlineASCII) { buffer in
             var target = Target(bytes: buffer.baseAddress, units: nil)
             write(&target)
             return JSString(ascii: UnsafeBufferPointer(start: buffer.baseAddress, count: count))
