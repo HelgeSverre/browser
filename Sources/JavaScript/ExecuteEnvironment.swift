@@ -443,7 +443,17 @@ extension JSInterpreter {
         let scope = frame.pointee.environment
         // Nothing else can reach a record that is not registered.
         guard scope.registeredInRealm else { return }
-        frame.pointee.scope = Unmanaged.passRetained(copyBindings(of: scope)).toOpaque()
+        let copy: JSScope
+        if let recycled = JSThreadHeap.takeScope() {
+            recycled.enter(scope.parent)
+            copy = recycled
+        } else {
+            copy = makeScope(parent: scope.parent)
+        }
+        copy.layoutID = scope.layoutID
+        copy.hasDynamicLayout = scope.hasDynamicLayout
+        copy.copyBindings(of: scope)
+        frame.pointee.scope = Unmanaged.passRetained(copy).toOpaque()
         Unmanaged.passUnretained(scope).release()
     }
 

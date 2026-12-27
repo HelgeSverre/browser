@@ -70,6 +70,13 @@ enum JSSlotBuffer {
         Darwin.free(slots)
     }
 
+    @inline(__always)
+    static func free(_ slots: UnsafeMutablePointer<JSValue>, _ sizeClass: UInt8, in heap: JSThreadHeap) {
+        assert(sizeClass != 0, "class 0 has no buffer")
+        if sizeClass <= largestKeptClass, heap.keepSlots(slots, sizeClass) { return }
+        Darwin.free(slots)
+    }
+
     /// Moves the first `count` values to a buffer with room for `needed`, unless they fit already.
     /// Without a buffer there are no values to move, and those slots start as undefined.
     static func grow(

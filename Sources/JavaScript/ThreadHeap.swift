@@ -17,6 +17,7 @@ final class JSThreadHeap {
     private var targets: [JSFunction.Target] = []
     private var extras: [JSObjectExtra] = []
     private var builtins: [JSObject.BuiltinSlots] = []
+    private var scopePool: [JSScope] = []
     private var isDraining = false
 
     /// The entries that the queues keep room for between two uses.
@@ -102,11 +103,34 @@ final class JSThreadHeap {
     }
 
     @inline(__always)
+    func keepSlots(_ slots: UnsafeMutablePointer<JSValue>, _ sizeClass: UInt8) -> Bool {
+        keep(slots, sizeClass)
+    }
+
+    /// A recycled, empty `JSScope`, or nil if the pool is empty.
+    @inline(__always)
+    static func takeScope() -> JSScope? {
+        unretained._withUnsafeGuaranteedRef { $0.scopePool.popLast() }
+    }
+
+    /// Resets and keeps a uniquely referenced `JSScope` for reuse instead of freeing it.
+    static func keepScope(_ scope: JSScope) {
+        let heap = current
+        guard heap.scopePool.count < 1024 else { return }
+        let parent = scope.takeParent()
+        scope.takeReferences(heap)
+        scope.reset(keepingNames: false)
+        if heap.scopePool.count < 1024 { heap.scopePool.append(scope) }
+        if let parent { heap.discard(parent) }
+        heap.drain()
+    }
+
+    @inline(__always)
     private func take(_ sizeClass: UInt8) -> UnsafeMutablePointer<JSValue>? {
         let list = freeSlots + Int(sizeClass)
         guard let first = list.pointee.first else { return nil }
         list.pointee.first = first.load(as: UnsafeMutableRawPointer?.self)
-        list.pointee.count -= 1
+        list.pointee.count &-= 1
         return first.assumingMemoryBound(to: JSValue.self)
     }
 
@@ -117,7 +141,7 @@ final class JSThreadHeap {
         let raw = UnsafeMutableRawPointer(slots)
         raw.storeBytes(of: list.pointee.first, as: UnsafeMutableRawPointer?.self)
         list.pointee.first = raw
-        list.pointee.count += 1
+        list.pointee.count &+= 1
         return true
     }
 
@@ -146,16 +170,14 @@ final class JSThreadHeap {
     /// value of a weak collection can itself be a key that ends another value.
     @inline(__always)
     func takeObject(from value: inout JSValue, ofWeakCollection: Bool = false) {
-        // The binding holds a reference of its own, which has to be gone when the others are counted.
+        // Move the owned reference out directly so passing it on costs no retain/release pair.
         if case .object = value {
-            let taken: Unmanaged<JSObject>
-            do {
-                guard case .object(let object) = value,
-                    !object.isShallow || ofWeakCollection && object.isWeakKey
-                else { return }
-                taken = .passRetained(object)
+            let taken = withUnsafePointer(to: &value) { $0.knownObject }
+            let isDeep = taken._withUnsafeGuaranteedRef {
+                !$0.isShallow || (ofWeakCollection && $0.isWeakKey)
             }
-            value = .undefined
+            guard isDeep else { return }
+            withUnsafeMutablePointer(to: &value) { $0.setUndefined() }
             discard(taken)
         } else if ofWeakCollection, case .symbol = value {
             let taken: Unmanaged<JSSymbol>
@@ -171,12 +193,11 @@ final class JSThreadHeap {
     }
 
     func takeObject(from reference: inout JSObject?) {
-        let taken: Unmanaged<JSObject>
-        do {
-            guard let object = reference, !object.isShallow else { return }
-            taken = .passRetained(object)
+        guard let object = reference, !object.isShallow else { return }
+        let taken = Unmanaged.passUnretained(object)
+        withUnsafeMutablePointer(to: &reference) {
+            UnsafeMutableRawPointer($0).storeBytes(of: 0 as UInt, as: UInt.self)
         }
-        reference = nil
         discard(taken)
     }
 
@@ -241,7 +262,7 @@ extension JSObject {
     /// Whether destroying the object destroys no other script value in place. It passes on its
     /// prototype, the closure of a function that a script defines and the values of weak collections.
     @inline(__always)
-    fileprivate var isShallow: Bool {
+    var isShallow: Bool {
         !holdsObjects && !holdsRecord && extra?.holdsNoReferences != false
             && asFunction?.isNative != true
     }
@@ -287,11 +308,11 @@ extension JSObject {
     private func passOnContents() {
         let heap = JSThreadHeap.current
         if holdsObjects {
-            forEachStoredValue { heap.takeObject(from: &$0) }
+            passOnAndDestroyStoredValues(heap)
         } else {
             assertHoldsNoObject()
+            destroyStoredValues()
         }
-        destroyStoredValues()
         if isWeakKey { endWeakEntries(heap) }
         if let function = asFunction {
             if function.isNative {
@@ -304,7 +325,13 @@ extension JSObject {
         extra = nil
         if let builtinSlots { heap.discard(builtinSlots) }
         clearBuiltinSlots()
-        if let prototype = takePrototype() { heap.discard(prototype) }
+        if let prototype = takePrototype() {
+            if prototype._withUnsafeGuaranteedRef({ $0.isIntrinsicPrototype }) || !prototype.isOnlyReference {
+                prototype.release()
+            } else {
+                heap.discard(prototype)
+            }
+        }
         heap.drain()
     }
 
@@ -316,7 +343,7 @@ extension JSObject {
         heap.drain()
     }
 
-    private func assertHoldsNoObject() {
+    func assertHoldsNoObject() {
         assert(
             {
                 var found = false

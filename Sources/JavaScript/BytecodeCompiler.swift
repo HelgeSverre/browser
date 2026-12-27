@@ -3082,7 +3082,11 @@ struct JSBytecodeCompiler {
         }
         if arguments.contains(where: \.isSpread) {
             if !hasReceiver { assembler.emit(.loadUndefined, .register(receiver)) }
-            try array(arguments, into: temporary())
+            if arguments.count == 1, case .spread(let inner) = arguments[0] {
+                try value(inner, into: temporary())
+            } else {
+                try array(arguments, into: temporary())
+            }
             return enter(.callWithSpread, callee, window: function, 1, into: result)
         }
         if arguments.count == 2 || arguments.count == 3,

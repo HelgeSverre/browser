@@ -49,6 +49,58 @@ final class JSRealm {
     /// Set when the realm creates a `WeakRef`, whose turn-kept targets may outlive a mid-script pass.
     var hasWeakRefs = false
     fileprivate(set) var needsIdleCollection = false
+    /// Whether no Swift `weak var` from `WeakRef` or `FinalizationRegistry` can reference objects in this
+    /// realm, allowing uniquely referenced plain ordinary/array `JSObject` instances to be recycled.
+    @inline(__always)
+    var allowsObjectPooling: Bool {
+        !hasWeakRefs && finalizationRegistries.isEmpty && !isClosed && !collecting
+    }
+    /// Per-realm pools of reset, uniquely owned objects. Cleared on `finishRegistration`, `collectCycles`,
+    /// and `releaseReferences` so no pooled object outlives a top-level call or keeps the realm alive.
+    private static let maximumPoolSize = 4096
+    private var ordinaryPool: [JSObject] = []
+    private var arrayPool: [JSObject] = []
+
+    /// Recycles a uniquely owned, resettable ordinary or array object into this realm's pool.
+    /// Must only be called when the caller holds the sole strong reference (never from `deinit`).
+    @inline(__always)
+    func recycle(_ object: consuming JSObject) {
+        guard allowsObjectPooling, object.isPoolable else { return }
+        let isArray = object.kind == .array
+        if (isArray ? arrayPool.count : ordinaryPool.count) >= Self.maximumPoolSize { return }
+        let heap = JSThreadHeap.current
+        object.resetForPool(heap)
+        guard allowsObjectPooling else { return }
+        if isArray {
+            if arrayPool.count < Self.maximumPoolSize { arrayPool.append(object) }
+        } else if ordinaryPool.count < Self.maximumPoolSize {
+            ordinaryPool.append(object)
+        }
+    }
+
+    @inline(__always)
+    func takeOrdinaryObject(
+        prototype: JSObject,
+        shape: JSShape,
+        slots: UnsafeMutablePointer<JSValue>? = nil,
+        slotClass: UInt8 = 0
+    ) -> JSObject? {
+        guard let object = ordinaryPool.popLast() else { return nil }
+        object.reinitFromPool(prototype: prototype, shape: shape, slots: slots, slotClass: slotClass)
+        return object
+    }
+
+    @inline(__always)
+    func takeArrayObject(prototype: JSObject, shape: JSShape) -> JSObject? {
+        guard let object = arrayPool.popLast() else { return nil }
+        object.reinitFromPool(prototype: prototype, shape: shape)
+        return object
+    }
+
+    func clearObjectPools() {
+        if !ordinaryPool.isEmpty { ordinaryPool.removeAll(keepingCapacity: false) }
+        if !arrayPool.isEmpty { arrayPool.removeAll(keepingCapacity: false) }
+    }
 
     /// Whether enough has been allocated since the last cycle pass to justify another. Only what is
     /// registered can be part of a cycle, but a cycle can keep any number of other objects alive.
@@ -97,6 +149,7 @@ final class JSRealm {
 
     func finishRegistration() {
         dropDead()
+        clearObjectPools()
         if !finalizationRegistries.isEmpty {
             compactFinalizationRegistries()
             if !finalizationRegistries.isEmpty {
@@ -172,6 +225,7 @@ final class JSRealm {
     func collectCycles(in interpreter: JSInterpreter, cache: (any JSHostObjectCache)?) -> JSCycleCollection {
         guard !collecting else { return JSCycleCollection(examined: 0, reclaimed: 0) }
         var parts = [CollectedRealm(interpreter: interpreter, cache: cache)]
+        for part in parts { part.realm.clearObjectPools() }
         for held in cache?.heldRealms() ?? [] where held.context.canCollectCycles {
             parts.append(
                 CollectedRealm(
@@ -267,6 +321,7 @@ final class JSRealm {
     /// Empties everything that the realm has registered, which breaks every reference cycle.
     func releaseReferences() {
         isClosed = true
+        clearObjectPools()
         finalizationRegistries.removeAll()
         var liveObjects = ContiguousArray<Unmanaged<JSObject>>()
         var liveScopes = ContiguousArray<Unmanaged<JSScope>>()
