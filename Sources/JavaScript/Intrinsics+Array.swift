@@ -301,9 +301,10 @@ extension JSInterpreter {
     }
 
     /// The `from` methods validate the optional mapper before looking up the iterator.
-    func arrayFromMapper(_ arguments: [JSValue], operation: String) throws -> (JSValue, Double) throws ->
-        JSValue
-    {
+    func arrayFromMapper(
+        _ arguments: UnsafeBufferPointer<JSValue>,
+        operation: String
+    ) throws -> (JSValue, Double) throws -> JSValue {
         let mapper = arguments.at(1)
         if case .undefined = mapper { return { value, _ in value } }
         _ = try requireCallable(mapper, operation)
@@ -337,11 +338,32 @@ extension JSInterpreter {
         while index < length {
             try step()
             defer { index += 1 }
-            guard var element = try elementIfPresent(of: source, at: index) else { continue }
+            let rawElement: JSValue
+            if source.hasDenseElements(upTo: index + 1) {
+                rawElement = source.elements[Int(index)]
+            } else if let present = try elementIfPresent(of: source, at: index) {
+                rawElement = present
+            } else {
+                continue
+            }
+            var element = rawElement
             if let mapper {
                 element = try callBack(mapper.callback, this: mapper.this, element, index, source)
             }
-            if depth > 0, case .object(let inner) = element, try isArray(element) {
+            if depth > 0, case .object(let inner) = element,
+                inner.kind == .array ? !inner.isProxy : try isArray(element)
+            {
+                if depth == 1, inner.kind == .array, inner !== target, inner.elements.isComplete,
+                    !inner.isProxy, !inner.hasStoredNames
+                {
+                    let count = inner.elements.count
+                    try step(count: count)
+                    if target.acceptsDenseElements(Double(count), at: position) {
+                        target.appendElements(of: inner, from: 0, count: count)
+                        position += Double(count)
+                        continue
+                    }
+                }
                 position = try flatten(
                     into: target,
                     inner,
@@ -717,9 +739,11 @@ extension JSInterpreter {
 
     /// `GroupBy`: the values of an iterable in an array for each key that the callback returns, under the
     /// keys that `key` makes of them.
-    private func groups(_ arguments: [JSValue], _ operation: String, key: (JSValue) throws -> JSValue) throws
-        -> JSCollection
-    {
+    private func groups(
+        _ arguments: UnsafeBufferPointer<JSValue>,
+        _ operation: String,
+        key: (JSValue) throws -> JSValue
+    ) throws -> JSCollection {
         let items = arguments.at(0)
         if JSInterpreter.isNullish(items) { throw JSError.type("\(operation) requires an iterable") }
         let callback = try requireCallable(arguments.at(1), operation)

@@ -475,9 +475,11 @@ extension JSInterpreter {
                 if case .relativeTime(let format) = $0 { format } else { nil }
             }
         }
-        func parts(_ interpreter: JSInterpreter, _ this: JSValue, _ arguments: [JSValue]) throws
-            -> (unit: String, parts: [(type: String, value: JSString)])
-        {
+        func parts(
+            _ interpreter: JSInterpreter,
+            _ this: JSValue,
+            _ arguments: UnsafeBufferPointer<JSValue>
+        ) throws -> (unit: String, parts: [(type: String, value: JSString)]) {
             let format = try format(interpreter, this)
             let value = try interpreter.toNumber(arguments.at(0))
             let name = try interpreter.toString(arguments.at(1))

@@ -495,42 +495,66 @@ extension JSInterpreter {
                 var output = object
                 if kind == .map || kind == .filter {
                     output = try interpreter.arraySpeciesCreate(object, kind == .map ? length : 0)
+                    if kind == .map, object.hasDenseElements(upTo: length),
+                        output.acceptsDenseElements(length, at: 0)
+                    {
+                        output.reserveElements(Int(length))
+                    }
                 }
+                let thisArg = arguments.at(1)
                 var kept = 0.0
                 var index = 0.0
-                while index < length {
-                    try interpreter.step()
-                    defer { index += 1 }
-                    let value: JSValue
-                    if object.hasDenseElements(upTo: index + 1) {
-                        value = object.elements[Int(index)]
-                    } else {
-                        let key = interpreter.arrayKey(index)
-                        guard try visitsHoles || interpreter.hasProperty(object, key) else { continue }
-                        value = try interpreter.get(object, key)
-                    }
-                    let result = try interpreter.callBack(
-                        callback,
-                        this: arguments.at(1),
-                        value,
-                        index,
-                        object
-                    )
-                    let accepted = JSInterpreter.toBoolean(result)
-                    switch kind {
-                    case .forEach: break
-                    case .map: try interpreter.createElement(index, of: output, result)
-                    case .filter:
-                        if accepted {
-                            try interpreter.createElement(kept, of: output, value)
-                            kept += 1
+                var earlyResult: JSValue?
+                try interpreter.withCallback(callback, this: thisArg, maxArguments: 3) { invoke in
+                    while index < length {
+                        try interpreter.step()
+                        defer { index += 1 }
+                        let value: JSValue
+                        if object.hasDenseElements(upTo: index + 1) {
+                            value = object.elements[Int(index)]
+                        } else {
+                            let key = interpreter.arrayKey(index)
+                            guard try visitsHoles || interpreter.hasProperty(object, key) else { continue }
+                            value = try interpreter.get(object, key)
                         }
-                    case .some: if accepted { return .boolean(true) }
-                    case .every: if !accepted { return .boolean(false) }
-                    case .find: if accepted { return value }
-                    case .findIndex: if accepted { return .number(index) }
+                        let result = try invoke(3) { args, used in
+                            if used > 0 { args.store(value) }
+                            if used > 1 { (args + 1).store(.number(index)) }
+                            if used > 2 { (args + 2).store(.object(object)) }
+                        }
+                        let accepted = JSInterpreter.toBoolean(result)
+                        switch kind {
+                        case .forEach: break
+                        case .map: try interpreter.createElement(index, of: output, result)
+                        case .filter:
+                            if accepted {
+                                try interpreter.createElement(kept, of: output, value)
+                                kept += 1
+                            }
+                        case .some:
+                            if accepted {
+                                earlyResult = .boolean(true)
+                                return
+                            }
+                        case .every:
+                            if !accepted {
+                                earlyResult = .boolean(false)
+                                return
+                            }
+                        case .find:
+                            if accepted {
+                                earlyResult = value
+                                return
+                            }
+                        case .findIndex:
+                            if accepted {
+                                earlyResult = .number(index)
+                                return
+                            }
+                        }
                     }
                 }
+                if let earlyResult { return earlyResult }
                 switch kind {
                 case .forEach, .find: return .undefined
                 case .map, .filter: return .object(output)
@@ -547,29 +571,29 @@ extension JSInterpreter {
                 let callback = try interpreter.requireCallable(arguments.at(0), "Array.prototype.\(name)")
                 var accumulator: JSValue? = arguments.count > 1 ? arguments[1] : nil
                 var offset = 0.0
-                while offset < length {
-                    try interpreter.step()
-                    let index = fromRight ? length - 1 - offset : offset
-                    offset += 1
-                    let value: JSValue
-                    if object.hasDenseElements(upTo: index + 1) {
-                        value = object.elements[Int(index)]
-                    } else {
-                        let key = interpreter.arrayKey(index)
-                        guard try interpreter.hasProperty(object, key) else { continue }
-                        value = try interpreter.get(object, key)
-                    }
-                    if let current = accumulator {
-                        accumulator = try interpreter.callBack(callback, this: .undefined, count: 4) {
-                            switch $0 {
-                            case 0: current
-                            case 1: value
-                            case 2: .number(index)
-                            default: .object(object)
-                            }
+                try interpreter.withCallback(callback, this: .undefined, maxArguments: 4) { invoke in
+                    while offset < length {
+                        try interpreter.step()
+                        let index = fromRight ? length - 1 - offset : offset
+                        offset += 1
+                        let value: JSValue
+                        if object.hasDenseElements(upTo: index + 1) {
+                            value = object.elements[Int(index)]
+                        } else {
+                            let key = interpreter.arrayKey(index)
+                            guard try interpreter.hasProperty(object, key) else { continue }
+                            value = try interpreter.get(object, key)
                         }
-                    } else {
-                        accumulator = value
+                        if let current = accumulator {
+                            accumulator = try invoke(4) { args, used in
+                                if used > 0 { args.store(current) }
+                                if used > 1 { (args + 1).store(value) }
+                                if used > 2 { (args + 2).store(.number(index)) }
+                                if used > 3 { (args + 3).store(.object(object)) }
+                            }
+                        } else {
+                            accumulator = value
+                        }
                     }
                 }
                 guard let accumulator else {

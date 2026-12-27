@@ -195,11 +195,17 @@ extension JSInterpreter {
     func asyncFromSync(
         _ record: JSIteratorRecord,
         operation: JSIteratorOperation,
-        arguments: [JSValue]
+        arguments: UnsafeBufferPointer<JSValue>
     ) throws -> JSValue {
         let promise = makePromise()
         do {
-            guard let result = try invokeIterator(record, operation: operation, arguments: arguments) else {
+            guard
+                let result = try invokeIterator(
+                    record,
+                    operation: operation,
+                    arguments: arguments.isEmpty ? [] : Array(arguments)
+                )
+            else {
                 if operation == .throw {
                     try iteratorClose(record)
                     throw JSError.type("delegate has no throw method")

@@ -36,6 +36,12 @@ extension Array where Element == JSValue {
     func at(_ index: Int) -> JSValue { index < count ? self[index] : .undefined }
 }
 
+extension UnsafeBufferPointer where Element == JSValue {
+    /// The argument at `index`, or `undefined` when the caller passed fewer arguments.
+    @inline(__always)
+    func at(_ index: Int) -> JSValue { index < count ? self[index] : .undefined }
+}
+
 /// The well-known symbols of a realm.
 /// ECMAScript §6.1.5.1. All realms share these symbols.
 struct JSWellKnownSymbols: Sendable {
@@ -205,7 +211,6 @@ final class JSInterpreter {
     var arrayPush: JSObject?
     /// `%TypedArray.prototype.values%`.
     var typedArrayValues: JSObject?
-    let argumentLists = JSArgumentLists()
     /// Empty tables of the last parser that built a function, for the next one.
     var spareParserScopes = JSParser.Scopes()
     /// Initial `%ArrayIteratorPrototype%.next`, used to guard fast array destructuring.
@@ -455,7 +460,6 @@ final class JSInterpreter {
         arrayValues = nil
         arrayPush = nil
         argumentsShapes = []
-        argumentLists.removeAll()
         promiseConstructor = nil
         iteratorIdentity = nil
         iteratorConstructor = nil
@@ -894,9 +898,9 @@ final class JSInterpreter {
         }
         if let body = getter.builtinBody {
             try checkStack()
-            return try body(self, receiver, [], nil)
+            return try body(self, receiver, UnsafeBufferPointer(start: nil, count: 0), nil)
         }
-        return try call(.object(getter), this: receiver, [])
+        return try callBack(.object(getter), this: receiver, count: 0) { _ in .undefined }
     }
 
     /// `GetV`: reads a property of any value that is not `undefined` or `null`.
@@ -1463,7 +1467,7 @@ final class JSInterpreter {
                 throw JSError.type("Symbol.toPrimitive is not a function")
             }
             let name = hint == .string ? "string" : hint == .number ? "number" : "default"
-            let result = try call(exotic, this: value, [.string(name)])
+            let result = try callBack(exotic, this: value, count: 1) { _ in .string(name) }
             if case .object = result { throw JSError.type("cannot convert an object to a primitive value") }
             return result
         }
@@ -1474,7 +1478,7 @@ final class JSInterpreter {
         for name in hint == .string ? ["toString", "valueOf"] : ["valueOf", "toString"] {
             let method = try get(object, name)
             guard JSInterpreter.isCallable(method) else { continue }
-            let result = try call(method, this: .object(object), [])
+            let result = try callBack(method, this: .object(object), count: 0) { _ in .undefined }
             if case .object = result { continue }
             return result
         }
@@ -1917,7 +1921,9 @@ final class JSInterpreter {
     private func callNative(_ native: JSNativeFunction, this: JSValue, _ arguments: [JSValue]) throws
         -> JSValue
     {
-        if let body = native.body { return try body(self, this, arguments, nil) }
+        if let body = native.body {
+            return try arguments.withUnsafeBufferPointer { try body(self, this, $0, nil) }
+        }
         switch native.callee {
         case .host(let name):
             guard let body = hostFunctions[name] else {
@@ -1947,6 +1953,14 @@ final class JSInterpreter {
             if error is JSError || error is JSThrow { throw error }
             throw JSError.host(String(describing: error))
         }
+    }
+
+    @inline(__always)
+    func callHost(
+        _ body: ([JSValue]) throws -> JSValue,
+        arguments: UnsafeBufferPointer<JSValue>
+    ) throws -> JSValue {
+        try callHost(body, arguments: arguments.isEmpty ? [] : Array(arguments))
     }
 
     func construct(_ constructor: JSObject, _ arguments: [JSValue], newTarget: JSObject? = nil) throws
@@ -2041,7 +2055,7 @@ final class JSInterpreter {
         switch native.callee {
         case .builtin(constructs: true, _):
             guard let body = native.body else { break }
-            return try body(self, .undefined, arguments, target)
+            return try arguments.withUnsafeBufferPointer { try body(self, .undefined, $0, target) }
         case .bound(let boundTarget, _):
             // The end of the chain decides whether it can construct. Asking at every link would take
             // quadratic time.
@@ -2621,7 +2635,9 @@ final class JSInterpreter {
         {
             let sizeClass = JSSlotBuffer.sizeClass(for: Int(shape.slotCount))
             let slots = JSSlotBuffer.allocate(sizeClass)
-            if let start = values.baseAddress { slots.initialize(from: start, count: values.count) }
+            if let start = values.baseAddress {
+                slots.initializeCopies(of: start, count: values.count)
+            }
             let rest = slots + values.count
             rest.initialize(to: .number(Double(values.count)))
             (rest + 1).initialize(to: .object(arrayValues))

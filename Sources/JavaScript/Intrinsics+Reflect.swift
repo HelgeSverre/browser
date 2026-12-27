@@ -6,7 +6,7 @@ extension JSInterpreter {
         globalObject.defineOwn("Reflect", .hidden(.object(reflect)))
         defineTag(reflect, "Reflect")
 
-        func target(_ arguments: [JSValue], _ name: String) throws -> JSObject {
+        func target(_ arguments: UnsafeBufferPointer<JSValue>, _ name: String) throws -> JSObject {
             try requireObject(arguments.at(0), "Reflect.\(name)")
         }
 
@@ -44,7 +44,20 @@ extension JSInterpreter {
         }
         method(reflect, "get", 2) { interpreter, _, arguments, _ in
             let object = try target(arguments, "get")
-            let key = try interpreter.toPropertyKey(arguments.at(1))
+            let rawKey = arguments.at(1)
+            if case .string(let name) = rawKey {
+                if let packed = name.packedASCII, object.storesName(packed),
+                    let value = object.ownData(packed: packed)
+                {
+                    return value
+                }
+                return try interpreter.get(
+                    object,
+                    .string(name),
+                    receiver: arguments.count > 2 ? arguments[2] : arguments[0]
+                )
+            }
+            let key = try interpreter.toPropertyKey(rawKey)
             return try interpreter.get(
                 object,
                 key,

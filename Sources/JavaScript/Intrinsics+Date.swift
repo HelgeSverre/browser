@@ -106,7 +106,7 @@ extension JSInterpreter {
     }
 
     /// The year, month, date, hours, minutes, seconds and milliseconds arguments of `Date` and `Date.UTC`.
-    private func dateFields(_ arguments: [JSValue]) throws -> Double {
+    private func dateFields(_ arguments: UnsafeBufferPointer<JSValue>) throws -> Double {
         var numbers: [Double] = []
         for argument in arguments.prefix(7) { numbers.append(try toNumber(argument)) }
         return JSTime.fields(numbers.count) { numbers[$0] }

@@ -265,4 +265,74 @@ struct LibraryCollectionTests {
             """,
         ])
     }
+
+    @Test("reusable callbacks, spread calls, and native register views preserve arity, throws, and mutation")
+    func nativeViewsAndCallbacks() throws {
+        try check([
+            // Fewer formal params than 3/4, rest params, throws mid-iteration, and bound/proxy fallback.
+            """
+            const a = [1, 2, 3, 4];
+            const mapped = a.map(x => x * 2);
+            const reduced = a.reduce((s, x) => s + x, 0);
+            const restMap = a.map((...args) => args[0] + args[1] + args[2].length);
+            const bound = ((k, x) => x + k).bind(null, 10);
+            const boundMap = a.map(bound);
+            let thrown = false;
+            try { a.forEach(x => { if (x === 3) throw "boom"; }); } catch (e) { thrown = e === "boom"; }
+            mapped.join() === "2,4,6,8" && reduced === 10 && restMap.join() === "5,7,9,11"
+                && boundMap.join() === "11,12,13,14" && thrown
+            """,
+            // Source array mutated mid-iteration by callback.
+            """
+            const a = [1, 2, 3, 4], seen = [];
+            a.forEach((v, i) => { seen.push(v); if (i === 0) a.length = 2; });
+            seen.join() === "1,2"
+            """,
+            // flatMap with nested arrays, holes, and proxy array element.
+            """
+            const nested = [1, 2].flatMap(x => [x, [x * 10]]);
+            const sparse = [1, , 3].flatMap(x => [x, x]);
+            const proxied = [1].flatMap(() => new Proxy([7, 8], {}));
+            nested.length === 4 && nested[1][0] === 10 && sparse.join() === "1,1,3,3"
+                && proxied.join() === "7,8"
+            """,
+            // Spread call into native builtin and JS function, including mutation during call.
+            """
+            const nums = [3, 9, 1, 7];
+            function sumAll() { let s = 0; for (let i = 0; i < arguments.length; i++) s += arguments[i]; return s; }
+            const empty = [];
+            function mutate(x) { nums.push(99); return x; }
+            Math.max(...nums) === 9 && sumAll(...nums) === 20 && sumAll(...empty) === 0
+                && mutate(...nums) === 3 && nums.length === 5
+            """,
+            // Proxy traps via packed lookup, inherited/getter traps, and fixed-property invariants.
+            """
+            const inheritedHandler = Object.create({ get(t, k) { return k === 'x' ? 42 : t[k]; } });
+            const p1 = new Proxy({ a: 1 }, inheritedHandler);
+            const getterHandler = { get has() { return () => false; } };
+            const ro = {};
+            Object.defineProperty(ro, 'k', { value: 1, writable: false, configurable: false });
+            let getErr = false, setErr = false, hasErr = false, hasNonExtErr = false;
+            const nonExt = Object.preventExtensions({ c: 1 });
+            try { new Proxy(ro, { get: () => 2 }).k; } catch (e) { getErr = e instanceof TypeError; }
+            try { new Proxy(ro, { set: () => true }).k = 2; } catch (e) { setErr = e instanceof TypeError; }
+            try { 'k' in new Proxy(ro, getterHandler); } catch (e) { hasErr = e instanceof TypeError; }
+            try { 'c' in new Proxy(nonExt, { has: () => false }); } catch (e) { hasNonExtErr = e instanceof TypeError; }
+            p1.x === 42 && p1.a === 1 && getErr && setErr && hasErr && hasNonExtErr
+            """,
+            // Reflect.get own data fast path vs getter, inherited, symbol, and toString key.
+            """
+            const sym = Symbol('s');
+            const proto = { p: 5 };
+            const target = Object.create(proto);
+            target.d = 7;
+            target[sym] = 11;
+            Object.defineProperty(target, 'g', { get() { return this.d * 2; } });
+            const keyObj = { toString: () => 'd' };
+            Reflect.get(target, 'd') === 7 && Reflect.get(target, 'p') === 5
+                && Reflect.get(target, 'g', { d: 3 }) === 6 && Reflect.get(target, sym) === 11
+                && Reflect.get(target, keyObj) === 7
+            """,
+        ])
+    }
 }
