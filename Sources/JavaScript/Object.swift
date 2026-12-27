@@ -346,6 +346,7 @@ public class JSObject: CustomStringConvertible {
         case nil: false
         case .collection(let collection): collection.holdsObjects
         case .weakCollection(let collection): collection.holdsObjects
+        case .promise(let promise): promise.holdsObjects
         default: true
         }
     }
