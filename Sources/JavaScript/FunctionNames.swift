@@ -22,6 +22,14 @@ final class JSFunctionNames {
     /// The names that an assignment, an update or a pattern of the function itself stores to.
     fileprivate(set) var assigned: Set<JSString> = []
 
+    fileprivate init() {}
+
+    /// What the parser knows of a function that has no tree yet.
+    init(free: Set<JSString>, isOpen: Bool) {
+        self.free = free
+        self.isOpen = isOpen
+    }
+
     /// The analysis of `node`, or nil when its nesting exhausts the native stack.
     static func names(of node: JSFunctionNode, stackLimit: NativeStackLimit) -> JSFunctionNames? {
         if let names = node.names { return names }

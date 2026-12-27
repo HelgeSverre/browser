@@ -1489,6 +1489,7 @@ extension JSInterpreter {
                 if !closure.hasWith, let code = try compiledCode(for: node) {
                     return try callCompiled(code, function: object, this: receiver, arguments, in: scope)
                 }
+                try requireTree(of: node)
                 let calleeScope = try prepareDirectCallScope(
                     arguments,
                     node: node,

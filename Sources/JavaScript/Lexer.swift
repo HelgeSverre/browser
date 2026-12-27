@@ -6,11 +6,12 @@ import Foundation
 /// tooling uses it to keep a rejected-but-valid program apart from a program the specification rejects.
 struct JSSyntaxFailure: Error, Equatable {
     let reason: String
+    /// The place that the message names, in scalars from the start of the source or of a nested literal.
     let scalarOffset: Int?
     let unsupported: Bool
     var atEndOfInput: Bool
-    /// A parser position takes precedence over offsets local to a nested literal.
-    var tokenIndex: Int?
+    /// The offset of the failure in the source. The parser fills in the token that it was at.
+    var sourceOffset: Int?
 
     var message: String {
         guard let scalarOffset else { return reason }
@@ -30,122 +31,89 @@ struct JSSyntaxFailure: Error, Equatable {
     }
 }
 
-/// An unprocessed template segment. The parser knows whether a tag permits invalid escapes.
-struct JSTemplateSegment: Equatable {
-    let raw: String
-    let isTail: Bool
-}
-
-struct JSToken: Equatable {
-    enum Kind: Equatable {
-        case eof
-        case identifier(String)
-        case keyword(String)
-        case number(Double)
-        case bigInt(JSBigInt)
-        case string(JSString)
-        case template(JSTemplateSegment)
-        case punctuator(String)
-        /// `#name`, without the `#`.
-        case privateName(String)
-    }
-
-    var kind: Kind
-    /// A line terminator separates this token from the previous one.
-    var newlineBefore = false
-    /// The literal uses legacy octal syntax, which strict mode code rejects.
-    var legacyOctal = false
-    /// The identifier or string literal was spelled using an escape sequence.
-    var escaped = false
-}
-
+/// Reads the tokens of a source from any offset on.
 final class JSLexer {
-    static let keywords: Set<String> = [
-        "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do",
-        "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in",
-        "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof",
-        "var", "void", "while", "with",
-    ]
-
-    /// Each group keeps longest matches first and shares token spellings across scans.
-    private static let punctuators: [[(text: String, scalars: [Unicode.Scalar])]] = {
-        var groups = Array(repeating: [(String, [Unicode.Scalar])](), count: 128)
-        for text in [
-            ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=",
-            "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--",
-            "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**",
-            "{", "}", "(", ")", "[", "]", ";", ",", ".", ":", "?", "+", "-",
-            "*", "/", "%", "!", "=", "<", ">", "&", "|", "^", "~",
-        ] {
-            let scalars = Array(text.unicodeScalars)
-            groups[Int(scalars[0].value)].append((text, scalars))
-        }
-        return groups
-    }()
-
-    let scalars: [Unicode.Scalar]
-    let maximumTokens: Int
+    let source: JSSourceText
+    let names: JSNameTable
     private let isModule: Bool
+    private let bytes: UnsafePointer<UInt8>
+    private let classes = JSByteClass.table
+    private let end: Int
     private var index = 0
     private var sawNewline = false
-    private var tokens: [JSToken] = []
-    private(set) var tokenRanges: [Range<Int>] = []
-    private var failure: (any Error)?
+    /// Whether nothing but trivia came before the next token.
+    private var isAtStart = true
+    /// The values of the BigInts and of the strings with escapes that `next` returned.
+    private var values: [JSValue] = []
+    /// What stopped the lexer. It counts once the parser reaches the token, since lookahead can be
+    /// discarded.
+    private(set) var failure: (any Error)?
 
-    init(source: String, maximumTokens: Int, isModule: Bool = false) {
-        // Counting a Unicode scalar view traverses the source. UTF-8 length
-        // is an upper bound and is exact for ASCII.
-        var scalars: [Unicode.Scalar] = []
-        scalars.reserveCapacity(source.utf8.count)
-        for scalar in source.unicodeScalars { scalars.append(scalar) }
-        self.scalars = scalars
-        self.maximumTokens = maximumTokens
+    init(_ source: JSSourceText, names: JSNameTable = JSNameTable(), isModule: Bool = false) {
+        self.source = source
+        self.names = names
         self.isModule = isModule
+        bytes = source.bytes
+        end = source.count
     }
 
-    /// Lookahead uses InputElementDiv. Only the grammar can select the other lexical goals.
-    /// Defer a lexical error until the parser reaches it, since lookahead can be discarded.
-    subscript(position: Int) -> JSToken {
-        while position >= tokens.count {
-            if index >= scalars.count || failure != nil, let last = tokens.last, case .eof = last.kind {
-                return last
-            }
-            var start: Int?
-            defer { tokenRanges.append((start ?? index)..<index) }
-            do {
-                guard tokens.count < maximumTokens else {
-                    throw JSError.budgetExceeded("token count is larger than maximumTokens")
-                }
-                try skipTrivia()
-                start = index
-                var token = try nextToken()
-                token.newlineBefore = sawNewline
+    /// The next token. Lookahead uses InputElementDiv. Only the grammar can select the other lexical goals.
+    func next() -> JSToken {
+        guard failure == nil else { return failedToken(at: index) }
+        var start = index
+        do {
+            try skipTrivia()
+            start = index
+            var token = try readToken()
+            token.range = start..<index
+            if sawNewline {
+                token.flags.insert(.newlineBefore)
                 sawNewline = false
-                tokens.append(token)
-            } catch {
-                failure = error
-                tokens.append(JSToken(kind: .eof))
             }
+            isAtStart = false
+            return token
+        } catch {
+            return fail(error, at: start)
         }
-        return tokens[position]
     }
 
-    func checkFailure(at position: Int) throws {
-        if let failure, position >= tokens.count - 1 { throw failure }
+    /// Ends the source at a token that cannot be read.
+    func fail(_ error: any Error, at offset: Int) -> JSToken {
+        var error = error
+        if var failure = error as? JSSyntaxFailure, failure.sourceOffset == nil {
+            failure.sourceOffset = failure.atEndOfInput ? end : offset
+            error = failure
+        }
+        failure = error
+        return failedToken(at: offset)
     }
 
-    /// Exclude trivia outside the production, including comments before the next token.
-    func source(in range: Range<Int>) -> ArraySlice<Unicode.Scalar> {
-        scalars[tokenRanges[range.lowerBound].lowerBound..<tokenRanges[range.upperBound - 1].upperBound]
+    private func failedToken(at offset: Int) -> JSToken {
+        JSToken(kind: .eof, flags: .failed, range: offset..<offset)
     }
 
-    /// A different lexical goal invalidates any lookahead beyond that token.
-    private func rewind(to position: Int) {
-        index = tokenRanges[position].lowerBound
-        tokens.removeSubrange((position + 1)...)
-        tokenRanges.removeSubrange((position + 1)...)
+    /// Goes on behind `offset`. A different lexical goal invalidates any lookahead beyond it.
+    func seek(to offset: Int) {
+        index = offset
         failure = nil
         sawNewline = false
+        isAtStart = false
+    }
+
+    /// The value of a string token.
+    func string(_ token: JSToken) -> JSString {
+        if token.escaped, case .string(let value) = values[token.valueIndex] { return value }
+        return JSString(source.text(in: (token.range.lowerBound + 1)..<(token.range.upperBound - 1)))
+    }
+
+    /// The value of a BigInt token.
+    func value(_ token: JSToken) -> JSValue { values[token.valueIndex] }
+
+    /// A failure whose message names an offset of the source.
+    private func failure(_ reason: String, at offset: Int) -> JSSyntaxFailure {
+        var failure = JSSyntaxFailure(reason, at: source.scalarOffset(of: offset))
+        failure.sourceOffset = offset
+        return failure
     }
 
     // MARK: Character classes
@@ -157,8 +125,14 @@ final class JSLexer {
     static func isWhitespace(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar {
         case "\t", "\u{0B}", "\u{0C}", " ", "\u{A0}", "\u{FEFF}": return true
-        default: return scalar.value > 0x7F && scalar.properties.generalCategory == .spaceSeparator
+        default: return scalar.value > 0x7F && isSpaceSeparator(scalar)
         }
+    }
+
+    /// On its own, because asking for the category costs even the callers that never get here.
+    @inline(never)
+    private static func isSpaceSeparator(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.generalCategory == .spaceSeparator
     }
 
     static func isIdentifierStart(_ scalar: Unicode.Scalar) -> Bool {
@@ -171,222 +145,321 @@ final class JSLexer {
 
     static func isIdentifierPart(_ scalar: Unicode.Scalar) -> Bool {
         if scalar.value < 0x80 {
-            return isIdentifierStart(scalar) || isDecimalDigit(scalar)
+            return isIdentifierStart(scalar) || (scalar >= "0" && scalar <= "9")
         }
         return scalar == "\u{200C}" || scalar == "\u{200D}"
             || UnicodeIdentifierProperties.isIdentifierContinue(scalar.value)
     }
 
-    private static func isDecimalDigit(_ scalar: Unicode.Scalar) -> Bool { scalar >= "0" && scalar <= "9" }
+    @inline(__always)
+    private func byteClass(at offset: Int) -> JSByteClass { classes[Int(bytes[offset])] }
 
-    private static func digitValue(_ scalar: Unicode.Scalar) -> Int? {
-        switch scalar {
-        case "0"..."9": return Int(scalar.value - 48)
-        case "a"..."z": return Int(scalar.value - 87)
-        case "A"..."Z": return Int(scalar.value - 55)
+    private func isDigit(at offset: Int) -> Bool { bytes[offset] &- 0x30 < 10 }
+
+    private func digitValue(at offset: Int) -> UInt32? { Self.digitValue(UInt32(bytes[offset])) }
+
+    private static func digitValue(_ character: UInt32) -> UInt32? {
+        switch character {
+        case 0x30...0x39: return character - 48
+        case 0x61...0x7A: return character - 87
+        case 0x41...0x5A: return character - 55
         default: return nil
         }
+    }
+
+    /// The end of the line terminator at `offset`, if there is one.
+    private func lineTerminator(at offset: Int) -> Int? {
+        switch bytes[offset] {
+        case 0x0A, 0x0D: offset + 1
+        case 0xE2 where bytes[offset + 1] == 0x80 && bytes[offset + 2] & 0xFE == 0xA8: offset + 3
+        default: nil
+        }
+    }
+
+    /// The end of the scalar at `offset` if an identifier can have it at that place.
+    private func identifierScalar(at offset: Int, isFirst: Bool) -> Int? {
+        let (scalar, next) = source.scalar(at: offset)
+        guard offset < end, isFirst ? Self.isIdentifierStart(scalar) : Self.isIdentifierPart(scalar)
+        else { return nil }
+        return next
     }
 
     // MARK: Trivia
 
     private func skipTrivia() throws {
-        while index < scalars.count {
-            let scalar = scalars[index]
-            if JSLexer.isLineTerminator(scalar) {
+        while index < end {
+            switch bytes[index] {
+            case 0x20, 0x09, 0x0B, 0x0C: index += 1
+            case 0x0A, 0x0D:
                 sawNewline = true
                 index += 1
-            } else if JSLexer.isWhitespace(scalar) {
-                index += 1
-            } else if (scalar == "/" && peek(1) == "/")
-                || (index == 0 && scalar == "#" && peek(1) == "!")
-                || (!isModule && scalar == "<" && matches("<!--"))
-                || (!isModule && scalar == "-" && (tokens.isEmpty || sawNewline) && matches("-->"))
-            {
+            case UInt8(ascii: "/"):
+                if bytes[index + 1] == UInt8(ascii: "/") {
+                    skipLine()
+                } else if bytes[index + 1] == UInt8(ascii: "*") {
+                    try skipComment()
+                } else {
+                    return
+                }
+            case UInt8(ascii: "#"):
+                guard index == 0, bytes[1] == UInt8(ascii: "!") else { return }
+                skipLine()
+            case UInt8(ascii: "<"):
+                guard !isModule, matches("!--", at: index + 1) else { return }
+                skipLine()
+            case UInt8(ascii: "-"):
                 // Annex B HTML close comments require the start of a line, including
                 // a line break inside preceding block-comment trivia.
-                while index < scalars.count, !JSLexer.isLineTerminator(scalars[index]) { index += 1 }
-            } else if scalar == "/", peek(1) == "*" {
-                index += 2
-                var closed = false
-                while index < scalars.count {
-                    if scalars[index] == "*", peek(1) == "/" {
-                        index += 2
-                        closed = true
-                        break
-                    }
-                    if JSLexer.isLineTerminator(scalars[index]) { sawNewline = true }
-                    index += 1
+                guard !isModule, isAtStart || sawNewline, matches("->", at: index + 1) else { return }
+                skipLine()
+            case 0x80...:
+                let (scalar, next) = source.scalar(at: index)
+                if Self.isLineTerminator(scalar) {
+                    sawNewline = true
+                } else if !Self.isWhitespace(scalar) {
+                    return
                 }
-                guard closed else { throw JSSyntaxFailure("unterminated comment", atEndOfInput: true) }
-            } else {
-                break
+                index = next
+            default: return
             }
         }
+    }
+
+    private func skipLine() {
+        while index < end, lineTerminator(at: index) == nil { index += 1 }
+    }
+
+    private func skipComment() throws {
+        index += 2
+        while index < end {
+            if bytes[index] == UInt8(ascii: "*"), bytes[index + 1] == UInt8(ascii: "/") {
+                index += 2
+                return
+            }
+            if let next = lineTerminator(at: index) {
+                sawNewline = true
+                index = next
+            } else {
+                index += 1
+            }
+        }
+        throw JSSyntaxFailure("unterminated comment", atEndOfInput: true)
+    }
+
+    private func matches(_ text: StaticString, at offset: Int) -> Bool {
+        for position in 0..<text.utf8CodeUnitCount
+        where bytes[offset + position] != text.utf8Start[position] {
+            return false
+        }
+        return true
     }
 
     // MARK: Tokens
 
-    private func nextToken() throws -> JSToken {
-        guard index < scalars.count else { return JSToken(kind: .eof) }
-        let scalar = scalars[index]
-        if scalar == "\"" || scalar == "'" { return try readString() }
-        if scalar == "`" { return JSToken(kind: .template(try readTemplate())) }
-        if JSLexer.isDecimalDigit(scalar)
-            || (scalar == "." && peek(1).map(JSLexer.isDecimalDigit) == true)
-        {
-            return try readNumber()
-        }
-        if scalar == "\\" || JSLexer.isIdentifierStart(scalar) { return try readIdentifier() }
-        if scalar == "#" {
-            index += 1
-            guard index < scalars.count, scalars[index] == "\\" || JSLexer.isIdentifierStart(scalars[index])
-            else { throw JSSyntaxFailure("unexpected character '#'", at: index - 1) }
-            let name = try readIdentifier()
-            switch name.kind {
-            case .identifier(let text), .keyword(let text): return JSToken(kind: .privateName(text))
-            default: throw JSSyntaxFailure("invalid private name")
+    private func readToken() throws -> JSToken {
+        switch byteClass(at: index) {
+        case .letter: return try readIdentifier()
+        case .digit: return try readNumber()
+        case .quote: return try readString()
+        case .punctuator:
+            if let kind = readPunctuator() { return JSToken(kind: kind) }
+        case .other:
+            switch bytes[index] {
+            case 0 where index >= end: return JSToken(kind: .eof)
+            case UInt8(ascii: "`"): return try readTemplate()
+            case UInt8(ascii: "."):
+                if isDigit(at: index + 1) { return try readNumber() }
+                let isEllipsis = matches("..", at: index + 1)
+                index += isEllipsis ? 3 : 1
+                return JSToken(kind: isEllipsis ? .ellipsis : .dot)
+            case UInt8(ascii: "\\"): return try readIdentifier()
+            case UInt8(ascii: "#"):
+                index += 1
+                guard bytes[index] == UInt8(ascii: "\\") || identifierScalar(at: index, isFirst: true) != nil
+                else { throw failure("unexpected character '#'", at: index - 1) }
+                var token = try readIdentifier()
+                token.kind = .privateName
+                return token
+            case 0x80...:
+                if identifierScalar(at: index, isFirst: true) != nil { return try readIdentifier() }
+            default: break
             }
         }
-        if scalar.isASCII {
-            for candidate in JSLexer.punctuators[Int(scalar.value)] {
-                guard candidate.scalars.count == 1 || matches(candidate.scalars) else { continue }
-                if candidate.text == "?.", peek(2).map(JSLexer.isDecimalDigit) == true { continue }
-                index += candidate.scalars.count
-                return JSToken(kind: .punctuator(candidate.text))
-            }
-        }
-        throw JSSyntaxFailure("unexpected character '\(scalar)'", at: index)
+        throw failure("unexpected character '\(source.scalar(at: index).scalar)'", at: index)
     }
 
-    /// InputElementRegExp starts at the slash, including the slash in a /= token.
-    func regularExpression(at position: Int) throws -> (pattern: String, flags: String) {
-        rewind(to: position)
-        index += 1
-        var pattern = String.UnicodeScalarView()
+    /// Takes the longest punctuator that starts at the current offset.
+    private func readPunctuator() -> JSTokenKind? {
+        let first = bytes[index]
+        let second = bytes[index + 1]
+        func take(_ kind: JSTokenKind, _ length: Int = 1) -> JSTokenKind {
+            index += length
+            return kind
+        }
+        let isAssignment = second == UInt8(ascii: "=")
+        switch first {
+        case UInt8(ascii: "("): return take(.leftParenthesis)
+        case UInt8(ascii: ")"): return take(.rightParenthesis)
+        case UInt8(ascii: "{"): return take(.leftBrace)
+        case UInt8(ascii: "}"): return take(.rightBrace)
+        case UInt8(ascii: "["): return take(.leftBracket)
+        case UInt8(ascii: "]"): return take(.rightBracket)
+        case UInt8(ascii: ";"): return take(.semicolon)
+        case UInt8(ascii: ","): return take(.comma)
+        case UInt8(ascii: ":"): return take(.colon)
+        case UInt8(ascii: "~"): return take(.tilde)
+        case UInt8(ascii: "="):
+            if isAssignment {
+                return bytes[index + 2] == UInt8(ascii: "=") ? take(.strictEqual, 3) : take(.equal, 2)
+            }
+            return second == UInt8(ascii: ">") ? take(.arrow, 2) : take(.assign)
+        case UInt8(ascii: "!"):
+            guard isAssignment else { return take(.not) }
+            return bytes[index + 2] == UInt8(ascii: "=") ? take(.strictNotEqual, 3) : take(.notEqual, 2)
+        case UInt8(ascii: "?"):
+            if second == UInt8(ascii: "?") {
+                return bytes[index + 2] == UInt8(ascii: "=") ? take(.nullishAssign, 3) : take(.nullish, 2)
+            }
+            return second == UInt8(ascii: ".") && !isDigit(at: index + 2)
+                ? take(.optionalChain, 2) : take(.question)
+        case UInt8(ascii: "+"):
+            if second == first { return take(.increment, 2) }
+            return isAssignment ? take(.plusAssign, 2) : take(.plus)
+        case UInt8(ascii: "-"):
+            if second == first { return take(.decrement, 2) }
+            return isAssignment ? take(.minusAssign, 2) : take(.minus)
+        case UInt8(ascii: "*"):
+            if second == first {
+                return bytes[index + 2] == UInt8(ascii: "=") ? take(.starStarAssign, 3) : take(.starStar, 2)
+            }
+            return isAssignment ? take(.starAssign, 2) : take(.star)
+        case UInt8(ascii: "/"): return isAssignment ? take(.slashAssign, 2) : take(.slash)
+        case UInt8(ascii: "%"): return isAssignment ? take(.percentAssign, 2) : take(.percent)
+        case UInt8(ascii: "^"): return isAssignment ? take(.caretAssign, 2) : take(.caret)
+        case UInt8(ascii: "&"):
+            if second == first {
+                return bytes[index + 2] == UInt8(ascii: "=") ? take(.andAssign, 3) : take(.and, 2)
+            }
+            return isAssignment ? take(.ampersandAssign, 2) : take(.ampersand)
+        case UInt8(ascii: "|"):
+            if second == first {
+                return bytes[index + 2] == UInt8(ascii: "=") ? take(.orAssign, 3) : take(.or, 2)
+            }
+            return isAssignment ? take(.barAssign, 2) : take(.bar)
+        case UInt8(ascii: "<"):
+            if second == first {
+                return bytes[index + 2] == UInt8(ascii: "=") ? take(.leftShiftAssign, 3) : take(.leftShift, 2)
+            }
+            return isAssignment ? take(.lessEqual, 2) : take(.less)
+        case UInt8(ascii: ">"):
+            guard second == first else { return isAssignment ? take(.greaterEqual, 2) : take(.greater) }
+            if bytes[index + 2] == first {
+                return bytes[index + 3] == UInt8(ascii: "=")
+                    ? take(.unsignedRightShiftAssign, 4) : take(.unsignedRightShift, 3)
+            }
+            return bytes[index + 2] == UInt8(ascii: "=") ? take(.rightShiftAssign, 3) : take(.rightShift, 2)
+        default: return nil
+        }
+    }
+
+    /// InputElementRegExp starts at the slash, including the slash in a /= token. The lexer goes on
+    /// behind the flags.
+    func regularExpression(at token: JSToken) throws -> (pattern: String, flags: String) {
+        seek(to: token.range.lowerBound + 1)
+        let start = index
         var inClass = false
         while true {
-            guard index < scalars.count, !JSLexer.isLineTerminator(scalars[index]) else {
+            guard index < end, lineTerminator(at: index) == nil else {
                 throw JSSyntaxFailure("unterminated regular expression literal")
             }
-            let scalar = scalars[index]
+            let byte = bytes[index]
             index += 1
-            if scalar == "\\" {
-                guard index < scalars.count, !JSLexer.isLineTerminator(scalars[index]) else {
+            if byte == UInt8(ascii: "\\") {
+                guard index < end, lineTerminator(at: index) == nil else {
                     throw JSSyntaxFailure("unterminated regular expression literal")
                 }
-                pattern.append(scalar)
-                pattern.append(scalars[index])
                 index += 1
-                continue
-            }
-            if scalar == "[" {
+            } else if byte == UInt8(ascii: "[") {
                 inClass = true
-            } else if scalar == "]" {
+            } else if byte == UInt8(ascii: "]") {
                 inClass = false
-            } else if scalar == "/", !inClass {
+            } else if byte == UInt8(ascii: "/"), !inClass {
                 break
             }
-            pattern.append(scalar)
         }
-        var flags = String.UnicodeScalarView()
-        while index < scalars.count, JSLexer.isIdentifierPart(scalars[index]) {
-            flags.append(scalars[index])
-            index += 1
-        }
-        if index < scalars.count, scalars[index] == "\\" {
+        let pattern = source.text(in: start..<(index - 1))
+        let flags = index
+        while let next = identifierScalar(at: index, isFirst: false) { index = next }
+        if bytes[index] == UInt8(ascii: "\\") {
             throw JSSyntaxFailure("invalid regular expression flags")
         }
-        tokenRanges[position] = tokenRanges[position].lowerBound..<index
-        return (String(pattern), String(flags))
+        return (pattern, source.text(in: flags..<index))
     }
 
-    /// Most unescaped spans are ASCII. Write those bytes directly into the
-    /// result instead of appending one scalar at a time to a growing string.
-    private func text(in range: Range<Int>) -> String {
-        let span = scalars[range]
-        guard span.allSatisfy(\.isASCII) else {
-            var result = String.UnicodeScalarView()
-            for scalar in span { result.append(scalar) }
-            return String(result)
-        }
-        return String(unsafeUninitializedCapacity: span.count) { bytes in
-            for offset in 0..<span.count {
-                bytes[offset] = UInt8(span[span.startIndex + offset].value)
-            }
-            return span.count
-        }
-    }
+    /// The offset behind the last token or literal that was read.
+    var offset: Int { index }
 
     private func readIdentifier() throws -> JSToken {
-        // The caller has already checked the first scalar. Most names need
-        // neither escape decoding nor a sequence of String appends.
         let start = index
-        if scalars[index] != "\\" {
-            index += 1
-            while index < scalars.count, Self.isIdentifierPart(scalars[index]) { index += 1 }
-            if peek(0) != "\\" {
-                if index == start + 1 { return JSToken(kind: .identifier(String(scalars[start]))) }
-                let text = text(in: start..<index)
-                return JSToken(kind: Self.keywords.contains(text) ? .keyword(text) : .identifier(text))
-            }
+        while byteClass(at: index).isIdentifierPart { index += 1 }
+        if bytes[index] >= 0x80 {
+            // Escapes and scalars outside of ASCII are rare.
+            while let next = identifierScalar(at: index, isFirst: index == start) { index = next }
         }
-        return try readEscapedIdentifier(from: start)
+        guard bytes[index] != UInt8(ascii: "\\") else { return try readEscapedIdentifier(from: start) }
+        let name = names.intern(bytes + start, count: index - start)
+        return JSToken(kind: name.isKeyword ? .keyword(name) : .identifier, name: name)
     }
 
     private func readEscapedIdentifier(from start: Int) throws -> JSToken {
-        var name = text(in: start..<index).unicodeScalars
-        while index < scalars.count {
-            let scalar = scalars[index]
-            if scalar == "\\" {
-                guard peek(1) == "u" else { throw JSSyntaxFailure("invalid identifier escape") }
+        var name = source.text(in: start..<index).unicodeScalars
+        while true {
+            if bytes[index] == UInt8(ascii: "\\") {
+                guard bytes[index + 1] == UInt8(ascii: "u") else {
+                    throw JSSyntaxFailure("invalid identifier escape")
+                }
                 index += 2
                 let value = try readUnicodeEscapeValue()
                 guard let decoded = Unicode.Scalar(value),
                     name.isEmpty ? JSLexer.isIdentifierStart(decoded) : JSLexer.isIdentifierPart(decoded)
                 else { throw JSSyntaxFailure("invalid identifier escape") }
                 name.append(decoded)
-            } else if name.isEmpty ? JSLexer.isIdentifierStart(scalar) : JSLexer.isIdentifierPart(scalar) {
-                name.append(scalar)
-                index += 1
+            } else if let next = identifierScalar(at: index, isFirst: name.isEmpty) {
+                name.append(source.scalar(at: index).scalar)
+                index = next
             } else {
                 break
             }
         }
-        return JSToken(kind: .identifier(String(name)), escaped: true)
+        return JSToken(kind: .identifier, flags: .escaped, name: names.intern(String(name)))
     }
 
     /// Reads the part of a `\u` escape after the `u` and returns its code point or UTF-16 code unit.
     private func readUnicodeEscapeValue() throws -> UInt32 {
-        if index < scalars.count, scalars[index] == "{" {
+        guard bytes[index] == UInt8(ascii: "{") else { return try readHexDigits(4) }
+        index += 1
+        var value: UInt32 = 0
+        var digits = 0
+        while let digit = digitValue(at: index), digit < 16 {
+            value = value * 16 + digit
+            guard value <= 0x10FFFF else { throw JSSyntaxFailure("invalid Unicode code point escape") }
+            digits += 1
             index += 1
-            var value: UInt32 = 0
-            var digits = 0
-            while index < scalars.count, let digit = JSLexer.digitValue(scalars[index]), digit < 16 {
-                value = value * 16 + UInt32(digit)
-                guard value <= 0x10FFFF else { throw JSSyntaxFailure("invalid Unicode code point escape") }
-                digits += 1
-                index += 1
-            }
-            guard digits > 0, index < scalars.count, scalars[index] == "}" else {
-                throw JSSyntaxFailure("invalid Unicode code point escape")
-            }
-            index += 1
-            return value
         }
-        return try readHexDigits(4)
+        guard digits > 0, bytes[index] == UInt8(ascii: "}") else {
+            throw JSSyntaxFailure("invalid Unicode code point escape")
+        }
+        index += 1
+        return value
     }
 
     private func readHexDigits(_ count: Int) throws -> UInt32 {
-        guard index + count <= scalars.count else {
-            throw JSSyntaxFailure("invalid escape", at: index)
-        }
         var value: UInt32 = 0
         for offset in 0..<count {
-            guard let digit = JSLexer.digitValue(scalars[index + offset]), digit < 16 else {
-                throw JSSyntaxFailure("invalid escape", at: index)
+            guard let digit = digitValue(at: index + offset), digit < 16 else {
+                throw failure("invalid escape", at: index)
             }
-            value = value * 16 + UInt32(digit)
+            value = value * 16 + digit
         }
         index += count
         return value
@@ -395,37 +468,46 @@ final class JSLexer {
     private enum EscapeKind { case standard, legacyOctal }
 
     private func readString() throws -> JSToken {
-        let quote = scalars[index]
+        let quote = bytes[index]
         index += 1
         var start = index
         var value = JSString.Builder()
-        var legacyOctal = false
-        var escaped = false
-        while index < scalars.count {
-            let scalar = scalars[index]
-            index += 1
-            if scalar == "\n" || scalar == "\r" { throw JSSyntaxFailure("unterminated string literal") }
-            guard scalar == quote || scalar == "\\" else { continue }
-            let span = start..<(index - 1)
-            if scalar == quote, !escaped {
-                return JSToken(kind: .string(JSString(text(in: span))))
+        var flags: JSToken.Flags = []
+        while true {
+            let byte = bytes[index]
+            if byte == quote {
+                index += 1
+                guard flags.contains(.escaped) else { return JSToken(kind: .string) }
+                append(start..<(index - 1), to: &value)
+                values.append(.string(value.string))
+                return JSToken(kind: .string, flags: flags, valueIndex: values.count - 1)
             }
-            for part in scalars[span] { value.append(part) }
-            if scalar == quote {
-                return JSToken(kind: .string(value.string), legacyOctal: legacyOctal, escaped: true)
+            if byte == UInt8(ascii: "\\") {
+                append(start..<index, to: &value)
+                index += 1
+                flags.insert(.escaped)
+                if try appendEscape(to: &value, inTemplate: false) == .legacyOctal {
+                    flags.insert(.legacyOctal)
+                }
+                start = index
+            } else if byte == 0x0A || byte == 0x0D || index >= end {
+                throw JSSyntaxFailure("unterminated string literal")
+            } else {
+                index += 1
             }
-            escaped = true
-            if try appendEscape(to: &value, inTemplate: false) == .legacyOctal { legacyOctal = true }
-            start = index
         }
-        throw JSSyntaxFailure("unterminated string literal")
+    }
+
+    private func append(_ range: Range<Int>, to value: inout JSString.Builder) {
+        guard !range.isEmpty else { return }
+        value.append(contentsOf: JSString(source.text(in: range)))
     }
 
     /// Decodes the escape sequence after a backslash.
     private func appendEscape(to value: inout JSString.Builder, inTemplate: Bool) throws -> EscapeKind {
-        guard index < scalars.count else { throw JSSyntaxFailure("unterminated escape sequence") }
-        let escaped = scalars[index]
-        index += 1
+        guard index < end else { throw JSSyntaxFailure("unterminated escape sequence") }
+        let (escaped, next) = source.scalar(at: index)
+        index = next
         switch escaped {
         case "n": value.append("\n")
         case "r": value.append("\r")
@@ -434,13 +516,12 @@ final class JSLexer {
         case "f": value.append("\u{0C}")
         case "v": value.append("\u{0B}")
         case "\r":
-            if index < scalars.count, scalars[index] == "\n" { index += 1 }
+            if bytes[index] == 0x0A { index += 1 }
         case "\n", "\u{2028}", "\u{2029}": break
         case "x": value.append(Unicode.Scalar(try readHexDigits(2)) ?? "\u{FFFD}")
         case "u": value.appendEscape(try readUnicodeEscapeValue())
         case "0"..."7":
-            let next = index < scalars.count ? scalars[index] : " "
-            if escaped == "0", !JSLexer.isDecimalDigit(next) {
+            if escaped == "0", !isDigit(at: index) {
                 value.append("\0")
                 return .standard
             }
@@ -448,10 +529,8 @@ final class JSLexer {
             var code = escaped.value - 48
             var length = 1
             let maximumLength = escaped <= "3" ? 3 : 2
-            while length < maximumLength, index < scalars.count, scalars[index] >= "0",
-                scalars[index] <= "7"
-            {
-                code = code * 8 + (scalars[index].value - 48)
+            while length < maximumLength, let digit = digitValue(at: index), digit < 8 {
+                code = code * 8 + digit
                 index += 1
                 length += 1
             }
@@ -469,36 +548,38 @@ final class JSLexer {
     // MARK: Templates
 
     /// InputElementTemplateTail begins at the closing brace of the substitution.
-    func templateContinuation(at position: Int) throws -> JSTemplateSegment {
-        rewind(to: position)
-        let segment = try readTemplate()
-        tokenRanges[position] = tokenRanges[position].lowerBound..<index
-        return segment
+    func templateContinuation(at token: JSToken) throws -> JSToken {
+        seek(to: token.range.lowerBound)
+        var part = try readTemplate()
+        part.range = token.range.lowerBound..<index
+        return part
     }
 
     /// Consumes a backtick or a substitution's closing brace and stops at the next
     /// interpolation or closing backtick. The parser owns the intervening expression.
-    private func readTemplate() throws -> JSTemplateSegment {
+    private func readTemplate() throws -> JSToken {
         index += 1
-        let start = index
-        while index < scalars.count {
-            let scalar = scalars[index]
-            if scalar == "\\" {
-                index += 2
-            } else if scalar == "`" || (scalar == "$" && peek(1) == "{") {
-                let raw = text(in: start..<index)
-                let tail = scalar == "`"
-                index += tail ? 1 : 2
-                return JSTemplateSegment(raw: raw, isTail: tail)
-            } else {
+        while index < end {
+            switch bytes[index] {
+            case UInt8(ascii: "\\"): index += 2
+            case UInt8(ascii: "`"):
                 index += 1
+                return JSToken(kind: .template, flags: .endsTemplate)
+            case UInt8(ascii: "$") where bytes[index + 1] == UInt8(ascii: "{"):
+                index += 2
+                return JSToken(kind: .template)
+            default: index += 1
             }
         }
+        index = end
         throw JSSyntaxFailure("unterminated template literal", atEndOfInput: true)
     }
 
-    /// A tagged template tolerates invalid escapes: the cooked string of such a segment is nil.
-    static func templateSegment(_ raw: String, tagged: Bool) throws -> (cooked: JSString?, raw: String) {
+    /// The value of a template token. A tagged template tolerates invalid escapes: the cooked string of
+    /// such a segment is nil.
+    func templateSegment(_ token: JSToken, tagged: Bool) throws -> (cooked: JSString?, raw: String) {
+        let trailing = token.flags.contains(.endsTemplate) ? 1 : 2
+        let raw = source.text(in: (token.range.lowerBound + 1)..<(token.range.upperBound - trailing))
         // Both raw and cooked template values normalize line endings. Do this
         // before decoding escapes so an escaped CRLF is one line continuation.
         let literal =
@@ -507,84 +588,104 @@ final class JSLexer {
                 .replacingOccurrences(of: "\r", with: "\n", options: .literal)
             : raw
         guard literal.utf8.contains(0x5C) else { return (JSString(literal), literal) }
-        let lexer = JSLexer(source: literal, maximumTokens: 0)
-        var cooked = JSString.Builder()
-        while lexer.index < lexer.scalars.count {
-            let start = lexer.index
-            while lexer.index < lexer.scalars.count, lexer.scalars[lexer.index] != "\\" {
-                lexer.index += 1
+        let lexer = JSLexer(JSSourceText(literal))
+        do { return (try lexer.cookedTemplate(), literal) } catch var failure as JSSyntaxFailure {
+            guard tagged else {
+                // The offset is one of the segment.
+                failure.sourceOffset = nil
+                throw failure
             }
-            if lexer.index > start {
-                cooked.append(contentsOf: JSString(lexer.text(in: start..<lexer.index)))
-            }
-            guard lexer.index < lexer.scalars.count else { break }
-            lexer.index += 1
-            do {
-                _ = try lexer.appendEscape(to: &cooked, inTemplate: true)
-            } catch {
-                guard tagged else { throw error }
-                return (nil, literal)
-            }
+            return (nil, literal)
         }
-        return (cooked.string, literal)
     }
+
+    /// The value of a source that is the text of one template segment.
+    private func cookedTemplate() throws -> JSString {
+        var cooked = JSString.Builder()
+        while true {
+            let start = index
+            while index < end, bytes[index] != UInt8(ascii: "\\") { index += 1 }
+            append(start..<index, to: &cooked)
+            guard index < end else { return cooked.string }
+            index += 1
+            _ = try appendEscape(to: &cooked, inTemplate: true)
+        }
+    }
+
+    // MARK: Numbers
 
     private func readNumber() throws -> JSToken {
-        var legacyOctal = false
-        let kind: JSToken.Kind
-        if scalars[index] == "0", let next = peek(1), "xXoObB".unicodeScalars.contains(next) {
+        var token = JSToken(kind: .number)
+        let next = bytes[index + 1]
+        if bytes[index] != UInt8(ascii: "0") {
+            try readDecimal(into: &token)
+        } else if let radix = Self.radix(next) {
             index += 2
-            let radix = next == "x" || next == "X" ? 16 : (next == "o" || next == "O" ? 8 : 2)
             let digits = try readDigits(radix: radix)
-            if peek(0) == "n" {
-                kind = try readBigInt(digits, radix: radix)
+            if bytes[index] == UInt8(ascii: "n") {
+                try readBigInt(digits, radix: radix, into: &token)
             } else {
-                kind = .number(JSLexer.value(ofDigits: digits, radix: radix))
+                token.number = JSLexer.value(ofDigits: digits, radix: radix)
             }
-        } else if scalars[index] == "0", let next = peek(1), JSLexer.isDecimalDigit(next) || next == "_" {
-            guard next != "_" else { throw JSSyntaxFailure("numeric separator after a leading zero") }
-            legacyOctal = true
+        } else if isDigit(at: index + 1) || next == UInt8(ascii: "_") {
+            guard next != UInt8(ascii: "_") else {
+                throw JSSyntaxFailure("numeric separator after a leading zero")
+            }
+            token.flags.insert(.legacyOctal)
             let start = index
-            while index < scalars.count, JSLexer.isDecimalDigit(scalars[index]) { index += 1 }
-            let digits = Array(scalars[start..<index])
-            if digits.contains(where: { $0 >= "8" }) {
-                index = start
-                kind = try readDecimal(legacyInteger: true)
+            var isOctal = true
+            while isDigit(at: index) {
+                if bytes[index] >= UInt8(ascii: "8") { isOctal = false }
+                index += 1
+            }
+            if isOctal {
+                let digits = (start..<index).map { Unicode.Scalar(bytes[$0]) }
+                token.number = JSLexer.value(ofDigits: digits, radix: 8)
             } else {
-                kind = .number(JSLexer.value(ofDigits: digits, radix: 8))
+                index = start
+                try readDecimal(legacyInteger: true, into: &token)
             }
         } else {
-            kind = try readDecimal()
+            try readDecimal(into: &token)
         }
-        if index < scalars.count {
-            let next = scalars[index]
-            if JSLexer.isIdentifierStart(next) || JSLexer.isDecimalDigit(next) || next == "\\" {
-                throw JSSyntaxFailure("identifier starts immediately after a numeric literal")
-            }
+        if isDigit(at: index) || bytes[index] == UInt8(ascii: "\\")
+            || identifierScalar(at: index, isFirst: true) != nil
+        {
+            throw JSSyntaxFailure("identifier starts immediately after a numeric literal")
         }
-        return JSToken(kind: kind, legacyOctal: legacyOctal)
+        return token
     }
 
-    private func readBigInt(_ digits: [Unicode.Scalar], radix: Int) throws -> JSToken.Kind {
+    private static func radix(_ prefix: UInt8) -> Int? {
+        switch prefix {
+        case UInt8(ascii: "x"), UInt8(ascii: "X"): 16
+        case UInt8(ascii: "o"), UInt8(ascii: "O"): 8
+        case UInt8(ascii: "b"), UInt8(ascii: "B"): 2
+        default: nil
+        }
+    }
+
+    private func readBigInt(_ digits: [Unicode.Scalar], radix: Int, into token: inout JSToken) throws {
         index += 1
         guard let value = JSBigInt.parse(digits: digits, radix: radix) else {
             throw JSSyntaxFailure("invalid BigInt literal")
         }
-        return .bigInt(try value.materialized())
+        token.kind = .bigInt
+        token.valueIndex = values.count
+        values.append(.bigInt(try value.materialized()))
     }
 
     private func readDigits(radix: Int, allowSeparators: Bool = true) throws -> [Unicode.Scalar] {
         var digits: [Unicode.Scalar] = []
         var previousWasSeparator = false
-        while index < scalars.count {
-            let scalar = scalars[index]
-            if scalar == "_", allowSeparators {
+        while true {
+            if bytes[index] == UInt8(ascii: "_"), allowSeparators {
                 guard !digits.isEmpty, !previousWasSeparator else {
                     throw JSSyntaxFailure("misplaced numeric separator")
                 }
                 previousWasSeparator = true
-            } else if let digit = JSLexer.digitValue(scalar), digit < radix {
-                digits.append(scalar)
+            } else if let digit = digitValue(at: index), digit < radix {
+                digits.append(Unicode.Scalar(bytes[index]))
                 previousWasSeparator = false
             } else {
                 break
@@ -596,35 +697,69 @@ final class JSLexer {
         return digits
     }
 
-    private func readDecimal(legacyInteger: Bool = false) throws -> JSToken.Kind {
-        // Accumulate ordinary integer literals exactly. Leave decimal points,
-        // exponents, separators, BigInts and rounding to the full scanner.
-        if !legacyInteger, Self.isDecimalDigit(scalars[index]) {
-            let start = index
-            var integer: UInt64 = 0
-            while index < scalars.count, Self.isDecimalDigit(scalars[index]), integer < (1 << 53) {
-                integer = integer * 10 + UInt64(scalars[index].value - 48)
+    private static let powersOfTen: [Double] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17,
+        1e18, 1e19, 1e20, 1e21, 1e22,
+    ]
+
+    /// Reads a decimal literal whose digits and power of ten are both exact as doubles, so that one
+    /// operation rounds it correctly. Leaves the others to the full scanner.
+    private func readShortDecimal() -> Double? {
+        let start = index
+        var digits: UInt64 = 0
+        var exponent = 0
+        func readDigits() {
+            while isDigit(at: index), digits < (1 << 53) {
+                digits = digits * 10 + UInt64(bytes[index] - 48)
                 index += 1
             }
-            if integer < (1 << 53) {
-                switch peek(0) {
-                case ".", "e", "E", "_", "n": break
-                default: return .number(Double(integer))
-                }
+        }
+        readDigits()
+        if bytes[index] == UInt8(ascii: "."), digits < (1 << 53) {
+            index += 1
+            let fraction = index
+            readDigits()
+            exponent = fraction - index
+            // A lone point is no number.
+            if index == fraction, fraction == start + 1 {
+                index = start
+                return nil
             }
-            index = start
+        }
+        if bytes[index] | 0x20 == UInt8(ascii: "e"), isDigit(at: index + 1), !isDigit(at: index + 3) {
+            index += 1
+            var power = 0
+            while isDigit(at: index) {
+                power = power * 10 + Int(bytes[index] - 48)
+                index += 1
+            }
+            exponent += power
+        }
+        switch bytes[index] {
+        case UInt8(ascii: "e"), UInt8(ascii: "E"), UInt8(ascii: "_"), UInt8(ascii: "n"): break
+        case _ where digits < (1 << 53) && -22...22 ~= exponent:
+            return exponent < 0
+                ? Double(digits) / Self.powersOfTen[-exponent] : Double(digits) * Self.powersOfTen[exponent]
+        default: break
+        }
+        index = start
+        return nil
+    }
+
+    private func readDecimal(legacyInteger: Bool = false, into token: inout JSToken) throws {
+        if !legacyInteger, let value = readShortDecimal() {
+            token.number = value
+            return
         }
         var text = String.UnicodeScalarView()
         let integer = try readDigits(radix: 10, allowSeparators: !legacyInteger)
-        if !legacyInteger, !integer.isEmpty, peek(0) == "n" {
-            return try readBigInt(integer, radix: 10)
+        if !legacyInteger, !integer.isEmpty, bytes[index] == UInt8(ascii: "n") {
+            return try readBigInt(integer, radix: 10, into: &token)
         }
         text.append(contentsOf: integer.isEmpty ? ["0"] : integer)
-        if index < scalars.count, scalars[index] == "." {
+        if bytes[index] == UInt8(ascii: ".") {
             index += 1
-            if index < scalars.count, scalars[index] == "_" {
-                throw JSSyntaxFailure("misplaced numeric separator")
-            }
+            if bytes[index] == UInt8(ascii: "_") { throw JSSyntaxFailure("misplaced numeric separator") }
             let fraction = try readDigits(radix: 10)
             guard !integer.isEmpty || !fraction.isEmpty else {
                 throw JSSyntaxFailure("invalid numeric literal")
@@ -632,11 +767,11 @@ final class JSLexer {
             text.append(".")
             text.append(contentsOf: fraction.isEmpty ? ["0"] : fraction)
         }
-        if index < scalars.count, scalars[index] == "e" || scalars[index] == "E" {
+        if bytes[index] == UInt8(ascii: "e") || bytes[index] == UInt8(ascii: "E") {
             index += 1
             text.append("e")
-            if index < scalars.count, scalars[index] == "+" || scalars[index] == "-" {
-                text.append(scalars[index])
+            if bytes[index] == UInt8(ascii: "+") || bytes[index] == UInt8(ascii: "-") {
+                text.append(Unicode.Scalar(bytes[index]))
                 index += 1
             }
             let exponent = try readDigits(radix: 10)
@@ -644,27 +779,43 @@ final class JSLexer {
             text.append(contentsOf: exponent)
         }
         guard let value = Double(String(text)) else { throw JSSyntaxFailure("invalid numeric literal") }
-        return .number(value)
+        token.number = value
     }
 
     static func value(ofDigits digits: [Unicode.Scalar], radix: Int) -> Double {
         var value = 0.0
-        for digit in digits { value = value * Double(radix) + Double(digitValue(digit) ?? 0) }
+        for digit in digits { value = value * Double(radix) + Double(digitValue(digit.value) ?? 0) }
         return value
     }
+}
 
-    // MARK: Cursor
+/// What a token that starts with a byte can be.
+private enum JSByteClass: UInt8 {
+    /// A letter, `$` or `_`.
+    case letter
+    case digit
+    case quote
+    /// Any punctuator except for `.`, which can also start a number.
+    case punctuator
+    case other
 
-    private func peek(_ offset: Int) -> Unicode.Scalar? {
-        let position = index + offset
-        return position < scalars.count ? scalars[position] : nil
-    }
+    var isIdentifierPart: Bool { rawValue <= JSByteClass.digit.rawValue }
 
-    private func matches(_ text: String) -> Bool { matches(Array(text.unicodeScalars)) }
-
-    private func matches(_ fragment: [Unicode.Scalar]) -> Bool {
-        guard index + fragment.count <= scalars.count else { return false }
-        for offset in 0..<fragment.count where scalars[index + offset] != fragment[offset] { return false }
-        return true
-    }
+    /// The classes of all bytes, which every lexer uses.
+    nonisolated(unsafe) static let table: UnsafePointer<JSByteClass> = {
+        let table = UnsafeMutablePointer<JSByteClass>.allocate(capacity: 256)
+        for value in UInt8.min...UInt8.max {
+            let scalar = Unicode.Scalar(value)
+            let kind: JSByteClass =
+                switch scalar {
+                case "0"..."9": .digit
+                case "\"", "'": .quote
+                case _ where value < 0x80 && JSLexer.isIdentifierStart(scalar): .letter
+                case _ where "{}()[];,:?~=!+-*/%&|^<>".unicodeScalars.contains(scalar): .punctuator
+                default: .other
+                }
+            table[Int(value)] = kind
+        }
+        return UnsafePointer(table)
+    }()
 }
