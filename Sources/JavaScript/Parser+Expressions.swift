@@ -387,6 +387,7 @@ extension JSParser {
     }
 
     private func taggedTemplate(_ tag: Operand) throws -> Operand {
+        hasTaggedTemplate = true
         let (parts, expressions) = try templateParts(tagged: true)
         return operand(
             .taggedTemplate(tag.tree, JSTemplateSite(cooked: parts.strings, raw: parts.raw), expressions)
@@ -457,6 +458,11 @@ extension JSParser {
                 value = operand(.member, .member(value.tree, key.tree))
             case .leftParenthesis:
                 advance()
+                if value.shape == .identifier, value.name == .eval {
+                    state.usesDirectEval = true
+                    state.usesArguments = true
+                    state.usesFunctionObject = true
+                }
                 let values = try arguments()
                 value = operand(.call, .call(value.tree, JSCallArguments(values), sourcePositions?[start]))
             case .template:
@@ -569,17 +575,13 @@ extension JSParser {
 
     private func identifierReference(_ token: JSToken) throws -> Operand {
         try checkIdentifier(token)
-        if token.name.isRestricted {
-            if token.name == .arguments, state.forbidsArguments {
+        if token.name == .arguments {
+            if state.forbidsArguments {
                 throw JSSyntaxFailure(
                     "'arguments' is not allowed in a class field initializer or static block"
                 )
             }
             state.usesArguments = true
-            if token.name == .eval {
-                state.usesDirectEval = true
-                state.usesFunctionObject = true
-            }
         }
         mention(token.name)
         return Operand(

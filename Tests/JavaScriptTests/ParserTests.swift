@@ -94,4 +94,106 @@ struct ParserTests {
             #expect(throws: (any Error).self, "\(source)") { try JSContext().checkSyntax(source) }
         }
     }
+
+    @Test("only direct eval calls see local scope and arguments")
+    func directAndIndirectEval() throws {
+        let source = """
+            var x = "global";
+            function check() {
+                let x = "local";
+                const alias = eval;
+                const directParen = (eval)("x");
+                const directNestedParen = ((eval))("x");
+                const directArgs = eval("arguments[0]");
+                const indirectAlias = alias("x");
+                const indirectSeq = (0, eval)("x");
+                const indirectOpt = eval?.("x");
+                const indirectCall = eval.call(null, "x");
+                return [
+                    directParen, directNestedParen, directArgs,
+                    indirectAlias, indirectSeq, indirectOpt, indirectCall,
+                ].join(",");
+            }
+            check("arg0")
+            """
+        #expect(try evaluate(source) == "local,local,arg0,global,global,global,global")
+    }
+
+    @Test("reused parser scopes and dynamic code cache preserve semantics across calls and contexts")
+    func dynamicCodeCacheAndScopeReuse() throws {
+        let context = JSContext()
+        // A failing parse must not leave open declarations in the reused scope tables.
+        #expect(throws: (any Error).self) { try context.evaluate("let a = @;") }
+        #expect(try context.evaluate("let a = 1; a").description == "1")
+
+        let result = try context.evaluate(
+            """
+            const fn1 = new Function("a", "b", "return a + b");
+            const fn2 = new Function("a", "b", "return a + b");
+            const fn3 = new Function("a,b", "return a + b");
+            class Sub extends Function {}
+            const sub = new Sub("a", "return a * 2");
+            let boundaryThrew = false;
+            try { new Function("a", "b,return a + b"); } catch (e) { boundaryThrew = e instanceof SyntaxError; }
+
+            const makeTagged = () => new Function("return (x => x)`a`")();
+            const t1 = makeTagged();
+            const t2 = makeTagged();
+            const evalTag = () => eval("(x => x)`b`");
+            const e1 = evalTag();
+            const e2 = evalTag();
+
+            // Repeated indirect eval still validates global declaration conflicts.
+            const indirect = eval;
+            indirect("var g1 = 10");
+            const g1Val = indirect("g1 + 5");
+            let conflictThrew = false;
+            try { indirect("let c1 = 1; c1"); } catch {}
+            context_conflict: {
+                indirect("var c2 = 1");
+                try {
+                    (function () { let c2 = 2; eval("var c2 = 3"); })();
+                } catch (e) {
+                    conflictThrew = e instanceof SyntaxError;
+                }
+            }
+
+            // Exercise FIFO eviction past the cache entry bound.
+            let sum = 0;
+            for (let i = 0; i < 300; i++) {
+                sum += new Function("x", "return x + " + i)(1);
+                sum += indirect("var ev = " + i + "; ev");
+            }
+
+            // Private names in direct eval stay scoped to enclosing classes.
+            class Box {
+                #secret = 42;
+                has(o) { return eval("#secret in o"); }
+            }
+            const box = new Box();
+            let privateOutsideThrew = false;
+            try { eval("#secret in {}"); } catch (e) { privateOutsideThrew = e instanceof SyntaxError; }
+
+            [
+                fn1 !== fn2,
+                fn1(2, 3) === 5 && fn2(4, 5) === 9 && fn3(6, 7) === 13,
+                fn1.length === 2 && fn1.name === "anonymous",
+                sub instanceof Sub && sub(4) === 8,
+                boundaryThrew,
+                t1 !== t2 && e1 !== e2,
+                g1Val === 15,
+                conflictThrew,
+                sum === 2 * (300 * 299 / 2) + 300,
+                box.has(box) === true && box.has({}) === false,
+                privateOutsideThrew,
+            ].join(",")
+            """
+        ).description
+        #expect(result == Array(repeating: "true", count: 11).joined(separator: ","))
+
+        // Contexts do not share cached entries.
+        let other = JSContext()
+        #expect(try other.evaluate(#"new Function("a", "b", "return a + b")(10, 20)"#).description == "30")
+        #expect(try other.evaluate(#"eval("1 + 2")"#).description == "3")
+    }
 }

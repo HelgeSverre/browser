@@ -7,7 +7,7 @@ final class JSParser {
     let sourceReferrer: JSDynamicImportReferrer?
 
     /// The private names of the classes being parsed, innermost last.
-    final class PrivateNames {
+    struct PrivateNames {
         struct Declared {
             var isStatic: Bool
             var hasGetter = false
@@ -27,11 +27,11 @@ final class JSParser {
         /// Every name is known to be declared.
         var areChecked = false
 
-        private let names: JSNameTable
+        private unowned let names: JSNameTable
 
         init(_ names: JSNameTable) { self.names = names }
 
-        func declare(_ name: JSName, _ kind: JSClassMember.Kind, isStatic: Bool) throws {
+        mutating func declare(_ name: JSName, _ kind: JSClassMember.Kind, isStatic: Bool) throws {
             var entry = frames[frames.count - 1].declared[name] ?? Declared(isStatic: isStatic)
             let isNew = frames[frames.count - 1].declared[name] == nil
             switch kind {
@@ -50,7 +50,7 @@ final class JSParser {
             frames[frames.count - 1].declared[name] = entry
         }
 
-        func use(_ name: JSName) throws {
+        mutating func use(_ name: JSName) throws {
             if frames.isEmpty {
                 guard areChecked || outer.contains(JSString(names[name])) else {
                     throw JSSyntaxFailure("private name '#\(names[name])' is not declared")
@@ -100,7 +100,13 @@ final class JSParser {
         @inline(__always) _read { yield scopes.functions }
         @inline(__always) _modify { yield &scopes.functions }
     }
-    var mentions = JSOpenMentions()
+    var mentions: JSOpenMentions {
+        @inline(__always) _read { yield scopes.mentions }
+        @inline(__always) _modify { yield &scopes.mentions }
+    }
+    /// Set when the parsed source contains any tagged template literal (including
+    /// inside unparsed functions), preventing template-map identity sharing.
+    var hasTaggedTemplate = false
     private let stackLimit: NativeStackLimit
     /// Where the last expression in parentheses starts, and how many tokens end with it.
     var lastParenthesized = (start: -1, end: -1)
@@ -126,7 +132,7 @@ final class JSParser {
     var moduleImports: [JSImportEntry] = []
     var moduleExports: [JSExportEntry] = []
     var moduleRequests: [JSModuleRequest] = []
-    let privateNames: PrivateNames
+    var privateNames: PrivateNames
 
     /// What the code around a source, such as that of a direct `eval`, allows it to refer to.
     struct EvalContext {
@@ -173,6 +179,17 @@ final class JSParser {
     struct Scopes {
         var blocks = JSDeclaredNames<BlockUse>()
         var functions = JSDeclaredNames<FunctionUse>()
+        var mentions = JSOpenMentions()
+
+        var isSmallEnoughToReuse: Bool {
+            blocks.innermostCount <= 4096 && functions.innermostCount <= 4096 && mentions.lastCount <= 4096
+        }
+
+        mutating func clear(in source: JSCheckedSource) {
+            blocks.clear()
+            functions.clear()
+            mentions.clear(in: source)
+        }
     }
 
     /// Prepares to build the tree of `node`, a function that the parser has checked before.
@@ -270,6 +287,30 @@ final class JSParser {
         referrer: JSDynamicImportReferrer?,
         limits: JSExecutionLimits
     ) throws -> JSFunctionNode {
+        var scopes = Scopes()
+        var hasTaggedTemplate = false
+        return try parseDynamicFunction(
+            parameters: parameters,
+            body: body,
+            isAsync: isAsync,
+            isGenerator: isGenerator,
+            referrer: referrer,
+            limits: limits,
+            reusing: &scopes,
+            hasTaggedTemplate: &hasTaggedTemplate
+        )
+    }
+
+    static func parseDynamicFunction(
+        parameters: String,
+        body: String,
+        isAsync: Bool,
+        isGenerator: Bool,
+        referrer: JSDynamicImportReferrer?,
+        limits: JSExecutionLimits,
+        reusing scopes: inout Scopes,
+        hasTaggedTemplate: inout Bool
+    ) throws -> JSFunctionNode {
         let head = "(\(parameters)\n)"
         let block = " {\n\(body)\n}"
         guard head.utf8.count + block.utf8.count <= limits.maximumSourceLength else {
@@ -282,6 +323,11 @@ final class JSParser {
             maximumTokens: limits.maximumTokens,
             context: context
         )
+        swap(&parser.scopes, &scopes)
+        defer {
+            parser.scopes.clear(in: parser.checked)
+            if parser.scopes.isSmallEnoughToReuse { swap(&parser.scopes, &scopes) }
+        }
         do {
             let node = try parser.function(
                 name: parser.names.intern("anonymous"),
@@ -296,6 +342,7 @@ final class JSParser {
             try parser.checkLexer()
             try parser.checkDeferredErrors()
             node.source = .dynamic(head: head, block: block)
+            hasTaggedTemplate = parser.hasTaggedTemplate
             return node
         } catch {
             try parser.checkLexer()
@@ -439,8 +486,8 @@ final class JSParser {
 
     /// Goes on with another source at the end of this one.
     func continueParsing(in source: String) {
+        mentions.clear(in: checked)
         checked = JSCheckedSource(JSSourceText(source), names: names)
-        mentions = JSOpenMentions()
         lexer = JSLexer(checked.text, names: names)
         lookahead = Lookahead()
         deferredErrors.removeAll()
