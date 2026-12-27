@@ -264,8 +264,8 @@ extension JSInterpreter {
         )
     }
 
-    func localizedNumber(_ value: JSValue, _ arguments: [JSValue]) throws -> JSValue {
-        try makeNumberFormat(arguments).formatted(value, in: self)
+    func localizedNumber(_ value: JSValue, _ arguments: UnsafeBufferPointer<JSValue>) throws -> JSValue {
+        try makeNumberFormat(Array(arguments)).formatted(value, in: self)
     }
 
     func installNumberFormat(on intl: JSObject) {
@@ -278,12 +278,12 @@ extension JSInterpreter {
             let result = interpreter.makeObject(
                 prototype: try interpreter.prototype(forNew: target, default: prototype)
             )
-            result.numberFormat = JSNumberFormatState(try interpreter.makeNumberFormat(arguments))
+            result.numberFormat = JSNumberFormatState(try interpreter.makeNumberFormat(Array(arguments)))
             return .object(result)
         }
         defineTag(prototype, "Intl.NumberFormat")
         method(constructor, "supportedLocalesOf", 1) { interpreter, _, arguments, _ in
-            let (tags, _) = try interpreter.numberFormatLocales(arguments)
+            let (tags, _) = try interpreter.numberFormatLocales(Array(arguments))
             return .object(
                 interpreter.makeArray(
                     tags.filter { interpreter.lookupIntlLocale($0) != nil }.map {

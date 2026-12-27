@@ -612,7 +612,8 @@ extension JSInterpreter {
         return (values.count, { values[$0] })
     }
 
-    private func typedArrayFrom(_ this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+    private func typedArrayFrom(_ this: JSValue, _ arguments: UnsafeBufferPointer<JSValue>) throws -> JSValue
+    {
         guard case .object(let constructor) = this, JSInterpreter.isConstructor(constructor) else {
             throw JSError.type("TypedArray.from requires a constructor")
         }
@@ -632,7 +633,7 @@ extension JSInterpreter {
 
     private func typedArrayConstructor(
         _ kind: JSTypedElementKind,
-        arguments: [JSValue],
+        arguments: UnsafeBufferPointer<JSValue>,
         newTarget: JSObject?,
         default prototype: JSObject
     ) throws -> JSObject {
@@ -686,7 +687,11 @@ extension JSInterpreter {
         return result
     }
 
-    private func typedArrayRange(_ this: JSValue, _ arguments: [JSValue], copy: Bool) throws -> JSValue {
+    private func typedArrayRange(
+        _ this: JSValue,
+        _ arguments: UnsafeBufferPointer<JSValue>,
+        copy: Bool
+    ) throws -> JSValue {
         let object = try requireObject(this, "TypedArray")
         let source = try typedArray(of: this, operation: "TypedArray")
         if copy && source.isOutOfBounds { throw JSError.type("ArrayBuffer is detached") }

@@ -1701,7 +1701,7 @@ extension JSInterpreter {
         // above and the proxy, bound and user call paths stay distinct.
         if case .object(let object) = function, let body = object.builtinBody {
             try checkStack()
-            return try body(self, receiver, values, nil)
+            return try values.withUnsafeBufferPointer { try body(self, receiver, $0, nil) }
         }
         guard JSInterpreter.isCallable(function) else {
             throw JSError.type("\(JSInterpreter.describe(callee)) is not a function")

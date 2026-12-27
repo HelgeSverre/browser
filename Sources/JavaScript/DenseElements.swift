@@ -396,6 +396,10 @@ extension JSInterpreter {
     }
 
     func appendElements(_ values: [JSValue], to array: JSObject) -> Bool {
+        values.withUnsafeBufferPointer { appendElements($0, to: array) }
+    }
+
+    func appendElements(_ values: UnsafeBufferPointer<JSValue>, to array: JSObject) -> Bool {
         guard appendsPlainly(values.count, to: array) else { return false }
         array.appendElements(values)
         return true
@@ -417,14 +421,24 @@ extension JSInterpreter {
         count: Double,
         with items: [JSValue]
     ) throws -> Bool {
+        try items.withUnsafeBufferPointer {
+            try replaceElements(of: array, length: length, from: start, count: count, with: $0)
+        }
+    }
+
+    func replaceElements(
+        of array: JSObject,
+        length: Double,
+        from start: Double,
+        count: Double,
+        with items: UnsafeBufferPointer<JSValue>
+    ) throws -> Bool {
         let growth = items.count - Int(count)
         guard array.isPlainArray, Double(array.arrayLength) == length,
             growth <= 0 || appendsPlainly(growth, to: array)
         else { return false }
         if growth != 0 { try step(count: Int(length - start - count) + max(-growth, 0)) }
-        items.withUnsafeBufferPointer {
-            array.replaceElements(Int(start)..<Int(start + count), with: $0)
-        }
+        array.replaceElements(Int(start)..<Int(start + count), with: items)
         return true
     }
 

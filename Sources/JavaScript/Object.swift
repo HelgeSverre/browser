@@ -201,7 +201,7 @@ enum JSPropertyKey: Hashable, ExpressibleByStringLiteral, CustomStringConvertibl
     }
 }
 
-typealias JSBuiltinBody = (JSInterpreter, JSValue, [JSValue], JSObject?) throws -> JSValue
+typealias JSBuiltinBody = (JSInterpreter, JSValue, UnsafeBufferPointer<JSValue>, JSObject?) throws -> JSValue
 
 /// An immutable, process-wide key table shared by lazy own-property descriptors
 /// across realms.
@@ -1646,11 +1646,13 @@ extension JSObject {
     }
 
     func appendElements(_ values: [JSValue]) {
-        values.withUnsafeBufferPointer { values in
-            guard let first = values.baseAddress, !values.isEmpty else { return }
-            noteStored(values)
-            elements.extend(by: values.count).initializeCopies(of: first, count: values.count)
-        }
+        values.withUnsafeBufferPointer { appendElements($0) }
+    }
+
+    func appendElements(_ values: UnsafeBufferPointer<JSValue>) {
+        guard let first = values.baseAddress, !values.isEmpty else { return }
+        noteStored(values)
+        elements.extend(by: values.count).initializeCopies(of: first, count: values.count)
     }
 
     /// Adds `count` elements behind the last one. `value` must not run any code that can use the object.

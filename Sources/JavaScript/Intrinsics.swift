@@ -47,7 +47,7 @@ extension JSInterpreter {
         _ name: String,
         _ length: Int,
         capturing captures: Captures,
-        _ body: @escaping (Captures, JSInterpreter, [JSValue]) throws -> JSValue
+        _ body: @escaping (Captures, JSInterpreter, UnsafeBufferPointer<JSValue>) throws -> JSValue
     ) -> JSFunction {
         makeBuiltin(name, length, capturing: captures as any JSReferenceHolder) {
             [weak captures] interpreter, _, arguments, _ in
@@ -776,7 +776,7 @@ extension JSInterpreter {
         }
         let object = try toObject(value)
         // The built-in tag is fixed before the tag property is read, which may revoke a proxy.
-        let isArray = try isArray(.object(object))
+        let isArray = object.isProxy ? try isArray(.object(object)) : object.kind == .array
         if case .string(let tag) = try get(object, .symbol(symbols.toStringTag)) { return "[object \(tag)]" }
         if isArray { return "[object Array]" }
         if object.isCallable { return "[object Function]" }
@@ -798,7 +798,7 @@ extension JSInterpreter {
     // MARK: Function
 
     private func createDynamicFunction(
-        _ arguments: [JSValue],
+        _ arguments: UnsafeBufferPointer<JSValue>,
         newTarget: JSObject?,
         isAsync: Bool,
         isGenerator: Bool = false

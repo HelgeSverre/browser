@@ -491,9 +491,12 @@ extension JSInterpreter {
     }
 
     /// ECMA-402 §20.4.
-    func localizedDate(_ time: Double, _ arguments: [JSValue], required: DateParts, defaults: DateParts)
-        throws -> JSValue
-    {
+    func localizedDate(
+        _ time: Double,
+        _ arguments: UnsafeBufferPointer<JSValue>,
+        required: DateParts,
+        defaults: DateParts
+    ) throws -> JSValue {
         guard !time.isNaN else { return .string("Invalid Date") }
         let state = try makeDateTimeFormatState(
             arguments.at(0),

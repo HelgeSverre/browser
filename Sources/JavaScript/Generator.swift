@@ -187,7 +187,7 @@ extension JSInterpreter {
     func resumeGenerator(
         _ value: JSValue,
         kind: JSIteratorOperation,
-        arguments: [JSValue],
+        arguments: UnsafeBufferPointer<JSValue>,
         isAsync: Bool
     ) throws
         -> JSValue

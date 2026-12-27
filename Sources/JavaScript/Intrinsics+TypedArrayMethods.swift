@@ -45,7 +45,7 @@ extension JSInterpreter {
         return try allocateTypedArray(kind, length: length, prototype: prototype)
     }
 
-    func typedArrayOf(_ this: JSValue, _ arguments: [JSValue]) throws -> JSValue {
+    func typedArrayOf(_ this: JSValue, _ arguments: UnsafeBufferPointer<JSValue>) throws -> JSValue {
         guard case .object(let constructor) = this, JSInterpreter.isConstructor(constructor) else {
             throw JSError.type("TypedArray.of requires a constructor")
         }
@@ -430,7 +430,11 @@ extension JSInterpreter {
                     let element = try view.element(at: index) ?? .undefined
                     if !JSInterpreter.isNullish(element) {
                         let convert = try interpreter.getValue(element, "toLocaleString")
-                        let formatted = try interpreter.call(convert, this: element, arguments)
+                        let formatted = try interpreter.call(
+                            convert,
+                            this: element,
+                            arguments.isEmpty ? [] : Array(arguments)
+                        )
                         result.append(contentsOf: try interpreter.toJSString(formatted))
                     }
                     guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {

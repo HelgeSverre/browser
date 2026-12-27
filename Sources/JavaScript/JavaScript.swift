@@ -765,7 +765,7 @@ public final class JSContext {
             target in
             guard let target else { throw JSError.type("\(name) requires 'new'") }
             let instancePrototype = try vm.prototype(forNew: target, default: prototype)
-            let (exception, values) = try initialize(arguments, vm.toString)
+            let (exception, values) = try initialize(arguments.isEmpty ? [] : Array(arguments), vm.toString)
             let instance = make(vm, exception, instancePrototype)
             for (key, _) in slots {
                 if let value = values[key.name] { instance.setHostSlot(key, value) }

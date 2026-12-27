@@ -204,7 +204,9 @@ extension JSInterpreter {
     ) throws -> JSValue? {
         guard case .object(let iterator) = registers.pointee else { return nil }
         if let source = iterator.synchronousIterator {
-            return try asyncFromSync(source, operation: operation, arguments: arguments)
+            return try arguments.withUnsafeBufferPointer {
+                try asyncFromSync(source, operation: operation, arguments: $0)
+            }
         }
         let method = operation == .next ? registers[1] : try get(iterator, operation.rawValue)
         if operation != .next, JSInterpreter.isNullish(method) { return nil }

@@ -73,6 +73,71 @@ extension JSInterpreter {
         }
     }
 
+    /// Runs `body` with a reusable frame-stack window for repeated calls to the same callback function.
+    /// Avoids re-resolving bytecode, re-checking the native stack, and re-reserving registers per element.
+    @inline(__always)
+    func withCallback(
+        _ function: JSValue,
+        this: JSValue,
+        maxArguments: Int,
+        _ body: ((Int, (UnsafeMutablePointer<JSValue>, Int) -> Void) throws -> JSValue) throws -> Void
+    ) throws {
+        guard case .object(let object) = function,
+            let codeRef = try object.enteredCode ?? codeOfCallback(object)
+        else {
+            try body { count, fill in
+                var values: [JSValue] = []
+                values.reserveCapacity(count)
+                if count > 0 {
+                    withUnsafeTemporaryAllocation(of: JSValue.self, capacity: count) { buffer in
+                        let start = buffer.baseAddress.unsafelyUnwrapped
+                        start.initialize(repeating: .undefined, count: count)
+                        fill(start, count)
+                        for index in 0..<count { values.append((start + index).move()) }
+                    }
+                }
+                return try self.call(function, this: this, values)
+            }
+            return
+        }
+        try codeRef._withUnsafeGuaranteedRef { code in
+            let maxCount =
+                code.entry.takesEveryArgument ? maxArguments : min(maxArguments, code.parameterCount)
+            let size = maxCount &- JSBytecode.functionRegister
+            try checkStack()
+            let caller = executionState.pointee.frame
+            let window = try executionState.pointee.frameStack.reserve(size)
+            defer { executionState.pointee.frameStack.release(window, count: size) }
+            try body { count, fill in
+                let used = code.entry.takesEveryArgument ? count : min(count, code.parameterCount)
+                assert(used <= maxCount)
+                window.initialize(to: .object(object))
+                (window + 1).initialize(to: this)
+                let arguments = window - JSBytecode.functionRegister
+                fill(arguments, used)
+                do {
+                    let frame = try push(
+                        codeRef,
+                        window,
+                        used,
+                        result: window,
+                        flags: .isEntry,
+                        steps: 0,
+                        newTarget: nil
+                    )
+                    try execute(frame)
+                } catch {
+                    snapshotUnwinding()
+                    unwind(to: caller)
+                    throw error
+                }
+                let result = window.take()
+                executionState.pointee.frameStack.top = window + size
+                return result
+            }
+        }
+    }
+
     /// Calls a function after `fill` has put `count` arguments in registers. It returns the receiver.
     @inline(__always)
     func run(
@@ -614,7 +679,7 @@ extension JSInterpreter {
         }
     }
 
-    /// Calls an intrinsic.
+    /// Calls an intrinsic with a view of the register window instead of copying into a Swift array.
     @inline(__always)
     private func call(
         _ body: JSBuiltinBody,
@@ -625,11 +690,15 @@ extension JSInterpreter {
     ) throws -> JSFramePointer {
         try checkStack()
         let arguments = window - JSBytecode.functionRegister
-        // The function gets a list that an earlier call emptied, where one is at hand.
-        var values = argumentLists.take()
-        defer { argumentLists.recycle(&values) }
-        for index in 0..<count { values.append((arguments + index).take()) }
-        return complete(try body(self, window[1], values, nil), window, frame, pc)
+        let buffer = UnsafeBufferPointer(start: UnsafePointer(arguments), count: count)
+        defer {
+            // Release argument registers so dead objects do not stay rooted in the caller's window.
+            for index in 0..<count {
+                let slot = arguments + index
+                if !slot.isPlain { slot.clear() }
+            }
+        }
+        return complete(try body(self, window[1], buffer, nil), window, frame, pc)
     }
 
     /// Calls a function whose only effect is another call. The window moves to the function that it calls.
@@ -716,7 +785,8 @@ extension JSInterpreter {
     ) throws -> JSFramePointer {
         if case .object(let object) = window.pointee, let body = object.builtinBody {
             try checkStack()
-            return complete(try body(self, window[1], values, nil), window, frame, pc)
+            let value = try values.withUnsafeBufferPointer { try body(self, window[1], $0, nil) }
+            return complete(value, window, frame, pc)
         }
         let arguments = window - JSBytecode.functionRegister
         try executionState.pointee.frameStack.grow(to: arguments + values.count)
@@ -774,6 +844,20 @@ extension JSInterpreter {
         let window = register(2, frame, pc)
         guard window.pointee.isCallable else { throw notCallable(frame, pc) }
         try charge(2)
+        let first = window - JSBytecode.functionRegister
+        if case .object(let array) = first.pointee, array.kind == .array, !array.isProxy,
+            array.elements.isComplete
+        {
+            let count = array.elements.count
+            try executionState.pointee.frameStack.grow(to: first + max(count, 1))
+            // Keep `array` alive while copying into registers, then clear its slot before calling.
+            let held = first.take()
+            if count > 0, case .object(let source) = held {
+                let elements = source.elements.buffer
+                for index in 0..<count { (first + index).store(elements[index]) }
+            }
+            return try enter(window, count, frame, pc, steps: 0)
+        }
         return try call(window, takeSpread(window), frame, pc)
     }
 
@@ -1106,45 +1190,5 @@ extension JSInterpreter {
         }
         guard let result else { throw JSBytecodeCompiler.Failure.stackExhausted }
         return try result.get()
-    }
-}
-
-/// Emptied argument lists of calls to built-in functions, for the next such calls.
-///
-/// They lie in memory of their own, where taking one out is a move. An array of arrays would check on
-/// every call that nothing else refers to it.
-final class JSArgumentLists {
-    /// Calls nest as deep as the script recurses. The lists of the outermost ones serve the calls that
-    /// follow, and deeper ones allocate theirs.
-    private static let capacity = 8
-    private let lists = UnsafeMutablePointer<[JSValue]>.allocate(capacity: capacity)
-    private var count = 0
-
-    deinit {
-        removeAll()
-        lists.deallocate()
-    }
-
-    @inline(__always)
-    func take() -> [JSValue] {
-        if count == 0 { return [] }
-        count -= 1
-        return (lists + count).move()
-    }
-
-    /// Keeps the storage of an argument list for a later call. A function that kept the list
-    /// has a copy, which emptying this one leaves alone.
-    @inline(__always)
-    func recycle(_ values: inout [JSValue]) {
-        // Removing them one by one is the way that stays out of the generic code of arrays.
-        while !values.isEmpty { values.removeLast() }
-        guard count < Self.capacity else { return }
-        (lists + count).initialize(to: values)
-        count += 1
-    }
-
-    func removeAll() {
-        lists.deinitialize(count: count)
-        count = 0
     }
 }
