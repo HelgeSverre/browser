@@ -628,7 +628,14 @@ extension Engine {
     private func flexProperties(of item: Box) -> (grow: Double, shrink: Double, basis: String) {
         let shorthand = flexComponents(item["flex"])
         func factor(_ key: String, default fallback: Double) -> Double {
-            max(0, Double(item[key].trimmingCharacters(in: .whitespacesAndNewlines)) ?? fallback)
+            if let dim = item.style.sizingDimension(key) {
+                switch dim {
+                case .zero: return 0
+                case .number(let n): return max(0, n)
+                default: return fallback
+                }
+            }
+            return max(0, Double(item[key].trimmingCharacters(in: .whitespacesAndNewlines)) ?? fallback)
         }
         return (
             factor("flex-grow", default: shorthand.grow),
@@ -644,13 +651,20 @@ extension Engine {
 
     fileprivate func flexMargin(_ box: Box, isColumn: Bool, start: Bool) -> Double {
         let key = marginKey(isColumn: isColumn, start: start)
-        guard box[key].lowercased() != "auto" else { return 0 }
+        if let dim = box.style.spacingDimension(key) {
+            guard dim != .auto else { return 0 }
+        } else {
+            guard box[key].lowercased() != "auto" else { return 0 }
+        }
         return isColumn
             ? (start ? box.margin.top : box.margin.bottom) : (start ? box.margin.left : box.margin.right)
     }
 
     fileprivate func flexAutoMargin(_ box: Box, isColumn: Bool, start: Bool) -> Bool {
         let key = marginKey(isColumn: isColumn, start: start)
+        if let dim = box.style.spacingDimension(key) {
+            return dim == .auto
+        }
         return box[key].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto"
     }
 

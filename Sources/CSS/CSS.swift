@@ -1491,62 +1491,71 @@ public struct StyleSheet: Sendable {
         history: (String) -> [Candidate]
     ) -> ComputedStyle {
         let hasRegistrations = !registeredProperties.isEmpty
-        // Unregistered custom properties inherit universally. A registration can
-        // opt out while still exposing its initial value to var().
-        var result = ComputedStyle(
-            properties: parent.properties.filter { inheritedProperties.contains($0.key) },
-            customProperties: parent.customProperties
-        )
-        for (name, registration) in registeredProperties {
-            if !registration.inherits || result[name] == nil {
-                result[name] = registration.initialValue
-                if registration.needsElement(result[name]) { needingElement.append(name) }
+        // Inherited values and custom properties share parent storage in O(1) with zero allocation.
+        var result = parent.inherited
+        if hasRegistrations {
+            for (name, registration) in registeredProperties {
+                if !registration.inherits || result[name] == nil {
+                    result[name] = registration.initialValue
+                    if registration.needsElement(result[name]) { needingElement.append(name) }
+                }
             }
         }
         var deferred: [Declaration] = []
         for (name, winner) in winners {
             let declaration = winner.declaration
+            let slot = declaration.name == name ? declaration.styleSlot : StylePropertySlot.classify(name)
             switch declaration.wideKeyword {
             case .inherit:
-                result[name] =
-                    parent[name] ?? (hasRegistrations ? registeredProperties[name]?.initialValue : nil)
+                let inheritedValue =
+                    parent.get(name, slot: slot)
+                    ?? (hasRegistrations ? registeredProperties[name]?.initialValue : nil)
+                result.set(name, slot: slot, to: inheritedValue)
                 if hasRegistrations, let registration = registeredProperties[name],
-                    registration.needsElement(result[name])
+                    registration.needsElement(inheritedValue)
                 {
                     needingElement.append(name)
                 }
             case .initial:
-                result[name] =
-                    name == "color"
+                let initialValue =
+                    slot == .color
                     ? "black"
                     : (hasRegistrations ? registeredProperties[name]?.initialValue : nil)
+                result.set(name, slot: slot, to: initialValue)
                 if hasRegistrations, let registration = registeredProperties[name],
-                    registration.needsElement(result[name])
+                    registration.needsElement(initialValue)
                 {
                     needingElement.append(name)
                 }
             case .unset:
                 let registration = hasRegistrations ? registeredProperties[name] : nil
-                let inherits =
-                    registration?.inherits ?? (name.hasPrefix("--") || inheritedProperties.contains(name))
-                result[name] = (inherits ? parent[name] : nil) ?? registration?.initialValue
-                if let registration, registration.needsElement(result[name]) {
+                let inherits = registration?.inherits ?? slot.isInherited
+                let unsetValue =
+                    (inherits ? parent.get(name, slot: slot) : nil) ?? registration?.initialValue
+                result.set(name, slot: slot, to: unsetValue)
+                if let registration, registration.needsElement(unsetValue) {
                     needingElement.append(name)
                 }
             case .revert, .revertLayer, .revertRule:
                 break
             case nil:
                 if declaration.hasSubstitution {
-                    result[name] = declaration.value
+                    result.set(name, slot: slot, to: declaration.value)
                     deferred.append(declaration)
                 } else if hasRegistrations, let registration = registeredProperties[name] {
-                    result[name] =
+                    let resolvedValue =
                         registration.normalizedValue(declaration.value)
-                        ?? (registration.inherits ? parent[name] : nil)
+                        ?? (registration.inherits ? parent.get(name, slot: slot) : nil)
                         ?? registration.initialValue
-                    if registration.needsElement(result[name]) { needingElement.append(name) }
+                    result.set(name, slot: slot, to: resolvedValue)
+                    if registration.needsElement(resolvedValue) { needingElement.append(name) }
                 } else {
-                    result[name] = declaration.value
+                    result.setParsed(
+                        name,
+                        slot: slot,
+                        value: declaration.value,
+                        parsed: declaration.name == name ? declaration.parsedValue : nil
+                    )
                     if declaration.needsElement { needingElement.append(name) }
                 }
             }
@@ -1582,6 +1591,12 @@ public struct StyleSheet: Sendable {
                 containers: containers,
                 rootFontSize: rootFontSize
             )
+        }
+        if matched.isEmpty && !matched.isHTMLTable && registeredProperties.isEmpty
+            && !parent.hasUnnormalizedFontWidth && !parent.hasUnnormalizedFontWeight
+            && parent.textAlignValue != .matchParent
+        {
+            return parent.inherited
         }
         var result: ComputedStyle
         var needingElement: [String] = []
@@ -1650,21 +1665,28 @@ public struct StyleSheet: Sendable {
                 }
             }
         }
-        result["font-width"] = CSSFontWidth.computed(result["font-width"], inheriting: parent["font-width"])
-        result["font-weight"] = CSSFontWeight.computed(
-            result["font-weight"],
-            inheriting: parent["font-weight"]
-        )
-        if matched.isHTMLTable, winners["text-align"] == nil,
-            let inherited = result["text-align"],
-            inherited == "-webkit-left" || inherited == "-webkit-right" || inherited == "-webkit-center"
-        {
-            result["text-align"] = "start"
+        if winners["font-width"] != nil || cascade.hasAll || result.hasUnnormalizedFontWidth {
+            result["font-width"] = CSSFontWidth.computed(
+                result["font-width"],
+                inheriting: parent["font-width"]
+            )
         }
-        if result["text-align"] == "match-parent" {
+        if winners["font-weight"] != nil || cascade.hasAll || result.hasUnnormalizedFontWeight {
+            result["font-weight"] = CSSFontWeight.computed(
+                result["font-weight"],
+                inheriting: parent["font-weight"]
+            )
+        }
+        if matched.isHTMLTable, winners["text-align"] == nil {
+            let inherited = result.textAlignValue
+            if inherited == .webkitLeft || inherited == .webkitRight || inherited == .webkitCenter {
+                result["text-align"] = "start"
+            }
+        }
+        if result.textAlignValue == .matchParent {
             // CSS Text 3 §6.1. The direction of the parent decides the side.
             let inherited = parent["text-align"] ?? "start"
-            let rtl = parent["direction"] == "rtl"
+            let rtl = parent.directionValue.isRTL
             result["text-align"] =
                 switch inherited {
                 // HTML §15.3.10. Only the default style of header cells declares this value. They are
@@ -1676,7 +1698,7 @@ public struct StyleSheet: Sendable {
                 default: inherited
                 }
         }
-        if result["overflow-x"] != nil || result["overflow-y"] != nil {
+        if result.hasExplicitOverflow {
             // CSS Overflow §3. A scrollable axis prevents visible or clip on its opposite axis.
             let x = result["overflow-x"] ?? "visible"
             let y = result["overflow-y"] ?? "visible"
@@ -1693,7 +1715,7 @@ public struct StyleSheet: Sendable {
         }
         // HTML §15.3.8 pads a list at its inline start. The cascade stores that side as the left one, so
         // the default moves when the list is right to left, unless the page sets the right side.
-        if result["direction"]?.asciiLowercased == "rtl", let start = winners["padding-left"],
+        if result.directionValue.isRTL, let start = winners["padding-left"],
             start.origin == .userAgent, start.declaration.isInlineStart
         {
             result["padding-left"] = nil
@@ -1838,14 +1860,19 @@ public struct StyleSheet: Sendable {
     }
 
     private func resolvingFloat(in style: ComputedStyle) -> ComputedStyle {
-        guard let value = style["float"] else { return style }
-        var result = style
-        switch style["position"]?.asciiLowercased {
-        case "absolute", "fixed":
+        guard style.hasExplicitFloat else { return style }
+        let pos = style.positionValue
+        if pos == .absolute || pos == .fixed {
+            if style.floatSideValue == .none && style["float"] == "none" { return style }
+            var result = style
             result["float"] = "none"
-        default:
-            result["float"] = CSSPropertyValue.normalized(value, for: "float")
+            return result
         }
+        guard let value = style["float"] else { return style }
+        let normalized = CSSPropertyValue.normalized(value, for: "float")
+        if normalized == value { return style }
+        var result = style
+        result["float"] = normalized
         return result
     }
 

@@ -327,15 +327,3 @@ let textEmphasisLonghands = ["text-emphasis-style", "text-emphasis-color"]
 private let emphasisSkipValues = ["spaces", "punctuation", "symbols", "narrow"]
 
 let textBoxLonghands = ["text-box-trim", "text-box-edge"]
-
-extension ComputedStyle {
-    /// The style of an anonymous box, which has only inherited values.
-    package var inherited: ComputedStyle {
-        var style = ComputedStyle(
-            properties: properties.filter { inheritedProperties.contains($0.key) },
-            customProperties: customProperties
-        )
-        style.fontSizeBasis = fontSizeBasis
-        return style
-    }
-}

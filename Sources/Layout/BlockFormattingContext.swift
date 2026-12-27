@@ -19,7 +19,8 @@ extension ComputedStyle {
             let effects = ["layout", "paint", "content", "strict"]
             if splitWhitespace(value.lowercased()).contains(where: effects.contains) { return true }
         }
-        return self["content-visibility"].map { ["auto", "hidden"].contains($0.lowercased()) } == true
+        let cv = contentVisibilityValue
+        return cv == .auto || cv == .hidden
     }
 }
 

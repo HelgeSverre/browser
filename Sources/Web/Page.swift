@@ -369,7 +369,7 @@ public final class Page {
             rootFontSize: String?,
             containers existing: [ContainerSnapshot]?
         ) {
-            let needsUnits = inherited.properties.values.contains(where: isContainerRelative)
+            let needsUnits = inherited.hasContainerRelativeValue
             let containers: [ContainerSnapshot]
             if let existing {
                 containers = existing

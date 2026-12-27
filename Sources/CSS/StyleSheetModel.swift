@@ -97,6 +97,8 @@ struct Declaration: Sendable {
     let name: String
     let value: String
     let important: Bool
+    let styleSlot: StylePropertySlot
+    let parsedValue: ParsedStyleValue?
     var pendingShorthand: String?
     /// Whether a declaration of the left side names the inline start.
     var isInlineStart = false
@@ -116,10 +118,15 @@ struct Declaration: Sendable {
         self.name = name
         self.value = value
         self.important = important
+        let slot = StylePropertySlot.classify(name)
+        self.styleSlot = slot
         self.pendingShorthand = pendingShorthand
         let wide = CSSWideKeyword(value)
         self.wideKeyword = wide
-        self.hasSubstitution = wide == nil && containsSubstitutionFunction(value)
+        let hasSub = wide == nil && containsSubstitutionFunction(value)
+        self.hasSubstitution = hasSub
+        self.parsedValue =
+            (wide == nil && !hasSub) ? ParsedStyleValue.parse(slot: slot, value: value) : nil
     }
 }
 

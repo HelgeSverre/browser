@@ -110,8 +110,7 @@ func resolveImageLayer(
 
 extension Box {
     var backgroundColor: Color? {
-        let value = self["background-color"]
-        return parseColor(value, currentColor: color)
+        style.resolvedBackgroundColor(currentColor: color)
     }
 
     var hasBackground: Bool {

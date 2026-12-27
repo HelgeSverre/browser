@@ -3,7 +3,7 @@
 ///
 /// The two forms do not mix: `block` and `inline` name both sides of an axis, while the
 /// other keywords name one side each. A keyword cannot repeat.
-package struct CSSMarginTrim: OptionSet, Sendable, Equatable {
+package struct CSSMarginTrim: OptionSet, Sendable, Equatable, Hashable {
     package let rawValue: UInt8
 
     package init(rawValue: UInt8) {

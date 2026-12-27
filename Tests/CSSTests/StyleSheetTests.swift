@@ -2745,3 +2745,81 @@ struct StyleSheetTests {
     #expect(sheet.style(for: body)["padding-top"] == "24px")
     #expect(sheet.style(for: title)["padding-top"] == "0")
 }
+
+@Test func typedComputedStyleSharesInheritedRecordsAndRoundTripsValues() {
+    let sheet = StyleSheet(
+        """
+        section { color: #336699; font-size: 14px; font-weight: 600; line-height: 1.5; --accent: teal; }
+        div { display: block; margin: 8px 0; padding: 4px 12px; background-color: rgb(240, 244, 248); border: 1px solid #ccc; }
+        span { display: inline; }
+        """,
+        viewportWidth: 800
+    )
+    let parent = sheet.style(for: Node(tag: "section"))
+    let childA = sheet.style(for: Node(tag: "div"), inheriting: parent)
+    let childB = sheet.style(for: Node(tag: "div"), inheriting: parent)
+    let plainBlockA = StyleSheet("div { display: block }", viewportWidth: 800).style(for: Node(tag: "div"))
+    let plainBlockB = StyleSheet("div { display: block }", viewportWidth: 800).style(for: Node(tag: "div"))
+
+    // Non-inherited declarations keep parent inherited storage and custom properties shared by pointer.
+    #expect(childA.sharesInheritedStorage(with: parent))
+    #expect(childB.sharesInheritedStorage(with: parent))
+    #expect(plainBlockA.sharesNonInheritedStorage(with: plainBlockB))
+
+    // StylePool deduplicates identical non-inherited records across unrelated elements.
+    var pooledA = childA
+    var pooledB = childB
+    let pool = StylePool()
+    pooledA.intern(in: pool)
+    pooledB.intern(in: pool)
+    #expect(pooledA.sharesNonInheritedStorage(with: pooledB))
+    #expect(pooledA == pooledB)
+
+    // Copy-on-write mutation isolates mutated child from parent and sibling.
+    var mutated = pooledA
+    mutated["color"] = "crimson"
+    mutated["margin-top"] = "16px"
+    #expect(!mutated.sharesInheritedStorage(with: parent))
+    #expect(!mutated.sharesNonInheritedStorage(with: pooledB))
+    #expect(parent["color"] == "#336699")
+    #expect(pooledB["margin-top"] == "8px")
+    #expect(mutated.changedNames(from: pooledA) == ["color", "margin-top"])
+
+    // Exact CSS text round-trip for canonical typed values and non-canonical / complex fallbacks.
+    var probe: ComputedStyle = [
+        "display": "flex",
+        "margin-top": "0",
+        "margin-bottom": "0px",
+        "padding-left": "13.333333333333329px",
+        "padding-right": "10.0px",
+        "width": "calc(100% - 12px)",
+        "color": "currentColor",
+        "background-color": "#fff",
+        "border-top-color": "rgb(10, 20, 30)",
+        "border-bottom-color": "rgba(10, 20, 30, 0.5)",
+        "opacity": "0.5",
+        "z-index": "-3",
+        "order": "2",
+        "background-clip": "border-box, content-box",
+    ]
+    #expect(probe["display"] == "flex")
+    #expect(probe["margin-top"] == "0")
+    #expect(probe["margin-bottom"] == "0px")
+    #expect(probe["padding-left"] == "13.333333333333329px")
+    #expect(probe["padding-right"] == "10.0px")
+    #expect(probe["width"] == "calc(100% - 12px)")
+    #expect(probe["color"] == "currentColor")
+    #expect(probe["background-color"] == "#fff")
+    #expect(probe["border-top-color"] == "rgb(10, 20, 30)")
+    #expect(probe["border-bottom-color"] == "rgba(10, 20, 30, 0.5)")
+    #expect(probe["opacity"] == "0.5")
+    #expect(probe["z-index"] == "-3")
+    #expect(probe["order"] == "2")
+    #expect(probe["background-clip"] == "border-box, content-box")
+    probe.setFontSizePixels(13.333333333333329)
+    let serializedFontSize = probe["font-size"]
+    var roundTripped = ComputedStyle()
+    roundTripped["font-size"] = serializedFontSize
+    #expect(roundTripped["font-size"] == "13.333333333333329px")
+    #expect(roundTripped.fontSizeDimension == probe.fontSizeDimension)
+}

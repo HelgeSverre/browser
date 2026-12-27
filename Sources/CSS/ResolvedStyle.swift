@@ -84,7 +84,10 @@ package struct CSSResolvedStyle {
         self.style = style
         self.viewport = viewport
         self.rootFontSize = rootFontSize
-        fontSize = style["font-size"].flatMap(CSSPropertyValue.primitive).map(\.number) ?? 16
+        fontSize =
+            style.fontSizeDimension?.pixelValue
+            ?? style["font-size"].flatMap(CSSPropertyValue.primitive).map(\.number)
+            ?? 16
         self.box = box
         self.containerWidth = containerWidth
         self.containerHeight = containerHeight

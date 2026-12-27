@@ -68,9 +68,12 @@ struct TextDecoration {
         lengths: CSSLength,
         scale: Double
     ) {
-        let lines = splitWhitespace(computed["text-decoration-line"] ?? "")
-        let color = parseColor(computed["text-decoration-color"] ?? "", currentColor: ink) ?? ink
+        guard let rawLines = computed["text-decoration-line"], !rawLines.isEmpty, rawLines != "none" else {
+            return nil
+        }
+        let lines = splitWhitespace(rawLines)
         guard lines.contains(where: { $0 != "none" && $0 != "blink" }) else { return nil }
+        let color = parseColor(computed["text-decoration-color"] ?? "", currentColor: ink) ?? ink
         self.origin = origin
         self.reference = reference
         self.color = color
