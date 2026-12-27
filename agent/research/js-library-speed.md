@@ -217,25 +217,23 @@ The cycles of the sections that stay behind go to the interpreter and to objects
 
 ### 3.2 Measurements
 
-Thousand cycles per section, measured during the work on 26 December 2026. The numbers are not from the last commit: the sort by bits, the reuse of for-in enumerations and the search of the registry came after them.
+Thousand cycles per section, measured on the final reviewed code (commit `1247f8c8a`, including PR #2374 and the audit fixes) on 27 December 2026:
 
 | Section | Ours | Before | QuickJS |
 | --- | ---: | ---: | ---: |
-| `arrays/typed-arrays` | 235 | 802 | 315 |
-| `arrays/library` | 599 | 2,285 | 743 |
-| `arrays/sort` | 1,093 | 3,549 | 1,190 |
-| `collections/map-and-set` | 630 | 1,646 | 687 |
-| `collections/for-of-in` | 585 | 1,272 | 590 |
-| `collections/object-keys` | 696 | 2,548 | 409 |
-| `newer/set-methods-and-grouping` | 619 | 3,200 | 377 |
-| `newer/array-copies` | 487 | 1,553 | 273 |
-
-Two kernels of the last commit, cycles as the kernel script prints them, on a busy Mac:
-
-| Kernel | Ours | Before the last commit | QuickJS |
-| --- | ---: | ---: | ---: |
-| for-in loop | 417 | 671 | 348 |
-| Sort of a typed array | 84 | 191 | not recorded |
+| `arrays/typed-arrays` | 224 | 802 | 310 |
+| `arrays/library` | 580 | 2,285 | 746 |
+| `arrays/sort` | 1,079 | 3,549 | 1,176 |
+| `collections/map-and-set` | 638 | 1,646 | 666 |
+| `collections/for-of-in` | 476 | 1,272 | 545 |
+| `collections/object-keys` | 534 | 2,548 | 370 |
+| `newer/set-methods-and-grouping` | 498 | 3,200 | 367 |
+| `newer/array-copies` | 406 | 1,553 | 268 |
+| `strings/regexp` | 108 | 1,631 | 151 |
+| `newer/regexp-unicode-sets` | 35.2 | 213 | 75.9 |
+| `strings/uri-and-date` | 348 | 3,152 | 383 |
+| `strings/library` | 668 | 5,654 | 579 |
+| `numbers/bigint` | 262 | 555 | 204 |
 
 ### 3.3 What limits the rest
 
