@@ -320,4 +320,326 @@ struct ObjectCreationTests {
             )
         }
     }
+
+    @Test("object rest copies enumerable data properties in order and falls back for exotic sources")
+    func objectRestCopies() throws {
+        let result = try JSContext().evaluate(
+            """
+            const sym = Symbol('s');
+            const out = [];
+
+            const plain = { a: 1, b: 2, c: 3, d: 4 };
+            const { a, ...r1 } = plain;
+            const { b, d, ...r2 } = plain;
+            const { a: x1, b: x2, c: x3, d: x4, ...rEmpty } = plain;
+            const { missing, ...rNone } = plain;
+            out.push(a, Object.keys(r1).join(), Object.values(r1).join());
+            out.push(Object.keys(r2).join(), Object.values(r2).join());
+            out.push(Object.keys(rEmpty).length, Object.keys(rNone).join());
+
+            const frozen = Object.freeze({ p: 1, q: 2, r: 3 });
+            const { p, ...rFrozen } = frozen;
+            out.push(Object.keys(rFrozen).join(), Object.isExtensible(rFrozen));
+
+            const withSym = { a: 1, 2: 'two', 1: 'one', [sym]: 9, b: 2 };
+            const { a: sa, ...rSym } = withSym;
+            out.push(Reflect.ownKeys(rSym).map(String).join(), rSym[sym]);
+
+            let getterCalls = 0;
+            const withGetter = { a: 1, get b() { getterCalls++; return 2; }, c: 3 };
+            const { a: ga, ...rGet } = withGetter;
+            out.push(getterCalls, rGet.b, Object.keys(rGet).join());
+
+            const dict = { a: 1, b: 2, c: 3, d: 4 };
+            delete dict.b;
+            const { a: da, ...rDict } = dict;
+            out.push(Object.keys(rDict).join());
+
+            class Hidden { #x = 1; a = 2; b = 3; static has(o) { return #x in o; } }
+            const { a: ha, ...rHidden } = new Hidden();
+            out.push(Object.keys(rHidden).join(), Hidden.has(rHidden) ? 'bad' : 'ok');
+
+            const key = 'b';
+            const { [key]: dyn, ...rDyn } = plain;
+            out.push(dyn, Object.keys(rDyn).join());
+
+            const pTarget = { a: 1, b: 2, c: 3 };
+            const { a: pa, ...rProxy } = new Proxy(pTarget, {});
+            out.push(Object.keys(rProxy).join());
+
+            const { ...rAll } = plain;
+            out.push(Object.keys(rAll).join());
+
+            out.join('|');
+            """
+        )
+        #expect(
+            result.description
+                == "1|b,c,d|2,3,4|a,c|1,3|0|a,b,c,d|q,r|true|1,2,b,Symbol(s)|9|1|2|b,c|c,d|b|ok|2|a,c,d|b,c|a,b,c,d"
+        )
+    }
+
+    @Test("object rest registers kept object values for cycle collection")
+    func objectRestCycleCollection() throws {
+        let context = JSContext()
+        weak var restWeak: JSObject?
+        do {
+            let made = try context.evaluate(
+                """
+                (() => {
+                    const a = { drop: {}, child: {} };
+                    const { drop, ...b } = a;
+                    b.child.back = b;
+                    return b;
+                })();
+                """
+            )
+            if case .object(let r) = made { restWeak = r }
+        }
+        #expect(restWeak != nil)
+        context.collectCycles()
+        #expect(restWeak == nil)
+    }
+
+    @Test("Object.assign preserves setters, non-writable checks, order, and prototype rules")
+    func objectAssignSemantics() throws {
+        let result = try JSContext().evaluate(
+            """
+            const out = [];
+            const o = Object.assign({}, { a: 1, b: 2 }, { b: 20, c: 3 });
+            out.push(Object.keys(o).join(), Object.values(o).join());
+
+            const same = { x: 1, y: 2 };
+            out.push(Object.assign(same, same) === same, same.x + same.y);
+
+            const frozenSrc = Object.freeze({ m: 5, n: 6 });
+            const fromFrozen = Object.assign({}, frozenSrc);
+            fromFrozen.m = 7;
+            out.push(fromFrozen.m, Object.isExtensible(fromFrozen));
+
+            // Inherited setter on prototype must be invoked rather than shadowed.
+            let setterSaw = null;
+            const protoWithSetter = { set b(v) { setterSaw = v; } };
+            const targetSetter = Object.create(protoWithSetter);
+            Object.assign(targetSetter, { a: 1, b: 42 });
+            out.push(targetSetter.a, setterSaw, Object.hasOwn(targetSetter, 'b'));
+
+            // Inherited non-writable data property must throw.
+            const protoRO = Object.create(null, { b: { value: 1, writable: false } });
+            let threwRO = false;
+            try { Object.assign(Object.create(protoRO), { a: 1, b: 2 }); } catch (e) { threwRO = e instanceof TypeError; }
+            out.push(threwRO);
+
+            // Inherited frozen array length must throw when assigned via Object.assign.
+            const frozenArr = Object.freeze([1, 2]);
+            let threwArrLen = false;
+            try { Object.assign(Object.create(frozenArr), { length: 5 }); } catch (e) { threwArrLen = e instanceof TypeError; }
+            out.push(threwArrLen);
+
+            // Non-extensible target rejects new keys but updates existing writable keys.
+            const sealed = Object.seal({ a: 1 });
+            Object.assign(sealed, { a: 9 });
+            let threwSealed = false;
+            try { Object.assign(sealed, { b: 2 }); } catch (e) { threwSealed = e instanceof TypeError; }
+            out.push(sealed.a, threwSealed);
+
+            // Source with index keys, symbols, and non-enumerable properties.
+            const sym = Symbol('k');
+            const exotic = { b: 1, 2: 'two', 1: 'one', [sym]: 7 };
+            Object.defineProperty(exotic, 'hidden', { value: 99, enumerable: false });
+            const copiedExotic = Object.assign({}, exotic);
+            out.push(Reflect.ownKeys(copiedExotic).map(String).join(), copiedExotic[sym], Object.hasOwn(copiedExotic, 'hidden'));
+
+            // Source getter runs once in order.
+            let gets = 0;
+            const withGetter = { a: 1, get b() { gets++; return 5; } };
+            const copiedGetter = Object.assign({}, withGetter);
+            out.push(gets, copiedGetter.b);
+
+            // Null/undefined sources are skipped.
+            out.push(Object.keys(Object.assign({}, null, undefined, { z: 8 })).join());
+
+            // Non-writable own property throws.
+            const targetOwnRO = {};
+            Object.defineProperty(targetOwnRO, 'a', { value: 1, writable: false });
+            let threwOwnRO = false;
+            try { Object.assign(targetOwnRO, { a: 2 }); } catch (e) { threwOwnRO = e instanceof TypeError; }
+            out.push(threwOwnRO);
+
+            out.join('|');
+            """
+        )
+        #expect(
+            result.description
+                == "a,b,c|1,20,3|true|3|7|true|1|42|false|true|true|9|true|1,2,b,Symbol(k)|7|false|1|5|z|true"
+        )
+    }
+
+    @Test("Object.keys, values, entries, and getOwnPropertyNames follow spec order and getter rules")
+    func objectEnumerationFastPaths() throws {
+        let result = try JSContext().evaluate(
+            """
+            const out = [];
+            out.push(Object.keys({}).length, Object.values({}).length, Object.entries({}).length);
+
+            const plain = { b: 1, a: 2, c: 3 };
+            out.push(Object.keys(plain).join(), Object.values(plain).join());
+            out.push(Object.entries(plain).map(([k, v]) => k + ':' + v).join());
+            out.push(Object.getOwnPropertyNames(plain).join());
+
+            // Non-enumerable data and non-enumerable getter must not appear or run.
+            let hiddenCalls = 0;
+            const mixed = { a: 1, b: 2 };
+            Object.defineProperty(mixed, 'h', { value: 9, enumerable: false });
+            Object.defineProperty(mixed, 'hg', { get() { hiddenCalls++; return 8; }, enumerable: false });
+            const sym = Symbol('s');
+            mixed[sym] = 10;
+            out.push(Object.keys(mixed).join(), Object.values(mixed).join());
+            out.push(Object.entries(mixed).map(([k, v]) => k + ':' + v).join());
+            out.push(Object.getOwnPropertyNames(mixed).join(), hiddenCalls);
+
+            // Enumerable getter runs in order and observes live mutation.
+            const live = {
+                a: 1,
+                get b() { this.c = 99; return 2; },
+                c: 3,
+            };
+            out.push(Object.values(live).join());
+            const live2 = {
+                a: 1,
+                get b() { this.c = 77; return 2; },
+                c: 3,
+            };
+            out.push(Object.entries(live2).map(([k, v]) => k + ':' + v).join());
+
+            // Dictionary object (deleted + re-added).
+            const dict = { a: 1, b: 2, c: 3 };
+            delete dict.b;
+            dict.b = 4;
+            out.push(Object.keys(dict).join(), Object.values(dict).join());
+
+            // Index keys sort ascending before string keys.
+            const indexed = { b: 1, 10: 'ten', 2: 'two', a: 2 };
+            out.push(Object.keys(indexed).join(), Object.values(indexed).join());
+            out.push(Object.entries(indexed).map(([k, v]) => k + ':' + v).join());
+
+            // Private fields are omitted.
+            class Box { #p = 1; x = 2; y = 3; }
+            const box = new Box();
+            out.push(Object.keys(box).join(), Object.values(box).join());
+            out.push(Object.entries(box).map(([k, v]) => k + ':' + v).join());
+
+            out.join('|');
+            """
+        )
+        #expect(
+            result.description
+                == "0|0|0|b,a,c|1,2,3|b:1,a:2,c:3|b,a,c|a,b|1,2|a:1,b:2|a,b,h,hg|0|1,2,99|a:1,b:2,c:77|a,c,b|1,3,4|2,10,b,a|two,ten,1,2|2:two,10:ten,b:1,a:2|x,y|2,3|x:2,y:3"
+        )
+    }
+
+    @Test("Object.values and Object.entries keep object values participating in cycle collection")
+    func objectValuesAndEntriesCycles() throws {
+        let context = JSContext()
+        weak var valuesWeak: JSObject?
+        weak var entriesWeak: JSObject?
+        do {
+            let made = try context.evaluate(
+                """
+                (() => {
+                    const o = { a: {}, b: {} };
+                    const vals = Object.values(o);
+                    const ents = Object.entries(o);
+                    o.a.back = vals;
+                    o.b.back = ents;
+                    return [vals, ents];
+                })();
+                """
+            )
+            if case .object(let list) = made,
+                case .object(let lv) = list.elements[0],
+                case .object(let le) = list.elements[1]
+            {
+                valuesWeak = lv
+                entriesWeak = le
+            }
+        }
+        #expect(valuesWeak != nil && entriesWeak != nil)
+        context.collectCycles()
+        #expect(valuesWeak == nil)
+        #expect(entriesWeak == nil)
+    }
+
+    @Test("Object.fromEntries fast path handles duplicates, __proto__, and falls back cleanly")
+    func objectFromEntriesSemantics() throws {
+        let result = try JSContext().evaluate(
+            """
+            const out = [];
+            out.push(Object.keys(Object.fromEntries([])).length);
+            const single = Object.fromEntries([['x', 7]]);
+            out.push(single.x, Object.keys(single).join());
+            const multi = Object.fromEntries([['a', 1], ['b', 2], ['a', 3]]);
+            out.push(Object.keys(multi).join(), Object.values(multi).join());
+            const proto = Object.fromEntries([['__proto__', 5]]);
+            out.push(Object.hasOwn(proto, '__proto__'), proto.__proto__, Object.getPrototypeOf(proto) === Object.prototype);
+            const map = new Map([['m', 9]]);
+            out.push(Object.fromEntries(map).m);
+            const nonStr = Object.fromEntries([[{ toString: () => 'k' }, 11]]);
+            out.push(nonStr.k);
+            const hole = [, 1];
+            Array.prototype[0] = 'h';
+            const fromHole = Object.fromEntries([hole]);
+            delete Array.prototype[0];
+            out.push(fromHole.h);
+            out.join('|');
+            """
+        )
+        #expect(result.description == "0|7|x|a,b|3,2|true|5|true|9|11|1")
+    }
+
+    @Test("reconfigured accessor-to-data objects copy and enumerate live slots and collect cycles")
+    func reconfiguredAccessorToDataFastPaths() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            const o = { get a() { return 1; }, b: 2 };
+            Object.defineProperty(o, 'a', { value: 10, writable: true, enumerable: true, configurable: true });
+            const { missing, ...rAll } = o;
+            const { b, ...rOnlyA } = o;
+            const assigned = Object.assign({ x: 0 }, o);
+            const assignedEmpty = Object.assign({}, o);
+            const shared = { ...o };
+            [
+                Object.values(o).join(),
+                Object.entries(o).map(([k, v]) => k + ':' + v).join(),
+                rAll.a + ',' + rAll.b,
+                rOnlyA.a + ',' + Object.keys(rOnlyA).join(),
+                assigned.x + ',' + assigned.a + ',' + assigned.b,
+                assignedEmpty.a + ',' + assignedEmpty.b,
+                shared.a + ',' + shared.b,
+            ].join('|');
+            """
+        )
+        #expect(result.description == "10,2|a:10,b:2|10,2|10,a|0,10,2|10,2|10,2")
+
+        // Verify `copyStored` checks the actual slot of `a` (not abandoned accessor slot 0) for `holdsObjects`.
+        weak var restWeak: JSObject?
+        do {
+            let made = try context.evaluate(
+                """
+                (() => {
+                    const src = { get a() { return 1; }, b: 2 };
+                    Object.defineProperty(src, 'a', { value: {}, writable: true, enumerable: true, configurable: true });
+                    const { b, ...rest } = src;
+                    rest.a.back = rest;
+                    return rest;
+                })();
+                """
+            )
+            if case .object(let r) = made { restWeak = r }
+        }
+        #expect(restWeak != nil)
+        context.collectCycles()
+        #expect(restWeak == nil)
+    }
 }

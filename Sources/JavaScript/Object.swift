@@ -1749,6 +1749,16 @@ extension JSObject {
 
     func reverseElements() { elements.reverse() }
 
+    /// Adds two elements to an array that has none, without allocating an intermediate list.
+    @inline(__always)
+    func initializePair(_ first: JSValue, _ second: JSValue) {
+        let added = elements.extend(by: 2)
+        added.initialize(to: first)
+        (added + 1).initialize(to: second)
+        if case .object = first { noteStored(first) }
+        if case .object = second { noteStored(second) }
+    }
+
     // MARK: Slots
 
     /// The slots in use, which are valid until the object changes.
@@ -1841,16 +1851,176 @@ extension JSObject {
         let next = source.shape
         guard shape.isEmptyRoot, shape.kindClass == .ordinary, next.kindClass == .ordinary,
             next.flags.contains(.allPlain), next.flags.isDisjoint(with: [.dictionary, .nonExtensible]),
-            source.shapeID != 0, source.hostProperties == nil, hostProperties == nil,
+            source.shapeID != 0, source.hostProperties == nil, hostProperties == nil, !isProxy,
             let realm, source.realm === realm
         else { return false }
         let values = source.storedValues
         if source.holdsObjects { noteStored(values) }
         growSlots(from: 0, toHold: values.count)
-        if let slots, let start = values.baseAddress { slots.initialize(from: start, count: values.count) }
+        if let slots, let start = values.baseAddress {
+            slots.initializeCopies(of: start, count: values.count)
+        }
         shape = next
         refreshShapeID()
         return true
+    }
+
+    /// Copies every property of `source` except those in `excluded` into an empty ordinary object.
+    /// Returns the number of source properties on success (for step charging), or nil with nothing
+    /// copied if `source` or `self` requires the general path.
+    func copyStored(
+        of source: JSObject,
+        excluding excluded: UnsafeBufferPointer<JSPropertyKey>
+    ) -> Int? {
+        let sourceShape = source.shape
+        guard shape.isEmptyRoot, shape.kindClass == .ordinary, !isProxy, hostProperties == nil,
+            sourceShape.kindClass == .ordinary, sourceShape.flags.contains(.allPlain),
+            sourceShape.flags.isDisjoint(with: [.dictionary, .mayHoldIndexKeys, .hasSymbols]),
+            source.shapeID != 0, source.hostProperties == nil,
+            let realm, source.realm === realm
+        else { return nil }
+        let sourceCount = Int(sourceShape.count)
+        guard sourceCount > 0, sourceCount <= 64 else {
+            return sourceCount == 0 ? 0 : nil
+        }
+        if excluded.isEmpty, !sourceShape.flags.contains(.nonExtensible), shareStored(of: source) {
+            return sourceCount
+        }
+        guard let sourceSlots = source.slots else { return nil }
+        var skippedMask: UInt64 = 0
+        var skippedCount = 0
+        var nextShape = realm.shapes.root(.ordinary)
+        let keys = sourceShape.table.keys
+        for index in 0..<sourceCount {
+            let key = keys[index]
+            if Self.isExcluded(key, by: excluded) {
+                skippedMask |= 1 << UInt64(index)
+                skippedCount += 1
+            } else {
+                guard let child = realm.shapes.child(of: nextShape, .add(key, .plain), origin: .data) else {
+                    return nil
+                }
+                nextShape = child
+            }
+        }
+        let keptCount = sourceCount - skippedCount
+        if keptCount == 0 { return sourceCount }
+        let properties = sourceShape.table.properties
+        if source.holdsObjects {
+            for index in 0..<sourceCount where (skippedMask & (1 << UInt64(index))) == 0 {
+                if (sourceSlots + Int(properties[index].slot)).isObject {
+                    beginHoldingObjects()
+                    break
+                }
+            }
+        }
+        growSlots(from: 0, toHold: keptCount)
+        let destSlots = slots.unsafelyUnwrapped
+        var written = 0
+        for index in 0..<sourceCount where (skippedMask & (1 << UInt64(index))) == 0 {
+            (destSlots + written).initializeCopy(of: sourceSlots + Int(properties[index].slot))
+            written += 1
+        }
+        assert(written == keptCount)
+        shape = nextShape
+        refreshShapeID()
+        return sourceCount
+    }
+
+    /// Copies all plain data properties of `source` into `self` with `Object.assign` semantics.
+    /// Calls `charge(count)` before mutating `self`. Returns false with nothing mutated if either
+    /// object or the prototype chain requires the general path.
+    func assignPlainData(from source: JSObject, charge: (Int) throws -> Void) rethrows -> Bool {
+        let sourceShape = source.shape
+        guard sourceShape.kindClass == .ordinary, !sourceShape.isDictionary,
+            sourceShape.flags.contains(.allPlain),
+            sourceShape.flags.isDisjoint(with: [.mayHoldIndexKeys, .hasSymbols]),
+            source.shapeID != 0, source.hostProperties == nil
+        else { return false }
+        let sourceCount = Int(sourceShape.count)
+        guard sourceCount > 0 else { return true }
+        if source === self {
+            try charge(sourceCount)
+            return true
+        }
+        guard shape.kindClass == .ordinary, !isProxy, hostProperties == nil,
+            !flags.contains(.usesIntrinsicPrototype)
+        else { return false }
+        // Validate the entire prototype chain and every target slot before mutating anything.
+        var proto = prototypeRef
+        while let ref = proto {
+            let candidate = ref.takeUnretainedValue()
+            if candidate.isProxy || candidate.hostProperties != nil
+                || candidate.flags.contains(.usesIntrinsicPrototype)
+                || (candidate.shape.kindClass != .ordinary && candidate.shape.kindClass != .function)
+            {
+                return false
+            }
+            proto = candidate.prototypeRef
+        }
+        let keys = sourceShape.table.keys
+        var absentCount = 0
+        for index in 0..<sourceCount {
+            let key = keys[index]
+            if let existing = shape.index(of: key) {
+                let attributes = shape.property(at: existing).attributes
+                guard attributes.isData, attributes.contains(.writable) else { return false }
+            } else {
+                guard extensible else { return false }
+                var walk = prototypeRef
+                while let ref = walk {
+                    let candidate = ref.takeUnretainedValue()
+                    if let protoIndex = candidate.shape.index(of: key) {
+                        let attributes = candidate.shape.property(at: protoIndex).attributes
+                        guard attributes.isData, attributes.contains(.writable) else { return false }
+                        break
+                    }
+                    walk = candidate.prototypeRef
+                }
+                absentCount += 1
+            }
+        }
+        try charge(sourceCount)
+        if shape.isEmptyRoot, absentCount == sourceCount, shareStored(of: source) {
+            return true
+        }
+        guard let sourceSlots = source.slots else { return true }
+        let sourceProperties = sourceShape.table.properties
+        if absentCount > 1 { reserveSlots(absentCount) }
+        if absentCount == sourceCount {
+            for index in 0..<sourceCount {
+                guard case .string(let name) = keys[index] else { continue }
+                appendData(name, sourceSlots[Int(sourceProperties[index].slot)], origin: .data)
+            }
+        } else {
+            for index in 0..<sourceCount {
+                guard case .string(let name) = keys[index] else { continue }
+                let value = sourceSlots[Int(sourceProperties[index].slot)]
+                if let existing = shape.index(of: keys[index]) {
+                    storeSlot(shape.property(at: existing).slot, value)
+                } else {
+                    appendData(name, value, origin: .data)
+                }
+            }
+        }
+        return true
+    }
+
+    @inline(__always)
+    private static func isExcluded(
+        _ key: JSShapeKey,
+        by excluded: UnsafeBufferPointer<JSPropertyKey>
+    ) -> Bool {
+        for index in 0..<excluded.count {
+            switch (key, excluded[index]) {
+            case (.string(let left), .string(let right)):
+                if left == right { return true }
+            case (.symbol(let left), .symbol(let right)):
+                if left === right { return true }
+            default: break
+            }
+        }
+        return false
     }
 
     // MARK: Reading
@@ -2354,6 +2524,149 @@ extension JSObject {
             case .string(let name): try body(.string(name), property(stored))
             case .symbol(let symbol): try body(.symbol(symbol), property(stored))
             case .privateName: break
+            }
+        }
+    }
+
+    /// Whether the shape is ordinary, ordered, and has no proxies, host properties, index keys, or lazy
+    /// properties, so string keys and data slots can be read directly in spec order.
+    @inline(__always)
+    var hasFastOrdinaryShape: Bool {
+        !isProxy && hostProperties == nil && shape.kindClass == .ordinary
+            && !shape.flags.contains(.mayHoldIndexKeys) && !shape.flags.contains(.hasLazy)
+            && shape.table.isOrdered
+    }
+
+    @inline(__always)
+    private var isAllPlainStringShape: Bool {
+        !shape.isDictionary && shape.slotCount == shape.count && shape.flags.contains(.allPlain)
+            && shape.flags.isDisjoint(with: [.hasSymbols, .hasPrivateNames])
+    }
+
+    /// Number of own string keys (optionally enumerable only) if `self` can be read directly from its
+    /// shape table, otherwise nil.
+    func countOrdinaryStringKeys(enumerableOnly: Bool) -> Int? {
+        guard hasFastOrdinaryShape else { return nil }
+        if isAllPlainStringShape { return Int(shape.count) }
+        let visible = Int(shape.count)
+        let keys = shape.table.keys
+        let properties = shape.table.properties
+        var count = 0
+        for index in 0..<visible {
+            let attributes = properties[index].attributes
+            if attributes.contains(.removed) { continue }
+            if enumerableOnly && !attributes.contains(.enumerable) { continue }
+            if case .string = keys[index] { count += 1 }
+        }
+        return count
+    }
+
+    /// Counts own string keys and enumerable own string data keys if every enumerable string key is a
+    /// materialized data property on a fast ordinary shape. Returns nil if any getter/host/lazy exists.
+    func countEnumerableDataStringKeys() -> (strings: Int, enumerable: Int)? {
+        guard hasFastOrdinaryShape else { return nil }
+        if isAllPlainStringShape {
+            let count = Int(shape.count)
+            return (count, count)
+        }
+        let visible = Int(shape.count)
+        let keys = shape.table.keys
+        let properties = shape.table.properties
+        var strings = 0
+        var enumerable = 0
+        for index in 0..<visible {
+            let attributes = properties[index].attributes
+            if attributes.contains(.removed) { continue }
+            guard case .string = keys[index] else { continue }
+            strings += 1
+            if attributes.contains(.enumerable) {
+                guard attributes.isData else { return nil }
+                enumerable += 1
+            }
+        }
+        return (strings, enumerable)
+    }
+
+    /// Appends `count` own string keys of `source` directly into `self`'s dense element buffer.
+    func fillStringKeys(of source: JSObject, count: Int, enumerableOnly: Bool) {
+        guard count > 0 else { return }
+        let added = elements.extend(by: count)
+        let keys = source.shape.table.keys
+        if source.isAllPlainStringShape {
+            for index in 0..<count {
+                guard case .string(let name) = keys[index] else {
+                    preconditionFailure("allPlain string shape contains non-string key")
+                }
+                (added + index).initialize(to: .string(name))
+            }
+            return
+        }
+        let properties = source.shape.table.properties
+        let visible = Int(source.shape.count)
+        var written = 0
+        for index in 0..<visible {
+            let attributes = properties[index].attributes
+            if attributes.contains(.removed) { continue }
+            if enumerableOnly && !attributes.contains(.enumerable) { continue }
+            if case .string(let name) = keys[index] {
+                (added + written).initialize(to: .string(name))
+                written += 1
+            }
+        }
+        assert(written == count)
+    }
+
+    /// Appends `count` enumerable own string data values of `source` directly into `self`'s dense
+    /// element buffer.
+    func fillValues(of source: JSObject, count: Int) {
+        guard count > 0 else { return }
+        guard let sourceSlots = source.slots else { return }
+        let added = elements.extend(by: count)
+        if source.isAllPlainStringShape {
+            added.initializeCopies(of: sourceSlots, count: count)
+        } else {
+            let keys = source.shape.table.keys
+            let properties = source.shape.table.properties
+            let visible = Int(source.shape.count)
+            var written = 0
+            for index in 0..<visible {
+                let property = properties[index]
+                if property.attributes.contains(.removed) || !property.attributes.contains(.enumerable) {
+                    continue
+                }
+                if case .string = keys[index] {
+                    (added + written).initializeCopy(of: sourceSlots + Int(property.slot))
+                    written += 1
+                }
+            }
+            assert(written == count)
+        }
+        if source.holdsObjects { noteStored(UnsafeBufferPointer(start: added, count: count)) }
+    }
+
+    /// Visits enumerable own string data `(key, value)` pairs in creation order. The caller must have
+    /// validated `countEnumerableDataStringKeys()`.
+    func forEachEnumerableDataEntry(_ body: (JSString, JSValue) -> Void) {
+        guard let sourceSlots = slots else { return }
+        let keys = shape.table.keys
+        let visible = Int(shape.count)
+        if isAllPlainStringShape {
+            for index in 0..<visible {
+                guard case .string(let name) = keys[index] else {
+                    preconditionFailure("allPlain string shape contains non-string key")
+                }
+                body(name, sourceSlots[index])
+            }
+            return
+        }
+        let properties = shape.table.properties
+        for index in 0..<visible {
+            let property = properties[index]
+            if property.attributes.contains(.removed) || !property.attributes.contains(.enumerable) {
+                continue
+            }
+            if case .string(let name) = keys[index] {
+                body(name, sourceSlots[Int(property.slot)])
             }
         }
     }

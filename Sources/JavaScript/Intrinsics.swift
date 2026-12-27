@@ -373,6 +373,11 @@ extension JSInterpreter {
         }
         method(object, "getOwnPropertyNames", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
+            if let count = target.countOrdinaryStringKeys(enumerableOnly: false) {
+                let result = interpreter.makeArray()
+                result.fillStringKeys(of: target, count: count, enumerableOnly: false)
+                return .object(result)
+            }
             return .object(interpreter.makeArray(try interpreter.ownStringKeys(target).map(JSValue.string)))
         }
         method(object, "getOwnPropertySymbols", 1) { interpreter, _, arguments, _ in
@@ -384,12 +389,24 @@ extension JSInterpreter {
         }
         method(object, "keys", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
+            if let count = target.countOrdinaryStringKeys(enumerableOnly: true) {
+                try interpreter.step(count: count)
+                let result = interpreter.makeArray()
+                result.fillStringKeys(of: target, count: count, enumerableOnly: true)
+                return .object(result)
+            }
             return .object(
                 interpreter.makeArray(try interpreter.enumerableKeys(of: target).map(JSValue.string))
             )
         }
         method(object, "values", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
+            if let (stringCount, valueCount) = target.countEnumerableDataStringKeys() {
+                try interpreter.step(count: stringCount)
+                let result = interpreter.makeArray()
+                result.fillValues(of: target, count: valueCount)
+                return .object(result)
+            }
             var values: [JSValue] = []
             for key in try interpreter.ownStringKeys(target) {
                 try interpreter.step()
@@ -402,6 +419,25 @@ extension JSInterpreter {
         }
         method(object, "entries", 1) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
+            if let (stringCount, entryCount) = target.countEnumerableDataStringKeys() {
+                try interpreter.step(count: stringCount)
+                let result = interpreter.makeArray()
+                if entryCount > 0 {
+                    withUnsafeTemporaryAllocation(of: JSValue.self, capacity: entryCount) { buffer in
+                        let start = buffer.baseAddress.unsafelyUnwrapped
+                        var written = 0
+                        target.forEachEnumerableDataEntry { key, value in
+                            let pair = interpreter.makeArray()
+                            pair.initializePair(.string(key), value)
+                            (start + written).initialize(to: .object(pair))
+                            written += 1
+                        }
+                        assert(written == entryCount)
+                        result.moveElements(from: start, count: written)
+                    }
+                }
+                return .object(result)
+            }
             var entries: [JSValue] = []
             for key in try interpreter.ownStringKeys(target) {
                 try interpreter.step()
@@ -418,6 +454,9 @@ extension JSInterpreter {
             let target = try interpreter.toObject(arguments.at(0))
             for source in arguments.dropFirst() where !JSInterpreter.isNullish(source) {
                 let from = try interpreter.toObject(source)
+                if try target.assignPlainData(from: from, charge: { try interpreter.step(count: $0) }) {
+                    continue
+                }
                 for key in try interpreter.ownPropertyKeys(from) {
                     try interpreter.step()
                     guard try interpreter.getOwnProperty(from, key)?.enumerable == true else { continue }
@@ -449,6 +488,44 @@ extension JSInterpreter {
                 throw JSError.type("Object.fromEntries requires an iterable")
             }
             let result = interpreter.makeObject()
+            if let array = interpreter.pristineArray(arguments.at(0), reading: .max),
+                array.hostProperties == nil
+            {
+                let count = array.elements.count
+                var isPlain = true
+                for index in 0..<count {
+                    guard case .object(let pair) = array.elements[index],
+                        pair.kind == .array, !pair.isProxy, pair.hostProperties == nil,
+                        !pair.hasStoredNames, pair.elements.isComplete, pair.elements.count >= 2,
+                        case .string = pair.elements[0]
+                    else {
+                        isPlain = false
+                        break
+                    }
+                }
+                if isPlain {
+                    try interpreter.step(count: count)
+                    if count == 1 {
+                        guard case .object(let pair) = array.elements[0],
+                            case .string(let key) = pair.elements[0]
+                        else { preconditionFailure("validated above") }
+                        result.appendData(key, pair.elements[1], origin: .data)
+                        return .object(result)
+                    }
+                    if count > 1 { result.reserveSlots(count) }
+                    for index in 0..<count {
+                        guard case .object(let pair) = array.elements[index],
+                            case .string(let key) = pair.elements[0]
+                        else { preconditionFailure("validated above") }
+                        result.defineOwn(
+                            .string(key),
+                            JSProperty(slot: .data(pair.elements[1])),
+                            origin: .data
+                        )
+                    }
+                    return .object(result)
+                }
+            }
             let record = try interpreter.getIterator(arguments.at(0))
             while let entry = try interpreter.iteratorStep(record) {
                 try interpreter.closingOnThrow(record) {
