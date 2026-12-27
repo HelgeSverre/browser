@@ -32,6 +32,15 @@ extension JSInterpreter {
         let slots = JSSlotBuffer.allocate(slotClass)
         slots.initialize(to: value)
         (slots + 1).initialize(to: .boolean(done))
+        if let pooled = realm.takeOrdinaryObject(
+            prototype: objectPrototype,
+            shape: realm.shapes.iteratorResult,
+            slots: slots,
+            slotClass: slotClass
+        ) {
+            realm.add(pooled)
+            return .object(pooled)
+        }
         return .object(makeObject(shape: realm.shapes.iteratorResult, slots, slotClass))
     }
 

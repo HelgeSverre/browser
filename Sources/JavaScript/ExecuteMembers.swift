@@ -436,16 +436,49 @@ extension JSInterpreter {
     @inline(never)
     func defineProperty(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         let isComputed = begin(frame, pc) == .defineComputedProperty
-        let property = bytecode(of: frame).properties[pc[2]].pointee
+        let property = bytecode(of: frame).properties[pc[2]]
+        let target = literal(frame, pc)
+        let value = register(isComputed ? 4 : 3, frame, pc).pointee
+        if !isComputed {
+            switch property.pointee.kind {
+            case .value:
+                if case .fixed(let name) = property.pointee.key {
+                    if case .function(let node) = property.pointee.value, node.needsHomeObject {
+                        if case .object(let function) = value { function.homeObject = target }
+                    }
+                    if target.kind == .ordinary, !target.isProxy, target.hostProperties == nil,
+                        target.shape.flags.contains(.allPlain)
+                    {
+                        let packed = name.packedASCII
+                        switch target.replaceData(name, packed: packed, value) {
+                        case .stored: return
+                        case .absent:
+                            if target.extensible, target.storesName(packed) {
+                                target.appendData(name, value, origin: .fixed)
+                                return
+                            }
+                        case .undecided: break
+                        }
+                    }
+                    return try define(property.pointee, on: target, key: .string(name), value: value)
+                }
+            case .spread:
+                if JSInterpreter.isNullish(value) { return }
+                if case .object(let source) = value, target.shareStored(of: source) {
+                    return try step(count: target.shape.propertyCount)
+                }
+                return try copyDataProperties(from: value, to: target)
+            default: break
+            }
+        }
         let key: JSPropertyKey
-        switch property.key {
+        switch property.pointee.key {
         case .fixed(let name): key = .string(name)
         case .computed where isComputed: key = try toPropertyKey(register(3, frame, pc).pointee)
         // A spread copies the keys of its value.
         case .computed: key = .string("")
         }
-        let value = register(isComputed ? 4 : 3, frame, pc).pointee
-        try define(property, on: literal(frame, pc), key: key, value: value)
+        try define(property.pointee, on: target, key: key, value: value)
     }
 
     @inline(never)

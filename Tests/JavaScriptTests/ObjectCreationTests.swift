@@ -824,4 +824,92 @@ struct ObjectCreationTests {
         // Sum over i=0..119: (i+1) + (10+i+2) + (i+i+2) + 1 = 4i + 16 -> 4*(119*120/2) + 120*16 = 28560 + 1920 = 30480
         #expect(classResult.description == "30480|7|true")
     }
+
+    @Test(
+        "Object direct bodies respect prototype mutations, non-enumerables, integrity, and defineProperty rules"
+    )
+    func objectDirectBodyEdgeCases() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            const out = [];
+
+            // Object.defineProperty fast path and Object.prototype descriptor-key invalidation.
+            const target = {};
+            Object.defineProperty(target, 'h', { value: 9, enumerable: false });
+            const descH = Object.getOwnPropertyDescriptor(target, 'h');
+            out.push(target.h, descH.enumerable, descH.writable, descH.configurable);
+            let mixedErr = '';
+            try { Object.defineProperty(target, 'bad', { value: 1, get() { return 2; } }); } catch (e) { mixedErr = e.name; }
+            out.push(mixedErr);
+            Object.prototype.enumerable = true;
+            Object.defineProperty(target, 'inh', { value: 5 });
+            delete Object.prototype.enumerable;
+            out.push(Object.getOwnPropertyDescriptor(target, 'inh').enumerable);
+
+            // Non-extensible target and existing non-configurable property.
+            const sealed = Object.freeze({ fixed: 1 });
+            let frozenErr = '';
+            try { Object.defineProperty(sealed, 'fixed', { value: 2 }); } catch (e) { frozenErr = e.name; }
+            let extErr = '';
+            try { Object.defineProperty(sealed, 'extra', { value: 2 }); } catch (e) { extErr = e.name; }
+            out.push(frozenErr, extErr);
+
+            // Object.assign fast path and Object.prototype shadowing invalidation.
+            const merged = Object.assign({}, { a: 1, b: 2 }, { b: 3, c: 4 });
+            out.push(merged.a, merged.b, merged.c);
+            Object.defineProperty(Object.prototype, 'ro', { value: 10, writable: false, configurable: true });
+            let assignErr = '';
+            try { Object.assign({}, { a: 1 }, { ro: 2 }); } catch (e) { assignErr = e.name; }
+            delete Object.prototype.ro;
+            out.push(assignErr);
+
+            // Object.freeze / isFrozen / isSealed / hasOwn on ordinary, sealed, accessor, array, and primitives.
+            const acc = {};
+            Object.defineProperty(acc, 'g', { get() { return 1; }, configurable: false });
+            Object.preventExtensions(acc);
+            const nonCfgWritable = { w: 1 };
+            Object.defineProperty(nonCfgWritable, 'w', { configurable: false, writable: true });
+            Object.preventExtensions(nonCfgWritable);
+            const emptyFrozen = Object.freeze({});
+            out.push(
+                Object.isFrozen(emptyFrozen),
+                Object.isSealed(emptyFrozen),
+                Object.isFrozen(acc),
+                Object.isSealed(acc),
+                Object.isFrozen(nonCfgWritable),
+                Object.isSealed(nonCfgWritable),
+                Object.isFrozen(42),
+                Object.isSealed('x'),
+                Object.hasOwn(target, 'h'),
+                Object.hasOwn(target, 'toString'),
+                Object.hasOwn([10, 20], 'length'),
+                Object.hasOwn([10, 20], '0'),
+                Object.hasOwn([10, 20], '2')
+            );
+
+            // Object.assign / spread / rest with non-enumerables, getters, and symbols.
+            const sym = Symbol('k');
+            const src = { a: 1, [sym]: 2, get g() { return this.a * 10; } };
+            Object.defineProperty(src, 'hidden', { value: 9, enumerable: false });
+            const spreadObj = { ...src, a: 3, d: 4 };
+            const { a, ...restObj } = spreadObj;
+            out.push(
+                a,
+                spreadObj.g,
+                spreadObj[sym],
+                Object.hasOwn(spreadObj, 'hidden'),
+                restObj.g,
+                restObj.d,
+                Object.keys(restObj).join(',')
+            );
+
+            out.join('|');
+            """
+        )
+        #expect(
+            result.description
+                == "9|false|false|false|TypeError|true|TypeError|TypeError|1|3|4|TypeError|true|true|true|true|false|true|true|true|true|false|true|true|false|3|10|2|false|10|4|g,d"
+        )
+    }
 }

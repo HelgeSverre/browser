@@ -272,4 +272,76 @@ struct PropertyWriteCacheTests {
         )
         #expect(result.description == "6,6,6,8,8,8,10,10,10,1")
     }
+
+    @Test("cached setters pass one argument, propagate throws, and re-check shape and prototype changes")
+    func setterEdgeCases() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            'use strict';
+            let seenArgs = [];
+            let shouldThrow = false;
+            const target = {
+                n: 0,
+                set x(value) {
+                    seenArgs.push([this === target, arguments.length, value]);
+                    if (shouldThrow) throw new RangeError('boom');
+                    this.n = value;
+                },
+            };
+            function assign(o, v) { o.x = v; }
+            assign(target, 1);
+            assign(target, 2);
+            shouldThrow = true;
+            let caught = '';
+            try { assign(target, 3); } catch (error) { caught = error.name + ':' + error.message; }
+            shouldThrow = false;
+            assign(target, 4);
+
+            // Setter mutates receiver shape and prototype chain.
+            const proto = {
+                set x(value) {
+                    this.extra = value;
+                    if (value === 10) Object.defineProperty(this, 'x', { value: 99, writable: true, configurable: true });
+                },
+            };
+            const child = Object.create(proto);
+            assign(child, 5);
+            assign(child, 10);
+            assign(child, 20);
+
+            // Replacing setter with getter-only must throw in strict mode; replacing with data stores directly.
+            const swapped = { set x(v) { this.m = v; } };
+            assign(swapped, 7);
+            Object.defineProperty(swapped, 'x', { get() { return 1; }, set: undefined, configurable: true });
+            let getterOnlyErr = '';
+            try { assign(swapped, 8); } catch (error) { getterOnlyErr = error.name; }
+            Object.defineProperty(swapped, 'x', { value: 0, writable: true, configurable: true });
+            assign(swapped, 12);
+
+            // Proxy writes skip the write cache and reach the set trap.
+            let proxyWrites = 0;
+            const proxy = new Proxy({ x: 0 }, { set(t, k, v) { proxyWrites++; t[k] = v; return true; } });
+            assign(proxy, 1);
+            assign(proxy, 2);
+
+            [
+                seenArgs.map((entry) => entry.join(',')).join(';'),
+                target.n,
+                caught,
+                child.extra,
+                child.x,
+                swapped.m,
+                getterOnlyErr,
+                swapped.x,
+                proxyWrites,
+                proxy.x,
+            ].join('|');
+            """
+        )
+        #expect(
+            result.description
+                == "true,1,1;true,1,2;true,1,3;true,1,4|4|RangeError:boom|10|20|7|TypeError|12|2|2"
+        )
+    }
 }
