@@ -1109,7 +1109,7 @@ struct BytecodeExecutionTests {
             ("function () { return eval.call(null, '1'); }", nil),
             ("function () { return eval`1`; }", nil),
             ("function () { return new eval('1'); }", nil),
-            ("function (o) { with (o) return a; }", .with),
+            ("function (o) { with (o) return a; }", nil),
             ("function (o) { using a = o; }", nil), ("function (l) { for (using a of l); }", nil),
         ] as [(String, JSEvaluatorReason?)]
     )
@@ -1125,6 +1125,170 @@ struct BytecodeExecutionTests {
             )
         } catch JSBytecodeCompiler.Failure.unsupported(let reason) { found = reason }
         #expect(found == reason)
+    }
+
+    @Test(
+        "with statements compile to bytecode and preserve Proxy, unscopables, receiver, delete, async, and unwind rules"
+    )
+    func withBytecodeSemantics() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            (() => {
+                // Plain object read/write/shadow/update + delete
+                var x = 10, sum = 0;
+                const box = { a: 1, b: 2, x: 5 };
+                with (box) {
+                    a = a + 1;
+                    sum += a + b + x;
+                    delete x;
+                    sum += x;
+                }
+                if (sum !== 19 || 'x' in box || x !== 10) return 'plain:' + sum + ':' + ('x' in box) + ':' + x;
+
+                // Bare call passes with-object as receiver, including from nested arrow function
+                const recv = {
+                    v: 7,
+                    read() { return this === recv ? this.v : -1; },
+                };
+                let got = 0;
+                with (recv) {
+                    const f = () => read();
+                    got = read() * 10 + f();
+                }
+                if (got !== 77) return 'recv:' + got;
+
+                // Proxy has + Symbol.unscopables observation order
+                const events = [];
+                const target = {
+                    p: 4,
+                    hidden: 99,
+                    [Symbol.unscopables]: { hidden: true },
+                };
+                const proxy = new Proxy(target, {
+                    has(t, k) {
+                        events.push('has:' + String(k));
+                        return Reflect.has(t, k);
+                    },
+                    get(t, k, r) {
+                        events.push('get:' + String(k));
+                        return Reflect.get(t, k, r);
+                    },
+                });
+                const hidden = 42;
+                let proxySum = 0;
+                with (proxy) {
+                    proxySum = p + hidden;
+                }
+                if (proxySum !== 46) return 'proxySum:' + proxySum;
+                const hasP = events.filter(e => e === 'has:p').length;
+                if (hasP !== 2) return 'hasP:' + hasP + ':' + events.join(',');
+
+                // Deleting a with-object property during Symbol.unscopables must not read outer scope
+                {
+                    let outerX = 100;
+                    const delObj = { outerX: 1 };
+                    Object.defineProperty(Object.prototype, Symbol.unscopables, {
+                        configurable: true,
+                        get() {
+                            delete delObj.outerX;
+                            delete Object.prototype[Symbol.unscopables];
+                            return undefined;
+                        },
+                    });
+                    try {
+                        with (delObj) {
+                            outerX += 5;
+                        }
+                    } finally {
+                        delete Object.prototype[Symbol.unscopables];
+                    }
+                    if (!Number.isNaN(delObj.outerX) || outerX !== 100) {
+                        return 'unscopableDel:' + delObj.outerX + ':' + outerX;
+                    }
+                }
+
+                // Unwinding via break, continue, return, and throw
+                let out = 0;
+                function testUnwind(mode) {
+                    const scope = { k: 3 };
+                    for (let i = 0; i < 3; i++) {
+                        with (scope) {
+                            if (mode === 'break') { out += k; break; }
+                            if (mode === 'continue' && i === 1) { out += 100; continue; }
+                            if (mode === 'return') return k + i;
+                            if (mode === 'throw') throw new Error('boom:' + k);
+                            out += k;
+                        }
+                    }
+                    return out;
+                }
+                if (testUnwind('break') !== 3) return 'break';
+                out = 0;
+                if (testUnwind('continue') !== 106) return 'continue:' + out;
+                if (testUnwind('return') !== 3) return 'return';
+                let caught = '';
+                try { testUnwind('throw'); } catch (e) { caught = e.message; }
+                if (caught !== 'boom:3') return 'throw:' + caught;
+
+                // instanceof edge cases
+                class Base {}
+                class Sub extends Base {}
+                class Custom { static [Symbol.hasInstance](v) { return v === 'yes'; } }
+                const Bound = Base.bind(null);
+                const sub = new Sub();
+                const inst = [
+                    sub instanceof Base,
+                    sub instanceof Sub,
+                    new Base() instanceof Sub,
+                    sub instanceof Bound,
+                    'yes' instanceof Custom,
+                    new Proxy(sub, {}) instanceof Base,
+                    42 instanceof Base,
+                ].join(',');
+                if (inst !== 'true,true,false,true,true,true,false') return 'inst:' + inst;
+
+                // Proxy invariants with plain/non-plain targets
+                const sealed = Object.defineProperty({}, 'fixed', { value: 1, writable: false, configurable: false });
+                const okProxy = new Proxy({ a: 1, b: 2 }, {
+                    has(t, k) { return k === 'a' ? false : Reflect.has(t, k); },
+                    get(t, k, r) { return k === 'a' ? 9 : Reflect.get(t, k, r); },
+                    set(t, k, v) { t[k] = v; return true; },
+                });
+                if (('a' in okProxy) !== false || okProxy.a !== 9) return 'okProxy';
+                let proxyErr = false;
+                try {
+                    const badProxy = new Proxy(sealed, { has() { return false; } });
+                    void ('fixed' in badProxy);
+                } catch { proxyErr = true; }
+                if (!proxyErr) return 'sealedHas';
+
+                // Reflect error messages on non-object
+                let reflectErr = '';
+                try { Reflect.get(1, 'a'); } catch (e) { reflectErr = e.message; }
+                if (!reflectErr.includes('Reflect.get')) return 'reflectErr:' + reflectErr;
+
+                // AsyncFunction with `with` + await
+                const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+                const fn = new AsyncFunction('scope', 'with (scope) { const v = await Promise.resolve(n); return v + m; }');
+                fn({ n: 30, m: 12 }).then(v => { globalThis.__withAsyncRes = v; });
+
+                // yield* delegation over generators and custom iterator
+                function* inner(n) { for (let i = 0; i < n; i++) yield i; return n; }
+                function* outer() { return (yield* inner(4)) + (yield* inner(3)); }
+                let gSum = 0;
+                const g = outer();
+                let step = g.next();
+                while (!step.done) { gSum += step.value; step = g.next(); }
+                if (gSum !== 9 || step.value !== 7) return 'gen:' + gSum + ':' + step.value;
+
+                return 'ok';
+            })()
+            """
+        )
+        #expect(result.description == "ok")
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("globalThis.__withAsyncRes").description == "42")
     }
 
     @Test(
@@ -1799,7 +1963,7 @@ struct BytecodeExecutionTests {
             ("{ using a = null; } label: { break label; } function f() { return eval('1'); }", nil),
             ("await 1; for await (const a of []); await using b = null; export default 1;", nil),
             ("import a from 'a'; import.meta; export { a }; export default class {}", nil),
-            ("eval('1');", .directEval), ("() => eval('1');", .directEval), ("with ({}) a;", .with),
+            ("eval('1');", .directEval), ("() => eval('1');", .directEval), ("with ({}) a;", nil),
         ] as [(String, JSEvaluatorReason?)]
     )
     func programForms(source: String, reason: JSEvaluatorReason?) throws {

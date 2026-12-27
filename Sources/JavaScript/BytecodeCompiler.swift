@@ -150,6 +150,11 @@ struct JSBytecodeCompiler {
     private let names: JSFunctionNames
     private var localNames: JSLocalNameTable
     private let stackLimit: NativeStackLimit
+    /// Whether this function body (excluding nested functions) contains any `with` statement.
+    /// When true, all local bindings are placed in environment records so `with` lookups stay exact.
+    private let hasAnyWith: Bool
+    /// Number of enclosing `with` statements around the code currently being emitted.
+    private var withDepth = 0
     private var assembler = JSBytecodeAssembler()
     /// Flat scope stack indexed by `JSNameID`, replacing per-scope dictionaries.
     private var scopeEntries: [ScopeEntry] = []
@@ -214,6 +219,33 @@ struct JSBytecodeCompiler {
         self.names = names
         self.localNames = names.localNames ?? JSLocalNameTable()
         self.stackLimit = stackLimit
+        self.hasAnyWith = Self.containsWith(node.body)
+    }
+
+    private static func containsWith(_ statements: [JSStatement]) -> Bool {
+        for statement in statements where containsWith(statement) { return true }
+        return false
+    }
+
+    private static func containsWith(_ statement: JSStatement) -> Bool {
+        switch statement {
+        case .with: return true
+        case .located(_, let body), .labeled(_, let body): return containsWith(body)
+        case .block(let block): return containsWith(block.statements)
+        case .if(_, let consequent, let alternative):
+            return containsWith(consequent) || (alternative.map(containsWith) ?? false)
+        case .while(_, let body), .doWhile(let body, _): return containsWith(body)
+        case .for(let initializer, _, _, let body, _, _):
+            return (initializer.map(containsWith) ?? false) || containsWith(body)
+        case .forIn(_, _, _, let body, _, _): return containsWith(body)
+        case .try(let block, _, let handler, let finalizer):
+            return containsWith(block.statements)
+                || (handler.map { containsWith($0.statements) } ?? false)
+                || (finalizer.map { containsWith($0.statements) } ?? false)
+        case .switch(_, let cases, _, _):
+            return cases.contains { containsWith($0.body) }
+        default: return false
+        }
     }
 
     /// The constructor of a class that extends another one and declares none. A call that enters it puts
@@ -266,6 +298,17 @@ struct JSBytecodeCompiler {
             && (names.exposesArguments || changesParameters)
         if entry.mirrorsParameters {
             for name in node.parameters { markCaptured(nameID(of: name)) }
+        }
+        if hasAnyWith {
+            for name in node.parameters { markCaptured(nameID(of: name)) }
+            if entry.takesArguments { markCaptured(JSLocalNameTable.argumentsID) }
+            if !names.separatesBody {
+                for name in node.varNames { markCaptured(nameID(of: name)) }
+                for lexical in node.declarations.lexicals { markCaptured(nameID(of: lexical.name)) }
+                for function in node.declarations.functions {
+                    markCaptured(nameID(of: function.declarationName))
+                }
+            }
         }
         pushScope()
         var parameterCount = node.parameters.count
@@ -564,6 +607,13 @@ struct JSBytecodeCompiler {
     /// of a parameter starts with the value of the parameter.
     private mutating func enterBody() {
         loadCaptured(for: ObjectIdentifier(node.bodyScopeLayout()))
+        if hasAnyWith {
+            for name in node.varNames { markCaptured(nameID(of: name)) }
+            for lexical in node.declarations.lexicals { markCaptured(nameID(of: lexical.name)) }
+            for function in node.declarations.functions {
+                markCaptured(nameID(of: function.declarationName))
+            }
+        }
         nextRegister = nameLimit
         var seen: Set<JSNameID> = []
         var pending: [(id: JSNameID, info: Name)] = []
@@ -699,6 +749,10 @@ struct JSBytecodeCompiler {
         _ body: (inout JSBytecodeCompiler, _ hasRecord: Bool) throws -> Void
     ) throws {
         loadCaptured(for: ObjectIdentifier(identity))
+        if hasAnyWith {
+            for lexical in lexicals { markCaptured(nameID(of: lexical.name)) }
+            for function in functions { markCaptured(nameID(of: function.declarationName)) }
+        }
         pushScope()
         declare(lexicals, functions)
         nameLimit = nextRegister
@@ -775,7 +829,7 @@ struct JSBytecodeCompiler {
         let packed = localNames.packed(of: id)
         let identifier = JSIdentifier(name, packed: packed)
         var cache = JSEnvironmentCache(packed)
-        if let packed, let record = resolve(id)?.record, let start = records.last,
+        if withDepth == 0, let packed, let record = resolve(id)?.record, let start = records.last,
             record < records.count, let slot = records[record].names.bindings.slotIndex(for: packed)
         {
             cache = JSEnvironmentCache(
@@ -1005,10 +1059,24 @@ struct JSBytecodeCompiler {
             try attempt(block, parameter, handler, finalizer)
         case .switch(let subject, let cases, let declarations, _):
             try choose(subject, cases, declarations)
-        case .with: throw Failure.unsupported(.with)
+        case .with(let object, let body): try withStatement(object, body)
         case .moduleDefault(let expression):
             initialize(nameID(of: "*default*"), "*default*", try operand(expression))
         }
+    }
+
+    private mutating func withStatement(_ object: JSExpression, _ body: JSStatement) throws {
+        let value = try operand(object)
+        assembler.emit(.pushWith, .register(value))
+        let sentinel = JSBlockEnvironment(names: JSEnvironmentLayout(), layout: JSLayoutToken())
+        records.append(sentinel)
+        pushRecordVariables()
+        withDepth += 1
+        try apart { try $0.statement(body) }
+        withDepth -= 1
+        assembler.emit(.popScope)
+        records.removeLast()
+        popRecordVariables()
     }
 
     /// A statement that has no value of its own yet hides the one of the statement before it.
@@ -1217,6 +1285,9 @@ struct JSBytecodeCompiler {
             isLexical
             ? target.boundNames.map { JSLexicalName(name: $0, isConstant: kind?.isConstant == true) } : []
         loadCaptured(for: ObjectIdentifier(layout))
+        if hasAnyWith {
+            for lexical in lexicals { markCaptured(nameID(of: lexical.name)) }
+        }
         pushScope()
         declare(lexicals, [])
         defer { popScope() }
@@ -1609,7 +1680,7 @@ struct JSBytecodeCompiler {
         if case .target(.identifier(let identifier))? = parameter {
             let id = nameID(of: identifier)
             caughtID = id
-            if !names.capturedSlice(for: ObjectIdentifier(block.catchLayout())).contains(id) {
+            if !hasAnyWith, !names.capturedSlice(for: ObjectIdentifier(block.catchLayout())).contains(id) {
                 isInPlace = true
             }
         }
@@ -1888,7 +1959,7 @@ struct JSBytecodeCompiler {
             let id = nameID(of: identifier)
             if mode == .declare { return .declaration(id, identifier.name) }
             var variable = Variable(name: resolve(id), nameID: id, identifier: identifier.name)
-            if variable.name == nil {
+            if variable.name == nil || withDepth > 0 {
                 let reference = register()
                 assembler.emit(.resolveVariable, .register(reference), self.variable(id, identifier.name))
                 variable.reference = reference
@@ -2446,7 +2517,7 @@ struct JSBytecodeCompiler {
             case .identifier(let identifier):
                 let id = nameID(of: identifier)
                 // No declaration of a function can be undone.
-                if resolve(id) != nil { return load(.boolean(false), into: result.register) }
+                if withDepth == 0, resolve(id) != nil { return load(.boolean(false), into: result.register) }
                 assembler.emit(.deleteVariable, .register(result.register), variable(id, identifier.name))
                 return
             case .superMember(let key):
@@ -3118,6 +3189,17 @@ struct JSBytecodeCompiler {
             assembler.bind(end)
             return true
         default:
+            if case .identifier(let identifier) = callee,
+                withDepth > 0 || resolve(nameID(of: identifier))?.register == nil
+            {
+                assembler.emit(
+                    .getCallVariable,
+                    .register(function),
+                    .register(receiver),
+                    variable(identifier)
+                )
+                return true
+            }
             let start = callee.isMember ? receiver : function
             if let object = callee.calledObject {
                 try value(object, into: Destination(register: start, isScratch: true))
@@ -3392,8 +3474,8 @@ struct JSBytecodeCompiler {
         var targets: [Variable] = []
         for entry in identifiers {
             var target = Variable(name: resolve(entry.id), nameID: entry.id, identifier: entry.name)
-            // The value can declare or delete a name of the code around the function.
-            if target.name == nil, !isSettled {
+            // The value can declare or delete a name of the code around the function, or mutate a `with` object.
+            if target.name == nil || withDepth > 0, !isSettled {
                 let reference = register()
                 assembler.emit(.resolveVariable, .register(reference), variable(entry.id, entry.name))
                 target.reference = reference
@@ -3477,7 +3559,7 @@ struct JSBytecodeCompiler {
     ) throws -> Int {
         let result = if let scratch, scratch.isScratch { scratch } else { temporary() }
         var target = Variable(name: resolve(id), nameID: id, identifier: identifier)
-        if target.name == nil {
+        if target.name == nil || withDepth > 0 {
             let reference = register()
             assembler.emit(
                 .resolveAndGetVariable,

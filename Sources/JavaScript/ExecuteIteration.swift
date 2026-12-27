@@ -28,6 +28,10 @@ extension JSInterpreter {
             (registers + 1).store(.number(Double(bitPattern: 0)))
             return registers.store(source)
         }
+        if method == nil, case .object(let generator) = source, let next = plainNext(of: generator) {
+            (registers + 1).store(next)
+            return registers.store(source)
+        }
         if JSInterpreter.isNullish(source) { throw JSError.type("\(source.description) is not iterable") }
         let method = try method ?? getValue(source, .symbol(symbols.iterator))
         if case .object(let object) = source, case .object(let method) = method, object.builtinSlots != nil,
@@ -82,7 +86,14 @@ extension JSInterpreter {
                 if value == nil { registers.store(.undefined) }
                 return value
             }
-            let result = try call(registers[1], this: .object(iterator), [])
+            let result: JSValue
+            if case .object(let next) = registers[1], let code = next.enteredCode {
+                result = try code._withUnsafeGuaranteedRef {
+                    try run($0, next, count: 0) { _ in .object(iterator) }
+                }
+            } else {
+                result = try callBack(registers[1], this: .object(iterator), count: 0) { _ in .undefined }
+            }
             if let value = try iteratorStepValue(result) { return value }
             registers.store(.undefined)
             return nil

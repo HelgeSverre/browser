@@ -42,6 +42,43 @@ extension JSInterpreter {
         return text
     }
 
+    private static let prototypePacked = "prototype".packedASCII.unsafelyUnwrapped
+
+    /// Fast path for `instanceof` when `constructor` inherits `Function.prototype[Symbol.hasInstance]`
+    /// directly without proxies, bound functions, or own/inherited symbol overrides.
+    /// Returns `1` for true, `0` for false, or `-1` when the general slow path must run.
+    @inline(__always)
+    func tryOrdinaryInstanceOf(_ value: JSObject, _ constructor: JSObject) -> Int8 {
+        guard !constructor.isProxy, constructor.isCallable, constructor.hostProperties?.value == nil,
+            !constructor.shape.flags.contains(.hasSymbols), !constructor.shape.flags.contains(.hasLazy)
+        else { return -1 }
+        if let native = constructor.asFunction?.native, case .bound = native.callee { return -1 }
+        // Verify prototype chain up to Function.prototype has no Symbol.hasInstance override or proxy.
+        var meta = constructor.prototypeRef?.takeUnretainedValue()
+        var metaRemaining = 8
+        while let current = meta {
+            if current === functionPrototype { break }
+            guard metaRemaining > 0, !current.isProxy, current.hostProperties?.value == nil,
+                !current.shape.flags.contains(.hasSymbols), !current.shape.flags.contains(.hasLazy)
+            else { return -1 }
+            metaRemaining -= 1
+            meta = current.prototypeRef?.takeUnretainedValue()
+        }
+        guard meta === functionPrototype, !functionPrototype.isProxy,
+            case .object(let expected)? = constructor.ownData(packed: Self.prototypePacked)
+        else { return -1 }
+        var current = value.prototypeRef?.takeUnretainedValue()
+        var remaining = 128
+        if value.isProxy { return -1 }
+        while let candidate = current {
+            if candidate === expected { return 1 }
+            guard remaining > 0, !candidate.isProxy else { return -1 }
+            remaining -= 1
+            current = candidate.prototypeRef?.takeUnretainedValue()
+        }
+        return 0
+    }
+
     /// An instruction that stores the result of a binary operator.
     @inline(never)
     func applyBinary(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {

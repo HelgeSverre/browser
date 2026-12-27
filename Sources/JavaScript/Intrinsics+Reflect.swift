@@ -6,8 +6,12 @@ extension JSInterpreter {
         globalObject.defineOwn("Reflect", .hidden(.object(reflect)))
         defineTag(reflect, "Reflect")
 
-        func target(_ arguments: UnsafeBufferPointer<JSValue>, _ name: String) throws -> JSObject {
-            try requireObject(arguments.at(0), "Reflect.\(name)")
+        @inline(__always)
+        func target(_ arguments: UnsafeBufferPointer<JSValue>, _ name: StaticString) throws -> JSObject {
+            guard case .object(let object) = arguments.at(0) else {
+                throw JSError.type("Reflect.\(name) requires an object")
+            }
+            return object
         }
 
         method(reflect, "apply", 3) { interpreter, _, arguments, _ in
@@ -46,7 +50,7 @@ extension JSInterpreter {
             let object = try target(arguments, "get")
             let rawKey = arguments.at(1)
             if case .string(let name) = rawKey {
-                if let packed = name.packedASCII, object.storesName(packed),
+                if let packed = name.packedASCII, object.hostProperties?.value == nil,
                     let value = object.ownData(packed: packed)
                 {
                     return value
@@ -76,9 +80,16 @@ extension JSInterpreter {
         }
         method(reflect, "has", 2) { interpreter, _, arguments, _ in
             let object = try target(arguments, "has")
-            return .boolean(
-                try interpreter.hasProperty(object, try interpreter.toPropertyKey(arguments.at(1)))
-            )
+            let rawKey = arguments.at(1)
+            if case .string(let name) = rawKey {
+                if let packed = name.packedASCII, object.storesName(packed),
+                    object.shape.index(packed: packed) != nil
+                {
+                    return .boolean(true)
+                }
+                return .boolean(try interpreter.hasProperty(object, .string(name)))
+            }
+            return .boolean(try interpreter.hasProperty(object, try interpreter.toPropertyKey(rawKey)))
         }
         method(reflect, "isExtensible", 1) { interpreter, _, arguments, _ in
             .boolean(try interpreter.isExtensible(try target(arguments, "isExtensible")))
@@ -92,8 +103,14 @@ extension JSInterpreter {
         }
         method(reflect, "set", 3) { interpreter, _, arguments, _ in
             let object = try target(arguments, "set")
-            let key = try interpreter.toPropertyKey(arguments.at(1))
+            let rawKey = arguments.at(1)
             let receiver = arguments.count > 3 ? arguments[3] : arguments[0]
+            let key: JSPropertyKey
+            if case .string(let name) = rawKey {
+                key = .string(name)
+            } else {
+                key = try interpreter.toPropertyKey(rawKey)
+            }
             return .boolean(
                 try interpreter.set(object, key, arguments.at(2), receiver: receiver, origin: .data)
             )

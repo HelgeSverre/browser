@@ -72,6 +72,7 @@ extension JSInterpreter {
     private static let getTrapPacked = "get".packedASCII.unsafelyUnwrapped
     private static let setTrapPacked = "set".packedASCII.unsafelyUnwrapped
     private static let hasTrapPacked = "has".packedASCII.unsafelyUnwrapped
+    private static let ownKeysTrapPacked = "ownKeys".packedASCII.unsafelyUnwrapped
 
     /// Runs `body` for a proxy operation.
     @inline(__always)
@@ -86,7 +87,7 @@ extension JSInterpreter {
         }
         try step()
         let function: JSValue
-        if let packed, handler.storesName(packed), let own = handler.ownData(packed: packed) {
+        if let packed, handler.hostProperties?.value == nil, let own = handler.ownData(packed: packed) {
             function = own
         } else {
             function = try get(handler, name)
@@ -109,9 +110,14 @@ extension JSInterpreter {
         _ key: JSPropertyKey,
         requiresExtensible: Bool = false
     ) -> Bool {
-        guard target.storesEveryNamedProperty, case .string(let name) = key else { return false }
-        guard let index = target.shape.index(of: .string(name)) else { return true }
+        guard target.storesEveryNamedProperty else { return false }
         if requiresExtensible && !target.extensible { return false }
+        if target.shape.flags.contains(.allPlain) { return true }
+        guard case .string(let name) = key else { return false }
+        let index =
+            name.packedASCII.flatMap { target.shape.index(packed: $0) }
+            ?? target.shape.index(of: .string(name))
+        guard let index else { return true }
         let attributes = target.shape.property(at: index).attributes
         return attributes.contains(.configurable) && !attributes.contains(.lazy)
     }
@@ -285,72 +291,94 @@ extension JSInterpreter {
         }
     }
 
+    @inline(__always)
+    private func resolveTrap(
+        _ proxy: JSProxy,
+        _ name: StaticString,
+        packed: PackedASCII
+    ) throws -> ProxyTrap {
+        guard let target = proxy.target, let handler = proxy.handler else {
+            throw JSError.type("cannot perform '\(name)' on a revoked proxy")
+        }
+        try step()
+        let function: JSValue
+        if handler.hostProperties?.value == nil, let own = handler.ownData(packed: packed) {
+            function = own
+        } else {
+            function = try get(handler, String(describing: name))
+        }
+        if JSInterpreter.isNullish(function) {
+            return ProxyTrap(target: target, handler: handler, function: nil)
+        }
+        guard JSInterpreter.isCallable(function) else {
+            throw JSError.type("the proxy trap '\(name)' is not a function")
+        }
+        return ProxyTrap(target: target, handler: handler, function: function)
+    }
+
     /// `[[HasProperty]]` of a proxy.
     func hasProperty(proxy: JSProxy, _ key: JSPropertyKey) throws -> Bool {
-        try withTrap(proxy, "has", packed: Self.hasTrapPacked) { trap in
-            guard trap.function != nil else { return try hasProperty(trap.target, key) }
-            let result = JSInterpreter.toBoolean(try trap.call(self, key.value))
-            if !result, !hasNoFixedOwnProperty(trap.target, key, requiresExtensible: true),
-                let current = try getOwnProperty(trap.target, key)
-            {
-                guard current.configurable, try isExtensible(trap.target) else {
-                    throw JSError.type("the 'has' trap hid the property '\(key)'")
-                }
+        let trap = try resolveTrap(proxy, "has", packed: Self.hasTrapPacked)
+        guard trap.function != nil else { return try hasProperty(trap.target, key) }
+        let result = JSInterpreter.toBoolean(try trap.call(self, key.value))
+        if !result, !hasNoFixedOwnProperty(trap.target, key, requiresExtensible: true),
+            let current = try getOwnProperty(trap.target, key)
+        {
+            guard current.configurable, try isExtensible(trap.target) else {
+                throw JSError.type("the 'has' trap hid the property '\(key)'")
             }
-            return result
         }
+        return result
     }
 
     /// `[[Get]]` of a proxy.
     func get(proxy: JSProxy, _ key: JSPropertyKey, receiver: JSValue) throws -> JSValue {
-        try withTrap(proxy, "get", packed: Self.getTrapPacked) { trap in
-            guard trap.function != nil else { return try get(trap.target, key, receiver: receiver) }
-            let result = try trap.call(self, key.value, receiver)
-            if !hasNoFixedOwnProperty(trap.target, key),
-                let current = try getOwnProperty(trap.target, key), !current.configurable
-            {
-                switch current.slot {
-                case .data(let value) where !current.writable:
-                    guard JSInterpreter.sameValue(result, value) else {
-                        throw JSError.type("the 'get' trap changed the read-only property '\(key)'")
-                    }
-                case .accessor(nil, _):
-                    guard case .undefined = result else {
-                        throw JSError.type(
-                            "the 'get' trap returned a value for '\(key)', which has no getter"
-                        )
-                    }
-                default: break
+        let trap = try resolveTrap(proxy, "get", packed: Self.getTrapPacked)
+        guard trap.function != nil else { return try get(trap.target, key, receiver: receiver) }
+        let result = try trap.call(self, key.value, receiver)
+        if !hasNoFixedOwnProperty(trap.target, key),
+            let current = try getOwnProperty(trap.target, key), !current.configurable
+        {
+            switch current.slot {
+            case .data(let value) where !current.writable:
+                guard JSInterpreter.sameValue(result, value) else {
+                    throw JSError.type("the 'get' trap changed the read-only property '\(key)'")
                 }
+            case .accessor(nil, _):
+                guard case .undefined = result else {
+                    throw JSError.type(
+                        "the 'get' trap returned a value for '\(key)', which has no getter"
+                    )
+                }
+            default: break
             }
-            return result
         }
+        return result
     }
 
     /// `[[Set]]` of a proxy.
     func set(proxy: JSProxy, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
-        try withTrap(proxy, "set", packed: Self.setTrapPacked) { trap in
-            guard trap.function != nil else {
-                return try set(trap.target, key, value, receiver: receiver, origin: .data)
-            }
-            guard JSInterpreter.toBoolean(try trap.call(self, key.value, value, receiver)) else {
-                return false
-            }
-            if !hasNoFixedOwnProperty(trap.target, key),
-                let current = try getOwnProperty(trap.target, key), !current.configurable
-            {
-                switch current.slot {
-                case .data(let existing) where !current.writable:
-                    guard JSInterpreter.sameValue(value, existing) else {
-                        throw JSError.type("the 'set' trap changed the read-only property '\(key)'")
-                    }
-                case .accessor(_, nil):
-                    throw JSError.type("the 'set' trap accepted '\(key)', which has no setter")
-                default: break
-                }
-            }
-            return true
+        let trap = try resolveTrap(proxy, "set", packed: Self.setTrapPacked)
+        guard trap.function != nil else {
+            return try set(trap.target, key, value, receiver: receiver, origin: .data)
         }
+        guard JSInterpreter.toBoolean(try trap.call(self, key.value, value, receiver)) else {
+            return false
+        }
+        if !hasNoFixedOwnProperty(trap.target, key),
+            let current = try getOwnProperty(trap.target, key), !current.configurable
+        {
+            switch current.slot {
+            case .data(let existing) where !current.writable:
+                guard JSInterpreter.sameValue(value, existing) else {
+                    throw JSError.type("the 'set' trap changed the read-only property '\(key)'")
+                }
+            case .accessor(_, nil):
+                throw JSError.type("the 'set' trap accepted '\(key)', which has no setter")
+            default: break
+            }
+        }
+        return true
     }
 
     /// `[[Delete]]` of a proxy.
@@ -369,7 +397,7 @@ extension JSInterpreter {
     /// `[[OwnPropertyKeys]]`.
     func ownPropertyKeys(_ object: JSObject) throws -> [JSPropertyKey] {
         guard let proxy = object.proxy else { return object.allOwnKeys() }
-        return try withTrap(proxy, "ownKeys") { trap in
+        return try withTrap(proxy, "ownKeys", packed: Self.ownKeysTrapPacked) { trap in
             guard trap.function != nil else { return try ownPropertyKeys(trap.target) }
             var keys: [JSPropertyKey] = []
             var seen: Set<JSPropertyKey> = []

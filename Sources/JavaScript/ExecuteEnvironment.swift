@@ -14,6 +14,15 @@ extension JSInterpreter {
     func getVariable(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
         let variable = variable(2, frame, pc)
+        let scope = frame.pointee.environment
+        if scope.isWith {
+            switch fastWithReadOrParent(variable, in: scope) {
+            case .found(let value): return register(1, frame, pc).store(value)
+            case .miss: break
+            }
+            let value = try readIdentifier(variable.pointee.identifier, in: scope)
+            return register(1, frame, pc).store(value)
+        }
         if let binding = variable.cache.binding(from: frame.pointee.scope, self) {
             return register(1, frame, pc).store(binding.pointee.value)
         }
@@ -23,8 +32,105 @@ extension JSInterpreter {
         if let value = variable.cache.globalValue(from: frame.pointee.scope, self) {
             return register(1, frame, pc).store(value)
         }
-        let value = try readIdentifier(variable.pointee.identifier, in: frame.pointee.environment)
+        let value = try readIdentifier(variable.pointee.identifier, in: scope)
         register(1, frame, pc).store(value)
+    }
+
+    @inline(never)
+    func getCallVariable(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let variable = variable(3, frame, pc)
+        let function = register(1, frame, pc)
+        let receiver = register(2, frame, pc)
+        let scope = frame.pointee.environment
+        if !scope.isWith {
+            if let binding = variable.cache.binding(from: frame.pointee.scope, self) {
+                receiver.store(.undefined)
+                return function.store(binding.pointee.value)
+            }
+            if let binding = variable.cache.importedBinding(from: frame.pointee.scope) {
+                receiver.store(.undefined)
+                return function.store(binding.pointee.value)
+            }
+            if let value = variable.cache.globalValue(from: frame.pointee.scope, self) {
+                receiver.store(.undefined)
+                return function.store(value)
+            }
+        }
+        let resolved = try resolveIdentifier(variable.pointee.identifier, in: scope)
+        receiver.store(resolved.withObject.map(JSValue.object) ?? .undefined)
+        function.store(resolved.value)
+    }
+
+    private enum FastWithRead {
+        case found(JSValue)
+        case miss
+    }
+
+    /// True when `object` is a plain non-proxy object with pristine `Object.prototype` and no own or
+    /// inherited symbols or lazy properties, so `Symbol.unscopables` is guaranteed to be `undefined`.
+    @inline(__always)
+    private func isSimpleWithObject(_ object: JSObject) -> Bool {
+        !object.isProxy && object.storesIntegerNames && object.hostProperties == nil
+            && !object.shape.flags.contains(.hasSymbols) && !object.shape.flags.contains(.hasLazy)
+            && object.prototypeRef?.takeUnretainedValue() === objectPrototype
+            && !objectPrototype.isProxy && objectPrototype.hostProperties == nil
+            && !objectPrototype.shape.flags.contains(.hasSymbols)
+            && !objectPrototype.shape.flags.contains(.hasLazy)
+            && objectPrototype.prototypeRef == nil
+    }
+
+    /// Single-lookup read fast path for `with` scopes with a simple object (zero retains on object).
+    /// Also checks an immediate declarative parent scope when the key is absent on both `object` and
+    /// `Object.prototype`.
+    @inline(__always)
+    private func fastWithReadOrParent(
+        _ variable: UnsafeMutablePointer<JSEnvironmentSite>,
+        in scope: JSScope
+    ) -> FastWithRead {
+        let packed = variable.cache.pointee.name
+        guard packed.length > 0, let objectRaw = scope.objectRaw else { return .miss }
+        return Unmanaged<JSObject>.fromOpaque(objectRaw)._withUnsafeGuaranteedRef { object in
+            guard isSimpleWithObject(object) else { return .miss }
+            if object.shape.index(packed: packed) != nil {
+                if let value = object.ownData(packed: packed) { return .found(value) }
+                return .miss
+            }
+            guard objectPrototype.shape.index(packed: packed) == nil, let parentRaw = scope.parentRaw else {
+                return .miss
+            }
+            return Unmanaged<JSScope>.fromOpaque(parentRaw)._withUnsafeGuaranteedRef { parent in
+                guard parent.objectRaw == nil,
+                    case .value(let value) = parent.bindingLookup(named: variable.pointee.identifier)
+                else { return .miss }
+                return .found(value)
+            }
+        }
+    }
+
+    /// Single-lookup resolve fast path for `with` scopes with a simple object (zero retains on object).
+    /// Returns `0` for an own property on the `with` object, `1` for an immediate declarative parent
+    /// binding when absent on both `object` and `Object.prototype`, or `nil` for the slow path.
+    @inline(__always)
+    private func fastWithResolve(
+        _ variable: UnsafeMutablePointer<JSEnvironmentSite>,
+        in scope: JSScope
+    ) -> Double? {
+        let packed = variable.cache.pointee.name
+        guard packed.length > 0, let objectRaw = scope.objectRaw else { return nil }
+        return Unmanaged<JSObject>.fromOpaque(objectRaw)._withUnsafeGuaranteedRef { object in
+            guard isSimpleWithObject(object) else { return nil }
+            if object.shape.index(packed: packed) != nil { return 0 }
+            guard objectPrototype.shape.index(packed: packed) == nil, let parentRaw = scope.parentRaw else {
+                return nil
+            }
+            return Unmanaged<JSScope>.fromOpaque(parentRaw)._withUnsafeGuaranteedRef { parent in
+                guard parent.objectRaw == nil,
+                    parent.bindingExists(named: variable.pointee.identifier)
+                else { return nil }
+                return 1
+            }
+        }
     }
 
     @inline(never)
@@ -61,9 +167,24 @@ extension JSInterpreter {
     private func resolve(_ variable: UnsafeMutablePointer<JSEnvironmentSite>, _ frame: JSFramePointer) throws
         -> JSValue
     {
+        let scope = frame.pointee.environment
+        if scope.isWith {
+            if let distance = fastWithResolve(variable, in: scope) { return .number(distance) }
+            guard let holder = try lookupRaw(variable.pointee.identifier, in: scope) else {
+                return .undefined
+            }
+            var distance = 0
+            var current = frame.pointee.scope
+            while current != holder {
+                guard let parent = JSScope.record(of: current).parentRaw else { return .undefined }
+                current = parent
+                distance += 1
+            }
+            return .number(Double(distance))
+        }
         if variable.cache.binding(from: frame.pointee.scope, self) != nil { return .null }
         if variable.cache.refersToGlobalData(from: frame.pointee.scope, self) { return .boolean(true) }
-        guard let holder = try lookupRaw(variable.pointee.identifier, in: frame.pointee.environment) else {
+        guard let holder = try lookupRaw(variable.pointee.identifier, in: scope) else {
             return .undefined
         }
         var distance = 0
@@ -108,6 +229,20 @@ extension JSInterpreter {
         {
             return value
         }
+        if case .number(0) = reference {
+            let scope = frame.pointee.environment
+            let packed = variable.cache.pointee.name
+            if scope.isWith, packed.length > 0, let objectRaw = scope.objectRaw,
+                let value = Unmanaged<JSObject>.fromOpaque(objectRaw)._withUnsafeGuaranteedRef({ object in
+                    guard isSimpleWithObject(object), object.shape.index(packed: packed) != nil else {
+                        return nil as JSValue?
+                    }
+                    return object.ownData(packed: packed)
+                })
+            {
+                return value
+            }
+        }
         guard let holder = try holder(reference, variable, frame) else {
             throw JSError.reference("'\(identifier.name)' is not defined")
         }
@@ -128,6 +263,20 @@ extension JSInterpreter {
         }
         if case .boolean = reference, variable.cache.storeGlobal(value, from: frame.pointee.scope, self) {
             return
+        }
+        if case .number(0) = reference {
+            let scope = frame.pointee.environment
+            let packed = variable.cache.pointee.name
+            if scope.isWith, packed.length > 0, let objectRaw = scope.objectRaw,
+                Unmanaged<JSObject>.fromOpaque(objectRaw)._withUnsafeGuaranteedRef({ object in
+                    guard isSimpleWithObject(object), object.shape.index(packed: packed) != nil else {
+                        return false
+                    }
+                    return overwriteOwnData(object, variable.pointee.identifier, value)
+                })
+            {
+                return
+            }
         }
         let holder = try holder(reference, variable, frame)
         try writeBinding(variable.pointee.identifier, value, inRaw: holder)
@@ -266,6 +415,13 @@ extension JSInterpreter {
     func pushScope(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         let block = bytecode(of: frame).blocks[pc[1]]
         enter(makeScope(block.pointee, parent: frame.pointee.environment), frame)
+    }
+
+    @inline(never)
+    func pushWith(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let scope = try withScope(register(1, frame, pc).pointee, in: frame.pointee.environment)
+        enter(scope, frame)
     }
 
     @inline(never)

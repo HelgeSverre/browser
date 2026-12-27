@@ -119,6 +119,8 @@ enum JSOpcode: UInt8, CaseIterable {
     // MARK: Variables
     // The names that live in environment records, those of enclosing functions and global ones.
     case getVariable
+    /// Resolves a bare identifier call, returning both the function and any `with` receiver.
+    case getCallVariable
     /// `typeof name`, which accepts a name that is not defined.
     case typeOfVariable
     /// Assigns a name that nothing else can declare or delete after the assignment has begun.
@@ -151,6 +153,7 @@ enum JSOpcode: UInt8, CaseIterable {
 
     // MARK: Environment records
     case pushScope
+    case pushWith
     case popScope
     /// Goes on in a copy of the innermost record, so that closures keep the one of this iteration.
     case copyScope
@@ -492,12 +495,14 @@ extension JSOpcode {
         case .getVariable, .typeOfVariable, .resolveVariable, .incrementVariable, .decrementVariable,
             .postIncrementVariable, .postDecrementVariable, .deleteVariable:
             Format(.destination, .variable)
+        case .getCallVariable: Format(.destination, .destination, .variable)
         case .setVariable, .initializeVariable: Format(.variable, .source)
         case .resolveAndGetVariable: Format(.destination, .destination, .variable)
         case .setResolvedVariable: Format(.variable, .source, .source)
         case .hoistFunction, .hoistGlobalFunction: Format(.name, .source)
         case .getOuterThis, .getOuterNewTarget, .importMeta: Format(.destination)
         case .pushScope: Format(.block)
+        case .pushWith: Format(.source)
         case .popScope, .copyScope: Format()
         case .call, .callMethod, .callWithSpread, .applyElements, .applyElementsTo, .construct,
             .constructWithSpread, .superCall, .superCallWithSpread:
