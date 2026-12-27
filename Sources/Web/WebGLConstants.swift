@@ -550,6 +550,7 @@ enum WebGLConstants {
     static let halfFloatOES: UInt32 = 0x8D61
     static let textureMaxAnisotropyEXT: UInt32 = 0x84FE
     static let maxTextureMaxAnisotropyEXT: UInt32 = 0x84FF
+    static let completionStatusKHR: UInt32 = 0x91B1
     static let unmaskedVendorWebGL: UInt32 = 0x9245
     static let unmaskedRendererWebGL: UInt32 = 0x9246
     static let maxClientWaitTimeoutWebGL: UInt32 = 0x9247
