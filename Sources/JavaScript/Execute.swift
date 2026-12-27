@@ -361,6 +361,7 @@ extension JSInterpreter {
         // Each of these functions returns the frame to go on in, with its next instruction.
         case .call: return started(try call(frame, pc))
         case .callMethod: return started(try callMethod(frame, pc))
+        case .callNamed: return started(try callNamed(frame, pc))
         case .callWithSpread: return started(try callWithSpread(frame, pc))
         case .applyElements, .applyElementsTo: return started(try applyElements(frame, pc))
         case .construct, .constructWithSpread, .superCall, .superCallWithSpread:
@@ -614,16 +615,17 @@ private func runPrivateSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, 
 /// The call through a pointer is here and not in the function of an instruction, where only the next
 /// instruction is reached through one.
 @inline(never)
-private func callDirectly(
+func callDirectly(
     _ direct: JSDirectBody,
     _ state: UnsafeMutablePointer<JSInterpreter.ExecutionState>,
-    _ pc: PC,
-    _ r: R
+    _ pc: UnsafePointer<Int32>,
+    _ r: UnsafeMutableRawPointer
 ) -> Bool {
     let window = pc.register(2, r)
     let result = pc.register(1, r)
     let remaining = state.pointee.stepsRemaining
-    let isMethod = UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.callMethod.rawValue
+    let opcode = UInt8(truncatingIfNeeded: pc.pointee)
+    let isMethod = opcode == JSOpcode.callMethod.rawValue || opcode == JSOpcode.callNamed.rawValue
     // A call that is none of a method has no receiver.
     guard remaining & 63 >= 2, isMethod || (window + 1).isPlain else { return false }
     if !isMethod { (window + 1).setUndefined() }
@@ -641,21 +643,51 @@ private func callDirectly(
     return true
 }
 
-/// The general case of a call.
+/// Calls a direct built-in getter without building an argument list.
+@inline(never)
+private func callGetterDirectly(
+    _ direct: JSDirectBody,
+    _ getter: JSValueWords,
+    _ receiver: JSValueWords,
+    _ target: UnsafeMutablePointer<JSValue>,
+    _ state: UnsafeMutablePointer<JSInterpreter.ExecutionState>
+) -> Bool {
+    let remaining = state.pointee.stepsRemaining
+    guard remaining & 63 >= 2 else { return false }
+    var window = (getter, receiver)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped.toOpaque()
+    let isDone = withUnsafePointer(to: &window) { pointer in
+        let arguments = UnsafeRawPointer(pointer) + 2 * MemoryLayout<JSValue>.stride
+        if target.isPlain {
+            return direct(arguments, 0, target, interpreter)
+        }
+        var value = JSValue.undefined
+        guard direct(arguments, 0, &value, interpreter) else { return false }
+        target.store(value)
+        return true
+    }
+    guard isDone else { return false }
+    state.pointee.stepsRemaining = remaining &- 2
+    return true
+}
+
+/// The general case of a call whose callee is already in `window[0]`.
 @inline(never)
 private func runCallSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     // A built-in that takes its arguments where they are needs no frame, no list and no way to fail.
+    let opcode = UInt8(truncatingIfNeeded: pc.pointee)
+    let step = opcode == JSOpcode.callNamed.rawValue ? JSBytecode.callNamedLength : JSBytecode.callLength
     let window = pc.register(2, r)
     if window.isObject, let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
         callDirectly(direct, state(s), pc, r)
     {
-        return next(s, pc + JSBytecode.callLength, r, f, k, c, v, t)
+        return next(s, pc + step, r, f, k, c, v, t)
     }
     let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
     var target: JSFramePointer?
     do {
         target = try interpreter._withUnsafeGuaranteedRef { interpreter in
-            if UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.callMethod.rawValue {
+            if opcode == JSOpcode.callMethod.rawValue || opcode == JSOpcode.callNamed.rawValue {
                 return try interpreter.callMethod(frame(f), pc)
             }
             return try interpreter.call(frame(f), pc)
@@ -665,6 +697,21 @@ private func runCallSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
     }
     // The frame says where it goes on: in the function that the call has entered, behind a call that
     // is complete, or at a handler.
+    guard let target else { return }
+    resume(s, target.pointee.instruction.unsafelyUnwrapped, target)
+}
+
+/// The general case of `callNamed`, when the property lookup missed the inline cache or the receiver is
+/// not an object.
+@inline(never)
+private func runCallNamedSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
+    var target: JSFramePointer?
+    do {
+        target = try interpreter._withUnsafeGuaranteedRef { try $0.callNamed(frame(f), pc) }
+    } catch {
+        target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame(f), pc) }
+    }
     guard let target else { return }
     resume(s, target.pointee.instruction.unsafelyUnwrapped, target)
 }
@@ -1381,6 +1428,9 @@ private func runLoop(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _
 private func runGetVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let cache = pc.environmentCache(2, v)
     guard let binding = cache.fixedBinding(from: frame(f)), binding.isReadable else {
+        if let value = cache.importedStorage(from: frame(f).pointee.scope) {
+            return copy(value, to: pc.register(1, r), s, pc + 3, r, f, k, c, v, t)
+        }
         guard let value = cache.globalStorage(from: frame(f), state(s)) else {
             return runFrequentSlowly(s, pc, r, f, k, c, v, t)
         }
@@ -1521,23 +1571,148 @@ private func runGetNamed(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: 
         let source = object.cachedStorage(at: cache.pointee.ownSlot)
         return copy(UnsafePointer(source), to: pc.register(1, r), s, pc + 5, r, f, k, c, v, t)
     }
-    guard let source = JSReadCache.inheritedData(cache, of: object.knownObject) else {
+    if let source = JSReadCache.inheritedData(cache, of: object.knownObject) {
+        return copy(UnsafePointer(source), to: pc.register(1, r), s, pc + 5, r, f, k, c, v, t)
+    }
+    if JSReadCache.isFirstAbsent(cache, of: object.knownObject) {
+        let target = pc.register(1, r)
+        if target.isPlain {
+            target.setUndefined()
+            return next(s, pc + 5, r, f, k, c, v, t)
+        }
+        return runStoreUndefined5(s, pc, r, f, k, c, v, t)
+    }
+    if cache.pointee.hasEntries {
+        return runGetNamedOther(s, pc, r, f, k, c, v, t)
+    }
+    return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+}
+
+/// Clears a non-plain destination register to `undefined` and advances past a 5-word property read.
+@inline(never)
+private func runStoreUndefined5(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let target = pc.register(1, r)
+    target.end()
+    target.setUndefined()
+    resume(s, pc + 5, frame(f))
+}
+
+/// Handles cached getters and polymorphic 2nd–4th entries of `getNamed` / `getLength` without leaving the
+/// bytecode dispatch loop.
+@inline(never)
+private func runGetNamedOther(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(2, r)
+    let cache = pc.readCache(4, c)
+    guard let hit = JSReadCache.findEntry(cache, of: object.knownObject) else {
         return runFrequentSlowly(s, pc, r, f, k, c, v, t)
     }
-    copy(UnsafePointer(source), to: pc.register(1, r), s, pc + 5, r, f, k, c, v, t)
+    switch hit.kind {
+    case .data:
+        let source = hit.holder._withUnsafeGuaranteedRef { $0.cachedStorage(at: hit.slot) }
+        return copy(UnsafePointer(source), to: pc.register(1, r), s, pc + 5, r, f, k, c, v, t)
+    case .absent:
+        let target = pc.register(1, r)
+        if !target.isPlain { target.end() }
+        target.setUndefined()
+        return resume(s, pc + 5, frame(f))
+    case .getter:
+        let getter = hit.holder._withUnsafeGuaranteedRef { $0.cachedStorage(at: hit.slot) }
+        if getter.isUndefined {
+            let target = pc.register(1, r)
+            if !target.isPlain { target.end() }
+            target.setUndefined()
+            return resume(s, pc + 5, frame(f))
+        }
+        guard getter.isObject else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+        if let code = getter.knownObject._withUnsafeGuaranteedRef({ $0.codeToEnter }), code.isPlainGetter {
+            let state = state(s)
+            let depth = state.pointee.callDepth
+            let remaining = state.pointee.stepsRemaining
+            let steps = code.entrySteps &+ 2
+            let window = state.pointee.frameStack.top
+            let registers = window - JSBytecode.functionRegister
+            let end = registers + code.registerCount
+            guard depth < state.pointee.maximumCallDepth, remaining & 63 >= steps,
+                state.pointee.frameStack.holdsRegisters(upTo: end),
+                let entered = state.pointee.frameStack.openFrame
+            else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+            // Nothing can fail from here on.
+            state.pointee.stepsRemaining = remaining &- steps
+            frame(f).pointee.instruction = pc
+            _ = getter.knownObject.retain()
+            window.words.pointee = getter.words.pointee
+            _ = object.knownObject.retain()
+            (window + 1).words.pointee = object.words.pointee
+            var register = registers
+            while register < end {
+                register.setUndefined()
+                register += 1
+            }
+            state.pointee.frameStack.top = end
+            entered.start(
+                code,
+                at: code.words,
+                registers: registers,
+                scope: getter.knownObject._withUnsafeGuaranteedRef { $0.closureToEnter },
+                flags: .isGetter,
+                callerIsStrict: state.pointee.strict,
+                callerStep: UInt8(JSBytecode.getNamedLength),
+                callerTop: window,
+                result: pc.register(1, r),
+                caller: frame(f),
+                sourceDepth: state.pointee.sourceDepth
+            )
+            state.pointee.frameStack.enter(entered)
+            state.pointee.callDepth = depth &+ 1
+            state.pointee.strict = code.strict
+            state.pointee.frame = entered
+            let (constants, readCaches, variables, first) = code.tables
+            return next(
+                s,
+                first,
+                UnsafeMutableRawPointer(registers),
+                UnsafeMutableRawPointer(entered),
+                constants,
+                readCaches,
+                variables,
+                t
+            )
+        }
+        if let direct = getter.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
+            callGetterDirectly(
+                direct,
+                getter.words.pointee,
+                object.words.pointee,
+                pc.register(1, r),
+                state(s)
+            )
+        {
+            return resume(s, pc + 5, frame(f))
+        }
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    case .none:
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    }
 }
 
 @inline(__always)
 private func runGetLength(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let object = pc.register(2, r)
-    let target = pc.register(1, r)
-    guard object.isObject, let length = object.arrayLength else {
-        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    guard object.isObject else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    if let length = object.arrayLength {
+        let target = pc.register(1, r)
+        // The register for the length often holds the array itself.
+        guard target.isPlain else { return runGetLengthOver(s, pc, r, f, k, c, v, t) }
+        target.setNumber(Double(length))
+        return next(s, pc + 5, r, f, k, c, v, t)
     }
-    // The register for the length often holds the array itself.
-    guard target.isPlain else { return runGetLengthOver(s, pc, r, f, k, c, v, t) }
-    target.setNumber(Double(length))
-    next(s, pc + 5, r, f, k, c, v, t)
+    let cache = pc.readCache(4, c)
+    if object.shapeID == cache.pointee.ownShape {
+        let source = object.cachedStorage(at: cache.pointee.ownSlot)
+        return copy(UnsafePointer(source), to: pc.register(1, r), s, pc + 5, r, f, k, c, v, t)
+    }
+    if cache.pointee.hasEntries { return runGetNamedOther(s, pc, r, f, k, c, v, t) }
+    return runFrequentSlowly(s, pc, r, f, k, c, v, t)
 }
 
 /// Stores the length of an array in a register whose value has to end, which can be the array.
@@ -1705,7 +1880,18 @@ private func thisRegister(_ registers: UnsafeMutableRawPointer) -> UnsafeMutable
 /// Enters the function in the window of a call, if that takes nothing but a frame and registers that
 /// are at hand. The receiver of a method is in place, and any other call has none.
 @inline(__always)
-private func enter(isMethod: Bool, _ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+private func enter(
+    isMethod: Bool,
+    callerStep: UInt8 = 4,
+    _ s: S,
+    _ pc: PC,
+    _ r: R,
+    _ f: F,
+    _ k: K,
+    _ c: C,
+    _ v: V,
+    _ t: T
+) {
     let window = pc.register(2, r)
     guard window.isObject, let code = window.knownObject._withUnsafeGuaranteedRef({ $0.codeToEnter })
     else { return runCallSlowly(s, pc, r, f, k, c, v, t) }
@@ -1762,6 +1948,7 @@ private func enter(isMethod: Bool, _ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c
         scope: window.knownObject._withUnsafeGuaranteedRef { $0.closureToEnter },
         flags: .none,
         callerIsStrict: state.pointee.strict,
+        callerStep: callerStep,
         callerTop: top,
         result: result,
         caller: frame(f),
@@ -1794,13 +1981,85 @@ private func runCallMethod(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
     enter(isMethod: true, s, pc, r, f, k, c, v, t)
 }
 
+/// Fused named property load + method call. Reuses the function register without reference-counting when the
+/// same method is called repeatedly in a loop, and handles polymorphic 2nd–4th shapes via `runCallNamedOther`.
+@inline(__always)
+private func runCallNamed(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let window = pc.register(2, r)
+    let object = window + 1
+    guard object.isObject else { return runCallNamedSlowly(s, pc, r, f, k, c, v, t) }
+    let cache = pc.readCache(5, c)
+    let source: UnsafeMutablePointer<JSValue>
+    if object.shapeID == cache.pointee.ownShape {
+        source = object.cachedStorage(at: cache.pointee.ownSlot)
+    } else if let inherited = JSReadCache.inheritedData(cache, of: object.knownObject) {
+        source = inherited
+    } else if cache.pointee.hasMore {
+        return runCallNamedOther(s, pc, r, f, k, c, v, t)
+    } else {
+        return runCallNamedSlowly(s, pc, r, f, k, c, v, t)
+    }
+    guard source.isObject else { return runCallNamedSlowly(s, pc, r, f, k, c, v, t) }
+    guard window.isObject,
+        window.words.pointee.payload.bitPattern == source.words.pointee.payload.bitPattern
+    else { return runCallNamedOther(s, pc, r, f, k, c, v, t) }
+    return enter(
+        isMethod: true,
+        callerStep: UInt8(JSBytecode.callNamedLength),
+        s,
+        pc,
+        r,
+        f,
+        k,
+        c,
+        v,
+        t
+    )
+}
+
+/// Handles polymorphic 2nd–4th shapes and function-register updates for `callNamed`.
+@inline(never)
+private func runCallNamedOther(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let window = pc.register(2, r)
+    let object = window + 1
+    let cache = pc.readCache(5, c)
+    guard let source = JSReadCache.findData(cache, of: object.knownObject), source.isObject else {
+        return runCallNamedSlowly(s, pc, r, f, k, c, v, t)
+    }
+    if !window.isObject || window.words.pointee.payload.bitPattern != source.words.pointee.payload.bitPattern
+    {
+        _ = source.knownObject.retain()
+        if window.isObject {
+            let old = window.knownObject
+            window.words.pointee = source.words.pointee
+            old.release()
+        } else {
+            if !window.isPlain { window.clear() }
+            window.words.pointee = source.words.pointee
+        }
+    }
+    return enter(
+        isMethod: true,
+        callerStep: UInt8(JSBytecode.callNamedLength),
+        s,
+        pc,
+        r,
+        f,
+        k,
+        c,
+        v,
+        t
+    )
+}
+
 /// Ends the values that a call found in the registers that the function starts with, and carries out
 /// the call again.
 @inline(never)
 private func runClearingWindow(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     frame(f).pointee.instruction = pc
     let window = pc.register(2, r)
-    let isMethod = UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.callMethod.rawValue
+    let opcode = UInt8(truncatingIfNeeded: pc.pointee)
+    let isMethod = opcode == JSOpcode.callMethod.rawValue || opcode == JSOpcode.callNamed.rawValue
     if !isMethod { (window + 1).end() }
     if window.isObject, let code = window.knownObject._withUnsafeGuaranteedRef({ $0.codeToEnter }) {
         let count = Int(pc[3])
@@ -1814,7 +2073,13 @@ private func runClearingWindow(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C,
             register += 1
         }
     }
-    if isMethod { runCallMethod(s, pc, r, f, k, c, v, t) } else { runCall(s, pc, r, f, k, c, v, t) }
+    if opcode == JSOpcode.callNamed.rawValue {
+        runCallNamed(s, pc, r, f, k, c, v, t)
+    } else if isMethod {
+        runCallMethod(s, pc, r, f, k, c, v, t)
+    } else {
+        runCall(s, pc, r, f, k, c, v, t)
+    }
 }
 
 // MARK: Completion
@@ -1847,6 +2112,7 @@ private func runReturn(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
     source.setUndefined()
     let state = state(s)
     let caller = frame.pointee.caller.unsafelyUnwrapped
+    let step = Int(frame.pointee.callerStep)
     state.pointee.frameStack.top = frame.pointee.callerTop.unsafelyUnwrapped
     state.pointee.callDepth = state.pointee.callDepth &- 1
     state.pointee.strict = frame.pointee.callerIsStrict
@@ -1855,7 +2121,7 @@ private func runReturn(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
     let (registers, constants, readCaches, variables, call) = parts(of: caller)
     next(
         s,
-        call + JSBytecode.callLength,
+        call + step,
         registers,
         UnsafeMutableRawPointer(caller),
         constants,
@@ -1865,24 +2131,32 @@ private func runReturn(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
     )
 }
 
-/// The same for a function whose registers hold values that have to end, and for one that other code
-/// has started. Every other function ends in the general way.
+/// The same for a function whose registers hold values that have to end, for a getter frame, and for one that
+/// other code has started. Every other function ends in the general way.
 @inline(never)
 private func runLeaving(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let frame = frame(f)
     let flags = frame.pointee.flags.rawValue
-    guard frame.pointee.scopeDepth == 0, flags <= JSFrame.Flags.isEntry.rawValue else {
+    guard frame.pointee.scopeDepth == 0,
+        flags <= JSFrame.Flags.isEntry.rawValue || flags == JSFrame.Flags.isGetter.rawValue
+    else {
         return runSlowly(s, pc, r, f, k, c, v, t)
     }
     let result = frame.pointee.result
     var register = frame.pointee.registers
     // The register for the value can hold the last reference to this function, and with it to the code.
     let end = register + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
+    let step = Int(frame.pointee.callerStep)
     result.end()
     result.words.pointee = pc.register(1, r).words.pointee
     pc.register(1, r).setUndefined()
-    // Code that has started the function gives up its whole window, where the value is now.
-    if flags != 0 { (register + JSBytecode.thisRegister).end() }
+    // A getter owns its whole window above the caller's registers; code that started `execute` owns `this`.
+    if flags == JSFrame.Flags.isGetter.rawValue {
+        (register + JSBytecode.functionRegister).end()
+        (register + JSBytecode.thisRegister).end()
+    } else if flags != 0 {
+        (register + JSBytecode.thisRegister).end()
+    }
     while register < end {
         if !register.isPlain { register.end() }
         register += 1
@@ -1894,8 +2168,8 @@ private func runLeaving(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V
     state.pointee.strict = frame.pointee.callerIsStrict
     state.pointee.frame = caller
     state.pointee.frameStack.leave(frame)
-    guard flags == 0, let caller else { return }
-    resume(s, caller.pointee.instruction.unsafelyUnwrapped + JSBytecode.callLength, caller)
+    guard flags != JSFrame.Flags.isEntry.rawValue, let caller else { return }
+    resume(s, caller.pointee.instruction.unsafelyUnwrapped + step, caller)
 }
 
 // MARK: The table
@@ -1972,6 +2246,7 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .setElement: runSetElement
     case .call: runCall
     case .callMethod: runCallMethod
+    case .callNamed: runCallNamed
     case .return: runReturn
     case .add: runAdd
     case .addNumber: runAddNumber
@@ -2328,6 +2603,11 @@ extension Unmanaged<JSBytecode> {
     @_transparent
     fileprivate var isCalledPlainlyOnObjects: Bool {
         _withUnsafeGuaranteedRef { $0.isCalledPlainlyOnObjects }
+    }
+
+    @_transparent
+    fileprivate var isPlainGetter: Bool {
+        _withUnsafeGuaranteedRef { $0.isPlainGetter }
     }
 
     @_transparent

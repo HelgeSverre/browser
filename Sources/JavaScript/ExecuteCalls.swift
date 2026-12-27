@@ -140,6 +140,13 @@ extension JSInterpreter {
 
     // MARK: Frames
 
+    /// Words to advance the caller's instruction pointer after a call instruction at `pc`.
+    @inline(__always)
+    func callStep(of pc: UnsafePointer<Int32>) -> Int {
+        UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.callNamed.rawValue
+            ? JSBytecode.callNamedLength : JSBytecode.callLength
+    }
+
     @inline(__always)
     private func push(
         _ code: Unmanaged<JSBytecode>,
@@ -148,13 +155,22 @@ extension JSInterpreter {
         result: UnsafeMutablePointer<JSValue>,
         flags: JSFrame.Flags,
         steps: Int,
-        newTarget: JSObject?
+        newTarget: JSObject?,
+        callerStep: UInt8 = 4
     ) throws -> JSFramePointer {
         if code._withUnsafeGuaranteedRef({
             ($0.isCalledPlainly || $0.isCalledPlainlyOnObjects && (window + 1).isObject)
                 && (newTarget == nil || $0.entry.newTargetRegister == nil)
         }) {
-            return try pushFrame(code, window, count, result: result, flags: flags, steps: steps)
+            return try pushFrame(
+                code,
+                window,
+                count,
+                result: result,
+                flags: flags,
+                steps: steps,
+                callerStep: callerStep
+            )
         }
         return try prepareFrame(
             code,
@@ -163,7 +179,8 @@ extension JSInterpreter {
             result: result,
             flags: flags,
             steps: steps,
-            newTarget: newTarget
+            newTarget: newTarget,
+            callerStep: callerStep
         )
     }
 
@@ -175,7 +192,8 @@ extension JSInterpreter {
         _ count: Int,
         result: UnsafeMutablePointer<JSValue>,
         flags: JSFrame.Flags,
-        steps: Int
+        steps: Int,
+        callerStep: UInt8 = 4
     ) throws -> JSFramePointer {
         let state = executionState
         let depth = state.pointee.callDepth
@@ -211,6 +229,7 @@ extension JSInterpreter {
                 scope: closure,
                 flags: flags,
                 callerIsStrict: state.pointee.strict,
+                callerStep: callerStep,
                 callerTop: top,
                 result: result,
                 caller: state.pointee.frame,
@@ -236,7 +255,8 @@ extension JSInterpreter {
         result: UnsafeMutablePointer<JSValue>,
         flags: JSFrame.Flags,
         steps: Int,
-        newTarget: JSObject?
+        newTarget: JSObject?,
+        callerStep: UInt8 = 4
     ) throws -> JSFramePointer {
         let entry = code._withUnsafeGuaranteedRef { $0.entry }
         guard entry.isCallable || newTarget != nil else {
@@ -250,7 +270,15 @@ extension JSInterpreter {
             let named = code._withUnsafeGuaranteedRef { $0.parameterCount }
             rest = makeArray(taking: registers + named, count: max(count - named, 0))
         }
-        let frame = try pushFrame(code, window, count, result: result, flags: flags, steps: steps)
+        let frame = try pushFrame(
+            code,
+            window,
+            count,
+            result: result,
+            flags: flags,
+            steps: steps,
+            callerStep: callerStep
+        )
         try code._withUnsafeGuaranteedRef { code in
             if code.needsReceiver, !code.strict {
                 let this = registers + JSBytecode.thisRegister
@@ -305,11 +333,12 @@ extension JSInterpreter {
             return try leaveSpecially(frame, value)
         }
         let result = frame.pointee.result
+        let step = Int(frame.pointee.callerStep)
         let caller = pop(frame)
         if !result.isPlain { result.clear() }
         result.words.pointee = value
         guard flags == 0, let caller else { return nil }
-        caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + JSBytecode.callLength
+        caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + step
         return caller
     }
 
@@ -332,10 +361,11 @@ extension JSInterpreter {
         let object = this.words.pointee
         this.initialize(to: .undefined)
         let result = frame.pointee.result
+        let step = Int(frame.pointee.callerStep)
         guard let caller = pop(frame) else { return nil }
         if !result.isPlain { result.clear() }
         result.words.pointee = object
-        caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + JSBytecode.callLength
+        caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + step
         return caller
     }
 
@@ -348,6 +378,7 @@ extension JSInterpreter {
         }
         let flags = frame.pointee.flags
         let target = frame.pointee.result
+        let step = Int(frame.pointee.callerStep)
         if flags.contains(.constructs) {
             let registers = frame.pointee.registers
             if case .object = result {
@@ -369,7 +400,7 @@ extension JSInterpreter {
         }
         target.store(result)
         if flags.contains(.isEntry) { return nil }
-        caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + JSBytecode.callLength
+        caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + step
         return caller
     }
 
@@ -447,6 +478,35 @@ extension JSInterpreter {
         return try enter(register(2, frame, pc), Int(pc[3]), frame, pc, steps: 2)
     }
 
+    @inline(never)
+    func callNamed(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer {
+        _ = begin(frame, pc)
+        let window = register(2, frame, pc)
+        let receiver = window + 1
+        let cache = bytecode(of: frame).readCaches.element(at: pc[5])
+        if case .string = receiver.pointee, stringPrototype.shapeID == cache.pointee.ownShape {
+            let source = stringPrototype.cachedStorage(at: cache.pointee.ownSlot)
+            if source.isObject,
+                let direct = source.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
+                callDirectly(direct, executionState, pc, UnsafeMutableRawPointer(frame.pointee.registers))
+            {
+                frame.pointee.instruction = pc + JSBytecode.callNamedLength
+                return frame
+            }
+        }
+        let name = bytecode(of: frame).names[pc[4]]
+        let callee = try readNamed(receiver, name, cache)
+        window.store(callee)
+        if window.isObject,
+            let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
+            callDirectly(direct, executionState, pc, UnsafeMutableRawPointer(frame.pointee.registers))
+        {
+            frame.pointee.instruction = pc + JSBytecode.callNamedLength
+            return frame
+        }
+        return try enter(window, Int(pc[3]), frame, pc, steps: 2)
+    }
+
     @inline(__always)
     private func enter(
         _ window: UnsafeMutablePointer<JSValue>,
@@ -463,7 +523,8 @@ extension JSInterpreter {
                 result: register(1, frame, pc),
                 flags: .none,
                 steps: steps,
-                newTarget: nil
+                newTarget: nil,
+                callerStep: UInt8(callStep(of: pc))
             )
         }
         return try callOther(window, count, frame, pc, steps: steps)
@@ -518,7 +579,8 @@ extension JSInterpreter {
                 result: register(1, frame, pc),
                 flags: .none,
                 steps: steps,
-                newTarget: nil
+                newTarget: nil,
+                callerStep: UInt8(callStep(of: pc))
             )
         }
         if steps > 0 { try charge(steps) }
@@ -697,7 +759,7 @@ extension JSInterpreter {
         _ pc: UnsafePointer<Int32>
     ) -> JSFramePointer {
         register(1, frame, pc).store(value)
-        frame.pointee.instruction = pc + JSBytecode.callLength
+        frame.pointee.instruction = pc + callStep(of: pc)
         return frame
     }
 

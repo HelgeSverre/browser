@@ -138,7 +138,7 @@ final class JSNativeFunction: JSFunction {
     private(set) var boundArguments: [JSValue]
     /// The script values a builtin function works with. Its closure reaches them through this
     /// record, which the cycle pass can enumerate, and holds no strong reference of its own.
-    private var captures: (any JSReferenceHolder)?
+    private(set) var captures: (any JSReferenceHolder)?
 
     /// With a `length`, the function has the properties `length` and `name`, whose values are created
     /// when they are needed.

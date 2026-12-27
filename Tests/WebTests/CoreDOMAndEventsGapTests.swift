@@ -1,9 +1,9 @@
 import CoreGraphics
 import Foundation
-import JavaScript
 import Networking
 import Testing
 
+@testable import JavaScript
 @testable import Web
 
 @Suite struct CoreDOMAndEventsGapTests {
@@ -617,6 +617,56 @@ import Testing
             """
         )
         #expect(summary.description == "true|2|a.txt|b.txt|true|true|a.txt,b.txt")
+    }
+
+    @Test func denseArrayFastPathsStayActiveInWindowRealmWithIndexedFrames() async throws {
+        let page = Page(
+            html: """
+                <iframe srcdoc="<p>child</p>"></iframe>
+                <script></script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+
+        let bridge = try #require(try page.scriptRealm(using: session))
+        let context = bridge.context
+        let initial = try context.evaluate(
+            """
+            const list = [1, 2];
+            list.push(3);
+            list[list.length] = 4;
+            list.splice(1, 0, 9);
+            const joined = list.concat([5]).slice(0, 5).join(',');
+            [window.length, typeof window[0], joined].join('|');
+            """
+        )
+        #expect(initial.description == "1|object|1,9,2,3,4")
+
+        guard case .object(let array) = try context.evaluate("list") else {
+            Issue.record("Expected dense JS array")
+            return
+        }
+        #expect(context.interpreter.appendsPlainly(1, to: array))
+
+        // Installing an indexed setter on Array.prototype must disable appendsPlainly and run the setter.
+        let intercepted = try context.evaluate(
+            """
+            const log = [];
+            Object.defineProperty(Array.prototype, 5, {
+                set(v) { log.push('set:' + v); },
+                configurable: true,
+            });
+            const beforeDelete = list.length;
+            list.push(42);
+            list[5] = 99;
+            delete Array.prototype[5];
+            [beforeDelete, log.join(',')].join('|');
+            """
+        )
+        #expect(intercepted.description == "5|set:42,set:99")
     }
 }
 

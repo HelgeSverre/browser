@@ -35,6 +35,8 @@ extension JSInterpreter {
         let value: JSValue
         if let binding = variable.cache.binding(from: frame.pointee.scope, self) {
             value = binding.pointee.value
+        } else if let binding = variable.cache.importedBinding(from: frame.pointee.scope) {
+            value = binding.pointee.value
         } else if let holder = try lookup(identifier, in: frame.pointee.environment) {
             value = try readBinding(identifier, in: holder)
         } else {

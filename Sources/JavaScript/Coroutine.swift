@@ -490,7 +490,7 @@ extension JSInterpreter {
                 result.store(
                     outcome == .result ? value : iteratorResult(value, done: outcome == .returned)
                 )
-                caller.pointee.instruction = pc + JSBytecode.callLength
+                caller.pointee.instruction = pc + callStep(of: pc)
                 return caller
             }
         }
@@ -571,7 +571,8 @@ extension JSInterpreter {
     ) -> JSFramePointer? {
         result.store(.object(object))
         guard !isEntry, let caller = executionState.pointee.frame else { return nil }
-        caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + JSBytecode.callLength
+        let pc = caller.pointee.instruction.unsafelyUnwrapped
+        caller.pointee.instruction = pc + callStep(of: pc)
         return caller
     }
 

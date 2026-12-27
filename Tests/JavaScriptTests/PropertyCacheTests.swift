@@ -304,4 +304,315 @@ struct PropertyCacheTests {
         )
         #expect(result.description == "1,1,-b,-b,next,iterator,ab,false,true")
     }
+
+    @Test(
+        "own accessor getters are cached, handle redefinition/conversion, and preserve exception and receiver semantics"
+    )
+    func ownGetterCachingAndInvalidation() throws {
+        let context = JSContext()
+        _ = try context.evaluate(
+            """
+            let backing = 10;
+            const proto = { x: 99 };
+            const exportsObj = Object.create(proto);
+            Object.defineProperty(exportsObj, 'x', {
+                get() { return backing; },
+                configurable: true,
+                enumerable: true,
+            });
+            function readExport(o) { return o.x; }
+            function readMany(o) {
+                let sum = 0;
+                for (let i = 0; i < 500; i++) sum += readExport(o);
+                return sum;
+            }
+            readMany(exportsObj);
+            """
+        )
+        #expect(try context.cacheMisses(in: "readMany(exportsObj)") <= 1)
+        #expect(try context.evaluate("backing = 20; readExport(exportsObj)").description == "20")
+
+        // Redefine getter to a new function, convert to data property, convert back, then delete to prototype.
+        let transitions = try context.evaluate(
+            """
+            const out = [];
+            Object.defineProperty(exportsObj, 'x', {
+                get() { let doubled = backing * 2; return doubled; },
+                configurable: true,
+            });
+            out.push(readExport(exportsObj), readExport(exportsObj));
+            Object.defineProperty(exportsObj, 'x', { value: 77, writable: true, configurable: true });
+            out.push(readExport(exportsObj), readExport(exportsObj));
+            Object.defineProperty(exportsObj, 'x', {
+                get() { return this.extra ?? 5; },
+                configurable: true,
+            });
+            exportsObj.extra = 88;
+            out.push(readExport(exportsObj));
+            delete exportsObj.x;
+            out.push(readExport(exportsObj));
+            out.join();
+            """
+        )
+        #expect(transitions.description == "40,40,77,77,88,99")
+
+        // Setter-only accessor, throwing getter, recursive getter, destination aliasing receiver, async/generator getters, direct getters.
+        let edgeCases = try context.evaluate(
+            """
+            const setterOnly = {};
+            Object.defineProperty(setterOnly, 'v', { set(_) {}, configurable: true });
+            function readOverObject(o) {
+                let dst = { keep: true };
+                for (let i = 0; i < 4; i++) dst = o.v;
+                return String(dst);
+            }
+
+            let calls = 0;
+            const failing = {};
+            Object.defineProperty(failing, 'v', {
+                get() { calls++; if (calls > 2) throw new RangeError('boom'); return calls; },
+                configurable: true,
+            });
+            function readCatching(o) {
+                try { return String(o.v); } catch (e) { return e.name + ':' + e.message; }
+            }
+
+            const chain = {
+                depth: 3,
+                get next() { return this.depth > 0 ? { depth: this.depth - 1, get next() { return null; } } : null; }
+            };
+            function aliasStep(x) { x = x.next; return x === null ? 'null' : String(x.depth); }
+
+            const asyncAndGen = {
+                get a() { return (async () => 41)(); },
+                get g() { return (function* () { yield 7; })(); },
+            };
+            const map = new Map([['a', 1], ['b', 2]]), set = new Set([1, 2, 3]), ta = new Uint8Array(5);
+            function directSizes() {
+                let s = 0;
+                for (let i = 0; i < 10; i++) s += map.size + set.size + ta.length;
+                return s;
+            }
+
+            [
+                readOverObject(setterOnly),
+                readCatching(failing), readCatching(failing), readCatching(failing),
+                aliasStep(chain), aliasStep(chain),
+                asyncAndGen.g.next().value,
+                directSizes(),
+            ].join('|');
+            """
+        )
+        #expect(edgeCases.description == "undefined|1|2|RangeError:boom|2|2|7|100")
+    }
+
+    @Test("absent property reads are cached inline and invalidated by receiver or prototype mutation")
+    func absentPropertyCachingAndInvalidation() throws {
+        let context = JSContext()
+        _ = try context.evaluate(
+            """
+            const proto = { y: 1 };
+            const obj = Object.create(proto);
+            obj.a = 10;
+            function readMissing(o) {
+                let dst = { nonPlain: true };
+                dst = o.missing;
+                return dst;
+            }
+            function readMany(o) {
+                let count = 0;
+                for (let i = 0; i < 400; i++) if (readMissing(o) === undefined) count++;
+                return count;
+            }
+            readMany(obj);
+            """
+        )
+        #expect(try context.cacheMisses(in: "readMany(obj)") <= 1)
+        let result = try context.evaluate(
+            """
+            const out = [String(readMissing(obj))];
+            proto.missing = 'onProto';
+            out.push(String(readMissing(obj)));
+            delete proto.missing;
+            out.push(String(readMissing(obj)));
+            obj.missing = 'onReceiver';
+            out.push(String(readMissing(obj)));
+            delete obj.missing;
+            Object.setPrototypeOf(obj, { missing: 'swappedProto' });
+            out.push(String(readMissing(obj)));
+            Object.setPrototypeOf(obj, proto);
+            Object.prototype.missing = 'onObjectProto';
+            out.push(String(readMissing(obj)));
+            delete Object.prototype.missing;
+            out.push(String(readMissing(obj)));
+            out.join(',');
+            """
+        )
+        #expect(
+            result.description
+                == "undefined,onProto,undefined,onReceiver,swappedProto,onObjectProto,undefined"
+        )
+    }
+
+    @Test(
+        "polymorphic 2nd–4th shapes and fused method calls stay cached and invalidate on prototype mutation"
+    )
+    func polymorphicShapesAndFusedMethodCalls() throws {
+        let context = JSContext()
+        _ = try context.evaluate(
+            """
+            class A { constructor(v) { this.v = v; } compute(x, y) { return this.v + x + y; } }
+            class B { constructor(v) { this.a = 1; this.v = v; } compute(x, y) { return this.v * 2 + x - y; } }
+            class C { constructor(v) { this.b = 2; this.a = 1; this.v = v; } compute(x, y) { return this.v + x * y; } }
+            class D { constructor(v) { this.c = 3; this.b = 2; this.a = 1; this.v = v; } compute(x, y) { return this.v - x + y; } }
+            const items = [new A(10), new B(10), new C(10), new D(10)];
+            function runPoly(list, rounds) {
+                let sum = 0;
+                const x = 3, y = 4;
+                for (let round = 0; round < rounds; round++) {
+                    for (let i = 0; i < 4; i++) {
+                        const item = list[i];
+                        sum += item.v + item.compute(x, y);
+                    }
+                }
+                return sum;
+            }
+            runPoly(items, 5);
+            """
+        )
+        let small = try context.cacheMisses(in: "runPoly(items, 1)")
+        let large = try context.cacheMisses(in: "runPoly(items, 50)")
+        #expect(large == small)
+        // Each round: v sum = 40; compute sums = (10+3+4) + (20+3-4) + (10+12) + (10-3+4) = 17+19+22+11 = 69; total per round = 109; 50 rounds = 5450.
+        #expect(try context.evaluate("runPoly(items, 50)").description == "5450")
+
+        // Mutate prototype of 3rd shape, convert 4th method to getter returning a function, and verify error paths.
+        let mutated = try context.evaluate(
+            """
+            C.prototype.compute = function (x, y) { return this.v + 100 + x + y; };
+            Object.defineProperty(D.prototype, 'compute', {
+                get() { return function (x, y) { return this.v + 200 + x + y; }; },
+                configurable: true,
+            });
+            const afterMutation = items.map(o => o.compute(1, 2)).join(',');
+
+            function tdzOrderCheck(target) {
+                try {
+                    target.method(later);
+                    return 'ok';
+                } catch (e) {
+                    return e.name;
+                }
+                let later = 1;
+            }
+
+            class GenHost {
+                *gen(x) { yield x + 1; yield x + 2; }
+                fail() { throw new Error('methodFail'); }
+            }
+            const gh = new GenHost();
+            const genVals = [...gh.gen(5)].join(',');
+            let caught = '';
+            try { gh.fail(); } catch (e) { caught = e.message; }
+
+            let strSum = 0;
+            for (let i = 0; i < 20; i++) strSum += 'abcdef'.slice(1, 4).length + 'abcdef'.indexOf('cd');
+
+            const arr = [];
+            for (let i = 0; i < 5; i++) arr[arr.length] = i * 2;
+
+            [
+                afterMutation,
+                tdzOrderCheck(null),
+                genVals,
+                caught,
+                strSum,
+                arr.join(','),
+            ].join('|');
+            """
+        )
+        #expect(mutated.description == "13,19,113,213|TypeError|6,7|methodFail|100|0,2,4,6,8")
+    }
+
+    @Test("ES module live imports and namespace getters cache fixed slots with live updates and TDZ checks")
+    func esModuleLiveImportsAndNamespaceGetters() throws {
+        let context = JSContext()
+        let leaf = try context.parseModule(
+            """
+            import { checkDuringTDZ } from 'entry';
+            export const tdzObserved = checkDuringTDZ();
+            export let counter = 1;
+            export let aVeryLongExportedBindingName = 10;
+            export function bump(delta) {
+                counter += delta;
+                aVeryLongExportedBindingName += delta * 2;
+                return counter;
+            }
+            """,
+            sourceName: "leaf.js",
+            importMeta: JSObject()
+        )
+        let middle = try context.parseModule(
+            """
+            export { counter, aVeryLongExportedBindingName, bump, tdzObserved } from 'leaf';
+            """,
+            sourceName: "middle.js",
+            importMeta: JSObject()
+        )
+        let entry = try context.parseModule(
+            """
+            import { counter, aVeryLongExportedBindingName, bump, tdzObserved } from 'middle';
+            import * as ns from 'middle';
+
+            export function checkDuringTDZ() {
+                let namedErr = 'none', longErr = 'none', typeofErr = 'none', nsErr = 'none';
+                try { void counter; } catch (e) { namedErr = e.name; }
+                try { void aVeryLongExportedBindingName; } catch (e) { longErr = e.name; }
+                try { void (typeof counter); } catch (e) { typeofErr = e.name; }
+                try { void ns.counter; } catch (e) { nsErr = e.name; }
+                return [namedErr, longErr, typeofErr, nsErr].join(',');
+            }
+
+            globalThis.readNamedLoop = () => {
+                let s = 0;
+                for (let i = 0; i < 200; i++) s += counter + aVeryLongExportedBindingName;
+                return s;
+            };
+            globalThis.readNamespaceLoop = (n = 200) => {
+                let s = 0;
+                for (let i = 0; i < n; i++) s += ns.counter + ns.aVeryLongExportedBindingName;
+                return s;
+            };
+            globalThis.readLiveAndBump = () => {
+                const before = [counter, aVeryLongExportedBindingName, ns.counter, ns.aVeryLongExportedBindingName, typeof counter];
+                bump(5);
+                const after = [counter, aVeryLongExportedBindingName, ns.counter, ns.aVeryLongExportedBindingName];
+                return before.join(',') + '|' + after.join(',');
+            };
+            globalThis.tdzResult = tdzObserved;
+            """,
+            sourceName: "entry.js",
+            importMeta: JSObject()
+        )
+        let graph = try context.makeModuleGraph(records: ["leaf": leaf, "middle": middle, "entry": entry]) {
+            $1
+        }
+        _ = try graph.evaluate("entry")
+
+        #expect(
+            try context.evaluate("tdzResult").description
+                == "ReferenceError,ReferenceError,ReferenceError,ReferenceError"
+        )
+        #expect(try context.evaluate("readNamedLoop()").description == "2200")
+        #expect(try context.evaluate("readNamespaceLoop()").description == "2200")
+        let smallNs = try context.cacheMisses(in: "readNamespaceLoop(1)")
+        let largeNs = try context.cacheMisses(in: "readNamespaceLoop(200)")
+        #expect(largeNs == smallNs)
+        #expect(
+            try context.evaluate("readLiveAndBump()").description
+                == "1,10,1,10,number|6,20,6,20"
+        )
+        #expect(try context.evaluate("readNamedLoop()").description == "5200")
+        #expect(try context.evaluate("readNamespaceLoop()").description == "5200")
+    }
 }

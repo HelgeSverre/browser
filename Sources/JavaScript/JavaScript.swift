@@ -801,11 +801,16 @@ public final class JSContext {
         value: @escaping (String) -> JSValue?
     ) {
         let interface = globalObject.prototype
-        let names = JSObject(prototype: interface?.prototype)
+        let hasHostInterface = interface != nil && interface !== interpreter.objectPrototype
+        let names = JSObject(prototype: hasHostInterface ? interface?.prototype : interface)
         interpreter.realm.add(names)
         interpreter.defineTag(names, "WindowProperties")
         names.defineLiveProperties(writable: true, keys: keys, value: value)
-        if let interface { interface.prototype = names } else { globalObject.prototype = names }
+        if hasHostInterface, let interface {
+            interface.prototype = names
+        } else {
+            globalObject.prototype = names
+        }
     }
 
     /// Gives a host array-like object the standard Array iterator. The iterator
