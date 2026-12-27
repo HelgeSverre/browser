@@ -2,6 +2,7 @@ import CSS
 import CoreGraphics
 import Foundation
 import Graphics
+import Platform
 
 extension Box {
     func cornerRadii(in size: CGSize, slice: InlineSlice = .whole) -> CornerRadii {
@@ -66,6 +67,7 @@ extension Box {
         if paintBorderImage(
             in: rect,
             slice: slice,
+            viewport: viewport,
             scale: scale,
             images: images,
             commands: &commands
@@ -102,18 +104,22 @@ extension Box {
         )
     }
 
-    /// CSS Backgrounds 3 §6: 9-slice `border-image` painting for raster images and CSS gradients.
-    /// Returns `false` when `border-image-source` is `none`, invalid, or unloaded so the caller
-    /// falls back to normal border painting.
+    /// CSS Backgrounds 3 §6 & CSS Images 4: 9-slice `border-image` painting for raster images,
+    /// CSS gradients, `image()`, `image-set()`, and `cross-fade()`. Returns `false` when
+    /// `border-image-source` is `none`, invalid, or unloaded so the caller falls back to normal
+    /// border painting.
     private func paintBorderImage(
         in rect: CGRect,
         slice: InlineSlice,
+        viewport: CGRect,
         scale: Double,
         images: [String: DecodedImage],
         commands: inout [DrawCommand]
     ) -> Bool {
         let rawSource = self["border-image-source"].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawSource.isEmpty, rawSource.lowercased() != "none" else { return false }
+        guard !rawSource.isEmpty, rawSource.caseInsensitiveCompare("none") != .orderedSame else {
+            return false
+        }
         let border = slice.edges(self.border)
         let borderWidths = (top: border.top, right: border.right, bottom: border.bottom, left: border.left)
         let outsetSpec = BorderImageOutset.parse(self["border-image-outset"]) ?? .initial
@@ -126,41 +132,16 @@ extension Box {
         )
         guard area.width > 0, area.height > 0 else { return false }
 
-        let resolvedLayer = resolveImageLayer(rawSource, box: self, images: images, scale: scale)
-        let source: BorderImageSource
-        func gradientSource(_ text: String) -> BorderImageSource? {
-            guard
-                let geometry = BackgroundGeometry(
-                    box: self,
-                    area: CGRect(origin: .zero, size: area.size),
-                    visible: CGRect(origin: .zero, size: area.size),
-                    intrinsic: nil,
-                    scale: scale,
-                    size: "100% 100%",
-                    positionX: "0%",
-                    positionY: "0%",
-                    repeatValue: "no-repeat"
-                ),
-                let gradient = Gradient(text.lowercased(), box: self, geometry: geometry)
-            else { return nil }
-            return .gradient(gradient, size: area.size)
-        }
-        switch resolvedLayer {
-        case .image(let decoded):
-            let bitmap =
-                decoded.rasterize != nil
-                ? decoded.bitmap(for: area.size, scale: scale)
-                : decoded.bitmap
-            let size = CGSize(width: bitmap.width, height: bitmap.height)
-            guard size.width > 0, size.height > 0 else { return false }
-            source = .raster(bitmap, size: size, sampling: imageSampling)
-        case .gradient(let gradientCSS):
-            guard let gradient = gradientSource(gradientCSS) else { return false }
-            source = gradient
-        case nil:
-            guard let gradient = gradientSource(rawSource) else { return false }
-            source = gradient
-        case .empty:
+        let stack = NativeStackLimit()
+        guard
+            let source = resolveBorderImageSource(
+                rawSource,
+                areaSize: area.size,
+                scale: scale,
+                images: images,
+                stack: stack
+            )
+        else {
             return false
         }
 
@@ -197,9 +178,11 @@ extension Box {
             dh: Double
         ) {
             guard sw > 0, sh > 0, dw > 0, dh > 0 else { return }
+            let dst = CGRect(x: dx, y: dy, width: dw, height: dh)
+            guard dst.intersects(viewport) else { return }
             source.draw(
                 from: CGRect(x: sx, y: sy, width: sw, height: sh),
-                into: CGRect(x: dx, y: dy, width: dw, height: dh),
+                into: dst,
                 commands: &commands
             )
         }
@@ -252,6 +235,7 @@ extension Box {
             into: CGRect(x: dstXs.1, y: dstYs.0, width: dstMidW, height: widths.top),
             horizontal: repeatSpec.horizontal,
             vertical: .stretch,
+            viewport: viewport,
             commands: &commands
         )
         source.drawEdge(
@@ -259,6 +243,7 @@ extension Box {
             into: CGRect(x: dstXs.1, y: dstYs.2, width: dstMidW, height: widths.bottom),
             horizontal: repeatSpec.horizontal,
             vertical: .stretch,
+            viewport: viewport,
             commands: &commands
         )
         source.drawEdge(
@@ -266,6 +251,7 @@ extension Box {
             into: CGRect(x: dstXs.0, y: dstYs.1, width: widths.left, height: dstMidH),
             horizontal: .stretch,
             vertical: repeatSpec.vertical,
+            viewport: viewport,
             commands: &commands
         )
         source.drawEdge(
@@ -273,6 +259,7 @@ extension Box {
             into: CGRect(x: dstXs.2, y: dstYs.1, width: widths.right, height: dstMidH),
             horizontal: .stretch,
             vertical: repeatSpec.vertical,
+            viewport: viewport,
             commands: &commands
         )
 
@@ -283,20 +270,152 @@ extension Box {
                 into: CGRect(x: dstXs.1, y: dstYs.1, width: dstMidW, height: dstMidH),
                 horizontal: repeatSpec.horizontal,
                 vertical: repeatSpec.vertical,
+                viewport: viewport,
                 commands: &commands
             )
         }
         return true
     }
+
+    private func resolveBorderImageSource(
+        _ raw: String,
+        areaSize: CGSize,
+        scale: Double,
+        images: [String: DecodedImage],
+        stack: NativeStackLimit
+    ) -> BorderImageSource? {
+        guard stack.hasSpace else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare("none") != .orderedSame else {
+            return nil
+        }
+
+        func rasterSource(_ decoded: DecodedImage) -> BorderImageSource? {
+            let bitmap =
+                decoded.rasterize != nil
+                ? decoded.bitmap(for: areaSize, scale: scale)
+                : decoded.bitmap
+            let size = CGSize(width: bitmap.width, height: bitmap.height)
+            guard size.width > 0, size.height > 0 else { return nil }
+            return .raster(bitmap, size: size, sampling: imageSampling)
+        }
+
+        func gradientSource(_ text: String) -> BorderImageSource? {
+            guard
+                let geometry = BackgroundGeometry(
+                    box: self,
+                    area: CGRect(origin: .zero, size: areaSize),
+                    visible: CGRect(origin: .zero, size: areaSize),
+                    intrinsic: nil,
+                    scale: scale,
+                    size: "100% 100%",
+                    positionX: "0%",
+                    positionY: "0%",
+                    repeatValue: "no-repeat"
+                ),
+                let gradient = Gradient(text.asciiLowercased, box: self, geometry: geometry)
+            else { return nil }
+            return .gradient(gradient, size: areaSize)
+        }
+
+        if let crossFade = CSSCrossFade.parse(trimmed) {
+            let weights = crossFade.normalizedWeights()
+            var resolvedItems: [(source: BorderImageSource, weight: Double)] = []
+            var allHaveIntrinsicSize = true
+            var weightedWidth = 0.0
+            var weightedHeight = 0.0
+            var totalWeight = 0.0
+            for (item, weight) in zip(crossFade.items, weights) where weight > 0 {
+                let itemSource: BorderImageSource?
+                if item.isColor {
+                    itemSource = parseColor(item.value, currentColor: color).map {
+                        .solidColor($0, size: areaSize)
+                    }
+                } else {
+                    itemSource = resolveBorderImageSource(
+                        item.value,
+                        areaSize: areaSize,
+                        scale: scale,
+                        images: images,
+                        stack: stack
+                    )
+                }
+                guard let itemSource else { continue }
+                resolvedItems.append((itemSource, weight))
+                if itemSource.hasIntrinsicSize {
+                    weightedWidth += Double(itemSource.size.width) * weight
+                    weightedHeight += Double(itemSource.size.height) * weight
+                    totalWeight += weight
+                } else {
+                    allHaveIntrinsicSize = false
+                }
+            }
+            guard !resolvedItems.isEmpty else { return nil }
+            let concreteSize: CGSize
+            if allHaveIntrinsicSize, totalWeight > 0 {
+                concreteSize = CGSize(
+                    width: weightedWidth / totalWeight,
+                    height: weightedHeight / totalWeight
+                )
+            } else {
+                concreteSize = areaSize
+            }
+            return .crossFade(
+                items: resolvedItems,
+                size: concreteSize,
+                hasIntrinsicSize: allHaveIntrinsicSize
+            )
+        }
+
+        if let imageFunction = CSSImageFunction.parse(trimmed) {
+            let resolved = resolveCSSImageFunction(imageFunction, box: self, images: images)
+            if let decoded = resolved.image {
+                return rasterSource(decoded)
+            }
+            if let fillColor = resolved.color {
+                return .solidColor(fillColor, size: areaSize)
+            }
+            return nil
+        }
+
+        switch resolveImageLayer(trimmed, box: self, images: images, scale: scale) {
+        case .image(let decoded):
+            return rasterSource(decoded)
+        case .gradient(let gradientCSS):
+            return gradientSource(gradientCSS)
+        case nil:
+            return gradientSource(trimmed)
+        case .empty:
+            return nil
+        }
+    }
 }
 
-private enum BorderImageSource {
+private indirect enum BorderImageSource {
     case raster(CGImage, size: CGSize, sampling: BitmapSampling)
+    case solidColor(Color, size: CGSize)
     case gradient(Gradient, size: CGSize)
+    case crossFade(
+        items: [(source: BorderImageSource, weight: Double)],
+        size: CGSize,
+        hasIntrinsicSize: Bool
+    )
 
     var size: CGSize {
         switch self {
-        case .raster(_, let size, _), .gradient(_, let size): return size
+        case .raster(_, let size, _),
+            .solidColor(_, let size),
+            .gradient(_, let size),
+            .crossFade(_, let size, _):
+            return size
+        }
+    }
+
+    var hasIntrinsicSize: Bool {
+        switch self {
+        case .raster: return true
+        case .solidColor, .gradient: return false
+        case .crossFade(_, _, let intrinsic): return intrinsic
         }
     }
 
@@ -306,6 +425,9 @@ private enum BorderImageSource {
         case .raster(let image, _, let sampling):
             guard let cropped = crop(image, to: src) else { return }
             commands.append(.image(cropped, dst, sampling: sampling))
+        case .solidColor(let color, _):
+            guard color.w > 0 else { return }
+            commands.append(.fill(dst, color, radius: 0))
         case .gradient(let gradient, let fullSize):
             let sx = dst.width / src.width
             let sy = dst.height / src.height
@@ -322,6 +444,29 @@ private enum BorderImageSource {
                 )
             )
             commands.append(.restore)
+        case .crossFade(let items, let fullSize, _):
+            guard fullSize.width > 0, fullSize.height > 0 else { return }
+            var combined: [DrawCommand] = []
+            for (child, weight) in items where weight > 0 {
+                let childSize = child.size
+                guard childSize.width > 0, childSize.height > 0 else { continue }
+                let childSrc = CGRect(
+                    x: src.minX * (childSize.width / fullSize.width),
+                    y: src.minY * (childSize.height / fullSize.height),
+                    width: src.width * (childSize.width / fullSize.width),
+                    height: src.height * (childSize.height / fullSize.height)
+                )
+                var itemCommands: [DrawCommand] = []
+                child.draw(from: childSrc, into: dst, commands: &itemCommands)
+                guard !itemCommands.isEmpty else { continue }
+                var effects = GroupEffects(opacity: min(1, weight))
+                effects.blendMode = .plusLighter
+                itemCommands.isolate(effects, from: 0)
+                combined.append(contentsOf: itemCommands)
+            }
+            guard !combined.isEmpty else { return }
+            combined.isolate(GroupEffects(opacity: 1), from: 0)
+            commands.append(contentsOf: combined)
         }
     }
 
@@ -330,9 +475,12 @@ private enum BorderImageSource {
         into dst: CGRect,
         horizontal: BorderImageRepeat.Mode,
         vertical: BorderImageRepeat.Mode,
+        viewport: CGRect,
         commands: inout [DrawCommand]
     ) {
-        guard src.width > 0, src.height > 0, dst.width > 0, dst.height > 0 else { return }
+        guard src.width > 0, src.height > 0, dst.width > 0, dst.height > 0, dst.intersects(viewport) else {
+            return
+        }
         if horizontal == .stretch && vertical == .stretch {
             draw(from: src, into: dst, commands: &commands)
             return
@@ -387,17 +535,21 @@ private enum BorderImageSource {
             return
         }
 
-        // Gradient fallback: emit each tile slot directly inside the edge clip.
-        let maxTilesPerAxis = 256
-        guard xLayout.count <= maxTilesPerAxis, yLayout.count <= maxTilesPerAxis else {
-            draw(from: src, into: dst, commands: &commands)
-            return
-        }
+        // Non-raster sources (gradient, solid-color image(), cross-fade()): cull tiles to
+        // `dst.intersection(viewport)` so unbounded edges only emit visible tiles.
+        let visible = dst.intersection(viewport)
+        guard !visible.isNull, visible.width > 0, visible.height > 0 else { return }
+        let cols = xLayout.visibleRange(min: Double(visible.minX), max: Double(visible.maxX))
+        let rows = yLayout.visibleRange(min: Double(visible.minY), max: Double(visible.maxY))
+        guard !cols.isEmpty, !rows.isEmpty else { return }
+
         commands.append(.clip(dst, radii: .zero))
-        for row in 0..<yLayout.count {
-            let y = yLayout.origin + Double(row) * (yLayout.tileSize + yLayout.gap)
-            for col in 0..<xLayout.count {
-                let x = xLayout.origin + Double(col) * (xLayout.tileSize + xLayout.gap)
+        let xStep = xLayout.tileSize + xLayout.gap
+        let yStep = yLayout.tileSize + yLayout.gap
+        for row in rows {
+            let y = yLayout.origin + Double(row) * yStep
+            for col in cols {
+                let x = xLayout.origin + Double(col) * xStep
                 draw(
                     from: src,
                     into: CGRect(x: x, y: y, width: xLayout.tileSize, height: yLayout.tileSize),
@@ -421,6 +573,17 @@ private enum BorderImageSource {
         let count: Int
         var span: Double {
             count <= 0 ? 0 : Double(count) * tileSize + Double(max(0, count - 1)) * gap
+        }
+
+        func visibleRange(min visMin: Double, max visMax: Double) -> Range<Int> {
+            let step = tileSize + gap
+            guard count > 0, tileSize > 0, step > 0, visMax > visMin else { return 0..<0 }
+            let rawStart = floor((visMin - origin - tileSize) / step) + 1
+            let rawEnd = ceil((visMax - origin) / step)
+            guard rawStart.isFinite, rawEnd.isFinite else { return 0..<0 }
+            let start = Int(Swift.max(0, Swift.min(Double(count), rawStart)))
+            let end = Int(Swift.max(0, Swift.min(Double(count), rawEnd)))
+            return start < end ? start..<end : 0..<0
         }
     }
 
