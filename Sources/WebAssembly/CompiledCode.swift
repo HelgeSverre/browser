@@ -68,6 +68,9 @@ enum CompiledOpcode: UInt16 {
     case branchIf
     case branchTable
     case branchNull
+    case tryTable
+    case throwTag
+    case throwRef
     case call
     case returnCall
     case callIndirect
@@ -95,6 +98,7 @@ enum CompiledOpcode: UInt16 {
     case gcBranch
     case vector
     case vectorMemory
+    case atomic
     case saturatingConversion
     case wideArithmetic
     case memorySize
@@ -266,6 +270,19 @@ enum CompiledOpcode: UInt16 {
     case i64Extend32S
 }
 
+struct CompiledCatchClause: Sendable, BitwiseCopyable {
+    let kind: UInt8
+    let tag: UInt32
+    let labelDepth: UInt32
+}
+
+struct CompiledTryTable: Sendable {
+    let parameters: UInt32
+    let results: UInt32
+    let end: UInt32
+    let catches: [CompiledCatchClause]
+}
+
 /// Immutable compiled representation owned per validated guest function.
 /// The instruction buffer is pointer-stable across calls and freed in `deinit`.
 final class CompiledFunction: @unchecked Sendable {
@@ -278,6 +295,7 @@ final class CompiledFunction: @unchecked Sendable {
     let maxOperandDepth: Int
     let maxLabelDepth: Int
     let branchTables: [[UInt32]]
+    let tryTables: [CompiledTryTable]
     let gcOps: [GCOperation]
     let vectorOps: [VectorInstruction]
     let constants: [WebAssemblyConstantExpression]
@@ -292,6 +310,7 @@ final class CompiledFunction: @unchecked Sendable {
         maxLabelDepth: Int
     ) {
         var branchTables: [[UInt32]] = []
+        var tryTables: [CompiledTryTable] = []
         var gcOps: [GCOperation] = []
         var vectorOps: [VectorInstruction] = []
         var constants: [WebAssemblyConstantExpression] = []
@@ -347,6 +366,27 @@ final class CompiledFunction: @unchecked Sendable {
                 compiled = CompiledInstruction(.branchTable, a: index, b: UInt64(fallback))
             case .branchNull(let depth, let whenNull):
                 compiled = CompiledInstruction(.branchNull, aux: whenNull ? 1 : 0, a: depth)
+            case .tryTable(let parameters, let results, let end, let catches):
+                let index = UInt32(tryTables.count)
+                tryTables.append(
+                    CompiledTryTable(
+                        parameters: parameters,
+                        results: results,
+                        end: end,
+                        catches: catches.map {
+                            CompiledCatchClause(
+                                kind: $0.kind.rawValue,
+                                tag: $0.tag,
+                                labelDepth: $0.labelDepth
+                            )
+                        }
+                    )
+                )
+                compiled = CompiledInstruction(.tryTable, a: index)
+            case .throwTag(let tag):
+                compiled = CompiledInstruction(.throwTag, a: tag)
+            case .throwRef:
+                compiled = CompiledInstruction(.throwRef)
             case .call(let index, let tail):
                 compiled = CompiledInstruction(tail ? .returnCall : .call, a: index)
             case .callIndirect(let type, let table, let tail):
@@ -419,6 +459,8 @@ final class CompiledFunction: @unchecked Sendable {
             case .memorySize(let memory):
                 let wide: UInt16 = memories[Int(memory)].limits.uses64BitAddresses ? 1 : 0
                 compiled = CompiledInstruction(.memorySize, aux: wide, a: memory)
+            case .atomic(let op, let offset, let memory):
+                compiled = CompiledInstruction(.atomic, aux: UInt16(op), a: memory, b: offset)
             case let other:
                 let index = UInt32(coldInstructions.count)
                 coldInstructions.append(other)
@@ -449,6 +491,7 @@ final class CompiledFunction: @unchecked Sendable {
         self.maxOperandDepth = maxOperandDepth
         self.maxLabelDepth = maxLabelDepth
         self.branchTables = branchTables
+        self.tryTables = tryTables
         self.gcOps = gcOps
         self.vectorOps = vectorOps
         self.constants = constants

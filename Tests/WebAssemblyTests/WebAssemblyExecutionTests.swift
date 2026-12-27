@@ -701,6 +701,121 @@ struct WebAssemblyExecutionTests {
         #expect(secondError as? WebAssemblyTrap == .fuelExhausted)
     }
 
+    @Test(
+        "try_table catches thrown payloads, rethrows via throw_ref, preserves tag identity, and traps uncaught"
+    )
+    func exceptionHandlingExecution() throws {
+        // Types: 0: ()->i32, 1: (i32)->(), 2: ()->(), 3: (i32,i64)->()
+        // Tags: 0: type 1 (i32), 1: type 1 (i32, distinct identity), 2: type 3 (i32,i64)
+        let types: [UInt8] = [
+            5,
+            0x60, 0, 1, 0x7f,
+            0x60, 1, 0x7f, 0,
+            0x60, 0, 0,
+            0x60, 2, 0x7f, 0x7e, 0,
+            0x60, 0, 3, 0x7f, 0x7e, 0x69,
+        ]
+        let tags: [UInt8] = [3, 0, 1, 0, 1, 0, 3]
+        // func 0: helper that throws tag 0 with 42
+        let helperBody: [UInt8] = [0, 0x41, 42, 0x08, 0, 0x0b]
+        // func 1: catch tag 0 across call directly into function return label (depth 0)
+        let catchReturnBody: [UInt8] = [
+            0,
+            0x1f, 0x40, 1, 0x00, 0, 0,  // try_table () (catch 0 0 -> returns i32)
+            0x10, 0,  // call helper (throws tag 0 with 42)
+            0x0b,
+            0x41, 99,
+            0x0b,
+        ]
+        // func 2: catch_ref tag 2 (i32, i64) -> rethrow via exnref -> outer catch_all_ref -> catch 2
+        let rethrowBody: [UInt8] = [
+            1, 1, 0x69,  // 1 local of exnref
+            0x02, 0x7f,  // outer block (result i32)
+            0x1f, 0x40, 1, 0x00, 0, 0,  // outer try_table (catch 0 0)
+            0x02, 0x69,  // inner block (result exnref)
+            0x1f, 0x40, 1, 0x03, 0,  // inner try_table (catch_all_ref 0)
+            0x41, 21, 0x08, 0,  // throw 0 with 21
+            0x0b,  // end inner try_table
+            0x00,  // unreachable
+            0x0b,  // end inner block
+            0x21, 0,  // local.set 0
+            0x20, 0, 0x0a,  // local.get 0; throw_ref
+            0x0b,  // end outer try_table
+            0x41, 0,  // normal path
+            0x0b,  // end outer block
+            0x0b,  // end func
+        ]
+        // func 3: distinct tag identity (tag 1 must NOT match catch for tag 0; catch_all catches it)
+        let tagIdentityBody: [UInt8] = [
+            0,
+            0x02, 0x40,  // block () for catch_all
+            0x02, 0x7f,  // block (result i32) for catch 0
+            0x1f, 0x40, 2, 0x00, 0, 0, 0x02, 1,  // (catch 0 0) (catch_all 1)
+            0x41, 5, 0x08, 1,  // throw tag 1
+            0x0b,
+            0x41, 1, 0x0b,  // normal return 1
+            0x0f,  // catch 0 returned i32 -> return
+            0x0b,
+            0x41, 0xcd, 0x00,  // catch_all landed here (77 in signed LEB128)
+            0x0b,
+        ]
+        // func 4: uncaught exception traps with WebAssemblyTrap.unhandledException
+        let uncaughtBody: [UInt8] = [0, 0x10, 0, 0x41, 0, 0x0b]
+        // func 5: throw_ref on null traps with WebAssemblyTrap.nullReference
+        let throwNullBody: [UInt8] = [0, 0xd0, 0x69, 0x0a, 0x41, 0, 0x0b]
+        // func 6: catch_ref on multi-value tag 2 (i32, i64) returns i32 + i64.to_i32 + (exn != null ? 1 : 0)
+        // type 4: () -> (i32, i64, exnref)
+        let catchRefBody: [UInt8] = [
+            1, 1, 0x7f,  // 1 local of i32
+            0x02, 4,  // block (type 4: () -> (i32, i64, exnref))
+            0x1f, 0x40, 1, 0x01, 2, 0,  // try_table (catch_ref 2 0)
+            0x41, 10, 0x42, 30, 0x08, 2,  // throw tag 2 with (10, 30)
+            0x0b,
+            0x00,
+            0x0b,
+            0xd1, 0x45, 0x21, 0,  // ref.is_null; i32.eqz; local.set 0
+            0xa7,  // i32.wrap_i64
+            0x6a,  // i32.add
+            0x20, 0, 0x6a,  // local.get 0; i32.add
+            0x0b,
+        ]
+
+        let exports: [UInt8] = [
+            6,
+            1, 97, 0, 1,  // "a": catchReturn
+            1, 98, 0, 2,  // "b": rethrow
+            1, 99, 0, 3,  // "c": tagIdentity
+            1, 100, 0, 4,  // "d": uncaught
+            1, 101, 0, 5,  // "e": throwNull
+            1, 102, 0, 6,  // "f": catchRef
+        ]
+        let module = try wasmTestModule([
+            (1, types),
+            (3, [7, 2, 0, 0, 0, 0, 0, 0]),
+            (13, tags),
+            (7, exports),
+            (
+                10,
+                wasmCode([
+                    helperBody, catchReturnBody, rethrowBody, tagIdentityBody, uncaughtBody, throwNullBody,
+                    catchRefBody,
+                ])
+            ),
+        ])
+        let instance = try WebAssemblyInstance(module: module)
+        #expect(try instance.call("a") == [.i32(42)])
+        #expect(try instance.call("b") == [.i32(21)])
+        #expect(try instance.call("c") == [.i32(77)])
+        #expect(throws: WebAssemblyTrap.unhandledException) { try instance.call("d") }
+        #expect(throws: WebAssemblyTrap.nullReference) { try instance.call("e") }
+        #expect(try instance.call("f") == [.i32(41)])
+        // Null exnref stays distinct from anyref.
+        #expect(WebAssemblyValue.null(.exception, types: []) == .exception(nil))
+        #expect(WebAssemblyValue.exception(nil).matches(.nullable(.exception), in: []))
+        #expect(!WebAssemblyValue.exception(nil).matches(.nullable(.any), in: []))
+        #expect(!WebAssemblyValue.gc(nil).matches(.nullable(.exception), in: []))
+    }
+
     private func function(signature: [UInt8] = [0x60, 0, 0], body: [UInt8]) throws
         -> WebAssemblyValidatedModule
     {

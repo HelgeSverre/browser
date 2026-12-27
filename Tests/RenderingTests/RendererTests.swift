@@ -3091,4 +3091,90 @@ final class RendererTests: XCTestCase {
             XCTAssertLessThanOrEqual(maxDiff, 1, firstDiff)
         }
     }
+
+    func testObjectViewBoxCroppingAndObjectFitInteraction() throws {
+        // 40x40 quadrant image: TL=red, TR=green, BL=blue, BR=yellow.
+        let red: [UInt8] = [255, 0, 0, 255]
+        let green: [UInt8] = [0, 255, 0, 255]
+        let blue: [UInt8] = [0, 0, 255, 255]
+        let yellow: [UInt8] = [255, 255, 0, 255]
+        let white: [UInt8] = [255, 255, 255, 255]
+        var pixels: [UInt8] = []
+        pixels.reserveCapacity(40 * 40 * 4)
+        for y in 0..<40 {
+            for x in 0..<40 {
+                let c: [UInt8] = y < 20 ? (x < 20 ? red : green) : (x < 20 ? blue : yellow)
+                pixels.append(contentsOf: c)
+            }
+        }
+        let quad = try rgbaImage(width: 40, height: 40, pixels: pixels)
+        let html = """
+            <img id="inset" src="q.png">
+            <img id="rect" src="q.png">
+            <img id="xywh" src="q.png">
+            <img id="contain" src="q.png">
+            <img id="outset" src="q.png">
+            <img id="outsetxywh" src="q.png">
+            <img id="empty" src="q.png">
+            <img id="none" src="q.png">
+            <img id="bad" src="q.png">
+            """
+        let css = """
+            body { margin: 0; background: white; }
+            img { position: absolute; top: 0; width: 40px; height: 40px; image-rendering: pixelated; }
+            #inset { left: 0; object-view-box: inset(0% 50% 50% 0%); }
+            #rect { left: 40px; object-view-box: rect(0px auto auto 20px); }
+            #xywh { left: 80px; object-view-box: xywh(20px 20px 20px 20px); }
+            #contain { left: 120px; object-fit: contain; object-view-box: xywh(0px 0px 40px 20px); }
+            #outset { left: 0; top: 40px; object-view-box: inset(-20px); }
+            #outsetxywh { left: 40px; top: 40px; object-view-box: xywh(-20px -20px 80px 80px); }
+            #empty { left: 80px; top: 40px; object-view-box: inset(60%); }
+            #none { left: 120px; top: 40px; object-view-box: none; }
+            #bad { left: 160px; top: 40px; object-view-box: inset(0px round 4px); }
+            """
+        let document = HTMLParser.parse(html)
+        let list = LayoutEngine(
+            document,
+            css: css,
+            viewport: CGSize(width: 200, height: 80),
+            images: ["q.png": quad],
+            fonts: [:],
+            scale: 1
+        ).paint(scroll: 0).displayList
+
+        func verify(_ img: CGImage) {
+            // inset(0% 50% 50% 0%) fills box with top-left red quadrant.
+            XCTAssertEqual(pixel(img, x: 20, y: 20), red)
+            // rect(0px auto auto 20px) shows right half: TR=green, BR=yellow.
+            XCTAssertEqual(pixel(img, x: 60, y: 10), green)
+            XCTAssertEqual(pixel(img, x: 60, y: 30), yellow)
+            // xywh(20px 20px 20px 20px) fills box with bottom-right yellow quadrant.
+            XCTAssertEqual(pixel(img, x: 100, y: 20), yellow)
+            // object-fit: contain with 40x20 top-half view-box centers 40x20 strip at y=[10..30).
+            XCTAssertEqual(pixel(img, x: 130, y: 5), white)
+            XCTAssertEqual(pixel(img, x: 130, y: 20), red)
+            XCTAssertEqual(pixel(img, x: 150, y: 20), green)
+            XCTAssertEqual(pixel(img, x: 130, y: 35), white)
+            // inset(-20px) outsets to 80x80 view-box -> centered 20x20 image with 10px white margin.
+            XCTAssertEqual(pixel(img, x: 5, y: 60), white)
+            XCTAssertEqual(pixel(img, x: 15, y: 55), red)
+            XCTAssertEqual(pixel(img, x: 25, y: 65), yellow)
+            XCTAssertEqual(pixel(img, x: 35, y: 60), white)
+            // xywh(-20px -20px 80px 80px) matches inset(-20px).
+            XCTAssertEqual(pixel(img, x: 45, y: 60), white)
+            XCTAssertEqual(pixel(img, x: 55, y: 55), red)
+            XCTAssertEqual(pixel(img, x: 65, y: 65), yellow)
+            // inset(60%) produces an empty view-box -> paints nothing (white background).
+            XCTAssertEqual(pixel(img, x: 100, y: 60), white)
+            // none and invalid round() fall back to full natural image.
+            XCTAssertEqual(pixel(img, x: 130, y: 50), red)
+            XCTAssertEqual(pixel(img, x: 150, y: 70), yellow)
+            XCTAssertEqual(pixel(img, x: 170, y: 50), red)
+            XCTAssertEqual(pixel(img, x: 190, y: 70), yellow)
+        }
+
+        verify(try SoftwareRenderer.render(list, scale: 1))
+        try requireMetal()
+        verify(try MetalRenderer().render(list, scale: 1))
+    }
 }

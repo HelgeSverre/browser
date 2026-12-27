@@ -465,12 +465,15 @@ public final class Node: DOMEventTarget {
         self["href"] ?? attributeList[QualifiedName("href", namespace: QualifiedName.xlink)]
     }
 
-    /// The image that an SVG `image` element shows.
+    /// The image that an SVG `image` element shows, or that a `feImage` element names by
+    /// something other than a fragment of the document.
     package var svgImageSource: String? {
-        guard namespace == .svg, tag == "image", let source = svgReference, !source.isEmpty else {
-            return nil
+        guard namespace == .svg, let source = svgReference, !source.isEmpty else { return nil }
+        switch tag {
+        case "image": return source
+        case "feImage", "feimage": return source.hasPrefix("#") ? nil : source
+        default: return nil
         }
-        return source
     }
 
     // Network-backed objects resolve their representation from the response.

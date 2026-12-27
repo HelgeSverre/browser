@@ -28,7 +28,7 @@ final class BrowserTab: Hashable {
     let id: TabID
     let viewport: Viewport
     weak var host: (any TabHost)?
-    private let session: BrowserSession
+    let session: BrowserSession
     private let profile: UserProfile
     /// Answers every permission question a page in this tab asks.
     let permissions: TabPermissions
@@ -155,6 +155,8 @@ final class BrowserTab: Hashable {
     private(set) var folder: FileFolderState? {
         didSet { if folder != oldValue { host?.tab(self, changed: .page) } }
     }
+    let folderSearch = FileSearchController()
+    private(set) var folderGeneration: UInt64 = 0
 
     /// The console of the document shown. Nil for a page the shell draws and until a console exists.
     var console: ConsoleFeed? {
@@ -265,6 +267,7 @@ final class BrowserTab: Hashable {
     }
 
     private func stopDocument() {
+        folderSearch.cancelAndClear()
         loading?.cancel()
         loading = nil
         dismissPreview()
@@ -425,6 +428,7 @@ final class BrowserTab: Hashable {
         if let entry = history.next { visit(entry) }
     }
     func reload() {
+        folderSearch.cancelAndClear()
         if canReload, let entry = history.current { visit(entry, action: .userReload) }
     }
 
@@ -560,6 +564,11 @@ final class BrowserTab: Hashable {
     }
 
     var downloadFolder: URL { downloads.folder(for: profile) }
+
+    @discardableResult
+    func queueTransfer(_ transfer: ManagedFileTransfer) -> UUID {
+        downloads.add(transfer)
+    }
 
     /// The response was a file, so the page shown before it stays.
     private func finishNavigation(as download: Download, id navigationID: String? = nil) {
@@ -732,6 +741,8 @@ final class BrowserTab: Hashable {
         requested: String? = nil,
         focusPage: Bool = true
     ) {
+        folderSearch.cancelAndClear()
+        folderGeneration &+= 1
         isFullscreen = false
         loading = nil
         dismissPreview()
@@ -916,9 +927,35 @@ final class BrowserTab: Hashable {
         try? await session.fileServerReadLink(for: url)
     }
 
+    /// Starts a cancellable recursive search rooted at `url` (local POSIX or pooled remote BFS).
+    func startFolderSearch(in url: URL, query: String) -> AsyncStream<FileSearchEvent> {
+        if url.isFileURL {
+            return LocalFileSearch.search(in: url, query: query)
+        }
+        let session = self.session
+        return FileServerSearch.search(in: url, query: query) { dirURL in
+            try await session.listFileServerEntries(at: dirURL).listing
+        }
+    }
+
     func refreshLocalFolderInPlace(_ url: URL) async -> FileListing? {
-        await Task.detached(priority: .utility) {
-            try? LocalFileListing.readDirectory(at: url)
-        }.value
+        if url.isFileURL {
+            return await Task.detached(priority: .utility) {
+                try? LocalFileListing.readDirectory(at: url)
+            }.value
+        }
+        guard let (_, listing) = try? await session.listFileServerDirectory(at: url) else {
+            return nil
+        }
+        return listing
+    }
+
+    func fileServerRefusals(for url: URL) async -> [FileAction: String] {
+        guard !url.isFileURL else { return [:] }
+        return await session.fileServerRefusals(for: url)
+    }
+
+    func makeFileServerMutationBackend() -> FileServerMutations {
+        session.makeFileServerMutations()
     }
 }

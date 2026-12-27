@@ -56,6 +56,75 @@ import Web
         )
     }
 
+    @Test func counterStyleRuleExposesDescriptorsCSSOMTextAndMutation() async throws {
+        let results = try await run(
+            """
+            <style>
+              @counter-style boxed {
+                system: cyclic;
+                symbols: "A" "B";
+                negative: "(" ")";
+                prefix: "[";
+                suffix: "] ";
+                range: 1 10;
+                pad: 2 "0";
+                speak-as: numbers;
+                fallback: lower-alpha;
+              }
+            </style>
+            <script>
+              const sheet = document.styleSheets[0];
+              const rule = sheet.cssRules[0];
+              const initial = [
+                rule instanceof CSSCounterStyleRule,
+                rule.constructor.name,
+                rule.type,
+                rule.name,
+                rule.system,
+                rule.symbols,
+                rule.additiveSymbols,
+                rule.negative,
+                rule.prefix,
+                rule.suffix,
+                rule.range,
+                rule.pad,
+                rule.speakAs,
+                rule.fallback,
+                rule.cssText,
+              ].join(",");
+
+              // Valid setters update descriptors and cssText; invalid setters are ignored.
+              rule.name = "renamed";
+              rule.name = "none";
+              rule.prefix = '"<"';
+              rule.suffix = '"> "';
+              rule.pad = "invalid";
+              rule.range = "10 1";
+              rule.speakAs = "words";
+              const updated = [rule.name, rule.prefix, rule.suffix, rule.pad, rule.range, rule.speakAs].join(",");
+
+              // insertRule and deleteRule work with @counter-style.
+              const idx = sheet.insertRule('@counter-style add { system: additive; additive-symbols: 10 X, 1 I; }', 1);
+              const inserted = sheet.cssRules[idx];
+              const insertedInfo = [inserted instanceof CSSCounterStyleRule, inserted.name, inserted.additiveSymbols].join("~");
+              const countBefore = sheet.cssRules.length;
+              sheet.deleteRule(idx);
+              const countAfter = sheet.cssRules.length;
+
+              document.title = [initial, updated, insertedInfo, countBefore + "->" + countAfter].join(" | ");
+            </script>
+            """
+        )
+        #expect(
+            results == [
+                #"true,CSSCounterStyleRule,0,boxed,cyclic,"A" "B",,"(" ")","[","] ",1 10,2 "0",numbers,lower-alpha,@counter-style boxed { system: cyclic; symbols: "A" "B"; negative: "(" ")"; prefix: "["; suffix: "] "; range: 1 10; pad: 2 "0"; speak-as: numbers; fallback: lower-alpha; }"#,
+                #"renamed,"<","> ",2 "0",1 10,words"#,
+                "true~add~10 X, 1 I",
+                "2->1",
+            ]
+        )
+    }
+
     @Test func editingAGroupRuleReachesTheCascade() async throws {
         let results = try await run(
             """
@@ -407,6 +476,128 @@ import Web
                 "Alpha, \"Beta Sans\", \"serif\"", "Gamma, \"Delta Sans\"",
                 "@font-feature-values Gamma, \"Delta Sans\" { @stylistic { alt: 5; } @historical-forms { hist: 2; } @styleset { setA: 10 11; setB: 1 2 3 4; } @character-variant { cv1: 12 13; cv2: 5 6; } @swash { curl: 7; } }",
                 "@font-feature-values EmptyFont { }",
+            ]
+        )
+    }
+
+    @Test func positionTryRuleAndDescriptorsExposeCSSOMAndFilterDeclarations() async throws {
+        let results = try await run(
+            """
+            <style>
+              @position-try --flip {
+                top: 10px;
+                color: red;
+                left: 20px !important;
+                margin: 4px 8px;
+                position-area: bottom span-right;
+                position-anchor: --card;
+                --custom: 1px;
+              }
+              @position-try --empty { }
+              div { color: green; }
+            </style>
+            <script>
+              const catches = (fn) => {
+                try { fn(); return "none"; } catch (e) { return e.name; }
+              };
+              const sheet = document.styleSheets[0];
+              const rule = sheet.cssRules[0];
+              const emptyRule = sheet.cssRules[1];
+              const styleRule = sheet.cssRules[2];
+              const desc = rule.style;
+
+              const initial = [
+                sheet.cssRules.length,
+                rule instanceof CSSPositionTryRule,
+                rule instanceof CSSRule,
+                rule.type,
+                rule.name,
+                desc instanceof CSSPositionTryDescriptors,
+                desc instanceof CSSStyleDeclaration,
+                rule.style === desc,
+                desc.top,
+                desc.margin,
+                desc.positionArea,
+                desc.positionAnchor,
+                desc.getPropertyValue("color"),
+                desc.getPropertyValue("left"),
+                desc.getPropertyValue("--custom"),
+                emptyRule.cssText,
+              ];
+
+              // Disallowed properties and !important are ignored.
+              desc.setProperty("top", "30px", "important");
+              desc.setProperty("color", "blue");
+              desc.setProperty("--foo", "2px");
+              desc.color = "purple";
+              const afterRejected = [
+                desc.top,
+                desc.getPropertyPriority("top"),
+                desc.getPropertyValue("color"),
+                desc.getPropertyValue("--foo"),
+              ];
+
+              // Allowed mutations, PutForwards=cssText, and removeProperty.
+              desc.top = "24px";
+              desc.inlineSize = "120px";
+              const afterSet = [desc.top, desc.inlineSize, desc.removeProperty("margin"), desc.margin];
+
+              rule.style = "bottom: 6px; color: red; right: 5px !important; place-self: center start;";
+              const afterForward = [
+                rule.style === desc,
+                desc.bottom,
+                desc.alignSelf,
+                desc.justifySelf,
+                desc.getPropertyValue("color"),
+                desc.getPropertyValue("right"),
+                rule.cssText,
+              ];
+
+              // insertRule / deleteRule and invalid syntax checks.
+              const insertedIndex = sheet.insertRule("@position-try --added { left: 12px; color: red; }", 1);
+              const added = sheet.cssRules[1];
+              const insertedInfo = [
+                insertedIndex,
+                added instanceof CSSPositionTryRule,
+                added.name,
+                added.cssText,
+              ];
+              sheet.deleteRule(1);
+              const afterDeleteCount = sheet.cssRules.length;
+
+              const errors = [
+                catches(() => new CSSPositionTryRule()),
+                catches(() => new CSSPositionTryDescriptors()),
+                catches(() => Object.getOwnPropertyDescriptor(CSSPositionTryRule.prototype, "name").get.call(styleRule)),
+                catches(() => Object.getOwnPropertyDescriptor(CSSPositionTryDescriptors.prototype, "positionArea").get.call(styleRule.style)),
+                catches(() => sheet.insertRule("@position-try bad { top: 1px; }", 0)),
+                catches(() => styleRule.insertRule("@position-try --nested { top: 1px; }", 0)),
+              ];
+
+              document.title = [
+                ...initial,
+                ...afterRejected,
+                ...afterSet,
+                ...afterForward,
+                ...insertedInfo,
+                afterDeleteCount,
+                ...errors,
+              ].map((v) => (v === "" ? "<empty>" : String(v))).join(" | ");
+            </script>
+            """
+        )
+        #expect(
+            results == [
+                "3", "true", "true", "0", "--flip", "true", "true", "true",
+                "10px", "4px 8px", "bottom span-right", "--card", "<empty>", "<empty>", "<empty>",
+                "@position-try --empty { }",
+                "10px", "<empty>", "<empty>", "<empty>",
+                "24px", "120px", "4px 8px", "<empty>",
+                "true", "6px", "center", "start", "<empty>", "<empty>",
+                "@position-try --flip { bottom: 6px; place-self: center start; }",
+                "1", "true", "--added", "@position-try --added { left: 12px; }",
+                "3",
+                "TypeError", "TypeError", "TypeError", "TypeError", "SyntaxError", "SyntaxError",
             ]
         )
     }

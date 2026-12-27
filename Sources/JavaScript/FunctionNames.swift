@@ -34,6 +34,16 @@ final class JSFunctionNames {
     /// other code can get it.
     fileprivate(set) var exposesArguments = false
 
+    fileprivate init() {}
+
+    /// What the parser knows of a function that has no tree yet.
+    init(free: Set<JSString>, isOpen: Bool, callsSuper: Bool = false, assigned: Set<JSString> = []) {
+        self.free = free
+        self.isOpen = isOpen
+        self.callsSuper = callsSuper
+        self.assigned = assigned
+    }
+
     /// The analysis of `node`, or nil when its nesting exhausts the native stack.
     static func names(of node: JSFunctionNode, stackLimit: NativeStackLimit) -> JSFunctionNames? {
         if let names = node.names { return names }

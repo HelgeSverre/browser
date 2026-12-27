@@ -78,7 +78,7 @@ extension StyleSheet {
     private static let supportedAtRules: Set<String> = [
         "@import", "@namespace", "@layer", "@media", "@container", "@supports",
         "@scope", "@starting-style", "@font-face", "@keyframes", "@-webkit-keyframes", "@property",
-        "@counter-style",
+        "@counter-style", "@position-try",
     ]
 
     /// Parses a single `<ident-token>` inside `@supports` functions like `font-format()` / `font-tech()`.

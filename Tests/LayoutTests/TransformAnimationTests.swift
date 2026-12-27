@@ -871,4 +871,108 @@ struct TransformAnimationTests {
         #expect(zeroPoint.x.isFinite && zeroPoint.y.isFinite)
         #expect(approx(zeroPoint, CGPoint(x: 80, y: 60)))
     }
+
+    @Test func offsetDistanceAndRotateKeyframeAnimationSamplesSmoothly() throws {
+        let start = ContinuousClock.now
+        let mid = start.advanced(by: .milliseconds(500))
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let document = HTMLParser.parse("<div id='mover'></div>")
+        let sheet = LayoutEngine.styleSheet(
+            css: """
+                body { margin: 0 }
+                @keyframes slidePath {
+                  from { offset-distance: 0%; offset-rotate: 0deg; }
+                  to { offset-distance: 100%; offset-rotate: 90deg; }
+                }
+                #mover {
+                  position: absolute; width: 10px; height: 10px;
+                  offset-path: path("M 0 0 L 100 0");
+                  offset-anchor: 0px 0px;
+                  animation: slidePath 1s linear forwards;
+                }
+                """,
+            scriptingEnabled: false,
+            viewportWidth: 200
+        )
+        let prepared = PreparedLayout(
+            document,
+            sheet: sheet,
+            viewport: CGSize(width: 200, height: 100),
+            images: [:],
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay,
+            scrollOffsets: ElementScrollOffsets()
+        )
+        let engine = LayoutEngine(prepared, timeline: timeline)
+        let mover = try #require(document.descendants.first { $0["id"] == "mover" })
+        _ = engine.paint(scroll: 0)
+        clock.withLock { $0 = mid }
+        _ = engine.paint(scroll: 0)
+        let moverStyle = engine.engine.sheet.style(for: mover)
+        let sampled = try #require(
+            engine.engine.timeline?.computedStyle(for: mover, pseudo: nil, base: moverStyle)
+        )
+        #expect(sampled["offset-distance"] == "50%")
+        #expect(sampled["offset-rotate"] == "45deg")
+    }
+
+    @Test func svgGeometryStrokeDasharrayAndBorderSpacingKeyframeAnimationSamplesSmoothly() throws {
+        let start = ContinuousClock.now
+        let mid = start.advanced(by: .milliseconds(500))
+        let clock = Mutex(start)
+        let timeline = DocumentTimeline(now: { clock.withLock { $0 } })
+        let document = HTMLParser.parse(
+            "<div id='dot'></div><table id='tbl'><tr><td>A</td></tr></table>"
+        )
+        let sheet = LayoutEngine.styleSheet(
+            css: """
+                body { margin: 0 }
+                @keyframes pulseCircle {
+                  from { cx: 10px; r: 5px; stroke-dasharray: 4px 8px; }
+                  to { cx: 50px; r: 25px; stroke-dasharray: 20px; }
+                }
+                @keyframes spreadTable {
+                  from { border-spacing: 2px 6px; text-emphasis-color: rgb(0, 0, 0); }
+                  to { border-spacing: 10px 14px; text-emphasis-color: rgb(200, 100, 0); }
+                }
+                #dot { animation: pulseCircle 1s linear forwards; }
+                #tbl { animation: spreadTable 1s linear forwards; }
+                """,
+            scriptingEnabled: false,
+            viewportWidth: 200
+        )
+        let prepared = PreparedLayout(
+            document,
+            sheet: sheet,
+            viewport: CGSize(width: 200, height: 100),
+            images: [:],
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay,
+            scrollOffsets: ElementScrollOffsets()
+        )
+        let engine = LayoutEngine(prepared, timeline: timeline)
+        let dot = try #require(document.descendants.first { $0["id"] == "dot" })
+        let tbl = try #require(document.descendants.first { $0["id"] == "tbl" })
+        _ = engine.paint(scroll: 0)
+        clock.withLock { $0 = mid }
+        _ = engine.paint(scroll: 0)
+
+        let dotStyle = engine.engine.sheet.style(for: dot)
+        let sampledDot = try #require(
+            engine.engine.timeline?.computedStyle(for: dot, pseudo: nil, base: dotStyle)
+        )
+        #expect(sampledDot["cx"] == "30px")
+        #expect(sampledDot["r"] == "15px")
+        #expect(sampledDot["stroke-dasharray"] == "12px, 14px")
+
+        let tblStyle = engine.engine.sheet.style(for: tbl)
+        let sampledTbl = try #require(
+            engine.engine.timeline?.computedStyle(for: tbl, pseudo: nil, base: tblStyle)
+        )
+        #expect(sampledTbl["border-spacing"] == "6px 10px")
+        #expect(sampledTbl["text-emphasis-color"] == "rgb(100, 50, 0)")
+    }
 }

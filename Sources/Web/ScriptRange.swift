@@ -304,7 +304,10 @@ final class RangeInterfaces {
             let range = try requireLive(receiver)
             let wasCollapsed = range.collapsed
             range.deleteContents()
-            if !wasCollapsed { bridge?.needsLayout = true }
+            if !wasCollapsed {
+                bridge?.authorSheets.invalidate()
+                bridge?.needsLayout = true
+            }
             return .undefined
         }
 
@@ -315,7 +318,10 @@ final class RangeInterfaces {
             let fragment = try translateRangeError {
                 try range.extractContents(step: bridge.context.hostIterationStep)
             }
-            if !wasCollapsed { bridge.needsLayout = true }
+            if !wasCollapsed {
+                bridge.authorSheets.invalidate()
+                bridge.needsLayout = true
+            }
             return bridge.wrapNewNode(fragment)
         }
 
@@ -463,6 +469,12 @@ final class RangeInterfaces {
     func wrap(_ range: DOMRange, in context: JSContext) -> JSValue {
         let object = context.makeHostObject(prototype: self.range)
         object.hostState = RangeBox(range)
+        return .object(object)
+    }
+
+    func wrap(_ staticRange: DOMStaticRange, in context: JSContext) -> JSValue {
+        let object = context.makeHostObject(prototype: self.staticRange)
+        object.hostState = RangeBox(staticRange)
         return .object(object)
     }
 

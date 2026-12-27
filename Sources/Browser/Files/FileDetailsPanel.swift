@@ -102,7 +102,7 @@ final class FileDetailsPanel: KitView {
         let item = record.entry
         entry = item
         self.place = place
-        folderURL = model.state.url
+        folderURL = record.directoryURL
         capabilities = model.capabilityRows(for: item)
 
         let icon = FileBrowserModel.icon(for: item, displayName: record.displayName)
@@ -119,9 +119,8 @@ final class FileDetailsPanel: KitView {
         rebuildContent()
 
         // Load link target on demand for symlinks without a target (e.g. SFTP readlink).
-        if item.kind == .link, item.target == nil, let readLink,
-            let itemURL = place.entryURL(for: item, in: model.state.url)
-        {
+        if item.kind == .link, item.target == nil, let readLink {
+            let itemURL = record.url
             resolvedLinkTarget = "Loading…"
             rebuildContent()
             asyncTask = Task { @MainActor [weak self] in
@@ -134,9 +133,8 @@ final class FileDetailsPanel: KitView {
         }
 
         // Load thumbnail & pixel dimensions asynchronously for local image files.
-        if place.isLocal, item.kind == .file, icon == .fileImage,
-            let itemURL = place.entryURL(for: item, in: model.state.url)
-        {
+        if place.isLocal, item.kind == .file, icon == .fileImage {
+            let itemURL = record.url
             asyncTask = Task { @MainActor [weak self] in
                 let loaded = await Task.detached(priority: .utility) {
                     Self.loadLocalImagePreview(at: itemURL)
@@ -465,12 +463,17 @@ private final class CapabilityRowView: NSView {
         let noteText: String =
             switch row.verdict {
             case .unknown: "Try"
+            case .refused: row.detail ?? ""
             default: ""
             }
         noteLabel = NSTextField(labelWithString: noteText)
         noteLabel.font = TextStyle.label.font
         noteLabel.alignment = .right
+        noteLabel.lineBreakMode = .byTruncatingTail
         noteLabel.setAccessibilityElement(false)
+        if let detail = row.detail, !detail.isEmpty {
+            noteLabel.toolTip = detail
+        }
 
         super.init(frame: .zero)
         addSubview(iconView)
@@ -501,12 +504,19 @@ private final class CapabilityRowView: NSView {
     override func layout() {
         super.layout()
         iconView.frame = CGRect(x: 0, y: ((bounds.height - 14) / 2).rounded(), width: 14, height: 14)
-        let noteWidth: CGFloat = noteLabel.stringValue.isEmpty ? 0 : 30
+        let titleNatural = ceil(titleLabel.intrinsicContentSize.width)
+        let noteWidth: CGFloat =
+            noteLabel.stringValue.isEmpty
+            ? 0
+            : min(
+                max(34, ceil(noteLabel.intrinsicContentSize.width) + 6),
+                max(34, bounds.width - 22 - min(titleNatural, bounds.width * 0.48) - 8)
+            )
         noteLabel.frame = CGRect(x: bounds.width - noteWidth, y: 1, width: noteWidth, height: 16)
         titleLabel.frame = CGRect(
             x: 22,
             y: 1,
-            width: max(0, bounds.width - 22 - noteWidth - 4),
+            width: max(0, bounds.width - 22 - (noteWidth > 0 ? noteWidth + 8 : 0)),
             height: 16
         )
     }

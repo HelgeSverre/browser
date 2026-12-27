@@ -34,6 +34,16 @@ enum IntrinsicSizeKeyword: Equatable {
     case fitContentLimit(String)
     case stretch
 
+    init?(_ dim: CSSDimension) {
+        switch dim {
+        case .minContent: self = .minContent
+        case .maxContent: self = .maxContent
+        case .fitContent: self = .fitContent
+        case .stretch: self = .stretch
+        default: return nil
+        }
+    }
+
     init?(_ raw: String) {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch value {

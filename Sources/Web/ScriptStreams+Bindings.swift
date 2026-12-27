@@ -49,6 +49,90 @@ extension JSHostInterface {
 }
 
 enum ScriptStreams {
+    private static let writableRegistrySlot = JSHostSlot("writableStreamBindings")
+    private static let pendingWritableSubclassSlot = JSHostSlot("pendingWritableStreamSubclasses")
+
+    private final class PendingWritableSubclasses: JSReferenceHolder {
+        var prototypes: [JSObject] = []
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            prototypes.claimStorage()
+            for prototype in prototypes { graph.visit(.object(prototype)) }
+        }
+    }
+
+    private final class WritableRegistry: JSReferenceHolder {
+        let writable: Writable
+
+        init(_ writable: Writable) {
+            self.writable = writable
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            graph.visit(.object(writable.prototype))
+            graph.visit(.object(writable.controllerPrototype))
+        }
+    }
+
+    struct Writable {
+        let prototype: JSObject
+        let controllerPrototype: JSObject
+        let endpoint: JSHostSlot
+
+        func attach(to object: JSObject, sink: JSObject, in context: JSContext) throws {
+            let owner = context.makeHostObject(prototype: controllerPrototype)
+            endpoint[object] = .object(owner)
+            try ScriptStream(.writable, controller: owner, arguments: [.object(sink)], context: context)
+                .start()
+        }
+
+        func stream(_ value: JSValue) throws -> ScriptStream {
+            try endpoint.stream(value)
+        }
+    }
+
+    static func writable(in context: JSContext) -> Writable? {
+        guard case .object(let holder) = writableRegistrySlot[context.globalObject],
+            let registry = holder.hostState as? WritableRegistry
+        else { return nil }
+        return registry.writable
+    }
+
+    /// Links `subclassPrototype` (and its constructor) to `WritableStream` immediately if
+    /// installed, or defers linkage until `ScriptStreams.install(in:)` runs for the realm.
+    static func registerWritableSubclass(_ subclassPrototype: JSObject, in context: JSContext) {
+        if let bindings = writable(in: context) {
+            linkWritableSubclass(subclassPrototype, to: bindings.prototype, in: context)
+            return
+        }
+        let pending: PendingWritableSubclasses
+        if case .object(let holder) = pendingWritableSubclassSlot[context.globalObject],
+            let existing = holder.hostState as? PendingWritableSubclasses
+        {
+            pending = existing
+        } else {
+            pending = PendingWritableSubclasses()
+            if let holder = try? context.makeObject() {
+                holder.hostState = pending
+                pendingWritableSubclassSlot[context.globalObject] = .object(holder)
+            }
+        }
+        pending.prototypes.append(subclassPrototype)
+    }
+
+    private static func linkWritableSubclass(
+        _ subclassPrototype: JSObject,
+        to writablePrototype: JSObject,
+        in context: JSContext
+    ) {
+        try? context.setPrototype(of: subclassPrototype, to: writablePrototype)
+        if case .object(let subCtor) = subclassPrototype["constructor"],
+            case .object(let superCtor) = writablePrototype["constructor"]
+        {
+            try? context.setPrototype(of: subCtor, to: superCtor)
+        }
+    }
+
     static func state<T>(_ value: JSValue) throws -> T {
         guard case .object(let object) = value, let state = object.hostState as? T else {
             throw JSError.type("Invalid stream receiver")
@@ -150,7 +234,21 @@ enum ScriptStreams {
         let readSlot = JSHostSlot("readable controller")
         let writeSlot = JSHostSlot("writable controller")
         let read = installReadable(in: context, endpoint: readSlot, destination: writeSlot)
-        let write = installWritable(in: context, endpoint: writeSlot)
+        let (write, writeController) = installWritable(in: context, endpoint: writeSlot)
+        let writableHolder = context.makeHostObject(prototype: write)
+        writableHolder.hostState = WritableRegistry(
+            Writable(prototype: write, controllerPrototype: writeController, endpoint: writeSlot)
+        )
+        writableRegistrySlot[context.globalObject] = .object(writableHolder)
+        if case .object(let holder) = pendingWritableSubclassSlot[context.globalObject],
+            let pending = holder.hostState as? PendingWritableSubclasses
+        {
+            for subclassPrototype in pending.prototypes {
+                linkWritableSubclass(subclassPrototype, to: write, in: context)
+            }
+            pending.prototypes.removeAll()
+            pendingWritableSubclassSlot[context.globalObject] = nil
+        }
         let controller = installController(.transform, in: context)
         let endpoints = TransformEndpoints(
             readPrototype: read,
@@ -457,7 +555,9 @@ enum ScriptStreams {
         }
     }
 
-    private static func installWritable(in context: JSContext, endpoint: JSHostSlot) -> JSObject {
+    private static func installWritable(in context: JSContext, endpoint: JSHostSlot) -> (
+        prototype: JSObject, controller: JSObject
+    ) {
         let controller = installController(.writable, in: context)
         let sink = context.installHostInterface("WritableStream", length: 0) { [weak context] object, args in
             guard let context else { throw JSError.host("Context closed") }
@@ -502,6 +602,6 @@ enum ScriptStreams {
             }
             return .undefined
         }
-        return sink.prototype
+        return (sink.prototype, controller)
     }
 }

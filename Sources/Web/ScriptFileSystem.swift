@@ -163,6 +163,42 @@ enum ScriptFileSystem {
             persistManifest()
         }
 
+        mutating func moveFile(from sourcePath: Path, to destParentPath: Path, name newName: String) throws
+            -> Path
+        {
+            let sourceEntry = try require(sourcePath, kind: .file)
+            try require(destParentPath, kind: .directory)
+            guard !sourceEntry.locked else {
+                throw JSHostException("NoModificationAllowedError", "The file is locked")
+            }
+            let destPath = destParentPath + [newName]
+            if destPath == sourcePath {
+                return destPath
+            }
+            if let existing = entries[destPath] {
+                guard existing.kind == .file else {
+                    throw JSHostException(
+                        "InvalidModificationError",
+                        "Cannot overwrite a directory with a file"
+                    )
+                }
+                guard !existing.locked else {
+                    throw JSHostException("NoModificationAllowedError", "The destination file is locked")
+                }
+                usage -= existing.data.count
+                if let oldBlob = existing.blobName { removeBlob(oldBlob) }
+                entries.removeValue(forKey: destPath)
+            }
+            entries.removeValue(forKey: sourcePath)
+            if let sourceBlob = sourceEntry.blobName { removeBlob(sourceBlob) }
+            let moved = Entry(kind: .file, blobName: ScriptFileSystem.blobName(for: destPath))
+            moved.data = sourceEntry.data
+            entries[destPath] = moved
+            persistFile(moved)
+            persistManifest()
+            return destPath
+        }
+
         // The exclusive access lock keeps the file present while its size changes.
         // Check the origin's shared quota before allocating any zero-filled gap.
         mutating func resize(_ entry: Entry, to size: Int, externalUsage: Int, quota: Int) throws {
@@ -195,7 +231,7 @@ enum ScriptFileSystem {
 
     private final class HandleState {
         let bucket: Bucket
-        let path: Path
+        var path: Path
         let kind: Kind
         var name: String { path.last ?? "" }
 
@@ -264,10 +300,13 @@ enum ScriptFileSystem {
         }
 
         private func checkQuota(stagedSize: Int) throws {
+            let key = file.bucket.key
+            let external = IDBStorageRegistry.shared.usage(for: key) + ScriptCacheStorage.usage(for: key)
+            let quota = ScriptStorageManager.quota(for: key)
             try file.bucket.contents.withLock { contents in
                 let entry = try contents.require(file.path, kind: .file)
                 let delta = stagedSize - entry.data.count
-                guard delta <= ScriptStorageManager.defaultQuotaBytes - contents.usage else {
+                guard delta <= 0 || delta <= quota - external - contents.usage else {
                     throw JSHostException("QuotaExceededError", "The storage quota was exceeded")
                 }
             }
@@ -305,15 +344,19 @@ enum ScriptFileSystem {
         func close() throws {
             try requireOpen()
             let committed = staging
+            let key = file.bucket.key
+            let external = IDBStorageRegistry.shared.usage(for: key) + ScriptCacheStorage.usage(for: key)
+            let quota = ScriptStorageManager.quota(for: key)
             try file.bucket.contents.withLock { contents in
                 let entry = try contents.require(file.path, kind: .file)
                 let delta = committed.count - entry.data.count
-                guard delta <= ScriptStorageManager.defaultQuotaBytes - contents.usage else {
+                guard delta <= 0 || delta <= quota - external - contents.usage else {
                     throw JSHostException("QuotaExceededError", "The storage quota was exceeded")
                 }
                 entry.data = committed
                 contents.usage += delta
                 entry.locked = false
+                contents.persistFile(entry)
             }
             staging = Data()
             state = .closed
@@ -621,6 +664,170 @@ enum ScriptFileSystem {
         try state.write(bytes, at: nil)
     }
 
+    private final class DirectoryAsyncIterator {
+        enum Mode { case entries, keys, values }
+
+        let directory: HandleState
+        let mode: Mode
+        private var snapshot: [(name: String, kind: Kind)]?
+        private var index = 0
+        private var done = false
+
+        init(directory: HandleState, mode: Mode) {
+            self.directory = directory
+            self.mode = mode
+        }
+
+        func next(in context: JSContext) throws -> JSValue {
+            if done {
+                return try ScriptFileSystem.iteratorResult(value: .undefined, done: true, in: context)
+            }
+            let items: [(name: String, kind: Kind)]
+            if let snapshot {
+                items = snapshot
+            } else {
+                let dirPath = directory.path
+                let loaded: [(name: String, kind: Kind)] = try directory.bucket.contents.withLock {
+                    contents in
+                    try contents.require(dirPath, kind: .directory)
+                    let prefixCount = dirPath.count
+                    return contents.entries.compactMap { path, entry -> (String, Kind)? in
+                        guard path.count == prefixCount + 1, path.starts(with: dirPath),
+                            let name = path.last
+                        else { return nil }
+                        return (name, entry.kind)
+                    }.sorted { $0.0 < $1.0 }
+                }
+                snapshot = loaded
+                items = loaded
+            }
+            guard index < items.count else {
+                done = true
+                return try ScriptFileSystem.iteratorResult(value: .undefined, done: true, in: context)
+            }
+            let item = items[index]
+            index += 1
+            let value: JSValue
+            switch mode {
+            case .keys:
+                value = .string(item.name)
+            case .values:
+                let child = HandleState(
+                    bucket: directory.bucket,
+                    path: directory.path + [item.name],
+                    kind: item.kind
+                )
+                value = try ScriptFileSystem.makeHandle(child, in: context)
+            case .entries:
+                let child = HandleState(
+                    bucket: directory.bucket,
+                    path: directory.path + [item.name],
+                    kind: item.kind
+                )
+                let handle = try ScriptFileSystem.makeHandle(child, in: context)
+                value = try context.makeArray([.string(item.name), handle])
+            }
+            return try ScriptFileSystem.iteratorResult(value: value, done: false, in: context)
+        }
+
+        func finish(_ value: JSValue, in context: JSContext) throws -> JSValue {
+            done = true
+            return try ScriptFileSystem.iteratorResult(value: value, done: true, in: context)
+        }
+    }
+
+    private static func iteratorResult(
+        value: JSValue,
+        done: Bool,
+        in context: JSContext
+    ) throws -> JSValue {
+        let object = try context.makeObject()
+        object["value"] = value
+        object["done"] = .boolean(done)
+        return .object(object)
+    }
+
+    private static func writeThroughStream(
+        _ receiver: JSValue,
+        chunk: JSValue,
+        in context: JSContext
+    ) throws -> JSValue {
+        do {
+            _ = try requireWritable(receiver)
+            guard let bindings = ScriptStreams.writable(in: context) else {
+                throw JSError.host("WritableStream bindings unavailable")
+            }
+            let stream = try bindings.stream(receiver)
+            let writer = try StreamWriter(stream: stream)
+            do {
+                let result = try stream.write(chunk, from: writer)
+                try writer.release(from: stream)
+                return result
+            } catch {
+                try? writer.release(from: stream)
+                throw error
+            }
+        } catch {
+            let rejected = try context.makePromise()
+            try context.reject(rejected, because: error)
+            return rejected.value
+        }
+    }
+
+    private static func makeWritableStream(
+        file: HandleState,
+        keepExistingData: Bool,
+        in context: JSContext
+    ) throws -> JSValue {
+        guard let bindings = ScriptStreams.writable(in: context) else {
+            throw JSError.host("WritableStream bindings unavailable")
+        }
+        let state = try WritableState(file: file, keepExistingData: keepExistingData)
+        let prototype = try interfacePrototype(writablePrototypeSlot, in: context)
+        let object = context.makeHostObject(prototype: prototype)
+        object.hostState = state
+
+        let sink = try context.makeObject()
+        sink["write"] = .object(
+            context.makeHostFunction("write", length: 1) { [weak context, weak state] args in
+                guard let context, let state else { throw JSError.host("Context closed") }
+                do {
+                    try applyWriteChunk(args.first ?? .undefined, to: state, in: context)
+                    return .undefined
+                } catch {
+                    state.abort()
+                    throw error
+                }
+            }
+        )
+        sink["close"] = .object(
+            context.makeHostFunction("close", length: 0) { [weak state] _ in
+                guard let state else { throw JSError.host("Context closed") }
+                do {
+                    try state.close()
+                    return .undefined
+                } catch {
+                    state.abort()
+                    throw error
+                }
+            }
+        )
+        sink["abort"] = .object(
+            context.makeHostFunction("abort", length: 0) { [weak state] _ in
+                state?.abort()
+                return .undefined
+            }
+        )
+
+        do {
+            try bindings.attach(to: object, sink: sink, in: context)
+        } catch {
+            state.abort()
+            throw error
+        }
+        return .object(object)
+    }
+
     private static func promise(
         in context: JSContext,
         _ body: () throws -> JSValue
@@ -711,7 +918,48 @@ enum ScriptFileSystem {
                     return try context.makeArray(path.map(JSValue.string))
                 }
             }
+
+            let dirIterator = context.makeHostAsyncIteratorPrototype(
+                "FileSystemDirectoryHandleAsyncIterator"
+            )
+            dirIterator.method("next", length: 0) { [weak context] receiver, _ in
+                guard let context else { return .undefined }
+                return try promise(in: context) {
+                    guard case .object(let object) = receiver,
+                        let iterator = object.hostState as? DirectoryAsyncIterator
+                    else {
+                        throw JSError.type("Expected a FileSystemDirectoryHandleAsyncIterator")
+                    }
+                    return try iterator.next(in: context)
+                }
+            }
+            dirIterator.method("return", length: 0) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                return try promise(in: context) {
+                    guard case .object(let object) = receiver,
+                        let iterator = object.hostState as? DirectoryAsyncIterator
+                    else {
+                        throw JSError.type("Expected a FileSystemDirectoryHandleAsyncIterator")
+                    }
+                    return try iterator.finish(arguments.first ?? .undefined, in: context)
+                }
+            }
+            let dirIteratorPrototype = dirIterator.prototype
+            for (method, mode) in [
+                ("entries", DirectoryAsyncIterator.Mode.entries),
+                ("keys", .keys),
+                ("values", .values),
+            ] {
+                interface.method(method, length: 0) { [weak context] receiver, _ in
+                    guard let context else { return .undefined }
+                    let directory = try requireDirectory(receiver)
+                    let object = context.makeHostObject(prototype: dirIteratorPrototype)
+                    object.hostState = DirectoryAsyncIterator(directory: directory, mode: mode)
+                    return .object(object)
+                }
+            }
         }
+        context.installAsyncIterator(on: directory, method: "entries")
 
         directoryPrototypeSlot[context.globalObject] = .object(directory)
         let file = context.installHostInterface("FileSystemFileHandle", inheriting: handle) {
@@ -742,10 +990,54 @@ enum ScriptFileSystem {
                     default:
                         throw JSError.type("Expected an options dictionary")
                     }
-                    let prototype = try interfacePrototype(writablePrototypeSlot, in: context)
-                    let object = context.makeHostObject(prototype: prototype)
-                    object.hostState = try WritableState(file: file, keepExistingData: keepExistingData)
-                    return .object(object)
+                    return try makeWritableStream(
+                        file: file,
+                        keepExistingData: keepExistingData,
+                        in: context
+                    )
+                }
+            }
+            interface.method("move", length: 1) { [weak context] receiver, arguments in
+                guard let context else { return .undefined }
+                return try promise(in: context) {
+                    let file = try requireFile(receiver)
+                    guard let first = arguments.first else {
+                        throw JSError.type("move requires a destination name or directory")
+                    }
+                    let destParentPath: Path
+                    let newName: String
+                    let isHandleArgument: Bool =
+                        if case .object(let obj) = first, obj.hostState is HandleState { true } else { false }
+                    let hasDefinedSecondArg: Bool =
+                        if arguments.count >= 2, case .undefined = arguments[1] {
+                            false
+                        } else {
+                            arguments.count >= 2
+                        }
+                    if isHandleArgument || hasDefinedSecondArg {
+                        let destinationDirectory = try requireDirectory(first)
+                        guard destinationDirectory.bucket === file.bucket else {
+                            throw JSHostException(
+                                "InvalidModificationError",
+                                "Cannot move a file across different origins"
+                            )
+                        }
+                        destParentPath = destinationDirectory.path
+                        if hasDefinedSecondArg {
+                            newName = try validName(context.string(arguments[1]))
+                        } else {
+                            newName = try validName(file.name)
+                        }
+                    } else {
+                        newName = try validName(context.string(first))
+                        destParentPath = Array(file.path.dropLast())
+                    }
+                    let sourcePath = file.path
+                    let updatedPath = try file.bucket.contents.withLock { contents in
+                        try contents.moveFile(from: sourcePath, to: destParentPath, name: newName)
+                    }
+                    file.path = updatedPath
+                    return .undefined
                 }
             }
             if !isWindow {
@@ -764,62 +1056,62 @@ enum ScriptFileSystem {
         }
 
         filePrototypeSlot[context.globalObject] = .object(file)
-        let writable = context.installHostInterface("FileSystemWritableFileStream") { interface in
+        let writableStreamPrototype = ScriptStreams.writable(in: context)?.prototype
+        let writable = context.installHostInterface(
+            "FileSystemWritableFileStream",
+            inheriting: writableStreamPrototype
+        ) { interface in
             interface.method("write", length: 1) { [weak context] receiver, arguments in
                 guard let context else { return .undefined }
-                return try promise(in: context) {
-                    let state = try requireWritable(receiver)
-                    guard let chunk = arguments.first else {
+                guard let chunk = arguments.first else {
+                    return try promise(in: context) {
+                        _ = try requireWritable(receiver)
                         throw JSError.type("write requires a data argument")
                     }
-                    try applyWriteChunk(chunk, to: state, in: context)
-                    return .undefined
                 }
+                return try writeThroughStream(receiver, chunk: chunk, in: context)
             }
 
             interface.method("seek", length: 1) { [weak context] receiver, arguments in
                 guard let context else { return .undefined }
-                return try promise(in: context) {
-                    let state = try requireWritable(receiver)
+                do {
+                    _ = try requireWritable(receiver)
                     guard let position = arguments.first else {
                         throw JSError.type("seek requires a position argument")
                     }
-                    try state.seek(to: try enforcingUnsignedLongLong(position, in: context))
-                    return .undefined
+                    let offset = try enforcingUnsignedLongLong(position, in: context)
+                    let command = try context.makeObject()
+                    command["type"] = .string("seek")
+                    command["position"] = .number(Double(offset))
+                    return try writeThroughStream(receiver, chunk: .object(command), in: context)
+                } catch {
+                    let rejected = try context.makePromise()
+                    try context.reject(rejected, because: error)
+                    return rejected.value
                 }
             }
 
             interface.method("truncate", length: 1) { [weak context] receiver, arguments in
                 guard let context else { return .undefined }
-                return try promise(in: context) {
-                    let state = try requireWritable(receiver)
+                do {
+                    _ = try requireWritable(receiver)
                     guard let size = arguments.first else {
                         throw JSError.type("truncate requires a size argument")
                     }
-                    try state.truncate(to: try enforcingUnsignedLongLong(size, in: context))
-                    return .undefined
-                }
-            }
-
-            interface.method("close", length: 0) { [weak context] receiver, _ in
-                guard let context else { return .undefined }
-                return try promise(in: context) {
-                    let state = try requireWritable(receiver)
-                    try state.close()
-                    return .undefined
-                }
-            }
-
-            interface.method("abort", length: 0) { [weak context] receiver, _ in
-                guard let context else { return .undefined }
-                return try promise(in: context) {
-                    let state = try requireWritable(receiver)
-                    state.abort()
-                    return .undefined
+                    let length = try enforcingUnsignedLongLong(size, in: context)
+                    let command = try context.makeObject()
+                    command["type"] = .string("truncate")
+                    command["size"] = .number(Double(length))
+                    return try writeThroughStream(receiver, chunk: .object(command), in: context)
+                } catch {
+                    let rejected = try context.makePromise()
+                    try context.reject(rejected, because: error)
+                    return rejected.value
                 }
             }
         }
         writablePrototypeSlot[context.globalObject] = .object(writable)
+        ScriptStreams.registerWritableSubclass(writable, in: context)
         if !isWindow {
             let sync = context.installHostInterface("FileSystemSyncAccessHandle") { interface in
                 interface.method("write", length: 1) { [weak context] receiver, arguments in

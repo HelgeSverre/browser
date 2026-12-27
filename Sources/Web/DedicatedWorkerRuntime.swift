@@ -207,7 +207,8 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
                 base: script.base,
                 client: script.client,
                 policy: { [policy = script.policy] in policy },
-                loader: script.loader
+                loader: script.loader,
+                includeSharedWorker: false
             )
             fetches.install(in: context, isWindow: false, referrerPolicy: script.policy.referrerPolicy) {
                 [base = script.base, client = script.client, policy = script.policy] in

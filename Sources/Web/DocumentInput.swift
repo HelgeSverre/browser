@@ -606,7 +606,7 @@ final class DocumentInteraction {
                     if !suppressesMouse { try send("mousemove", to: target, mouse: mouse) }
                 }
                 if mouse.buttons & 1 != 0, let focused = focus.focused {
-                    try rangeInteraction.move(to: mouse.clientX)
+                    try rangeInteraction.move(to: CGPoint(x: mouse.clientX, y: mouse.clientY))
                     focus.textEditing.point(mouse, in: focused, dragging: true)
                 }
             case .boundary:
@@ -636,7 +636,10 @@ final class DocumentInteraction {
                     let field = element(focusID)
                     focus.focusFromPointer(field)
                     if let field, field === focus.focused {
-                        try rangeInteraction.begin(at: mouse.clientX, in: field)
+                        try rangeInteraction.begin(
+                            at: CGPoint(x: mouse.clientX, y: mouse.clientY),
+                            in: field
+                        )
                         if field.isListBox, let target, target.tag == "option",
                             !target.optionDisabled, !target.excludedFromInteraction,
                             target.elementAncestors.first(where: { $0.tag == "select" }) === field

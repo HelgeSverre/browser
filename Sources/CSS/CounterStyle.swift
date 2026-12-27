@@ -10,6 +10,8 @@ package struct CounterStyle: Sendable {
         case numeric([String])
         /// Symbols and the values that they add, from the highest value.
         case additive([(weight: Int, symbol: String)])
+        /// CSS Counter Styles 3 §7 complex predefined algorithms.
+        case complex(ComplexCounterStyle)
     }
 
     let system: System
@@ -21,6 +23,7 @@ package struct CounterStyle: Sendable {
     package fileprivate(set) var suffix = ". "
     var pad: (length: Int, symbol: String) = (0, "0")
     var fallback = "decimal"
+    package fileprivate(set) var speakAs = "auto"
 
     /// Bounds runaway string allocation on extreme `symbolic` counter values (CSS Counter Styles 3 §3.1.3).
     private static let maximumSymbolicRepeat = 1024
@@ -44,6 +47,12 @@ package struct CounterStyle: Sendable {
     ) -> (prefix: String, suffix: String) {
         let style = resolve(name, custom: custom) ?? decimal
         return (style.prefix, style.suffix)
+    }
+
+    /// Formats `value` using this style, falling back through `fallback` (and `custom`) when out of range.
+    package func text(for value: Int, custom: [String: CounterStyle] = [:]) -> String {
+        if let text = representation(of: value) { return text }
+        return CounterStyle.text(for: value, in: fallback, custom: custom)
     }
 
     /// CSS Counter Styles 3 §2. A counter in an unknown style uses decimal numbers.
@@ -70,6 +79,7 @@ package struct CounterStyle: Sendable {
         switch system {
         case .cyclic, .fixed: false
         case .symbolic, .alphabetic, .numeric, .additive: true
+        case .complex(let kind): kind.usesNegativeSign
         }
     }
 
@@ -84,6 +94,8 @@ package struct CounterStyle: Sendable {
                 guard value >= 1 else { return nil }
             case .additive:
                 guard value >= 0 else { return nil }
+            case .complex(let kind):
+                guard kind.defaultRange.contains(value) else { return nil }
             case .cyclic, .fixed, .numeric:
                 break
             }
@@ -132,6 +144,9 @@ package struct CounterStyle: Sendable {
                 }
                 guard rest == 0 else { return nil }
             }
+        case .complex(let kind):
+            guard let formatted = kind.representation(of: value) else { return nil }
+            text = formatted
         }
         // §2, steps 3–4: pad makes room for the negative sign affixes.
         let signLength = isSigned ? negative.prefix.count + negative.suffix.count : 0
@@ -155,10 +170,10 @@ package struct CounterStyle: Sendable {
         return result.reversed().joined()
     }
 
-    /// §6.1–§6.4: names that extend another style without a change.
+    /// §6.1–§6.4 & §7.1.1: names that extend another style without a change.
     private static let aliases = [
         "upper-armenian": "armenian", "khmer": "cambodian", "lower-latin": "lower-alpha",
-        "upper-latin": "upper-alpha",
+        "upper-latin": "upper-alpha", "cjk-ideographic": "trad-chinese-informal",
     ]
 
     static let decimal = positional(from: "0")
@@ -249,6 +264,9 @@ package struct CounterStyle: Sendable {
                 fallback: "cjk-decimal"
             )
         }
+        for (name, style) in ComplexCounterStyle.predefinedStyles {
+            styles[name] = style
+        }
         return styles
     }()
 
@@ -268,6 +286,93 @@ package struct CounterStyle: Sendable {
         }
         return CounterStyle(system: .additive(thousands + letters), ranges: [1...10999])
     }()
+}
+
+/// CSS Counter Styles 3 §5: anonymous counter style function
+/// `symbols( [ cyclic | numeric | alphabetic | symbolic | fixed ]? <string>+ )`.
+package struct CSSSymbolsFunction: Sendable, Equatable {
+    package enum System: String, Sendable, Equatable {
+        case cyclic
+        case numeric
+        case alphabetic
+        case symbolic
+        case fixed
+    }
+
+    package let system: System
+    package let symbols: [String]
+
+    package init?(rawValue: String) {
+        let trimmed = rawValue.trimmingCSSWhitespace()
+        guard trimmed.count >= 9,
+            trimmed.asciiLowercased.hasPrefix("symbols("),
+            trimmed.utf8.last == 0x29
+        else { return nil }
+        let open = trimmed.utf8.index(trimmed.startIndex, offsetBy: 7)
+        guard matchingParen(in: trimmed, from: open) == trimmed.utf8.index(before: trimmed.endIndex) else {
+            return nil
+        }
+        let inner = String(trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)])
+        let tokens = splitWhitespace(inner)
+        guard !tokens.isEmpty else { return nil }
+
+        var index = 0
+        let parsedSystem: System
+        if let first = tokens[0].first, first == "\"" || first == "'" {
+            parsedSystem = .symbolic
+        } else if let keyword = System(rawValue: tokens[0].asciiLowercased) {
+            parsedSystem = keyword
+            index = 1
+        } else {
+            return nil
+        }
+
+        var parsedSymbols: [String] = []
+        parsedSymbols.reserveCapacity(tokens.count - index)
+        while index < tokens.count {
+            let token = tokens[index]
+            guard let first = token.first, first == "\"" || first == "'",
+                let parsed = quotedString(in: token, from: token.startIndex),
+                parsed.end == token.endIndex
+            else { return nil }
+            parsedSymbols.append(parsed.value)
+            index += 1
+        }
+        guard !parsedSymbols.isEmpty else { return nil }
+        if (parsedSystem == .alphabetic || parsedSystem == .numeric) && parsedSymbols.count < 2 {
+            return nil
+        }
+
+        self.system = parsedSystem
+        self.symbols = parsedSymbols
+    }
+
+    /// The anonymous `CounterStyle` defined by CSS Counter Styles 3 §5:
+    /// suffix `" "`, negative `("-", "")`, range `auto`, pad `(0, "")`, fallback `"decimal"`.
+    package var counterStyle: CounterStyle {
+        let styleSystem: CounterStyle.System =
+            switch system {
+            case .cyclic: .cyclic(symbols)
+            case .numeric: .numeric(symbols)
+            case .alphabetic: .alphabetic(symbols)
+            case .symbolic: .symbolic(symbols)
+            case .fixed: .fixed(symbols, first: 1)
+            }
+        return CounterStyle(
+            system: styleSystem,
+            ranges: nil,
+            negative: ("-", ""),
+            prefix: "",
+            suffix: " ",
+            pad: (0, ""),
+            fallback: "decimal"
+        )
+    }
+
+    package var serialized: String {
+        let quoted = symbols.map(serializedCSSString).joined(separator: " ")
+        return system == .symbolic ? "symbols(\(quoted))" : "symbols(\(system.rawValue) \(quoted))"
+    }
 }
 
 /// Parsed CSS `@counter-style <name> { ... }` rule (CSS Counter Styles 3 §3).
@@ -293,6 +398,7 @@ package struct CounterStyleRule: Sendable {
     let rangeIsAuto: Bool
     let pad: (length: Int, symbol: String)?
     let fallback: String?
+    let speakAs: String?
     var media: MediaQuery?
 
     func mediaMatches(_ width: Double, height: Double?) -> Bool {
@@ -346,6 +452,7 @@ package struct CounterStyleRule: Sendable {
             }
             if let pad = rule.pad { style.pad = pad }
             if let fallback = rule.fallback { style.fallback = fallback }
+            if let speakAs = rule.speakAs { style.speakAs = speakAs }
             resolved[name] = style
             return style
         }
@@ -374,6 +481,7 @@ package struct CounterStyleRule: Sendable {
         var rangeIsAuto = false
         var pad: (length: Int, symbol: String)?
         var fallback: String?
+        var speakAs: String?
 
         let declarations = CSSComponentScanner.splitTopLevel(String(body), separator: ";")
         for declaration in declarations {
@@ -405,6 +513,8 @@ package struct CounterStyleRule: Sendable {
                 if let parsed = parsePad(value) { pad = parsed }
             case "fallback":
                 if let parsed = counterStyleName(value) { fallback = parsed }
+            case "speak-as":
+                if let parsed = CSSCounterStyleRuleValue.parseSpeakAs(value) { speakAs = parsed }
             default:
                 break
             }
@@ -434,11 +544,12 @@ package struct CounterStyleRule: Sendable {
             rangeIsAuto: rangeIsAuto,
             pad: pad,
             fallback: fallback,
+            speakAs: speakAs,
             media: media
         )
     }
 
-    private static func parseSystem(_ value: String) -> SystemDescriptor? {
+    fileprivate static func parseSystem(_ value: String) -> SystemDescriptor? {
         let tokens = splitWhitespace(value)
         guard let first = tokens.first?.asciiLowercased else { return nil }
         switch first {
@@ -469,13 +580,13 @@ package struct CounterStyleRule: Sendable {
         return cssIdentifier(token)
     }
 
-    private static func parseSingleSymbol(_ value: String) -> String? {
+    fileprivate static func parseSingleSymbol(_ value: String) -> String? {
         let tokens = splitWhitespace(value)
         guard tokens.count == 1 else { return nil }
         return parseSymbol(tokens[0])
     }
 
-    private static func parseSymbols(_ value: String) -> [String]? {
+    fileprivate static func parseSymbols(_ value: String) -> [String]? {
         let tokens = splitWhitespace(value)
         guard !tokens.isEmpty else { return nil }
         var result: [String] = []
@@ -487,7 +598,7 @@ package struct CounterStyleRule: Sendable {
         return result
     }
 
-    private static func parseAdditiveSymbols(_ value: String) -> [(weight: Int, symbol: String)]? {
+    fileprivate static func parseAdditiveSymbols(_ value: String) -> [(weight: Int, symbol: String)]? {
         let entries = CSSComponentScanner.splitTopLevel(value, separator: ",", keepEmptyLast: true)
         guard !entries.isEmpty else { return nil }
         var result: [(weight: Int, symbol: String)] = []
@@ -513,7 +624,7 @@ package struct CounterStyleRule: Sendable {
         return result
     }
 
-    private static func parseNegative(_ value: String) -> (prefix: String, suffix: String)? {
+    fileprivate static func parseNegative(_ value: String) -> (prefix: String, suffix: String)? {
         let tokens = splitWhitespace(value)
         switch tokens.count {
         case 1:
@@ -526,7 +637,7 @@ package struct CounterStyleRule: Sendable {
         }
     }
 
-    private static func parseRange(_ value: String) -> (ranges: [ClosedRange<Int>]?, isAuto: Bool)? {
+    fileprivate static func parseRange(_ value: String) -> (ranges: [ClosedRange<Int>]?, isAuto: Bool)? {
         if value.asciiLowercased == "auto" { return (nil, true) }
         let entries = CSSComponentScanner.splitTopLevel(value, separator: ",", keepEmptyLast: true)
         guard !entries.isEmpty else { return nil }
@@ -556,7 +667,7 @@ package struct CounterStyleRule: Sendable {
         return (result, false)
     }
 
-    private static func parsePad(_ value: String) -> (length: Int, symbol: String)? {
+    fileprivate static func parsePad(_ value: String) -> (length: Int, symbol: String)? {
         let tokens = splitWhitespace(value)
         guard tokens.count == 2 else { return nil }
         if let n = parseInteger(tokens[0]), n >= 0, let s = parseSymbol(tokens[1]) {
@@ -571,5 +682,148 @@ package struct CounterStyleRule: Sendable {
     private static func parseInteger(_ token: String) -> Int? {
         guard CSSPropertyValue.isASCIIInteger(token), let value = Int(token) else { return nil }
         return value
+    }
+}
+
+/// CSS Counter Styles 3 §5.1. CSSOM value backing `CSSCounterStyleRule`.
+package struct CSSCounterStyleRuleValue: Sendable, Equatable {
+    package enum Descriptor: String, CaseIterable, Sendable {
+        case name
+        case system
+        case symbols
+        case additiveSymbols
+        case negative
+        case prefix
+        case suffix
+        case range
+        case pad
+        case speakAs
+        case fallback
+    }
+
+    package var name: String
+    package var system: String = ""
+    package var symbols: String = ""
+    package var additiveSymbols: String = ""
+    package var negative: String = ""
+    package var prefix: String = ""
+    package var suffix: String = ""
+    package var range: String = ""
+    package var pad: String = ""
+    package var speakAs: String = ""
+    package var fallback: String = ""
+
+    package var cssText: String {
+        var parts: [String] = []
+        if !system.isEmpty { parts.append("system: \(system);") }
+        if !symbols.isEmpty { parts.append("symbols: \(symbols);") }
+        if !additiveSymbols.isEmpty { parts.append("additive-symbols: \(additiveSymbols);") }
+        if !negative.isEmpty { parts.append("negative: \(negative);") }
+        if !prefix.isEmpty { parts.append("prefix: \(prefix);") }
+        if !suffix.isEmpty { parts.append("suffix: \(suffix);") }
+        if !range.isEmpty { parts.append("range: \(range);") }
+        if !pad.isEmpty { parts.append("pad: \(pad);") }
+        if !speakAs.isEmpty { parts.append("speak-as: \(speakAs);") }
+        if !fallback.isEmpty { parts.append("fallback: \(fallback);") }
+        return parts.isEmpty
+            ? "@counter-style \(name) { }"
+            : "@counter-style \(name) { \(parts.joined(separator: " ")) }"
+    }
+
+    package subscript(_ descriptor: Descriptor) -> String {
+        switch descriptor {
+        case .name: name
+        case .system: system
+        case .symbols: symbols
+        case .additiveSymbols: additiveSymbols
+        case .negative: negative
+        case .prefix: prefix
+        case .suffix: suffix
+        case .range: range
+        case .pad: pad
+        case .speakAs: speakAs
+        case .fallback: fallback
+        }
+    }
+
+    /// Validates and updates one descriptor per CSS Counter Styles 3 §5.1.
+    @discardableResult
+    package mutating func set(_ descriptor: Descriptor, to rawValue: String) -> Bool {
+        let value = CSSComponentScanner.strippingComments(rawValue).trimmingCSSWhitespace()
+        guard !value.isEmpty else { return false }
+        switch descriptor {
+        case .name:
+            guard let parsed = counterStyleName(value) else { return false }
+            name = parsed
+        case .system:
+            guard CounterStyleRule.parseSystem(value) != nil else { return false }
+            system = value
+        case .symbols:
+            guard CounterStyleRule.parseSymbols(value) != nil else { return false }
+            symbols = value
+        case .additiveSymbols:
+            guard CounterStyleRule.parseAdditiveSymbols(value) != nil else { return false }
+            additiveSymbols = value
+        case .negative:
+            guard CounterStyleRule.parseNegative(value) != nil else { return false }
+            negative = value
+        case .prefix:
+            guard CounterStyleRule.parseSingleSymbol(value) != nil else { return false }
+            prefix = value
+        case .suffix:
+            guard CounterStyleRule.parseSingleSymbol(value) != nil else { return false }
+            suffix = value
+        case .range:
+            guard CounterStyleRule.parseRange(value) != nil else { return false }
+            range = value
+        case .pad:
+            guard CounterStyleRule.parsePad(value) != nil else { return false }
+            pad = value
+        case .speakAs:
+            guard let parsed = Self.parseSpeakAs(value) else { return false }
+            speakAs = parsed
+        case .fallback:
+            guard let parsed = counterStyleName(value) else { return false }
+            fallback = parsed
+        }
+        return true
+    }
+
+    static func parse(prelude: String, body: String) -> CSSCounterStyleRuleValue? {
+        guard CounterStyleRule.parse(prelude: prelude, body: body[...], media: nil) != nil else {
+            return nil
+        }
+        let rest = prelude.dropFirst("@counter-style".count)
+        guard let name = counterStyleName(rest.trimmingCSSWhitespace()) else { return nil }
+        var rule = CSSCounterStyleRuleValue(name: name)
+        for declaration in CSSComponentScanner.splitTopLevel(body, separator: ";") {
+            guard let colon = declaration.firstIndex(of: ":") else { continue }
+            let key = declaration[..<colon].trimmingCSSWhitespace().asciiLowercased
+            let value = String(declaration[declaration.index(after: colon)...])
+            switch key {
+            case "system": _ = rule.set(.system, to: value)
+            case "symbols": _ = rule.set(.symbols, to: value)
+            case "additive-symbols": _ = rule.set(.additiveSymbols, to: value)
+            case "negative": _ = rule.set(.negative, to: value)
+            case "prefix": _ = rule.set(.prefix, to: value)
+            case "suffix": _ = rule.set(.suffix, to: value)
+            case "range": _ = rule.set(.range, to: value)
+            case "pad": _ = rule.set(.pad, to: value)
+            case "speak-as": _ = rule.set(.speakAs, to: value)
+            case "fallback": _ = rule.set(.fallback, to: value)
+            default: break
+            }
+        }
+        return rule
+    }
+
+    fileprivate static func parseSpeakAs(_ value: String) -> String? {
+        let lower = value.asciiLowercased
+        switch lower {
+        case "auto", "bullets", "numbers", "words", "spell-out":
+            return lower
+        default:
+            return counterStyleName(value)
+        }
     }
 }

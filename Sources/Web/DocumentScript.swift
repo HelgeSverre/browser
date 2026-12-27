@@ -130,6 +130,21 @@ struct DocumentScript {
     var moduleEntry: Result<String, Error>?
     var isExternal: Bool { if case .external = source { true } else { false } }
 
+    init(
+        url: URL,
+        kind: ScriptKind,
+        options: ScriptFetchOptions,
+        referrerPolicy: ReferrerPolicy?
+    ) {
+        self.kind = kind
+        source = .external(url.absoluteString)
+        sourceStart = nil
+        deferred = false
+        self.options = options
+        self.referrerPolicy = referrerPolicy
+        moduleEntry = nil
+    }
+
     init?(_ node: Node, parserInserted: Bool) {
         guard let kind = node.scriptKind else { return nil }
         self.kind = kind

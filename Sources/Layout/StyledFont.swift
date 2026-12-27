@@ -7,14 +7,21 @@ import Graphics
 struct StyledFont {
     /// CSS Fonts leaves the size of synthetic small capitals to the browser. Other engines use this ratio.
     private static let capitalScale: CGFloat = 0.7
+    /// CSS Fonts 4 §6.5 fallback scale and baseline shifts for synthesized `sub` / `super` glyphs.
+    private static let positionScale: CGFloat = 0.6
+    private static let superBaselineRatio: CGFloat = 0.4
+    private static let subBaselineRatio: CGFloat = -0.2
 
     private(set) var font: CTFont
     private var reduced: CTFont?
     private var reducesLowercase = false
     private var reducesUppercase = false
+    let emojiVariant: FontEmojiVariant
 
-    /// Whether the font depends on the character.
+    /// Whether the font depends on the character (for synthetic capitals).
     var mixesFonts: Bool { reduced != nil }
+    /// Whether non-ASCII clusters need `font-variant-emoji` presentation selection.
+    var overridesEmojiPresentation: Bool { emojiVariant == .text || emojiVariant == .emoji }
 
     /// Computes the merged OpenType feature map in CSS Fonts 4 §7.2 precedence order:
     /// `@font-face` features → `text-rendering` defaults → `font-kerning`/`font-variant-*`
@@ -22,7 +29,8 @@ struct StyledFont {
     static func resolvedFeatures(
         details: FontDetails?,
         ruleFeatures: [CSSFontSetting] = [],
-        capitals: [String] = []
+        capitals: [String] = [],
+        position: String? = nil
     ) -> [String: Int] {
         var values: [String: Int] = [:]
         // OpenType feature values are 32-bit integers.
@@ -33,6 +41,7 @@ struct StyledFont {
         add(details?.renderingDefaults ?? [])
         add(details?.variants ?? [])
         for tag in capitals { values[tag] = 1 }
+        if let position { values[position] = 1 }
         add(details?.features ?? [])
         return values
     }
@@ -46,6 +55,7 @@ struct StyledFont {
         synthesis: FontSynthesis,
         isShared: Bool = false
     ) {
+        self.emojiVariant = details?.emojiVariant ?? .normal
         guard details != nil || !ruleFeatures.isEmpty || synthesis != FontSynthesis() else {
             font = base
             return
@@ -58,10 +68,23 @@ struct StyledFont {
         // A font without unicase letters can have small capitals to mix in.
         let mixesCapitals =
             available == nil && capitals?.mixed.map { FontFeature.setting($0, in: base) != nil } == true
+
+        let positionVariant = details?.positionVariant ?? .normal
+        let positionTag: String? =
+            switch positionVariant {
+            case .normal: nil
+            case .sub: "subs"
+            case .super: "sups"
+            }
+        let hasNativePosition = positionTag.map { FontFeature.setting($0, in: base) != nil } ?? false
+        let synthesizesPosition =
+            positionVariant != .normal && !hasNativePosition && (details?.synthesizesPosition ?? true)
+
         var values = Self.resolvedFeatures(
             details: details,
             ruleFeatures: ruleFeatures,
-            capitals: available ?? []
+            capitals: available ?? [],
+            position: hasNativePosition ? positionTag : nil
         )
         // Core Text applies kerning tables unless the text turns them off.
         if let kerning = values.removeValue(forKey: "kern") { synthesis.disablesKerning = kerning == 0 }
@@ -69,12 +92,32 @@ struct StyledFont {
         var font = base
         if !values.isEmpty {
             font = Self.font(base, applying: values)
-        } else if isShared, synthesis != FontSynthesis() {
+        } else if isShared, synthesis != FontSynthesis() || synthesizesPosition {
             font = CTFontCreateWithFontDescriptor(CTFontCopyFontDescriptor(base), CTFontGetSize(base), nil)
         }
+
+        if synthesizesPosition {
+            let baseSize = CTFontGetSize(font)
+            let scaledSize = max(0.01, baseSize * Self.positionScale)
+            synthesis.positionScale = Self.positionScale
+            synthesis.baselineOffset =
+                (positionVariant == .super ? Self.superBaselineRatio : Self.subBaselineRatio) * baseSize
+            if synthesis.boldness != 0 { synthesis.boldness = FontSynthesis.boldness(size: scaledSize) }
+            font = CTFontCreateCopyWithAttributes(font, scaledSize, nil, nil)
+        }
+
         if mixesCapitals, let capitals, let tag = capitals.mixed {
             values[tag] = values[tag] ?? 1
-            reduced = attach(synthesis, to: Self.font(base, applying: values))
+            let mixedBase =
+                synthesizesPosition
+                ? CTFontCreateCopyWithAttributes(
+                    Self.font(base, applying: values),
+                    CTFontGetSize(font),
+                    nil,
+                    nil
+                )
+                : Self.font(base, applying: values)
+            reduced = attach(synthesis, to: mixedBase)
             reducesUppercase = true
         } else if let capitals, available == nil, details?.synthesizesCapitals == true,
             capitals.reducesLowercase || capitals.reducesUppercase
@@ -165,23 +208,123 @@ struct StyledFont {
             return self
         }
         let ratio = adjustedSize / baseSize
+        func copyFont(_ original: CTFont, newSize: CGFloat) -> CTFont {
+            let copied = CTFontCreateCopyWithAttributes(original, newSize, nil, nil)
+            guard var synth = fontSynthesis(of: original) else { return copied }
+            if synth.baselineOffset != 0 { synth.baselineOffset *= CGFloat(ratio) }
+            if synth.boldness != 0 { synth.boldness = FontSynthesis.boldness(size: newSize) }
+            return attach(synth, to: copied)
+        }
         var copy = self
-        copy.font = CTFontCreateCopyWithAttributes(font, CGFloat(adjustedSize), nil, nil)
+        copy.font = copyFont(font, newSize: CGFloat(adjustedSize))
         if let reduced {
             let reducedSize = Double(CTFontGetSize(reduced)) * ratio
-            copy.reduced = CTFontCreateCopyWithAttributes(reduced, CGFloat(reducedSize), nil, nil)
+            copy.reduced = copyFont(reduced, newSize: CGFloat(reducedSize))
         }
         return copy
     }
 
     /// The font for a character, and whether its capital takes up another number of UTF-16 units.
     func font(for character: Character) -> (font: CTFont, changesLength: Bool) {
+        if let presentation = emojiPresentationFont(for: character) {
+            return (presentation, false)
+        }
         guard let reduced else { return (font, false) }
         let letter = String(character)
         let capital = letter.uppercased()
         let isReduced =
             capital != letter ? reducesLowercase : reducesUppercase && letter.lowercased() != letter
         return isReduced ? (reduced, capital.utf16.count != letter.utf16.count) : (font, false)
+    }
+
+    /// CSS Fonts 4 §6.11: resolves `font-variant-emoji` (`text` | `emoji`) presentation
+    /// for emoji-capable clusters, respecting explicit U+FE0E (text) and U+FE0F (emoji) selectors.
+    func emojiPresentationFont(for character: Character) -> CTFont? {
+        guard overridesEmojiPresentation else { return nil }
+        let scalars = character.unicodeScalars
+        let hasTextVS = scalars.contains("\u{FE0E}")
+        let hasEmojiVS = scalars.contains("\u{FE0F}")
+        // Explicit Unicode variation selectors always take precedence over `font-variant-emoji`.
+        guard !hasTextVS && !hasEmojiVS else { return nil }
+        guard Self.isEmojiCapableCluster(character) else { return nil }
+
+        let preferEmoji = emojiVariant == .emoji
+        let baseIsColor = CTFontGetSymbolicTraits(font).contains(.traitColorGlyphs)
+        let size = CTFontGetSize(font)
+
+        if preferEmoji {
+            if baseIsColor { return nil }
+            let baseString = String(character) + "\u{FE0F}"
+            let candidate = CTFontCreateForString(
+                font,
+                baseString as CFString,
+                CFRange(location: 0, length: baseString.utf16.count)
+            )
+            if CTFontGetSymbolicTraits(candidate).contains(.traitColorGlyphs) {
+                return Self.copyWithSynthesis(from: font, onto: candidate)
+            }
+            let emojiFont = CTFontCreateWithName("Apple Color Emoji" as CFString, size, nil)
+            if Self.fontCoversBaseScalars(emojiFont, cluster: character) {
+                return Self.copyWithSynthesis(from: font, onto: emojiFont)
+            }
+            return nil
+        } else {
+            // `font-variant-emoji: text`: prefer a non-color monochrome face.
+            if !baseIsColor && Self.fontCoversBaseScalars(font, cluster: character) {
+                return nil
+            }
+            let probeBase = baseIsColor ? CTFontCreateWithName("Helvetica" as CFString, size, nil) : font
+            let probeString = String(character) + "\u{FE0E}"
+            let candidate = CTFontCreateForString(
+                probeBase,
+                probeString as CFString,
+                CFRange(location: 0, length: probeString.utf16.count)
+            )
+            if !CTFontGetSymbolicTraits(candidate).contains(.traitColorGlyphs),
+                Self.fontCoversBaseScalars(candidate, cluster: character)
+            {
+                return Self.copyWithSynthesis(from: font, onto: candidate)
+            }
+            for fallbackName in ["Apple Symbols", "Zapf Dingbats", "Menlo", "Hiragino Sans", "Symbol"] {
+                let fallbackFont = CTFontCreateWithName(fallbackName as CFString, size, nil)
+                if !CTFontGetSymbolicTraits(fallbackFont).contains(.traitColorGlyphs),
+                    Self.fontCoversBaseScalars(fallbackFont, cluster: character)
+                {
+                    return Self.copyWithSynthesis(from: font, onto: fallbackFont)
+                }
+            }
+            return nil
+        }
+    }
+
+    static func isEmojiCapableCluster(_ character: Character) -> Bool {
+        let scalars = character.unicodeScalars
+        if scalars.contains("\u{20E3}") { return true }
+        return scalars.contains { $0.value >= 0x80 && $0.properties.isEmoji }
+    }
+
+    private static func fontCoversBaseScalars(_ font: CTFont, cluster: Character) -> Bool {
+        let baseScalars = cluster.unicodeScalars.filter {
+            $0 != "\u{FE0E}" && $0 != "\u{FE0F}" && !$0.properties.isDefaultIgnorableCodePoint
+        }
+        guard !baseScalars.isEmpty else { return false }
+        var units: [UniChar] = []
+        for scalar in baseScalars {
+            units.append(contentsOf: scalar.utf16)
+        }
+        var glyphs = [CGGlyph](repeating: 0, count: units.count)
+        guard CTFontGetGlyphsForCharacters(font, units, &glyphs, units.count) else { return false }
+        return glyphs[0] != 0
+    }
+
+    private static func copyWithSynthesis(from source: CTFont, onto target: CTFont) -> CTFont {
+        guard let synth = fontSynthesis(of: source), synth != FontSynthesis() else { return target }
+        let copy = CTFontCreateWithFontDescriptor(
+            CTFontCopyFontDescriptor(target),
+            CTFontGetSize(target),
+            nil
+        )
+        return attach(synth, to: copy)
     }
 }
 
@@ -222,6 +365,8 @@ private enum FontFeature {
         "pcap": [(kLowerCaseType, kLowerCasePetiteCapsSelector)],
         "c2pc": [(kUpperCaseType, kUpperCasePetiteCapsSelector)],
         "titl": [(kStyleOptionsType, kTitlingCapsSelector)],
+        "subs": [(kVerticalPositionType, kInferiorsSelector)],
+        "sups": [(kVerticalPositionType, kSuperiorsSelector)],
     ]
 
     static func setting(_ tag: String, value: Int, in font: CTFont) -> [CFString: Any] {

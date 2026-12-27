@@ -305,7 +305,7 @@ extension JSInterpreter {
             let value = resource.take()
             let method = (resource + 1).take()
             if case .undefined = method {
-                needsWait.store(.boolean(true))
+                if isAsync { needsWait.store(.boolean(true)) }
                 continue
             }
             do {

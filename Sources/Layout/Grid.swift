@@ -72,7 +72,80 @@ extension Engine {
         )
         columnAxis.collapseEmptyTracks(placements, span: \.columns)
         rowAxis.collapseEmptyTracks(placements, span: \.rows)
+        if !isEmpty {
+            trimGridItemMargins(
+                of: box,
+                items: items,
+                placements: placements,
+                columns: columnAxis.tracks,
+                rows: rowAxis.tracks
+            )
+        }
         return (items, placements, columnAxis, rowAxis, columnGap, rowGap)
+    }
+
+    /// CSS Box 4 §3.1 `margin-trim` on a grid container: items whose grid area touches a trimmed
+    /// container edge lose their non-auto margin on that edge. Horizontal writing modes only.
+    private func trimGridItemMargins(
+        of box: Box,
+        items: [Box],
+        placements: [GridPlacement],
+        columns: [GridTrack],
+        rows: [GridTrack]
+    ) {
+        var trim = box.style.marginTrimKind
+        if box.style.writingModeKind.isVertical { trim = [] }
+        guard !trim.isEmpty || box.trimsChildMargins else { return }
+        box.trimsChildMargins = !trim.isEmpty
+        if trim.isEmpty {
+            for child in box.children where !child.trimmedMargins.isEmpty {
+                child.trimmedMargins = []
+                child.preparedState = nil
+            }
+            return
+        }
+        let isRTL = box.directionKind.isRTL
+        let inlineStart: TrimmedEdges = isRTL ? .right : .left
+        let inlineEnd: TrimmedEdges = isRTL ? .left : .right
+        let firstColumn = columns.firstIndex { $0 != .collapsed }
+        let lastColumn = columns.lastIndex { $0 != .collapsed }
+        let firstRow = rows.firstIndex { $0 != .collapsed }
+        let lastRow = rows.lastIndex { $0 != .collapsed }
+
+        var itemEdges: [ObjectIdentifier: TrimmedEdges] = Dictionary(minimumCapacity: items.count)
+        for (item, placement) in zip(items, placements) {
+            var edges: TrimmedEdges = []
+            if let firstColumn, let lastColumn {
+                let colRange = placement.columns.clamped(to: columns.indices)
+                if !colRange.isEmpty {
+                    if trim.contains(.inlineStart), colRange.lowerBound <= firstColumn {
+                        edges.insert(inlineStart)
+                    }
+                    if trim.contains(.inlineEnd), colRange.upperBound - 1 >= lastColumn {
+                        edges.insert(inlineEnd)
+                    }
+                }
+            }
+            if let firstRow, let lastRow {
+                let rowRange = placement.rows.clamped(to: rows.indices)
+                if !rowRange.isEmpty {
+                    if trim.contains(.blockStart), rowRange.lowerBound <= firstRow {
+                        edges.insert(.top)
+                    }
+                    if trim.contains(.blockEnd), rowRange.upperBound - 1 >= lastRow {
+                        edges.insert(.bottom)
+                    }
+                }
+            }
+            itemEdges[ObjectIdentifier(item)] = edges
+        }
+        for child in box.children {
+            let edges = itemEdges[ObjectIdentifier(child)] ?? []
+            if child.trimmedMargins != edges {
+                child.trimmedMargins = edges
+                child.preparedState = nil
+            }
+        }
     }
 
     /// CSS Grid §12.6–7. With indefinite space, flexible columns share the
@@ -137,13 +210,15 @@ extension Engine {
                 collectSubgridColumnContributions(
                     subgrid: item,
                     parentRange: columns,
+                    parentRootIndices: Array(columns),
                     parentRowRange: subgridAxisTemplate(item, axis: .row) != nil
                         ? placement.rows.clamped(to: grid.rows.tracks.indices) : nil,
                     parentGap: gap,
+                    parentIsRTL: box.directionKind.isRTL,
                     parentColumnAxis: grid.columns,
                     parentRowAxis: grid.rows,
-                    parentLeftLoss: nil,
-                    parentRightLoss: nil,
+                    parentStartLoss: nil,
+                    parentEndLoss: nil,
                     into: &columnEntries,
                     edgeFloors: &edgeFloors
                 )
@@ -277,6 +352,7 @@ extension Engine {
         let rowCount = rowAxis.visibleTrackCount
         let rowGutters = rowGap * Double(max(0, rowCount - 1))
 
+        let isRTL = box.directionKind.isRTL
         let columnSizes: [Double]
         let columnOrigin: (start: Double, gap: Double)
         if let colSubgrid = activeSubgrid?.columns {
@@ -298,7 +374,8 @@ extension Engine {
                 items: items,
                 placements: placements,
                 width: width,
-                justifyContent: box["justify-content"]
+                justifyContent: box["justify-content"],
+                isRTL: isRTL
             )
         }
 
@@ -342,16 +419,23 @@ extension Engine {
         }
 
         let contentHeight = rowSizes.reduce(rowGutters, +)
-        let columnStarts = gridStarts(columnSizes, tracks: columns, gap: columnOrigin.gap)
+        let columnStarts = gridStarts(
+            columnSizes,
+            tracks: columns,
+            gap: columnOrigin.gap,
+            isRTL: isRTL
+        )
         let rowStarts = gridStarts(rowSizes, tracks: rows, gap: rowOrigin.gap)
         for (index, item) in items.enumerated() {
             let placement = placements[index]
-            let x = columnOrigin.start + columnStarts[placement.columns.lowerBound]
+            let columnStartIndex = isRTL ? placement.columns.upperBound - 1 : placement.columns.lowerBound
+            let x = columnOrigin.start + columnStarts[columnStartIndex]
             let y = rowOrigin.start + rowStarts[placement.rows.lowerBound]
             let cellWidth = trackSpan(columnSizes, range: placement.columns, gap: columnOrigin.gap)
             let cellHeight = trackSpan(rowSizes, range: placement.rows, gap: rowOrigin.gap)
             let itemSubgrid = subgridContext(
                 for: item,
+                parentIsRTL: isRTL,
                 placement: placement,
                 columnSizes: columnSizes,
                 columnGap: columnOrigin.gap,
@@ -422,7 +506,9 @@ extension Engine {
                 : gridAlignOffset(
                     horizontal,
                     available: cellWidth - resolvedMargin.horizontal,
-                    used: Double(item.frame.width)
+                    used: Double(item.frame.width),
+                    isRTL: isRTL,
+                    selfRTL: item.directionKind.isRTL
                 )
             let verticalPosition = BoxAlignment(vertical).kind
             let isFirstBaseline =
@@ -483,7 +569,8 @@ extension Engine {
                 gap: columnOrigin.gap,
                 explicitOffset: columnAxis.offset,
                 lookup: columnAxis.lookup,
-                hasTracks: columnAxis.hasDeclaredOrGeneratedTracks && !columnSizes.isEmpty
+                hasTracks: columnAxis.hasDeclaredOrGeneratedTracks && !columnSizes.isEmpty,
+                isRTL: isRTL
             ),
             rows: GridAxisGeometry(
                 starts: rowStarts.map { rowOrigin.start + $0 },
@@ -491,7 +578,8 @@ extension Engine {
                 gap: rowOrigin.gap,
                 explicitOffset: rowAxis.offset,
                 lookup: rowAxis.lookup,
-                hasTracks: rowAxis.hasDeclaredOrGeneratedTracks && !rowSizes.isEmpty
+                hasTracks: rowAxis.hasDeclaredOrGeneratedTracks && !rowSizes.isEmpty,
+                isRTL: false
             )
         )
         return contentHeight
@@ -514,7 +602,8 @@ extension Engine {
         items: [Box],
         placements: [GridPlacement],
         width: Double,
-        justifyContent: String
+        justifyContent: String,
+        isRTL: Bool = false
     ) -> (sizes: [Double], origin: (start: Double, gap: Double)) {
         let columnCount = columnAxis.visibleTrackCount
         let columnGutters = columnGap * Double(max(0, columnCount - 1))
@@ -529,13 +618,15 @@ extension Engine {
                 collectSubgridColumnContributions(
                     subgrid: item,
                     parentRange: range,
+                    parentRootIndices: Array(range),
                     parentRowRange: subgridAxisTemplate(item, axis: .row) != nil
                         ? placements[index].rows.clamped(to: rowAxis.tracks.indices) : nil,
                     parentGap: columnGap,
+                    parentIsRTL: isRTL,
                     parentColumnAxis: columnAxis,
                     parentRowAxis: rowAxis,
-                    parentLeftLoss: nil,
-                    parentRightLoss: nil,
+                    parentStartLoss: nil,
+                    parentEndLoss: nil,
                     into: &columnEntries,
                     edgeFloors: &edgeFloors
                 )
@@ -680,13 +771,42 @@ extension Engine {
             gridStretchAutomatic(&columnSizes, tracks: columns, available: width, gutters: columnGutters)
         }
         let contentWidth = columnSizes.reduce(columnGutters, +)
-        let origin = Self.distributeContent(
+        let origin = Self.distributeGridColumns(
             justifyContent,
             free: width - contentWidth,
             count: columnCount,
-            baseGap: columnGap
+            baseGap: columnGap,
+            isRTL: isRTL
         )
         return (columnSizes, origin)
+    }
+
+    /// Distributes column tracks along the inline axis, resolving `justify-content` against `isRTL`.
+    private static func distributeGridColumns(
+        _ rawAlignment: String,
+        free: Double,
+        count: Int,
+        baseGap: Double,
+        isRTL: Bool
+    ) -> (start: Double, gap: Double) {
+        let base = Self.distributeContent(rawAlignment, free: free, count: count, baseGap: baseGap)
+        guard isRTL else { return base }
+        let alignment = BoxAlignment(rawAlignment)
+        if free < 0,
+            alignment.isSafe || alignment.kind == .spaceAround || alignment.kind == .spaceEvenly
+        {
+            return (free, base.gap)
+        }
+        switch alignment.kind {
+        case .normal, .stretch, .start, .flexStart, .selfStart, .right:
+            return (free, base.gap)
+        case .end, .flexEnd, .selfEnd, .left:
+            return (0, base.gap)
+        case .spaceBetween where count <= 1 || free < 0:
+            return (free, base.gap)
+        default:
+            return alignment.position.isEmpty ? (free, base.gap) : base
+        }
     }
 
     private func resolveGridRows(
@@ -735,6 +855,7 @@ extension Engine {
                     parentColSizes: columnSizes,
                     parentColGap: columnOrigin.gap,
                     parentColAxis: columnAxis,
+                    parentIsRTL: box.directionKind.isRTL,
                     parentRowRange: range,
                     parentRowGap: rowGap,
                     parentRowAxis: rowAxis,
@@ -762,7 +883,8 @@ extension Engine {
                         range: colRange,
                         sizes: columnSizes,
                         gap: columnOrigin.gap,
-                        axis: columnAxis
+                        axis: columnAxis,
+                        reversed: box.directionKind.isRTL != item.directionKind.isRTL
                     ) : nil
                 entries.append(
                     RowMeasureEntry(
@@ -1144,7 +1266,8 @@ extension Engine {
             gap: 0,
             explicitOffset: 0,
             lookup: GridLineLookup(lineNames: [], areas: [:], explicitTrackCount: 0),
-            hasTracks: false
+            hasTracks: false,
+            isRTL: false
         )
 
         let starts: [Double]
@@ -1153,6 +1276,7 @@ extension Engine {
         let explicitOffset: Int
         let lookup: GridLineLookup
         let hasTracks: Bool
+        let isRTL: Bool
 
         func resolve(
             for item: Box,
@@ -1162,6 +1286,12 @@ extension Engine {
         ) -> (start: Double, end: Double) {
             let (rawStart, rawEnd) = lookup.placementSides(for: item, axis: axis)
             let range = resolveLines(start: rawStart, end: rawEnd, axis: axis)
+            if isRTL {
+                let right =
+                    range.start.map { $0 >= ends.count ? starts[starts.count - 1] : ends[$0] } ?? paddingEnd
+                let left = range.end.map { $0 <= 0 ? ends[0] : starts[$0 - 1] } ?? paddingStart
+                return (left, max(left, right))
+            }
             let start = range.start.map { startEdge(of: $0) } ?? paddingStart
             let end = range.end.map { endEdge(of: $0) } ?? paddingEnd
             return (start, max(start, end))
@@ -1524,10 +1654,9 @@ extension Engine {
 
     private func subgridAxisEdges(of box: Box, axis: GridAxis) -> (start: Double, end: Double) {
         if axis == .column {
-            return (
-                box.margin.left + box.border.left + box.padding.left,
-                box.margin.right + box.border.right + box.padding.right
-            )
+            let left = box.margin.left + box.border.left + box.padding.left
+            let right = box.margin.right + box.border.right + box.padding.right
+            return box.directionKind.isRTL ? (right, left) : (left, right)
         }
         return (
             box.margin.top + box.border.top + box.padding.top,
@@ -1558,16 +1687,27 @@ extension Engine {
         }
     }
 
+    private static func flipAreaLineName(_ name: String) -> String {
+        if name.hasSuffix("-start") {
+            return String(name.dropLast(6)) + "-end"
+        }
+        if name.hasSuffix("-end") {
+            return String(name.dropLast(4)) + "-start"
+        }
+        return name
+    }
+
     private func makeSubgridAxisContext(
         range: Range<Int>,
         sizes: [Double],
         gap: Double,
-        axis: GridTrackList
+        axis: GridTrackList,
+        reversed: Bool = false
     ) -> SubgridAxisContext? {
         guard !range.isEmpty else { return nil }
-        let sliceSizes = Array(sizes[range])
+        var sliceSizes = Array(sizes[range])
         let lineCount = sliceSizes.count + 1
-        let lineNames: [[String]] = (0..<lineCount).map { offset in
+        var lineNames: [[String]] = (0..<lineCount).map { offset in
             let parentIndex = range.lowerBound + offset
             return axis.lineNames.indices.contains(parentIndex) ? axis.lineNames[parentIndex] : []
         }
@@ -1585,6 +1725,11 @@ extension Engine {
                 areaLineNames[endLocal].append("\(areaName)-end")
             }
         }
+        if reversed {
+            sliceSizes.reverse()
+            lineNames.reverse()
+            areaLineNames = areaLineNames.reversed().map { $0.map(Self.flipAreaLineName) }
+        }
         return SubgridAxisContext(
             sizes: sliceSizes,
             gap: gap,
@@ -1595,6 +1740,7 @@ extension Engine {
 
     private func subgridContext(
         for item: Box,
+        parentIsRTL: Bool,
         placement: GridPlacement,
         columnSizes: [Double],
         columnGap: Double,
@@ -1609,7 +1755,8 @@ extension Engine {
                 range: placement.columns.clamped(to: columnSizes.indices),
                 sizes: columnSizes,
                 gap: columnGap,
-                axis: columnAxis
+                axis: columnAxis,
+                reversed: parentIsRTL != item.directionKind.isRTL
             ) : nil
         let rowSubgrid =
             subgridAxisTemplate(item, axis: .row) != nil
@@ -1635,38 +1782,50 @@ extension Engine {
     private func collectSubgridColumnContributions(
         subgrid: Box,
         parentRange: Range<Int>,
+        parentRootIndices: [Int],
         parentRowRange: Range<Int>?,
         parentGap: Double,
+        parentIsRTL: Bool,
         parentColumnAxis: GridTrackList,
         parentRowAxis: GridTrackList,
-        parentLeftLoss: [Double]?,
-        parentRightLoss: [Double]?,
+        parentStartLoss: [Double]?,
+        parentEndLoss: [Double]?,
         into contributions: inout [(item: Box, range: Range<Int>, startExtra: Double, endExtra: Double)],
         edgeFloors: inout [(index: Int, extra: Double)]
     ) {
         let count = parentRange.count
-        guard count > 0 else { return }
+        guard count > 0, parentRootIndices.count == count else { return }
         prepare(subgrid, width: 0)
+        let subgridIsRTL = subgrid.directionKind.isRTL
+        let reversed = parentIsRTL != subgridIsRTL
+        let localToRoot = reversed ? Array(parentRootIndices.reversed()) : parentRootIndices
         let ownEdges = subgridAxisEdges(of: subgrid, axis: .column)
         let ownGap = subgridGap(for: subgrid, axis: .column, parentGap: parentGap, basis: 0)
         let halfDelta = (ownGap - parentGap) / 2
-        let leftLoss: [Double] = (0..<count).map { index in
-            let inherited = parentLeftLoss.map { $0[index] } ?? 0
+        let startLoss: [Double] = (0..<count).map { index in
+            let inherited =
+                reversed
+                ? (parentEndLoss?[count - 1 - index] ?? 0)
+                : (parentStartLoss?[index] ?? 0)
             return inherited + (index == 0 ? ownEdges.start : halfDelta)
         }
-        let rightLoss: [Double] = (0..<count).map { index in
-            let inherited = parentRightLoss.map { $0[index] } ?? 0
+        let endLoss: [Double] = (0..<count).map { index in
+            let inherited =
+                reversed
+                ? (parentStartLoss?[count - 1 - index] ?? 0)
+                : (parentEndLoss?[index] ?? 0)
             return inherited + (index == count - 1 ? ownEdges.end : halfDelta)
         }
         for index in 0..<count {
-            let floor = max(0, leftLoss[index] + rightLoss[index])
-            if floor > 0 { edgeFloors.append((parentRange.lowerBound + index, floor)) }
+            let floor = max(0, startLoss[index] + endLoss[index])
+            if floor > 0 { edgeFloors.append((localToRoot[index], floor)) }
         }
         let colContext = makeSubgridAxisContext(
             range: parentRange,
             sizes: [Double](repeating: 0, count: parentColumnAxis.tracks.count),
             gap: parentGap,
-            axis: parentColumnAxis
+            axis: parentColumnAxis,
+            reversed: reversed
         )
         let rowContext = parentRowRange.flatMap {
             makeSubgridAxisContext(
@@ -1684,24 +1843,27 @@ extension Engine {
         )
         for (child, localPlacement) in zip(placed.items, placed.placements) {
             let localRange = Self.clampSubgridRange(localPlacement.columns, count: count)
-            let start = parentRange.lowerBound + localRange.lowerBound
-            let end = parentRange.lowerBound + localRange.upperBound
-            let mappedRange = start..<end
-            let childLeftLoss = Array(leftLoss[localRange])
-            let childRightLoss = Array(rightLoss[localRange])
+            let childRootIndices = Array(localToRoot[localRange])
+            let mappedLow = min(childRootIndices[0], childRootIndices[childRootIndices.count - 1])
+            let mappedHigh = max(childRootIndices[0], childRootIndices[childRootIndices.count - 1]) + 1
+            let mappedRange = mappedLow..<mappedHigh
+            let childStartLoss = Array(startLoss[localRange])
+            let childEndLoss = Array(endLoss[localRange])
             if subgridAxisTemplate(child, axis: .column) != nil {
                 let childRowRange: Range<Int>? =
                     subgridAxisTemplate(child, axis: .row) != nil
                     ? localPlacement.rows.clamped(to: placed.rows.tracks.indices) : nil
                 collectSubgridColumnContributions(
                     subgrid: child,
-                    parentRange: mappedRange,
+                    parentRange: localRange,
+                    parentRootIndices: childRootIndices,
                     parentRowRange: childRowRange,
                     parentGap: ownGap,
+                    parentIsRTL: subgridIsRTL,
                     parentColumnAxis: placed.columns,
                     parentRowAxis: placed.rows,
-                    parentLeftLoss: childLeftLoss,
-                    parentRightLoss: childRightLoss,
+                    parentStartLoss: childStartLoss,
+                    parentEndLoss: childEndLoss,
                     into: &contributions,
                     edgeFloors: &edgeFloors
                 )
@@ -1710,8 +1872,8 @@ extension Engine {
                     (
                         item: child,
                         range: mappedRange,
-                        startExtra: leftLoss[localRange.lowerBound],
-                        endExtra: rightLoss[localRange.upperBound - 1]
+                        startExtra: startLoss[localRange.lowerBound],
+                        endExtra: endLoss[localRange.upperBound - 1]
                     )
                 )
             }
@@ -1735,6 +1897,7 @@ extension Engine {
         parentColSizes: [Double],
         parentColGap: Double,
         parentColAxis: GridTrackList,
+        parentIsRTL: Bool,
         parentRowRange: Range<Int>,
         parentRowGap: Double,
         parentRowAxis: GridTrackList,
@@ -1746,6 +1909,7 @@ extension Engine {
         let rowCount = parentRowRange.count
         guard rowCount > 0 else { return }
         prepare(subgrid, width: parentCellWidth)
+        let subgridIsRTL = subgrid.directionKind.isRTL
         let ownRowEdges = subgridAxisEdges(of: subgrid, axis: .row)
         let ownRowGap = subgridGap(for: subgrid, axis: .row, parentGap: parentRowGap, basis: 0)
         let halfDelta = (ownRowGap - parentRowGap) / 2
@@ -1768,7 +1932,8 @@ extension Engine {
                 range: parentColRange,
                 sizes: parentColSizes,
                 gap: parentColGap,
-                axis: parentColAxis
+                axis: parentColAxis,
+                reversed: parentIsRTL != subgridIsRTL
             ) : nil
         let rowContext = makeSubgridAxisContext(
             range: parentRowRange,
@@ -1803,7 +1968,8 @@ extension Engine {
                 items: placed.items,
                 placements: placed.placements,
                 width: contentWidth,
-                justifyContent: subgrid["justify-content"]
+                justifyContent: subgrid["justify-content"],
+                isRTL: subgridIsRTL
             )
         }
         for (child, localPlacement) in zip(placed.items, placed.placements) {
@@ -1821,6 +1987,7 @@ extension Engine {
                     parentColSizes: subColSizes,
                     parentColGap: subColOrigin.gap,
                     parentColAxis: placed.columns,
+                    parentIsRTL: subgridIsRTL,
                     parentRowRange: mappedRowRange,
                     parentRowGap: ownRowGap,
                     parentRowAxis: placed.rows,
@@ -1836,7 +2003,8 @@ extension Engine {
                         range: localColRange,
                         sizes: subColSizes,
                         gap: subColOrigin.gap,
-                        axis: placed.columns
+                        axis: placed.columns,
+                        reversed: subgridIsRTL != child.directionKind.isRTL
                     ) : nil
                 contributions.append(
                     SubgridRowContribution(
@@ -2932,16 +3100,23 @@ extension Engine {
         }
     }
 
-    private func gridStarts(_ sizes: [Double], tracks: [GridTrack], gap: Double) -> [Double] {
+    private func gridStarts(
+        _ sizes: [Double],
+        tracks: [GridTrack],
+        gap: Double,
+        isRTL: Bool = false
+    ) -> [Double] {
         var end = 0.0
         var gutter = 0.0
-        return zip(sizes, tracks).map { size, track in
+        let starts = zip(sizes, tracks).map { size, track in
             guard track != .collapsed else { return end }
             let start = end + gutter
             end = start + size
             gutter = gap
             return start
         }
+        guard isRTL else { return starts }
+        return zip(starts, sizes).map { end - $0 - $1 }
     }
 
     private func rawGridSelf(_ item: Box, axis: GridAxis, container: Box) -> String {
@@ -2996,14 +3171,33 @@ extension Engine {
         }
     }
 
-    fileprivate func gridAlignOffset(_ value: String, available: Double, used: Double) -> Double {
+    fileprivate func gridAlignOffset(
+        _ value: String,
+        available: Double,
+        used: Double,
+        isRTL: Bool = false,
+        selfRTL: Bool? = nil
+    ) -> Double {
         let alignment = BoxAlignment(value)
         let free = available - used
-        if alignment.isSafe, free < 0 { return 0 }
+        if alignment.isSafe, free < 0 { return isRTL ? free : 0 }
         switch alignment.kind {
-        case .center: return free / 2
-        case .end, .selfEnd, .flexEnd, .right, .bottom, .lastBaseline: return free
-        default: return 0
+        case .center:
+            return free / 2
+        case .right, .bottom:
+            return free
+        case .left, .top:
+            return 0
+        case .start, .flexStart, .baseline, .firstBaseline:
+            return isRTL ? free : 0
+        case .end, .flexEnd, .lastBaseline:
+            return isRTL ? 0 : free
+        case .selfStart:
+            return (selfRTL ?? isRTL) ? free : 0
+        case .selfEnd:
+            return (selfRTL ?? isRTL) ? 0 : free
+        default:
+            return isRTL ? free : 0
         }
     }
 

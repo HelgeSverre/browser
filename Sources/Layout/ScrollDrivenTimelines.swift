@@ -138,9 +138,11 @@ extension DocumentTimeline {
                 if let state = states[key], state.node === targetNode {
                     for anim in state.cssAnimations where anim.isScrollDriven {
                         let nextProgress: Double?
+                        let nextViewMapping: ViewTimelineKeyframeMapping?
                         switch anim.rule.timeline {
                         case .auto, .none:
                             nextProgress = nil
+                            nextViewMapping = nil
                         case .scroll(let scroller, let axis):
                             let source: ScrollTimelineSource
                             switch scroller {
@@ -154,6 +156,7 @@ extension DocumentTimeline {
                                 maxScroll: sample.maxScroll,
                                 lengths: box.lengths
                             )
+                            nextViewMapping = nil
                         case .view(let axis, let inset):
                             let metrics = nearest.viewMetrics(
                                 for: boxFrame,
@@ -165,6 +168,10 @@ extension DocumentTimeline {
                                 metrics: metrics,
                                 lengths: box.lengths
                             )
+                            nextViewMapping = anim.rule.range.viewKeyframeMapping(
+                                metrics: metrics,
+                                lengths: box.lengths
+                            )
                         case .named(let name):
                             switch currentNamed[name] {
                             case .scroll(let sample, _):
@@ -173,17 +180,26 @@ extension DocumentTimeline {
                                     maxScroll: sample.maxScroll,
                                     lengths: box.lengths
                                 )
+                                nextViewMapping = nil
                             case .view(let metrics, let subjectLengths):
                                 nextProgress = anim.rule.range.viewProgress(
                                     metrics: metrics,
                                     lengths: subjectLengths
                                 )
+                                nextViewMapping = anim.rule.range.viewKeyframeMapping(
+                                    metrics: metrics,
+                                    lengths: subjectLengths
+                                )
                             case nil:
                                 nextProgress = nil
+                                nextViewMapping = nil
                             }
                         }
-                        if anim.scrollProgress != nextProgress {
+                        if anim.scrollProgress != nextProgress
+                            || anim.rule.viewKeyframeMapping != nextViewMapping
+                        {
                             anim.scrollProgress = nextProgress
+                            anim.rule.viewKeyframeMapping = nextViewMapping
                             changed = true
                         }
                     }

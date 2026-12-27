@@ -1,3 +1,4 @@
+import CoreGraphics
 import DOM
 import Testing
 
@@ -22,9 +23,109 @@ struct FontPropertyTests {
         ("font-feature-settings", "\"tnum\" 1.5", nil), ("font-feature-settings", "tnum", nil),
         ("font-variation-settings", "'wght' 1, \"GRAD\" -0.5", #""wght" 1, "GRAD" -0.5"#),
         ("font-variation-settings", "\"wght\"", nil),
+        ("font-variant-alternates", "normal", "normal"),
+        ("font-variant-alternates", "NORMAL", "normal"),
+        ("font-variant-alternates", "historical-forms", "historical-forms"),
+        ("font-variant-alternates", "STYLISTIC( MyAlt )", "stylistic(MyAlt)"),
+        ("font-variant-alternates", "styleset( a , b )", "styleset(a, b)"),
+        ("font-variant-alternates", "character-variant(c1, C2)", "character-variant(c1, C2)"),
+        (
+            "font-variant-alternates",
+            "annotation(note) ornaments(leaf) swash(curl) historical-forms stylistic(alt)",
+            "stylistic(alt) historical-forms swash(curl) ornaments(leaf) annotation(note)"
+        ),
+        (
+            "font-variant",
+            "small-caps stylistic(MyAlt) styleset(one, two)",
+            "small-caps stylistic(MyAlt) styleset(one, two)"
+        ),
+        ("font-variant-alternates", "none", nil),
+        ("font-variant-alternates", "normal stylistic(a)", nil),
+        ("font-variant-alternates", "stylistic(a) stylistic(b)", nil),
+        ("font-variant-alternates", "historical-forms historical-forms", nil),
+        ("font-variant-alternates", "stylistic()", nil),
+        ("font-variant-alternates", "stylistic(a, b)", nil),
+        ("font-variant-alternates", "stylistic(a b)", nil),
+        ("font-variant-alternates", "stylistic (a)", nil),
+        ("font-variant-alternates", "stylistic(default)", nil),
+        ("font-variant-alternates", "stylistic(initial)", nil),
+        ("font-variant-alternates", "stylistic(123)", nil),
+        ("font-variant-alternates", "styleset()", nil),
+        ("font-variant-alternates", "styleset(a,)", nil),
+        ("font-variant-alternates", "styleset(a, , b)", nil),
+        ("font-variant-alternates", "styleset(a b)", nil),
+        ("font-variant-alternates", "character-variant(a, inherit)", nil),
+        ("font-variant-alternates", "stylistic(a) small-caps", nil),
     ])
     func validValuesHaveOneSpelling(name: String, input: String, expected: String?) {
         #expect(CSSParser.normalizedValue(input, for: name) == expected)
+    }
+
+    @Test func fontFeatureValuesAggregateAndEmitOpenTypeTags() throws {
+        let sheet = StyleSheet(
+            """
+            @font-feature-values Alpha, "Beta Sans" {
+              @stylistic { alt: 2; }
+              @styleset { setA: 0 1 12 21; setB: 20; }
+              @character-variant { cvSingle: 3; cvPair: 14 5; cvZero: 0; cvHigh: 100; }
+              @swash { curl: 4; }
+              @ornaments { leaf: 6; }
+              @annotation { box: 7; }
+            }
+            @font-feature-values alpha {
+              @stylistic { alt: 9; Alt: 3; }
+            }
+            @media (min-width: 600px) {
+              @font-feature-values Alpha {
+                @ornaments { leaf: 8; }
+              }
+            }
+            @font-feature-values serif {
+              @swash { bad: 1; }
+            }
+            """,
+            viewportWidth: 400
+        )
+        let alternates = try #require(
+            CSSFontVariantAlternate.parseList(
+                "stylistic(alt) historical-forms styleset(setA, setB, missing) character-variant(cvSingle, cvPair, cvZero, cvHigh) swash(curl) ornaments(leaf) annotation(box)"
+            )
+        )
+        #expect(
+            sheet.fontFeatureValues.settings(for: alternates, family: "ALPHA") == [
+                CSSFontSetting(tag: "salt", value: 9),
+                CSSFontSetting(tag: "ss01", value: 1),
+                CSSFontSetting(tag: "ss12", value: 1),
+                CSSFontSetting(tag: "ss20", value: 1),
+                CSSFontSetting(tag: "cv03", value: 1),
+                CSSFontSetting(tag: "cv14", value: 5),
+                CSSFontSetting(tag: "swsh", value: 4),
+                CSSFontSetting(tag: "cswh", value: 4),
+                CSSFontSetting(tag: "ornm", value: 6),
+                CSSFontSetting(tag: "nalt", value: 7),
+            ]
+        )
+        // Feature value names are case-sensitive.
+        let upperAlt = try #require(CSSFontVariantAlternate.parseList("stylistic(Alt)"))
+        #expect(
+            sheet.fontFeatureValues.settings(for: upperAlt, family: "Alpha")
+                == [CSSFontSetting(tag: "salt", value: 3)]
+        )
+        // Multi-word quoted families match unquoted names; generic families stay rejected.
+        #expect(
+            sheet.fontFeatureValues.settings(for: alternates, family: "Beta Sans").contains(
+                CSSFontSetting(tag: "ornm", value: 6)
+            )
+        )
+        #expect(sheet.fontFeatureValues.settings(for: alternates, family: "serif").isEmpty)
+        #expect(sheet.fontFeatureValues.settings(for: alternates, family: "Other").isEmpty)
+
+        let wide = sheet.resized(to: CGSize(width: 800, height: 400))
+        let ornament = try #require(CSSFontVariantAlternate.parseList("ornaments(leaf)"))
+        #expect(
+            wide.fontFeatureValues.settings(for: ornament, family: "Alpha")
+                == [CSSFontSetting(tag: "ornm", value: 8)]
+        )
     }
 
     /// Browsers agree on 9, 10, 13, 16, 18, 24, 32 and 48px for the keywords, on a factor of 1.2 between

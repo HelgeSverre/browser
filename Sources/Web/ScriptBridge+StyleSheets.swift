@@ -16,6 +16,7 @@ struct RuleInterfaces {
     private let fontFace: JSObject
     private let fontFeatureValues: JSObject
     private let fontFeatureValuesMap: JSObject
+    private let counterStyle: JSObject
     private let page: JSObject
     private let supports: JSObject
     private let layerBlock: JSObject
@@ -23,8 +24,10 @@ struct RuleInterfaces {
     private let property: JSObject
     private let scope: JSObject
     private let startingStyle: JSObject
+    private let positionTry: JSObject
     private let namespace: JSObject
     let fontFaceDescriptors: JSObject
+    let positionTryDescriptors: JSObject
     let ruleList: JSObject
     let styleSheetList: JSObject
     private let mediaSlot = JSHostSlot("media")
@@ -87,6 +90,7 @@ struct RuleInterfaces {
             rule: rule,
             mapPrototype: fontFeatureValuesMap
         )
+        counterStyle = Self.installCounterStyleRule(in: context, rule: rule)
         page = context.installHostInterface("CSSPageRule", inheriting: rule) { interface in
             interface.accessor(
                 "selectorText",
@@ -115,6 +119,13 @@ struct RuleInterfaces {
             }
         }
         startingStyle = context.installHostInterface("CSSStartingStyleRule", inheriting: group) { _ in }
+        positionTryDescriptors = bridge.installPositionTryDescriptors()
+        positionTry = context.installHostInterface("CSSPositionTryRule", inheriting: rule) { interface in
+            interface.getter("name") {
+                .string(try RuleBinding.from($0, kind: .positionTry).rule.selectorText)
+            }
+            bridge.installStyle(on: interface) { try RuleBinding.from($0, kind: .positionTry).declarations }
+        }
         namespace = Self.installNamespaceRule(in: context, rule: rule)
         layerStatement = Self.installLayerStatementRule(in: context, rule: rule)
         property = Self.installPropertyRule(in: context, rule: rule)
@@ -345,6 +356,29 @@ struct RuleInterfaces {
                     slot[object] = value
                     return value
                 }
+            }
+        }
+    }
+
+    /// CSS Counter Styles 3 §5.1.
+    private static func installCounterStyleRule(in context: JSContext, rule: JSObject) -> JSObject {
+        context.installHostInterface("CSSCounterStyleRule", inheriting: rule) { interface in
+            for descriptor in CSSCounterStyleRuleValue.Descriptor.allCases {
+                interface.accessor(
+                    descriptor.rawValue,
+                    get: { receiver in
+                        let binding = try RuleBinding.from(receiver, kind: .counterStyle)
+                        guard let value = binding.rule.counterStyleRule else {
+                            throw JSError.type("Expected a CSSCounterStyleRule")
+                        }
+                        return .string(value[descriptor])
+                    },
+                    set: { [weak context] receiver, newValue in
+                        let binding = try RuleBinding.from(receiver, kind: .counterStyle)
+                        guard let text = try context?.string(newValue) else { return }
+                        binding.rule.counterStyleRule?.set(descriptor, to: text)
+                    }
+                )
             }
         }
     }
@@ -585,6 +619,7 @@ struct RuleInterfaces {
         case .nestedDeclarations: declarations
         case .fontFace: fontFace
         case .fontFeatureValues: fontFeatureValues
+        case .counterStyle: counterStyle
         case .page: page
         case .supports: supports
         case .layerBlock: layerBlock
@@ -592,6 +627,7 @@ struct RuleInterfaces {
         case .property: property
         case .scope: scope
         case .startingStyle: startingStyle
+        case .positionTry: positionTry
         case .namespace: namespace
         }
     }
@@ -1180,12 +1216,14 @@ extension ScriptBridge {
             } else {
                 sheet.text = css
             }
+            self?.authorSheets.invalidate()
             self?.needsLayout = true
         }
         let binding = SheetBinding(constructed: sheet, list: list)
         binding.disabled = sheet.disabled
         binding.applyDisabled = { [weak self] in
             sheet.disabled = $0
+            self?.authorSheets.invalidate()
             self?.needsLayout = true
         }
         object.hostState = binding

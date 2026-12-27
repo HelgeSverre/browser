@@ -29,7 +29,7 @@ enum UnicodeLibrary {
             var needed = 0
             let result = withUnsafeTemporaryAllocation(of: UInt16.self, capacity: capacity) { buffer in
                 needed = Int(body(buffer.baseAddress!, Int32(capacity), &status))
-                return status <= 0 ? JSString(utf16: buffer[..<needed]) : nil
+                return status <= 0 ? JSString(units: UnsafeBufferPointer(rebasing: buffer[..<needed])) : nil
             }
             guard status == bufferOverflow else { return result }
             capacity = needed + 1

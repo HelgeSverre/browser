@@ -132,6 +132,8 @@ final class JSNativeFunction: JSFunction {
     private(set) var body: JSBuiltinBody?
     /// What an intrinsic runs in place of `body` for the calls that this takes.
     var direct: JSDirectBody?
+    /// The same for `new` with this function, whose `new.target` it is too.
+    var directConstruct: JSDirectBody?
     /// The arguments that `bind` received after the receiver.
     private(set) var boundArguments: [JSValue]
     /// The script values a builtin function works with. Its closure reaches them through this
@@ -204,6 +206,7 @@ final class JSNativeFunction: JSFunction {
         target.body = body
         body = nil
         direct = nil
+        directConstruct = nil
         swap(&target.boundArguments, &boundArguments)
         swap(&target.captures, &captures)
     }

@@ -8,10 +8,19 @@ private final class DOMParser {}
 
 extension ScriptBridge {
     func installDOMParser() {
-        installXMLSerializer()
         fetches.parseDocument = { [weak self] bytes, mimeType, url in
             self?.parseResponseDocument(bytes, mimeType: mimeType, address: url.absoluteString) ?? .null
         }
+        var installed = false
+        context.defineLazyGlobals(schema: LazyWebAPIs.domParser) { [weak self] _ in
+            guard let self, !installed else { return }
+            installed = true
+            self.installDOMParserInterfaces()
+        }
+    }
+
+    private func installDOMParserInterfaces() {
+        installXMLSerializer()
         let parser = context.installHostInterface(WebInterface.webDOMParser.rawValue, length: 0) {
             object,
             _ in
@@ -209,7 +218,28 @@ extension ScriptBridge {
             let owner = try wrappedParent(receiver, as: .document)
             return .boolean(hasFocus(owner))
         }
+        ScriptSanitizer.install(in: self)
         if case .object(let constructor) = prototype.prototype["constructor"] {
+            constructor["parseHTML"] = .object(
+                context.makeHostFunction("parseHTML", length: 1) { [weak self] arguments in
+                    guard let self else { return .undefined }
+                    guard let first = arguments.first else {
+                        throw JSError.type("Document.parseHTML requires a markup string")
+                    }
+                    let source = try context.string(first)
+                    let config = try ScriptSanitizer.safeConfiguration(
+                        from: arguments.count > 1 ? arguments[1] : nil,
+                        in: context
+                    )
+                    let parsed = parseInertHTML(source, allowDeclarativeShadowRoots: false)
+                    ScriptSanitizer.sanitizeSubtree(of: parsed, using: config)
+                    return wrapNewDocument(
+                        parsed,
+                        origin: windowDocument.origin.httpOrigin,
+                        address: "about:blank"
+                    )
+                }
+            )
             constructor["parseHTMLUnsafe"] = .object(
                 context.makeHostFunction("parseHTMLUnsafe", length: 1) { [weak self] arguments in
                     guard let self else { return .undefined }
@@ -232,6 +262,7 @@ extension ScriptBridge {
         installParentNodeMethods(on: prototype, for: .document)
         installTreeTraversal(on: prototype)
         installDocumentPictureInPicture(on: prototype)
+        installDocumentViewTransitions(on: prototype)
         prototype.method("getAnimations", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
             let owner = try wrappedParent(receiver, as: .document)

@@ -125,13 +125,13 @@ package struct CSSFontFeatureValuesRuleValue: Sendable, Equatable {
     ]
 
     /// Parses and canonically serializes `<family-name>#`, rejecting generic family keywords.
-    package static func parseFamilyList(_ input: String) -> String? {
+    private static func parseFamilyEntries(_ input: String) -> [(serialized: String, name: String)]? {
         let trimmed = CSSComponentScanner.strippingComments(CSSInput.preprocess(input))
             .trimmingCSSWhitespace()
         guard !trimmed.isEmpty else { return nil }
         let items = CSSComponentScanner.splitTopLevel(trimmed, separator: ",", keepEmptyLast: true)
         guard !items.isEmpty else { return nil }
-        var normalized: [String] = []
+        var normalized: [(serialized: String, name: String)] = []
         normalized.reserveCapacity(items.count)
         for item in items {
             let entry = item.trimmingCSSWhitespace()
@@ -140,7 +140,7 @@ package struct CSSFontFeatureValuesRuleValue: Sendable, Equatable {
                 guard let string = quotedString(in: entry, from: entry.startIndex),
                     string.end == entry.endIndex
                 else { return nil }
-                normalized.append(serializedCSSString(string.value))
+                normalized.append((serializedCSSString(string.value), string.value))
             } else {
                 let tokens = CSSComponentScanner.splitWhitespace(entry)
                 guard !tokens.isEmpty else { return nil }
@@ -157,13 +157,23 @@ package struct CSSFontFeatureValuesRuleValue: Sendable, Equatable {
                         !CSSPropertyValue.cssWideKeywords.contains(lower),
                         !genericFamilies.contains(lower)
                     else { return nil }
-                    normalized.append(ident)
+                    normalized.append((ident, ident))
                 } else {
-                    normalized.append(serializedCSSString(identifiers.joined(separator: " ")))
+                    let joined = identifiers.joined(separator: " ")
+                    normalized.append((serializedCSSString(joined), joined))
                 }
             }
         }
-        return normalized.joined(separator: ", ")
+        return normalized
+    }
+
+    package var familyNames: [String] {
+        Self.parseFamilyEntries(fontFamily)?.map(\.name) ?? []
+    }
+
+    /// Parses and canonically serializes `<family-name>#`, rejecting generic family keywords.
+    package static func parseFamilyList(_ input: String) -> String? {
+        parseFamilyEntries(input)?.map(\.serialized).joined(separator: ", ")
     }
 
     static func parse(prelude: String, body: String) -> CSSFontFeatureValuesRuleValue? {
@@ -214,5 +224,198 @@ package struct CSSFontFeatureValuesRuleValue: Sendable, Equatable {
         if bytes.first == 0x2B { bytes = bytes.dropFirst() }
         guard !bytes.isEmpty, bytes.allSatisfy({ (0x30...0x39).contains($0) }) else { return nil }
         return UInt32(String(decoding: bytes, as: UTF8.self))
+    }
+}
+
+/// A parsed `@font-feature-values` rule paired with its enclosing `@media` condition.
+package struct FontFeatureValuesRule: Sendable {
+    package var value: CSSFontFeatureValuesRuleValue
+    package var media: MediaQuery?
+
+    package init(value: CSSFontFeatureValuesRuleValue, media: MediaQuery? = nil) {
+        self.value = value
+        self.media = media
+    }
+}
+
+/// CSS Fonts 4 §6.10. One component value of `font-variant-alternates`.
+package enum CSSFontVariantAlternate: Hashable, Sendable {
+    case stylistic(String)
+    case historicalForms
+    case styleset([String])
+    case characterVariant([String])
+    case swash(String)
+    case ornaments(String)
+    case annotation(String)
+
+    var slotIndex: Int {
+        switch self {
+        case .stylistic: 0
+        case .historicalForms: 1
+        case .styleset: 2
+        case .characterVariant: 3
+        case .swash: 4
+        case .ornaments: 5
+        case .annotation: 6
+        }
+    }
+
+    package var cssText: String {
+        switch self {
+        case .stylistic(let name): "stylistic(\(name))"
+        case .historicalForms: "historical-forms"
+        case .styleset(let names): "styleset(\(names.joined(separator: ", ")))"
+        case .characterVariant(let names): "character-variant(\(names.joined(separator: ", ")))"
+        case .swash(let name): "swash(\(name))"
+        case .ornaments(let name): "ornaments(\(name))"
+        case .annotation(let name): "annotation(\(name))"
+        }
+    }
+
+    private static func validFeatureValueName(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCSSWhitespace()
+        guard !trimmed.isEmpty, let ident = cssIdentifier(trimmed) else { return nil }
+        let lower = ident.asciiLowercased
+        guard lower != "default", !CSSPropertyValue.cssWideKeywords.contains(lower) else { return nil }
+        return ident
+    }
+
+    static func parseSingle(_ token: String) -> CSSFontVariantAlternate? {
+        if token.asciiLowercased == "historical-forms" { return .historicalForms }
+        guard let open = token.firstIndex(of: "("), token.hasSuffix(")") else { return nil }
+        let function = String(token[..<open]).asciiLowercased
+        let close = token.index(before: token.endIndex)
+        let inner = String(token[token.index(after: open)..<close])
+        switch function {
+        case "stylistic", "swash", "ornaments", "annotation":
+            guard let name = validFeatureValueName(inner) else { return nil }
+            switch function {
+            case "stylistic": return .stylistic(name)
+            case "swash": return .swash(name)
+            case "ornaments": return .ornaments(name)
+            default: return .annotation(name)
+            }
+        case "styleset", "character-variant":
+            let parts = CSSComponentScanner.splitTopLevel(inner, separator: ",", keepEmptyLast: true)
+            guard !parts.isEmpty else { return nil }
+            var names: [String] = []
+            names.reserveCapacity(parts.count)
+            for part in parts {
+                guard let name = validFeatureValueName(part) else { return nil }
+                names.append(name)
+            }
+            return function == "styleset" ? .styleset(names) : .characterVariant(names)
+        default:
+            return nil
+        }
+    }
+
+    /// Parses `font-variant-alternates` longhand text into canonical-order entries.
+    /// Returns `[]` for `normal`, or `nil` for invalid syntax or duplicate components.
+    package static func parseList(_ text: String) -> [CSSFontVariantAlternate]? {
+        let tokens = splitWhitespace(text)
+        guard !tokens.isEmpty else { return nil }
+        if tokens.count == 1, tokens[0].asciiLowercased == "normal" { return [] }
+        var seen = Set<Int>()
+        var result: [CSSFontVariantAlternate] = []
+        result.reserveCapacity(tokens.count)
+        for token in tokens {
+            guard let item = parseSingle(token), seen.insert(item.slotIndex).inserted else { return nil }
+            result.append(item)
+        }
+        return result.sorted { $0.slotIndex < $1.slotIndex }
+    }
+
+    package static func serialize(_ list: [CSSFontVariantAlternate]) -> String {
+        list.isEmpty ? "normal" : list.map(\.cssText).joined(separator: " ")
+    }
+}
+
+/// Aggregated active `@font-feature-values` definitions indexed by lowercased font family.
+package struct CSSFontFeatureValues: Hashable, Sendable {
+    package static let empty = CSSFontFeatureValues()
+
+    private var families: [String: [CSSFontFeatureValueBlock: [String: [UInt32]]]]
+
+    package init(families: [String: [CSSFontFeatureValueBlock: [String: [UInt32]]]] = [:]) {
+        self.families = families
+    }
+
+    package var isEmpty: Bool { families.isEmpty }
+
+    package static func active(
+        _ rules: [FontFeatureValuesRule],
+        at width: Double,
+        height: Double? = nil
+    ) -> CSSFontFeatureValues {
+        var families: [String: [CSSFontFeatureValueBlock: [String: [UInt32]]]] = [:]
+        for rule in rules {
+            guard rule.media?.matches(width, height: height) ?? true else { continue }
+            for rawFamily in rule.value.familyNames {
+                let key = rawFamily.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                var blocks = families[key] ?? [:]
+                for block in CSSFontFeatureValueBlock.allCases where block != .historicalForms {
+                    let entries = rule.value.entries(in: block)
+                    guard !entries.isEmpty else { continue }
+                    var map = blocks[block] ?? [:]
+                    for entry in entries {
+                        map[entry.name] = entry.values
+                    }
+                    blocks[block] = map
+                }
+                if !blocks.isEmpty { families[key] = blocks }
+            }
+        }
+        return CSSFontFeatureValues(families: families)
+    }
+
+    /// Resolves functional `font-variant-alternates` entries against this table for `family`.
+    /// `historical-forms` is independent of `@font-feature-values` and handled separately as `hist`.
+    package func settings(for alternates: [CSSFontVariantAlternate], family: String) -> [CSSFontSetting] {
+        guard !alternates.isEmpty,
+            let blocks = families[family.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        else { return [] }
+        var result: [CSSFontSetting] = []
+        for alternate in alternates {
+            switch alternate {
+            case .historicalForms:
+                continue
+            case .stylistic(let name):
+                guard let value = blocks[.stylistic]?[name]?.first else { continue }
+                result.append(CSSFontSetting(tag: "salt", value: Double(value)))
+            case .styleset(let names):
+                guard let map = blocks[.styleset] else { continue }
+                for name in names {
+                    guard let values = map[name] else { continue }
+                    for value in values where (1...20).contains(value) {
+                        result.append(CSSFontSetting(tag: Self.indexedTag("ss", value), value: 1))
+                    }
+                }
+            case .characterVariant(let names):
+                guard let map = blocks[.characterVariant] else { continue }
+                for name in names {
+                    guard let values = map[name], let index = values.first, (1...99).contains(index) else {
+                        continue
+                    }
+                    let settingValue = values.count >= 2 ? Double(values[1]) : 1
+                    result.append(CSSFontSetting(tag: Self.indexedTag("cv", index), value: settingValue))
+                }
+            case .swash(let name):
+                guard let value = blocks[.swash]?[name]?.first else { continue }
+                result.append(CSSFontSetting(tag: "swsh", value: Double(value)))
+                result.append(CSSFontSetting(tag: "cswh", value: Double(value)))
+            case .ornaments(let name):
+                guard let value = blocks[.ornaments]?[name]?.first else { continue }
+                result.append(CSSFontSetting(tag: "ornm", value: Double(value)))
+            case .annotation(let name):
+                guard let value = blocks[.annotation]?[name]?.first else { continue }
+                result.append(CSSFontSetting(tag: "nalt", value: Double(value)))
+            }
+        }
+        return result
+    }
+
+    private static func indexedTag(_ prefix: String, _ index: UInt32) -> String {
+        index < 10 ? "\(prefix)0\(index)" : "\(prefix)\(index)"
     }
 }

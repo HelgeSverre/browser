@@ -1872,7 +1872,8 @@ struct GridTests {
                 == CGRect(x: transformed.minX + 5, y: transformed.minY + 7, width: 10, height: 10)
         )
         let rtl = try frame("rtl")
-        #expect(try frame("rtl-static") == CGRect(x: rtl.minX + 100, y: rtl.minY, width: 20, height: 10))
+        // In RTL, column 2 occupies [0..120] and justify-self: end aligns to its left edge.
+        #expect(try frame("rtl-static") == CGRect(x: rtl.minX, y: rtl.minY, width: 20, height: 10))
     }
 
     @Test("column and row subgrids inherit parent track sizes and gaps")
@@ -2349,6 +2350,378 @@ struct GridTests {
         }
         #expect(try frame("a1") == CGRect(x: 0, y: 0, width: 120, height: 10))
         #expect(try frame("a2") == CGRect(x: 0, y: 10, width: 120, height: 10))
+    }
+
+    @Test("RTL grids reverse column track order and resolve justify-content and justify-self")
+    func rtlGridColumnOrderingAndAlignment() throws {
+        func render(
+            _ html: String,
+            css: String,
+            width: Double = 200
+        ) -> (Node, LayoutResult) {
+            let document = HTMLParser.parse(html)
+            let result = LayoutEngine.render(
+                document,
+                css: "body{margin:0}\n" + css,
+                viewport: CGSize(width: width, height: 200)
+            )
+            return (document, result)
+        }
+        func frame(_ id: String, in doc: Node, res: LayoutResult) throws -> CGRect {
+            let node = try #require(doc.descendants.first { $0["id"] == id })
+            return try #require(res.frames[ObjectIdentifier(node)])
+        }
+
+        // Column tracks advance right-to-left with gap preserved.
+        let (orderDoc, orderRes) = render(
+            "<main><div id=a></div><div id=b></div><div id=c></div></main>",
+            css:
+                "main{display:grid;direction:rtl;width:200px;grid-template-columns:30px 50px 20px;column-gap:10px} div{height:10px}"
+        )
+        #expect(try frame("a", in: orderDoc, res: orderRes) == CGRect(x: 170, y: 0, width: 30, height: 10))
+        #expect(try frame("b", in: orderDoc, res: orderRes) == CGRect(x: 110, y: 0, width: 50, height: 10))
+        #expect(try frame("c", in: orderDoc, res: orderRes) == CGRect(x: 80, y: 0, width: 20, height: 10))
+
+        // Spanning items anchor their right edge at the lower column track and extend left.
+        let (spanDoc, spanRes) = render(
+            "<main><div id=s></div><div id=r></div></main>",
+            css: """
+                main{display:grid;direction:rtl;width:200px;grid-template-columns:30px 50px 20px;column-gap:10px}
+                div{height:10px}
+                #s{grid-column:1 / span 2}
+                #r{grid-column:3}
+                """
+        )
+        #expect(try frame("s", in: spanDoc, res: spanRes) == CGRect(x: 110, y: 0, width: 90, height: 10))
+        #expect(try frame("r", in: spanDoc, res: spanRes) == CGRect(x: 80, y: 0, width: 20, height: 10))
+
+        // justify-content distributes RTL tracks against the right start edge.
+        for (justify, expectedA, expectedB) in [
+            ("start", 170.0, 130.0),
+            ("end", 40.0, 0.0),
+            ("left", 40.0, 0.0),
+            ("right", 170.0, 130.0),
+            ("center", 105.0, 65.0),
+            ("space-between", 170.0, 0.0),
+        ] {
+            let (doc, res) = render(
+                "<main><div id=a></div><div id=b></div></main>",
+                css:
+                    "main{display:grid;direction:rtl;width:200px;grid-template-columns:30px 40px;justify-content:\(justify)} div{height:10px}"
+            )
+            #expect(
+                try frame("a", in: doc, res: res).minX == expectedA,
+                "justify-content: \(justify) track 0"
+            )
+            #expect(
+                try frame("b", in: doc, res: res).minX == expectedB,
+                "justify-content: \(justify) track 1"
+            )
+        }
+
+        // Overflowing safe / space-around / space-evenly pin the right (start) edge.
+        for justify in ["safe center", "safe left", "space-around", "space-evenly"] {
+            let (doc, res) = render(
+                "<main><div id=a></div><div id=b></div></main>",
+                css:
+                    "main{display:grid;direction:rtl;width:100px;grid-template-columns:80px 60px;justify-content:\(justify)} div{height:10px}"
+            )
+            #expect(try frame("a", in: doc, res: res).minX == 20, "overflow \(justify) track 0")
+            #expect(try frame("b", in: doc, res: res).minX == -40, "overflow \(justify) track 1")
+        }
+
+        // justify-items / justify-self resolve logical start/end, self-start/self-end, and left/right.
+        let (alignDoc, alignRes) = render(
+            """
+            <main>
+              <div id=def></div>
+              <div id=end></div>
+              <div id=left></div>
+              <div id=right></div>
+              <div id=selfStart style="direction:ltr"></div>
+              <div id=selfEnd style="direction:ltr"></div>
+            </main>
+            """,
+            css: """
+                main{display:grid;direction:rtl;width:600px;grid-template-columns:repeat(6, 100px);justify-items:start}
+                div{width:20px;height:10px}
+                #end{justify-self:end}
+                #left{justify-self:left}
+                #right{justify-self:right}
+                #selfStart{justify-self:self-start}
+                #selfEnd{justify-self:self-end}
+                """,
+            width: 600
+        )
+        #expect(try frame("def", in: alignDoc, res: alignRes).minX == 580)
+        #expect(try frame("end", in: alignDoc, res: alignRes).minX == 400)
+        #expect(try frame("left", in: alignDoc, res: alignRes).minX == 300)
+        #expect(try frame("right", in: alignDoc, res: alignRes).minX == 280)
+        #expect(try frame("selfStart", in: alignDoc, res: alignRes).minX == 100)
+        #expect(try frame("selfEnd", in: alignDoc, res: alignRes).minX == 80)
+
+        // Absolutely positioned items in an RTL grid resolve multi-column spans and auto edges
+        // against the mirrored tracks (col 1 = [120..220], col 2 = [0..120]).
+        let (absDoc, absRes) = render(
+            """
+            <main>
+              <div id=span-all></div>
+              <div id=auto-start></div>
+              <div id=start-auto></div>
+            </main>
+            """,
+            css: """
+                main{position:relative;display:grid;direction:rtl;width:220px;height:40px;grid-template-columns:100px 120px;grid-template-rows:40px}
+                div{position:absolute;inset:0;grid-row:1 / 2}
+                #span-all{grid-column:1 / 3}
+                #auto-start{grid-column:auto / 2}
+                #start-auto{grid-column:2 / auto}
+                """,
+            width: 240
+        )
+        #expect(try frame("span-all", in: absDoc, res: absRes) == CGRect(x: 0, y: 0, width: 220, height: 40))
+        #expect(
+            try frame("auto-start", in: absDoc, res: absRes) == CGRect(x: 120, y: 0, width: 100, height: 40)
+        )
+        #expect(
+            try frame("start-auto", in: absDoc, res: absRes) == CGRect(x: 0, y: 0, width: 120, height: 40)
+        )
+    }
+
+    @Test("margin-trim trims margins of grid items adjacent to container edges")
+    func marginTrimGrid() throws {
+        func render(_ html: String, css: String, width: CGFloat = 300) -> (Node, LayoutResult) {
+            let document = HTMLParser.parse(html)
+            let result = LayoutEngine.render(
+                document,
+                css: "body{margin:0}\(css)",
+                viewport: CGSize(width: width, height: 300)
+            )
+            return (document, result)
+        }
+        func frame(_ id: String, in doc: Node, res: LayoutResult) throws -> CGRect {
+            let node = try #require(doc.descendants.first { $0["id"] == id })
+            return try #require(res.frames[ObjectIdentifier(node)])
+        }
+
+        // 1. 3x3 grid with block + inline trimming: edge items trim only container-adjacent margins;
+        // the interior cell keeps all four margins; intrinsic width reflects trimmed inline margins.
+        let (gridDoc, gridRes) = render(
+            """
+            <main id=g>
+              <div id=tl></div><div id=tc></div><div id=tr></div>
+              <div id=ml></div><div id=mc></div><div id=mr></div>
+              <div id=bl></div><div id=bc></div><div id=br></div>
+            </main>
+            """,
+            css: """
+                #g{display:inline-grid;grid-template-columns:auto auto auto;margin-trim:block inline}
+                div{width:20px;height:10px;margin:4px 6px 8px 10px}
+                """
+        )
+        let gBox = try frame("g", in: gridDoc, res: gridRes)
+        let tl = try frame("tl", in: gridDoc, res: gridRes)
+        let mc = try frame("mc", in: gridDoc, res: gridRes)
+        let br = try frame("br", in: gridDoc, res: gridRes)
+        // Col 0 loses left(10) -> width 20+6=26; Col 1 keeps both -> 10+20+6=36; Col 2 loses right(6) -> 10+20=30.
+        // Row 0 loses top(4) -> 10+8=18; Row 1 keeps both -> 4+10+8=22; Row 2 loses bottom(8) -> 4+10=14.
+        #expect(gBox.width == 92)
+        #expect(gBox.height == 54)
+        #expect(tl.minX - gBox.minX == 0 && tl.minY - gBox.minY == 0)
+        #expect(mc.minX - gBox.minX == 36 && mc.minY - gBox.minY == 22)
+        #expect(br.maxX == gBox.maxX)
+        #expect(br.maxY == gBox.maxY)
+
+        // 2. Explicit placement & spans: spanning item touching start+end trims both; non-edge span trims neither.
+        let (spanDoc, spanRes) = render(
+            "<main id=g><div id=full></div><div id=mid></div><div id=tail></div></main>",
+            css: """
+                #g{display:grid;width:150px;grid-template-columns:50px 50px 50px;margin-trim:block inline}
+                div{height:20px;margin:5px 10px;justify-self:stretch}
+                #full{grid-column:1 / 4;grid-row:1}
+                #mid{grid-column:2 / 3;grid-row:2}
+                #tail{grid-column:2 / 4;grid-row:3}
+                """
+        )
+        #expect(try frame("full", in: spanDoc, res: spanRes) == CGRect(x: 0, y: 0, width: 150, height: 20))
+        #expect(try frame("mid", in: spanDoc, res: spanRes) == CGRect(x: 60, y: 30, width: 30, height: 20))
+        #expect(try frame("tail", in: spanDoc, res: spanRes) == CGRect(x: 60, y: 60, width: 90, height: 20))
+
+        // 3. RTL grid: inline-start trims right of track 0 (rightmost); inline-end trims left of last track.
+        let (rtlDoc, rtlRes) = render(
+            "<main id=g><div id=a></div><div id=b></div></main>",
+            css: """
+                #g{display:grid;direction:rtl;width:100px;grid-template-columns:50px 50px;margin-trim:inline-start}
+                div{width:20px;height:10px;margin:0 12px 0 8px}
+                """
+        )
+        // Track 0 is [50..100] (rightmost): #a loses margin-right(12), starts at right edge -> x = 80.
+        // Track 1 is [0..50] (leftmost): #b keeps margin-right(12) -> x = 50 - 12 - 20 = 18.
+        #expect(try frame("a", in: rtlDoc, res: rtlRes).minX == 80)
+        #expect(try frame("b", in: rtlDoc, res: rtlRes).minX == 18)
+
+        // 4. Auto margins are preserved while non-auto edge margins are trimmed.
+        let (autoDoc, autoRes) = render(
+            "<main id=g><div id=a></div></main>",
+            css: """
+                #g{display:grid;width:100px;height:60px;grid-template-columns:100px;grid-template-rows:60px;margin-trim:block inline}
+                #a{width:30px;height:20px;margin:auto 12px 10px auto}
+                """
+        )
+        #expect(try frame("a", in: autoDoc, res: autoRes) == CGRect(x: 70, y: 40, width: 30, height: 20))
+    }
+
+    @Test(
+        "RTL and opposite-direction column subgrids align MBP, tracks, line names, areas, and intrinsic sizing"
+    )
+    func rtlAndOppositeDirectionSubgrids() throws {
+        func render(_ html: String, css: String) -> (Node, LayoutResult) {
+            let document = HTMLParser.parse("<body>\(html)</body>")
+            let result = LayoutEngine.render(
+                document,
+                css: "body{margin:0}\n" + css,
+                viewport: CGSize(width: 400, height: 300)
+            )
+            return (document, result)
+        }
+        func frame(_ id: String, in doc: Node, res: LayoutResult) throws -> CGRect {
+            let node = try #require(doc.descendants.first { $0["id"] == id })
+            return try #require(res.frames[ObjectIdentifier(node)])
+        }
+
+        // 1. RTL parent + RTL subgrid with asymmetric right/left padding aligns internal grid line with parent.
+        let (rtlSameDoc, rtlSameRes) = render(
+            """
+            <main id=p>
+              <div id=ref0></div><div id=ref1></div>
+              <section id=s><div id=c0></div><div id=c1></div></section>
+            </main>
+            """,
+            css: """
+                #p{display:grid;direction:rtl;width:300px;grid-template-columns:100px 200px;grid-template-rows:20px 20px}
+                #s{display:grid;grid-column:1 / 3;grid-row:2;grid-template-columns:subgrid;padding-right:30px;padding-left:10px}
+                div{height:20px}
+                """
+        )
+        // Parent RTL tracks: track 0 = [200..300] (100px), track 1 = [0..200] (200px).
+        // Subgrid subtracts padding-right(30) from track 0 -> [200..270] (70px),
+        // and padding-left(10) from track 1 -> [10..200] (190px).
+        #expect(
+            try frame("ref0", in: rtlSameDoc, res: rtlSameRes) == CGRect(x: 200, y: 0, width: 100, height: 20)
+        )
+        #expect(
+            try frame("ref1", in: rtlSameDoc, res: rtlSameRes) == CGRect(x: 0, y: 0, width: 200, height: 20)
+        )
+        #expect(
+            try frame("c0", in: rtlSameDoc, res: rtlSameRes) == CGRect(x: 200, y: 20, width: 70, height: 20)
+        )
+        #expect(
+            try frame("c1", in: rtlSameDoc, res: rtlSameRes) == CGRect(x: 10, y: 20, width: 190, height: 20)
+        )
+
+        // 2. Opposite direction (LTR parent + RTL subgrid): reverses tracks, lineNames, and swaps area -start/-end.
+        let (oppDoc, oppRes) = render(
+            """
+            <main id=p>
+              <section id=s>
+                <div id=t0></div>
+                <div id=t1></div>
+                <div id=t2></div>
+                <div id=by-line></div>
+                <div id=by-area></div>
+                <div id=by-area-start></div>
+              </section>
+            </main>
+            """,
+            css: """
+                #p{
+                  display:grid;direction:ltr;width:300px;
+                  grid-template-columns:[p0] 50px [p1] 100px [p2] 150px [p3];
+                  grid-template-areas:"card card side";
+                }
+                #s{
+                  display:grid;direction:rtl;grid-column:1 / 4;
+                  grid-template-columns:subgrid;
+                  grid-template-rows:repeat(4, 20px);
+                }
+                div{height:20px}
+                #t0{grid-column:1;grid-row:1}
+                #t1{grid-column:2;grid-row:1}
+                #t2{grid-column:3;grid-row:1}
+                #by-line{grid-column:p2 / p1;grid-row:2}
+                #by-area{grid-column:card;grid-row:3}
+                #by-area-start{grid-column:card-start / span 1;grid-row:4}
+                """
+        )
+        // RTL subgrid reverses [50, 100, 150] -> [150, 100, 50]:
+        // local track 0 (rightmost) = [150..300] (150px), track 1 = [50..150] (100px), track 2 = [0..50] (50px).
+        #expect(try frame("t0", in: oppDoc, res: oppRes) == CGRect(x: 150, y: 0, width: 150, height: 20))
+        #expect(try frame("t1", in: oppDoc, res: oppRes) == CGRect(x: 50, y: 0, width: 100, height: 20))
+        #expect(try frame("t2", in: oppDoc, res: oppRes) == CGRect(x: 0, y: 0, width: 50, height: 20))
+        // Explicit line names move with physical lines: [p3]=line 1 (300), [p2]=line 2 (150), [p1]=line 3 (50), [p0]=line 4 (0).
+        #expect(try frame("by-line", in: oppDoc, res: oppRes) == CGRect(x: 50, y: 20, width: 100, height: 20))
+        // Inherited area `card` occupies physical [0..150] (tracks 2..3 in RTL); card-start is at x=150 (line 2),
+        // so `card-start / span 1` places into track 2 = [50..150].
+        #expect(try frame("by-area", in: oppDoc, res: oppRes) == CGRect(x: 0, y: 40, width: 150, height: 20))
+        #expect(
+            try frame("by-area-start", in: oppDoc, res: oppRes)
+                == CGRect(x: 50, y: 60, width: 100, height: 20)
+        )
+
+        // 3. Opposite direction (RTL parent + LTR subgrid): reverses tracks back to LTR physical alignment.
+        let (rtlToLtrDoc, rtlToLtrRes) = render(
+            """
+            <main id=p>
+              <section id=s><div id=a></div><div id=b></div></section>
+            </main>
+            """,
+            css: """
+                #p{display:grid;direction:rtl;width:250px;grid-template-columns:80px 170px}
+                #s{display:grid;direction:ltr;grid-column:1 / 3;grid-template-columns:subgrid;padding-left:20px;padding-right:10px}
+                div{height:20px}
+                """
+        )
+        // Parent RTL: track 0 = [170..250] (80px), track 1 = [0..170] (170px).
+        // LTR subgrid reverses to [170, 80], subtracts left(20) from track 0 -> [20..170] (150px),
+        // right(10) from track 1 -> [170..240] (70px).
+        #expect(
+            try frame("a", in: rtlToLtrDoc, res: rtlToLtrRes) == CGRect(x: 20, y: 0, width: 150, height: 20)
+        )
+        #expect(
+            try frame("b", in: rtlToLtrDoc, res: rtlToLtrRes) == CGRect(x: 170, y: 0, width: 70, height: 20)
+        )
+
+        // 4. Intrinsic auto column sizing across nested opposite-direction subgrids (LTR -> RTL -> LTR) with MBP.
+        let (nestedDoc, nestedRes) = render(
+            """
+            <main id=p>
+              <section id=s1>
+                <section id=s2>
+                  <div id=left-item></div>
+                  <div id=right-item></div>
+                </section>
+              </section>
+            </main>
+            """,
+            css: """
+                #p{display:inline-grid;direction:ltr;grid-template-columns:auto auto}
+                #s1{display:grid;direction:rtl;grid-column:1 / 3;grid-template-columns:subgrid;padding-right:30px;padding-left:10px}
+                #s2{display:grid;direction:ltr;grid-column:1 / 3;grid-template-columns:subgrid;padding-left:5px;padding-right:7px}
+                #left-item{width:40px;height:20px}
+                #right-item{width:60px;height:20px}
+                """
+        )
+        // Left track gets 40 + 10(s1 left) + 5(s2 left) = 55; right track gets 60 + 30(s1 right) + 7(s2 right) = 97.
+        // Total parent width = 152; s2 items align at x=15 (width 40) and x=55 (width 60).
+        #expect(try frame("p", in: nestedDoc, res: nestedRes).width == 152)
+        #expect(
+            try frame("left-item", in: nestedDoc, res: nestedRes)
+                == CGRect(x: 15, y: 0, width: 40, height: 20)
+        )
+        #expect(
+            try frame("right-item", in: nestedDoc, res: nestedRes)
+                == CGRect(x: 55, y: 0, width: 60, height: 20)
+        )
     }
 
     private func makeEngine() -> Engine {

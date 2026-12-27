@@ -36,6 +36,13 @@ enum MenuCommands {
             action: #selector(NSApplication.terminate(_:)),
             key: "q"
         ),
+        MenuCommand(
+            menu: .edit,
+            title: "Undo",
+            action: #selector(BrowserWindow.undoFileChange(_:)),
+            key: "z"
+        ),
+        .separator(in: .edit),
         MenuCommand(menu: .edit, title: "Cut", action: #selector(NSText.cut(_:)), key: "x"),
         MenuCommand(menu: .edit, title: "Copy", action: #selector(NSText.copy(_:)), key: "c"),
         MenuCommand(menu: .edit, title: "Paste", action: #selector(NSText.paste(_:)), key: "v"),

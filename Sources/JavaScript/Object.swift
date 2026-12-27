@@ -52,6 +52,14 @@ public final class JSSymbol: Hashable, CustomStringConvertible, Sendable {
     let label: String?
     /// Whether `Symbol.for` made the symbol, with the description as its key.
     let isRegistered: Bool
+    /// Whether weak collections can have entries for the symbol, which end with it.
+    let isWeakKey = Atomic(false)
+
+    deinit {
+        guard isWeakKey.load(ordering: .relaxed) else { return }
+        let values = JSWeakKeys.end(Unmanaged.passUnretained(self).toOpaque())
+        JSThreadHeap.release(values, ofWeakCollection: true)
+    }
 
     init(_ label: String?, isRegistered: Bool = false) {
         self.label = label
@@ -253,7 +261,8 @@ public class JSObject: CustomStringConvertible {
         static let htmlDDA = Flags(rawValue: 2)
         static let usesIntrinsicPrototype = Flags(rawValue: 4)
         static let refusesPrivateElements = Flags(rawValue: 8)
-        static let weakCollectionIsSet = Flags(rawValue: 16)
+        /// A weak collection has had an entry for the object.
+        static let weakKey = Flags(rawValue: 16)
         /// The interpreter retains the object, so releasing a reference to it cannot trigger nested
         /// object destruction.
         static let permanent = Flags(rawValue: 32)
@@ -307,7 +316,15 @@ public class JSObject: CustomStringConvertible {
                 "a built-in record is already installed"
             )
         }
-        didSet { if builtinSlots != nil { registerInRealm() } }
+        didSet {
+            switch builtinSlots {
+            case nil: break
+            case .collection(let collection): collection.owner = .passUnretained(self)
+            case .weakCollection(let collection): collection.holder = .passUnretained(self)
+            default: break
+            }
+            if holdsRecord { registerInRealm() }
+        }
     }
     /// The values that few objects have.
     final var extra: JSObjectExtra?
@@ -320,7 +337,27 @@ public class JSObject: CustomStringConvertible {
     /// when its realm ends, so the realm has to find no other one again.
     @inline(__always)
     final var needsRegistration: Bool {
-        holdsObjects || extra != nil || builtinSlots != nil || asFunction?.isNative == true
+        holdsObjects || extra != nil || holdsRecord || asFunction?.isNative == true
+    }
+    /// Whether there are built-in slots that may hold a script value. Collections without an object do not.
+    @inline(__always)
+    final var holdsRecord: Bool {
+        switch builtinSlots {
+        case nil: false
+        case .collection(let collection): collection.holdsObjects
+        case .weakCollection(let collection): collection.holdsObjects
+        default: true
+        }
+    }
+    /// Lets a collection that others may keep for longer forget this object.
+    @inline(__always)
+    final func leaveCollection() {
+        switch builtinSlots {
+        case nil: break
+        case .collection(let collection): collection.owner = nil
+        case .weakCollection(let collection): collection.holder = nil
+        default: break
+        }
     }
     /// Whether a slot or an element may hold an object. Without one, nothing has to look through them.
     @inline(__always)
@@ -607,7 +644,7 @@ public class JSObject: CustomStringConvertible {
 
     private final func lazyLengthValue(of function: JSFunction) -> JSValue? {
         if let node = function.node {
-            return .number(Double(node.formals == nil ? node.parameters.count : node.length))
+            return .number(Double(node.length))
         }
         return function.native == nil ? nil : .number(Double(function.builtinLength))
     }
@@ -824,9 +861,10 @@ public class JSObject: CustomStringConvertible {
         }
         set { builtinSlots = newValue.map(BuiltinSlots.weakCollection) }
     }
-    final var weakCollectionIsSet: Bool {
-        get { flags.contains(.weakCollectionIsSet) }
-        set { flags.set(.weakCollectionIsSet, newValue) }
+    /// Whether weak collections can have entries for the object, which end with it.
+    final var isWeakKey: Bool {
+        @inline(__always) get { flags.contains(.weakKey) }
+        set { flags.set(.weakKey, newValue) }
     }
     /// The `[[WeakRefTarget]]` slot of a WeakRef.
     final var weakRef: JSWeakRef? {
@@ -1064,7 +1102,7 @@ public class JSObject: CustomStringConvertible {
 
     public final var description: String {
         if kind == .array {
-            return "[" + elements.map(JSObject.safeElementDescription).joined(separator: ",") + "]"
+            return "[" + elements.buffer.map(JSObject.safeElementDescription).joined(separator: ",") + "]"
         }
         return "[object Object]"
     }
@@ -1392,7 +1430,7 @@ public class JSObject: CustomStringConvertible {
         let target = asFunction?.takeTarget()
         refreshShapeID()
         if let storedSlots { JSSlotBuffer.destroy(storedSlots, storedClass, initialized: storedCount) }
-        elements = JSDenseElements(holes: kind == .array ? arrayLength : 0)
+        let storedElements = elements.take()
         prototype = nil
         collection?.removeAll()
         weakCollection?.removeAll()
@@ -1400,8 +1438,10 @@ public class JSObject: CustomStringConvertible {
         finalizationRegistry?.releaseReferences()
         dateTimeFormat?.releaseReferences()
         promise?.releaseReferences()
+        leaveCollection()
         if builtinSlots != nil, regExp == nil { builtinSlots = nil }
         withExtendedLifetime((previousExtra, target)) {}
+        withExtendedLifetime(storedElements) {}
     }
 }
 
@@ -1552,19 +1592,16 @@ extension JSObject {
         registerInRealm()
     }
 
-    private func noteStored(_ values: some Collection<JSValue>) {
-        guard !holdsObjects else { return }
-        for case .object in values {
-            beginHoldingObjects()
-            return
-        }
+    @inline(__always)
+    private func noteStored(_ values: UnsafeBufferPointer<JSValue>) {
+        if !holdsObjects, values.containObject { beginHoldingObjects() }
     }
 
     /// Visits every slot in use and every element, which no other value shares afterwards. `body` must
     /// not use the object.
     func forEachStoredValue(_ body: (inout JSValue) -> Void) {
         if let slots { for index in 0..<Int(shape.slotCount) { body(&slots[index]) } }
-        elements.forEachSlot(body)
+        for element in elements.mutableBuffer.indices { body(&elements.mutableBuffer[element]) }
     }
 
     /// Releases the values of the slots and the elements, for the destruction of the object.
@@ -1574,6 +1611,7 @@ extension JSObject {
             self.slots = nil
             JSSlotBuffer.destroy(slots, slotClass, initialized: Int(shape.slotCount))
         }
+        elements.destroy()
     }
 
     /// Takes the prototype, for the destruction of the object. The caller owns its reference.
@@ -1599,21 +1637,98 @@ extension JSObject {
         elements.append(value)
     }
 
-    func appendElements(_ values: some Collection<JSValue>) {
-        noteStored(values)
-        elements.append(contentsOf: values)
+    func appendElements(_ values: [JSValue]) {
+        values.withUnsafeBufferPointer { values in
+            guard let first = values.baseAddress, !values.isEmpty else { return }
+            noteStored(values)
+            elements.extend(by: values.count).initializeCopies(of: first, count: values.count)
+        }
     }
 
-    /// Replaces elements as `JSDenseElements.replaceSubrange` does.
-    func replaceElements(_ range: Range<Int>, with values: some Collection<JSValue>) {
-        noteStored(values)
-        elements.replaceSubrange(range, with: values)
+    /// Adds `count` elements behind the last one. `value` must not run any code that can use the object.
+    @inline(__always)
+    func addElements(_ count: Int, _ value: (Int) -> JSValue) {
+        guard count > 0 else { return }
+        let added = elements.extend(by: count)
+        for index in 0..<count { (added + index).initialize(to: value(index)) }
+        noteStored(UnsafeBufferPointer(start: added, count: count))
     }
 
-    /// Makes `values` the elements of an array.
-    func setElements(_ values: [JSValue]) {
+    /// Adds elements behind the last one and takes them away from `values`.
+    @inline(__always)
+    func moveElements(from values: UnsafeMutablePointer<JSValue>, count: Int) {
+        guard count > 0 else { return }
+        noteStored(UnsafeBufferPointer(start: values, count: count))
+        elements.extend(by: count).moveInitialize(from: values, count: count)
+    }
+
+    /// The same for all values of a list, which is empty afterwards.
+    func moveElements(from values: inout [JSValue]) {
+        values.withUnsafeMutableBufferPointer { values in
+            guard let first = values.baseAddress else { return }
+            moveElements(from: first, count: values.count)
+            // Plain values need no release.
+            first.initialize(repeating: .undefined, count: values.count)
+        }
+        values = []
+    }
+
+    /// Exchanges the first elements with the values of a list.
+    func exchangeElements(_ values: inout [JSValue]) {
+        values.withUnsafeMutableBufferPointer { values in
+            noteStored(UnsafeBufferPointer(values))
+            let elements = elements.mutableBuffer
+            for index in values.indices { swap(&elements[index], &values[index]) }
+        }
+    }
+
+    /// Adds copies of `count` elements of `source`, which can be this object, behind the last one.
+    @inline(__always)
+    func appendElements(of source: JSObject, from start: Int, count: Int) {
+        guard count > 0 else { return }
+        assert(start + count <= source.elements.count)
+        let added = elements.extend(by: count)
+        added.initializeCopies(of: source.elements.storage(at: start), count: count)
+        if source.holdsObjects { noteStored(UnsafeBufferPointer(start: added, count: count)) }
+    }
+
+    /// Replaces elements, moving those behind them. The length changes with the number of elements, which
+    /// takes an array that is complete.
+    func replaceElements(_ range: Range<Int>, with values: UnsafeBufferPointer<JSValue>) {
         noteStored(values)
-        elements = JSDenseElements(values)
+        // Releasing an element can run code that uses the array.
+        withUnsafeTemporaryAllocation(of: JSValue.self, capacity: range.count) { removed in
+            let added = elements.replace(range, movingTo: removed.baseAddress, adding: values.count)
+            if let first = values.baseAddress { added.initializeCopies(of: first, count: values.count) }
+            removed.baseAddress?.deinitializeRegisters(count: range.count)
+        }
+    }
+
+    /// The same, with the elements that are replaced moving to `removed`, an array without any.
+    func replaceElements(
+        _ range: Range<Int>,
+        with values: UnsafeBufferPointer<JSValue>,
+        movingTo removed: JSObject
+    ) {
+        noteStored(values)
+        let count = range.count
+        let place = count > 0 ? removed.elements.extend(by: count) : nil
+        let added = elements.replace(range, movingTo: place, adding: values.count)
+        if let first = values.baseAddress { added.initializeCopies(of: first, count: values.count) }
+        if holdsObjects, let place { removed.noteStored(UnsafeBufferPointer(start: place, count: count)) }
+    }
+
+    /// Copies elements over others of the same array.
+    func copyElements(from start: Int, to target: Int, count: Int) {
+        guard count > 0, start != target else { return }
+        withUnsafeTemporaryAllocation(of: JSValue.self, capacity: count) { values in
+            let first = values.baseAddress.unsafelyUnwrapped
+            first.initializeCopies(of: elements.storage(at: start), count: count)
+            for index in 0..<count {
+                swap(&first[index], &elements.mutableBuffer[target + index])
+            }
+            first.deinitializeRegisters(count: count)
+        }
     }
 
     func reserveElements(_ capacity: Int) { elements.reserveCapacity(capacity) }
@@ -1703,9 +1818,9 @@ extension JSObject {
         precondition(shape.isEmptyRoot && slots == nil && next.slotCount == values.count)
         assert(next.kindClass == shape.kindClass)
         slotClass = JSSlotBuffer.sizeClass(for: values.count)
-        noteStored(values)
         let buffer = JSSlotBuffer.allocate(slotClass)
         _ = UnsafeMutableBufferPointer(start: buffer, count: values.count).initialize(from: values)
+        noteStored(UnsafeBufferPointer(start: buffer, count: values.count))
         slots = buffer
         shape = next
         refreshShapeID()

@@ -34,6 +34,9 @@ enum CryptoHash: String, Sendable {
     case sha256 = "SHA-256"
     case sha384 = "SHA-384"
     case sha512 = "SHA-512"
+    case sha3_256 = "SHA3-256"
+    case sha3_384 = "SHA3-384"
+    case sha3_512 = "SHA3-512"
 
     init?(caseInsensitive name: String) {
         switch Self.asciiLowercased(name) {
@@ -41,7 +44,17 @@ enum CryptoHash: String, Sendable {
         case "sha-256": self = .sha256
         case "sha-384": self = .sha384
         case "sha-512": self = .sha512
+        case "sha3-256": self = .sha3_256
+        case "sha3-384": self = .sha3_384
+        case "sha3-512": self = .sha3_512
         default: return nil
+        }
+    }
+
+    var isSHA3: Bool {
+        switch self {
+        case .sha3_256, .sha3_384, .sha3_512: true
+        case .sha1, .sha256, .sha384, .sha512: false
         }
     }
 
@@ -58,25 +71,30 @@ enum CryptoHash: String, Sendable {
     var byteLength: Int {
         switch self {
         case .sha1: 20
-        case .sha256: 32
-        case .sha384: 48
-        case .sha512: 64
+        case .sha256, .sha3_256: 32
+        case .sha384, .sha3_384: 48
+        case .sha512, .sha3_512: 64
         }
     }
 
+    /// Block size in bits for HMAC (sponge rate in bits for FIPS 202 SHA-3).
     var blockBitLength: Int {
         switch self {
         case .sha1, .sha256: 512
         case .sha384, .sha512: 1024
+        case .sha3_256: 1088
+        case .sha3_384: 832
+        case .sha3_512: 576
         }
     }
 
-    var jwkHMACAlg: String {
+    var jwkHMACAlg: String? {
         switch self {
         case .sha1: "HS1"
         case .sha256: "HS256"
         case .sha384: "HS384"
         case .sha512: "HS512"
+        case .sha3_256, .sha3_384, .sha3_512: nil
         }
     }
 
@@ -86,6 +104,7 @@ enum CryptoHash: String, Sendable {
         case .sha256: "RS256"
         case .sha384: "RS384"
         case .sha512: "RS512"
+        case .sha3_256, .sha3_384, .sha3_512: ""
         }
     }
 
@@ -95,6 +114,7 @@ enum CryptoHash: String, Sendable {
         case .sha256: "PS256"
         case .sha384: "PS384"
         case .sha512: "PS512"
+        case .sha3_256, .sha3_384, .sha3_512: ""
         }
     }
 
@@ -104,6 +124,7 @@ enum CryptoHash: String, Sendable {
         case .sha256: "RSA-OAEP-256"
         case .sha384: "RSA-OAEP-384"
         case .sha512: "RSA-OAEP-512"
+        case .sha3_256, .sha3_384, .sha3_512: ""
         }
     }
 }
@@ -226,6 +247,9 @@ enum CryptoDigest {
         case .sha256: Array(SHA256.hash(data: data))
         case .sha384: Array(SHA384.hash(data: data))
         case .sha512: Array(SHA512.hash(data: data))
+        case .sha3_256: CryptoSHA3.hash(data, rateBytes: 136, outputBytes: 32)
+        case .sha3_384: CryptoSHA3.hash(data, rateBytes: 104, outputBytes: 48)
+        case .sha3_512: CryptoSHA3.hash(data, rateBytes: 72, outputBytes: 64)
         }
     }
 
@@ -247,6 +271,208 @@ enum CryptoDigest {
     }
 }
 
+// MARK: - FIPS 202 SHA-3 (Keccak-f[1600])
+
+enum CryptoSHA3 {
+    private static let roundConstants: [UInt64] = [
+        0x0000_0000_0000_0001, 0x0000_0000_0000_8082, 0x8000_0000_0000_808A, 0x8000_0000_8000_8000,
+        0x0000_0000_0000_808B, 0x0000_0000_8000_0001, 0x8000_0000_8000_8081, 0x8000_0000_0000_8009,
+        0x0000_0000_0000_008A, 0x0000_0000_0000_0088, 0x0000_0000_8000_8009, 0x0000_0000_8000_000A,
+        0x0000_0000_8000_808B, 0x8000_0000_0000_008B, 0x8000_0000_0000_8089, 0x8000_0000_0000_8003,
+        0x8000_0000_0000_8002, 0x8000_0000_0000_0080, 0x0000_0000_0000_800A, 0x8000_0000_8000_000A,
+        0x8000_0000_8000_8081, 0x8000_0000_0000_8080, 0x0000_0000_8000_0001, 0x8000_0000_8000_8008,
+    ]
+
+    // Rotation offsets r[x + 5*y] from FIPS 202 Table 2.
+    private static let rhoOffsets: [Int] = [
+        0, 1, 62, 28, 27,
+        36, 44, 6, 55, 20,
+        3, 10, 43, 25, 39,
+        41, 45, 15, 21, 8,
+        18, 2, 61, 56, 14,
+    ]
+
+    // Pi lane destination index: (x, y) -> (y, (2*x + 3*y) % 5).
+    private static let piDestinations: [Int] = [
+        0, 10, 20, 5, 15,
+        16, 1, 11, 21, 6,
+        7, 17, 2, 12, 22,
+        23, 8, 18, 3, 13,
+        14, 24, 9, 19, 4,
+    ]
+
+    static func hash(_ data: [UInt8], rateBytes: Int, outputBytes: Int) -> [UInt8] {
+        var state = [UInt64](repeating: 0, count: 25)
+        var offset = 0
+        while offset + rateBytes <= data.count {
+            absorbBlock(data, start: offset, rateBytes: rateBytes, into: &state)
+            keccakF1600(&state)
+            offset += rateBytes
+        }
+
+        // FIPS 202 SHA-3 domain separation (0x06) + pad10*1 (0x80).
+        var finalBlock = [UInt8](repeating: 0, count: rateBytes)
+        let remaining = data.count - offset
+        for i in 0..<remaining {
+            finalBlock[i] = data[offset + i]
+        }
+        finalBlock[remaining] ^= 0x06
+        finalBlock[rateBytes - 1] ^= 0x80
+        absorbBlock(finalBlock, start: 0, rateBytes: rateBytes, into: &state)
+        keccakF1600(&state)
+
+        // Squeeze outputBytes (for SHA3-256/384/512, outputBytes <= rateBytes so one block suffices).
+        var output = [UInt8](repeating: 0, count: outputBytes)
+        for i in 0..<outputBytes {
+            let lane = state[i >> 3]
+            output[i] = UInt8((lane >> ((i & 7) * 8)) & 0xFF)
+        }
+        return output
+    }
+
+    @inline(__always)
+    private static func absorbBlock(
+        _ bytes: [UInt8],
+        start: Int,
+        rateBytes: Int,
+        into state: inout [UInt64]
+    ) {
+        let laneCount = rateBytes >> 3
+        for lane in 0..<laneCount {
+            let base = start + (lane << 3)
+            let word =
+                UInt64(bytes[base])
+                | (UInt64(bytes[base + 1]) << 8)
+                | (UInt64(bytes[base + 2]) << 16)
+                | (UInt64(bytes[base + 3]) << 24)
+                | (UInt64(bytes[base + 4]) << 32)
+                | (UInt64(bytes[base + 5]) << 40)
+                | (UInt64(bytes[base + 6]) << 48)
+                | (UInt64(bytes[base + 7]) << 56)
+            state[lane] ^= word
+        }
+    }
+
+    @inline(__always)
+    private static func rotl64(_ value: UInt64, _ shift: Int) -> UInt64 {
+        guard shift != 0 else { return value }
+        return (value << shift) | (value >> (64 - shift))
+    }
+
+    private static func keccakF1600(_ s: inout [UInt64]) {
+        var b = [UInt64](repeating: 0, count: 25)
+        for round in 0..<24 {
+            // Theta
+            let c0 = s[0] ^ s[5] ^ s[10] ^ s[15] ^ s[20]
+            let c1 = s[1] ^ s[6] ^ s[11] ^ s[16] ^ s[21]
+            let c2 = s[2] ^ s[7] ^ s[12] ^ s[17] ^ s[22]
+            let c3 = s[3] ^ s[8] ^ s[13] ^ s[18] ^ s[23]
+            let c4 = s[4] ^ s[9] ^ s[14] ^ s[19] ^ s[24]
+
+            let d0 = c4 ^ rotl64(c1, 1)
+            let d1 = c0 ^ rotl64(c2, 1)
+            let d2 = c1 ^ rotl64(c3, 1)
+            let d3 = c2 ^ rotl64(c4, 1)
+            let d4 = c3 ^ rotl64(c0, 1)
+
+            for row in stride(from: 0, to: 25, by: 5) {
+                s[row] ^= d0
+                s[row + 1] ^= d1
+                s[row + 2] ^= d2
+                s[row + 3] ^= d3
+                s[row + 4] ^= d4
+            }
+
+            // Rho and Pi
+            for i in 0..<25 {
+                b[piDestinations[i]] = rotl64(s[i], rhoOffsets[i])
+            }
+
+            // Chi
+            for row in stride(from: 0, to: 25, by: 5) {
+                let b0 = b[row]
+                let b1 = b[row + 1]
+                let b2 = b[row + 2]
+                let b3 = b[row + 3]
+                let b4 = b[row + 4]
+                s[row] = b0 ^ (~b1 & b2)
+                s[row + 1] = b1 ^ (~b2 & b3)
+                s[row + 2] = b2 ^ (~b3 & b4)
+                s[row + 3] = b3 ^ (~b4 & b0)
+                s[row + 4] = b4 ^ (~b0 & b1)
+            }
+
+            // Iota
+            s[0] ^= roundConstants[round]
+        }
+    }
+}
+
+// MARK: - ChaCha20-Poly1305 (RFC 8439 via CryptoKit.ChaChaPoly)
+
+enum CryptoChaCha20Poly1305 {
+    static let keyByteLength = 32
+    static let ivByteLength = 12
+    static let tagByteLength = 16
+
+    static func encrypt(
+        key: [UInt8],
+        iv: [UInt8],
+        additionalData: [UInt8],
+        plaintext: [UInt8]
+    ) throws -> [UInt8] {
+        guard key.count == keyByteLength else {
+            throw SubtleCryptoError.data("ChaCha20-Poly1305 key must be 32 bytes")
+        }
+        guard iv.count == ivByteLength else {
+            throw SubtleCryptoError.operation("ChaCha20-Poly1305 iv must be 12 bytes")
+        }
+        do {
+            let symKey = SymmetricKey(data: key)
+            let nonce = try ChaChaPoly.Nonce(data: iv)
+            let sealed = try ChaChaPoly.seal(
+                plaintext,
+                using: symKey,
+                nonce: nonce,
+                authenticating: additionalData
+            )
+            return Array(sealed.ciphertext) + Array(sealed.tag)
+        } catch {
+            throw SubtleCryptoError.operation("ChaCha20-Poly1305 encryption failed")
+        }
+    }
+
+    static func decrypt(
+        key: [UInt8],
+        iv: [UInt8],
+        additionalData: [UInt8],
+        ciphertextAndTag: [UInt8]
+    ) throws -> [UInt8] {
+        guard key.count == keyByteLength else {
+            throw SubtleCryptoError.data("ChaCha20-Poly1305 key must be 32 bytes")
+        }
+        guard iv.count == ivByteLength else {
+            throw SubtleCryptoError.operation("ChaCha20-Poly1305 iv must be 12 bytes")
+        }
+        guard ciphertextAndTag.count >= tagByteLength else {
+            throw SubtleCryptoError.operation("ChaCha20-Poly1305 ciphertext shorter than 16-byte tag")
+        }
+        do {
+            let symKey = SymmetricKey(data: key)
+            let nonce = try ChaChaPoly.Nonce(data: iv)
+            let split = ciphertextAndTag.count - tagByteLength
+            let box = try ChaChaPoly.SealedBox(
+                nonce: nonce,
+                ciphertext: ciphertextAndTag[..<split],
+                tag: ciphertextAndTag[split...]
+            )
+            return Array(try ChaChaPoly.open(box, using: symKey, authenticating: additionalData))
+        } catch {
+            throw SubtleCryptoError.operation("ChaCha20-Poly1305 decryption failed")
+        }
+    }
+}
+
 // MARK: - HMAC
 
 enum CryptoHMAC {
@@ -261,7 +487,31 @@ enum CryptoHMAC {
             return Array(HMAC<SHA384>.authenticationCode(for: data, using: symKey))
         case .sha512:
             return Array(HMAC<SHA512>.authenticationCode(for: data, using: symKey))
+        case .sha3_256, .sha3_384, .sha3_512:
+            return rfc2104HMAC(hash: hash, key: key, data: data)
         }
+    }
+
+    private static func rfc2104HMAC(hash: CryptoHash, key: [UInt8], data: [UInt8]) -> [UInt8] {
+        let blockSize = hash.blockBitLength / 8
+        var keyBlock = key.count > blockSize ? CryptoDigest.hash(hash, data: key) : key
+        if keyBlock.count < blockSize {
+            keyBlock.append(contentsOf: repeatElement(0, count: blockSize - keyBlock.count))
+        }
+        var inner = [UInt8](repeating: 0, count: blockSize + data.count)
+        var outer = [UInt8](repeating: 0, count: blockSize + hash.byteLength)
+        for i in 0..<blockSize {
+            inner[i] = keyBlock[i] ^ 0x36
+            outer[i] = keyBlock[i] ^ 0x5C
+        }
+        for i in 0..<data.count {
+            inner[blockSize + i] = data[i]
+        }
+        let innerDigest = CryptoDigest.hash(hash, data: inner)
+        for i in 0..<innerDigest.count {
+            outer[blockSize + i] = innerDigest[i]
+        }
+        return CryptoDigest.hash(hash, data: outer)
     }
 
     static func verify(_ hash: CryptoHash, key: [UInt8], signature: [UInt8], data: [UInt8]) -> Bool {
@@ -791,14 +1041,24 @@ enum CryptoKDF {
         guard iterations >= 1 else {
             throw SubtleCryptoError.operation("PBKDF2 iterations must be at least 1")
         }
+        let byteLength = bitLength / 8
+        if hash.isSHA3 {
+            return derivePBKDF2WithHMAC(
+                password: password,
+                salt: salt,
+                iterations: iterations,
+                hash: hash,
+                byteLength: byteLength
+            )
+        }
         let prf: CCPseudoRandomAlgorithm =
             switch hash {
             case .sha1: CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA1)
             case .sha256: CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256)
             case .sha384: CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA384)
             case .sha512: CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA512)
+            case .sha3_256, .sha3_384, .sha3_512: CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256)
             }
-        let byteLength = bitLength / 8
         var derived = [UInt8](repeating: 0, count: byteLength)
         let status = derived.withUnsafeMutableBytes { outBuf in
             let outPtr = outBuf.baseAddress!.assumingMemoryBound(to: UInt8.self)
@@ -824,6 +1084,37 @@ enum CryptoKDF {
             throw SubtleCryptoError.operation("PBKDF2 key derivation failed")
         }
         return derived
+    }
+
+    private static func derivePBKDF2WithHMAC(
+        password: [UInt8],
+        salt: [UInt8],
+        iterations: UInt32,
+        hash: CryptoHash,
+        byteLength: Int
+    ) -> [UInt8] {
+        let hLen = hash.byteLength
+        let blockCount = (byteLength + hLen - 1) / hLen
+        var derived: [UInt8] = []
+        derived.reserveCapacity(blockCount * hLen)
+        for blockIndex in 1...blockCount {
+            var saltAndIndex = salt
+            let beIndex = UInt32(blockIndex)
+            saltAndIndex.append(UInt8((beIndex >> 24) & 0xFF))
+            saltAndIndex.append(UInt8((beIndex >> 16) & 0xFF))
+            saltAndIndex.append(UInt8((beIndex >> 8) & 0xFF))
+            saltAndIndex.append(UInt8(beIndex & 0xFF))
+            var u = CryptoHMAC.sign(hash, key: password, data: saltAndIndex)
+            var t = u
+            if iterations > 1 {
+                for _ in 2...iterations {
+                    u = CryptoHMAC.sign(hash, key: password, data: u)
+                    for j in 0..<hLen { t[j] ^= u[j] }
+                }
+            }
+            derived.append(contentsOf: t)
+        }
+        return Array(derived.prefix(byteLength))
     }
 
     static func deriveHKDF(
@@ -940,13 +1231,15 @@ enum CryptoRSA {
 
     // RSASSA-PKCS1-v1_5
     static func signPKCS1v15(key: SecKey, hash: CryptoHash, data: [UInt8]) throws -> [UInt8] {
-        let alg: SecKeyAlgorithm =
-            switch hash {
-            case .sha1: .rsaSignatureMessagePKCS1v15SHA1
-            case .sha256: .rsaSignatureMessagePKCS1v15SHA256
-            case .sha384: .rsaSignatureMessagePKCS1v15SHA384
-            case .sha512: .rsaSignatureMessagePKCS1v15SHA512
-            }
+        let alg: SecKeyAlgorithm
+        switch hash {
+        case .sha1: alg = .rsaSignatureMessagePKCS1v15SHA1
+        case .sha256: alg = .rsaSignatureMessagePKCS1v15SHA256
+        case .sha384: alg = .rsaSignatureMessagePKCS1v15SHA384
+        case .sha512: alg = .rsaSignatureMessagePKCS1v15SHA512
+        case .sha3_256, .sha3_384, .sha3_512:
+            throw SubtleCryptoError.notSupported("\(hash.rawValue) is not supported for RSASSA-PKCS1-v1_5")
+        }
         guard let sig = SecKeyCreateSignature(key, alg, Data(data) as CFData, nil) as Data? else {
             throw SubtleCryptoError.operation("RSASSA-PKCS1-v1_5 signing failed")
         }
@@ -954,13 +1247,14 @@ enum CryptoRSA {
     }
 
     static func verifyPKCS1v15(key: SecKey, hash: CryptoHash, signature: [UInt8], data: [UInt8]) -> Bool {
-        let alg: SecKeyAlgorithm =
-            switch hash {
-            case .sha1: .rsaSignatureMessagePKCS1v15SHA1
-            case .sha256: .rsaSignatureMessagePKCS1v15SHA256
-            case .sha384: .rsaSignatureMessagePKCS1v15SHA384
-            case .sha512: .rsaSignatureMessagePKCS1v15SHA512
-            }
+        let alg: SecKeyAlgorithm
+        switch hash {
+        case .sha1: alg = .rsaSignatureMessagePKCS1v15SHA1
+        case .sha256: alg = .rsaSignatureMessagePKCS1v15SHA256
+        case .sha384: alg = .rsaSignatureMessagePKCS1v15SHA384
+        case .sha512: alg = .rsaSignatureMessagePKCS1v15SHA512
+        case .sha3_256, .sha3_384, .sha3_512: return false
+        }
         return SecKeyVerifySignature(key, alg, Data(data) as CFData, Data(signature) as CFData, nil)
     }
 
@@ -972,13 +1266,14 @@ enum CryptoRSA {
         saltLength: Int,
         data: [UInt8]
     ) throws -> [UInt8] {
-        if saltLength == hash.byteLength {
+        if saltLength == hash.byteLength, !hash.isSHA3 {
             let alg: SecKeyAlgorithm =
                 switch hash {
                 case .sha1: .rsaSignatureMessagePSSSHA1
                 case .sha256: .rsaSignatureMessagePSSSHA256
                 case .sha384: .rsaSignatureMessagePSSSHA384
                 case .sha512: .rsaSignatureMessagePSSSHA512
+                case .sha3_256, .sha3_384, .sha3_512: .rsaSignatureMessagePSSSHA256
                 }
             guard let sig = SecKeyCreateSignature(key, alg, Data(data) as CFData, nil) as Data? else {
                 throw SubtleCryptoError.operation("RSA-PSS signing failed")
@@ -1010,13 +1305,14 @@ enum CryptoRSA {
     ) -> Bool {
         let k = (modulusBits + 7) / 8
         guard signature.count == k else { return false }
-        if saltLength == hash.byteLength {
+        if saltLength == hash.byteLength, !hash.isSHA3 {
             let alg: SecKeyAlgorithm =
                 switch hash {
                 case .sha1: .rsaSignatureMessagePSSSHA1
                 case .sha256: .rsaSignatureMessagePSSSHA256
                 case .sha384: .rsaSignatureMessagePSSSHA384
                 case .sha512: .rsaSignatureMessagePSSSHA512
+                case .sha3_256, .sha3_384, .sha3_512: .rsaSignatureMessagePSSSHA256
                 }
             return SecKeyVerifySignature(key, alg, Data(data) as CFData, Data(signature) as CFData, nil)
         }
@@ -1112,13 +1408,14 @@ enum CryptoRSA {
         label: [UInt8],
         plaintext: [UInt8]
     ) throws -> [UInt8] {
-        if label.isEmpty {
+        if label.isEmpty, !hash.isSHA3 {
             let alg: SecKeyAlgorithm =
                 switch hash {
                 case .sha1: .rsaEncryptionOAEPSHA1
                 case .sha256: .rsaEncryptionOAEPSHA256
                 case .sha384: .rsaEncryptionOAEPSHA384
                 case .sha512: .rsaEncryptionOAEPSHA512
+                case .sha3_256, .sha3_384, .sha3_512: .rsaEncryptionOAEPSHA256
                 }
             guard
                 let encrypted = SecKeyCreateEncryptedData(key, alg, Data(plaintext) as CFData, nil)
@@ -1164,13 +1461,14 @@ enum CryptoRSA {
         guard ciphertext.count == k else {
             throw SubtleCryptoError.operation("Invalid RSA-OAEP ciphertext length")
         }
-        if label.isEmpty {
+        if label.isEmpty, !hash.isSHA3 {
             let alg: SecKeyAlgorithm =
                 switch hash {
                 case .sha1: .rsaEncryptionOAEPSHA1
                 case .sha256: .rsaEncryptionOAEPSHA256
                 case .sha384: .rsaEncryptionOAEPSHA384
                 case .sha512: .rsaEncryptionOAEPSHA512
+                case .sha3_256, .sha3_384, .sha3_512: .rsaEncryptionOAEPSHA256
                 }
             guard
                 let decrypted = SecKeyCreateDecryptedData(key, alg, Data(ciphertext) as CFData, nil)

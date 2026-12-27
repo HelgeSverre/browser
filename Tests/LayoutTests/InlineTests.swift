@@ -2486,4 +2486,136 @@ struct InlineTests {
         )
         #expect(ancestorGroup == ["B", "b"])
     }
+
+    @Test("ruby-align positions shorter base and annotation runs per CSS Ruby 1")
+    func rubyAlignModes() throws {
+        struct Run {
+            let text: String
+            let font: CTFont
+            let origin: CGPoint
+            let spacing: TextSpacing
+        }
+        func render(_ align: String, base: String = "AB", annotation: String = "nnnnnnnnnn") -> [Run] {
+            let html =
+                "<!doctype html><body><p style='margin:0'><ruby style='ruby-align:\(align)'>\(base)<rt>\(annotation)</rt></ruby></p></body>"
+            let doc = HTMLParser.parse(html)
+            let result = LayoutEngine.render(
+                doc,
+                css: "body { margin:0; font:16px/20px Menlo }",
+                viewport: CGSize(width: 300, height: 120)
+            )
+            return result.displayList.commands.compactMap { command in
+                guard case .text(let text, let font, _, let origin, let spacing) = command else { return nil }
+                return Run(text: text, font: font, origin: origin, spacing: spacing)
+            }
+        }
+        func width(_ run: Run) -> Double {
+            let line = CTLineCreateWithAttributedString(
+                NSAttributedString(string: run.text, attributes: [.font: run.font])
+            )
+            return CTLineGetTypographicBounds(line, nil, nil, nil)
+        }
+        func glyphSpan(_ run: Run) -> (start: Double, end: Double, gap: Double) {
+            let chars = Array(run.text)
+            let first = CTLineGetTypographicBounds(
+                CTLineCreateWithAttributedString(
+                    NSAttributedString(string: String(chars[0]), attributes: [.font: run.font])
+                ),
+                nil,
+                nil,
+                nil
+            )
+            let last = CTLineGetTypographicBounds(
+                CTLineCreateWithAttributedString(
+                    NSAttributedString(string: String(chars[1]), attributes: [.font: run.font])
+                ),
+                nil,
+                nil,
+                nil
+            )
+            let start = Double(run.origin.x)
+            let gap = run.spacing.letter
+            return (start, start + first + gap + last, gap)
+        }
+
+        // start: shorter base begins flush with annotation left edge.
+        let startRuns = render("start")
+        let sBase = try #require(startRuns.first { $0.text == "AB" })
+        let sNote = try #require(startRuns.first { $0.text == "nnnnnnnnnn" })
+        #expect(abs(Double(sBase.origin.x - sNote.origin.x)) < 0.5)
+        #expect(sBase.spacing.letter == 0)
+
+        // center: shorter base is centered beneath annotation.
+        let centerRuns = render("center")
+        let cBase = try #require(centerRuns.first { $0.text == "AB" })
+        let cNote = try #require(centerRuns.first { $0.text == "nnnnnnnnnn" })
+        let extra = width(cNote) - width(cBase)
+        #expect(extra > 10)
+        #expect(abs(Double(cBase.origin.x - cNote.origin.x) - extra / 2) < 0.5)
+        #expect(cBase.spacing.letter == 0)
+
+        // space-between: first cluster at left edge, last cluster ends at right edge.
+        let betweenRuns = render("space-between")
+        let bBase = try #require(betweenRuns.first { $0.text == "AB" })
+        let bNote = try #require(betweenRuns.first { $0.text == "nnnnnnnnnn" })
+        let bSpan = glyphSpan(bBase)
+        #expect(abs(bSpan.start - Double(bNote.origin.x)) < 0.5)
+        #expect(abs(bSpan.end - (Double(bNote.origin.x) + width(bNote))) < 0.5)
+
+        // space-around: equal half-gap before first and after last, full gap between.
+        let aroundRuns = render("space-around")
+        let aBase = try #require(aroundRuns.first { $0.text == "AB" })
+        let aNote = try #require(aroundRuns.first { $0.text == "nnnnnnnnnn" })
+        let aSpan = glyphSpan(aBase)
+        let leftMargin = aSpan.start - Double(aNote.origin.x)
+        let rightMargin = (Double(aNote.origin.x) + width(aNote)) - aSpan.end
+        #expect(leftMargin > 1)
+        #expect(abs(leftMargin - rightMargin) < 0.5)
+        #expect(abs(aSpan.gap - leftMargin * 2) < 0.5)
+
+        // space-between with a single base character aligns to start (no division by zero).
+        let singleBetween = render("space-between", base: "X")
+        let sbX = try #require(singleBetween.first { $0.text == "X" })
+        let sbNote = try #require(singleBetween.first { $0.text == "nnnnnnnnnn" })
+        #expect(abs(Double(sbX.origin.x - sbNote.origin.x)) < 0.5)
+
+        // Shorter annotation also aligns via inherited ruby-align, and <rt> can override it.
+        let shortStart = render("start", base: "BASEWORD", annotation: "rt")
+        let ssBase = try #require(shortStart.first { $0.text == "BASEWORD" })
+        let ssNote = try #require(shortStart.first { $0.text == "rt" })
+        #expect(abs(Double(ssNote.origin.x - ssBase.origin.x)) < 0.5)
+        #expect(ssNote.spacing.letter == 0)
+
+        let overrideDoc = HTMLParser.parse(
+            "<!doctype html><body><p style='margin:0'><ruby style='ruby-align:start'>BASEWORD<rt style='ruby-align:center'>rt</rt></ruby></p></body>"
+        )
+        let overrideRuns: [Run] = LayoutEngine.render(
+            overrideDoc,
+            css: "body { margin:0; font:16px/20px Menlo }",
+            viewport: CGSize(width: 300, height: 120)
+        ).displayList.commands.compactMap { command in
+            guard case .text(let text, let font, _, let origin, let spacing) = command else { return nil }
+            return Run(text: text, font: font, origin: origin, spacing: spacing)
+        }
+        let oBase = try #require(overrideRuns.first { $0.text == "BASEWORD" })
+        let oNote = try #require(overrideRuns.first { $0.text == "rt" })
+        let oExtra = width(oBase) - width(oNote)
+        #expect(abs(Double(oNote.origin.x - oBase.origin.x) - oExtra / 2) < 0.5)
+
+        // ruby-position inherits from an ancestor container.
+        let inheritedDoc = HTMLParser.parse(
+            "<!doctype html><body><div style='ruby-position:under'><ruby>Base<rt>note</rt></ruby></div></body>"
+        )
+        let inheritedRuns: [Run] = LayoutEngine.render(
+            inheritedDoc,
+            css: "body { margin:0; font:16px/20px Menlo }",
+            viewport: CGSize(width: 300, height: 120)
+        ).displayList.commands.compactMap { command in
+            guard case .text(let text, let font, _, let origin, let spacing) = command else { return nil }
+            return Run(text: text, font: font, origin: origin, spacing: spacing)
+        }
+        let iBase = try #require(inheritedRuns.first { $0.text == "Base" })
+        let iNote = try #require(inheritedRuns.first { $0.text == "note" })
+        #expect(iNote.origin.y > iBase.origin.y)
+    }
 }

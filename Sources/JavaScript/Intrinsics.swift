@@ -120,8 +120,11 @@ extension JSInterpreter {
         return object
     }
 
-    func requireCallable(_ value: JSValue, _ operation: String) throws -> JSValue {
-        guard JSInterpreter.isCallable(value) else { throw JSError.type("\(operation) requires a function") }
+    @inline(__always)
+    func requireCallable(_ value: JSValue, _ operation: @autoclosure () -> String) throws -> JSValue {
+        guard JSInterpreter.isCallable(value) else {
+            throw JSError.type("\(operation()) requires a function")
+        }
         return value
     }
 
@@ -1009,6 +1012,15 @@ extension JSInterpreter {
             let prototype = try interpreter.prototype(forNew: newTarget, default: numberPrototype)
             return .object(interpreter.makeWrapper(.number(value), prototype: prototype, kind: .number))
         }
+        number.asFunction?.native?.direct = { arguments, count, result, _ in
+            guard count > 0 else { return false }
+            switch arguments.assumingMemoryBound(to: JSValue.self).pointee {
+            case .number(let number): return JSDirect.store(.number(number), in: result)
+            case .bigInt(let integer): return JSDirect.store(.number(integer.number), in: result)
+            case .string(let text): return JSDirect.store(.number(text.withUTF8(JSNumber.parse)), in: result)
+            default: return false
+            }
+        }
         let constants: [(String, Double)] = [
             ("NaN", .nan), ("POSITIVE_INFINITY", .infinity), ("NEGATIVE_INFINITY", -.infinity),
             ("MAX_VALUE", .greatestFiniteMagnitude), ("MIN_VALUE", .leastNonzeroMagnitude),
@@ -1149,6 +1161,31 @@ extension JSInterpreter {
             "cos": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, cos) },
             "log": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, log) },
             "exp": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, exp) },
+            "cbrt": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, cbrt) },
+            "tan": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, tan) },
+            "asin": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, asin) },
+            "acos": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, acos) },
+            "atan": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, atan) },
+            "log2": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, log2) },
+            "log10": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, log10) },
+            "expm1": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, expm1) },
+            "log1p": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, log1p) },
+            "sinh": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, sinh) },
+            "cosh": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, cosh) },
+            "tanh": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, tanh) },
+            "fround": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) { Double(Float($0)) }
+            },
+            "clz32": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) {
+                    Double(JSNumber.toUint32($0).leadingZeroBitCount)
+                }
+            },
+            "sign": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) {
+                    $0 > 0 ? 1 : $0 < 0 ? -1 : $0
+                }
+            },
         ]
         for (name, operation) in unary {
             method(math, name, 1, direct: direct[name]) { interpreter, _, arguments, _ in
@@ -1180,10 +1217,13 @@ extension JSInterpreter {
             return .number(Double(Int32(bitPattern: left &* right)))
         }
         method(math, "random", 0) { _, _, _, _ in .number(Double.random(in: 0..<1)) }
-        method(math, "hypot", 2) { interpreter, _, arguments, _ in
-            let numbers = try arguments.map { try interpreter.toNumber($0) }
-            if numbers.contains(where: \.isInfinite) { return .number(.infinity) }
-            return .number(numbers.reduce(0) { $0 + $1 * $1 }.squareRoot())
+        let hypotenuse: JSDirectBody = { arguments, count, result, _ in
+            guard count == 2 else { return false }
+            return JSDirect.binary(arguments, count, result, hypot)
+        }
+        method(math, "hypot", 2, direct: hypotenuse) { interpreter, _, arguments, _ in
+            // Every argument is converted, also after an infinite one, which decides over NaN.
+            .number(try arguments.map { try interpreter.toNumber($0) }.reduce(0, hypot))
         }
         func extreme(
             _ name: String,
@@ -1210,19 +1250,14 @@ extension JSInterpreter {
                 return .number(result)
             }
         }
-        // The direct bodies take exactly two numbers, and prefer the second one as the loop above does.
         let larger: JSDirectBody = { arguments, count, result, _ in
-            guard count == 2 else { return false }
-            return JSDirect.binary(arguments, count, result) { first, second in
-                if first.isNaN || second.isNaN { return .nan }
-                return second > first || (second == 0 && first == 0 && second.sign == .plus) ? second : first
+            JSDirect.extreme(arguments, count, result) {
+                $0 > $1 || ($0 == 0 && $1 == 0 && $0.sign == .plus)
             }
         }
         let smaller: JSDirectBody = { arguments, count, result, _ in
-            guard count == 2 else { return false }
-            return JSDirect.binary(arguments, count, result) { first, second in
-                if first.isNaN || second.isNaN { return .nan }
-                return second < first || (second == 0 && first == 0 && second.sign == .minus) ? second : first
+            JSDirect.extreme(arguments, count, result) {
+                $0 < $1 || ($0 == 0 && $1 == 0 && $0.sign == .minus)
             }
         }
         extreme("max", identity: -.infinity, direct: larger) {

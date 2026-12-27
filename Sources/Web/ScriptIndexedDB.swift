@@ -38,6 +38,7 @@ final class ScriptIndexedDB: JSReferenceHolder {
     var cursorPrototype: JSObject!
     var cursorWithValuePrototype: JSObject!
     var keyRangePrototype: JSObject!
+    var recordPrototype: JSObject!
     var versionChangeEventPrototype: JSObject!
     let stringLists: DOMStringLists
 
@@ -237,6 +238,7 @@ final class ScriptIndexedDB: JSReferenceHolder {
     private func installInterfaces(in context: JSContext, events: EventInterfaces) {
         installVersionChangeEvent(in: context, events: events)
         installKeyRange(in: context)
+        installRecordInterface(in: context)
         installRequestInterfaces(in: context, events: events)
         installDatabaseInterface(in: context, events: events)
         installTransactionInterface(in: context, events: events)
@@ -440,6 +442,59 @@ final class ScriptIndexedDB: JSReferenceHolder {
             throw JSError.type("Illegal invocation: expected an IDBKeyRange receiver")
         }
         return box.range
+    }
+
+    // MARK: - IDBRecord
+
+    final class RecordBox: JSReferenceHolder {
+        let key: JSValue
+        let primaryKey: JSValue
+        let value: JSValue
+
+        init(key: JSValue, primaryKey: JSValue, value: JSValue) {
+            self.key = key
+            self.primaryKey = primaryKey
+            self.value = value
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            graph.visit(key)
+            graph.visit(primaryKey)
+            graph.visit(value)
+        }
+    }
+
+    private func installRecordInterface(in context: JSContext) {
+        recordPrototype = context.installHostInterface("IDBRecord") { interface in
+            func requireRecord(_ receiver: JSValue) throws -> RecordBox {
+                guard case .object(let object) = receiver,
+                    let box = object.hostState as? RecordBox
+                else {
+                    throw JSError.type("Illegal invocation: expected an IDBRecord receiver")
+                }
+                return box
+            }
+            interface.getter("key") { receiver in
+                try requireRecord(receiver).key
+            }
+            interface.getter("primaryKey") { receiver in
+                try requireRecord(receiver).primaryKey
+            }
+            interface.getter("value") { receiver in
+                try requireRecord(receiver).value
+            }
+        }
+    }
+
+    func makeRecordObject(
+        key: JSValue,
+        primaryKey: JSValue,
+        value: JSValue,
+        in context: JSContext
+    ) -> JSObject {
+        let object = context.makeHostObject(prototype: recordPrototype)
+        object.hostState = RecordBox(key: key, primaryKey: primaryKey, value: value)
+        return object
     }
 
     // MARK: - IDBFactory

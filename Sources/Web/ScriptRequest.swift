@@ -18,7 +18,7 @@ final class ScriptRequest: JSReferenceHolder {
         var mode = "cors"
         var credentials = ScriptCredentials.sameOrigin
         var cache = FetchCacheMode.default
-        var redirect = "follow"
+        var redirect = FetchRedirectMode.follow
         var integrity = ""
         var keepalive = false
         var referrer = "about:client"
@@ -123,8 +123,11 @@ final class ScriptRequest: JSReferenceHolder {
             options.mode = mode
         }
         _ = try dictionary.string("priority", allowed: ["auto", "high", "low"])
-        if let redirect = try dictionary.string("redirect", allowed: ["follow", "error", "manual"]) {
-            options.redirect = redirect
+        if let redirect = try dictionary.string("redirect") {
+            guard let value = FetchRedirectMode(rawValue: redirect) else {
+                throw JSError.type("Invalid request redirect")
+            }
+            options.redirect = value
         }
         let referrer = try dictionary.string("referrer")
         let policy = try dictionary.string("referrerPolicy")
@@ -268,7 +271,7 @@ final class ScriptRequest: JSReferenceHolder {
         interface.getter("mode") { .string(try require($0).options.mode) }
         interface.getter("credentials") { .string(try require($0).options.credentials.rawValue) }
         interface.getter("cache") { .string(try require($0).options.cache.rawValue) }
-        interface.getter("redirect") { .string(try require($0).options.redirect) }
+        interface.getter("redirect") { .string(try require($0).options.redirect.rawValue) }
         interface.getter("integrity") { .string(try require($0).options.integrity) }
         interface.getter("referrer") { .string(try require($0).options.referrer) }
         interface.getter("referrerPolicy") { .string(try require($0).options.referrerPolicy?.rawValue ?? "") }
@@ -323,8 +326,7 @@ final class ScriptRequest: JSReferenceHolder {
         if isBlob || url.hasPrefix("data:") {
             // Strip the fragment before Foundation can encode its delimiter
             // into the opaque path. The Request itself retains the fragment.
-            guard options.integrity.isEmpty,
-                !isBlob || (options.method == "GET" && blob != nil),
+            guard !isBlob || (options.method == "GET" && blob != nil),
                 let target = URL(string: String(url.prefix { $0 != "#" }))
             else { throw JSError.type("Failed to fetch") }
             try validateLocalConnection(
@@ -341,6 +343,22 @@ final class ScriptRequest: JSReferenceHolder {
                 response = try? dataURLResponse(target)
             }
             guard let response else { throw JSError.type("Failed to fetch") }
+            if !options.integrity.isEmpty {
+                let targetForIntegrity =
+                    isBlob
+                    ? Response(
+                        data: response.data,
+                        url: settings.client,
+                        status: response.status,
+                        mimeType: response.mimeType
+                    )
+                    : response
+                do {
+                    try targetForIntegrity.verifyScriptIntegrity(options.integrity, from: settings.client)
+                } catch {
+                    throw JSError.type("Failed to fetch")
+                }
+            }
             let id = fetches.enqueueLocal(
                 response,
                 for: .promise(promise, owner),
@@ -351,7 +369,6 @@ final class ScriptRequest: JSReferenceHolder {
             return
         }
         guard let target = URL(string: url), target.isWebAddress,
-            options.redirect == "follow", options.integrity.isEmpty, !options.keepalive,
             let fetchMode = ScriptFetchMode(rawValue: options.mode)
         else { throw JSError.type("Unsupported fetch options") }
 
@@ -375,6 +392,15 @@ final class ScriptRequest: JSReferenceHolder {
                 policy: options.referrerPolicy ?? defaultPolicy ?? .strictOriginWhenCrossOrigin
             )
         }
+        let keepaliveLease: ScriptFetches.KeepaliveLease?
+        if options.keepalive {
+            guard let lease = fetches.reserveKeepalive(byteCount: bytes?.count ?? 0) else {
+                throw JSError.type("Keepalive request body exceeds quota")
+            }
+            keepaliveLease = lease
+        } else {
+            keepaliveLease = nil
+        }
         let id = fetches.enqueue(
             .promise(promise, owner),
             url: target,
@@ -386,6 +412,9 @@ final class ScriptRequest: JSReferenceHolder {
             credentials: options.credentials,
             policy: settings.policy,
             fetchMode: fetchMode,
+            redirectMode: options.redirect,
+            integrity: options.integrity,
+            keepaliveLease: keepaliveLease,
             initiatorType: "fetch",
             context: context
         )

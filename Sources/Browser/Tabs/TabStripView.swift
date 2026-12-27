@@ -35,6 +35,11 @@ final class TabStripView: NSView {
     var onStep: (TabID, Int) -> Bool = { _, _ in false }
     /// Assistive technology asks to run a command on a tab. The answer is whether it ran.
     var onTabCommand: (TabID, TabCommand) -> Bool = { _, _ in false }
+    /// Returns whether a tab accepts dropped file URLs (e.g. a local or writable folder tab).
+    var canDropFiles: (TabID) -> Bool = { _ in false }
+    /// Called when file URLs are dropped onto a tab that accepted them.
+    var onFileDrop: (TabID, [URL], _ isCopy: Bool) -> Void = { _, _, _ in }
+    private var fileDropTarget: TabID?
 
     /// Whether a group that shows its tabs also shows its name. Without labels such a group is only
     /// underlined. A collapsed group keeps a chip holding its tab count, so it can be opened again.
@@ -154,6 +159,7 @@ final class TabStripView: NSView {
         setAccessibilityIdentifier("tab-strip")
         newTab.setAccessibilityIdentifier("new-tab")
         search.setAccessibilityIdentifier("tab-search")
+        registerForDraggedTypes([.fileURL])
     }
 
     required init?(coder: NSCoder) { nil }
@@ -597,6 +603,59 @@ final class TabStripView: NSView {
         let along = event.scrollingDeltaY
         let delta = abs(across) >= abs(along) ? across : along
         slide(by: -delta * (event.hasPreciseScrollingDeltas ? 1 : Self.wheelStep))
+    }
+
+    // MARK: - File Drops onto Folder Tabs
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        updateFileDropTarget(from: sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        updateFileDropTarget(from: sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        clearFileDropTarget()
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        defer { clearFileDropTarget() }
+        let point = convert(sender.draggingLocation, from: nil)
+        guard let id = tab(at: point), canDropFiles(id) else { return false }
+        let urls = FileMutationController.readFileURLs(from: sender.draggingPasteboard)
+        guard !urls.isEmpty else { return false }
+        let isCopy =
+            NSEvent.modifierFlags.contains(.option)
+            || (!NSEvent.modifierFlags.contains(.command)
+                && !sender.draggingSourceOperationMask.contains(.move))
+        onFileDrop(id, urls, isCopy)
+        return true
+    }
+
+    private func updateFileDropTarget(from sender: any NSDraggingInfo) -> NSDragOperation {
+        let urls = FileMutationController.readFileURLs(from: sender.draggingPasteboard)
+        let point = convert(sender.draggingLocation, from: nil)
+        guard !urls.isEmpty, let id = tab(at: point), canDropFiles(id) else {
+            clearFileDropTarget()
+            return []
+        }
+        if fileDropTarget != id {
+            clearFileDropTarget()
+            fileDropTarget = id
+            items[id]?.layer?.borderWidth = 1.5
+            items[id]?.layer?.borderColor = interfaceTheme.palette.accent.cgColor
+        }
+        if NSEvent.modifierFlags.contains(.option) { return .copy }
+        if NSEvent.modifierFlags.contains(.command) { return .move }
+        return sender.draggingSourceOperationMask.contains(.move) ? .move : .copy
+    }
+
+    private func clearFileDropTarget() {
+        guard let previous = fileDropTarget else { return }
+        fileDropTarget = nil
+        items[previous]?.layer?.borderWidth = 0
+        items[previous]?.layer?.borderColor = nil
     }
 
     // MARK: - Dragging

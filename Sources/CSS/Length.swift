@@ -38,9 +38,9 @@ package struct CSSLength {
         }
     }
 
-    private let fontSize: Double
-    private let viewport: CGSize
-    private let rootFontSize: Double
+    let fontSize: Double
+    let viewport: CGSize
+    let rootFontSize: Double
     private let zeroAdvance: Double?
     private let capHeight: Double?
     private let xHeight: Double?

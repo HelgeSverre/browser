@@ -529,8 +529,12 @@ package final class JSModuleGraph {
         let names = try exportedNames(from: record, visited: &visited)
         for name in names.map(\.text).sorted(by: { $0.utf16.lexicographicallyPrecedes($1.utf16) }) {
             guard let target = try resolved(name, from: record) else { continue }
-            let getter = interpreter.getter(namespace, name) { interpreter, _, _, _ in
-                try interpreter.readBinding(target.name, in: target.scope)
+            let getter = interpreter.makeBuiltin(
+                "get \(name)",
+                0,
+                capturing: JSModuleNamespaceBinding(scope: target.scope, name: target.name)
+            ) { binding, interpreter, _ in
+                try interpreter.readBinding(binding.name, in: binding.scope)
             }
             namespace.defineOwn(
                 name,
@@ -540,5 +544,20 @@ package final class JSModuleGraph {
         namespace.restrictStored(.preventExtensions)
         completed = true
         return namespace
+    }
+}
+
+/// Keeps a module namespace getter's target scope visible to cycle collection.
+private final class JSModuleNamespaceBinding: JSReferenceHolder {
+    let scope: JSScope
+    let name: String
+
+    init(scope: JSScope, name: String) {
+        self.scope = scope
+        self.name = name
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(scope)
     }
 }

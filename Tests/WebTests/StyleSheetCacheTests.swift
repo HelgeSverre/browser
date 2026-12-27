@@ -298,4 +298,204 @@ import Testing
         let result = page.layout(viewport: CGSize(width: 320, height: 100))
         #expect(result.frames[ObjectIdentifier(target)]?.height == 31)
     }
+
+    @Test("Author sheets are preserved across non-stylesheet DOM edits and invalidated on sheet changes")
+    func preservesAuthorSheetsAcrossOrdinaryDOMEdits() async throws {
+        let testOrigin = URL(string: "https://cache-test.example.test/document")!
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StyleSheetCacheProtocol.self]
+        let page = Page(
+            html: """
+                <!doctype html>
+                <html>
+                  <head>
+                    <base href="https://cache-test.example.test/">
+                    <style id="s">
+                      *, ::before, ::after { box-sizing: border-box; }
+                      p { height: 10px; }
+                      .hi { color: rgb(0, 128, 0); }
+                    </style>
+                    <link id="l" rel="stylesheet" href="extra.css">
+                  </head>
+                  <body>
+                    <div id="host"></div>
+                    <p id="target" class="a">hello</p>
+                  </body>
+                </html>
+                """,
+            url: testOrigin
+        )
+        defer { page.close() }
+        let session = BrowserSession(configuration: configuration)
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 320, height: 200)))
+        try await drainImports(on: page, session: session)
+
+        let beforeRev = page.authorSheets.revision
+        let beforeParses = page.authorSheetParseCount
+
+        // Ordinary DOM, class, attribute, inline style, and child edits must not invalidate authorSheets.
+        _ = try await page.evaluateConsole(
+            """
+            const p = document.getElementById('target');
+            p.className = 'hi';
+            p.classList.add('extra');
+            p.id = 'target';
+            p.setAttribute('data-state', 'open');
+            p.style.marginLeft = '4px';
+            p.textContent = 'updated';
+            const child = document.createElement('span');
+            child.textContent = 'x';
+            document.body.appendChild(child);
+            document.body.removeChild(child);
+            document.title = getComputedStyle(p).color + '|' + getComputedStyle(p, '::before').boxSizing + '|' + getComputedStyle(p).paddingTop;
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.authorSheets.revision == beforeRev)
+        #expect(page.authorSheetParseCount == beforeParses)
+        #expect(page.title == "rgb(0, 128, 0)|border-box|6px")
+
+        // <style> text edit invalidates and applies.
+        _ = try await page.evaluateConsole(
+            "document.getElementById('s').textContent = '*, ::before, ::after { box-sizing: border-box; } p { height: 22px; }';",
+            in: page.console,
+            session: session
+        )
+        #expect(page.authorSheets.revision > beforeRev)
+        let afterStyleText = page.authorSheets.revision
+        let target = try #require(page.document.descendants.first { $0["id"] == "target" })
+        #expect(page.computedStyle(for: target)["height"] == "22px")
+
+        // <style> child Text.data edit invalidates and applies.
+        _ = try await page.evaluateConsole(
+            "document.getElementById('s').firstChild.data = '*, ::before, ::after { box-sizing: border-box; } p { height: 26px; }';",
+            in: page.console,
+            session: session
+        )
+        #expect(page.authorSheets.revision > afterStyleText)
+        let afterTextData = page.authorSheets.revision
+        #expect(page.computedStyle(for: target)["height"] == "26px")
+
+        // CSSOM insertRule / deleteRule update both element and ::before computed styles.
+        _ = try await page.evaluateConsole(
+            """
+            (() => {
+              const sheet = document.getElementById('s').sheet;
+              sheet.insertRule('p::before { content: "x"; color: rgb(1, 2, 3); }', sheet.cssRules.length);
+              document.title = getComputedStyle(document.getElementById('target'), '::before').color;
+            })();
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.authorSheets.revision > afterTextData)
+        #expect(page.title == "rgb(1, 2, 3)")
+        let afterInsert = page.authorSheets.revision
+
+        _ = try await page.evaluateConsole(
+            """
+            (() => {
+              const sheet = document.getElementById('s').sheet;
+              sheet.deleteRule(sheet.cssRules.length - 1);
+              document.title = getComputedStyle(document.getElementById('target'), '::before').content;
+            })();
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.authorSheets.revision > afterInsert)
+        #expect(page.title == "none")
+
+        // <link> disable, remove, and re-insert invalidate accurately.
+        let beforeLinkDisable = page.authorSheets.revision
+        _ = try await page.evaluateConsole(
+            "document.getElementById('l').disabled = true;",
+            in: page.console,
+            session: session
+        )
+        #expect(page.authorSheets.revision > beforeLinkDisable)
+        #expect(page.computedStyle(for: target)["padding-top"] == nil)
+
+        let beforeLinkEnable = page.authorSheets.revision
+        _ = try await page.evaluateConsole(
+            "document.getElementById('l').disabled = false;",
+            in: page.console,
+            session: session
+        )
+        try await drainImports(on: page, session: session)
+        #expect(page.authorSheets.revision > beforeLinkEnable)
+        #expect(page.computedStyle(for: target)["padding-top"] == "6px")
+
+        let beforeLinkRemove = page.authorSheets.revision
+        _ = try await page.evaluateConsole(
+            "window.__savedLink = document.getElementById('l'); window.__savedLink.remove();",
+            in: page.console,
+            session: session
+        )
+        #expect(page.authorSheets.revision > beforeLinkRemove)
+        #expect(page.computedStyle(for: target)["padding-top"] == nil)
+
+        let beforeLinkInsert = page.authorSheets.revision
+        _ = try await page.evaluateConsole(
+            "document.head.appendChild(window.__savedLink);",
+            in: page.console,
+            session: session
+        )
+        try await drainImports(on: page, session: session)
+        #expect(page.authorSheets.revision > beforeLinkInsert)
+        #expect(page.computedStyle(for: target)["padding-top"] == "6px")
+
+        // <base> href change invalidates authorSheets.
+        let beforeBase = page.authorSheets.revision
+        _ = try await page.evaluateConsole(
+            "document.querySelector('base').setAttribute('href', 'https://cache-test.example.test/sub/');",
+            in: page.console,
+            session: session
+        )
+        #expect(page.authorSheets.revision > beforeBase)
+
+        // Adopted stylesheet on document and shadow root invalidate and apply.
+        let beforeAdopt = page.authorSheets.revision
+        _ = try await page.evaluateConsole(
+            """
+            const adopted = new CSSStyleSheet();
+            adopted.replaceSync('p { height: 40px; }');
+            document.adoptedStyleSheets = [adopted];
+            const host = document.getElementById('host');
+            const sr = host.attachShadow({ mode: 'open' });
+            const shadowSheet = new CSSStyleSheet();
+            shadowSheet.replaceSync('span { width: 33px; }');
+            sr.adoptedStyleSheets = [shadowSheet];
+            sr.innerHTML = '<span id="in-shadow"></span>';
+            document.title = getComputedStyle(document.getElementById('target')).height + '|' + getComputedStyle(sr.getElementById('in-shadow')).width;
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.authorSheets.revision > beforeAdopt)
+        #expect(page.title == "40px|33px")
+    }
+}
+
+private final class StyleSheetCacheProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "cache-test.example.test"
+    }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let body = Data("p { padding-top: 6px; }".utf8)
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "text/css"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
 }

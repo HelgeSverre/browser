@@ -849,6 +849,7 @@ extension JSInterpreter {
 
     func promiseResolve(_ value: JSValue) throws -> JSObject {
         if case .object(let promise) = value, promise.kind == .promise,
+            promise.realm === realm,
             case .object(let constructor) = try constructor(of: promise),
             constructor === promiseConstructor
         {

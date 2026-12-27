@@ -113,6 +113,14 @@ struct StyleKeywordsTests {
         #expect(Appearance("NONE") == .none)
         #expect(ResizeMode("BOTH") == .both)
         #expect(ScrollBehavior("SMOOTH") == .smooth)
+        #expect(RubyAlign("START") == .start)
+        #expect(RubyAlign("  center ") == .center)
+        #expect(RubyAlign("SPACE-BETWEEN") == .spaceBetween)
+        #expect(RubyAlign("space-around") == .spaceAround)
+        #expect(RubyAlign("bogus") == .spaceAround)
+        #expect(RubyPosition("UNDER") == .under)
+        #expect(RubyPosition("over") == .over)
+        #expect(RubyPosition("bogus") == .over)
     }
 
     @Test("BoxAlignment parses typed position and safe/unsafe modifiers")

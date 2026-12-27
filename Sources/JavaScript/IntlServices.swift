@@ -99,7 +99,7 @@ struct JSLocaleTag {
 }
 
 /// ECMA-402 §10.
-struct JSCollator {
+final class JSCollator {
     let locale: String
     let usage: String
     let sensitivity: String
@@ -108,6 +108,11 @@ struct JSCollator {
     let numeric: Bool
     let caseFirst: String
     private let collator: UnicodeObject
+    private let ascii = LazyTable()
+    private let compareUnits:
+        @convention(c) (
+            UnicodeLibrary.Handle?, UnicodeLibrary.ConstantUnits?, Int32, UnicodeLibrary.ConstantUnits?, Int32
+        ) -> Int32 = UnicodeLibrary.function("ucol_strcoll")
 
     init(
         locale: String,
@@ -157,16 +162,14 @@ struct JSCollator {
         self.ignorePunctuation = ignores
     }
 
+    /// Texts that are equal and most ASCII texts do not need the library.
     func compare(_ first: JSString, _ second: JSString) -> Double {
-        let compare:
-            @convention(c) (
-                UnicodeLibrary.Handle?, UnicodeLibrary.ConstantUnits?, Int32,
-                UnicodeLibrary.ConstantUnits?, Int32
-            ) -> Int32 = UnicodeLibrary.function("ucol_strcoll")
+        if first == second { return 0 }
+        if let order = first.withViews(second, { ascii.table(for: self)?.compare($0, $1) }) { return order }
         return first.utf16.withUnsafeBufferPointer { first in
             second.utf16.withUnsafeBufferPointer { second in
                 Double(
-                    compare(
+                    compareUnits(
                         collator.handle,
                         first.baseAddress,
                         Int32(first.count),
@@ -175,6 +178,24 @@ struct JSCollator {
                     )
                 )
             }
+        }
+    }
+
+    /// Makes the table for ASCII characters after many comparisons, because it takes as long as thousands
+    /// of them.
+    private final class LazyTable {
+        private var comparisons = 0
+        private var table: JSCollationTable?
+
+        @inline(__always)
+        func table(for collator: JSCollator) -> JSCollationTable? {
+            if let table { return table }
+            comparisons += 1
+            // Numbers in a text and characters that some levels ignore have an order of their own.
+            if comparisons == 1000, !collator.numeric, !collator.ignorePunctuation {
+                table = JSCollationTable(collator.collator.handle)
+            }
+            return table
         }
     }
 }

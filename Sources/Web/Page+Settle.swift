@@ -5,7 +5,8 @@ import Networking
 extension Page {
     /// Capture tools run console scripts after load, then service due tasks
     /// until the deadline. Replies without a deadline are picked up on the
-    /// next short poll.
+    /// next short poll. Paints reach no screen, but scripts that observe
+    /// intersections or sizes only hear about them after one.
     package func settle(
         evaluating scripts: [String],
         for duration: Duration?,
@@ -24,6 +25,11 @@ extension Page {
                     scale: viewport.scale,
                     scrollbarStyle: viewport.scrollbarStyle
                 )
+            }
+            if let bridge = self.scripts,
+                bridge.intersectionObservers.hasTargets || bridge.resizeObservers.hasTargets
+            {
+                _ = layout?.paint(scroll: location.history.scroll ?? 0)
             }
         }
         if duration != nil {
@@ -47,10 +53,9 @@ extension Page {
             try Task.checkCancellation()
             let (deadline, _) = observeTasks(wake)
             if let deadline, deadline <= frameClock() {
-                if let update = try await runDueTask(session: session, isolation: isolation) {
-                    syncLayout(applying: update)
-                    continue
-                }
+                let update = try await runDueTask(session: session, isolation: isolation)
+                syncLayout(applying: update)
+                if update != nil { continue }
             }
             let poll = clock.now + .milliseconds(10)
             let future = deadline.flatMap { $0 > clock.now ? $0 : nil }

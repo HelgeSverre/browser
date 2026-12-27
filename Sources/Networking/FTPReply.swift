@@ -85,7 +85,9 @@ struct FTPReply: Equatable, Sendable {
         let isPermissionRefusal =
             (code == 550 || code == 553)
             && (lower.contains("permission") || lower.contains("denied")
-                || lower.contains("not allowed") || lower.contains("forbidden"))
+                || lower.contains("not allowed") || lower.contains("forbidden")
+                || lower.contains("read-only") || lower.contains("read only")
+                || lower.contains("not permitted") || lower.contains("refused"))
         let reason: URLError.Code =
             switch code {
             case 421: .networkConnectionLost
@@ -100,5 +102,20 @@ struct FTPReply: Equatable, Sendable {
                 Self.codeUserInfoKey: code,
             ]
         )
+    }
+
+    /// True when this reply means the requested path does not exist (as opposed to permission refused).
+    var isNotFound: Bool {
+        guard code == 550 || code == 553 || code == 450 else { return false }
+        let lower = text.lowercased()
+        return lower.contains("no such") || lower.contains("not found")
+            || lower.contains("does not exist") || lower.contains("nonexistent")
+    }
+
+    /// True when the server refused this action for permissions, policy, or lack of support.
+    var isActionRefusal: Bool {
+        if code == 500 || code == 502 || code == 504 || code == 530 || code == 532 { return true }
+        guard code == 550 || code == 553 else { return false }
+        return !isNotFound
     }
 }

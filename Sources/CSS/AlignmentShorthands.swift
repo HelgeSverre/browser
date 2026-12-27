@@ -32,7 +32,8 @@ private func alignmentValue(
 
     let positions =
         ["center", "start", "end", "flex-start", "flex-end"]
-        + (isContent ? [] : ["self-start", "self-end"]) + (inline ? ["left", "right"] : [])
+        + (isContent ? [] : ["self-start", "self-end", "anchor-center"])
+        + (inline ? ["left", "right"] : [])
     if inline, shorthand == "place-items" {
         // `legacy` alone takes the value of the parent if that is a legacy value, else `normal`.
         let sides = ["left", "right", "center"]

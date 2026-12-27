@@ -8,7 +8,8 @@
 /// The compiler knows where the names of the function's own records are, and fills the cache for them.
 /// The cache is plain memory and holds nothing alive. Layouts are only compared.
 struct JSEnvironmentCache {
-    /// Empty for a name that is too long or not ASCII, which every use looks up in the general way.
+    /// Empty for a name that is too long or not ASCII. Every use looks it up in the general way, except
+    /// for reads of a property of the global object.
     let name: PackedASCII
     /// The starting layout from which the name is in a record with fixed slots.
     fileprivate(set) var fixedStart: UnsafeMutableRawPointer?
@@ -180,7 +181,9 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
     func storeGlobal(_ value: JSValue, from scope: UnsafeMutableRawPointer, _ interpreter: JSInterpreter)
         -> Bool
     {
-        guard let place = globalWritePlace(from: scope, epoch: interpreter.bindingEpoch) else { return false }
+        guard pointee.name.length > 0,
+            let place = globalWritePlace(from: scope, epoch: interpreter.bindingEpoch)
+        else { return false }
         let object = interpreter.globalObject
         let name = JSString.unpackPackedASCII(pointee.name)
         if object.shapeID == place.shape {
@@ -224,7 +227,9 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
     /// nil.
     @inline(__always)
     func refersToGlobalData(from scope: UnsafeMutableRawPointer, _ interpreter: JSInterpreter) -> Bool {
-        guard let place = globalPlace(from: scope, epoch: interpreter.bindingEpoch) else { return false }
+        guard pointee.name.length > 0,
+            let place = globalPlace(from: scope, epoch: interpreter.bindingEpoch)
+        else { return false }
         return interpreter.globalObject.shapeID == place.shape || globalValue(from: scope, interpreter) != nil
     }
 
@@ -236,11 +241,21 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
             pointee.generalEpoch == interpreter.bindingEpoch,
             JSScope.layoutID(of: scope) == generalLayout
         else { return nil }
-        return interpreter.data(
-            of: interpreter.globalObject,
-            .string(.unpackPackedASCII(pointee.name)),
-            &pointee.globalPlace
-        )
+        let name = pointee.name.length > 0 ? JSString.unpackPackedASCII(pointee.name) : longName
+        return interpreter.data(of: interpreter.globalObject, .string(name), &pointee.globalPlace)
+    }
+
+    /// The identifier of the site that starts with this cache.
+    private var identifier: JSIdentifier {
+        UnsafeMutableRawPointer(self).assumingMemoryBound(to: JSEnvironmentSite.self).pointee.identifier
+    }
+
+    /// The name when it is not in the cache itself.
+    private var longName: JSString {
+        @inline(never) get {
+            let identifier = identifier
+            return identifier.longKey ?? JSString(identifier.name)
+        }
     }
 
     @inline(never)
@@ -249,7 +264,6 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
     {
         pointee.startLayout = nil
         pointee.fixedStart = nil
-        guard pointee.name.length > 0 else { return nil }
         let start = JSScope.record(of: scope)
         guard let layout = start.layoutID, !start.hasDynamicLayout, !start.hasWith else { return nil }
         var current = start
@@ -262,7 +276,9 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
                 pointee.isGlobal = current === interpreter.globalObjectScope
                 return nil
             }
-            if let index = current.bindings.slotIndex(for: pointee.name) {
+            if pointee.name.length == 0 {
+                guard case .missing = current.bindingLookup(named: identifier) else { return nil }
+            } else if let index = current.bindings.slotIndex(for: pointee.name) {
                 guard let target = current.layoutID, let slot = Int32(exactly: index),
                     let binding = current.bindings.readableBinding(at: index, expecting: pointee.name)
                 else {

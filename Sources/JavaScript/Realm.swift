@@ -34,6 +34,11 @@ final class JSRealm {
     private var finalizationRegistryCompactionThreshold = 64
     /// The registrations since the last cycle pass, and a quarter of the allocations, in quarters.
     private var quartersSinceCollection = 0
+    /// The number of objects to create before the next search for dead entries.
+    private var objectsUntilSearch = JSRealm.searchInterval
+    /// A dead entry can keep any number of objects alive that are not registered. Searching this often
+    /// lets their memory be used again while it is still in the cache.
+    private static var searchInterval: Int { 512 }
     private var collectionInterval = JSRealm.minimumCollectionInterval
     private(set) var collecting = false
     /// Set when the host has ended the context during a cycle pass.
@@ -56,8 +61,17 @@ final class JSRealm {
     func add(_ object: JSObject) {
         object.enter(self)
         quartersSinceCollection += 1
-        if objects.isWindowFull { objects.dropRecent() }
+        objectsUntilSearch -= 1
+        if objectsUntilSearch < 0 { dropDead() }
         if object.needsRegistration { object.registerInRealm() }
+    }
+
+    @inline(never)
+    private func dropDead() {
+        objectsUntilSearch = Self.searchInterval
+        // The functions go first, because they hold scopes.
+        objects.dropRecent()
+        scopes.dropRecent()
     }
 
     /// Only `JSObject.registerInRealm` calls this, for an object that is not registered yet.
@@ -67,6 +81,7 @@ final class JSRealm {
         object.markRegistered()
         quartersSinceCollection += 4
         objects.append(.passRetained(object))
+        if objects.isWindowFull { objectsUntilSearch = 0 }
     }
 
     func add(_ scope: JSScope) {
@@ -79,9 +94,7 @@ final class JSRealm {
     }
 
     func finishRegistration() {
-        // The functions go first, because they hold scopes.
-        objects.dropRecent()
-        scopes.dropRecent()
+        dropDead()
         if !finalizationRegistries.isEmpty {
             compactFinalizationRegistries()
             if !finalizationRegistries.isEmpty {
@@ -142,7 +155,7 @@ final class JSRealm {
             guard object.realm == nil else { continue }
             add(object)
             guard object.holdsObjects else { continue }
-            for case .object(let element) in object.elements { pending.append(element) }
+            for case .object(let element) in object.elements.buffer { pending.append(element) }
             for case .object(let child) in object.storedValues { pending.append(child) }
         }
         return value
@@ -218,8 +231,6 @@ final class JSRealm {
             // An in-script pass preserves the host's caches and the turn's kept
             // objects. Revisit those roots at the usual outermost boundary.
             realm.needsIdleCollection = interpreter.activations > 0
-            // A string that is still indexed is transcoded again, and any other one is let go.
-            interpreter.codeUnits.removeAll()
             realm.objects.compact()
             realm.scopes.compact()
         }

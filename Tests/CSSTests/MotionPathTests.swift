@@ -28,7 +28,7 @@ struct MotionPathTests {
             "inset()",
             "rect(10px 20px)",
             "xywh(10px 20px -5px 10px)",
-            "border-box",
+            "half-border-box",
             "url(#motion)",
             "circle(50px) bogus",
             "ray(90deg contain contain)",
@@ -36,6 +36,8 @@ struct MotionPathTests {
             #expect(!StyleSheet.supports("offset-path: \(invalid)"), "\(invalid)")
         }
 
+        #expect(StyleSheet.supports("offset-path: border-box"))
+        #expect(CSSParser.normalizedValue("border-box", for: "offset-path") == "border-box")
         #expect(StyleSheet.supports("offset-path: ray(90deg closest-side contain)"))
         #expect(CSSParser.normalizedValue("ray(90deg contain)", for: "offset-path") == "ray(90deg contain)")
     }

@@ -36,7 +36,7 @@ private struct ValueInspector {
         if let pattern = object.regExp {
             return "/\(JSInterpreter.escapedSource(pattern.source))/\(pattern.program.flags.text)"
         }
-        if let time = object.dateValue { return time.isFinite ? JSTime.isoString(time) : "Invalid Date" }
+        if let time = object.dateValue { return time.isFinite ? JSTime.isoString(time).text : "Invalid Date" }
         if let promise = object.promise {
             switch promise.state {
             case .pending: return "Promise { <pending> }"
@@ -62,7 +62,7 @@ private struct ValueInspector {
         if object.kind == .array {
             // Sparse arrays can cover the entire array-index range. Show each run
             // of holes once, and visit only the slots the array actually stores.
-            for value in object.elements { fields.append(render(value)) }
+            for value in object.elements.buffer { fields.append(render(value)) }
             var next = object.elements.count
             func appendHoles(before index: Int) {
                 let count = index - next

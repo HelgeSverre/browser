@@ -30,6 +30,37 @@ import Web
         #expect(page.title == "TABLE,TD,BODY,TD")
     }
 
+    @Test func aSettlingPageNotifiesObserversThatAppearInLaterTasks() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><p>first</p><i style="position: absolute; top: 5000px">far</i>
+                <script>
+                  const seen = [];
+                  const observer = new IntersectionObserver(entries => {
+                    for (const entry of entries) if (entry.isIntersecting) seen.push(entry.target.textContent);
+                    document.title = seen.join();
+                  });
+                  observer.observe(document.querySelector("p"));
+                  observer.observe(document.querySelector("i"));
+                  setTimeout(() => {
+                    const added = document.createElement("p");
+                    added.textContent = "second";
+                    document.body.prepend(added);
+                    observer.observe(added);
+                  }, 20);
+                </script>
+                """,
+            url: url
+        )
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        let clock = ContinuousClock()
+        let limit = clock.now + .seconds(10)
+        while page.title != "first,second", clock.now < limit {
+            try await page.settle(evaluating: [], for: .milliseconds(50), session: session)
+        }
+        #expect(page.title == "first,second")
+    }
+
     @Test(arguments: [false, true])
     func scrollPositionsUseTheCurrentViewportAndElement(quirks: Bool) async throws {
         let page = Page(

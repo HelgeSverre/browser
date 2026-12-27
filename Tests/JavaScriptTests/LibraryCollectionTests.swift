@@ -1,0 +1,268 @@
+import Testing
+
+@testable import JavaScript
+
+@Suite("Array, Map, Set, weak collection and typed array functions")
+struct LibraryCollectionTests {
+    /// Evaluates scripts that return true, each in a realm of its own.
+    private func check(_ scripts: [String]) throws {
+        for script in scripts {
+            #expect(try JSContext().evaluate("'use strict';" + script).description == "true", "\(script)")
+        }
+    }
+
+    @Test("array functions see holes, inherited elements and frozen arrays")
+    func unusualArrays() throws {
+        try check([
+            """
+            Array.prototype[1] = "inherited";
+            const holes = [0, , 2], copy = holes.slice(), joined = [holes, [, 4]].flat();
+            const result = copy.hasOwnProperty(1) && holes.indexOf("inherited") === 1
+                && joined.join() === "0,inherited,2,4" && holes.with(0, 9)[1] === "inherited";
+            delete Array.prototype[1];
+            result
+            """,
+            """
+            const holes = [3, , 1];
+            holes.concat([,]).length === 4 && !(1 in holes.concat([])) && holes.includes(undefined)
+                && holes.indexOf(undefined) === -1 && 1 in holes.toReversed() && !(1 in holes.reverse())
+            """,
+            """
+            const frozen = Object.freeze([2, 1]);
+            const failures = [a => a.push(1), a => a.sort(), a => a.reverse(), a => a.fill(0), a => a.splice(0, 1)]
+                .filter(f => { try { f(frozen); } catch (e) { return e instanceof TypeError; } });
+            failures.length === 5 && frozen.join() === "2,1" && frozen.toSorted().join() === "1,2"
+            """,
+            """
+            const values = [1, 2, 3, 4];
+            const start = { valueOf() { values.length = 2; return 0; } };
+            const copy = values.slice(start);
+            copy.length === 4 && !(2 in copy) && copy[1] === 2
+            """,
+        ])
+    }
+
+    @Test("copies of arrays use the species and the spreadable symbol of the moment")
+    func species() throws {
+        try check([
+            """
+            class List extends Array {}
+            const list = List.from([1, 2, 3]);
+            list.slice(1) instanceof List && list.map(x => x) instanceof List && list.concat(4) instanceof List
+                && !(list.toSorted() instanceof List) && !(list.with(0, 1) instanceof List)
+            """,
+            """
+            const before = [1, 2].slice(1).length;
+            Object.defineProperty(Array, Symbol.species, { value: function () { return { made: true }; } });
+            const made = [1, 2].slice(1);
+            before === 1 && made.made && made[0] === 2 && made.length === 1
+            """,
+            """
+            const values = [1, 2];
+            const before = [0].concat(values).length;
+            Array.prototype[Symbol.isConcatSpreadable] = false;
+            before === 3 && [0].concat(values).length === 2
+            """,
+        ])
+    }
+
+    @Test("sorting is stable, puts undefined last and keeps the array when the comparator throws")
+    func sorting() throws {
+        try check([
+            """
+            const items = Array.from({ length: 200 }, (_, i) => ({ key: i * 7 % 10, i }));
+            items.sort((a, b) => a.key - b.key).every((x, i, all) =>
+                !i || all[i - 1].key < x.key || all[i - 1].key === x.key && all[i - 1].i < x.i)
+            """,
+            """
+            const sorted = [3, undefined, 20, "b", , 1, "a\\u00e9", "a"].sort();
+            sorted.slice(0, 6).join() === "1,20,3,a,a\\u00e9,b" && sorted[6] === undefined && !(7 in sorted)
+            """,
+            """
+            const values = [3, 1, 2, 5, 4]; let calls = 0;
+            try { values.sort((a, b) => { if (++calls === 3) throw "stop"; return a - b; }); } catch {}
+            calls === 3 && values.join() === "3,1,2,5,4"
+            """,
+            """
+            const values = [3, 1, 2];
+            values.sort((a, b) => { values.length = 0; return a - b; });
+            values.join() === "1,2,3"
+            """,
+        ])
+    }
+
+    @Test("loops over a Map or Set visit entries that are added and skip those that are removed")
+    func changesDuringIteration() throws {
+        try check([
+            """
+            const map = new Map([[1, "a"], [2, "b"], [3, "c"]]), seen = [];
+            for (const [key, value] of map) {
+                seen.push(key + value);
+                if (key === 1) { map.delete(2); map.set(4, "d"); map.delete(1); map.set(1, "e"); }
+                if (value === "e") map.delete(1);
+            }
+            seen.join() === "1a,3c,4d,1e" && map.size === 2
+            """,
+            """
+            const set = new Set([1, 2, 3]), seen = [];
+            set.forEach(value => { seen.push(value); if (value === 1) { set.clear(); set.add(7); } });
+            seen.join() === "1,7"
+            """,
+            """
+            const set = new Set([1]); let count = 0;
+            for (const value of set) { if (++count === 100) break; set.delete(value); set.add(value + 1); }
+            count === 100 && set.size === 1 && set.has(100)
+            """,
+            """
+            const next = Object.getPrototypeOf(new Set().values()), original = next.next, seen = [];
+            for (const value of new Set([1, 2])) seen.push(value);
+            next.next = function () { const r = original.call(this); if (!r.done) r.value *= 10; return r; };
+            for (const value of new Set([1, 2])) seen.push(value);
+            seen.push(...new Set([3]));
+            seen.join() === "1,2,10,20,30"
+            """,
+        ])
+    }
+
+    @Test("keys of a Map are the same value under SameValueZero, whatever holds their text")
+    func keys() throws {
+        try check([
+            """
+            const long = "a key of more than sixteen characters", map = new Map();
+            map.set(NaN, 1).set(-0, 2).set(long, 3).set(10n ** 30n, 4).set("1", 5).set(1, 6);
+            map.get(0 / 0) === 1 && map.get(0) === 2 && Object.is([...map.keys()][1], 0)
+                && map.get(long.slice(0, 5) + long.slice(5)) === 3 && map.get(10n ** 29n * 10n) === 4
+                && map.get("1") === 5 && map.get(1) === 6 && map.size === 6
+            """
+        ])
+    }
+
+    @Test("Set methods take any object with a size, has and keys, and keep the order of the receiver")
+    func setMethods() throws {
+        try check([
+            """
+            const a = new Set([1, 2, 3, 4]), b = new Set([5, 4, 2]);
+            const text = set => [...set].join();
+            text(a.union(b)) === "1,2,3,4,5" && text(a.difference(b)) === "1,3"
+                && text(a.symmetricDifference(b)) === "1,3,5" && a.isDisjointFrom(new Set([9]))
+                && text(a.intersection(new Set([9, 4, 1, 8, 7]))) === "1,4" && !a.isSubsetOf(b)
+                && new Set([2]).isSubsetOf(b) && a.isSupersetOf(new Set())
+            """,
+            """
+            const log = [], like = {
+                get size() { log.push("size"); return 1; },
+                get has() { log.push("has"); return key => key === 2; },
+                get keys() { log.push("keys"); return () => [2].values(); }
+            };
+            const joined = new Set([1, 2]).intersection(like);
+            joined.size === 1 && joined.has(2) && log.join() === "size,has,keys"
+            """,
+            """
+            const set = new Set([1, 2, 3]), other = new Set([1, 2, 3]);
+            other.has = key => { set.delete(3); return key < 3; };
+            [...set.intersection(other)].join() === "1,2"
+            """,
+        ])
+    }
+
+    @Test("grouping keeps the order of the first members and calls the function with an index")
+    func grouping() throws {
+        try check([
+            """
+            const byName = Object.groupBy("cabca", (c, i) => i === 4 ? 1 : c), odd = Map.groupBy([1, 2, 3], x => x & 1);
+            Object.keys(byName).join() === "1,c,a,b" && byName.c.length === 2
+                && Object.getPrototypeOf(byName) === null && odd.get(1).join() === "1,3" && odd.size === 2
+            """
+        ])
+    }
+
+    @Test("a weak collection forgets a key that ends, however many collections have it")
+    func weakKeys() throws {
+        try check([
+            """
+            const maps = Array.from({ length: 20 }, () => new WeakMap()), kept = {}, symbol = Symbol();
+            for (let i = 0; i < 500; i++) {
+                const key = {};
+                for (const map of maps) map.set(key, i);
+                if (maps[i % 20].get(key) !== i) throw i;
+            }
+            maps.forEach((map, i) => map.set(kept, { kept, i }).set(symbol, i));
+            maps.length = 3;
+            const fresh = Array.from({ length: 500 }, () => ({}));
+            maps.every((map, i) => map.get(kept).i === i && map.get(symbol) === i && !fresh.some(x => map.has(x)))
+                && maps[0].delete(kept) && !maps[0].has(kept) && maps[1].has(kept)
+            """,
+            """
+            const next = new WeakMap(), first = {};
+            for (let key = first, i = 0; i < 100000; i++) { const value = {}; next.set(key, value); key = value; }
+            const has = next.has(first), second = next.get(next.get(first));
+            next.delete(first);
+            has && !next.has(first) && next.has(second)
+            """,
+            """
+            const next = new WeakMap(), first = Symbol();
+            for (let key = first, i = 0; i < 100000; i++) {
+                const value = (i & 1) === 0 ? {} : Symbol();
+                next.set(key, value);
+                key = value;
+            }
+            const has = next.has(first), second = next.get(next.get(first));
+            next.delete(first);
+            has && !next.has(first) && next.has(second)
+            """,
+            """
+            let mapFailed = false;
+            try { new Map([,]); } catch (e) { mapFailed = e instanceof TypeError; }
+            new Set([,]).size === 1 && new Set([,]).has(undefined) && new Set(new Array(3)).size === 1 && mapFailed
+            """,
+        ])
+    }
+
+    @Test("for-in visits enumerable names once and leaves out those that are gone when it reaches them")
+    func propertyEnumeration() throws {
+        try check([
+            """
+            const names = object => { const list = []; for (const name in object) list.push(name); return list.join(); };
+            const base = { shared: 1, inherited: 2 };
+            const object = Object.create(base, { shared: { value: 0 }, own: { value: 1, enumerable: true } });
+            const first = names(object) + ";" + names({ b: 1, 2: 1, a: 1 });
+            Object.prototype.late = 1;
+            const second = names({ x: 1 });
+            delete Object.prototype.late;
+            first === "own,inherited;2,b,a" && second === "x,late" && names({ x: 1 }) === "x"
+            """,
+            """
+            const object = { a: 1, b: 2, c: 3 }, seen = [];
+            for (const name in object) { seen.push(name); delete object.b; object.d = 4; }
+            seen.join() === "a,c"
+            """,
+        ])
+    }
+
+    @Test("typed array functions convert, clamp and stop at the end of a buffer that has shrunk")
+    func typedArrays() throws {
+        try check([
+            """
+            const floats = new Float32Array([1.5, -0, NaN, 0]), bytes = new Uint8ClampedArray([300, -5, 1.5, 2.5]);
+            floats.includes(NaN) && floats.indexOf(NaN) === -1 && Object.is(floats.sort()[0], -0)
+                && bytes.join() === "255,0,2,2" && new Int8Array([200]).at(-1) === -56
+            """,
+            """
+            const buffer = new ArrayBuffer(8, { maxByteLength: 8 }), view = new Uint8Array(buffer).fill(7), seen = [];
+            try { for (const value of view) { seen.push(value); if (seen.length === 3) buffer.resize(3); } } catch {}
+            seen.length === 3 && view.length === 3 && view.indexOf(7, 3) === -1 && view[5] === undefined
+            """,
+            """
+            const view = new DataView(new ArrayBuffer(8));
+            view.setInt16(0, 0x1234, true); view.setFloat32(4, 0.5);
+            let failed = 0;
+            try { view.getUint32(6); } catch (e) { failed = e instanceof RangeError; }
+            view.getUint8(0) === 0x34 && view.getFloat32(4) === 0.5 && failed
+            """,
+            """
+            const ab = new ArrayBuffer(8, { maxByteLength: 16 }), ta = new Uint8Array(ab);
+            ta.copyWithin(6, 4, { valueOf() { ab.resize(2); return 8; } }).byteLength === 2
+            """,
+        ])
+    }
+}

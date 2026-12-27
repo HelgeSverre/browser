@@ -1199,4 +1199,286 @@ import Testing
         #expect(try frame("auto-child").height == 40)
         #expect(result.hitRegions.contains { $0.nodeID == autoChildID })
     }
+
+    @Test("margin-trim removes the margins of block children that touch the container edges")
+    func marginTrimBlockContainerChildren() throws {
+        func frames(
+            _ trim: String,
+            direction: String = "ltr",
+            before: String = ""
+        ) throws -> (container: CGRect, first: CGRect, last: CGRect) {
+            let document = HTMLParser.parse(
+                "<section>\(before)<div id=a></div><div></div><div id=z></div></section>"
+            )
+            let result = LayoutEngine.render(
+                document,
+                css: """
+                    body { margin:0 }
+                    section { width:100px; padding:5px; direction:\(direction); margin-trim:\(trim) }
+                    div { height:10px; margin:10px 6px 20px 8px }
+                    section > div[style] { float:left; width:4px; height:4px; margin:0 }
+                    """,
+                viewport: CGSize(width: 200, height: 300)
+            )
+            func frame(_ id: String?) throws -> CGRect {
+                let node = try #require(
+                    document.descendants.first { id == nil ? $0.tag == "section" : $0["id"] == id }
+                )
+                return try #require(result.frames[ObjectIdentifier(node)])
+            }
+            return try (frame(nil), frame("a"), frame("z"))
+        }
+
+        // Without trimming the first margin separates the child from the padding edge.
+        let none = try frames("none")
+        #expect(none.first.minY == none.container.minY + 5 + 10)
+        #expect(abs(none.first.minX - (5 + 8)) < 0.01)
+        #expect(abs(none.first.width - (100 - 6 - 8)) < 0.01)
+        #expect(none.last.maxY + 20 + 5 == none.container.maxY)
+
+        // `block` trims only the first block-start and last block-end margins.
+        let block = try frames("block")
+        #expect(block.first.minY == block.container.minY + 5)
+        #expect(block.last.maxY + 5 == block.container.maxY)
+        #expect(block.first.minX == none.first.minX)
+        #expect(block.container.height == none.container.height - 10 - 20)
+
+        // A single side leaves the other edge's margin alone.
+        let start = try frames("block-start")
+        #expect(start.first.minY == start.container.minY + 5)
+        #expect(start.last.maxY + 20 + 5 == start.container.maxY)
+        let end = try frames("block-end")
+        #expect(end.first.minY == end.container.minY + 5 + 10)
+        #expect(end.last.maxY + 5 == end.container.maxY)
+
+        // `inline` trims both side margins of every block child, which widens them.
+        let inline = try frames("inline")
+        #expect(inline.first.minX == 5)
+        #expect(inline.first.width == 100)
+        #expect(inline.container.height == none.container.height)
+        let inlineStart = try frames("inline-start")
+        #expect(inlineStart.first.minX == 5)
+        #expect(abs(inlineStart.first.width - (100 - 6)) < 0.01)
+
+        // Inline-start follows the container's direction.
+        let rtl = try frames("inline-start", direction: "rtl")
+        #expect(abs(rtl.first.width - (100 - 8)) < 0.01)
+        #expect(abs(rtl.first.maxX - 105) < 0.01)
+
+        // A float is not an in-flow child, so the next block still counts as the first.
+        let floated = try frames("block-start", before: "<div style=x></div>")
+        #expect(floated.first.minY == floated.container.minY + 5)
+    }
+
+    @Test("content-visibility: auto skips offscreen subtrees and persists last-remembered sizes")
+    func contentVisibilityAutoOffscreenSkippingAndLastRememberedSizing() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="spacer"></div>
+              <div id="auto-remember">
+                <div id="remember-child">Remembered text</div>
+              </div>
+              <div id="auto-fixed">
+                <div id="fixed-child">Fixed text</div>
+              </div>
+              <div id="auto-zero">
+                <div id="zero-child">Zero text</div>
+              </div>
+            </body>
+            """
+        )
+        let css = """
+            body { margin: 0; }
+            #spacer { height: 500px; }
+            #auto-remember {
+              content-visibility: auto;
+              width: 200px;
+              padding: 6px;
+              border: 4px solid rgb(0, 0, 0);
+              contain-intrinsic-size: auto 30px;
+            }
+            #remember-child { height: 110px; }
+            #auto-fixed {
+              content-visibility: auto;
+              width: 200px;
+              contain-intrinsic-size: 200px 25px;
+            }
+            #fixed-child { height: 90px; }
+            #auto-zero {
+              content-visibility: auto;
+              width: 200px;
+            }
+            #zero-child { height: 60px; }
+            """
+        let layout = LayoutEngine(
+            document,
+            css: css,
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fonts: [:]
+        )
+
+        func node(_ id: String) throws -> Node {
+            try #require(document.descendants.first { $0["id"] == id })
+        }
+        func id(_ name: String) throws -> ObjectIdentifier {
+            ObjectIdentifier(try node(name))
+        }
+        func paintedText(in result: LayoutResult) -> [String] {
+            result.displayList.commands.compactMap { command -> String? in
+                if case .text(let text, _, _, _, _) = command { return text }
+                return nil
+            }
+        }
+
+        let rememberChildID = try id("remember-child")
+
+        // Frame 1 (scroll 0): all three boxes are offscreen (below y=500 > 300) and skipped.
+        let initial = layout.paint(scroll: 0)
+        #expect(try initial.frames[id("auto-remember")]?.height == 50)  // 30 + (6+4)*2
+        #expect(try initial.frames[id("auto-fixed")]?.height == 25)
+        #expect(try initial.frames[id("auto-zero")]?.height == 0)
+        #expect(initial.frames[rememberChildID] == nil)
+        #expect(try initial.frames[id("fixed-child")] == nil)
+        #expect(try initial.frames[id("zero-child")] == nil)
+        #expect(!initial.hitRegions.contains { $0.nodeID == rememberChildID })
+        #expect(!paintedText(in: initial).contains { $0.contains("Remembered") })
+
+        // Frame 2 (scroll 450): all three boxes scroll into view [450, 750], lay out, paint, and hit-test.
+        let onscreen = layout.paint(scroll: 450)
+        #expect(try onscreen.frames[id("auto-remember")]?.height == 130)  // 110 + (6+4)*2
+        #expect(try onscreen.frames[id("auto-fixed")]?.height == 90)
+        #expect(try onscreen.frames[id("auto-zero")]?.height == 60)
+        #expect(onscreen.frames[rememberChildID]?.height == 110)
+        #expect(try onscreen.frames[id("fixed-child")]?.height == 90)
+        #expect(try onscreen.frames[id("zero-child")]?.height == 60)
+        #expect(onscreen.hitRegions.contains { $0.nodeID == rememberChildID })
+        #expect(paintedText(in: onscreen).contains { $0.contains("Remembered") })
+
+        // Frame 3 (scroll 0): boxes scroll offscreen again; auto <length> keeps last-remembered content size.
+        let scrolledAway = layout.paint(scroll: 0)
+        #expect(try scrolledAway.frames[id("auto-remember")]?.height == 130)  // remembered 110 + 20 extras
+        #expect(try scrolledAway.frames[id("auto-fixed")]?.height == 25)  // non-auto reverts to 25
+        #expect(try scrolledAway.frames[id("auto-zero")]?.height == 0)  // no contain-intrinsic-size reverts to 0
+        #expect(scrolledAway.frames[rememberChildID] == nil)
+        #expect(try scrolledAway.frames[id("fixed-child")] == nil)
+        #expect(try scrolledAway.frames[id("zero-child")] == nil)
+        #expect(!scrolledAway.hitRegions.contains { $0.nodeID == rememberChildID })
+        #expect(!paintedText(in: scrolledAway).contains { $0.contains("Remembered") })
+    }
+
+    @Test("content-visibility: auto stays relevant for offscreen focus, selection, and top-layer descendants")
+    func contentVisibilityAutoRelevanceSignals() throws {
+        let document = HTMLParser.parse(
+            """
+            <!doctype html>
+            <body>
+              <div id="spacer"></div>
+              <div id="focus-host">
+                <button id="focus-target">Focus me</button>
+              </div>
+              <div id="selection-host">
+                <p id="selection-target">Selectable text</p>
+              </div>
+              <div id="dialog-host">
+                <dialog id="modal-dialog"><div id="dialog-child">Modal body</div></dialog>
+              </div>
+            </body>
+            """
+        )
+        let css = """
+            body { margin: 0; }
+            #spacer { height: 600px; }
+            #focus-host, #selection-host, #dialog-host {
+              content-visibility: auto;
+              width: 200px;
+              contain-intrinsic-size: 200px 20px;
+            }
+            #focus-target { display: block; height: 50px; }
+            #selection-target { margin: 0; line-height: 40px; }
+            #dialog-child { height: 45px; }
+            """
+        let layout = LayoutEngine(
+            document,
+            css: css,
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fonts: [:]
+        )
+
+        func node(_ id: String) throws -> Node {
+            try #require(document.descendants.first { $0["id"] == id })
+        }
+        func id(_ name: String) throws -> ObjectIdentifier {
+            ObjectIdentifier(try node(name))
+        }
+
+        // Initially offscreen at scroll 0: all three auto hosts skip descendants.
+        let initial = layout.paint(scroll: 0)
+        #expect(try initial.frames[id("focus-target")] == nil)
+        #expect(try initial.frames[id("selection-target")] == nil)
+        #expect(try initial.frames[id("dialog-child")] == nil)
+
+        // 1. Focus inside offscreen auto host keeps it relevant; blurring re-skips it.
+        let button = try node("focus-target")
+        button.userActionState.insert(.focus)
+        #expect(layout.updateUserActions(.focus))
+        let focused = layout.paint(scroll: 0)
+        #expect(try focused.frames[id("focus-host")]?.height == 50)
+        #expect(try focused.frames[id("focus-target")] != nil)
+
+        button.userActionState.remove(.focus)
+        let blurred = layout.paint(scroll: 0)
+        #expect(try blurred.frames[id("focus-host")]?.height == 20)
+        #expect(try blurred.frames[id("focus-target")] == nil)
+
+        // 2. Active selection inside offscreen auto host keeps it relevant; clearing re-skips it.
+        _ = layout.paint(scroll: 550)
+        let selectionParagraph = try node("selection-target")
+        let textNode = try #require(selectionParagraph.children.first { $0.tag == "#text" })
+        let selection = try #require(
+            layout.textSelection(
+                startContainer: textNode,
+                startOffset: 0,
+                endContainer: textNode,
+                endOffset: 10,
+                scroll: 550
+            )
+        )
+        let selectedOffscreen = layout.paint(scroll: 0, selection: selection, palette: .fallback)
+        #expect(try selectedOffscreen.frames[id("selection-target")] != nil)
+        #expect(try selectedOffscreen.frames[id("selection-host")]?.height == 40)
+
+        let clearedSelection = layout.paint(scroll: 0, selection: nil, palette: .fallback)
+        #expect(try clearedSelection.frames[id("selection-target")] == nil)
+        #expect(try clearedSelection.frames[id("selection-host")]?.height == 20)
+
+        // 3. Open modal top-layer dialog inside offscreen auto host keeps it relevant; closing re-skips it.
+        let dialog = try node("modal-dialog")
+        dialog.setAttribute("open", value: "")
+        dialog.setModalDialog(true)
+        let modalLayout = LayoutEngine(
+            document,
+            css: css,
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fonts: [:]
+        )
+        let modalOpen = modalLayout.paint(scroll: 0)
+        #expect(try modalOpen.frames[id("dialog-child")] != nil)
+
+        dialog.clearModalState()
+        dialog.removeAttribute("open")
+        let closedLayout = LayoutEngine(
+            document,
+            css: css,
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fonts: [:]
+        )
+        let modalClosed = closedLayout.paint(scroll: 0)
+        #expect(try modalClosed.frames[id("dialog-child")] == nil)
+    }
 }

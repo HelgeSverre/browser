@@ -175,11 +175,12 @@ final class PaintPass {
         self.selection = selection
         self.controlSelectionPalette = controlSelectionPalette
         self.observesGeometry = observesGeometry
-        // Fixed and sticky boxes do not follow the document translation. Selection
-        // and full-page captures can also change what a line paints.
+        // Fixed, sticky, and content-visibility: auto boxes can change geometry or
+        // skipped subtrees across scroll positions. Selection and full-page captures
+        // can also change what a line paints.
         let canReuse =
-            !engine.hasFixedBoxes && engine.sticky?.followsPage != true && selection == nil
-            && canvasHeight == nil
+            !engine.hasFixedBoxes && !engine.hasAutoContentVisibility && engine.sticky?.followsPage != true
+            && selection == nil && canvasHeight == nil
         let retained =
             canReuse
             ? engine.scrollGeometry.flatMap {
@@ -1573,8 +1574,31 @@ final class PaintPass {
                 commands: &result.displayList.commands
             )
         }
-        if box.usesNativeMeter, !target.isHidden, target.bounds.intersects(target.viewport) {
-            box.paintMeter(in: target.space.snapped(target.content), commands: &result.displayList.commands)
+        if box.isMeterElement, !target.isHidden, target.bounds.intersects(target.viewport) {
+            let barStyle = FormPartStyle(
+                box: box,
+                pseudoElement: "-webkit-meter-bar",
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
+            let valueStyle = FormPartStyle(
+                box: box,
+                pseudoElement: box.meterValuePseudoElement,
+                sheet: engine.sheet,
+                viewport: engine.viewport,
+                fonts: engine.fonts,
+                scale: scale
+            )
+            box.paintMeter(
+                in: target.space.snapped(target.content),
+                barStyle: barStyle,
+                valueStyle: valueStyle,
+                viewport: target.viewport,
+                scale: scale,
+                commands: &result.displayList.commands
+            )
         }
         if box.usesNativeColor, !target.isHidden, target.bounds.intersects(target.viewport) {
             box.paintColorInput(

@@ -33,7 +33,14 @@ private final class TokenList {
     func write(_ value: String) {
         let changesGeometry = node[attribute] != value
         node.setAttribute(attribute, value: value)
-        if changesGeometry { bridge?.invalidateLayout(rendering: node) }
+        if changesGeometry {
+            if node.affectsStyleSheets(attribute: attribute),
+                bridge?.isInRenderedDocument(node) == true
+            {
+                bridge?.authorSheets(for: node).invalidate()
+            }
+            bridge?.invalidateLayout(rendering: node)
+        }
     }
 
     func update(_ values: [String]) {
@@ -85,6 +92,9 @@ extension ScriptBridge {
             set: { [weak self] receiver, value in
                 guard let self, let node = try node(receiver) else { return }
                 node.setAttribute(attribute, value: try context.string(value))
+                if node.affectsStyleSheets(attribute: attribute), isInRenderedDocument(node) {
+                    authorSheets(for: node).invalidate()
+                }
                 invalidateLayout(rendering: node)
             }
         )

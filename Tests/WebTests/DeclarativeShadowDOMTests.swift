@@ -295,4 +295,74 @@ import Web
         #expect(layout.frames[ObjectIdentifier(styled)]?.height == 24)
         #expect(layout.frames[ObjectIdentifier(outside)]?.height == 0)
     }
+
+    @Test func getHTMLSerializesShadowRootsByOptionAndValidatesArguments() async throws {
+        try await check(
+            """
+            <div id="wrap">
+              <div id="ser">
+                <template shadowrootmode="open" shadowrootserializable shadowrootdelegatesfocus shadowrootclonable>
+                  <p>outer</p>
+                  <span id="nested-host">
+                    <template shadowrootmode="open" shadowrootserializable><i>nested</i></template>
+                  </span>
+                </template>
+                <em>light</em>
+              </div>
+              <div id="nonser">
+                <template shadowrootmode="open"><b>plain</b></template>
+              </div>
+            </div>
+            <div id="dyn"></div>
+            """,
+            """
+            const wrap = document.getElementById("wrap");
+            const ser = document.getElementById("ser");
+            const nonser = document.getElementById("nonser");
+
+            // Default excludes all shadow roots.
+            const def = wrap.getHTML();
+            check(!def.includes("shadowrootmode") && def.includes("<em>light</em>"), "default excludes shadows");
+
+            // serializableShadowRoots includes nested serializable roots, excludes non-serializable.
+            const withSer = wrap.getHTML({ serializableShadowRoots: true });
+            check(withSer.includes('shadowrootmode="open" shadowrootdelegatesfocus="" shadowrootserializable="" shadowrootclonable=""'),
+              "serializable attributes emitted");
+            check(withSer.includes("<p>outer</p>") && withSer.includes("<i>nested</i>") &&
+              withSer.includes("<em>light</em>"), "nested serializable and light DOM");
+            check(!withSer.includes("<b>plain</b>"), "non-serializable excluded");
+
+            // ShadowRoot.getHTML() serializes nested shadow roots without wrapping itself.
+            const srHTML = ser.shadowRoot.getHTML({ serializableShadowRoots: true });
+            check(srHTML.includes("<p>outer</p>") &&
+              srHTML.includes('<template shadowrootmode="open" shadowrootserializable=""><i>nested</i></template>'),
+              "ShadowRoot.getHTML nested");
+
+            // Calling getHTML on host itself serializes its own serializable shadow root first (HTML §13.3 step 4).
+            const hostHTML = ser.getHTML({ serializableShadowRoots: true });
+            check(hostHTML.startsWith('<template shadowrootmode="open" shadowrootdelegatesfocus="" shadowrootserializable="" shadowrootclonable="">') &&
+              hostHTML.includes("<p>outer</p>") && hostHTML.includes("<em>light</em>"),
+              "host getHTML includes own shadow root");
+
+            // Explicit shadowRoots includes closed shadow root and non-serializable open root.
+            const dyn = document.getElementById("dyn");
+            const host = document.createElement("div");
+            const closed = host.attachShadow({ mode: "closed", slotAssignment: "manual" });
+            closed.innerHTML = "<span>secret</span>";
+            dyn.appendChild(host);
+            check(!dyn.getHTML({ serializableShadowRoots: true }).includes("secret"),
+              "closed excluded by default");
+            const withClosed = dyn.getHTML({ shadowRoots: [closed] });
+            check(withClosed === '<div><template shadowrootmode="closed" shadowrootslotassignment="manual"><span>secret</span></template></div>',
+              "explicit closed shadow root serialized");
+            check(wrap.getHTML({ shadowRoots: [nonser.shadowRoot] }).includes("<b>plain</b>"),
+              "explicit non-serializable open shadow root serialized");
+
+            // Validation errors.
+            check(rejects("TypeError", () => wrap.getHTML("invalid")), "non-object options throws");
+            check(rejects("TypeError", () => wrap.getHTML({ shadowRoots: [wrap] })), "non-ShadowRoot entry throws");
+            check(rejects("TypeError", () => wrap.getHTML({ shadowRoots: 123 })), "non-iterable shadowRoots throws");
+            """
+        )
+    }
 }

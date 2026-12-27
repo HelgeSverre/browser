@@ -37,7 +37,7 @@ extension JSInterpreter {
         count: Int,
         _ argument: (Int) -> JSValue
     ) throws -> JSValue {
-        if case .object(let object) = function, let code = object.enteredCode {
+        if case .object(let object) = function, let code = try object.enteredCode ?? codeOfCallback(object) {
             return try code._withUnsafeGuaranteedRef { code in
                 let count = code.entry.takesEveryArgument ? count : min(count, code.parameterCount)
                 return try run(code, object, count: count) { registers in
@@ -47,6 +47,13 @@ extension JSInterpreter {
             }
         }
         return try call(function, this: this, (0..<count).map(argument))
+    }
+
+    /// The code of a function that no call has entered yet, or nil if it is called some other way.
+    @inline(never)
+    private func codeOfCallback(_ function: JSObject) throws -> Unmanaged<JSBytecode>? {
+        guard let node = function.asFunction?.node, node.kind == .normal else { return nil }
+        return try enterableCode(of: function)
     }
 
     /// Calls a function for an element of an array, the way most methods of arrays do.
@@ -241,7 +248,7 @@ extension JSInterpreter {
         if entry.takesRest {
             // The arguments without a parameter move to the array.
             let named = code._withUnsafeGuaranteedRef { $0.parameterCount }
-            rest = makeArray(takeWindow(registers + named, max(count - named, 0)))
+            rest = makeArray(taking: registers + named, count: max(count - named, 0))
         }
         let frame = try pushFrame(code, window, count, result: result, flags: flags, steps: steps)
         try code._withUnsafeGuaranteedRef { code in
@@ -402,6 +409,9 @@ extension JSInterpreter {
         let caller = frame.pointee.caller
         state.pointee.frame = caller
         state.pointee.frameStack.pop(frame)
+        if !pendingErrors.isEmpty {
+            while let last = pendingErrors.last, last.frame >= frame { pendingErrors.removeLast() }
+        }
         return caller
     }
 
@@ -721,9 +731,9 @@ extension JSInterpreter {
             }
         }
         let elements = window - JSBytecode.functionRegister + leading
-        let values = takeWindow(elements, count - leading)
+        let list = makeArray(taking: elements, count: count - leading)
         try executionState.pointee.frameStack.grow(to: elements + 1)
-        elements.store(.object(makeArray(values)))
+        elements.store(.object(list))
         return try callOther(window, leading + 1, frame, pc, steps: 2)
     }
 
@@ -800,6 +810,17 @@ extension JSInterpreter {
             throw JSError.type("\(callee.map(JSInterpreter.describe) ?? "value") is not a constructor")
         }
         try charge(2)
+        if newTarget == nil, let direct = object.asFunction?.native?.directConstruct {
+            var instance = JSValue.undefined
+            if direct(
+                window - JSBytecode.functionRegister,
+                count,
+                &instance,
+                Unmanaged.passUnretained(self).toOpaque()
+            ) {
+                return complete(instance, window, frame, pc)
+            }
+        }
         guard let code = try enterableCode(of: object),
             code._withUnsafeGuaranteedRef({ $0.entry.isConstructor })
         else {
@@ -972,11 +993,28 @@ extension JSInterpreter {
     @inline(__always)
     func compiledCode(for node: JSFunctionNode) throws -> JSBytecode? {
         if let code = node.compiled { return code }
+        if node.compileFailed { throw JSError.range("native stack nesting is too deep") }
         return node.evaluatorReason == nil ? try compile(node) : nil
+    }
+
+    /// Parses the function if it has only been checked, before anything looks at its tree.
+    @inline(__always)
+    func requireTree(of node: JSFunctionNode) throws {
+        guard let function = node.unparsed else { return }
+        do {
+            try node.parse(function, reusing: &spareParserScopes)
+        } catch JSError.range("parser nesting is too deep") {
+            let result = withNativeStack(of: 64 * 1024 * 1024) {
+                Result { try node.parse(function, reusing: &spareParserScopes) }
+            }
+            guard let result else { throw JSError.range("parser nesting is too deep") }
+            try result.get()
+        }
     }
 
     @inline(never)
     private func compile(_ node: JSFunctionNode) throws -> JSBytecode? {
+        try requireTree(of: node)
         do {
             do {
                 node.compiled = try JSBytecodeCompiler.compile(
@@ -989,6 +1027,7 @@ extension JSInterpreter {
         } catch JSBytecodeCompiler.Failure.unsupported(let reason) {
             node.evaluatorReason = reason
         } catch {
+            node.compileFailed = true
             throw JSError.range("native stack nesting is too deep")
         }
         return node.compiled

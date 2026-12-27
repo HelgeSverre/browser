@@ -106,6 +106,15 @@ extension CSSParser {
         case "container-name", "container-type":
             guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
             output.append(declaration(name, normalized))
+        case "position-try":
+            let longhands = ["position-try-order", "position-try-fallbacks"]
+            if expandPendingOrWide(longhands: longhands) { return }
+            guard let parsed = CSSPositionTryShorthand.parse(value) else { return }
+            output.append(declaration("position-try-order", parsed.order))
+            output.append(declaration("position-try-fallbacks", parsed.fallbacks))
+        case "position-try-fallbacks", "position-try-order", "position-visibility":
+            guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
+            output.append(declaration(name, normalized))
         case "overflow":
             if expandPendingOrWide(longhands: ["overflow-x", "overflow-y"]) { return }
             guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
@@ -536,9 +545,9 @@ extension CSSParser {
             output.append(declaration(name, normalized))
         case "font-style", "font-kerning", "font-optical-sizing", "font-feature-settings",
             "font-variation-settings", "font-synthesis-weight", "font-synthesis-style",
-            "font-synthesis-small-caps", "font-variant-ligatures", "font-variant-caps",
-            "font-variant-alternates", "font-variant-numeric", "font-variant-east-asian",
-            "font-variant-position":
+            "font-synthesis-small-caps", "font-synthesis-position", "font-variant-ligatures",
+            "font-variant-caps", "font-variant-alternates", "font-variant-numeric",
+            "font-variant-east-asian", "font-variant-position", "font-variant-emoji":
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return }
             output.append(declaration(name, value))
         default:

@@ -1194,10 +1194,79 @@ struct TableTests {
             #"<table><tr><td style="border-right:\#(left)"><b></b><td style="border-left:\#(right)"><b></b></table>"#,
             css: Self.collapse
         )
-        let line = try #require(page.frames("td").first).maxX
-        let color = page.color(x: line - 0.5, y: 0.5)
-        #expect((color == Self.red || color == Self.blue ? color : nil) == expected)
+        let first = try #require(page.frames("td").first)
+        let line = first.maxX
+        // Sample the outer strip of the winning border so `double` gaps at the center are skipped
+        // and 3D beveled styles (`groove`/`ridge`/`inset`/`outset`) match by winning hue.
+        let halfWidth = max(0, first.width - 20)
+        let color = page.color(x: line - max(0.5, halfWidth - 0.5), y: 0.5)
+        let winner: SIMD4<Float>? = color.flatMap { c in
+            c.x > c.z ? Self.red : c.z > c.x ? Self.blue : nil
+        }
+        #expect(winner == expected)
         if expected == nil { #expect(page.frames("td").map(\.width) == [20, 20]) }
+    }
+
+    @Test("Collapsed double, groove, ridge, inset, and outset borders paint distinct strips and shades")
+    func paintsCollapsedBorderStyles() throws {
+        let white = SIMD4<Float>(1, 1, 1, 1)
+        let blueShades = borderShades(for: Self.blue)
+
+        // 6px double: two 2px strips with a 2px transparent gap between them on both axes.
+        let doublePage = Rendering(
+            "<table><tr><td><b></b><td><b></b><tr><td><b></b><td><b></b></table>",
+            css: Self.collapse + "td { border:6px double blue }"
+        )
+        let cells = doublePage.frames("td")
+        let vLine = cells[0].maxX
+        let hLine = cells[0].maxY
+        #expect(doublePage.color(x: vLine - 2.5, y: 10) == Self.blue)
+        #expect(doublePage.color(x: vLine, y: 10) == white)
+        #expect(doublePage.color(x: vLine + 2.5, y: 10) == Self.blue)
+        #expect(doublePage.color(x: 15, y: hLine - 2.5) == Self.blue)
+        #expect(doublePage.color(x: 15, y: hLine) == white)
+        #expect(doublePage.color(x: 15, y: hLine + 2.5) == Self.blue)
+
+        // 2px double (< 3 device px) falls back to a solid fill without a gap.
+        let thinDouble = Rendering(
+            "<table><tr><td><b></b><td><b></b></table>",
+            css: Self.collapse + "td { border:2px double blue }"
+        )
+        let thinLine = try #require(thinDouble.frames("td").first).maxX
+        #expect(thinDouble.color(x: thinLine - 0.5, y: 5) == Self.blue)
+        #expect(thinDouble.color(x: thinLine + 0.5, y: 5) == Self.blue)
+
+        // 3D beveled styles: groove/outset have dark on top/left and light on bottom/right;
+        // ridge/inset have light on top/left and dark on bottom/right (CSS 2.2 §17.6.3).
+        for (style, startExpected, endExpected) in [
+            ("groove", blueShades.dark, blueShades.light),
+            ("outset", blueShades.dark, blueShades.light),
+            ("ridge", blueShades.light, blueShades.dark),
+            ("inset", blueShades.light, blueShades.dark),
+        ] {
+            let page = Rendering(
+                "<table><tr><td><b></b><td><b></b><tr><td><b></b><td><b></b></table>",
+                css: Self.collapse + "td { border:6px \(style) blue }"
+            )
+            let grid = page.frames("td")
+            let x = grid[0].maxX
+            let y = grid[0].maxY
+            #expect(page.color(x: x - 1.5, y: 10) == startExpected)
+            #expect(page.color(x: x + 1.5, y: 10) == endExpected)
+            #expect(page.color(x: 15, y: y - 1.5) == startExpected)
+            #expect(page.color(x: 15, y: y + 1.5) == endExpected)
+            #expect(startExpected != Self.blue && endExpected != Self.blue && startExpected != endExpected)
+        }
+
+        // Black borders still produce distinct light and dark bevel halves.
+        let blackShades = borderShades(for: SIMD4<Float>(0, 0, 0, 1))
+        let blackGroove = Rendering(
+            "<table><tr><td><b></b><td><b></b></table>",
+            css: Self.collapse + "td { border:6px groove black }"
+        )
+        let bx = try #require(blackGroove.frames("td").first).maxX
+        #expect(blackGroove.color(x: bx - 1.5, y: 5) == blackShades.dark)
+        #expect(blackGroove.color(x: bx + 1.5, y: 5) == blackShades.light)
     }
 
     @Test("Rows, sections, columns and the table add their borders to the grid")
@@ -1517,6 +1586,113 @@ struct TableTests {
         #expect(page.color(x: table.minX + 0.5, y: table.midY) != Self.blue)
         // Horizontal rule between the two rows renders in red from tr.
         #expect(page.color(x: table.midX, y: table.midY) == Self.red)
+    }
+
+    @Test("RTL tables place column 0 at the right edge including colspans, cols, and collapsed borders")
+    func rtlTableColumnOrdering() throws {
+        // Single-column RTL table stays aligned at the left edge of its column box.
+        let singleDoc = HTMLParser.parse("<table><tr><td id=a></td></tr></table>")
+        let singleRes = LayoutEngine.render(
+            singleDoc,
+            css:
+                "body{margin:0} table{direction:rtl;border-collapse:separate;border-spacing:0} td{width:40px;height:10px;padding:0}",
+            viewport: CGSize(width: 200, height: 100)
+        )
+        let singleTable = try #require(singleDoc.descendants.first { $0.tag == "table" })
+        let singleCell = try #require(singleDoc.descendants.first { $0["id"] == "a" })
+        #expect(
+            singleRes.frames[ObjectIdentifier(singleCell)]?.minX
+                == singleRes.frames[ObjectIdentifier(singleTable)]?.minX
+        )
+
+        // Multi-column RTL table with asymmetric widths and border-spacing.
+        let multiDoc = HTMLParser.parse(
+            "<table><tr><td id=a></td><td id=b></td><td id=c></td></tr></table>"
+        )
+        let multiRes = LayoutEngine.render(
+            multiDoc,
+            css: """
+                body{margin:0}
+                table{direction:rtl;border-collapse:separate;border-spacing:4px 0}
+                td{height:10px;padding:0}
+                #a{width:30px} #b{width:50px} #c{width:20px}
+                """,
+            viewport: CGSize(width: 200, height: 100)
+        )
+        func frame(_ id: String, in doc: Node, res: LayoutResult) throws -> CGRect {
+            let node = try #require(doc.descendants.first { $0["id"] == id })
+            return try #require(res.frames[ObjectIdentifier(node)])
+        }
+        let fa = try frame("a", in: multiDoc, res: multiRes)
+        let fb = try frame("b", in: multiDoc, res: multiRes)
+        let fc = try frame("c", in: multiDoc, res: multiRes)
+        #expect(fc.minX == 4 && fc.width == 20)
+        #expect(fb.minX == 28 && fb.width == 50)
+        #expect(fa.minX == 82 && fa.width == 30)
+
+        // RTL colspan="2" at logical column 0 spans the two rightmost columns.
+        let spanDoc = HTMLParser.parse(
+            """
+            <table>
+              <tr><td id=s colspan=2></td><td id=r></td></tr>
+              <tr><td id=c0></td><td id=c1></td><td id=c2></td></tr>
+            </table>
+            """
+        )
+        let spanRes = LayoutEngine.render(
+            spanDoc,
+            css: """
+                body{margin:0}
+                table{direction:rtl;border-collapse:separate;border-spacing:0}
+                td{height:10px;padding:0}
+                #c0{width:30px} #c1{width:50px} #c2{width:20px}
+                """,
+            viewport: CGSize(width: 200, height: 100)
+        )
+        let fs = try frame("s", in: spanDoc, res: spanRes)
+        let fr = try frame("r", in: spanDoc, res: spanRes)
+        let fc0 = try frame("c0", in: spanDoc, res: spanRes)
+        let fc1 = try frame("c1", in: spanDoc, res: spanRes)
+        let fc2 = try frame("c2", in: spanDoc, res: spanRes)
+        #expect(fr.minX == 0 && fr.width == 20)
+        #expect(fs.minX == 20 && fs.width == 80)
+        #expect(fc2.minX == 0 && fc1.minX == 20 && fc0.minX == 70)
+
+        // Partial <col> declaration targets logical column 0 (rightmost visual column).
+        let colDoc = HTMLParser.parse(
+            "<table><col style='width:80px'><tr><td id=a></td><td id=b></td></tr></table>"
+        )
+        let colRes = LayoutEngine.render(
+            colDoc,
+            css:
+                "body{margin:0} table{direction:rtl;table-layout:fixed;width:120px;border-collapse:separate;border-spacing:0} td{height:10px;padding:0}",
+            viewport: CGSize(width: 200, height: 100)
+        )
+        let ca = try frame("a", in: colDoc, res: colRes)
+        let cb = try frame("b", in: colDoc, res: colRes)
+        #expect(cb.minX == 0 && cb.width == 40)
+        #expect(ca.minX == 40 && ca.width == 80)
+
+        // Collapsed borders in RTL stay aligned with mirrored cells and ascending columnLines.
+        let collapsed = Rendering(
+            "<table><tr><td id=a><b></b></td><td id=b><b></b></td></tr></table>",
+            css: """
+                body{margin:0}
+                table{direction:rtl;border-collapse:collapse}
+                td{padding:0}
+                #a{border-right:4px solid red;border-left:4px solid blue}
+                b{display:block;width:30px;height:20px}
+                """
+        )
+        let cells = collapsed.frames("td")
+        let table = try #require(collapsed.frames("table").first)
+        #expect(cells.count == 2)
+        // Logical cell a is rightmost, cell b is leftmost.
+        #expect(cells[0].minX > cells[1].minX)
+        // Cell a's right border (red) paints at the table's outer right edge; its left border (blue)
+        // paints along the divider between b and a.
+        #expect(collapsed.color(x: table.maxX - 1, y: table.midY) == Self.red)
+        #expect(collapsed.color(x: (cells[1].maxX + cells[0].minX) / 2, y: table.midY) == Self.blue)
     }
 
     private func makeEngine(scale: Double = 1) -> Engine {

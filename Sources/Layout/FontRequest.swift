@@ -34,14 +34,36 @@ package struct FontRequest: Hashable {
 
     init(style: ComputedStyle, size: Double, language: String? = nil) {
         self.init(
-            family: style["font-family"] ?? "Times",
+            family: style.fontFamilyValue ?? "Times",
             size: max(0.01, size),
-            weight: style["font-weight"].flatMap(Double.init) ?? CSSFontWeight.normal,
-            width: style["font-width"].flatMap { Double($0.dropLast()) } ?? CSSFontWidth.normal,
-            style: style["font-style"].flatMap(CSSFontStyle.init) ?? .normal,
+            weight: style.fontWeightValue,
+            width: style.fontWidthValue,
+            style: style.fontStyleValue,
             details: FontDetails(style: style),
             language: language
         )
+    }
+
+    /// Returns a copy with `font-variant-alternates` resolved against `table` for `family`.
+    func resolvingAlternates(
+        for family: String,
+        using table: CSSFontFeatureValues
+    ) -> FontRequest {
+        guard let details, !details.alternates.isEmpty else { return self }
+        var copy = self
+        let resolved = details.resolvingAlternates(for: family, using: table)
+        copy.details = resolved == FontDetails() ? nil : resolved
+        return copy
+    }
+
+    /// Returns a copy with unresolved functional `font-variant-alternates` cleared.
+    func clearingAlternates() -> FontRequest {
+        guard let details, !details.alternates.isEmpty else { return self }
+        var copy = self
+        var cleared = details
+        cleared.alternates = []
+        copy.details = cleared == FontDetails() ? nil : cleared
+        return copy
     }
 
     static func cjkLanguageBucket(_ raw: String?) -> String? {
@@ -66,15 +88,44 @@ package struct FontRequest: Hashable {
     }
 }
 
+/// CSS Fonts 4 §6.5 `font-variant-position`.
+package enum FontPositionVariant: String, Hashable, Sendable {
+    case normal
+    case sub
+    case `super`
+
+    init(_ raw: String) {
+        self = Self(rawValue: raw.asciiLowercased) ?? .normal
+    }
+}
+
+/// CSS Fonts 4 §6.11 `font-variant-emoji`.
+package enum FontEmojiVariant: String, Hashable, Sendable {
+    case normal
+    case text
+    case emoji
+    case unicode
+
+    init(_ raw: String) {
+        self = Self(rawValue: raw.asciiLowercased) ?? .normal
+    }
+}
+
 /// The properties that select glyphs or adjust a font once its face is known.
 package struct FontDetails: Hashable {
     /// The keyword of `font-variant-caps`.
     package var capitals = "normal"
+    /// Typed `font-variant-position` (`normal` | `sub` | `super`).
+    package var positionVariant: FontPositionVariant = .normal
+    /// Typed `font-variant-emoji` (`normal` | `text` | `emoji` | `unicode`).
+    package var emojiVariant: FontEmojiVariant = .normal
     /// Default OpenType features implied by `text-rendering`, applied before
     /// `variants` and `features` so explicit font properties override them.
     var renderingDefaults: [CSSFontSetting] = []
     /// The features of `font-kerning` and the other `font-variant` longhands.
     var variants: [CSSFontSetting] = []
+    /// Functional `font-variant-alternates` entries awaiting resolution for a matched font family.
+    var alternates: [CSSFontVariantAlternate] = []
     /// The entries of `font-feature-settings`, which override the other features.
     var features: [CSSFontSetting] = []
     var variations: [CSSFontSetting] = []
@@ -82,22 +133,26 @@ package struct FontDetails: Hashable {
     var synthesizesWeight = true
     var synthesizesStyle = true
     var synthesizesCapitals = true
+    package var synthesizesPosition = true
     var sizeAdjust: CSSFontSizeAdjust? = nil
 
     package init() {}
 
     init?(style: ComputedStyle) {
-        guard CSSFontProperties.details.contains(where: { style[$0] != nil }) else { return nil }
+        guard style.hasFontDetails else { return nil }
         for name in CSSFontProperties.details {
             guard let value = style[name] else { continue }
             switch name {
             case "font-variant-caps": capitals = value
+            case "font-variant-position": positionVariant = FontPositionVariant(value)
+            case "font-variant-emoji": emojiVariant = FontEmojiVariant(value)
             case "font-feature-settings": features = CSSFontSetting.parse(value, as: .feature)
             case "font-variation-settings": variations = CSSFontSetting.parse(value, as: .variation)
             case "font-optical-sizing": hasOpticalSizing = value != "none"
             case "font-synthesis-weight": synthesizesWeight = value != "none"
             case "font-synthesis-style": synthesizesStyle = value != "none"
             case "font-synthesis-small-caps": synthesizesCapitals = value != "none"
+            case "font-synthesis-position": synthesizesPosition = value != "none"
             case "font-size-adjust": sizeAdjust = CSSFontSizeAdjust.parse(value)
             case "font-kerning":
                 if value != "auto" {
@@ -124,6 +179,14 @@ package struct FontDetails: Hashable {
                 }
             case "font-variant-ligatures" where value == "none":
                 variants += Self.ligatures.map { CSSFontSetting(tag: $0, value: 0) }
+            case "font-variant-alternates":
+                for alternate in CSSFontVariantAlternate.parseList(value) ?? [] {
+                    if alternate == .historicalForms {
+                        variants.append(CSSFontSetting(tag: "hist", value: 1))
+                    } else {
+                        alternates.append(alternate)
+                    }
+                }
             default:
                 for keyword in value.split(separator: " ") {
                     let isOff = keyword.hasPrefix("no-")
@@ -132,6 +195,20 @@ package struct FontDetails: Hashable {
                 }
             }
         }
+    }
+
+    /// Resolves functional `font-variant-alternates` entries against `@font-feature-values`
+    /// for `family`, appending concrete OpenType settings to `variants` and clearing `alternates`
+    /// so process-global caches (`SystemFontCache`) stay keyed by resolved settings.
+    package func resolvingAlternates(
+        for family: String,
+        using table: CSSFontFeatureValues
+    ) -> FontDetails {
+        guard !alternates.isEmpty else { return self }
+        var copy = self
+        copy.variants += table.settings(for: alternates, family: family)
+        copy.alternates = []
+        return copy
     }
 
     private static let ligatures = ["liga", "clig", "dlig", "hlig", "calt"]
@@ -144,7 +221,6 @@ package struct FontDetails: Hashable {
         "tabular-nums": ["tnum"], "diagonal-fractions": ["frac"], "stacked-fractions": ["afrc"],
         "ordinal": ["ordn"], "slashed-zero": ["zero"], "jis78": ["jp78"], "jis83": ["jp83"],
         "jis90": ["jp90"], "jis04": ["jp04"], "simplified": ["smpl"], "traditional": ["trad"],
-        "full-width": ["fwid"], "proportional-width": ["pwid"], "ruby": ["ruby"], "sub": ["subs"],
-        "super": ["sups"],
+        "full-width": ["fwid"], "proportional-width": ["pwid"], "ruby": ["ruby"],
     ]
 }

@@ -1,3 +1,4 @@
+import CSS
 import CoreGraphics
 import DOM
 import Graphics
@@ -22,11 +23,11 @@ struct PositioningTests {
         let document: Node
         let engine: LayoutEngine
 
-        init(_ body: String, images: [String: CGImage] = [:]) {
+        init(_ body: String, css: String = PositioningTests.css, images: [String: CGImage] = [:]) {
             document = HTMLParser.parse("<body>\(body)</body>")
             engine = LayoutEngine(
                 document,
-                css: PositioningTests.css,
+                css: css,
                 viewport: CGSize(width: 300, height: 200),
                 images: images,
                 fonts: [:]
@@ -851,5 +852,583 @@ struct PositioningTests {
         #expect(startBox.style["height"] == "40px")
         #expect(startBox.style["top"] == "anchor(bottom)")
         #expect(startBox.style["left"] == "anchor(left)")
+    }
+
+    @Test("position-try-fallbacks resolves @position-try names, combined tactics, and position-try-order")
+    func positionTryNamedFallbacks() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:300px;height:200px">
+              <div id="a1" style="anchor-name:--a1;position:absolute;left:40px;top:150px;width:60px;height:30px"></div>
+              <div id="named" style="position:absolute;position-anchor:--a1;position-area:bottom;position-try-fallbacks:--above;width:60px;height:40px"></div>
+              <div id="combined" style="position:absolute;position-anchor:--a1;position-area:bottom;position-try-fallbacks:--missing, --below flip-block;width:60px;height:40px"></div>
+            </section>
+            <section style="position:relative;width:300px;height:200px">
+              <div id="a2" style="anchor-name:--a2;position:absolute;left:40px;top:150px;width:60px;height:30px"></div>
+              <div id="inset" style="position:absolute;position-anchor:--a2;position-area:bottom;position-try-fallbacks:--pinned;width:60px;height:40px"></div>
+              <div id="unknown" style="position:absolute;position-anchor:--a2;position-area:bottom;position-try-fallbacks:--missing;width:60px;height:40px"></div>
+            </section>
+            <section style="position:relative;width:300px;height:200px">
+              <div id="a3" style="anchor-name:--a3;position:absolute;left:200px;top:150px;width:40px;height:30px"></div>
+              <div id="authored" style="position:absolute;position-anchor:--a3;position-area:bottom;position-try-fallbacks:--right, --left;width:30px;height:40px"></div>
+              <div id="ordered" style="position:absolute;position-anchor:--a3;position-area:bottom;position-try-fallbacks:--right, --left;position-try-order:most-width;width:30px;height:40px"></div>
+            </section>
+            """,
+            css: PositioningTests.css + """
+                @position-try --above { position-area: top; width: 20px; }
+                @position-try --below { position-area: bottom; width: 25px; }
+                @position-try --left { position-area: left; }
+                @position-try --right { position-area: right; }
+                @position-try --pinned { position-area: none; top: 5px; left: 7px; margin-left: 3px; }
+                """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        // The rule's position-area and width replace the box's own when the base overflows.
+        let a1 = try rect("a1")
+        let named = try rect("named")
+        #expect(named.maxY == a1.minY)
+        #expect(named.width == 20)
+
+        // `--below flip-block` applies the tactic to the rule's values: bottom flips to top.
+        let combined = try rect("combined")
+        #expect(combined.maxY == a1.minY)
+        #expect(combined.width == 25)
+
+        // Plain inset descriptors position the box without any anchor function.
+        let inset = try rect("inset")
+        let section2 = try rect("a2").minX - 40
+        #expect(inset.minX == section2 + 7 + 3)
+        #expect(inset.minY == (try rect("a2").minY - 150) + 5)
+
+        // A name without a rule is ignored, so the base placement remains.
+        let a2 = try rect("a2")
+        #expect(try rect("unknown").minY == a2.maxY)
+
+        // position-try-order sorts named candidates by their position-area size.
+        let a3 = try rect("a3")
+        #expect(try rect("authored").minX == a3.maxX)
+        #expect(try rect("ordered").maxX == a3.minX)
+    }
+
+    @Test(
+        "position-try-order and position-visibility parse, order fallback candidates, and evaluate visibility"
+    )
+    func positionTryOrderAndVisibility() throws {
+        // Parsing & validation for position-try-order.
+        #expect(CSSPositionTryOrder.normalized("NORMAL") == "normal")
+        #expect(CSSPositionTryOrder.normalized(" most-width ") == "most-width")
+        #expect(CSSPositionTryOrder.normalized("most-height") == "most-height")
+        #expect(CSSPositionTryOrder.normalized("most-block-size") == "most-block-size")
+        #expect(CSSPositionTryOrder.normalized("most-inline-size") == "most-inline-size")
+        #expect(CSSPositionTryOrder.normalized("most-area") == nil)
+        #expect(CSSPositionTryOrder.normalized("") == nil)
+        #expect(CSSPositionTryOrder.mostInlineSize.axis(isVerticalWritingMode: false) == .width)
+        #expect(CSSPositionTryOrder.mostInlineSize.axis(isVerticalWritingMode: true) == .height)
+        #expect(CSSPositionTryOrder.mostBlockSize.axis(isVerticalWritingMode: false) == .height)
+        #expect(CSSPositionTryOrder.mostBlockSize.axis(isVerticalWritingMode: true) == .width)
+
+        // Parsing & validation for position-visibility.
+        #expect(CSSPositionVisibility.normalized("ALWAYS") == "always")
+        #expect(CSSPositionVisibility.normalized("anchors-valid") == "anchors-valid")
+        #expect(
+            CSSPositionVisibility.normalized("no-overflow anchors-valid anchors-visible")
+                == "anchors-valid anchors-visible no-overflow"
+        )
+        #expect(CSSPositionVisibility.normalized("always anchors-valid") == nil)
+        #expect(CSSPositionVisibility.normalized("no-overflow no-overflow") == nil)
+        #expect(CSSPositionVisibility.normalized("hidden") == nil)
+        #expect(CSSPositionVisibility.normalized("") == nil)
+
+        // Build a synthetic anchor scene with roomier area above and to the right.
+        let page = Page(
+            """
+            <div style="position:relative;width:400px;height:300px">
+              <div id="anchor" style="anchor-name:--a;position:relative;margin-left:100px;margin-top:180px;width:40px;height:40px"></div>
+              <div id="order-height" style="position:absolute;position-anchor:--a;position-area:bottom;position-try-fallbacks:flip-inline, flip-block;position-try-order:most-height;width:40px;height:30px"></div>
+              <div id="order-width" style="position:absolute;position-anchor:--a;position-area:left;position-try-fallbacks:flip-block, flip-inline;position-try-order:most-width;width:40px;height:30px"></div>
+              <div id="order-normal" style="position:absolute;position-anchor:--a;position-area:bottom;position-try-fallbacks:flip-inline, flip-block;position-try-order:normal;width:40px;height:30px"></div>
+              <div id="order-vertical" style="position:absolute;position-anchor:--a;position-area:bottom;position-try-fallbacks:flip-inline, flip-block;position-try-order:most-inline-size;writing-mode:vertical-rl;width:40px;height:30px"></div>
+              <div id="vis-always" style="position:absolute;position-anchor:--missing;position-visibility:always"></div>
+              <div id="vis-invalid" style="position:absolute;position-anchor:--missing;position-visibility:anchors-valid"></div>
+              <div id="vis-visible" style="position:absolute;position-anchor:--a;position-visibility:anchors-visible"></div>
+              <div id="vis-no-overflow" style="position:absolute;position-anchor:--a;position-visibility:no-overflow"></div>
+              <div id="vis-combo" style="position:absolute;position-anchor:--a;position-visibility:anchors-valid anchors-visible no-overflow"></div>
+            </div>
+            """
+        )
+        let registry = try #require(AnchorRegistry.collect(from: page.engine.root))
+        func findBox(_ id: String) throws -> Box {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            func visit(_ box: Box) -> Box? {
+                if box.node === node { return box }
+                for child in box.children {
+                    if let hit = visit(child) { return hit }
+                }
+                return nil
+            }
+            return try #require(visit(page.engine.root))
+        }
+        let containing = CGRect(x: 0, y: 0, width: 400, height: 300)
+
+        // With anchor at (100, 180, 40x40), top area has height 180 > bottom area height 80,
+        // and right area has width 260 > left area width 100.
+        #expect(
+            registry.orderedTryFallbacks(
+                for: try findBox("order-height"),
+                in: containing,
+                containerDirection: .ltr
+            ).map(\.tactics) == [[.flipBlock], [.flipInline]]
+        )
+        #expect(
+            registry.orderedTryFallbacks(
+                for: try findBox("order-width"),
+                in: containing,
+                containerDirection: .ltr
+            ).map(\.tactics) == [[.flipInline], [.flipBlock]]
+        )
+        #expect(
+            registry.orderedTryFallbacks(
+                for: try findBox("order-normal"),
+                in: containing,
+                containerDirection: .ltr
+            ).map(\.tactics) == [[.flipInline], [.flipBlock]]
+        )
+        #expect(
+            registry.orderedTryFallbacks(
+                for: try findBox("order-vertical"),
+                in: containing,
+                containerDirection: .ltr
+            ).map(\.tactics) == [[.flipBlock], [.flipInline]]
+        )
+
+        // Tie-breaking preserves authored order.
+        let tied = AnchorRegistry.sortCandidates(
+            [
+                (value: "first", rect: CGRect(x: 0, y: 0, width: 100, height: 50)),
+                (value: "second", rect: CGRect(x: 0, y: 0, width: 100, height: 80)),
+                (value: "third", rect: CGRect(x: 0, y: 0, width: 100, height: 50)),
+            ],
+            order: .mostWidth
+        )
+        #expect(tied == ["first", "second", "third"])
+
+        // Near-equal widths stay strictly totally ordered without comparison cycles.
+        let nearTied = AnchorRegistry.sortCandidates(
+            [
+                (value: "small", rect: CGRect(x: 0, y: 0, width: 100.000, height: 50)),
+                (value: "mid", rect: CGRect(x: 0, y: 0, width: 100.008, height: 50)),
+                (value: "large", rect: CGRect(x: 0, y: 0, width: 100.016, height: 50)),
+            ],
+            order: .mostWidth
+        )
+        #expect(nearTied == ["large", "mid", "small"])
+
+        // Visibility evaluation.
+        let inside = CGRect(x: 10, y: 10, width: 50, height: 40)
+        let overflowing = CGRect(x: 380, y: 10, width: 50, height: 40)
+        let clippedAway = CGRect(x: 0, y: 0, width: 80, height: 80)
+
+        #expect(
+            registry.isVisible(try findBox("vis-always"), placed: overflowing, containingBlock: containing)
+        )
+        #expect(!registry.isVisible(try findBox("vis-invalid"), placed: inside, containingBlock: containing))
+        #expect(registry.isVisible(try findBox("vis-visible"), placed: inside, containingBlock: containing))
+        #expect(
+            !registry.isVisible(
+                try findBox("vis-visible"),
+                placed: inside,
+                containingBlock: containing,
+                anchorClipRects: [clippedAway]
+            )
+        )
+        #expect(
+            registry.isVisible(try findBox("vis-no-overflow"), placed: inside, containingBlock: containing)
+        )
+        #expect(
+            !registry.isVisible(
+                try findBox("vis-no-overflow"),
+                placed: overflowing,
+                containingBlock: containing
+            )
+        )
+        #expect(registry.isVisible(try findBox("vis-combo"), placed: inside, containingBlock: containing))
+        #expect(
+            !registry.isVisible(
+                try findBox("vis-combo"),
+                placed: overflowing,
+                containingBlock: containing
+            )
+        )
+    }
+
+    @Test("position-try-fallbacks and position-try shorthand evaluate <position-area> fallback options")
+    func positionTryAreaFallbacksAndShorthand() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:300px;height:200px">
+              <div id="a1" style="anchor-name:--a1;position:absolute;left:240px;top:150px;width:40px;height:30px"></div>
+              <div id="area-corner" style="position:absolute;position-anchor:--a1;position-area:bottom right;position-try-fallbacks:top right, bottom left, top left;width:50px;height:40px"></div>
+              <div id="area-mixed" style="position:absolute;position-anchor:--a1;position-area:bottom right;position-try-fallbacks:--missing, top right, --wide-left;width:50px;height:40px"></div>
+              <div id="area-revert" style="position:absolute;position-anchor:--a1;position-area:bottom right;position-try-fallbacks:top right, bottom right;width:50px;height:40px"></div>
+            </section>
+            <section style="position:relative;width:300px;height:200px">
+              <div id="a2" style="anchor-name:--a2;position:absolute;left:200px;top:150px;width:40px;height:30px"></div>
+              <div id="shorthand-authored" style="position:absolute;position-anchor:--a2;position-area:bottom;position-try:right, left;width:30px;height:40px"></div>
+              <div id="shorthand-ordered" style="position:absolute;position-anchor:--a2;position-area:bottom;position-try:most-width right, left;width:30px;height:40px"></div>
+              <div id="narrow-center" style="position:absolute;position-anchor:--a2;position-area:top center;position-try-fallbacks:top;width:80px;height:30px"></div>
+            </section>
+            <section style="position:relative;direction:rtl;width:300px;height:200px">
+              <div id="a3" style="anchor-name:--a3;position:absolute;left:20px;top:80px;width:40px;height:30px"></div>
+              <div id="rtl-area" style="position:absolute;position-anchor:--a3;position-area:inline-end;position-try:inline-start;width:50px;height:30px"></div>
+            </section>
+            """,
+            css: PositioningTests.css + """
+                @position-try --wide-left { position-area: left; width: 35px; }
+                """
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        // Skips overflowing `top right` and `bottom left` and picks `top left`.
+        let a1 = try rect("a1")
+        let corner = try rect("area-corner")
+        #expect(corner.maxX == a1.minX)
+        #expect(corner.maxY == a1.minY)
+
+        // Mixes missing `@position-try`, overflowing `<position-area>`, and valid `@position-try`.
+        let mixed = try rect("area-mixed")
+        #expect(mixed.maxX == a1.minX)
+        #expect(mixed.width == 35)
+
+        // Reverts to base placement when no `<position-area>` fallback fits.
+        let reverted = try rect("area-revert")
+        #expect(reverted.minX == a1.maxX)
+        #expect(reverted.minY == a1.maxY)
+
+        // `position-try` shorthand expands `position-try-order` + `<position-area>` fallbacks.
+        let a2 = try rect("a2")
+        #expect(try rect("shorthand-authored").minX == a2.maxX)
+        #expect(try rect("shorthand-ordered").maxX == a2.minX)
+
+        // Overflowing a narrow `top center` area falls back to full-width `top`.
+        let narrow = try rect("narrow-center")
+        #expect(narrow.maxY == a2.minY)
+        #expect(narrow.width == 80)
+
+        // RTL: `inline-end` (left of anchor, 20px wide) overflows, falling back to `inline-start` (right).
+        let a3 = try rect("a3")
+        let rtl = try rect("rtl-area")
+        #expect(rtl.minX == a3.maxX)
+    }
+
+    @Test("CSS anchor-scope isolates anchor names to their scoping subtree")
+    func anchorScopeIsolation() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:400px;height:400px">
+              <div id="outer-a" style="anchor-name:--a;margin-left:10px;width:40px;height:20px"></div>
+              <div id="outer-b" style="anchor-name:--b;margin-left:10px;width:40px;height:20px"></div>
+
+              <div id="scope-1" style="anchor-scope:--a">
+                <div id="a1" style="anchor-name:--a;margin-left:80px;width:50px;height:25px"></div>
+                <div id="b1" style="anchor-name:--b;margin-left:80px;width:50px;height:25px"></div>
+                <div id="p1-a" style="position:absolute;top:anchor(--a bottom, 99px);left:anchor(--a left, 99px);width:10px;height:10px"></div>
+                <div id="p1-b" style="position:absolute;top:anchor(--b bottom, 99px);left:anchor(--b left, 99px);width:10px;height:10px"></div>
+              </div>
+
+              <div id="scope-2" style="anchor-scope:--a">
+                <div id="a2" style="anchor-name:--a;margin-left:160px;width:60px;height:20px"></div>
+                <div id="p2-a" style="position:absolute;top:anchor(--a bottom, 99px);left:anchor(--a left, 99px);width:10px;height:10px"></div>
+              </div>
+
+              <div id="scope-empty" style="anchor-scope:--a">
+                <div id="p-empty" style="position:absolute;top:anchor(--a bottom, 77px);left:anchor(--a left, 88px);width:10px;height:10px"></div>
+                <div id="p-empty-size" style="position:absolute;top:0;left:0;width:anchor-size(--a width, 33px);height:10px"></div>
+              </div>
+
+              <div id="scope-all" style="anchor-scope:all">
+                <div id="all-a" style="anchor-name:--a;margin-left:240px;width:30px;height:20px"></div>
+                <div id="p-all-a" style="position:absolute;top:anchor(--a bottom, 99px);left:anchor(--a left, 99px);width:10px;height:10px"></div>
+                <div id="p-all-b" style="position:absolute;top:anchor(--b bottom, 61px);left:anchor(--b left, 62px);width:10px;height:10px"></div>
+              </div>
+
+              <div id="p-outer-a" style="position:absolute;top:anchor(--a bottom, 99px);left:anchor(--a left, 99px);width:10px;height:10px"></div>
+              <div id="p-outer-b" style="position:absolute;top:anchor(--b bottom, 99px);left:anchor(--b left, 99px);width:10px;height:10px"></div>
+            </section>
+            """,
+            css: PositioningTests.css
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        let outerA = try rect("outer-a")
+        let a1 = try rect("a1")
+        let b1 = try rect("b1")
+        let a2 = try rect("a2")
+        let allA = try rect("all-a")
+
+        // Each scoped subtree resolves --a to its own anchor, not the last --a in tree order.
+        let p1a = try rect("p1-a")
+        #expect(p1a.minX == a1.minX)
+        #expect(p1a.minY == a1.maxY)
+
+        let p2a = try rect("p2-a")
+        #expect(p2a.minX == a2.minX)
+        #expect(p2a.minY == a2.maxY)
+
+        // --b is not listed in scope-1's anchor-scope, so it remains globally visible (b1 is last unscoped).
+        let p1b = try rect("p1-b")
+        #expect(p1b.minX == b1.minX)
+        #expect(p1b.minY == b1.maxY)
+
+        // Outward isolation: outside the scopes, --a sees outer-a rather than a1/a2/all-a.
+        let pOuterA = try rect("p-outer-a")
+        #expect(pOuterA.minX == outerA.minX)
+        #expect(pOuterA.minY == outerA.maxY)
+
+        let pOuterB = try rect("p-outer-b")
+        #expect(pOuterB.minX == b1.minX)
+        #expect(pOuterB.minY == b1.maxY)
+
+        // Inward isolation: empty scope blocks lookup of outer-a for both anchor() and anchor-size().
+        let pEmpty = try rect("p-empty")
+        #expect(pEmpty.minX == 88)
+        #expect(pEmpty.minY == 77)
+        #expect(try rect("p-empty-size").width == 33)
+
+        // anchor-scope: all scopes both --a (found inside) and --b (blocked from leaking in).
+        let pAllA = try rect("p-all-a")
+        #expect(pAllA.minX == allA.minX)
+        #expect(pAllA.minY == allA.maxY)
+
+        let pAllB = try rect("p-all-b")
+        #expect(pAllB.minX == 62)
+        #expect(pAllB.minY == 61)
+    }
+
+    @Test(
+        "CSS anchor-scope handles nested scopes, self-scoping anchors, multi-name lists, and display:contents"
+    )
+    func anchorScopeEdgeCases() throws {
+        let page = Page(
+            """
+            <section style="position:relative;width:400px;height:400px">
+              <div id="nested-outer" style="anchor-scope:--x, --y">
+                <div id="ox" style="anchor-name:--x;position:absolute;left:20px;top:20px;width:30px;height:20px"></div>
+                <div id="oy" style="anchor-name:--y;position:absolute;left:20px;top:60px;width:30px;height:20px"></div>
+                <div id="nested-inner" style="anchor-scope:--x">
+                  <div id="ix" style="anchor-name:--x;position:absolute;left:120px;top:20px;width:40px;height:20px"></div>
+                  <div id="inner-none" style="anchor-scope:none">
+                    <div id="p-inner-x" style="position:absolute;top:anchor(--x bottom, 99px);left:anchor(--x left, 99px);width:10px;height:10px"></div>
+                    <div id="p-inner-y" style="position:absolute;top:anchor(--y bottom, 99px);left:anchor(--y left, 99px);width:10px;height:10px"></div>
+                  </div>
+                </div>
+                <div id="p-outer-x" style="position:absolute;top:anchor(--x bottom, 99px);left:anchor(--x left, 99px);width:10px;height:10px"></div>
+              </div>
+
+              <div id="self-scope-anchor" style="anchor-name:--self-scoped;anchor-scope:--self-scoped;position:absolute;left:200px;top:50px;width:50px;height:30px">
+                <div id="p-child-of-anchor" style="position:absolute;top:anchor(--self-scoped bottom, 99px);left:anchor(--self-scoped left, 99px);width:10px;height:10px"></div>
+              </div>
+              <div id="p-sibling-of-anchor" style="position:absolute;top:anchor(--self-scoped bottom, 41px);left:anchor(--self-scoped left, 42px);width:10px;height:10px"></div>
+
+              <div id="global-z" style="anchor-name:--z;position:absolute;left:280px;top:10px;width:35px;height:20px"></div>
+              <div id="p-self-scope" style="anchor-scope:--z;position:absolute;top:anchor(--z bottom, 99px);left:anchor(--z left, 99px);width:10px;height:10px"></div>
+
+              <div style="display:contents;anchor-scope:--dc">
+                <div id="dc-a" style="anchor-name:--dc;position:absolute;left:50px;top:150px;width:45px;height:20px"></div>
+                <div id="p-dc-in" style="position:absolute;top:anchor(--dc bottom, 99px);left:anchor(--dc left, 99px);width:10px;height:10px"></div>
+              </div>
+              <div id="p-dc-out" style="position:absolute;top:anchor(--dc bottom, 51px);left:anchor(--dc left, 52px);width:10px;height:10px"></div>
+            </section>
+            """,
+            css: PositioningTests.css
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        let ox = try rect("ox")
+        let oy = try rect("oy")
+        let ix = try rect("ix")
+        let selfScoped = try rect("self-scope-anchor")
+        let globalZ = try rect("global-z")
+        let dcA = try rect("dc-a")
+
+        // Inner scope captures --x (and anchor-scope:none does not unscope it), while --y passes through to outer scope.
+        let pInnerX = try rect("p-inner-x")
+        #expect(pInnerX.minX == ix.minX)
+        #expect(pInnerX.minY == ix.maxY)
+
+        let pInnerY = try rect("p-inner-y")
+        #expect(pInnerY.minX == oy.minX)
+        #expect(pInnerY.minY == oy.maxY)
+
+        // Outer scope does not see ix inside nested-inner; sees ox.
+        let pOuterX = try rect("p-outer-x")
+        #expect(pOuterX.minX == ox.minX)
+        #expect(pOuterX.minY == ox.maxY)
+
+        // Element with both anchor-name and anchor-scope exposes the anchor to its descendants, not siblings.
+        let pChild = try rect("p-child-of-anchor")
+        #expect(pChild.minX == selfScoped.minX)
+        #expect(pChild.minY == selfScoped.maxY)
+
+        let pSibling = try rect("p-sibling-of-anchor")
+        #expect(pSibling.minX == 42)
+        #expect(pSibling.minY == 41)
+
+        // anchor-scope on the positioned element itself only scopes its descendants, so it still sees global --z.
+        let pSelfScope = try rect("p-self-scope")
+        #expect(pSelfScope.minX == globalZ.minX)
+        #expect(pSelfScope.minY == globalZ.maxY)
+
+        // display:contents element still establishes an anchor scope.
+        let pDcIn = try rect("p-dc-in")
+        #expect(pDcIn.minX == dcA.minX)
+        #expect(pDcIn.minY == dcA.maxY)
+
+        let pDcOut = try rect("p-dc-out")
+        #expect(pDcOut.minX == 52)
+        #expect(pDcOut.minY == 51)
+    }
+
+    @Test("anchor() and anchor-size() resolve inside math functions and on inset/margin properties")
+    func anchorFunctionsInMathAndInsetMarginLayout() throws {
+        let page = Page(
+            """
+            <section id="cb" style="position:relative;width:400px;height:300px">
+              <div id="a" style="anchor-name:--a;position:absolute;left:100px;top:60px;width:80px;height:40px"></div>
+              <div id="calc-inset" style="position:absolute;position-anchor:--a;top:calc(anchor(bottom) + 12px);left:calc(anchor(left) + anchor-size(width) / 2 - 10px);width:20px;height:20px"></div>
+              <div id="clamp-inset" style="position:absolute;position-anchor:--a;top:min(anchor(bottom) + 50px, 120px);left:max(anchor(left) - 40px, 80px);width:20px;height:20px"></div>
+              <div id="size-math" style="position:absolute;position-anchor:--a;top:0;left:0;width:calc(anchor-size(width) * 1.5 + 10px);height:clamp(50px, anchor-size(height) + 5px, 100px)"></div>
+              <div id="size-inset-margin" style="position:absolute;position-anchor:--a;top:anchor-size();left:anchor-size();margin-top:calc(anchor-size(height) / 2);margin-left:anchor-size(width);width:24px;height:16px"></div>
+              <div id="fallback-math" style="position:absolute;top:calc(anchor(--missing bottom, 25px) + 5px);left:calc(anchor-size(--missing width, 15px) * 2);margin-left:anchor-size(--missing width);width:20px;height:20px"></div>
+              <div id="iacvt-math" style="position:absolute;top:calc(anchor(--missing bottom) + 10px);left:42px;width:20px;height:20px"></div>
+            </section>
+            """,
+            css: PositioningTests.css
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        let cb = try rect("cb")
+        let a = try rect("a")
+
+        // calc(anchor(bottom) + 12px) = 100 + 12 = 112; calc(100 + 80 / 2 - 10) = 130.
+        let calcInset = try rect("calc-inset")
+        #expect(calcInset.minY == a.maxY + 12)
+        #expect(calcInset.minX == a.minX + a.width / 2 - 10)
+
+        // min(100 + 50, 120) = 120; max(100 - 40, 80) = 80.
+        let clampInset = try rect("clamp-inset")
+        #expect(clampInset.minY == cb.minY + 120)
+        #expect(clampInset.minX == cb.minX + 80)
+
+        // width: 80 * 1.5 + 10 = 130; height: clamp(50, 45, 100) = 50.
+        let sizeMath = try rect("size-math")
+        #expect(sizeMath.size == CGSize(width: 130, height: 50))
+
+        // top: anchor-size() -> height (40) + margin-top (20) = 60; left: anchor-size() -> width (80) + margin-left (80) = 160.
+        let sizeInsetMargin = try rect("size-inset-margin")
+        #expect(sizeInsetMargin.minY == cb.minY + 60)
+        #expect(sizeInsetMargin.minX == cb.minX + 160)
+
+        // Fallbacks inside math resolve; missing anchor-size() on margin without fallback defaults to 0px.
+        let fallbackMath = try rect("fallback-math")
+        #expect(fallbackMath.minY == cb.minY + 30)
+        #expect(fallbackMath.minX == cb.minX + 30)
+
+        // Missing anchor without fallback inside math makes the inset IACVT (auto -> static y = cb.minY).
+        let iacvtMath = try rect("iacvt-math")
+        #expect(iacvtMath.minY == cb.minY)
+        #expect(iacvtMath.minX == cb.minX + 42)
+    }
+
+    @Test("position-try-fallbacks flip tactics rewrite embedded anchor() and anchor-size() math expressions")
+    func positionTryFallbacksRewriteMathAnchorExpressions() throws {
+        let page = Page(
+            """
+            <section id="cb-block" style="position:relative;width:300px;height:200px">
+              <div id="a-block" style="anchor-name:--ab;position:absolute;left:40px;top:150px;width:60px;height:30px"></div>
+              <div id="flip-block-math" style="position:absolute;position-anchor:--ab;top:calc(anchor(bottom) + 8px);left:calc(anchor(left) + 4px);position-try-fallbacks:flip-block;width:60px;height:40px"></div>
+            </section>
+            <section id="cb-inline" style="position:relative;width:300px;height:200px">
+              <div id="a-inline" style="anchor-name:--ai;position:absolute;left:240px;top:40px;width:40px;height:30px"></div>
+              <div id="flip-inline-math" style="position:absolute;position-anchor:--ai;left:calc(anchor(right) + 6px);top:calc(anchor(top) + 2px);position-try-fallbacks:flip-inline;width:50px;height:30px"></div>
+            </section>
+            <section id="cb-start" style="position:relative;width:300px;height:220px">
+              <div id="a-start" style="anchor-name:--as;position:absolute;left:80px;top:10px;width:120px;height:40px"></div>
+              <div id="flip-start-math" style="position:absolute;position-anchor:--as;top:calc(anchor(bottom) + 6px);left:anchor(left);width:calc(anchor-size(width) + 110px);height:40px;margin-top:calc(anchor-size(height) / 4);position-try-fallbacks:flip-start"></div>
+            </section>
+            <section id="cb-vis" style="position:relative;width:300px;height:200px">
+              <div id="vis-missing" style="position:absolute;top:calc(anchor(--absent bottom, 10px) + 4px);left:10px;width:30px;height:30px;position-visibility:anchors-valid"></div>
+            </section>
+            """,
+            css: PositioningTests.css
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        // flip-block rewrites top: calc(anchor(bottom) + 8px) -> bottom: calc(anchor(top) + 8px), placing maxY 8px above anchor top.
+        let aBlock = try rect("a-block")
+        let fbMath = try rect("flip-block-math")
+        #expect(fbMath.maxY == aBlock.minY - 8)
+        #expect(fbMath.minX == aBlock.minX + 4)
+
+        // flip-inline rewrites left: calc(anchor(right) + 6px) -> right: calc(anchor(left) + 6px), placing maxX 6px left of anchor left.
+        let aInline = try rect("a-inline")
+        let fiMath = try rect("flip-inline-math")
+        #expect(fiMath.maxX == aInline.minX - 6)
+        #expect(fiMath.minY == aInline.minY + 2)
+
+        // flip-start swaps axes and rewrites embedded anchor() + anchor-size():
+        // width: calc(anchor-size(width) + 110px) -> height: calc(anchor-size(height) + 110px) = 150px;
+        // height: 40px -> width: 40px;
+        // top: calc(anchor(bottom) + 6px) -> left: calc(anchor(right) + 6px);
+        // margin-top: calc(anchor-size(height) / 4) -> margin-left: calc(anchor-size(width) / 4) = 30px;
+        // left: anchor(left) -> top: anchor(top).
+        let aStart = try rect("a-start")
+        let fsMath = try rect("flip-start-math")
+        #expect(fsMath.size == CGSize(width: 40, height: 150))
+        #expect(fsMath.minX == aStart.maxX + 6 + 30)
+        #expect(fsMath.minY == aStart.minY)
+
+        // position-visibility: anchors-valid detects missing anchor inside calc().
+        let visNode = try #require(page.document.descendants.first { $0["id"] == "vis-missing" })
+        func findBox(in box: Box, for node: Node) -> Box? {
+            if box.node === node { return box }
+            for child in box.children {
+                if let match = findBox(in: child, for: node) { return match }
+            }
+            return nil
+        }
+        let visBox = try #require(findBox(in: page.engine.root, for: visNode))
+        let registry = AnchorRegistry.collect(from: page.engine.root)
+        #expect(
+            registry?.isVisible(
+                visBox,
+                placed: visBox.frame,
+                containingBlock: CGRect(x: 0, y: 0, width: 300, height: 200)
+            ) == false
+        )
     }
 }

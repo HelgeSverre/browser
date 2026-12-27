@@ -212,15 +212,55 @@ enum CSSPropertyValue {
         guard !input.utf8.contains(where: { $0 < 9 || $0 == 11 || (14...31).contains($0) || $0 == 127 })
         else { return nil }
         var input = input
-        let isInset = name == "top" || name == "right" || name == "bottom" || name == "left"
-        if isInset, input.utf8.contains(0x28), let anchor = CSSAnchorFunction.normalized(input) {
-            return anchor
-        }
-        let isSizing =
-            name == "width" || name == "height" || name == "min-width" || name == "max-width"
-            || name == "min-height" || name == "max-height"
-        if isSizing, input.utf8.contains(0x28), let anchorSize = CSSAnchorSizeFunction.normalized(input) {
-            return anchorSize
+        if input.utf8.contains(0x28), CSSAnchorExpression.containsAnchorReference(input) {
+            let allowAnchor = CSSAnchorExpression.allowsAnchor(for: name)
+            let allowAnchorSize = CSSAnchorExpression.allowsAnchorSize(for: name)
+            guard allowAnchor || allowAnchorSize else { return nil }
+            if let anchor = CSSAnchorFunction.normalized(input) {
+                return allowAnchor ? anchor : nil
+            }
+            if let anchorSize = CSSAnchorSizeFunction.normalized(
+                input,
+                allowNegativeFallback: !CSSAnchorExpression.isSizingProperty(name)
+            ) {
+                return allowAnchorSize ? anchorSize : nil
+            }
+            if CSSAnchorExpression.isShorthand(name) {
+                guard
+                    let prepared = CSSAnchorExpression.prepare(
+                        input,
+                        allowAnchor: allowAnchor,
+                        allowAnchorSize: allowAnchorSize,
+                        allowNegativeAnchorSizeFallback: true
+                    )
+                else { return nil }
+                if CSSMathReduction.containsMathFunction(prepared.probe) {
+                    guard
+                        CSSMathReduction.reduce(
+                            prepared.probe,
+                            for: name,
+                            lengths: CSSMathContext().lengths
+                        ) != nil
+                    else { return nil }
+                }
+                return prepared.normalized
+            }
+            guard !serializesOwnMath.contains(name),
+                CSSMathReduction.containsMathFunction(input),
+                let prepared = CSSAnchorExpression.prepare(
+                    input,
+                    allowAnchor: allowAnchor,
+                    allowAnchorSize: allowAnchorSize,
+                    allowNegativeAnchorSizeFallback: true
+                ),
+                let mathProbe = mathFunction(prepared.probe),
+                CSSMathReduction.reduce(
+                    mathProbe,
+                    for: name,
+                    lengths: CSSMathContext().lengths
+                ) != nil
+            else { return nil }
+            return prepared.normalized
         }
         if !serializesOwnMath.contains(name), CSSMathReduction.containsMathFunction(input) {
             // The plain value has to match the grammar, but script reads the specified calculation.
@@ -322,10 +362,20 @@ enum CSSPropertyValue {
             return ["left", "right", "none", "inline-start", "inline-end"].contains(keyword) ? keyword : nil
         case "anchor-name":
             return CSSAnchorName.normalized(input)
+        case "anchor-scope":
+            return CSSAnchorScope.normalized(input)
         case "position-anchor":
             return CSSPositionAnchor.normalized(input)
         case "position-area":
             return CSSPositionArea.normalized(input)
+        case "position-try-fallbacks":
+            return CSSPositionTryFallbacks.normalized(input)
+        case "position-try-order":
+            return CSSPositionTryOrder.normalized(input)
+        case "position-try":
+            return CSSPositionTryShorthand.normalized(input)
+        case "position-visibility":
+            return CSSPositionVisibility.normalized(input)
         case "z-index":
             if input.asciiLowercased == "auto" { return "auto" }
             return normalizedInteger(input)
@@ -489,6 +539,15 @@ enum CSSPropertyValue {
         case "clip-path":
             if input.asciiLowercased == "none" { return "none" }
             return CSSClipPath(input)?.text
+        case "shape-outside":
+            if input.asciiLowercased == "none" { return "none" }
+            return CSSShapeOutside(input)?.text
+        case "shape-margin":
+            if input.utf8.contains(0x28) { return mathFunction(input) }
+            guard let value = primitive(input), value.number >= 0 else { return nil }
+            if value.number == 0 && value.unit.isEmpty { return "0px" }
+            guard value.unit == "%" || lengthUnits.contains(value.unit) else { return nil }
+            return serialize(value.number) + value.unit
         case "offset-path", "offset-distance", "offset-rotate", "offset-anchor", "offset-position":
             return CSSMotionPath.normalized(input, for: name)
         case "position":
@@ -577,6 +636,10 @@ enum CSSPropertyValue {
             return keyword(input, in: ["show", "hide"])
         case "caption-side":
             return keyword(input, in: ["top", "bottom"])
+        case "ruby-align":
+            return keyword(input, in: ["start", "center", "space-between", "space-around"])
+        case "ruby-position":
+            return keyword(input, in: ["over", "under"])
         case "visibility":
             return keyword(input, in: ["visible", "hidden", "collapse"])
         case "clear":
@@ -632,12 +695,16 @@ enum CSSPropertyValue {
             return normalizedScrollbarColor(input)
         case "scrollbar-gutter":
             return normalizedScrollbarGutter(input)
+        case "margin-trim":
+            return CSSMarginTrim.normalized(input)
         case let property where ScrollProperty.applies(to: property):
             return ScrollProperty.normalized(input, for: property)
         case "list-style-type", "list-style-position", "list-style-image":
             return normalizedListStyle(input, for: name)
         case "counter-reset", "counter-increment", "counter-set":
             return CounterChange.normalized(input, for: name)
+        case "grid-template-columns", "grid-template-rows":
+            return normalizedGridTemplateTracks(input)
         default:
             if name.hasPrefix("font-"), CSSFontProperties.validates(name) {
                 return CSSFontProperties.normalized(input, for: name)

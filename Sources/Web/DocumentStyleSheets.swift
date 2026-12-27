@@ -11,6 +11,58 @@ extension Node {
         default: false
         }
     }
+
+    var isBaseElement: Bool {
+        tag == "base" && namespace == .html
+    }
+
+    var enclosingStyleElement: Node? {
+        var current: Node? = self
+        while let node = current {
+            if node.tag == "style", node.namespace == .html || node.namespace == .svg {
+                return node
+            }
+            current = node.parent
+        }
+        return nil
+    }
+
+    var isInsideStyleElement: Bool {
+        enclosingStyleElement != nil
+    }
+
+    var containsStyleSheetAffectingNode: Bool {
+        var stack: [Node] = [self]
+        while let node = stack.popLast() {
+            if node.isStyleSheetOwner || node.isBaseElement || node.shadowRoot != nil {
+                return true
+            }
+            if !node.children.isEmpty {
+                stack.append(contentsOf: node.children)
+            }
+        }
+        return false
+    }
+
+    func affectsStyleSheets(attribute name: String) -> Bool {
+        if isStyleSheetOwner {
+            let lower = name.asciiLowercased
+            if tag == "style" {
+                return lower == "type" || lower == "media"
+            }
+            switch lower {
+            case "rel", "href", "disabled", "type", "media", "crossorigin", "referrerpolicy", "integrity",
+                "as":
+                return true
+            default:
+                return false
+            }
+        }
+        if isBaseElement {
+            return name.asciiLowercased == "href"
+        }
+        return false
+    }
 }
 
 extension ScriptBridge {
@@ -53,7 +105,6 @@ extension ScriptBridge {
         if let realm = page.scripts, realm !== self {
             realm.invalidateLayout(reason: reason)
         } else {
-            page.authorSheets.invalidate()
             page.clientGeometry?.invalidate(reason: reason)
         }
         frameContentChanged(page)
@@ -156,15 +207,23 @@ final class DocumentStyleSheets {
 
     func adopt(_ sheet: Constructed, at index: Int, in root: Node) {
         let id = ObjectIdentifier(root)
-        if index == adopted[id, default: []].count {
-            adopted[id, default: []].append(sheet)
-        } else {
-            adopted[id]?[index] = sheet
+        var list = adopted[id, default: []]
+        if index == list.count {
+            list.append(sheet)
+            adopted[id] = list
+            invalidate()
+        } else if list.indices.contains(index), list[index] !== sheet {
+            list[index] = sheet
+            adopted[id] = list
+            invalidate()
         }
     }
 
     func truncate(to count: Int, in root: Node) {
-        adopted[ObjectIdentifier(root)]?.removeSubrange(count...)
+        let id = ObjectIdentifier(root)
+        guard let existing = adopted[id], count < existing.count else { return }
+        adopted[id]?.removeSubrange(count...)
+        invalidate()
     }
 
     private var requested: [ObjectIdentifier: Link] = [:]

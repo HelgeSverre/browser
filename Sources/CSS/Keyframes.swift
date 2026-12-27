@@ -13,11 +13,16 @@ struct KeyframesRule: Sendable {
         var timing: String?
     }
 
+    struct SelectorKey: Hashable, Sendable {
+        let rangeName: ViewTimelineRangeName?
+        let offset: Double
+    }
+
     let name: String
     var layer: Layer
     var media: MediaQuery?
     let origin: Origin
-    private let frames: [(offset: Double, frame: Frame)]
+    private let frames: [(key: SelectorKey, frame: Frame)]
 
     static func name(in prelude: String) -> String? {
         let keyword = prelude.prefix { $0.isLetter || $0 == "-" || $0 == "@" }
@@ -35,11 +40,12 @@ struct KeyframesRule: Sendable {
         self.layer = layer
         self.media = media
         self.origin = origin
-        var stops: [Double: Frame] = [:]
+        var stops: [SelectorKey: (order: Int, frame: Frame)] = [:]
+        var nextOrder = 0
         for case .rule(let selector, let body) in CSSComponentScanner.styleBlock(body) {
             let selectors = CSSComponentScanner.splitTopLevel(selector, separator: ",", keepEmptyLast: true)
-            let offsets = selectors.compactMap(Self.offset)
-            guard offsets.count == selectors.count, !offsets.isEmpty else { continue }
+            let keys = selectors.compactMap(Self.selectorKey)
+            guard keys.count == selectors.count, !keys.isEmpty else { continue }
             var frame = Frame()
             for rawDecl in CSSParser.declarations(String(body)) where !rawDecl.important {
                 let expanded =
@@ -71,18 +77,44 @@ struct KeyframesRule: Sendable {
                     )
                 }
             }
-            for offset in offsets {
-                var target = stops[offset] ?? Frame()
+            for key in keys {
+                var entry = stops[key] ?? (order: nextOrder, frame: Frame())
+                if stops[key] == nil { nextOrder += 1 }
                 for (prop, decl) in frame.declarations {
-                    target.declarations[prop] = decl
+                    entry.frame.declarations[prop] = decl
                 }
                 if let timing = frame.timing {
-                    target.timing = timing
+                    entry.frame.timing = timing
                 }
-                stops[offset] = target
+                stops[key] = entry
             }
         }
-        frames = stops.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+        let hasNamedRange = stops.keys.contains { $0.rangeName != nil }
+        if hasNamedRange {
+            frames = stops.sorted { $0.value.order < $1.value.order }.map { ($0.key, $0.value.frame) }
+        } else {
+            frames = stops.sorted { $0.key.offset < $1.key.offset }.map { ($0.key, $0.value.frame) }
+        }
+    }
+
+    static func selectorKey(_ token: String) -> SelectorKey? {
+        let trimmed = token.trimmingCharacters(in: .cssWhitespace)
+        let parts = splitWhitespace(trimmed)
+        switch parts.count {
+        case 1:
+            guard let value = offset(parts[0]) else { return nil }
+            return SelectorKey(rangeName: nil, offset: value)
+        case 2:
+            guard let rangeName = ViewTimelineRangeName(rawValue: parts[0].asciiLowercased),
+                parts[1].last == "%",
+                let percent = cssNumber(String(parts[1].dropLast())),
+                percent.isFinite,
+                (0...100).contains(percent)
+            else { return nil }
+            return SelectorKey(rangeName: rangeName, offset: percent / 100)
+        default:
+            return nil
+        }
     }
 
     static func offset(_ token: String) -> Double? {
@@ -128,7 +160,7 @@ struct KeyframesRule: Sendable {
         element: CSSElementContext
     ) -> [String: [CSSKeyframeStop]] {
         var result: [String: [CSSKeyframeStop]] = [:]
-        for (offset, frame) in frames {
+        for (key, frame) in frames {
             let timing = Self.resolveKeyframeTiming(frame.timing, resolver: &resolver)
             var pendingExpansions: [String: [Declaration]] = [:]
             for (prop, decl) in frame.declarations {
@@ -157,7 +189,12 @@ struct KeyframesRule: Sendable {
                 )
                 guard let resolved else { continue }
                 result[prop, default: []].append(
-                    CSSKeyframeStop(offset: offset, value: resolved, timing: timing)
+                    CSSKeyframeStop(
+                        offset: key.offset,
+                        rangeName: key.rangeName,
+                        value: resolved,
+                        timing: timing
+                    )
                 )
             }
         }

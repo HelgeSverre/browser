@@ -123,6 +123,134 @@ final class FTPClient: FileServerClient, @unchecked Sendable {
         return .directory(path: path.asDirectory, listing)
     }
 
+    func openForRead(at path: Data, offset: UInt64) async throws -> Int64? {
+        try Self.validateCommandPath(path)
+        if path.first != UInt8(ascii: "/") { try await returnToLoginDirectory() }
+        let size = try await send("SIZE", path)
+        try await openDataConnection()
+        if offset > 0 {
+            guard capabilities.supportsResume else {
+                closeDataConnection()
+                throw URLError(.unsupportedURL, saying: "This server does not support resuming transfers.")
+            }
+            let rest: FTPReply
+            do {
+                rest = try await send("REST \(offset)")
+            } catch {
+                closeDataConnection()
+                markUnusable()
+                throw error
+            }
+            guard (300..<400).contains(rest.code) else {
+                closeDataConnection()
+                throw rest.error
+            }
+        }
+        let reply: FTPReply
+        do {
+            reply = try await send("RETR", path)
+        } catch {
+            closeDataConnection()
+            markUnusable()
+            throw error
+        }
+        if (100..<200).contains(reply.code) {
+            openTransfer.withLock { $0 = true }
+            return size.code == 213 ? Int64(size.text.trimmingCharacters(in: .whitespaces)) : nil
+        }
+        closeDataConnection()
+        throw reply.error
+    }
+
+    func writeFile(
+        at path: Data,
+        offset: UInt64,
+        source: @Sendable () async throws -> Data?
+    ) async throws {
+        try Self.validateCommandPath(path)
+        if path.first != UInt8(ascii: "/") { try await returnToLoginDirectory() }
+        try await openDataConnection()
+        if offset > 0 {
+            guard capabilities.supportsResume else {
+                closeDataConnection()
+                throw URLError(.unsupportedURL, saying: "This server does not support resuming transfers.")
+            }
+            let rest: FTPReply
+            do {
+                rest = try await send("REST \(offset)")
+            } catch {
+                closeDataConnection()
+                markUnusable()
+                throw error
+            }
+            guard (300..<400).contains(rest.code) else {
+                closeDataConnection()
+                throw rest.error
+            }
+        }
+        let reply: FTPReply
+        do {
+            reply = try await send("STOR", path)
+        } catch {
+            closeDataConnection()
+            markUnusable()
+            throw error
+        }
+        guard (100..<200).contains(reply.code) else {
+            closeDataConnection()
+            throw reply.error
+        }
+        openTransfer.withLock { $0 = true }
+        defer {
+            if openTransfer.withLock({ $0 }) {
+                closeDataConnection()
+                markUnusable()
+                openTransfer.withLock { $0 = false }
+            }
+        }
+        guard let data = currentDataStream() else {
+            throw URLError(.networkConnectionLost)
+        }
+        while let chunk = try await source() {
+            try Task.checkCancellation()
+            if !chunk.isEmpty {
+                try await data.write(chunk)
+            }
+        }
+        closeDataConnection()
+        let done = try await finalReply()
+        openTransfer.withLock { $0 = false }
+        guard done.isPositive else { throw done.error }
+    }
+
+    func setModifiedTime(_ date: Date, at path: Data) async throws {
+        try Self.validateCommandPath(path)
+        guard capabilities.supportsSetModifiedTime else {
+            throw URLError(.unsupportedURL, saying: "This server does not offer MFMT.")
+        }
+        if path.first != UInt8(ascii: "/") { try await returnToLoginDirectory() }
+        let stamp = Self.mfmtTimestamp(for: date)
+        let reply = try await send("MFMT \(stamp)", path)
+        guard reply.isPositive else { throw reply.error }
+    }
+
+    private static let mfmtCalendar = Calendar(identifier: .gregorian)
+
+    private static func mfmtTimestamp(for date: Date) -> String {
+        var calendar = mfmtCalendar
+        calendar.timeZone = .gmt
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        return String(
+            format: "%04d%02d%02d%02d%02d%02d",
+            parts.year ?? 1970,
+            parts.month ?? 1,
+            parts.day ?? 1,
+            parts.hour ?? 0,
+            parts.minute ?? 0,
+            parts.second ?? 0
+        )
+    }
+
     func read(_ deliver: (Data) throws -> Void) async throws {
         guard let data = currentDataStream() else {
             openTransfer.withLock { $0 = false }
@@ -178,6 +306,99 @@ final class FTPClient: FileServerClient, @unchecked Sendable {
     /// Sends a command on the control connection and returns its reply.
     func sendCommand(_ command: String, _ path: Data? = nil) async throws -> FTPReply {
         try await send(command, path)
+    }
+
+    /// Rejects any path or filename containing CR, LF, or NUL before sending over FTP.
+    static func validateCommandPath(_ path: Data) throws {
+        guard path.allSatisfy({ $0 != 0x0D && $0 != 0x0A && $0 != 0x00 }) else {
+            throw URLError(.badURL, saying: "FTP names cannot contain line breaks.")
+        }
+    }
+
+    func listDirectory(at path: Data) async throws -> (path: Data, listing: FileListing) {
+        try Self.validateCommandPath(path)
+        if path.first != UInt8(ascii: "/") { try await returnToLoginDirectory() }
+        let target = path.isEmpty ? path : path.asDirectory
+        guard case .directory(let resolved, let listing) = try await list(target) else {
+            throw URLError(.badServerResponse)
+        }
+        return (resolved, listing)
+    }
+
+    func entryInfo(at path: Data, followLinks: Bool) async throws -> FileListing.Entry? {
+        try Self.validateCommandPath(path)
+        guard !path.isEmpty else {
+            return FileListing.Entry(name: Data(), kind: .directory)
+        }
+        if path.first != UInt8(ascii: "/") { try await returnToLoginDirectory() }
+        if capabilities.listsFacts {
+            let reply = try await send("MLST", path)
+            if reply.isPositive {
+                return FileListing.entry(mlstReply: reply.text, fallbackName: path)
+            }
+            if reply.isNotFound { return nil }
+            if ![500, 501, 502, 504].contains(reply.code) {
+                throw reply.error
+            }
+        }
+        // Fallback for servers without MLST: list the parent folder and match the exact byte name.
+        let slash = UInt8(ascii: "/")
+        let trimmed = path.last == slash && path.count > 1 ? Data(path.dropLast()) : path
+        let parent: Data
+        let targetName: Data
+        if let idx = trimmed.lastIndex(of: slash) {
+            parent = idx == trimmed.startIndex ? Data([slash]) : Data(trimmed[...idx])
+            targetName = Data(trimmed[trimmed.index(after: idx)...])
+        } else {
+            parent = Data()
+            targetName = trimmed
+        }
+        let (_, listing) = try await listDirectory(at: parent)
+        return listing.entries.first { $0.name == targetName }
+    }
+
+    func makeDirectory(at path: Data) async throws {
+        try Self.validateCommandPath(path)
+        if path.first != UInt8(ascii: "/") { try await returnToLoginDirectory() }
+        let reply = try await send("MKD", path)
+        guard reply.isPositive else { throw reply.error }
+    }
+
+    func rename(from source: Data, to destination: Data, replaceExisting: Bool) async throws {
+        try Self.validateCommandPath(source)
+        try Self.validateCommandPath(destination)
+        if source.first != UInt8(ascii: "/") || destination.first != UInt8(ascii: "/") {
+            try await returnToLoginDirectory()
+        }
+        let fromReply = try await send("RNFR", source)
+        guard (300..<400).contains(fromReply.code) else { throw fromReply.error }
+        let toReply = try await send("RNTO", destination)
+        guard toReply.isPositive else { throw toReply.error }
+    }
+
+    func removeFile(at path: Data) async throws {
+        try Self.validateCommandPath(path)
+        if path.first != UInt8(ascii: "/") { try await returnToLoginDirectory() }
+        let reply = try await send("DELE", path)
+        guard reply.isPositive else { throw reply.error }
+    }
+
+    func removeDirectory(at path: Data) async throws {
+        try Self.validateCommandPath(path)
+        if path.first != UInt8(ascii: "/") { try await returnToLoginDirectory() }
+        let reply = try await send("RMD", path)
+        guard reply.isPositive else { throw reply.error }
+    }
+
+    func setMode(_ mode: UInt16, at path: Data) async throws {
+        try Self.validateCommandPath(path)
+        guard capabilities.supportsChangePermissions else {
+            throw URLError(.unsupportedURL, saying: "This server does not offer SITE CHMOD.")
+        }
+        if path.first != UInt8(ascii: "/") { try await returnToLoginDirectory() }
+        let octal = String(format: "%04o", mode & 0o7777)
+        let reply = try await send("SITE CHMOD \(octal)", path)
+        guard reply.isPositive else { throw reply.error }
     }
 
     private func list(_ path: Data) async throws -> FileServerItem {
@@ -271,6 +492,8 @@ final class FTPClient: FileServerClient, @unchecked Sendable {
     }
 
     private func send(_ command: String, _ path: Data? = nil) async throws -> FTPReply {
+        try Self.validateCommandPath(Data(command.utf8))
+        if let path { try Self.validateCommandPath(path) }
         var line = Data(command.utf8)
         if let path { line += Data(" ".utf8) + path }
         do {

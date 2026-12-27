@@ -185,9 +185,20 @@ final class ScriptScheduler {
         }
     }
 
+    private struct InheritedContext {
+        let priority: TaskPriority
+        let abortSignal: ScriptAbortSignal?
+        let dynamicPrioritySignal: ScriptTaskSignal?
+
+        var effectivePriority: TaskPriority {
+            dynamicPrioritySignal?.priority ?? priority
+        }
+    }
+
     private final class ScheduledTask {
         let promise: JSHostPromise
         let callback: JSCallback?
+        let isContinuation: Bool
         var priority: TaskPriority
         var sequence: UInt64
         let readyAt: ContinuousClock.Instant
@@ -200,6 +211,7 @@ final class ScriptScheduler {
         init(
             promise: JSHostPromise,
             callback: JSCallback?,
+            isContinuation: Bool,
             priority: TaskPriority,
             sequence: UInt64,
             readyAt: ContinuousClock.Instant,
@@ -207,6 +219,7 @@ final class ScriptScheduler {
         ) {
             self.promise = promise
             self.callback = callback
+            self.isContinuation = isContinuation
             self.priority = priority
             self.sequence = sequence
             self.readyAt = readyAt
@@ -219,7 +232,8 @@ final class ScriptScheduler {
     private var delayed: [ScheduledTask] = []
     private var queued: [ScheduledTask] = []
     private var nextSequenceNumber: UInt64 = 1
-    private var currentPriority: TaskPriority?
+    private var currentContext: InheritedContext?
+    private var contextGeneration: UInt64 = 0
     private var isClosed = false
 
     init(context: JSContext, now: @escaping @Sendable () -> ContinuousClock.Instant) {
@@ -239,6 +253,23 @@ final class ScriptScheduler {
         }
     }
 
+    private static func precedes(_ lhs: ScheduledTask, _ rhs: ScheduledTask) -> Bool {
+        if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
+        if lhs.isContinuation != rhs.isContinuation { return lhs.isContinuation }
+        return lhs.sequence < rhs.sequence
+    }
+
+    private func scheduleContextClear(generation: UInt64, in context: JSContext) {
+        try? context.observePromise(.undefined, retaining: nil) { [weak self, weak context] _ in
+            guard let self, self.contextGeneration == generation else { return }
+            if let context, context.hasQueuedJobs {
+                self.scheduleContextClear(generation: generation, in: context)
+            } else {
+                self.currentContext = nil
+            }
+        }
+    }
+
     func runNext(in context: JSContext, now currentTime: ContinuousClock.Instant) throws {
         guard !isClosed else { return }
         promoteDueDelayed(now: currentTime)
@@ -246,26 +277,40 @@ final class ScriptScheduler {
 
         var bestIndex = 0
         for index in 1..<queued.count {
-            let candidate = queued[index]
-            let best = queued[bestIndex]
-            if candidate.priority < best.priority
-                || (candidate.priority == best.priority && candidate.sequence < best.sequence)
-            {
+            if Self.precedes(queued[index], queued[bestIndex]) {
                 bestIndex = index
             }
         }
         let task = queued.remove(at: bestIndex)
+        let inherited = InheritedContext(
+            priority: task.priority,
+            abortSignal: task.abortSignal,
+            dynamicPrioritySignal: task.prioritySignal
+        )
         detachSignals(from: task)
         guard !task.cancelled else { return }
 
+        contextGeneration &+= 1
+        let generation = contextGeneration
+        currentContext = inherited
+
         guard let callback = task.callback else {
-            try context.resolve(task.promise, with: .undefined)
+            do {
+                try context.resolve(task.promise, with: .undefined)
+            } catch {
+                if contextGeneration == generation { currentContext = nil }
+                throw error
+            }
+            if contextGeneration == generation {
+                if context.hasQueuedJobs {
+                    scheduleContextClear(generation: generation, in: context)
+                } else {
+                    currentContext = nil
+                }
+            }
             return
         }
 
-        let previousPriority = currentPriority
-        currentPriority = task.priority
-        defer { currentPriority = previousPriority }
         do {
             let result = try context.withExceptionCapture { take in
                 do {
@@ -281,6 +326,13 @@ final class ScriptScheduler {
         } catch {
             try context.reject(task.promise, because: error)
         }
+        if contextGeneration == generation {
+            if context.hasQueuedJobs {
+                scheduleContextClear(generation: generation, in: context)
+            } else {
+                currentContext = nil
+            }
+        }
     }
 
     func cancelAll() {
@@ -295,7 +347,8 @@ final class ScriptScheduler {
         }
         delayed.removeAll()
         queued.removeAll()
-        currentPriority = nil
+        contextGeneration &+= 1
+        currentContext = nil
     }
 
     private func nextSequence() -> UInt64 {
@@ -362,6 +415,7 @@ final class ScriptScheduler {
     private func scheduleTask(
         promise: JSHostPromise,
         callback: JSCallback?,
+        isContinuation: Bool = false,
         priority: TaskPriority,
         delayMilliseconds: Int,
         abortSignal: ScriptAbortSignal?,
@@ -377,6 +431,7 @@ final class ScriptScheduler {
         let task = ScheduledTask(
             promise: promise,
             callback: callback,
+            isContinuation: isContinuation,
             priority: priority,
             sequence: nextSequence(),
             readyAt: readyAt,
@@ -714,14 +769,23 @@ extension ScriptScheduler {
                     guard case .object(let target) = receiver, let object, target === object else {
                         throw JSError.type("Expected a Scheduler")
                     }
+                    let inherited = scheduler.currentContext
+                    if let abortSignal = inherited?.abortSignal, abortSignal.aborted {
+                        return try rejectedPromise(
+                            context.rejectionReason(abortSignal.reason),
+                            in: context
+                        )
+                    }
+                    let priority = inherited?.effectivePriority ?? .userVisible
                     let promise = try context.makePromise()
                     try scheduler.scheduleTask(
                         promise: promise,
                         callback: nil,
-                        priority: scheduler.currentPriority ?? .userVisible,
+                        isContinuation: true,
+                        priority: priority,
                         delayMilliseconds: 0,
-                        abortSignal: nil,
-                        dynamicPrioritySignal: nil
+                        abortSignal: inherited?.abortSignal,
+                        dynamicPrioritySignal: inherited?.dynamicPrioritySignal
                     )
                     return promise.value
                 } catch {

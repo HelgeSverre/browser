@@ -228,6 +228,12 @@ extension ScriptBridge {
             throw JSError.type("The value belongs to \(value.property)")
         case is TransformStyleValue where property != "transform":
             throw JSError.type("\(property) does not accept a transform")
+        case is PositionStyleValue
+        where !property.hasPrefix("--") && !TypedOMInterfaces.isPositionProperty(property):
+            throw JSError.type("\(property) does not accept a position")
+        case is ColorStyleValue
+        where !property.hasPrefix("--") && !TypedOMInterfaces.isColorProperty(property):
+            throw JSError.type("\(property) does not accept a color")
         case let value as NumericStyleValue:
             guard let number = CSSTypedValue.adapted(try value.number(context), to: property) else {
                 throw JSError.type("\(property) does not accept the number")

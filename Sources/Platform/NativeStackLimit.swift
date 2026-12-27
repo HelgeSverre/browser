@@ -8,7 +8,9 @@ package struct NativeStackLimit {
     package init() {
         let thread = pthread_self()
         let top = UInt(bitPattern: pthread_get_stackaddr_np(thread))
-        lowerBound = top - UInt(pthread_get_stacksize_np(thread)) + 96 * 1024
+        let stackSize = UInt(pthread_get_stacksize_np(thread))
+        let reserve = min(stackSize / 2, 96 * 1024)
+        lowerBound = top &- stackSize &+ reserve
     }
 
     @inlinable @inline(__always) package var hasSpace: Bool {

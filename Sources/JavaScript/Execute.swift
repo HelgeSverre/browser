@@ -624,12 +624,18 @@ private func callDirectly(
     let result = pc.register(1, r)
     let remaining = state.pointee.stepsRemaining
     let isMethod = UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.callMethod.rawValue
-    // The body stores over plain data only, and a call that is none of a method has no receiver.
-    guard remaining & 63 >= 2, result.isPlain, isMethod || (window + 1).isPlain else { return false }
+    // A call that is none of a method has no receiver.
+    guard remaining & 63 >= 2, isMethod || (window + 1).isPlain else { return false }
     if !isMethod { (window + 1).setUndefined() }
     let arguments = UnsafeRawPointer(window - JSBytecode.functionRegister)
-    guard direct(arguments, Int(pc[3]), result, state.pointee.interpreter.unsafelyUnwrapped.toOpaque()) else {
-        return false
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped.toOpaque()
+    // The body stores over plain data only.
+    if result.isPlain {
+        guard direct(arguments, Int(pc[3]), result, interpreter) else { return false }
+    } else {
+        var value = JSValue.undefined
+        guard direct(arguments, Int(pc[3]), &value, interpreter) else { return false }
+        result.store(value)
     }
     state.pointee.stepsRemaining = remaining &- 2
     return true
@@ -1604,6 +1610,7 @@ private func runHasPrivate(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
     next(s, pc + 4, r, f, k, c, v, t)
 }
 
+@inline(__always)
 private func runGetElement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let object = pc.register(2, r)
     let key = pc.register(3, r)

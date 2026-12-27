@@ -445,8 +445,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/WeakSet/prototype/constructor` | 2 | 4 | 0 | 0 |
 | `built-ins/WeakSet/prototype/delete` | 20 | 40 | 0 | 0 |
 | `built-ins/WeakSet/prototype/has` | 20 | 40 | 0 | 0 |
-| `built-ins/decodeURI` | 55 | 106 | 0 | 4 |
-| `built-ins/decodeURIComponent` | 56 | 108 | 0 | 4 |
+| `built-ins/decodeURI` | 55 | 96 | 0 | 14 |
+| `built-ins/decodeURIComponent` | 56 | 98 | 0 | 14 |
 | `built-ins/encodeURI` | 31 | 60 | 0 | 2 |
 | `built-ins/encodeURIComponent` | 31 | 60 | 0 | 2 |
 | `built-ins/eval` | 10 | 20 | 0 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 54813 | 8056 | 61 |
+| **Total** | 32537 | 54793 | 8056 | 81 |
 
 ## Skipped
 
@@ -768,7 +768,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Category | Scenarios |
 | --- | ---: |
-| limit | 52 |
+| limit | 72 |
 | assertion | 5 |
 | exception: SyntaxError | 2 |
 | exception: TypeError | 2 |

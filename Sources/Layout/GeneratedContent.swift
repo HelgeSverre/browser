@@ -1,6 +1,7 @@
 import CSS
 import DOM
 import Foundation
+import Platform
 
 /// The parts of CSS Generated Content: text, counters, quotes, and images/gradients.
 package enum GeneratedContent {
@@ -11,10 +12,24 @@ package enum GeneratedContent {
         case noClose = "no-close-quote"
     }
 
+    enum CounterStyleRef: Equatable {
+        case none
+        case named(String)
+        case symbols(CSSSymbolsFunction)
+
+        var serialized: String {
+            switch self {
+            case .none: "none"
+            case .named(let name): name
+            case .symbols(let fn): fn.serialized
+            }
+        }
+    }
+
     enum Item: Equatable {
         case text(String)
-        /// CSS Lists 3 §4.7. `counters()` has a separator. The style is a name, or `none` for no text.
-        case counter(name: String, separator: String?, style: String)
+        /// CSS Lists 3 §4.7. `counters()` has a separator. The style is a name, `symbols()`, or `none`.
+        case counter(name: String, separator: String?, style: CounterStyleRef)
         /// CSS Generated Content 3 §4.2.
         case quote(Quote)
         /// CSS Generated Content 3 §3.1: `url(...)`, `image-set()`, or CSS gradient function.
@@ -52,9 +67,8 @@ package enum GeneratedContent {
             case .text(let string): return serializedCSSString(string)
             case .counter(let name, let separator, let style):
                 let function = separator == nil ? "counter" : "counters"
-                let arguments =
-                    [name] + (separator.map { [serializedCSSString($0)] } ?? [])
-                    + (style == "decimal" ? [] : [style])
+                let styleArg = style == .named("decimal") ? [] : [style.serialized]
+                let arguments = [name] + (separator.map { [serializedCSSString($0)] } ?? []) + styleArg
                 return "\(function)(\(arguments.joined(separator: ", ")))"
             case .quote(let quote):
                 return quote.rawValue
@@ -224,6 +238,8 @@ package enum GeneratedContent {
 
         private static let imageFunctionPrefixes = [
             "url(",
+            "image(",
+            "cross-fade(",
             "image-set(", "-webkit-image-set(",
             "linear-gradient(", "repeating-linear-gradient(",
             "radial-gradient(", "repeating-radial-gradient(",
@@ -267,6 +283,10 @@ package enum GeneratedContent {
             switch prefix {
             case "url(":
                 valid = !cssResourceURLs(in: token).isEmpty
+            case "image(":
+                valid = CSSImageFunction.parse(token) != nil
+            case "cross-fade(":
+                valid = CSSCrossFade.parse(token) != nil
             case "image-set(", "-webkit-image-set(":
                 valid = CSSImageSet.parse(token) != nil
             default:
@@ -350,13 +370,18 @@ package enum GeneratedContent {
                 separator = string
                 skipWhitespace()
             }
-            var style = "decimal"
+            var style: CounterStyleRef = .named("decimal")
             if take(",") {
                 let token = argument()
-                guard let name = token.lowercased() == "none" ? "none" : counterStyleName(token) else {
+                if token.asciiLowercased == "none" {
+                    style = .none
+                } else if let symbols = CSSSymbolsFunction(rawValue: token) {
+                    style = .symbols(symbols)
+                } else if let name = counterStyleName(token) {
+                    style = .named(name)
+                } else {
                     return nil
                 }
-                style = name
             }
             return take(")") ? .counter(name: name, separator: separator, style: style) : nil
         }
@@ -364,7 +389,33 @@ package enum GeneratedContent {
         private mutating func argument() -> String {
             skipWhitespace()
             let start = position
-            while position < input.count, input[position] != ",", input[position] != ")" { position += 1 }
+            var depth = 0
+            while position < input.count {
+                let ch = input[position]
+                if ch == "\"" || ch == "'" {
+                    let quote = ch
+                    position += 1
+                    while position < input.count {
+                        let inner = input[position]
+                        position += 1
+                        if inner == "\\" {
+                            if position < input.count { position += 1 }
+                            continue
+                        }
+                        if inner == quote { break }
+                    }
+                    continue
+                }
+                if ch == "(" {
+                    depth += 1
+                } else if ch == ")" {
+                    if depth == 0 { break }
+                    depth -= 1
+                } else if ch == ",", depth == 0 {
+                    break
+                }
+                position += 1
+            }
             var end = position
             while end > start, input[end - 1].isWhitespace { end -= 1 }
             return String(input[start..<end])
@@ -452,22 +503,53 @@ extension Engine {
         }
     }
 
-    private static let gradientFunctionPrefixes = [
-        "linear-gradient(", "repeating-linear-gradient(",
-        "radial-gradient(", "repeating-radial-gradient(",
-        "conic-gradient(", "repeating-conic-gradient(",
-        "-webkit-linear-gradient(", "-webkit-repeating-linear-gradient(",
-        "-webkit-radial-gradient(", "-webkit-repeating-radial-gradient(",
-        "-webkit-gradient(",
-    ]
+    private func hasResolvableCrossFadeItem(
+        _ fade: CSSCrossFade,
+        box: Box,
+        stack: NativeStackLimit
+    ) -> Bool {
+        guard stack.hasSpace else { return false }
+        for (item, weight) in zip(fade.items, fade.normalizedWeights()) where weight > 0 {
+            if item.isColor {
+                if parseColor(item.value, currentColor: box.color) != nil { return true }
+            } else if let nested = CSSCrossFade.parse(item.value) {
+                if hasResolvableCrossFadeItem(nested, box: box, stack: stack) { return true }
+            } else if let imageFunction = CSSImageFunction.parse(item.value) {
+                let resolved = resolveCSSImageFunction(imageFunction, box: box, images: images)
+                if resolved.image != nil || resolved.color != nil { return true }
+            } else if let resolved = resolveImageLayer(item.value, box: box, images: images, scale: scale) {
+                switch resolved {
+                case .image, .gradient: return true
+                case .empty: break
+                }
+            } else if GradientFunctionKind(layer: item.value) != nil {
+                return true
+            }
+        }
+        return false
+    }
 
     private func resolveContentImage(_ source: String, for box: Box) -> ResolvedImageLayer {
-        if let resolved = resolveImageLayer(source, box: box, images: images, scale: scale) {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let crossFade = CSSCrossFade.parse(trimmed) {
+            return hasResolvableCrossFadeItem(crossFade, box: box, stack: NativeStackLimit())
+                ? .gradient(trimmed) : .empty
+        }
+        if let imageFunction = CSSImageFunction.parse(trimmed) {
+            let resolved = resolveCSSImageFunction(imageFunction, box: box, images: images)
+            if let decoded = resolved.image {
+                return .image(decoded)
+            }
+            if resolved.color != nil {
+                return .gradient(trimmed)
+            }
+            return .empty
+        }
+        if let resolved = resolveImageLayer(trimmed, box: box, images: images, scale: scale) {
             return resolved
         }
-        let lower = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if Self.gradientFunctionPrefixes.contains(where: { lower.hasPrefix($0) }) {
-            return .gradient(lower)
+        if GradientFunctionKind(layer: trimmed) != nil {
+            return .gradient(trimmed.asciiLowercased)
         }
         return .empty
     }

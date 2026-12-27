@@ -831,4 +831,80 @@ struct DefaultStyleTests {
         #expect(try swatchColors(for: "none") == nil)
         #expect(try #require(boxes["none"]).usesNativeColor == false)
     }
+
+    /// The colors that fill rectangles of a given width, as a painted meter shows its bar and value.
+    private func meterFills(_ meter: String, css: String) -> [Color] {
+        let layout = LayoutEngine(
+            HTMLParser.parse("<!doctype html><meter id=m \(meter)></meter>"),
+            css: "body { margin: 0 } meter { display: block; width: 100px; height: 20px; }" + css,
+            viewport: CGSize(width: 400, height: 300),
+            images: [:],
+            fonts: [:]
+        )
+        return layout.paint(scroll: 0).displayList.commands.compactMap { command in
+            if case .fill(_, let color, _) = command { color } else { nil }
+        }
+    }
+
+    private static let silver = Color(0.75, 0.75, 0.75, 1)
+    private static let mint = Color(0, 1, 128.0 / 255, 1)
+    private static let gold = Color(1, 204.0 / 255, 0, 1)
+    private static let rose = Color(1, 0, 128.0 / 255, 1)
+
+    /// `optimum` between `low` and `high`: a value below `low` is suboptimal and, further out, even less good.
+    @Test(
+        "meter values are styled by the region of the value",
+        arguments: [
+            ("min=0 max=100 low=30 high=70 optimum=50 value=50", Self.mint),
+            ("min=0 max=100 low=30 high=70 optimum=50 value=20", Self.gold),
+            ("min=0 max=100 low=30 high=70 optimum=100 value=80", Self.mint),
+            ("min=0 max=100 low=30 high=70 optimum=100 value=10", Self.rose),
+        ]
+    )
+    func meterValueRegions(attributes: String, value: Color) {
+        let css = """
+            #m::-webkit-meter-bar { background: silver; }
+            #m::-webkit-meter-optimum-value { background: rgb(0, 255, 128); }
+            #m::-webkit-meter-suboptimum-value { background: rgb(255, 204, 0); }
+            #m::-webkit-meter-even-less-good-value { background: rgb(255, 0, 128); }
+            """
+        let fills = meterFills(attributes, css: css)
+        #expect(fills.contains { $0.isApproximately(Self.silver) })
+        #expect(fills.contains { $0.isApproximately(value) })
+        // Only the part for the region that the value is in is painted.
+        let others = [Self.mint, Self.gold, Self.rose].filter { !$0.isApproximately(value) }
+        for other in others { #expect(!fills.contains { $0.isApproximately(other) }) }
+    }
+
+    @Test("meter parts keep the native colors that no author rule replaces")
+    func meterPartsKeepNativeColors() {
+        let attributes = "min=0 max=100 low=30 high=70 optimum=50 value=50"
+        let native = meterFills(attributes, css: "")
+        let nativeValue = Color(0.18, 0.67, 0.30, 1)
+        #expect(native.contains { $0.isApproximately(nativeValue) })
+        // The value keeps its native color under an authored bar.
+        let onlyBar = meterFills(attributes, css: "#m::-webkit-meter-bar { background: rgb(0, 255, 128); }")
+        #expect(onlyBar.contains { $0.isApproximately(Self.mint) })
+        #expect(onlyBar.contains { $0.isApproximately(nativeValue) })
+        // A style for another region does not reach this one.
+        let otherRegion = meterFills(
+            attributes,
+            css: "#m::-webkit-meter-suboptimum-value { background: rgb(255, 204, 0); }"
+        )
+        #expect(otherRegion == native)
+    }
+
+    @Test("meter pseudo-elements are valid selectors")
+    func meterPseudoElementSelectors() {
+        for name in ["bar", "optimum-value", "suboptimum-value", "even-less-good-value"] {
+            #expect(StyleSheet.supports("selector(meter::-webkit-meter-\(name))"))
+        }
+    }
+}
+
+extension Color {
+    fileprivate func isApproximately(_ other: Color, tolerance: Float = 0.01) -> Bool {
+        abs(x - other.x) <= tolerance && abs(y - other.y) <= tolerance && abs(z - other.z) <= tolerance
+            && abs(w - other.w) <= tolerance
+    }
 }

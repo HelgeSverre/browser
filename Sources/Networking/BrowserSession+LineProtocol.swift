@@ -149,8 +149,9 @@ extension BrowserSession {
     }
 
     /// Uses the login for the server that asked for it, until the browser quits.
-    package func signIn(_ login: ServerLogin, for question: LoginRequired) {
+    package func signIn(_ login: ServerLogin, for question: LoginRequired) async {
         logins[question.server] = login
+        await fileServerPool.clearRefusals(forServer: question.server)
     }
 
     /// Resolves the account credentials for a file server URL and returns the capabilities advertised
@@ -164,6 +165,12 @@ extension BrowserSession {
     package func listFileServerDirectory(at url: URL) async throws -> (path: Data, listing: FileListing) {
         let (address, login) = try resolvedFileServerLogin(for: url)
         return try await fileServerPool.list(address, login: login)
+    }
+
+    /// Lists a single directory's entries through this session's pool without querying free space.
+    package func listFileServerEntries(at url: URL) async throws -> (path: Data, listing: FileListing) {
+        let (address, login) = try resolvedFileServerLogin(for: url)
+        return try await fileServerPool.listDirectory(address, login: login)
     }
 
     /// Queries free bytes on a file server (`AVBL` on FTP, `statvfs@openssh.com` on SFTP) if offered.
@@ -208,9 +215,128 @@ extension BrowserSession {
         guard let address = FileServerAddress(url), let place = address.url else { return nil }
         if let login = login(for: address) {
             await fileServerPool.close(for: address, login: login)
+            await fileServerPool.clearRefusals(for: address, login: login)
         }
+        await fileServerPool.clearRefusals(forServer: address.server)
         logins[address.server] = nil
         return LoginRequired(url: place, server: address.server, user: nil, message: nil)
+    }
+
+    /// Returns cached server refusal messages for `url`'s folder under the current login.
+    package func fileServerRefusals(for url: URL) async -> [FileAction: String] {
+        guard let address = FileServerAddress(url), let login = login(for: address) else { return [:] }
+        return await fileServerPool.refusals(at: address.path, address: address, login: login)
+    }
+
+    /// Creates a `FileServerMutations` backend wired to this session's pool and active logins.
+    package nonisolated func makeFileServerMutations() -> FileServerMutations {
+        let pool = fileServerPool
+        return FileServerMutations(pool: pool) { [weak self] address in
+            await self?.resolvedLogin(for: address)
+        }
+    }
+
+    /// Uploads local files and folders (recursively) to a file server folder via `withTransfer`.
+    package func uploadToFileServer(
+        localURLs: [URL],
+        to destinationURL: URL,
+        options: FileServerTransfers.UploadOptions = FileServerTransfers.UploadOptions(),
+        onConflict: (@Sendable (FileTransferConflict) async -> FileTransferConflictDecision)? = nil,
+        onState: @escaping @Sendable (FileTransferState) -> Void,
+        stopToken: FileTransferStopToken = FileTransferStopToken()
+    ) async -> FileTransferState {
+        do {
+            let (address, login) = try resolvedFileServerLogin(for: destinationURL)
+            return await FileServerTransfers.upload(
+                localURLs: localURLs,
+                to: address,
+                login: login,
+                using: fileServerPool,
+                options: options,
+                onConflict: onConflict,
+                onState: onState,
+                stopToken: stopToken
+            )
+        } catch {
+            let failed = FileTransferState.failed(error.localizedDescription)
+            onState(failed)
+            return failed
+        }
+    }
+
+    /// Downloads remote files and folders (recursively) to `localFolder` via `withTransfer`.
+    package func downloadFromFileServer(
+        remoteURLs: [URL],
+        to localFolder: URL,
+        options: FileServerTransfers.DownloadOptions = FileServerTransfers.DownloadOptions(),
+        onConflict: (@Sendable (FileTransferConflict) async -> FileTransferConflictDecision)? = nil,
+        onState: @escaping @Sendable (FileTransferState) -> Void,
+        stopToken: FileTransferStopToken = FileTransferStopToken()
+    ) async -> FileTransferState {
+        guard let first = remoteURLs.first else {
+            let done = FileTransferState.completed(
+                destination: localFolder,
+                bytes: 0,
+                summary: "Nothing to download"
+            )
+            onState(done)
+            return done
+        }
+        do {
+            let (_, login) = try resolvedFileServerLogin(for: first)
+            return await FileServerTransfers.download(
+                remoteURLs: remoteURLs,
+                to: localFolder,
+                login: login,
+                using: fileServerPool,
+                options: options,
+                onConflict: onConflict,
+                onState: onState,
+                stopToken: stopToken
+            )
+        } catch {
+            let failed = FileTransferState.failed(error.localizedDescription)
+            onState(failed)
+            return failed
+        }
+    }
+
+    /// Duplicates a remote file by downloading and re-uploading via `withTransfer` when the server
+    /// does not offer server-side `copy-data`.
+    package func duplicateOnFileServerViaTransfer(
+        itemURL: URL,
+        toFolder destinationURL: URL,
+        name: Data,
+        mayRename: Bool = true,
+        onState: @escaping @Sendable (FileTransferState) -> Void,
+        stopToken: FileTransferStopToken = FileTransferStopToken()
+    ) async -> FileTransferState {
+        do {
+            let (source, login) = try resolvedFileServerLogin(for: itemURL)
+            guard let destination = FileServerAddress(destinationURL) else {
+                let failed = FileTransferState.failed("Invalid destination address.")
+                onState(failed)
+                return failed
+            }
+            return await FileServerTransfers.duplicateViaTransfer(
+                source: source,
+                toFolder: destination,
+                name: name,
+                login: login,
+                using: fileServerPool,
+                mayRename: mayRename,
+                onState: onState,
+                stopToken: stopToken
+            )
+        } catch {
+            let failed = FileTransferState.failed(error.localizedDescription)
+            onState(failed)
+            return failed
+        }
+    }
+
+    private func resolvedLogin(for address: FileServerAddress) -> ServerLogin? {
+        login(for: address)
     }
 
     /// Returns a `FilePlace` describing the server and currently active account for `url`, useful

@@ -74,6 +74,102 @@ struct LanguageSemanticsTests {
     }
 
     @Test(
+        "regular expression matching backtracks, resets captures and ends loops that consume nothing",
+        arguments: [
+            (#"/(z)((a+)?(b+)?(c))*/.exec("zaacbbbcac")"#, #"["zaacbbbcac","z","ac","a",null,"c"]"#),
+            (#"/^(?:a|ab)(?:c|bcd)(d*)$/.exec("abcd")"#, #"["abcd",""]"#),
+            (
+                #"[/a*ab/.exec("aaab")[0], /[ab]*?c$/.test("abab"), /^(?:a|[b-d]|é)+?c$/i.exec("ABÉdC")[0]]"#,
+                #"["aaab",false,"ABÉdC"]"#
+            ),
+            (#"/(?=(a+))a*b\1/.exec("baaabac")"#, #"["aba","a"]"#),
+            (#"/(?<=(\d+)(\d+))$/.exec("1053")"#, #"["","1","053"]"#),
+            (#"/(?:a?){3}(?:){99999999999}b?/.exec("aab")"#, #"["aab"]"#),
+            (#"/(?:(a)|b)*/.exec("ab")"#, #"["ab",null]"#),
+            (
+                #"[/[^\P{L}\p{Lu}]/iv.test("k"), /[\p{L}--\q{a|b}]+/v.exec("abcd")[0], /\u{212a}/iu.test("k")]"#,
+                #"[false,"cd",true]"#
+            ),
+        ]
+    )
+    func regularExpressionMatching(source: String, expected: String) throws {
+        #expect(try JSContext().evaluate("JSON.stringify(\(source))").description == expected)
+    }
+
+    @Test("a Unicode search starts at the character that lastIndex lies in")
+    func searchInsideOfCharacter() throws {
+        let source = """
+            const [unicode, units] = ["gu", "g"].map(flags => new RegExp(".", flags));
+            unicode.lastIndex = units.lastIndex = 2;
+            [unicode, units].map(re => [re.exec("a😀").index, re.lastIndex].join("-")).join();
+            """
+        #expect(try JSContext().evaluate(source).description == "1-3,2-3")
+    }
+
+    @Test("a replacer may search and change its pattern")
+    func replacerUsesPattern() throws {
+        let source = """
+            const re = /[é-ü]/g;
+            const replaced = "aéböcü".replace(re, (match, index, text) => {
+                const inner = "xéyöz".replace(/[éö]/g, c => c.toUpperCase());
+                re.compile("nothing", "g");
+                re.lastIndex = 7;
+                return inner[1] + index + text.length;
+            });
+            const joined = ["\\ud83d", "\\ude00"].join("");
+            [replaced, re.lastIndex, joined === "😀"].join();
+            """
+        #expect(try JSContext().evaluate(source).description == "aÉ16bÉ36cÉ56,7,true")
+    }
+
+    @Test("built-in pattern methods observe species and replaced iterator steps")
+    func patternMethodOverrides() throws {
+        let source = """
+            const log = [];
+            const run = () => ["a1b".split(/\\d/).join("-"), [..."a1".matchAll(/./g)].join("-")];
+            log.push(...run());
+            const iterator = Object.getPrototypeOf("".matchAll(/a/g));
+            const next = iterator.next;
+            iterator.next = function() { log.push("next"); return next.call(this); };
+            run();
+            iterator.next = next;
+            Object.defineProperty(RegExp, Symbol.species, { get() { log.push("species"); return undefined; } });
+            log.push(...run());
+            log.join();
+            """
+        #expect(
+            try JSContext().evaluate(source).description
+                == "a-b,a-1,next,next,next,species,species,a-b,a-1"
+        )
+        let largeLastIndex = """
+            const r = /a/g; r.lastIndex = 5000000000;
+            const it = r[Symbol.matchAll]("a");
+            let seen = -1;
+            const saved = RegExp.prototype.exec;
+            RegExp.prototype.exec = function () { seen = this.lastIndex; return null; };
+            try { it.next(); } finally { RegExp.prototype.exec = saved; }
+            seen === 5000000000;
+            """
+        #expect(try JSContext().evaluate(largeLastIndex).description == "true")
+    }
+
+    @Test("results keep their elements while others are dropped")
+    func resultsAreIndependent() throws {
+        let source = """
+            function find(text) { return /(.)(.)?/.exec(text); }
+            const kept = [];
+            for (const text of ["ab", "cd", "e", "fg"]) { find("xy"); kept.push(find(text)); find(text).push(1, 2, 3); }
+            kept[0][1] = kept[3];
+            kept.pop();
+            JSON.stringify(kept);
+            """
+        #expect(
+            try JSContext().evaluate(source).description
+                == #"[["ab",["fg","f","g"],"b"],["cd","c","d"],["e","e",null]]"#
+        )
+    }
+
+    @Test(
         "constructors returning objects still observe this, new.target and prototype access",
         arguments: [false, true]
     )
@@ -1013,6 +1109,11 @@ struct LanguageSemanticsTests {
         #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
             try JSContext(limits: .init(maximumSteps: 64)).evaluate(
                 "/z/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')"
+            )
+        }
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try JSContext(limits: .init(maximumSteps: 10_000)).evaluate(
+                "/^(?:(a+)+|c)$/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab')"
             )
         }
         let limited = JSContext(limits: .init(maximumSourceLength: 32))

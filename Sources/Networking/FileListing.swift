@@ -174,6 +174,42 @@ extension FileListing {
         self.init(entries, access: access)
     }
 
+    /// Parses a single-item `MLST` reply body (RFC 3659 §7.2): a leading fact line indented by a space.
+    static func entry(mlstReply text: String, fallbackName: Data) -> Entry? {
+        for rawLine in text.split(separator: "\n") {
+            let trimmedLine = rawLine.last == "\r" ? rawLine.dropLast() : rawLine[...]
+            guard trimmedLine.first == " " else { continue }
+            let factLine = Data(trimmedLine.dropFirst().utf8)
+            guard var (_, entry) = Self.entry(facts: factLine) else { continue }
+            if !fallbackName.isEmpty {
+                let slash = UInt8(ascii: "/")
+                let trimmed =
+                    fallbackName.last == slash && fallbackName.count > 1
+                    ? Data(fallbackName.dropLast()) : fallbackName
+                let baseName =
+                    trimmed.lastIndex(of: slash).map { Data(trimmed[trimmed.index(after: $0)...]) }
+                    ?? trimmed
+                if entry.name.contains(slash) || entry.name.isEmpty {
+                    entry = Entry(
+                        name: baseName,
+                        kind: entry.kind,
+                        target: entry.target,
+                        size: entry.size,
+                        modified: entry.modified,
+                        created: entry.created,
+                        mode: entry.mode,
+                        owner: entry.owner,
+                        group: entry.group,
+                        identity: entry.identity,
+                        access: entry.access
+                    )
+                }
+            }
+            return entry
+        }
+        return nil
+    }
+
     private static func entry(facts line: Data) -> (type: String, Entry)? {
         guard let space = line.firstIndex(of: UInt8(ascii: " ")) else { return nil }
         var facts: [String: Data] = [:]

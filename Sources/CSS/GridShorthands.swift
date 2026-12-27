@@ -17,7 +17,7 @@ func gridShorthandValues(_ shorthand: String, _ value: String) -> [String]? {
         return shorthand == "grid" ? template + ["row", "auto", "auto"] : template
     }
     guard sides.count == 2, let implicit = gridImplicitTracks(sides[auto]),
-        let explicit = gridExplicitTracks(sides[1 - auto])
+        let explicit = gridExplicitTracks(sides[1 - auto], allowsSubgrid: false)
     else { return nil }
     let flow =
         auto == 0 ? (implicit.isDense ? "dense" : "row") : (implicit.isDense ? "column dense" : "column")
@@ -26,13 +26,24 @@ func gridShorthandValues(_ shorthand: String, _ value: String) -> [String]? {
         : [explicit, "none", "none", flow, "auto", implicit.sizes]
 }
 
+/// CSS Grid 2 §7.2 & §2.1: validates and normalizes `grid-template-columns` and `grid-template-rows`
+/// (`none | <track-list> | <auto-track-list> | subgrid <line-name-list>?`).
+func normalizedGridTemplateTracks(_ value: String) -> String? {
+    guard let tokens = gridTokens(value), !tokens.isEmpty else { return nil }
+    return gridExplicitTracks(tokens[...], allowsSubgrid: true)
+}
+
+private func isSubgridValue(_ value: String) -> Bool {
+    value == "subgrid" || value.hasPrefix("subgrid ")
+}
+
 /// Combines the longhands of `grid-template` or `grid`. Returns an empty string for values that the
 /// shorthand cannot express.
 func serializedGridShorthand(_ shorthand: String, _ values: [String]) -> String {
     let (rows, columns, areas) = (values[0], values[1], values[2])
     if shorthand == "grid", Array(values[3...]) != ["row", "auto", "auto"] {
         let (flow, autoRows, autoColumns) = (values[3], values[4], values[5])
-        guard areas == "none" else { return "" }
+        guard areas == "none", !isSubgridValue(rows), !isSubgridValue(columns) else { return "" }
         func implicit(_ sizes: String) -> String {
             "auto-flow" + (flow.hasSuffix("dense") ? " dense" : "") + (sizes == "auto" ? "" : " " + sizes)
         }
@@ -44,7 +55,8 @@ func serializedGridShorthand(_ shorthand: String, _ values: [String]) -> String 
     guard areas != "none" else {
         return rows == "none" && columns == "none" ? "none" : rows + " / " + columns
     }
-    guard let tokens = gridTokens(rows), let columnTokens = gridTokens(columns),
+    guard !isSubgridValue(rows), !isSubgridValue(columns),
+        let tokens = gridTokens(rows), let columnTokens = gridTokens(columns),
         columns == "none" || gridTrackList(columnTokens[...], allowsRepeat: false) != nil,
         gridTrackList(tokens[...], allowsRepeat: false) != nil
     else { return "" }
@@ -140,8 +152,8 @@ private func gridTemplate(_ sides: [ArraySlice<GridToken>]) -> [String]? {
         return false
     }
     guard hasAreas else {
-        guard sides.count == 2, let rows = gridExplicitTracks(sides[0]),
-            let columns = gridExplicitTracks(sides[1])
+        guard sides.count == 2, let rows = gridExplicitTracks(sides[0], allowsSubgrid: true),
+            let columns = gridExplicitTracks(sides[1], allowsSubgrid: true)
         else { return nil }
         return [rows, columns, "none"]
     }
@@ -231,9 +243,73 @@ private func gridAreasAreRectangles(_ areas: [[String]]) -> Bool {
     return bounds.values.allSatisfy { $0.count == $0.rows.count * $0.columns.count }
 }
 
-private func gridExplicitTracks(_ tokens: ArraySlice<GridToken>) -> String? {
+private func gridExplicitTracks(_ tokens: ArraySlice<GridToken>, allowsSubgrid: Bool) -> String? {
     if Array(tokens) == [.word("none")] { return "none" }
+    if allowsSubgrid, tokens.first == .word("subgrid") {
+        return gridSubgrid(tokens.dropFirst())
+    }
     return gridTrackList(tokens, allowsRepeat: true)
+}
+
+/// CSS Grid 2 §2.1: `subgrid [ <line-names> | <name-repeat> ]*` with at most one `auto-fill` repeat.
+private func gridSubgrid(_ tokens: ArraySlice<GridToken>) -> String? {
+    var parts = ["subgrid"]
+    var autoFillRepeats = 0
+    for token in tokens {
+        switch token {
+        case .names:
+            parts.append(token.text)
+        case .word(let word):
+            guard let content = functionContent(word, name: "repeat"),
+                let repeated = gridNameRepeat(content)
+            else { return nil }
+            if repeated.isAutomatic {
+                autoFillRepeats += 1
+                guard autoFillRepeats <= 1 else { return nil }
+            }
+            parts.append(repeated.text)
+        case .string, .slash:
+            return nil
+        }
+    }
+    return parts.joined(separator: " ")
+}
+
+/// CSS Grid 2 §2.1: `<name-repeat> = repeat( [ <integer [1,∞]> | auto-fill ], <line-names>+ )`.
+private func gridNameRepeat(_ content: String) -> (text: String, isAutomatic: Bool)? {
+    let arguments = CSSComponentScanner.splitTopLevel(content, separator: ",", keepEmptyLast: true)
+    guard arguments.count == 2,
+        let count = normalizedRepeatCount(arguments[0], allowsAutoFit: false),
+        let tokens = gridTokens(arguments[1]),
+        !tokens.isEmpty,
+        tokens.allSatisfy({
+            if case .names = $0 { return true }
+            return false
+        })
+    else { return nil }
+    let list = tokens.map(\.text).joined(separator: " ")
+    return ("repeat(\(count.text), \(list))", count.isAutomatic)
+}
+
+private func normalizedRepeatCount(_ raw: String, allowsAutoFit: Bool) -> (text: String, isAutomatic: Bool)? {
+    let trimmed = raw.trimmingCSSWhitespace()
+    guard !trimmed.isEmpty else { return nil }
+    let lower = trimmed.asciiLowercased
+    if lower == "auto-fill" || (allowsAutoFit && lower == "auto-fit") {
+        return (lower, true)
+    }
+    if CSSPropertyValue.isASCIIInteger(trimmed), let count = Int(trimmed), count >= 1 {
+        return (String(count), false)
+    }
+    if trimmed.utf8.contains(0x28), let math = CSSPropertyValue.mathFunction(trimmed) {
+        if let evaluated = CSSMathContext().evaluate(trimmed) {
+            guard evaluated.value(as: nil) != nil else { return nil }
+        } else {
+            guard CSSMathReduction.containsTreeCountingFunction(trimmed) else { return nil }
+        }
+        return (math, false)
+    }
+    return nil
 }
 
 /// Grammar: `[ auto-flow && dense? ] <track-size>*`.
@@ -283,18 +359,17 @@ private func gridTrackList(_ tokens: ArraySlice<GridToken>, allowsRepeat: Bool) 
 }
 
 private func gridRepeat(_ content: String) -> (text: String, isAutomatic: Bool, isFixed: Bool)? {
-    guard let comma = content.firstIndex(of: ",") else { return nil }
-    let count = String(content[..<comma]).trimmingCSSWhitespace().asciiLowercased
-    let isAutomatic = count == "auto-fill" || count == "auto-fit"
-    guard isAutomatic || Int(count).map({ $0 > 0 }) == true,
-        let tokens = gridTokens(String(content[content.index(after: comma)...])),
+    let arguments = CSSComponentScanner.splitTopLevel(content, separator: ",", keepEmptyLast: true)
+    guard arguments.count == 2,
+        let count = normalizedRepeatCount(arguments[0], allowsAutoFit: true),
+        let tokens = gridTokens(arguments[1]),
         let list = gridTrackList(tokens[...], allowsRepeat: false)
     else { return nil }
     let isFixed = tokens.allSatisfy {
         guard case .word(let word) = $0 else { return true }
         return isFixedGridSize(word)
     }
-    return ("repeat(\(count), \(list))", isAutomatic, isFixed)
+    return ("repeat(\(count.text), \(list))", count.isAutomatic, isFixed)
 }
 
 /// Returns the arguments of a function, or nil if the word is something else.

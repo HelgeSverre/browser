@@ -418,13 +418,71 @@ final class CollapsedBorders {
                 line.isHorizontal
                 ? CGRect(x: from, y: line.center - width / 2, width: to - from, height: width)
                 : CGRect(x: line.center - width / 2, y: from, width: width, height: to - from)
-            commands.appendBorder(
+            Self.appendCollapsedBorder(
                 space.snapped(strip.offsetBy(dx: origin.x, dy: origin.y)),
+                style: first.style,
                 color: color,
-                pattern: pattern,
                 isHorizontal: line.isHorizontal,
                 viewport: viewport,
-                scale: scale
+                scale: scale,
+                commands: &commands
+            )
+        }
+    }
+
+    private static func appendCollapsedBorder(
+        _ strip: CGRect,
+        style: Style,
+        color: Color,
+        isHorizontal: Bool,
+        viewport: CGRect,
+        scale: Double,
+        commands: inout [DrawCommand]
+    ) {
+        guard !strip.isEmpty, strip.minX.isFinite, strip.minY.isFinite,
+            strip.width.isFinite, strip.height.isFinite, !strip.intersection(viewport).isEmpty
+        else { return }
+        let startEdge: CGRectEdge = isHorizontal ? .minYEdge : .minXEdge
+        let endEdge: CGRectEdge = isHorizontal ? .maxYEdge : .maxXEdge
+        let thickness = isHorizontal ? strip.height : strip.width
+        let safeScale = scale.isFinite && scale > 0 ? scale : 1
+
+        switch style {
+        case .double where thickness * safeScale >= 3:
+            let band = min(thickness / 2, max(1, floor(thickness * safeScale / 3)) / safeScale)
+            let firstStrip = strip.divided(atDistance: band, from: startEdge).slice
+            let secondStrip = strip.divided(atDistance: band, from: endEdge).slice
+            if !firstStrip.isEmpty, !firstStrip.intersection(viewport).isEmpty {
+                commands.append(.fill(firstStrip, color, radius: 0))
+            }
+            if !secondStrip.isEmpty, !secondStrip.intersection(viewport).isEmpty {
+                commands.append(.fill(secondStrip, color, radius: 0))
+            }
+
+        case .groove, .outset, .ridge, .inset:
+            // CSS 2.2 §17.6.3 / CSS Backgrounds 3 §4.2: in the collapsing border model,
+            // `inset` renders as `ridge` and `outset` renders as `groove`.
+            let shades = borderShades(for: color)
+            let isGroove = style == .groove || style == .outset
+            let startColor = isGroove ? shades.dark : shades.light
+            let endColor = isGroove ? shades.light : shades.dark
+            let firstWidth = min(thickness, max(0, (thickness * safeScale / 2).rounded() / safeScale))
+            let split = strip.divided(atDistance: firstWidth, from: startEdge)
+            if !split.slice.isEmpty, !split.slice.intersection(viewport).isEmpty {
+                commands.append(.fill(split.slice, startColor, radius: 0))
+            }
+            if !split.remainder.isEmpty, !split.remainder.intersection(viewport).isEmpty {
+                commands.append(.fill(split.remainder, endColor, radius: 0))
+            }
+
+        default:
+            commands.appendBorder(
+                strip,
+                color: color,
+                pattern: style.pattern,
+                isHorizontal: isHorizontal,
+                viewport: viewport,
+                scale: safeScale
             )
         }
     }

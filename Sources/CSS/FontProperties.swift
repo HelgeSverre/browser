@@ -264,24 +264,50 @@ package enum CSSFontVariant {
             ]
         ),
         ("font-variant-position", [["sub", "super"]]),
+        ("font-variant-emoji", [["text", "emoji", "unicode"]]),
     ]
     static let longhands = groups.map(\.name)
 
     /// The value of every longhand, or nil if a keyword is unknown or stands in the way of another.
     static func expand(_ text: String) -> [(name: String, value: String)]? {
-        let tokens = splitWhitespace(text.asciiLowercased)
-        if tokens == ["normal"] { return longhands.map { ($0, "normal") } }
-        if tokens == ["none"] {
+        let tokens = splitWhitespace(text)
+        if tokens.count == 1, tokens[0].asciiLowercased == "normal" {
+            return longhands.map { ($0, "normal") }
+        }
+        if tokens.count == 1, tokens[0].asciiLowercased == "none" {
             return longhands.map { ($0, $0 == "font-variant-ligatures" ? "none" : "normal") }
         }
         var remaining = tokens
-        let values = groups.map { name, keywords in
+        var alternates: [CSSFontVariantAlternate] = []
+        var alternateSlots = Set<Int>()
+        var duplicateAlternate = false
+        let values = groups.map { name, keywords -> (name: String, value: String) in
+            if name == "font-variant-alternates" {
+                var index = 0
+                while index < remaining.count {
+                    if let alternate = CSSFontVariantAlternate.parseSingle(remaining[index]) {
+                        guard alternateSlots.insert(alternate.slotIndex).inserted else {
+                            duplicateAlternate = true
+                            break
+                        }
+                        alternates.append(alternate)
+                        remaining.remove(at: index)
+                    } else {
+                        index += 1
+                    }
+                }
+                alternates.sort { $0.slotIndex < $1.slotIndex }
+                return (name: name, value: CSSFontVariantAlternate.serialize(alternates))
+            }
             let chosen = keywords.compactMap { group in
-                remaining.firstIndex(where: group.contains).map { remaining.remove(at: $0) }
+                remaining.firstIndex(where: { group.contains($0.asciiLowercased) }).map {
+                    remaining.remove(at: $0).asciiLowercased
+                }
             }
             return (name: name, value: chosen.isEmpty ? "normal" : chosen.joined(separator: " "))
         }
-        return tokens.isEmpty || !remaining.isEmpty ? nil : values
+        guard !tokens.isEmpty, !duplicateAlternate, remaining.isEmpty else { return nil }
+        return values
     }
 
     static func normalized(_ text: String, for longhand: String) -> String? {
@@ -363,7 +389,10 @@ package struct CSSFontSizeAdjust: Hashable, Sendable {
 
 /// The properties that select glyphs or adjust a font after its family, size, weight, width and style.
 package enum CSSFontProperties {
-    static let synthesis = ["font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps"]
+    static let synthesis = [
+        "font-synthesis-weight", "font-synthesis-style",
+        "font-synthesis-small-caps", "font-synthesis-position",
+    ]
     /// The properties besides the ones it sets that the `font` shorthand resets.
     static let resetByFont = [
         "font-kerning", "font-optical-sizing", "font-feature-settings", "font-variation-settings",
@@ -400,7 +429,7 @@ package enum CSSFontProperties {
             default: return nil
             }
         case "font-optical-sizing", "font-synthesis-weight", "font-synthesis-style",
-            "font-synthesis-small-caps":
+            "font-synthesis-small-caps", "font-synthesis-position":
             return keyword(["auto", "none"])
         case "font-feature-settings": return CSSFontSetting.normalized(text, as: .feature)
         case "font-variation-settings": return CSSFontSetting.normalized(text, as: .variation)

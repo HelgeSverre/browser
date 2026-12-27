@@ -494,4 +494,101 @@ import Testing
         }.first
         #expect(maskBounds == CGRect(x: 15, y: 145, width: 20, height: 10))
     }
+
+    /// A solid picture whose pixels EXIF orientation would turn from `raw` into `shown` dimensions.
+    private func orientedPicture(shown: CGSize, raw: CGSize) throws -> DecodedImage {
+        func solid(_ size: CGSize) throws -> CGImage {
+            let context = try #require(
+                CGContext(
+                    data: nil,
+                    width: Int(size.width),
+                    height: Int(size.height),
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+            )
+            context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+            context.fill(CGRect(origin: .zero, size: size))
+            return try #require(context.makeImage())
+        }
+        var picture = DecodedImage(try solid(shown))
+        picture.unoriented = (bitmap: try solid(raw), naturalSize: raw, cropSource: nil)
+        return picture
+    }
+
+    private func paintedCommands(_ css: String, body: String, images: [String: DecodedImage]) -> [DrawCommand]
+    {
+        LayoutEngine(
+            HTMLParser.parse("<!DOCTYPE html><body>\(body)</body>"),
+            sheet: LayoutEngine.styleSheet(css: css, scriptingEnabled: false, viewportWidth: 200),
+            viewport: CGSize(width: 200, height: 200),
+            images: images,
+            fontSources: [],
+            scale: 1,
+            scrollbarStyle: .overlay
+        ).paint(scroll: 0).displayList.commands
+    }
+
+    private func samplingName(_ sampling: BitmapSampling) -> String {
+        switch sampling {
+        case .auto: "auto"
+        case .pixelated: "pixelated"
+        case .crispEdges: "crisp-edges"
+        default: "other"
+        }
+    }
+
+    /// CSS Images 3 `image-orientation` and `image-rendering` apply to `mask-image`.
+    @Test(
+        "mask-image samples and orients its picture like other images",
+        arguments: [
+            ("", CGSize(width: 20, height: 10), "auto", "no-repeat"),
+            ("image-orientation: none;", CGSize(width: 10, height: 20), "auto", "no-repeat"),
+            ("image-rendering: pixelated;", CGSize(width: 20, height: 10), "pixelated", "no-repeat"),
+            ("image-rendering: crisp-edges;", CGSize(width: 20, height: 10), "crisp-edges", "repeat"),
+            (
+                "image-rendering: pixelated; image-orientation: none;", CGSize(width: 10, height: 20),
+                "pixelated", "repeat"
+            ),
+        ]
+    )
+    func maskImageOrientationAndSampling(
+        css: String,
+        size: CGSize,
+        sampling: String,
+        repeats: String
+    ) throws {
+        let picture = try orientedPicture(
+            shown: CGSize(width: 20, height: 10),
+            raw: CGSize(width: 10, height: 20)
+        )
+        let commands = paintedCommands(
+            """
+            body { margin: 0 }
+            #box {
+              width: 100px; height: 80px; background: red;
+              mask-image: url(m.png); mask-repeat: \(repeats); \(css)
+            }
+            """,
+            body: "<div id='box'></div>",
+            images: ["m.png": picture]
+        )
+        let mask = try #require(
+            commands.lazy.compactMap { command -> GroupMask? in
+                guard case .group(_, let effects, _) = command else { return nil }
+                return effects.mask
+            }.first
+        )
+        let drawn = mask.commands.compactMap { command -> (CGImage, BitmapSampling)? in
+            switch command {
+            case .image(let image, _, let used), .tile(let image, _, _, let used): (image, used)
+            default: nil
+            }
+        }
+        let layer = try #require(drawn.first)
+        #expect(CGSize(width: layer.0.width, height: layer.0.height) == size)
+        #expect(samplingName(layer.1) == sampling)
+    }
 }

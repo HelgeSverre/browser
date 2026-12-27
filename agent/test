@@ -9,8 +9,10 @@
 # Prints errors, failures and the summary. The full output stays in .build/agent-test/ for a day, so
 # read the log instead of piping this command, which would hide its exit status.
 #
-# Defaults to -j 4 (override with BROWSER_BUILD_JOBS or an explicit -j/--jobs after --) and holds
-# the shared lock <worktree-pool>/build.lock (override or disable with BROWSER_BUILD_LOCK=).
+# Defaults to -j 4 (override with BROWSER_BUILD_JOBS or an explicit -j/--jobs after --).
+# Compiles under a memory-aware build slot (BROWSER_BUILD_SLOTS, default derived from RAM & CPU) and
+# releases it before running tests under a separate test slot (BROWSER_TEST_SLOTS).
+# Override or disable locking with BROWSER_BUILD_LOCK= (see agent/build-env.sh).
 #
 # `swift test --filter` builds every test bundle and executable before it filters. `--test-product`
 # builds one bundle; `swift test --help` does not list it in Swift 6.4.
@@ -251,17 +253,41 @@ fi
 jobs=$(browser_build_jobs)
 has_jobs=
 skip_build=
-for arg in ${@+"$@"}; do
+build_args=()
+args=(${@+"$@"})
+i=0
+while ((i < ${#args[@]})); do
+    arg=${args[i]}
     case $arg in
         --) break ;;
-        -j|-j?*|--jobs|--jobs=*) has_jobs=1 ;;
+        -j | --jobs)
+            has_jobs=1
+            build_args+=("$arg")
+            if ((i + 1 < ${#args[@]})); then
+                i=$((i + 1))
+                build_args+=("${args[i]}")
+            fi
+            ;;
+        -j?* | --jobs=*)
+            has_jobs=1
+            build_args+=("$arg")
+            ;;
+        -c | --configuration | --build-system | --scratch-path | --triple | --swift-sdk)
+            build_args+=("$arg")
+            if ((i + 1 < ${#args[@]})); then
+                i=$((i + 1))
+                build_args+=("${args[i]}")
+            fi
+            ;;
+        --configuration=* | --build-system=* | --scratch-path=* | --triple=* | --swift-sdk=* | --disable-sandbox | --skip-update | --enable-code-coverage | --no-auto-index-store)
+            build_args+=("$arg")
+            ;;
         --skip-build) skip_build=1 ;;
     esac
+    i=$((i + 1))
 done
+[[ -n $has_jobs ]] || build_args=(-j "$jobs" ${build_args[@]+"${build_args[@]}"})
 
-browser_reexec_with_build_lock "$script_path" ${original_args[@]+"${original_args[@]}"}
-
-Tools/BuildWebRTCOpenSSL.sh >/dev/null
 logs=.build/agent-test
 mkdir -p "$logs"
 find "$logs" -name '*.log' -mtime +1 -delete
@@ -272,10 +298,42 @@ report() {
         | grep --line-buffered -vE '↳ (Testing Library Version|Target Platform):' || true
 }
 
+products=$(cut -f1 <<<"$plan" | sort -u)
+
+# Phase 1: Compile requested test bundles under a memory-aware build slot, then release it
+# before running tests so a slow or hung test never blocks compilation in other worktrees.
+if [[ -z $skip_build ]]; then
+    browser_run_with_build_lock bash -euo pipefail -c '
+        logs=$1
+        verbose=$2
+        products=$3
+        shift 3
+        build_args=("$@")
+        Tools/BuildWebRTCOpenSSL.sh >/dev/null
+        for product in $products; do
+            log=$logs/$product-$$.build.log
+            cmd=(swift test list "${build_args[@]}" --test-product "$product")
+            echo "agent/test (build): ${cmd[*]}" >&2
+            echo "agent/test (build): full output in $PWD/$log" >&2
+            code=0
+            "${cmd[@]}" >"$log" 2>&1 || code=$?
+            if [[ -n $verbose ]]; then
+                grep -vE "^[^[:space:]]+\.[^[:space:]]+/[^[:space:]]+\(" "$log" || true
+            elif ((code)); then
+                grep -E "error:|atal error|Another instance of SwiftPM" "$log" || tail -n 20 "$log"
+            fi
+            if ((code)); then
+                exit "$code"
+            fi
+        done
+    ' _ "$logs" "${verbose:-}" "$products" ${build_args[@]+"${build_args[@]}"} || exit $?
+fi
+
+# Phase 2: Execute tests under a separate test slot (build slot is already released).
 result=0
-for product in $(cut -f1 <<<"$plan" | sort -u); do
+for product in $products; do
     command=(swift test)
-    [[ -n $has_jobs || -n $skip_build ]] || command+=(-j "$jobs")
+    [[ -n $skip_build ]] || command+=(--skip-build)
     command+=(--test-product "$product")
     while IFS=$'\t' read -r owner filter; do
         if [[ $owner == "$product" && -n $filter ]]; then command+=(--filter "$filter"); fi
@@ -285,7 +343,7 @@ for product in $(cut -f1 <<<"$plan" | sort -u); do
     echo "agent/test: ${command[*]}" >&2
     echo "agent/test: full output in $PWD/$log" >&2
     code=0
-    "${command[@]}" 2>&1 | tee "$log" | report || code=${PIPESTATUS[0]}
+    browser_run_with_test_lock "${command[@]}" 2>&1 | tee "$log" | report || code=${PIPESTATUS[0]}
     if ((code)); then
         result=$code
         # A crash or a failed launch may print none of the lines above.

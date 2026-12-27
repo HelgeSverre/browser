@@ -224,6 +224,20 @@ package struct AnimationRange: Sendable, Equatable {
         return Self.normalizedProgress(offset: metrics.scrollOffset, start: startOffset, end: endOffset)
     }
 
+    /// Builds a keyframe offset mapping for a view timeline with `metrics` and `lengths`.
+    package func viewKeyframeMapping(
+        metrics: ViewTimelineMetrics,
+        lengths: CSSLength = CSSLength(fontSize: 16, viewport: .zero)
+    ) -> ViewTimelineKeyframeMapping {
+        let startOffset = start.resolve(in: metrics, lengths: lengths, isEnd: false)
+        let endOffset = end.resolve(in: metrics, lengths: lengths, isEnd: true)
+        return ViewTimelineKeyframeMapping(
+            metrics: metrics,
+            activeStart: startOffset,
+            activeEnd: endOffset
+        )
+    }
+
     private static func normalizedProgress(offset: Double, start: Double, end: Double) -> Double {
         guard start.isFinite, end.isFinite, offset.isFinite else { return 0 }
         let span = end - start
@@ -232,6 +246,43 @@ package struct AnimationRange: Sendable, Equatable {
         }
         let raw = (offset - start) / span
         guard raw.isFinite else { return 0 }
+        return min(1, max(0, raw))
+    }
+}
+
+/// Resolved view-timeline range geometry used to map named timeline-range keyframe stops
+/// (`<timeline-range-name> <percentage>`) to normalized `[0, 1]` offsets (CSS Scroll-Driven Animations 1 §4.3).
+package struct ViewTimelineKeyframeMapping: Sendable, Equatable {
+    package let metrics: ViewTimelineMetrics
+    package let activeStart: Double
+    package let activeEnd: Double
+
+    package init(metrics: ViewTimelineMetrics, activeStart: Double, activeEnd: Double) {
+        self.metrics = ViewTimelineMetrics(
+            subjectStart: metrics.subjectStart,
+            subjectSize: metrics.subjectSize,
+            scrollportSize: metrics.scrollportSize,
+            insetStart: metrics.insetStart,
+            insetEnd: metrics.insetEnd,
+            scrollOffset: 0
+        )
+        self.activeStart = activeStart
+        self.activeEnd = activeEnd
+    }
+
+    /// Resolves `(rangeName, ratio)` (with `ratio` in `0...1`) into a normalized `[0, 1]`
+    /// keyframe offset against `[activeStart, activeEnd]`, or `nil` when degenerate or out of range.
+    package func resolveOffset(rangeName: ViewTimelineRangeName, ratio: Double) -> Double? {
+        guard activeStart.isFinite, activeEnd.isFinite, ratio.isFinite else { return nil }
+        let activeSpan = activeEnd - activeStart
+        guard activeSpan > 0 else { return nil }
+        let bounds = metrics.bounds(for: rangeName)
+        guard bounds.start.isFinite, bounds.end.isFinite else { return nil }
+        let position = bounds.start + (bounds.end - bounds.start) * ratio
+        let raw = (position - activeStart) / activeSpan
+        guard raw.isFinite else { return nil }
+        let epsilon = 1e-9
+        if raw < -epsilon || raw > 1 + epsilon { return nil }
         return min(1, max(0, raw))
     }
 }

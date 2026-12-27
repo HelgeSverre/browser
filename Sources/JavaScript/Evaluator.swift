@@ -40,6 +40,56 @@ struct JSSwitchSearch {
     }
 }
 
+/// What `for`-`in` loops have found out about shapes.
+final class JSEnumerationCache {
+    private struct Names {
+        var shape: JSShape?
+        var names: [JSString] = []
+    }
+
+    /// The names of the last shapes, each at the place that its identity chooses.
+    private var names = [Names](repeating: Names(), count: 16)
+    /// Identities of shapes without an enumerable name.
+    private var quiet: [UInt32] = Array(repeating: 0, count: 4)
+    private var nextQuiet = 0
+
+    /// The names of a shape without symbols that never changes.
+    fileprivate func names(of shape: JSShape) -> [JSString] {
+        let place = Int(shape.id & 15)
+        if names[place].shape === shape { return names[place].names }
+        var list: [JSString] = []
+        list.reserveCapacity(Int(shape.count))
+        shape.forEachProperty { key, _ in
+            if case .string(let name) = key { list.append(name) }
+        }
+        if shape.id != 0 { names[place] = Names(shape: shape, names: list) }
+        return list
+    }
+
+    /// Whether the object has no enumerable name.
+    fileprivate func hasNoEnumerableName(_ object: JSObject) -> Bool {
+        if object.shapeID != 0, quiet.contains(object.shapeID) { return true }
+        var hasEnumerable = false
+        object.shape.forEachProperty { key, property in
+            if case .string = key, property.attributes.contains(.enumerable) { hasEnumerable = true }
+        }
+        if !hasEnumerable, let id = object.observedShapeID(absence: true) {
+            quiet[nextQuiet] = id
+            nextQuiet = (nextQuiet + 1) & 3
+        }
+        return !hasEnumerable
+    }
+
+    /// The object that stood for a loop which has ended, for the next loop.
+    var spare: JSObject?
+
+    /// Lets go of the shapes and the object.
+    func release() {
+        names = [Names](repeating: Names(), count: 16)
+        spare = nil
+    }
+}
+
 /// A for-in loop enumerates one prototype at a time. Snapshot each holder's keys
 /// when it is reached, then check existence and enumerability at each step.
 ///
@@ -48,7 +98,9 @@ struct JSSwitchSearch {
 /// names of a prototype.
 final class JSPropertyEnumeration: JSReferenceHolder {
     private var holder: JSObject?
-    private var keys: ArraySlice<JSString> = []
+    private var keys: [JSString] = []
+    /// The index of the next key.
+    private var index = 0
     /// The shape that the first holder had when its keys were listed, if each of them is an enumerable
     /// property for as long as the holder has that shape.
     private var plainShape: JSShape?
@@ -63,6 +115,11 @@ final class JSPropertyEnumeration: JSReferenceHolder {
     private var isFirst = true
 
     init(_ subject: JSValue, using interpreter: JSInterpreter) throws {
+        try start(subject, using: interpreter)
+    }
+
+    /// Begins to enumerate a value. Nothing is left of an earlier one that has come to its end.
+    func start(_ subject: JSValue, using interpreter: JSInterpreter) throws {
         guard !JSInterpreter.isNullish(subject) else { return }
         let object = try interpreter.toObject(subject)
         holder = object
@@ -71,41 +128,43 @@ final class JSPropertyEnumeration: JSReferenceHolder {
 
     func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(holder) }
 
+    /// Forgets the value that has come to its end.
+    private func finish() {
+        keys = []
+        plainKeys = []
+        plainCount = 0
+        if !seen.isEmpty { seen = [] }
+        seenIndex = nil
+        isFirst = true
+    }
+
     /// Lists the keys of a holder that the loop has reached.
     private func list(_ object: JSObject, using interpreter: JSInterpreter) throws {
+        index = 0
         let shape = object.shape
         guard object.storesAllNames else {
-            keys = try interpreter.ownStringKeys(object)[...]
+            keys = try interpreter.ownStringKeys(object)
             return
         }
         if isFirst {
             let flags = shape.flags
             guard flags.contains(.allPlain), !flags.contains(.dictionary), !flags.contains(.mayHoldIndexKeys)
             else {
-                keys = object.ownStringKeys()[...]
+                keys = object.ownStringKeys()
                 return
             }
-            var names: [JSString] = []
-            names.reserveCapacity(Int(shape.count))
-            shape.forEachProperty { key, _ in
-                if case .string(let name) = key { names.append(name) }
-            }
-            keys = names[...]
-            plainKeys = names
+            keys = interpreter.enumerationCache.names(of: shape)
+            plainKeys = keys
             plainShape = shape
             return
         }
-        var hasEnumerable = false
-        shape.forEachProperty { key, property in
-            if case .string = key, property.attributes.contains(.enumerable) { hasEnumerable = true }
-        }
-        guard !hasEnumerable else {
-            keys = object.ownStringKeys()[...]
+        guard interpreter.enumerationCache.hasNoEnumerableName(object) else {
+            keys = object.ownStringKeys()
             return
         }
         // None of the names is visited. They only matter if there is a holder behind this one.
         keys = []
-        guard object.prototype != nil else { return }
+        guard object.prototypeRef != nil else { return }
         shape.forEachProperty { key, _ in
             if case .string(let name) = key { note(name) }
         }
@@ -124,7 +183,9 @@ final class JSPropertyEnumeration: JSReferenceHolder {
 
     func next(using interpreter: JSInterpreter) throws -> JSValue? {
         while let current = holder {
-            while let key = keys.popFirst() {
+            while index < keys.count {
+                let key = keys[index]
+                index += 1
                 try interpreter.step()
                 if let plainShape {
                     if current.shape === plainShape {
@@ -149,6 +210,7 @@ final class JSPropertyEnumeration: JSReferenceHolder {
             plainShape = nil
             if let holder { try list(holder, using: interpreter) }
         }
+        finish()
         return nil
     }
 }
@@ -669,19 +731,13 @@ extension JSInterpreter {
             array.prototype === arrayPrototype,
             !array.hasStoredSymbols,
             let arrayValues,
-            let initialArrayIteratorNext,
             case .object(let iteratorMethod)? = data(
                 of: arrayPrototype,
                 .symbol(symbols.iterator),
                 &executionState.pointee.arrayIterator
             ),
             iteratorMethod === arrayValues,
-            case .object(let nextMethod)? = data(
-                of: arrayIteratorPrototypeObject,
-                .string("next"),
-                &executionState.pointee.arrayIteratorNext
-            ),
-            nextMethod === initialArrayIteratorNext,
+            originalArrayIteratorNext != nil,
             count <= array.elements.count || array.elements.isComplete
         else { return nil }
         return array
@@ -1349,7 +1405,7 @@ extension JSInterpreter {
     }
 
     func appendSubstitution(_ value: JSValue, suffix: JSString, to result: inout JSString) throws {
-        result = result + (try toJSString(value)) + suffix
+        result = result.appending(try toJSString(value), suffix)
         guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
             throw JSError.range("invalid string length")
         }
@@ -1490,6 +1546,7 @@ extension JSInterpreter {
                 if !closure.hasWith, let code = try compiledCode(for: node) {
                     return try callCompiled(code, function: object, this: receiver, arguments, in: scope)
                 }
+                try requireTree(of: node)
                 let calleeScope = try prepareDirectCallScope(
                     arguments,
                     node: node,

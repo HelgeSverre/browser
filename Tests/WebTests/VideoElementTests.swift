@@ -524,4 +524,299 @@ private final class StubAudioOutput: AudioOutput, @unchecked Sendable {
         )
         #expect(page.title == "true")
     }
+
+    @Test func cueTextParsingFollowsTheWebVTTTokenizerAndTreeRules() async throws {
+        let cases: [(input: String, html: String)] = [
+            (
+                "a &amp; b &lt;&gt;&lrm;&rlm;&nbsp;&bogus; &amp",
+                "a &amp; b &lt;&gt;\u{200E}\u{200F}&nbsp;&amp;bogus; &amp;amp"
+            ),
+            (
+                "<c.x.y>1<b>2</b></c><v \n Ann   &amp; Lee >3</v><lang en-US>4</lang>",
+                "<span class=\"x y\">1<b>2</b></span><span title=\"Ann &amp; Lee\">3</span><span lang=\"en-US\">4</span>"
+            ),
+            // Unterminated elements close at the end, `rt` needs a `ruby` parent and `</ruby>`
+            // also closes an open `rt`.
+            ("<rt>x</rt><i>y", "x<i>y</i>"),
+            ("<ruby>a<rt>b</ruby>c", "<ruby>a<rt>b</rt></ruby>c"),
+            // Unknown tags and unmatched end tags are dropped; after the first character of a
+            // name, `/` and digits belong to the name.
+            ("<u>a</b></q>b<q>c<h1>d<b/>e", "<u>abcde</u>"),
+            ("<b>a<b/>c</b>d", "<b>ac</b>d"),
+            ("<5:00.000>d", "d"),
+            (
+                "<00:01.500><1:02:03.004><001:02:03.004>",
+                "<?timestamp 00:00:01.500?><?timestamp 01:02:03.004?><?timestamp 01:02:03.004?>"
+            ),
+        ]
+        let page = Page(
+            html: """
+                <script>
+                const cases = \(try String(decoding: JSONSerialization.data(withJSONObject: cases.map { [$0.input, $0.html] }), as: UTF8.self));
+                const host = document.createElement("div");
+                const failures = [];
+                for (const [input, expected] of cases) {
+                  host.replaceChildren(new VTTCue(0, 1, input).getCueAsHTML());
+                  if (host.innerHTML !== expected) failures.push(input + " => " + host.innerHTML);
+                }
+                // Nesting depth is not limited.
+                const depth = 10000;
+                let node = new VTTCue(0, 1, "<b>".repeat(depth) + "x").getCueAsHTML();
+                let levels = 0;
+                while (node.firstChild && node.firstChild.nodeType === Node.ELEMENT_NODE) {
+                  node = node.firstChild;
+                  levels++;
+                }
+                if (levels !== depth || node.textContent !== "x") failures.push("depth " + levels);
+                document.title = failures.join("\\n") || "ok";
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.title == "ok")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func getCueAsHTMLReturnsAFragmentOfTheCueTextTree() async throws {
+        let page = Page(
+            html: """
+                <script>
+                const cue = new VTTCue(0, 1,
+                  "<c.a.b>x</c><v Bob  Smith>hi &amp; &lt;<i>t</i></v><lang en>l</lang>" +
+                  "<ruby>r<rt>t</rt></ruby><00:01.500>z<unknown>u</unknown>");
+                const fragment = cue.getCueAsHTML();
+                const timestamp = fragment.childNodes[4];
+                const host = document.createElement("div");
+                host.appendChild(fragment);
+                document.title = [
+                  host.innerHTML,
+                  timestamp.nodeType === Node.PROCESSING_INSTRUCTION_NODE,
+                  timestamp.target, timestamp.data,
+                  host.firstChild.ownerDocument === document
+                ].join("|");
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(
+            page.title
+                == "<span class=\"a b\">x</span><span title=\"Bob Smith\">hi &amp; &lt;<i>t</i></span>"
+                + "<span lang=\"en\">l</span><ruby>r<rt>t</rt></ruby><?timestamp 00:00:01.500?>zu|true|timestamp|00:00:01.500|true"
+        )
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func vttRegionInterfaceValidatesPropertiesAndAssociatesWithVTTCue() async throws {
+        let page = Page(
+            html: """
+                <script>
+                function expectErr(name, run) {
+                  try { run(); return false; } catch (e) { return e.name === name; }
+                }
+
+                const r = new VTTRegion();
+                const defaults = [
+                  r instanceof VTTRegion,
+                  Object.prototype.toString.call(r) === "[object VTTRegion]",
+                  r.id === "",
+                  r.width === 100,
+                  r.lines === 3,
+                  r.regionAnchorX === 0,
+                  r.regionAnchorY === 100,
+                  r.viewportAnchorX === 0,
+                  r.viewportAnchorY === 100,
+                  r.scroll === "",
+                ];
+
+                r.id = "lower-third";
+                r.width = 45.5;
+                r.lines = 5.9;
+                r.regionAnchorX = 10;
+                r.regionAnchorY = 90;
+                r.viewportAnchorX = 25;
+                r.viewportAnchorY = 80;
+                r.scroll = "up";
+                r.scroll = "invalid"; // Web IDL enum setter ignores invalid values
+
+                const mutated = [
+                  r.id === "lower-third",
+                  r.width === 45.5,
+                  r.lines === 5,
+                  r.regionAnchorX === 10,
+                  r.regionAnchorY === 90,
+                  r.viewportAnchorX === 25,
+                  r.viewportAnchorY === 80,
+                  r.scroll === "up",
+                ];
+
+                r.scroll = "";
+                const scrollReset = r.scroll === "";
+
+                const validation = [
+                  expectErr("TypeError", () => VTTRegion()),
+                  expectErr("IndexSizeError", () => { r.width = -0.1; }),
+                  expectErr("IndexSizeError", () => { r.width = 100.1; }),
+                  expectErr("TypeError", () => { r.width = NaN; }),
+                  expectErr("TypeError", () => { r.width = Infinity; }),
+                  expectErr("IndexSizeError", () => { r.regionAnchorX = -1; }),
+                  expectErr("IndexSizeError", () => { r.regionAnchorY = 101; }),
+                  expectErr("IndexSizeError", () => { r.viewportAnchorX = -5; }),
+                  expectErr("IndexSizeError", () => { r.viewportAnchorY = 120; }),
+                  expectErr("TypeError", () => { r.viewportAnchorX = -Infinity; }),
+                  expectErr("TypeError", () => Object.getOwnPropertyDescriptor(VTTRegion.prototype, "width").get.call({})),
+                ];
+
+                const cue = new VTTCue(0, 2, "Hi");
+                const initialNull = cue.region === null;
+                cue.region = r;
+                const assigned = cue.region === r;
+                cue.region = null;
+                const clearedNull = cue.region === null;
+                cue.region = r;
+                cue.region = undefined;
+                const clearedUndefined = cue.region === null;
+                const invalidCueRegion = [
+                  expectErr("TypeError", () => { cue.region = {}; }),
+                  expectErr("TypeError", () => { cue.region = "lower-third"; }),
+                  expectErr("TypeError", () => { cue.region = 42; }),
+                ];
+
+                document.title = [
+                  ...defaults,
+                  ...mutated,
+                  scrollReset,
+                  ...validation,
+                  initialNull,
+                  assigned,
+                  clearedNull,
+                  clearedUndefined,
+                  ...invalidCueRegion,
+                ].every(Boolean) ? "ok" : "fail";
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func webVTTParserParsesRegionBlocksAndAssociatesCuesOnTrackLoad() async throws {
+        let vtt = """
+            WEBVTT
+
+            REGION
+            id:main
+            width:50% lines:2
+            regionanchor:10%,90%
+            viewportanchor:15%,85%
+            scroll:up
+
+            REGION
+            id:main
+            width:40%
+            lines:4
+            regionanchor:0%,100%
+            viewportanchor:10%,90%
+            scroll:up
+
+            REGION
+            width:25%
+
+            REGION
+            id:bad
+            width:120%
+            lines:abc
+            regionanchor:10%,200%
+            viewportanchor:-5%,50%
+            scroll:down
+
+            00:00.000 --> 00:02.000 region:main
+            First in main
+
+            00:02.000 --> 00:04.000 region:main
+            Second in main
+
+            00:04.000 --> 00:06.000 region:main line:10%
+            Dropped by line
+
+            00:06.000 --> 00:08.000 region:bad
+            Defaults preserved
+
+            REGION
+            id:late
+            width:60%
+
+            00:08.000 --> 00:10.000 region:late
+            Late region ignored
+            """
+        let doc = WebVTTParser.parseDocument(vtt)
+        #expect(doc.regions.count == 2)
+        #expect(doc.regions[0].id == "main")
+        #expect(doc.regions[0].width == 40)
+        #expect(doc.regions[0].lines == 4)
+        #expect(doc.regions[0].regionAnchorX == 0)
+        #expect(doc.regions[0].regionAnchorY == 100)
+        #expect(doc.regions[0].viewportAnchorX == 10)
+        #expect(doc.regions[0].viewportAnchorY == 90)
+        #expect(doc.regions[0].scroll == .up)
+        #expect(doc.regions[1].id == "bad")
+        #expect(doc.regions[1].width == 100)
+        #expect(doc.regions[1].lines == 3)
+        #expect(doc.regions[1].scroll == .none)
+        #expect(doc.cues.count == 5)
+        #expect(doc.cues[0].regionIndex == 0)
+        #expect(doc.cues[1].regionIndex == 0)
+        #expect(doc.cues[2].regionIndex == nil)
+        #expect(doc.cues[3].regionIndex == 1)
+        #expect(doc.cues[4].regionIndex == nil)
+
+        let encoded = Data(vtt.utf8).base64EncodedString()
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <video id="v">
+                  <track id="t" kind="captions" default src="data:text/vtt;base64,\(encoded)">
+                </video>
+                <script>
+                const t = document.getElementById("t");
+                t.addEventListener("load", () => {
+                  const cues = t.track.cues;
+                  const r0 = cues[0].region;
+                  const r1 = cues[1].region;
+                  const r3 = cues[3].region;
+                  document.title = [
+                    cues.length === 5,
+                    r0 instanceof VTTRegion,
+                    r0 === r1,
+                    r0.id === "main",
+                    r0.width === 40,
+                    r0.lines === 4,
+                    r0.regionAnchorX === 0 && r0.regionAnchorY === 100,
+                    r0.viewportAnchorX === 10 && r0.viewportAnchorY === 90,
+                    r0.scroll === "up",
+                    cues[2].region === null,
+                    r3 instanceof VTTRegion && r3.id === "bad" && r3.width === 100 && r3.lines === 3 && r3.scroll === "",
+                    cues[4].region === null,
+                  ].every(Boolean) ? "ok" : "fail";
+                });
+                </script>
+                """,
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        for _ in 0..<20 {
+            if page.title == "ok" || page.title == "fail" { break }
+            _ = try await page.runDueTask(session: session)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
 }

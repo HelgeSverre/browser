@@ -128,8 +128,7 @@ extension ScriptBridge {
         usesLayout: Bool
     ) -> String {
         let needsContainer =
-            style[property].map(isContainerRelative)
-            ?? style.properties.values.contains(where: isContainerRelative)
+            style[property].map(isContainerRelative) ?? style.hasContainerRelativeValue
         let containers =
             needsContainer
             ? (clientGeometry?.containerSnapshots(for: node, pseudoElement: pseudo) ?? [])

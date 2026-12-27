@@ -126,6 +126,74 @@ struct ScriptWebAudioTests {
         #expect(title == "128|true|1|closed|true|ended|true|InvalidStateError|true|true")
     }
 
+    @Test func offlineAudioContextSuspendAndResumeMutatesGraphMidRender() async throws {
+        let title = try await run(
+            """
+            const rate = 48000;
+            const context = new OfflineAudioContext(1, 512, rate);
+            const source = new ConstantSourceNode(context, { offset: 1 });
+            const gain = context.createGain();
+            gain.gain.value = 1;
+            source.connect(gain).connect(context.destination);
+            source.start();
+
+            // Invalid/out-of-range/duplicate suspend calls reject properly.
+            const resumeBeforeStart = await context.resume().catch(e => e.name);
+            const neg = await context.suspend(-0.1).catch(e => e.name);
+            const tooLate = await context.suspend(512 / rate).catch(e => e.name);
+            const nanErr = await context.suspend(NaN).catch(e => e.name);
+            const infErr = await context.suspend(Infinity).catch(e => e.name);
+
+            const s0 = context.suspend(0);
+            const s1 = context.suspend(128 / rate);
+            // 129/rate floors to the same quantum (128) as 128/rate.
+            const dupQuantum = await context.suspend(129 / rate).catch(e => e.name);
+
+            const log = [];
+            s0.then(() => {
+              log.push('s0:' + context.state + ':' + (context.currentTime === 0));
+              gain.gain.value = 0.5;
+              return context.resume();
+            });
+            s1.then(async () => {
+              log.push('s1:' + context.state + ':' + (context.currentTime === 128 / rate));
+              const past = await context.suspend(128 / rate).catch(e => e.name);
+              log.push('past:' + past);
+              // Schedule a second suspend at quantum 256 while paused at 128.
+              context.suspend(256 / rate).then(() => {
+                log.push('s2:' + (context.currentTime === 256 / rate));
+                gain.gain.value = 0.125;
+                return context.resume();
+              });
+              gain.gain.value = 0.25;
+              await context.resume();
+            });
+
+            const buffer = await context.startRendering();
+            const data = buffer.getChannelData(0);
+            const q0 = data.slice(0, 128).every(v => v === 0.5);
+            const q1 = data.slice(128, 256).every(v => v === 0.25);
+            const q2 = data.slice(256, 512).every(v => v === 0.125);
+            const afterClosedSuspend = await context.suspend(128 / rate).catch(e => e.name);
+            const afterClosedResume = await context.resume().catch(e => e.name);
+
+            document.title = [
+              resumeBeforeStart, neg, tooLate, nanErr, infErr, dupQuantum,
+              log.join(','), q0, q1, q2, context.state, afterClosedSuspend, afterClosedResume,
+            ].join('|');
+            """
+        )
+        #expect(
+            title
+                == [
+                    "InvalidStateError", "InvalidStateError", "InvalidStateError",
+                    "TypeError", "TypeError", "InvalidStateError",
+                    "s0:suspended:true,s1:suspended:true,past:InvalidStateError,s2:true",
+                    "true", "true", "true", "closed", "InvalidStateError", "InvalidStateError",
+                ].joined(separator: "|")
+        )
+    }
+
     @Test func mergerPlacesEachInputInItsOwnChannel() async throws {
         let title = try await run(
             """
@@ -725,6 +793,80 @@ struct ScriptWebAudioTests {
     private static let silence = try! RTCPCMFrame(samples: [0], sampleRate: 48_000, channelCount: 1)
 
     /// Runs an async script body and returns the title it leaves behind.
+    /// A canonical RIFF/WAVE file with 16-bit PCM samples.
+    private static func wave(channels: [[Int16]], sampleRate: Int) -> Data {
+        var data = Data()
+        func append<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+        }
+        let count = channels.count
+        let frames = channels.first?.count ?? 0
+        data.append(contentsOf: Array("RIFF".utf8))
+        append(UInt32(36 + frames * count * 2))
+        data.append(contentsOf: Array("WAVEfmt ".utf8))
+        append(UInt32(16))
+        append(UInt16(1))
+        append(UInt16(count))
+        append(UInt32(sampleRate))
+        append(UInt32(sampleRate * count * 2))
+        append(UInt16(count * 2))
+        append(UInt16(16))
+        data.append(contentsOf: Array("data".utf8))
+        append(UInt32(frames * count * 2))
+        for frame in 0..<frames { for channel in channels { append(channel[frame]) } }
+        return data
+    }
+
+    @Test func decodeAudioDataDecodesTransfersAndReportsFailures() async throws {
+        let left = (0..<100).map { Int16(($0 - 50) * 300) }
+        let right = left.map { -$0 }
+        let stereo = Self.wave(channels: [left, right], sampleRate: 8000).base64EncodedString()
+        let title = try await run(
+            """
+            const bytes = Uint8Array.from(atob("\(stereo)"), c => c.charCodeAt(0));
+            const bytesAgain = bytes.slice();
+            const context = new OfflineAudioContext(1, 128, 8000);
+            const log = [];
+            let synchronous = true;
+            const input = bytes.buffer;
+            let viaCallback;
+            const pending = context.decodeAudioData(input, buffer => {
+              viaCallback = buffer;
+              log.push("success:" + !synchronous);
+            });
+            synchronous = false;
+            const decoded = await pending;
+            const left = decoded.getChannelData(0), right = decoded.getChannelData(1);
+            const exact = left.every((v, i) => Math.abs(v - (i - 50) * 300 / 32768) < 1e-6) &&
+              right.every((v, i) => Math.abs(v + (i - 50) * 300 / 32768) < 1e-6);
+            log.push(decoded instanceof AudioBuffer, decoded === viaCallback, decoded.length,
+                     decoded.numberOfChannels, decoded.sampleRate, exact, input.byteLength, input.detached);
+            log.push(await context.decodeAudioData(input).catch(e => e.name + ":" + (e instanceof DOMException)));
+
+            // The result takes the sample rate of the context.
+            const fast = await new OfflineAudioContext(1, 128, 16000).decodeAudioData(bytesAgain.buffer);
+            log.push(fast.sampleRate, Math.abs(fast.length - 200) <= 4);
+
+            let failure;
+            log.push(await context.decodeAudioData(new Uint8Array([1, 2, 3, 4]).buffer, undefined,
+              error => { failure = error; }).catch(e => e.name));
+            log.push(failure && failure.name, await context.decodeAudioData(new ArrayBuffer(0)).catch(e => e.name));
+            log.push(await context.decodeAudioData({ detached: true }).catch(e => e.name));
+            log.push(await context.decodeAudioData(5).catch(e => e.name));
+            log.push(await context.decodeAudioData(new ArrayBuffer(8), 5).catch(e => e.name));
+            document.title = log.join("|");
+            """
+        )
+        #expect(
+            title
+                == [
+                    "success:true", "true", "true", "100", "2", "8000", "true", "0", "true",
+                    "DataCloneError:true", "16000", "true", "EncodingError", "EncodingError",
+                    "EncodingError", "TypeError", "TypeError", "TypeError",
+                ].joined(separator: "|")
+        )
+    }
+
     func run(
         _ script: String,
         url: String = "https://audio.example.test/"
@@ -985,6 +1127,492 @@ struct ScriptWebAudioTests {
         #expect(smallerSource.handlerCount == 0)
         #expect(largerSource.handlerCount == 0)
     }
+
+    @Test func periodicWaveValidatesInputsAndSynthesizesNormalizedAndUnnormalizedWaveforms() async throws {
+        let title = try await run(
+            """
+            function errName(fn) {
+              try { fn(); return "none"; } catch (e) { return e.name; }
+            }
+
+            // 1. Validation & constructor/factory edge cases.
+            const sampleRate = 48000;
+            const probe = new OfflineAudioContext(1, 128, sampleRate);
+            const validation = [
+              typeof PeriodicWave === "function",
+              PeriodicWave.length === 1,
+              BaseAudioContext.prototype.createPeriodicWave.length === 2,
+              OscillatorNode.prototype.setPeriodicWave.length === 1,
+              new PeriodicWave(probe) instanceof PeriodicWave,
+              probe.createPeriodicWave([0, 1], [0, 0]) instanceof PeriodicWave,
+              errName(() => PeriodicWave(probe)) === "TypeError",
+              errName(() => new PeriodicWave({})) === "TypeError",
+              errName(() => new PeriodicWave(probe, { real: [0] })) === "IndexSizeError",
+              errName(() => new PeriodicWave(probe, { imag: [0] })) === "IndexSizeError",
+              errName(() => new PeriodicWave(probe, { real: [0, 1], imag: [0, 1, 2] })) === "IndexSizeError",
+              errName(() => probe.createPeriodicWave([0], [0])) === "IndexSizeError",
+              errName(() => probe.createPeriodicWave([0, 1], [0, 1, 2])) === "IndexSizeError",
+              errName(() => probe.createPeriodicWave([0, NaN], [0, 0])) === "TypeError",
+              errName(() => new OscillatorNode(probe, { type: "custom" })) === "InvalidStateError",
+              errName(() => new OscillatorNode(probe, { periodicWave: null })) === "TypeError",
+              errName(() => new OscillatorNode(probe, { periodicWave: {} })) === "TypeError",
+              errName(() => probe.createOscillator().setPeriodicWave({})) === "TypeError",
+            ];
+
+            // 2. Cosine wave with DC offset ignored + normalization vs disableNormalization.
+            async function renderWave(wave, frequency, useConstructorOption) {
+              const ctx = new OfflineAudioContext(1, 128, sampleRate);
+              const osc = useConstructorOption
+                ? new OscillatorNode(ctx, { type: "square", frequency, periodicWave: wave })
+                : (() => {
+                    const o = ctx.createOscillator();
+                    o.frequency.value = frequency;
+                    o.setPeriodicWave(wave);
+                    return o;
+                  })();
+              const typeBefore = osc.type;
+              const setCustomErr = errName(() => { osc.type = "custom"; });
+              osc.connect(ctx.destination);
+              osc.start(0);
+              const buf = await ctx.startRendering();
+              return { samples: buf.getChannelData(0), typeBefore, setCustomErr };
+            }
+
+            // f = 1500 Hz at 48000 Hz => exact 32 samples per cycle.
+            const f = 1500;
+            // Normalized: real = [5, 2], imag = [9, 0] -> DC ignored, normalized peak = 1 => cos(2*pi*k/32).
+            const normWave = probe.createPeriodicWave(new Float32Array([5, 2]), new Float32Array([9, 0]));
+            const norm = await renderWave(normWave, f, false);
+
+            // Unnormalized: disableNormalization: true => 2 * cos(2*pi*k/32).
+            const unnormWave = new PeriodicWave(probe, { real: [5, 2], disableNormalization: true });
+            const unnorm = await renderWave(unnormWave, f, true);
+
+            // Default PeriodicWave (no real/imag) => sin(2*pi*k/32).
+            const defaultWave = new PeriodicWave(probe);
+            const defSin = await renderWave(defaultWave, f, false);
+
+            // Band-limiting: only 2nd harmonic at f = 15000 Hz => 30000 Hz > Nyquist (24000 Hz) => silent.
+            const highHarmonicWave = probe.createPeriodicWave([0, 0, 1], [0, 0, 0]);
+            const bandLimited = await renderWave(highHarmonicWave, 15000, false);
+
+            // Switching from custom back to built-in updates type.
+            const oscSwitch = new OscillatorNode(probe, { periodicWave: normWave });
+            const switchChecks = [oscSwitch.type === "custom"];
+            oscSwitch.type = "triangle";
+            switchChecks.push(oscSwitch.type === "triangle");
+
+            function maxDiff(samples, expectedFn) {
+              let worst = 0;
+              for (let k = 0; k < samples.length; k++) {
+                const d = Math.abs(samples[k] - expectedFn(k));
+                if (d > worst) worst = d;
+              }
+              return worst;
+            }
+
+            const normErr = maxDiff(norm.samples, k => Math.cos(2 * Math.PI * k / 32));
+            const unnormErr = maxDiff(unnorm.samples, k => 2 * Math.cos(2 * Math.PI * k / 32));
+            const defSinErr = maxDiff(defSin.samples, k => Math.sin(2 * Math.PI * k / 32));
+            const bandLimitedMax = maxDiff(bandLimited.samples, () => 0);
+
+            document.title = [
+              validation.every(Boolean),
+              norm.typeBefore === "custom",
+              norm.setCustomErr === "InvalidStateError",
+              unnorm.typeBefore === "custom",
+              normErr < 1e-3,
+              unnormErr < 2e-3,
+              defSinErr < 1e-3,
+              bandLimitedMax === 0,
+              switchChecks.every(Boolean),
+            ].every(Boolean) ? "ok" : JSON.stringify({
+              validation,
+              normType: norm.typeBefore,
+              setCustomErr: norm.setCustomErr,
+              unnormType: unnorm.typeBefore,
+              normErr,
+              unnormErr,
+              defSinErr,
+              bandLimitedMax,
+              switchChecks,
+            });
+            """
+        )
+        #expect(title == "ok")
+    }
+
+    @Test func latencyHintBaseLatencyOutputLatencyAndValidation() async throws {
+        let title = try await run(
+            """
+            function errName(fn) {
+              try { fn(); return "none"; } catch (e) { return e.name; }
+            }
+
+            const defCtx = new AudioContext();
+            const interactive = new AudioContext({ latencyHint: "interactive" });
+            const balanced = new AudioContext({ latencyHint: "balanced" });
+            const playback = new AudioContext({ latencyHint: "playback" });
+            const zero = new AudioContext({ latencyHint: 0 });
+            const negZero = new AudioContext({ latencyHint: -0 });
+            const custom = new AudioContext({ latencyHint: 0.02, sampleRate: 48000 });
+            const huge = new AudioContext({ latencyHint: 100 });
+            const fromToString = new AudioContext({ latencyHint: { toString() { return "balanced"; } } });
+            const customRate = new AudioContext({ latencyHint: "interactive", sampleRate: 24000 });
+            const offline = new OfflineAudioContext(1, 128, 48000);
+
+            const getter = name => Object.getOwnPropertyDescriptor(AudioContext.prototype, name).get;
+            const errors = [
+              errName(() => new AudioContext({ latencyHint: -0.01 })),
+              errName(() => new AudioContext({ latencyHint: -1 })),
+              errName(() => new AudioContext({ latencyHint: NaN })),
+              errName(() => new AudioContext({ latencyHint: Infinity })),
+              errName(() => new AudioContext({ latencyHint: -Infinity })),
+              errName(() => new AudioContext({ latencyHint: "fast" })),
+              errName(() => new AudioContext({ latencyHint: "" })),
+              errName(() => new AudioContext({ latencyHint: "0.05" })),
+              errName(() => new AudioContext({ latencyHint: null })),
+              errName(() => new AudioContext({ latencyHint: {} })),
+              errName(() => getter("baseLatency").call(offline)),
+              errName(() => getter("outputLatency").call(offline)),
+              errName(() => AudioContext.prototype.getOutputTimestamp.call(offline)),
+              errName(() => AudioContext.prototype.getOutputTimestamp.call({})),
+            ];
+
+            // Unstarted context returns zeroed output timestamp.
+            const initialTs = defCtx.getOutputTimestamp();
+            const secondTs = defCtx.getOutputTimestamp();
+
+            const checks = [
+              typeof defCtx.baseLatency === "number" && Number.isFinite(defCtx.baseLatency),
+              typeof defCtx.outputLatency === "number" && defCtx.outputLatency >= 0,
+              defCtx.baseLatency === interactive.baseLatency,
+              zero.baseLatency > 0 && zero.baseLatency === negZero.baseLatency,
+              zero.baseLatency <= interactive.baseLatency,
+              interactive.baseLatency < balanced.baseLatency,
+              balanced.baseLatency < playback.baseLatency,
+              playback.baseLatency < huge.baseLatency,
+              Math.abs(custom.baseLatency - 1024 / 48000) < 1e-12,
+              fromToString.baseLatency === balanced.baseLatency,
+              Math.abs(customRate.baseLatency - interactive.baseLatency * 2) < 1e-12,
+              typeof offline.baseLatency === "undefined",
+              typeof offline.outputLatency === "undefined",
+              typeof offline.getOutputTimestamp === "undefined",
+              AudioContext.prototype.getOutputTimestamp.length === 0,
+              initialTs !== secondTs,
+              initialTs.contextTime === 0 && initialTs.performanceTime === 0,
+              Object.keys(initialTs).sort().join(",") === "contextTime,performanceTime",
+            ];
+
+            await Promise.all([
+              defCtx, interactive, balanced, playback, zero, negZero, custom, huge, fromToString, customRate,
+            ].map(c => c.close()));
+
+            document.title = [checks.every(Boolean), ...errors].join("|");
+            """
+        )
+        #expect(
+            title
+                == [
+                    "true",
+                    "RangeError", "RangeError",
+                    "TypeError", "TypeError", "TypeError",
+                    "TypeError", "TypeError", "TypeError", "TypeError", "TypeError",
+                    "TypeError", "TypeError", "TypeError", "TypeError",
+                ].joined(separator: "|")
+        )
+    }
+
+    @Test func outputTimestampTracksRunningSuspendsAndResetsOnClose() async throws {
+        let page = livePage(
+            """
+            context = new AudioContext();
+            const beforeRun = context.getOutputTimestamp();
+            unlock = async () => {
+              const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+              await context.resume();
+              await wait(25);
+              const t1 = context.getOutputTimestamp();
+              const perf1 = performance.now();
+              const cur1 = context.currentTime;
+              await wait(25);
+              const t2 = context.getOutputTimestamp();
+              await context.suspend();
+              const paused1 = context.getOutputTimestamp();
+              await wait(25);
+              const paused2 = context.getOutputTimestamp();
+              await context.resume();
+              await wait(25);
+              const resumed = context.getOutputTimestamp();
+              await context.close();
+              const afterClose = context.getOutputTimestamp();
+
+              document.title = [
+                beforeRun.contextTime === 0 && beforeRun.performanceTime === 0,
+                t1.contextTime > 0 && t1.contextTime <= cur1 + 1e-9,
+                t1.performanceTime >= 0 && t1.performanceTime <= perf1 + 1,
+                t2.contextTime > t1.contextTime,
+                t2.performanceTime >= t1.performanceTime,
+                paused1.contextTime >= t2.contextTime,
+                paused2.contextTime === paused1.contextTime && paused2.performanceTime === paused1.performanceTime,
+                resumed.contextTime > paused2.contextTime,
+                afterClose.contextTime === 0 && afterClose.performanceTime === 0,
+              ].join("|");
+            };
+            """
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await click(page, session: session)
+        try await finishTasks(of: page, session: session) { page.title.contains("|") }
+        #expect(page.title == "true|true|true|true|true|true|true|true|true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func audioContextSinkIdAndAudioSinkInfoOptionsAndValidation() async throws {
+        let title = try await run(
+            """
+            function errName(fn) {
+              try { fn(); return "none"; } catch (e) { return e.name; }
+            }
+
+            const defaultCtx = new AudioContext();
+            const explicitEmpty = new AudioContext({ sinkId: "" });
+            const silentCtx = new AudioContext({ sinkId: { type: "none" } });
+            const offline = new OfflineAudioContext(1, 128, 48000);
+
+            // Silent sink allows starting without user activation.
+            await silentCtx.resume();
+            const sinkInfo1 = silentCtx.sinkId;
+            const sinkInfo2 = silentCtx.sinkId;
+
+            const getter = name => Object.getOwnPropertyDescriptor(AudioContext.prototype, name).get;
+            const sinkTypeGetter = Object.getOwnPropertyDescriptor(AudioSinkInfo.prototype, "type").get;
+
+            const syncErrors = [
+              errName(() => new AudioSinkInfo()),
+              errName(() => sinkTypeGetter.call({})),
+              errName(() => new AudioContext({ sinkId: null })),
+              errName(() => new AudioContext({ sinkId: {} })),
+              errName(() => new AudioContext({ sinkId: { type: "speaker" } })),
+              errName(() => new AudioContext({ sinkId: "missing-device" })),
+              errName(() => getter("sinkId").call(offline)),
+              errName(() => getter("onsinkchange").call(offline)),
+            ];
+
+            const asyncErrors = [
+              await defaultCtx.setSinkId().catch(e => e.name),
+              await defaultCtx.setSinkId(null).catch(e => e.name),
+              await defaultCtx.setSinkId(undefined).catch(e => e.name),
+              await defaultCtx.setSinkId({}).catch(e => e.name),
+              await defaultCtx.setSinkId({ type: "bad" }).catch(e => e.name),
+              await defaultCtx.setSinkId("missing-device").catch(e => e.name),
+              await AudioContext.prototype.setSinkId.call(offline, "").catch(e => e.name),
+            ];
+
+            await defaultCtx.close();
+            const closedErr = await defaultCtx.setSinkId({ type: "none" }).catch(e => e.name);
+            await explicitEmpty.close();
+            await silentCtx.close();
+
+            const checks = [
+              defaultCtx.sinkId === "",
+              explicitEmpty.sinkId === "",
+              sinkInfo1 instanceof AudioSinkInfo,
+              sinkInfo1.type === "none",
+              sinkInfo1 === sinkInfo2,
+              silentCtx.state === "closed",
+              typeof offline.sinkId === "undefined",
+              typeof offline.setSinkId === "undefined",
+              typeof offline.onsinkchange === "undefined",
+              AudioContext.prototype.setSinkId.length === 1,
+            ];
+
+            document.title = [checks.every(Boolean), ...syncErrors, ...asyncErrors, closedErr].join("|");
+            """
+        )
+        #expect(
+            title
+                == [
+                    "true",
+                    "TypeError", "TypeError", "TypeError", "TypeError", "TypeError",
+                    "NotFoundError", "TypeError", "TypeError",
+                    "TypeError", "TypeError", "TypeError", "TypeError", "TypeError",
+                    "NotFoundError", "TypeError",
+                    "InvalidStateError",
+                ].joined(separator: "|")
+        )
+    }
+
+    @Test func audioContextSetSinkIdRoutesDevicesFiresSinkchangeAndHonorsPolicy() async throws {
+        let provider = TestAudioOutputProvider()
+        let page = Page(
+            html: """
+                <script>
+                (async () => {
+                  const events = [];
+                  const ctx = new AudioContext({ sinkId: "opaque-output" });
+                  const initialSink = ctx.sinkId;
+                  ctx.onsinkchange = () => {
+                    const current = ctx.sinkId;
+                    events.push("on:" + (typeof current === "string" ? current : current.type));
+                  };
+                  ctx.addEventListener("sinkchange", () => events.push("ev"));
+
+                  // Re-selecting the same device is a no-op with no sinkchange event.
+                  await ctx.setSinkId("opaque-output");
+                  const afterSame = events.length;
+
+                  await ctx.setSinkId({ type: "none" });
+                  const isSilent = ctx.sinkId instanceof AudioSinkInfo && ctx.sinkId.type === "none";
+                  await ctx.setSinkId({ type: "none" });
+                  const afterSameSilent = events.length;
+
+                  await ctx.setSinkId("");
+                  const backToDefault = ctx.sinkId === "";
+
+                  const missingErr = await ctx.setSinkId("unknown").catch(e => e.name);
+                  const unchangedAfterErr = ctx.sinkId === "";
+
+                  await ctx.setSinkId("opaque-output");
+                  const finalSink = ctx.sinkId;
+                  await ctx.close();
+
+                  document.title = [
+                    initialSink,
+                    afterSame,
+                    isSilent,
+                    afterSameSilent,
+                    backToDefault,
+                    missingErr,
+                    unchangedAfterErr,
+                    finalSink,
+                    events.join(","),
+                  ].join("|");
+                })().catch(error => { document.title = String(error); });
+                </script>
+                """,
+            url: URL(string: "https://audio.example.test/")!
+        )
+        page.mediaCapture = provider
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        try await finishTasks(of: page, session: session)
+        #expect(
+            page.title
+                == "opaque-output|0|true|2|true|NotFoundError|true|opaque-output|on:none,ev,on:,ev,on:opaque-output,ev"
+        )
+        #expect(provider.routedDeviceIDs == ["opaque-output", "opaque-output", "opaque-output"])
+        #expect(page.diagnostics.isEmpty)
+
+        // Permissions-Policy: speaker-selection=() blocks device IDs but allows "" and { type: "none" }.
+        let blockedURL = URL(string: "https://audio.example.test/")!
+        let blockedPage = Page(
+            html: """
+                <script>
+                (async () => {
+                  let ctorErr = "none";
+                  try {
+                    new AudioContext({ sinkId: "opaque-output" });
+                  } catch (e) {
+                    ctorErr = e.name;
+                  }
+                  const ctx = new AudioContext();
+                  const setDeviceErr = await ctx.setSinkId("opaque-output").catch(e => e.name);
+                  await ctx.setSinkId({ type: "none" });
+                  const silentOk = ctx.sinkId instanceof AudioSinkInfo && ctx.sinkId.type === "none";
+                  await ctx.setSinkId("");
+                  const defaultOk = ctx.sinkId === "";
+                  await ctx.close();
+                  document.title = [ctorErr, setDeviceErr, silentOk, defaultOk].join("|");
+                })().catch(error => { document.title = String(error); });
+                </script>
+                """,
+            url: blockedURL
+        )
+        blockedPage.mediaCapture = provider
+        defer { blockedPage.close() }
+        try await blockedPage.prepare(
+            response: Response(
+                data: Data(),
+                url: blockedURL,
+                status: 200,
+                mimeType: "text/html",
+                headers: ["Permissions-Policy": ["speaker-selection=()"]]
+            ),
+            hintContainer: ClientHintPolicy(url: blockedURL, permissionsPolicy: [])
+                .container(allow: nil, src: blockedURL),
+            session: session,
+            viewport: nil,
+            screen: nil,
+            network: DocumentNetwork(navigation: nil),
+            timeOrigin: .now
+        )
+        try await finishTasks(of: blockedPage, session: session)
+        #expect(blockedPage.title == "NotAllowedError|NotAllowedError|true|true")
+        #expect(blockedPage.diagnostics.isEmpty)
+    }
+}
+
+private final class TestAudioOutputProvider: @unchecked Sendable, ScriptMediaCaptureProvider,
+    ScriptAudioOutputProvider
+{
+    let selected = ScriptAudioOutputDevice(
+        deviceID: "opaque-output",
+        groupID: "opaque-group",
+        label: "Test output",
+        routingID: "native-route"
+    )
+    private(set) var routedDeviceIDs: [String] = []
+
+    func permissionState(for kind: ScriptMediaCaptureKind, requester: ScriptMediaRequester) -> String {
+        "prompt"
+    }
+
+    func devices(for kinds: Set<ScriptMediaCaptureKind>, requester: ScriptMediaRequester) throws
+        -> [ScriptMediaDevice]
+    {
+        []
+    }
+
+    func requestPermission(
+        for kinds: Set<ScriptMediaCaptureKind>,
+        requester: ScriptMediaRequester,
+        completion: @escaping (Bool) -> Void
+    ) {
+        completion(false)
+    }
+
+    func startCapture(
+        for kinds: Set<ScriptMediaCaptureKind>,
+        requester: ScriptMediaRequester,
+        selections: [ScriptMediaCaptureKind: ScriptCaptureSelection]
+    ) throws -> [(
+        kind: ScriptMediaCaptureKind, deviceID: String, label: String,
+        source: (any ScriptMediaCaptureSource)?
+    )] {
+        []
+    }
+
+    func audioOutputs(for requester: ScriptMediaRequester) -> [ScriptAudioOutputDevice] { [selected] }
+
+    func requestAudioOutput(
+        for requester: ScriptMediaRequester,
+        requestedDeviceID: String?,
+        completion: @escaping @Sendable (Result<ScriptAudioOutputDevice, any Error>) -> Void
+    ) {
+        completion(.success(selected))
+    }
+
+    func routeAudioOutput(deviceID: String, requester: ScriptMediaRequester) throws -> String {
+        guard deviceID == selected.deviceID else { throw ScriptAudioOutputError.notFound }
+        routedDeviceIDs.append(deviceID)
+        return selected.routingID
+    }
+
+    func revokeAudioOutputs(for requester: ScriptMediaRequester) {}
 }
 
 private final class TestAudioFrameSource: ScriptMediaRawFrameSource, @unchecked Sendable {

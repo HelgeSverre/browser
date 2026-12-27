@@ -260,11 +260,19 @@ struct SVGBounds {
         func number(_ name: String, _ axis: SVGAxis) -> Double? {
             element[name].flatMap { lengths.value($0, axis) }
         }
-        let frame = CGRect(
-            x: number("x", .horizontal) ?? 0,
-            y: number("y", .vertical) ?? 0,
+        let size = CGSize(
             width: max(0, shown?.width ?? number("width", .horizontal) ?? outer.width),
             height: max(0, shown?.height ?? number("height", .vertical) ?? outer.height)
+        )
+        let refOffset =
+            element.tag == "symbol"
+            ? symbolReferenceOffset(of: element, in: size, style: style)
+            : .zero
+        let frame = CGRect(
+            x: (number("x", .horizontal) ?? 0) - refOffset.x,
+            y: (number("y", .vertical) ?? 0) - refOffset.y,
+            width: size.width,
+            height: size.height
         )
         let resolved = NestedViewport(
             style: style,
@@ -273,6 +281,93 @@ struct SVGBounds {
             contentSize: SVGViewBox(element["viewBox"])?.size ?? frame.size
         )
         cache.viewports[ObjectIdentifier(element)] = resolved
+        return resolved
+    }
+
+    /// SVG 2 §5.5.2. Resolves `<symbol refX refY>` (lengths, percentages, or
+    /// `left|center|right`/`top|center|bottom`) in the symbol's content coordinate system
+    /// and maps that reference point into the symbol's viewport space.
+    private func symbolReferenceOffset(
+        of element: Node,
+        in viewportSize: CGSize,
+        style: ComputedStyle
+    ) -> CGPoint {
+        let rawX = svgAttribute(element, "refX")
+        let rawY = svgAttribute(element, "refY")
+        guard rawX != nil || rawY != nil else { return .zero }
+
+        let viewBox = SVGViewBox(element["viewBox"])
+        let contents =
+            viewBox.map {
+                SVGImage.viewportTransform(
+                    $0,
+                    to: viewportSize,
+                    preserveAspectRatio: element["preserveAspectRatio"]
+                )
+            } ?? .identity
+        let contentOrigin = viewBox.map { CGPoint(x: $0.x, y: $0.y) } ?? .zero
+        let contentExtent = viewBox?.size ?? viewportSize
+        let contentLengths = lengths(style, in: contentExtent)
+
+        let refX = Self.resolveSymbolReferenceCoordinate(
+            rawX,
+            axis: .horizontal,
+            origin: contentOrigin.x,
+            extent: contentExtent.width,
+            lengths: contentLengths
+        )
+        let refY = Self.resolveSymbolReferenceCoordinate(
+            rawY,
+            axis: .vertical,
+            origin: contentOrigin.y,
+            extent: contentExtent.height,
+            lengths: contentLengths
+        )
+        guard refX != nil || refY != nil else { return .zero }
+        let mapped = CGPoint(x: refX ?? 0, y: refY ?? 0).applying(contents)
+        return CGPoint(
+            x: (refX != nil && mapped.x.isFinite) ? mapped.x : 0,
+            y: (refY != nil && mapped.y.isFinite) ? mapped.y : 0
+        )
+    }
+
+    private enum SymbolRefKeyword: String, CaseIterable {
+        case left
+        case center
+        case right
+        case top
+        case bottom
+
+        init?(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard
+                let match = Self.allCases.first(where: {
+                    trimmed.caseInsensitiveCompare($0.rawValue) == .orderedSame
+                })
+            else { return nil }
+            self = match
+        }
+    }
+
+    private static func resolveSymbolReferenceCoordinate(
+        _ raw: String?,
+        axis: SVGAxis,
+        origin: Double,
+        extent: Double,
+        lengths: SVGLengthContext
+    ) -> Double? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let keyword = SymbolRefKeyword(trimmed) {
+            switch (axis, keyword) {
+            case (.horizontal, .left), (.vertical, .top): return origin
+            case (_, .center): return origin + extent / 2
+            case (.horizontal, .right), (.vertical, .bottom): return origin + extent
+            default: return nil
+            }
+        }
+        guard let resolved = lengths.value(trimmed, axis), resolved.isFinite else { return nil }
         return resolved
     }
 
@@ -472,7 +567,9 @@ struct SVGBounds {
         isRoot: Bool,
         activeMarkers: Set<ObjectIdentifier>
     ) -> CGRect? {
-        guard stack.hasSpace, !style.displayKind.isNone, svgOpacity(style["opacity"]) > 0 else {
+        guard stack.hasSpace, node.passesSVGConditions, !style.displayKind.isNone,
+            svgOpacity(style["opacity"]) > 0
+        else {
             return nil
         }
         let currentTransform: CGAffineTransform
@@ -669,7 +766,7 @@ struct SVGBounds {
 
     /// SVG stroke bounding box in the element's own user space (CSS Transforms 1 §7.2).
     private func strokeBox(of node: Node, style: ComputedStyle) -> CGRect? {
-        guard stack.hasSpace, !style.displayKind.isNone else { return nil }
+        guard stack.hasSpace, node.passesSVGConditions, !style.displayKind.isNone else { return nil }
         switch node.tag {
         case "svg", "g", "a", "switch",
             "symbol" where instance?.target === node:
@@ -714,7 +811,7 @@ struct SVGBounds {
     /// descendants in the element's own user space. Strokes and clipping do not affect it.
     /// Returns nil when nothing in the subtree is rendered.
     func box(of node: Node, style: ComputedStyle) -> CGRect? {
-        guard stack.hasSpace, !style.displayKind.isNone else { return nil }
+        guard stack.hasSpace, node.passesSVGConditions, !style.displayKind.isNone else { return nil }
         switch node.tag {
         case "svg", "g", "a", "switch",
             "symbol" where instance?.target === node:
@@ -853,21 +950,57 @@ struct SVGBounds {
 }
 
 extension Node {
-    /// SVG 2 §5.7. A `switch` element renders only the first child that passes its tests.
+    /// Non-renderable SVG descriptive, definition, and animation elements bypassed by `<switch>` selection.
+    private static let nonSwitchCandidateTags: Set<String> = [
+        "title", "desc", "metadata", "defs", "style", "script",
+        "clippath", "mask", "pattern", "marker", "symbol",
+        "lineargradient", "radialgradient", "filter",
+        "animate", "animatemotion", "animatetransform", "set", "mpath",
+    ]
+
+    /// SVG 2 §5.9.1. A `switch` element renders only the first renderable direct child
+    /// whose conditional processing attributes evaluate to true. `display` and `visibility`
+    /// do not affect `<switch>` selection.
     var renderedSVGChildren: [Node] {
-        let candidates = children.lazy.filter { $0.isElement && $0.passesSVGConditions }
-        if tag == "switch" { return candidates.first.map { $0.namespace == .svg ? [$0] : [] } ?? [] }
-        return candidates.filter { $0.namespace == .svg }
+        if tag.caseInsensitiveCompare("switch") == .orderedSame {
+            guard
+                let match = children.first(where: { child in
+                    child.isElement
+                        && child.namespace == .svg
+                        && !Self.nonSwitchCandidateTags.contains(child.tag.lowercased())
+                        && child.passesSVGConditions
+                })
+            else { return [] }
+            return [match]
+        }
+        return children.filter { $0.isElement && $0.namespace == .svg && $0.passesSVGConditions }
     }
 
-    /// SVG 2 §5.8. Whether the tests on an element let it render.
-    private var passesSVGConditions: Bool {
-        if let extensions = self["requiredExtensions"], !extensions.isEmpty { return false }
-        guard let languages = self["systemLanguage"] else { return true }
-        let preferred = Locale.preferredLanguages.map { $0.lowercased() }
-        return languages.lowercased().split(separator: ",").contains { entry in
-            let language = entry.trimmingCharacters(in: .whitespaces)
-            return preferred.contains { $0 == language || $0.hasPrefix(language + "-") }
+    /// SVG 2 §5.9. Whether `requiredExtensions` and `systemLanguage` allow this element to render.
+    var passesSVGConditions: Bool {
+        // SVG 2 §5.9.2: an absent `requiredExtensions` passes; an empty or unrecognized list fails.
+        if svgAttribute(self, "requiredExtensions") != nil { return false }
+        guard let languages = svgAttribute(self, "systemLanguage") else { return true }
+        return Self.matchesSVGSystemLanguage(languages, preferredLanguages: Locale.preferredLanguages)
+    }
+
+    /// SVG 2 §5.9.3 / RFC 4647 basic language-range matching for `systemLanguage`.
+    static func matchesSVGSystemLanguage(_ raw: String, preferredLanguages: [String]) -> Bool {
+        let preferred = preferredLanguages.compactMap { entry -> String? in
+            let normalized = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "_", with: "-")
+                .lowercased()
+            return normalized.isEmpty ? nil : normalized
+        }
+        guard !preferred.isEmpty else { return false }
+        return raw.split(separator: ",").contains { entry in
+            let tag = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "_", with: "-")
+                .lowercased()
+            guard !tag.isEmpty else { return false }
+            return preferred.contains { pref in
+                pref == tag || pref.hasPrefix(tag + "-") || tag.hasPrefix(pref + "-")
+            }
         }
     }
 
@@ -947,6 +1080,14 @@ extension LayoutEngine {
             !SVGViewBox.disablesRendering(fragment.root["viewBox"])
         else { return [] }
         for ancestor in node.elementAncestors {
+            if !ancestor.passesSVGConditions { return [] }
+            if let parent = ancestor.parent,
+                parent.isElement,
+                parent.tag.caseInsensitiveCompare("switch") == .orderedSame,
+                parent.renderedSVGChildren.first !== ancestor
+            {
+                return []
+            }
             if ancestor === fragment.root { break }
             if Self.nonRenderedSVGContainers.contains(ancestor.tag.lowercased()) { return [] }
         }
@@ -981,7 +1122,7 @@ extension LayoutEngine {
             inheritedPointerEvents: PointerEvents
         ) {
             let isInstancedSymbol = node.tag == "symbol" && fragment.instance?.target === node
-            guard !style.displayKind.isNone,
+            guard node.passesSVGConditions, !style.displayKind.isNone,
                 isInstancedSymbol || !Self.nonRenderedSVGContainers.contains(node.tag.lowercased())
             else { return }
             let pointerEvents =
@@ -991,22 +1132,28 @@ extension LayoutEngine {
             let isRoot = node === fragment.root && targetNode == nil
             let isNestedViewport = node.tag == "svg" && !isRoot
             let ownTransform = fragment.elementTransform(of: node, style: style, viewport: outerViewport)
+            let clipTransform: CGAffineTransform
+            let clipViewport: CGSize
             let nodeToParent: CGAffineTransform
             let nextViewport: CGSize
             if isRoot {
                 let nested = fragment.viewport(of: node, style: style, in: outerViewport)
                 nodeToParent = fragment.contentTransform(of: node, in: nested)
                 nextViewport = nested.contentSize
+                clipTransform = nodeToParent.concatenating(parentTransform)
+                clipViewport = nextViewport
             } else if isNestedViewport {
                 if SVGViewBox.disablesRendering(node["viewBox"]) { return }
                 let nested = fragment.viewport(of: node, style: style, in: outerViewport)
                 guard nested.frame.width > 0, nested.frame.height > 0 else { return }
+                let frameTransform = ownTransform.concatenating(parentTransform)
+                clipTransform = frameTransform
+                clipViewport = outerViewport
                 let overflow =
                     style["overflow-x"].map { OverflowMode($0, default: .hidden) }
                     ?? OverflowMode(node["overflow"] ?? "hidden", default: .hidden)
                 let clips = overflow != .visible && overflow != .auto
                 if clips {
-                    let frameTransform = ownTransform.concatenating(parentTransform)
                     if abs(frameTransform.a * frameTransform.d - frameTransform.b * frameTransform.c) > 1e-12
                     {
                         let local = svgPoint.applying(frameTransform.inverted())
@@ -1018,9 +1165,25 @@ extension LayoutEngine {
             } else {
                 nodeToParent = ownTransform
                 nextViewport = outerViewport
+                clipTransform = nodeToParent.concatenating(parentTransform)
+                clipViewport = outerViewport
             }
             let currentTransform = nodeToParent.concatenating(parentTransform)
             let emitTarget = targetNode ?? node
+
+            // SVG 2 / CSS Masking 1 §7.1: clipped-out regions cannot receive pointer events.
+            var activeClips: Set<ObjectIdentifier> = []
+            if !Self.passesSVGClipPath(
+                node,
+                style: style,
+                at: svgPoint,
+                elementTransform: clipTransform,
+                viewport: clipViewport,
+                in: fragment,
+                activeClips: &activeClips
+            ) {
+                return
+            }
 
             switch node.tag {
             case "svg", "g", "a", "switch":
@@ -1036,7 +1199,19 @@ extension LayoutEngine {
                     )
                 }
             case "symbol" where fragment.instance?.target === node:
+                if SVGViewBox.disablesRendering(node["viewBox"]) { return }
                 let nested = fragment.viewport(of: node, style: style, in: outerViewport)
+                guard nested.frame.width > 0, nested.frame.height > 0 else { return }
+                let frameTransform = ownTransform.concatenating(parentTransform)
+                let overflow =
+                    style["overflow-x"].map { OverflowMode($0, default: .hidden) }
+                    ?? OverflowMode(node["overflow"] ?? "hidden", default: .hidden)
+                if overflow != .visible && overflow != .auto,
+                    abs(frameTransform.a * frameTransform.d - frameTransform.b * frameTransform.c) > 1e-12
+                {
+                    let local = svgPoint.applying(frameTransform.inverted())
+                    if !nested.frame.contains(local) { return }
+                }
                 let symbolTransform = fragment.contentTransform(of: node, in: nested)
                     .concatenating(ownTransform)
                     .concatenating(parentTransform)
@@ -1110,10 +1285,21 @@ extension LayoutEngine {
                 }
                 let rule: CGPathFillRule = style.fillRuleKind == .evenodd ? .evenOdd : .winding
                 let hitFill = testFill && path.contains(localPoint, using: rule)
-                let hitStroke =
-                    testStroke
-                    && (SVGStroke(style, lengths: lengths)?.outline(of: path, node: node).contains(localPoint)
-                        ?? false)
+                let hitStroke: Bool
+                if testStroke, let stroke = SVGStroke(style, lengths: lengths) {
+                    if style.vectorEffectKind == .nonScalingStroke {
+                        // SVG 2 §8.11: non-scaling strokes are outlined in the outermost SVG host space.
+                        var matrix = currentTransform
+                        hitStroke =
+                            path.copy(using: &matrix).map {
+                                stroke.outline(of: $0, node: node).contains(svgPoint)
+                            } ?? false
+                    } else {
+                        hitStroke = stroke.outline(of: path, node: node).contains(localPoint)
+                    }
+                } else {
+                    hitStroke = false
+                }
                 if hitFill || hitStroke { hits.append(emitTarget) }
             case "image", "foreignobject", "foreignObject", "text":
                 guard !pointerEvents.isNone else { return }
@@ -1146,5 +1332,517 @@ extension LayoutEngine {
             inheritedPointerEvents: .visiblePainted
         )
         return hits.reversed()
+    }
+
+    // MARK: - Inline SVG clip-path hit-testing
+
+    private enum SVGHitClipUnits: String, CaseIterable {
+        case userSpaceOnUse
+        case objectBoundingBox
+
+        init(_ raw: String?) {
+            let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self =
+                Self.allCases.first { trimmed.caseInsensitiveCompare($0.rawValue) == .orderedSame }
+                ?? .userSpaceOnUse
+        }
+    }
+
+    private enum SVGHitClipRule: String, CaseIterable {
+        case nonzero
+        case evenodd
+
+        init(_ raw: String?) {
+            let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self =
+                Self.allCases.first { trimmed.caseInsensitiveCompare($0.rawValue) == .orderedSame }
+                ?? .nonzero
+        }
+    }
+
+    private enum SVGHitRadiusKeyword: String, CaseIterable {
+        case closestSide = "closest-side"
+        case farthestSide = "farthest-side"
+
+        init?(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard
+                let match = Self.allCases.first(where: {
+                    trimmed.caseInsensitiveCompare($0.rawValue) == .orderedSame
+                })
+            else { return nil }
+            self = match
+        }
+    }
+
+    private static func passesSVGClipPath(
+        _ node: Node,
+        style: ComputedStyle,
+        at svgPoint: CGPoint,
+        elementTransform: CGAffineTransform,
+        viewport: CGSize,
+        in fragment: SVGBounds,
+        activeClips: inout Set<ObjectIdentifier>
+    ) -> Bool {
+        guard let raw = style["clip-path"] ?? svgAttribute(node, "clip-path") else { return true }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare("none") != .orderedSame,
+            let parsed = CSSClipPath(trimmed)
+        else { return true }
+        guard elementTransform.isFinite,
+            abs(elementTransform.a * elementTransform.d - elementTransform.b * elementTransform.c) > 1e-12
+        else { return false }
+        let localPoint = svgPoint.applying(elementTransform.inverted())
+        guard localPoint.x.isFinite, localPoint.y.isFinite else { return false }
+
+        switch parsed.shape {
+        case .url(let reference):
+            return pointInSVGClipPathElement(
+                reference: reference,
+                for: node,
+                style: style,
+                at: localPoint,
+                viewport: viewport,
+                in: fragment,
+                activeClips: &activeClips
+            )
+        default:
+            let reference = fragment.box(of: node, style: style) ?? CGRect(origin: .zero, size: viewport)
+            guard
+                let (path, evenOdd) = svgBasicClipShapePath(
+                    parsed.shape,
+                    reference: reference,
+                    lengths: fragment.lengths(style)
+                )
+            else { return true }
+            guard !path.isEmpty else { return false }
+            return path.contains(localPoint, using: evenOdd ? .evenOdd : .winding)
+        }
+    }
+
+    private static func pointInSVGClipPathElement(
+        reference: String,
+        for node: Node,
+        style: ComputedStyle,
+        at localPoint: CGPoint,
+        viewport: CGSize,
+        in fragment: SVGBounds,
+        activeClips: inout Set<ObjectIdentifier>
+    ) -> Bool {
+        guard
+            let clipElement = fragment.element(reference)
+                ?? svgFragmentElement(reference, tag: "clippath", from: node),
+            clipElement.tag.caseInsensitiveCompare("clippath") == .orderedSame
+        else { return true }
+        let clipID = ObjectIdentifier(clipElement)
+        guard activeClips.insert(clipID).inserted else { return true }
+        defer { activeClips.remove(clipID) }
+
+        let units = SVGHitClipUnits(svgAttribute(clipElement, "clipPathUnits"))
+        let isObjectBBox = units == .objectBoundingBox
+        let clipStyle = fragment.styleOfReference(clipElement) ?? style
+        let lengthViewport: CGSize
+        var rootTransform: CGAffineTransform
+        if isObjectBBox {
+            guard let bbox = fragment.box(of: node, style: style),
+                bbox.width > 0, bbox.height > 0,
+                bbox.minX.isFinite, bbox.minY.isFinite, bbox.width.isFinite, bbox.height.isFinite
+            else { return false }
+            lengthViewport = CGSize(width: 1, height: 1)
+            let clipOwn = fragment.elementTransform(
+                of: clipElement,
+                style: clipStyle,
+                viewport: lengthViewport
+            )
+            rootTransform = clipOwn.concatenating(
+                CGAffineTransform(translationX: bbox.minX, y: bbox.minY)
+                    .scaledBy(x: bbox.width, y: bbox.height)
+            )
+        } else {
+            lengthViewport = viewport
+            rootTransform = fragment.elementTransform(
+                of: clipElement,
+                style: clipStyle,
+                viewport: lengthViewport
+            )
+        }
+        guard rootTransform.isFinite else { return false }
+
+        // CSS Masking 1 §7.2: if the `<clipPath>` itself has a `clip-path`, intersect with it.
+        if let nestedRaw = clipStyle["clip-path"] ?? svgAttribute(clipElement, "clip-path"),
+            let nestedParsed = CSSClipPath(nestedRaw),
+            case .url(let nestedRef) = nestedParsed.shape,
+            !pointInSVGClipPathElement(
+                reference: nestedRef,
+                for: node,
+                style: style,
+                at: localPoint,
+                viewport: viewport,
+                in: fragment,
+                activeClips: &activeClips
+            )
+        {
+            return false
+        }
+
+        let baseLengths = SVGLengthContext(viewport: lengthViewport, lengths: fragment.lengths(style))
+
+        func clipRule(of element: Node, style elStyle: ComputedStyle?) -> CGPathFillRule {
+            let value =
+                elStyle?["clip-rule"]
+                ?? inlineStyleProperty(element, "clip-rule")
+                ?? svgAttribute(element, "clip-rule")
+            return SVGHitClipRule(value) == .evenodd ? .evenOdd : .winding
+        }
+
+        func containsInShape(_ element: Node, transform: CGAffineTransform) -> Bool {
+            let elStyle = fragment.styleOfReference(element) ?? style
+            guard !elStyle.displayKind.isNone, elStyle.visibilityKind == .visible else { return false }
+            guard transform.isFinite,
+                abs(transform.a * transform.d - transform.b * transform.c) > 1e-12
+            else { return false }
+            let shapePoint = localPoint.applying(transform.inverted())
+            guard shapePoint.x.isFinite, shapePoint.y.isFinite else { return false }
+            let rule = clipRule(of: element, style: elStyle)
+
+            let inside: Bool
+            if element.tag.caseInsensitiveCompare("text") == .orderedSame {
+                let textLayout = SVGTextLayout(element, style: elStyle, in: fragment)
+                let content = textLayout.content
+                var visibleUnits = [Bool](repeating: false, count: content.units.count)
+                for run in content.runs where run.style.visibilityKind == .visible {
+                    for index in run.range where index < visibleUnits.count {
+                        visibleUnits[index] = true
+                    }
+                }
+                let renderedGlyphs = textLayout.glyphs.filter { glyph in
+                    let index = glyph.character
+                    return index < visibleUnits.count && visibleUnits[index]
+                        && textLayout.characters[index].isRendered
+                }
+                guard !renderedGlyphs.isEmpty else { return false }
+                let outline = textLayout.outline(of: renderedGlyphs)
+                inside = !outline.isEmpty && outline.contains(shapePoint, using: rule)
+            } else {
+                guard
+                    let path = SVGImage.path(
+                        for: element,
+                        number: { attr, axis in
+                            element[attr].flatMap { baseLengths.value($0, axis) }
+                        }
+                    ), !path.isEmpty
+                else { return false }
+                inside = path.contains(shapePoint, using: rule)
+            }
+            guard inside else { return false }
+
+            // CSS Masking 1 §7.2: clip-path on a clipPath child restricts that child.
+            if let childClipRaw = elStyle["clip-path"] ?? svgAttribute(element, "clip-path"),
+                let childParsed = CSSClipPath(childClipRaw),
+                case .url(let childRef) = childParsed.shape
+            {
+                return pointInSVGClipPathElement(
+                    reference: childRef,
+                    for: node,
+                    style: style,
+                    at: localPoint,
+                    viewport: viewport,
+                    in: fragment,
+                    activeClips: &activeClips
+                )
+            }
+            return true
+        }
+
+        func containsInChildren(of parent: Node, transform: CGAffineTransform) -> Bool {
+            for child in parent.renderedSVGChildren {
+                let childStyle = fragment.styleOfReference(child) ?? style
+                let childOwn = fragment.elementTransform(
+                    of: child,
+                    style: childStyle,
+                    viewport: lengthViewport
+                )
+                let childTransform = childOwn.concatenating(transform)
+                guard childTransform.isFinite else { continue }
+                if child.tag.caseInsensitiveCompare("g") == .orderedSame
+                    || child.tag.caseInsensitiveCompare("switch") == .orderedSame
+                {
+                    let id = ObjectIdentifier(child)
+                    guard activeClips.insert(id).inserted else { continue }
+                    let hit = containsInChildren(of: child, transform: childTransform)
+                    activeClips.remove(id)
+                    if hit { return true }
+                } else if child.tag.caseInsensitiveCompare("use") == .orderedSame {
+                    guard let href = child.svgReference ?? child["xlink:href"],
+                        let target = fragment.element(href)
+                            ?? svgFragmentElement(href, tag: nil, from: child),
+                        target.passesSVGConditions
+                    else { continue }
+                    let id = ObjectIdentifier(target)
+                    guard activeClips.insert(id).inserted else { continue }
+                    let dx = child["x"].flatMap { baseLengths.value($0, .horizontal) } ?? 0
+                    let dy = child["y"].flatMap { baseLengths.value($0, .vertical) } ?? 0
+                    let offsetTransform = CGAffineTransform(translationX: dx, y: dy)
+                        .concatenating(childTransform)
+                    let targetStyle = fragment.styleOfReference(target) ?? style
+                    let targetOwn = fragment.elementTransform(
+                        of: target,
+                        style: targetStyle,
+                        viewport: lengthViewport
+                    )
+                    let useTransform = targetOwn.concatenating(offsetTransform)
+                    let hit: Bool
+                    if !useTransform.isFinite {
+                        hit = false
+                    } else if target.tag.caseInsensitiveCompare("g") == .orderedSame
+                        || target.tag.caseInsensitiveCompare("switch") == .orderedSame
+                    {
+                        hit = containsInChildren(of: target, transform: useTransform)
+                    } else {
+                        hit = containsInShape(target, transform: useTransform)
+                    }
+                    activeClips.remove(id)
+                    if hit { return true }
+                } else if containsInShape(child, transform: childTransform) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        return containsInChildren(of: clipElement, transform: rootTransform)
+    }
+
+    private static func inlineStyleProperty(_ element: Node, _ property: String) -> String? {
+        guard let inline = element["style"] else { return nil }
+        var matched: String?
+        for part in inline.split(separator: ";") {
+            let pair = part.split(separator: ":", maxSplits: 1)
+            guard pair.count == 2 else { continue }
+            let name = pair[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.caseInsensitiveCompare(property) == .orderedSame {
+                matched = pair[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return matched
+    }
+
+    private static func svgBasicClipShapePath(
+        _ shape: CSSClipPath.Shape,
+        reference: CGRect,
+        lengths: CSSLength
+    ) -> (path: CGPath, evenOdd: Bool)? {
+        let diagonal = hypot(reference.width, reference.height) / 2.0.squareRoot()
+        func point(_ p: CSSClipPath.Point) -> CGPoint? {
+            guard let x = lengths.resolve(p.x, basis: reference.width),
+                let y = lengths.resolve(p.y, basis: reference.height),
+                x.isFinite, y.isFinite
+            else { return nil }
+            return CGPoint(x: reference.minX + x, y: reference.minY + y)
+        }
+        func radius(_ value: String, _ distances: [Double], basis: Double) -> Double? {
+            switch SVGHitRadiusKeyword(value) {
+            case .closestSide: distances.min()
+            case .farthestSide: distances.max()
+            case nil: lengths.resolve(value, basis: basis).map { max(0, $0) }
+            }
+        }
+        switch shape {
+        case .box:
+            return (CGPath(rect: reference, transform: nil), false)
+        case .inset(let inset):
+            let edges = inset.edges.enumerated().compactMap { index, edge in
+                lengths.resolve(edge, basis: index % 2 == 0 ? reference.height : reference.width)
+            }
+            guard edges.count == 4 else { return nil }
+            let extentX = edges[3] + edges[1]
+            let extentY = edges[0] + edges[2]
+            let x = extentX > reference.width ? edges[3] * reference.width / extentX : edges[3]
+            let y = extentY > reference.height ? edges[0] * reference.height / extentY : edges[0]
+            let w = max(0, reference.width - extentX)
+            let h = max(0, reference.height - extentY)
+            let rect = CGRect(x: reference.minX + x, y: reference.minY + y, width: w, height: h)
+            guard let radii = inset.radii else {
+                return (CGPath(rect: rect, transform: nil), false)
+            }
+            let horizontal = radii.x.compactMap { lengths.resolve($0, basis: w).map { max(0, $0) } }
+            let vertical = radii.y.compactMap { lengths.resolve($0, basis: h).map { max(0, $0) } }
+            guard horizontal.count == 4, vertical.count == 4 else { return nil }
+            let corners = zip(horizontal, vertical).map { CGSize(width: $0, height: $1) }
+            let fitted = CornerRadii(
+                topLeft: corners[0],
+                topRight: corners[1],
+                bottomRight: corners[2],
+                bottomLeft: corners[3]
+            ).fitted(to: rect.size)
+            return (fitted.path(in: rect), false)
+        case .ellipse(let ellipse):
+            guard let center = point(ellipse.center) else { return nil }
+            let horizontal: [Double] = [abs(center.x - reference.minX), abs(reference.maxX - center.x)]
+            let vertical: [Double] = [abs(center.y - reference.minY), abs(reference.maxY - center.y)]
+            let rx: Double
+            let ry: Double
+            if ellipse.isCircle {
+                guard let r = radius(ellipse.radii[0], horizontal + vertical, basis: diagonal), r.isFinite
+                else { return nil }
+                rx = r
+                ry = r
+            } else {
+                guard let x = radius(ellipse.radii[0], horizontal, basis: reference.width),
+                    let y = radius(ellipse.radii[1], vertical, basis: reference.height),
+                    x.isFinite, y.isFinite
+                else { return nil }
+                rx = x
+                ry = y
+            }
+            let rect = CGRect(x: center.x - rx, y: center.y - ry, width: rx * 2, height: ry * 2)
+            return (CGPath(ellipseIn: rect, transform: nil), false)
+        case .polygon(let points, let evenOdd):
+            let vertices = points.compactMap(point)
+            guard vertices.count == points.count else { return nil }
+            let path = CGMutablePath()
+            path.addLines(between: vertices)
+            path.closeSubpath()
+            return (path, evenOdd)
+        case .path(let segments, let evenOdd):
+            var origin = CGAffineTransform(translationX: reference.minX, y: reference.minY)
+            guard let path = svgPathData(segments.text)?.copy(using: &origin) else { return nil }
+            return (path, evenOdd)
+        case .commands(let commands, let start, let evenOdd):
+            guard
+                let path = svgShapeCommandPath(
+                    from: start,
+                    commands: commands,
+                    reference: reference,
+                    lengths: lengths
+                )
+            else { return nil }
+            return (path, evenOdd)
+        case .url:
+            return nil
+        }
+    }
+
+    private static func svgShapeCommandPath(
+        from start: CSSClipPath.Point,
+        commands: [CSSClipPath.Command],
+        reference: CGRect,
+        lengths: CSSLength
+    ) -> CGPath? {
+        let diagonal = hypot(reference.width, reference.height) / 2.0.squareRoot()
+        func offset(_ p: CSSClipPath.Point) -> CGPoint? {
+            guard let x = lengths.resolve(p.x, basis: reference.width),
+                let y = lengths.resolve(p.y, basis: reference.height),
+                x.isFinite, y.isFinite
+            else { return nil }
+            return CGPoint(x: x, y: y)
+        }
+        func point(_ p: CSSClipPath.Point) -> CGPoint? {
+            offset(p).map { CGPoint(x: reference.minX + $0.x, y: reference.minY + $0.y) }
+        }
+        guard var current = point(start) else { return nil }
+        let path = CGMutablePath()
+        path.move(to: current)
+        var subpath = current
+        var quadratic: CGPoint?
+        var cubic: CGPoint?
+
+        func end(_ target: CSSClipPath.Command.Target) -> CGPoint? {
+            if target.isAbsolute { return point(target.point) }
+            return offset(target.point).map { CGPoint(x: current.x + $0.x, y: current.y + $0.y) }
+        }
+        func control(_ control: CSSClipPath.Command.Control, end: CGPoint) -> CGPoint? {
+            let origin =
+                switch control.from {
+                case .origin: reference.origin
+                case .start: current
+                case .end: end
+                }
+            return offset(control.point).map { CGPoint(x: origin.x + $0.x, y: origin.y + $0.y) }
+        }
+        func reflected(_ p: CGPoint?) -> CGPoint {
+            p.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) } ?? current
+        }
+
+        for command in commands {
+            var next = current
+            var nextQuadratic: CGPoint?
+            var nextCubic: CGPoint?
+            switch command {
+            case .move(let target):
+                guard let targetPoint = end(target) else { return nil }
+                next = targetPoint
+                subpath = targetPoint
+                path.move(to: targetPoint)
+            case .line(let target):
+                guard let targetPoint = end(target) else { return nil }
+                next = targetPoint
+                path.addLine(to: targetPoint)
+            case .horizontal(let value, let isAbsolute, _):
+                guard let x = lengths.resolve(value, basis: reference.width), x.isFinite else { return nil }
+                next.x = (isAbsolute ? reference.minX : current.x) + x
+                path.addLine(to: next)
+            case .vertical(let value, let isAbsolute, _):
+                guard let y = lengths.resolve(value, basis: reference.height), y.isFinite else { return nil }
+                next.y = (isAbsolute ? reference.minY : current.y) + y
+                path.addLine(to: next)
+            case .curve(let target, let first, let second):
+                guard let targetPoint = end(target), let startCtrl = control(first, end: targetPoint) else {
+                    return nil
+                }
+                next = targetPoint
+                if let second {
+                    guard let lastCtrl = control(second, end: targetPoint) else { return nil }
+                    path.addCurve(to: targetPoint, control1: startCtrl, control2: lastCtrl)
+                    nextCubic = lastCtrl
+                } else {
+                    path.addQuadCurve(to: targetPoint, control: startCtrl)
+                    nextQuadratic = startCtrl
+                }
+            case .smooth(let target, let last):
+                guard let targetPoint = end(target) else { return nil }
+                next = targetPoint
+                if let last {
+                    guard let lastCtrl = control(last, end: targetPoint) else { return nil }
+                    path.addCurve(to: targetPoint, control1: reflected(cubic), control2: lastCtrl)
+                    nextCubic = lastCtrl
+                } else {
+                    let middle = reflected(quadratic)
+                    path.addQuadCurve(to: targetPoint, control: middle)
+                    nextQuadratic = middle
+                }
+            case .arc(let target, let arc):
+                let isUniform = arc.radii.count == 1
+                guard let targetPoint = end(target),
+                    let rx = lengths.resolve(arc.radii[0], basis: isUniform ? diagonal : reference.width),
+                    let ry = isUniform ? rx : lengths.resolve(arc.radii[1], basis: reference.height),
+                    rx.isFinite, ry.isFinite
+                else { return nil }
+                next = targetPoint
+                addSVGArc(
+                    from: current,
+                    to: targetPoint,
+                    rx: rx,
+                    ry: ry,
+                    rotation: arc.rotation,
+                    large: arc.isLarge,
+                    sweep: arc.isClockwise,
+                    path: path
+                )
+            case .close:
+                path.closeSubpath()
+                next = subpath
+            }
+            current = next
+            quadratic = nextQuadratic
+            cubic = nextCubic
+        }
+        return path
+    }
+}
+
+extension CGAffineTransform {
+    fileprivate var isFinite: Bool {
+        a.isFinite && b.isFinite && c.isFinite && d.isFinite && tx.isFinite && ty.isFinite
     }
 }

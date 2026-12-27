@@ -84,7 +84,10 @@ package struct CSSResolvedStyle {
         self.style = style
         self.viewport = viewport
         self.rootFontSize = rootFontSize
-        fontSize = style["font-size"].flatMap(CSSPropertyValue.primitive).map(\.number) ?? 16
+        fontSize =
+            style.fontSizeDimension?.pixelValue
+            ?? style["font-size"].flatMap(CSSPropertyValue.primitive).map(\.number)
+            ?? 16
         self.box = box
         self.containerWidth = containerWidth
         self.containerHeight = containerHeight
@@ -195,6 +198,13 @@ package struct CSSResolvedStyle {
                 viewport: viewport
             )
             return CSSClipPath(value)?.computed(context) ?? value
+        case "shape-outside":
+            let context = CSSInterpolationContext(
+                fontSize: fontSize,
+                rootFontSize: rootFontSize(),
+                viewport: viewport
+            )
+            return CSSShapeOutside(value)?.computed(context) ?? value
         case "font-weight":
             return value == "normal" ? "400" : value == "bold" ? "700" : value
         case "font-style", "font-feature-settings", "font-variation-settings":
@@ -744,12 +754,13 @@ extension CSSResolvedStyle {
         add(
             "none",
             """
-            animation-name anchor-name appearance backdrop-filter background-image border-bottom-style
+            animation-name anchor-name anchor-scope appearance backdrop-filter background-image border-bottom-style
             border-image-source border-left-style border-right-style border-top-style box-shadow clear
             clip-path column-rule-style column-span contain container-name counter-increment
             counter-reset counter-set d filter float font-size-adjust grid-template-areas
-            grid-template-columns grid-template-rows list-style-image mask-image max-height max-width
-            outline-style perspective position-area resize rotate scale scroll-snap-align scroll-snap-type stroke
+            grid-template-columns grid-template-rows list-style-image margin-trim mask-image max-height max-width
+            outline-style perspective position-area resize rotate scale scroll-snap-align scroll-snap-type
+            shape-outside stroke
             stroke-dasharray text-combine-upright text-decoration-line text-emphasis-style text-shadow
             text-transform transform translate white-space-trim
             """
@@ -759,8 +770,8 @@ extension CSSResolvedStyle {
             """
             align-content align-items animation-direction background-blend-mode column-gap content
             font-feature-settings font-style font-variation-settings font-variant-alternates
-            font-variant-caps font-variant-east-asian font-variant-ligatures font-variant-numeric
-            font-variant-position
+            font-variant-caps font-variant-east-asian font-variant-emoji font-variant-ligatures
+            font-variant-numeric font-variant-position
             justify-content letter-spacing line-height mix-blend-mode overflow-wrap row-gap
             scroll-snap-stop transition-behavior unicode-bidi word-break color-scheme container-type
             """
@@ -772,7 +783,7 @@ extension CSSResolvedStyle {
             border-top-right-radius cx cy margin-bottom margin-left margin-right margin-top
             outline-offset padding-bottom padding-left padding-right padding-top r
             scroll-margin-bottom scroll-margin-left scroll-margin-right scroll-margin-top
-            stroke-dashoffset text-indent word-spacing x y -webkit-text-stroke-width
+            shape-margin stroke-dashoffset text-indent word-spacing x y -webkit-text-stroke-width
             """
         )
         add(
@@ -819,12 +830,13 @@ extension CSSResolvedStyle {
             ("view-timeline-axis", "block"), ("view-timeline-inset", "auto"), ("view-timeline-name", "none"),
             ("background-attachment", "scroll"), ("background-origin", "padding-box"),
             ("box-decoration-break", "slice"), ("box-sizing", "content-box"), ("caption-side", "top"),
-            ("color-interpolation", "srgb"), ("column-fill", "balance"), ("direction", "ltr"),
+            ("color-interpolation", "srgb"), ("color-interpolation-filters", "linearrgb"),
+            ("column-fill", "balance"), ("direction", "ltr"),
             ("display", "inline"), ("dominant-baseline", "auto"), ("empty-cells", "show"),
             ("flex-wrap", "nowrap"), ("field-sizing", "fixed"), ("font-family", "serif"),
             ("font-size", "16px"),
-            ("font-synthesis-small-caps", "auto"), ("font-synthesis-style", "auto"),
-            ("font-synthesis-weight", "auto"), ("font-weight", "400"),
+            ("font-synthesis-position", "auto"), ("font-synthesis-small-caps", "auto"),
+            ("font-synthesis-style", "auto"), ("font-synthesis-weight", "auto"), ("font-weight", "400"),
             ("font-width", "100%"), ("line-break", "auto"), ("hyphens", "manual"),
             ("justify-items", "legacy"), ("image-orientation", "from-image"),
             ("list-style-position", "outside"), ("list-style-type", "disc"),

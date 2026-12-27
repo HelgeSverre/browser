@@ -23,11 +23,16 @@ package final class PreparedLayout {
         canvasProvider: LayoutEngine.CanvasProvider? = nil,
         videoControlsProvider: LayoutEngine.VideoControlsProvider? = nil
     ) {
+        let resizedSheet = sheet.resized(to: viewport)
         engine = Engine(
             viewport: viewport,
-            sheet: sheet.resized(to: viewport),
+            sheet: resizedSheet,
             images: images,
-            fonts: FontBook(sources: fontSources, viewport: viewport),
+            fonts: FontBook(
+                sources: fontSources,
+                viewport: viewport,
+                featureValues: resizedSheet.fontFeatureValues
+            ),
             scale: scale,
             scrollOffsets: scrollOffsets
         )
@@ -44,10 +49,14 @@ package final class PreparedLayout {
     /// matcher used for shaping on transformed text, including pseudo boxes.
     package func requestedFonts() -> Set<String> {
         let hasPendingFaces = engine.fonts.hasPendingFaces
-        root.visitStyleTree { box in
+        var stack = [root]
+        while let box = stack.popLast() {
+            if !box.skipsContents {
+                stack.append(contentsOf: box.styleChildren)
+            }
             if hasPendingFaces, box.node.tag == "svg", box.node.namespace == .svg {
                 SVGBounds(box, in: nil, engine: engine).requestFonts()
-                return
+                continue
             }
             let text: String
             if box.usesTextControl {
@@ -65,16 +74,16 @@ package final class PreparedLayout {
                             in: placeholder.textTransform.apply(to: content.text)
                         )
                     }
-                    return
+                    continue
                 }
-                guard box.fontCascade.hasPendingFaces else { return }
+                guard box.fontCascade.hasPendingFaces else { continue }
                 text = content.text
             } else {
-                guard box.fontCascade.hasPendingFaces else { return }
+                guard box.fontCascade.hasPendingFaces else { continue }
                 if box.node.tag == "#text", !box.isCollapsibleWhitespace {
                     text = box.textTransform.apply(to: box.node.data)
                 } else {
-                    return
+                    continue
                 }
             }
             box.fontCascade.requestFonts(in: text)
@@ -85,7 +94,11 @@ package final class PreparedLayout {
     /// A download can narrow the advertised range or fail to decode. Refresh
     /// affected cascades before looking for the next candidate.
     package func updateFonts(_ sources: [FontSource]) {
-        engine.fonts = FontBook(sources: sources, viewport: engine.viewport)
+        engine.fonts = FontBook(
+            sources: sources,
+            viewport: engine.viewport,
+            featureValues: engine.sheet.fontFeatureValues
+        )
         var selects: [Box] = []
         root.visitStyleTree { box in
             if box.fontCascade.hasPendingFaces { box.refreshFonts(using: engine.fonts) }

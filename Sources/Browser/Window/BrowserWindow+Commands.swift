@@ -122,6 +122,16 @@ extension BrowserWindow: NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(moveTabFromMenu(_:)) { return tabs.count > 1 }
+        if item.action == #selector(undoFileChange(_:)) {
+            if let textView = window?.firstResponder as? NSTextView,
+                let manager = textView.undoManager
+            {
+                return manager.canUndo
+            }
+            guard let shown, let fileView = fileView(for: shown) else { return false }
+            item.title = fileView.mutationController?.undoMenuTitle ?? "Undo"
+            return fileView.canUndoFileChange
+        }
         if let enabled = validateTabCommand(item) { return enabled }
         if let enabled = developer.validate(item) { return enabled }
         if item.action == #selector(toggleAdBlocking(_:)) { return validateAdBlocking(item) }
@@ -181,6 +191,16 @@ extension BrowserWindow: NSMenuItemValidation {
         if tabs.count > 1, let tab = item.representedObject as? BrowserTab { browser?.moveToNewWindow(tab) }
     }
     @objc func reload(_ sender: Any?) { shown?.reload() }
+    @objc func undoFileChange(_ sender: Any?) {
+        if let textView = window?.firstResponder as? NSTextView,
+            let manager = textView.undoManager, manager.canUndo
+        {
+            manager.undo()
+            return
+        }
+        guard let shown, let fileView = fileView(for: shown) else { return }
+        fileView.undoLastChange()
+    }
     @objc func goBack(_ sender: Any?) { shown?.previous() }
     @objc func goForward(_ sender: Any?) { shown?.next() }
 

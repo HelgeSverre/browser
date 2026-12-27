@@ -3,30 +3,63 @@
 ///
 /// An iteration is two registers. They hold the iterator and its `next` method. For an array that
 /// nothing can see being iterated they hold the array and the index of its next element instead, and no
-/// iterator object exists. The index is in the bits of a number, not its value, which no script reads.
+/// iterator object exists. The same goes for a string and the index of its next code unit. The index is
+/// in the bits of a number, not its value, which no script reads. A `Map`, a `Set` or a typed array can
+/// stand for its iterator in the same way.
 /// The first register is `undefined` once the iteration has ended or failed, and then nothing closes it.
 extension JSInterpreter {
     @inline(never)
     func getIterator(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
-        let registers = register(1, frame, pc)
-        let source = register(2, frame, pc).pointee
+        try beginIteration(of: register(2, frame, pc).pointee, register(1, frame, pc))
+    }
+
+    /// Starts an iteration of any value, with the method that its iterator comes from if that is known.
+    func beginIteration(
+        of source: JSValue,
+        method: JSValue? = nil,
+        _ registers: UnsafeMutablePointer<JSValue>
+    ) throws {
         if let array = pristineArray(source, reading: 0) {
             (registers + 1).store(.number(Double(bitPattern: 0)))
             return registers.store(.object(array))
         }
-        let (iterator, next) = try openIterator(source)
-        // A number here stands for an array. A call of either one throws the same error.
+        if case .string = source, stringIteration.isIntact {
+            (registers + 1).store(.number(Double(bitPattern: 0)))
+            return registers.store(source)
+        }
+        if JSInterpreter.isNullish(source) { throw JSError.type("\(source.description) is not iterable") }
+        let method = try method ?? getValue(source, .symbol(symbols.iterator))
+        if case .object(let object) = source, case .object(let method) = method, object.builtinSlots != nil,
+            iteratesDirectly(object, with: method)
+        {
+            (registers + 1).store(.number(Double(bitPattern: 0)))
+            return registers.store(source)
+        }
+        let (iterator, next) = try openIterator(source, method: method)
+        // A number here stands for an array or a string. A call of either one throws the same error.
         if case .number = next { (registers + 1).store(.undefined) } else { (registers + 1).store(next) }
         registers.store(.object(iterator))
     }
 
     /// The next value of an iteration, or nil if there is none. Then, and after an error, it has ended.
     func nextValue(of registers: UnsafeMutablePointer<JSValue>) throws -> JSValue? {
-        guard case .object(let iterator) = registers.pointee else { return nil }
+        guard case .object(let iterator) = registers.pointee else {
+            guard case .string(let text) = registers.pointee, case .number(let position) = registers[1] else {
+                return nil
+            }
+            return try nextCharacter(of: text, at: position, registers)
+        }
         do {
             try step()
             if case .number(let position) = registers[1] {
+                guard iterator.kind == .array else {
+                    var index = Int(truncatingIfNeeded: position.bitPattern)
+                    let value = try nextValue(ofBuiltin: iterator, at: &index)
+                    (registers + 1).initialize(to: .number(Double(bitPattern: UInt64(index))))
+                    if value == nil { registers.store(.undefined) }
+                    return value
+                }
                 let index = Int(truncatingIfNeeded: position.bitPattern)
                 guard index < iterator.arrayLength else {
                     registers.store(.undefined)
@@ -44,6 +77,11 @@ extension JSInterpreter {
                 registers.store(.undefined)
                 return nil
             }
+            if case .iteration(let state) = iterator.builtinSlots, isOriginalNext(registers[1], of: state) {
+                let value = try nextValue(of: state)
+                if value == nil { registers.store(.undefined) }
+                return value
+            }
             let result = try call(registers[1], this: .object(iterator), [])
             if let value = try iteratorStepValue(result) { return value }
             registers.store(.undefined)
@@ -52,6 +90,27 @@ extension JSInterpreter {
             registers.store(.undefined)
             throw error
         }
+    }
+
+    @inline(__always)
+    private func nextCharacter(
+        of text: JSString,
+        at position: Double,
+        _ registers: UnsafeMutablePointer<JSValue>
+    ) throws -> JSValue? {
+        var index = Int(truncatingIfNeeded: position.bitPattern)
+        do {
+            try step()
+        } catch {
+            registers.store(.undefined)
+            throw error
+        }
+        guard let character = text.character(startingAt: &index) else {
+            registers.store(.undefined)
+            return nil
+        }
+        (registers + 1).initialize(to: .number(Double(bitPattern: UInt64(index))))
+        return .string(character)
     }
 
     /// Stores the next value of a loop or of an array pattern. Returns the frame to go on in, which is
@@ -94,14 +153,34 @@ extension JSInterpreter {
     /// Calls `return` of an iteration that has not ended. After an error, what `return` does wrong is
     /// ignored, so that the error stays the one that the script sees.
     func closeIteration(_ registers: UnsafeMutablePointer<JSValue>, afterThrow: Bool) throws {
-        guard case .object(var iterator) = registers.pointee else { return }
         let next = registers[1]
+        if case .string(let text) = registers.pointee, let prototype = stringIteration.prototype {
+            registers.store(.undefined)
+            // A script can have given the iterators of strings a `return`, which gets a real one.
+            let iterator = makeObject(prototype: prototype)
+            let state = JSIterationState(target: nil, text: text, kind: .values)
+            if case .number(let position) = next {
+                state.index = Int(truncatingIfNeeded: position.bitPattern)
+            }
+            iterator.iteration = state
+            return try iteratorClose(JSIteratorRecord(iterator: iterator, next: next), afterThrow: afterThrow)
+        }
+        guard case .object(var iterator) = registers.pointee else { return }
         // An error of `return` finds the iteration ended and does not close it again.
         registers.store(.undefined)
         if case .number(let position) = next {
-            if arrayIteratorsHaveNoReturn { return }
-            // A script has given the iterators of arrays a `return`, which gets a real one.
-            iterator = arrayIterator(of: iterator, at: position)
+            let index = Int(truncatingIfNeeded: position.bitPattern)
+            if let collection = iterator.collection {
+                iterator = makeCollectionIterator(
+                    collection,
+                    collection.isSet ? .values : .entries,
+                    from: index
+                )
+            } else {
+                if arrayIteratorsHaveNoReturn { return }
+                // A script has given the iterators of arrays a `return`, which gets a real one.
+                iterator = arrayIterator(of: iterator, at: position)
+            }
         }
         try iteratorClose(JSIteratorRecord(iterator: iterator, next: next), afterThrow: afterThrow)
     }
@@ -233,6 +312,12 @@ extension JSInterpreter {
     @inline(never)
     func forInStart(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
+        if let spare = enumerationCache.spare, let names = spare.enumeration {
+            enumerationCache.spare = nil
+            try names.start(register(2, frame, pc).pointee, using: self)
+            register(1, frame, pc).store(.object(spare))
+            return
+        }
         let names = try JSPropertyEnumeration(register(2, frame, pc).pointee, using: self)
         let holder = makeObject(prototype: nil)
         holder.enumeration = names
@@ -247,6 +332,8 @@ extension JSInterpreter {
         guard case .object(let object) = holder.pointee, let names = object.enumeration,
             let name = try names.next(using: self)
         else {
+            // No script can reach the object.
+            if case .object(let object) = holder.pointee { enumerationCache.spare = object }
             holder.store(.undefined)
             return false
         }

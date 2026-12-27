@@ -10,17 +10,30 @@ public struct StyleSheet: Sendable {
     // Bounded cache for static user-agent sheets; prevents unbounded growth if callers pass dynamic UA text.
     private static let userAgentCache = Mutex<[String: ParsedStyleSheet]>([:])
 
-    private let rules: RuleBuckets
-    private let pseudoElementRules: [String: RuleBuckets]
-    private let slottedRules: RuleBuckets
-    private let slottedPseudoElementRules: [String: RuleBuckets]
-    private let partRulesByName: [String: [SelectorRule]]
-    private let partPseudoElementRules: [String: [String: [SelectorRule]]]
+    private var rules: RuleBuckets
+    private var pseudoElementRules: [String: RuleBuckets]
+    private var pseudoElementContentRules: [String: RuleBuckets]
+    private var slottedRules: RuleBuckets
+    private var slottedPseudoElementRules: [String: RuleBuckets]
+    private var slottedPseudoElementContentRules: [String: RuleBuckets]
+    private var partRulesByName: [String: [SelectorRule]]
+    private var partPseudoElementRules: [String: [String: [SelectorRule]]]
+    private var partPseudoElementContentRules: [String: [String: [SelectorRule]]]
+    /// Pseudo-element names that have at least one non-`@starting-style` rule declaring `content` or `all`.
+    package private(set) var pseudoElementsWithContent: Set<String>
+    private var nextSourceOrder: Int
+    private var nextStyleRule: Int
     package private(set) var hasContainerQueries: Bool = false
     package private(set) var hasStartingStyle: Bool = false
+    private var hasTreeCountingFunctions: Bool = false
     package let fontFaces: [FontFaceRule]
+    private let fontFeatureValuesRules: [FontFeatureValuesRule]
+    package private(set) var fontFeatureValues: CSSFontFeatureValues
     private let counterStyleRules: [CounterStyleRule]
     package private(set) var counterStyles: [String: CounterStyle]
+    private let positionTryRuleList: [PositionTryRule]
+    /// The `@position-try` rules in effect for the viewport, by dashed name.
+    package private(set) var positionTryRules: [String: PositionTryRule]
     private var layerDeclarations: [LayerRegistry.Declaration] = []
     private var layerCount = 0
     private var layerRanks: [Int] = []
@@ -82,6 +95,7 @@ public struct StyleSheet: Sendable {
             result.userActions.formUnion(sheet.userActions)
             if sheet.hasContainerQueries { result.hasContainerQueries = true }
             if sheet.hasStartingStyle { result.hasStartingStyle = true }
+            if sheet.hasTreeCountingFunctions { result.hasTreeCountingFunctions = true }
         }
         return result
     }
@@ -127,7 +141,13 @@ public struct StyleSheet: Sendable {
             height: height,
             layerRanks: updated.layerRanks
         )
+        updated.fontFeatureValues = CSSFontFeatureValues.active(
+            fontFeatureValuesRules,
+            at: width,
+            height: height
+        )
         updated.counterStyles = CounterStyleRule.active(counterStyleRules, at: width, height: height)
+        updated.positionTryRules = PositionTryRule.active(positionTryRuleList, at: width, height: height)
         return updated
     }
 
@@ -223,8 +243,20 @@ public struct StyleSheet: Sendable {
         var layers = LayerRegistry()
         let parsed = CSSParser(css, viewportWidth: viewportWidth).parse(layers: &layers)
         fontFaces = parsed.fontFaces
+        fontFeatureValuesRules = parsed.fontFeatureValues
+        fontFeatureValues = CSSFontFeatureValues.active(
+            fontFeatureValuesRules,
+            at: viewportWidth,
+            height: viewportHeight
+        )
         counterStyleRules = parsed.counterStyles
         counterStyles = CounterStyleRule.active(counterStyleRules, at: viewportWidth, height: viewportHeight)
+        positionTryRuleList = parsed.positionTries
+        positionTryRules = PositionTryRule.active(
+            positionTryRuleList,
+            at: viewportWidth,
+            height: viewportHeight
+        )
         layerDeclarations = layers.declarations
         layerCount = layers.entries.count
         layerRanks = LayerRegistry.activeRanks(
@@ -249,12 +281,19 @@ public struct StyleSheet: Sendable {
         let indexed = Self.index(parsed.rules, actions: &userActions)
         rules = indexed.ordinary
         pseudoElementRules = indexed.pseudo
+        pseudoElementContentRules = indexed.pseudoContent
         slottedRules = indexed.slotted
         slottedPseudoElementRules = indexed.slottedPseudo
+        slottedPseudoElementContentRules = indexed.slottedPseudoContent
         partRulesByName = indexed.part
         partPseudoElementRules = indexed.partPseudo
+        partPseudoElementContentRules = indexed.partPseudoContent
+        pseudoElementsWithContent = indexed.pseudoElementsWithContent
+        nextSourceOrder = indexed.nextSourceOrder
+        nextStyleRule = indexed.nextStyleRule
         hasContainerQueries = indexed.hasContainerQueries
         hasStartingStyle = indexed.hasStartingStyle
+        hasTreeCountingFunctions = indexed.hasTreeCountingFunctions
     }
 
     /// Builds a sheet with an explicit user-agent origin. User-agent normal rules
@@ -328,8 +367,20 @@ public struct StyleSheet: Sendable {
         userStyles = user
         let ua = Self.parsedUserAgent(userAgentCSS)
         fontFaces = ua.fontFaces + author.fontFaces
+        fontFeatureValuesRules = ua.fontFeatureValues + author.fontFeatureValues
+        fontFeatureValues = CSSFontFeatureValues.active(
+            fontFeatureValuesRules,
+            at: viewportWidth,
+            height: viewportHeight
+        )
         counterStyleRules = ua.counterStyles + author.counterStyles
         counterStyles = CounterStyleRule.active(counterStyleRules, at: viewportWidth, height: viewportHeight)
+        positionTryRuleList = ua.positionTries + author.positionTries
+        positionTryRules = PositionTryRule.active(
+            positionTryRuleList,
+            at: viewportWidth,
+            height: viewportHeight
+        )
         layerDeclarations = layers.declarations
         layerCount = layers.entries.count
         layerRanks = LayerRegistry.activeRanks(
@@ -355,12 +406,19 @@ public struct StyleSheet: Sendable {
         if let index = user?.index { userActions.formUnion(index.userActions) }
         rules = indexed.ordinary
         pseudoElementRules = indexed.pseudo
+        pseudoElementContentRules = indexed.pseudoContent
         slottedRules = indexed.slotted
         slottedPseudoElementRules = indexed.slottedPseudo
+        slottedPseudoElementContentRules = indexed.slottedPseudoContent
         partRulesByName = indexed.part
         partPseudoElementRules = indexed.partPseudo
+        partPseudoElementContentRules = indexed.partPseudoContent
+        pseudoElementsWithContent = indexed.pseudoElementsWithContent
+        nextSourceOrder = indexed.nextSourceOrder
+        nextStyleRule = indexed.nextStyleRule
         hasContainerQueries = indexed.hasContainerQueries
         hasStartingStyle = indexed.hasStartingStyle
+        hasTreeCountingFunctions = indexed.hasTreeCountingFunctions
     }
 
     /// `imports` supplies the sheets that `ImportGraph` numbers for the owner.
@@ -566,7 +624,11 @@ public struct StyleSheet: Sendable {
         let custom = property.hasPrefix("--")
         let name = canonicalCSSProperty(property)
         let descriptor = kind == .fontFace
-        guard descriptor || isSupportedProperty(name) else { return nil }
+        if kind == .positionTry {
+            guard !custom, CSSRule.isPositionTryDescriptor(name) else { return nil }
+        } else {
+            guard descriptor || isSupportedProperty(name) else { return nil }
+        }
         let trimmed = (custom || descriptor ? text[...] : CSSComponentScanner.strippingComments(text[...]))
             .trimmingASCIIWhitespaceSlice()
         guard let value = CSSComponentScanner.declarationValue(trimmed, custom: custom), !value.important,
@@ -597,6 +659,11 @@ public struct StyleSheet: Sendable {
         let declarations = CSSParser.specifiedDeclarations(source)
         if kind == .keyframe {
             return CSSStyleDeclaration(declarations.filter { !$0.important })
+        }
+        if kind == .positionTry {
+            return CSSStyleDeclaration(
+                declarations.filter { !$0.important && CSSRule.isPositionTryDescriptor($0.name) }
+            )
         }
         return CSSStyleDeclaration(declarations)
     }
@@ -662,7 +729,11 @@ public struct StyleSheet: Sendable {
             parentStyle: parentStyle,
             rules: sheet.keyframes,
             registrations: sheet.registeredProperties,
-            element: sheet.elementContext(for: style, inheriting: parentStyle)
+            element: sheet.elementContext(
+                for: style,
+                inheriting: parentStyle,
+                treeCount: matched.treeCount
+            )
         )
         guard !rules.isEmpty else { return ([], []) }
 
@@ -712,6 +783,8 @@ public struct StyleSheet: Sendable {
         fileprivate let presentation: [Declaration]
         fileprivate let isHTMLTable: Bool
         fileprivate let quirksMode: Bool
+        fileprivate let treeCount: CSSTreeCount
+        fileprivate let hasTreeCounting: Bool
         /// The element is collapsed, or the shared index hides it. Rules of the index have no number
         /// among those of the sheet.
         fileprivate var isHidden = false
@@ -723,7 +796,9 @@ public struct StyleSheet: Sendable {
         /// Element-specific declarations and additional scopes need their own cascade.
         package func matchesSameRules(as other: MatchedRules) -> Bool {
             scope == other.scope && isHidden == other.isHidden && isHTMLTable == other.isHTMLTable
-                && quirksMode == other.quirksMode && scopedRules.isEmpty
+                && quirksMode == other.quirksMode
+                && (!hasTreeCounting || treeCount == other.treeCount)
+                && scopedRules.isEmpty
                 && other.scopedRules.isEmpty
                 && inline.isEmpty && other.inline.isEmpty
                 && presentation.isEmpty && other.presentation.isEmpty
@@ -741,20 +816,276 @@ public struct StyleSheet: Sendable {
         match(node, pseudoElement: pseudoElement, visited: false)
     }
 
+    /// Incrementally parses and indexes one unlayered, unconditional author style rule
+    /// without re-indexing existing buckets. Returns its assigned rule ID, or `nil` when
+    /// the input requires a full sheet rebuild (at-rules, layers, media, container, scope, etc.).
+    package mutating func appendAuthorRule(_ text: String) -> Int? {
+        var layers = LayerRegistry()
+        let parsed = CSSParser(text, viewportWidth: viewportWidth).parse(origin: .author, layers: &layers)
+        guard layers.entries.isEmpty, layers.declarations.isEmpty,
+            parsed.registrations.isEmpty, parsed.keyframes.isEmpty, parsed.fontFaces.isEmpty,
+            parsed.fontFeatureValues.isEmpty, parsed.counterStyles.isEmpty, parsed.positionTries.isEmpty,
+            parsed.rules.count == 1
+        else { return nil }
+        let rule = parsed.rules[0]
+        guard rule.layer == .unlayered, rule.media == nil, rule.containers.isEmpty,
+            rule.scopes.isEmpty, !rule.isStartingStyle
+        else { return nil }
+        let ruleID = nextStyleRule
+        nextStyleRule += 1
+        var indexed = IndexedRules(
+            ordinary: rules,
+            pseudo: pseudoElementRules,
+            pseudoContent: pseudoElementContentRules,
+            slotted: slottedRules,
+            slottedPseudo: slottedPseudoElementRules,
+            slottedPseudoContent: slottedPseudoElementContentRules,
+            part: partRulesByName,
+            partPseudo: partPseudoElementRules,
+            partPseudoContent: partPseudoElementContentRules,
+            pseudoElementsWithContent: pseudoElementsWithContent,
+            nextSourceOrder: nextSourceOrder,
+            nextStyleRule: nextStyleRule,
+            hasContainerQueries: hasContainerQueries,
+            hasStartingStyle: hasStartingStyle,
+            hasTreeCountingFunctions: hasTreeCountingFunctions
+        )
+        Self.indexRule(rule, styleRule: ruleID, into: &indexed, actions: &userActions)
+        rules = indexed.ordinary
+        pseudoElementRules = indexed.pseudo
+        pseudoElementContentRules = indexed.pseudoContent
+        slottedRules = indexed.slotted
+        slottedPseudoElementRules = indexed.slottedPseudo
+        slottedPseudoElementContentRules = indexed.slottedPseudoContent
+        partRulesByName = indexed.part
+        partPseudoElementRules = indexed.partPseudo
+        partPseudoElementContentRules = indexed.partPseudoContent
+        pseudoElementsWithContent = indexed.pseudoElementsWithContent
+        nextSourceOrder = indexed.nextSourceOrder
+        hasContainerQueries = indexed.hasContainerQueries
+        hasStartingStyle = indexed.hasStartingStyle
+        hasTreeCountingFunctions = indexed.hasTreeCountingFunctions
+        return ruleID
+    }
+
+    /// Incrementally removes all indexed selectors belonging to `styleRule` ID without
+    /// altering relative source order or re-indexing remaining rules.
+    @discardableResult
+    package mutating func deleteAuthorRule(id styleRule: Int) -> Bool {
+        var removed = rules.removeAll(styleRule: styleRule)
+        removed += slottedRules.removeAll(styleRule: styleRule)
+        var touchedPseudos = Set<String>()
+        for pseudo in Array(pseudoElementRules.keys) {
+            var buckets = pseudoElementRules[pseudo]!
+            let count = buckets.removeAll(styleRule: styleRule)
+            if count > 0 {
+                removed += count
+                pseudoElementRules[pseudo] = buckets.isEmpty ? nil : buckets
+            }
+        }
+        for pseudo in Array(pseudoElementContentRules.keys) {
+            var buckets = pseudoElementContentRules[pseudo]!
+            let count = buckets.removeAll(styleRule: styleRule)
+            if count > 0 {
+                touchedPseudos.insert(pseudo)
+                pseudoElementContentRules[pseudo] = buckets.isEmpty ? nil : buckets
+            }
+        }
+        for pseudo in Array(slottedPseudoElementRules.keys) {
+            var buckets = slottedPseudoElementRules[pseudo]!
+            let count = buckets.removeAll(styleRule: styleRule)
+            if count > 0 {
+                removed += count
+                slottedPseudoElementRules[pseudo] = buckets.isEmpty ? nil : buckets
+            }
+        }
+        for pseudo in Array(slottedPseudoElementContentRules.keys) {
+            var buckets = slottedPseudoElementContentRules[pseudo]!
+            let count = buckets.removeAll(styleRule: styleRule)
+            if count > 0 {
+                touchedPseudos.insert(pseudo)
+                slottedPseudoElementContentRules[pseudo] = buckets.isEmpty ? nil : buckets
+            }
+        }
+        for name in Array(partRulesByName.keys) {
+            var list = partRulesByName[name]!
+            let before = list.count
+            list.removeAll { $0.styleRule == styleRule }
+            removed += before - list.count
+            partRulesByName[name] = list.isEmpty ? nil : list
+        }
+        func prunePartPseudo(_ map: inout [String: [String: [SelectorRule]]], track: Bool) {
+            for pseudo in Array(map.keys) {
+                var byName = map[pseudo]!
+                var pseudoRemoved = 0
+                for name in Array(byName.keys) {
+                    var list = byName[name]!
+                    let before = list.count
+                    list.removeAll { $0.styleRule == styleRule }
+                    pseudoRemoved += before - list.count
+                    byName[name] = list.isEmpty ? nil : list
+                }
+                if pseudoRemoved > 0 {
+                    if track { touchedPseudos.insert(pseudo) } else { removed += pseudoRemoved }
+                    map[pseudo] = byName.isEmpty ? nil : byName
+                }
+            }
+        }
+        prunePartPseudo(&partPseudoElementRules, track: false)
+        prunePartPseudo(&partPseudoElementContentRules, track: true)
+        for pseudo in touchedPseudos {
+            if pseudoElementContentRules[pseudo] == nil,
+                slottedPseudoElementContentRules[pseudo] == nil,
+                partPseudoElementContentRules[pseudo] == nil
+            {
+                pseudoElementsWithContent.remove(pseudo)
+            }
+        }
+        return removed > 0
+    }
+
     /// Only box construction can skip a matched pseudo-element's style. CSSOM
     /// still needs its other properties even when no box is generated.
     package func matchGeneratedContent(_ node: Node, pseudoElement: String) -> MatchedRules? {
+        guard canMatchGeneratedContent(node, pseudoElement: pseudoElement) else { return nil }
         let matched = match(node, pseudoElement: pseudoElement)
         // Content is not inherited by default, but 'all: inherit' can set it.
         // Inline and presentation declarations only apply to the element itself.
-        func setsContent(_ rule: SelectorRule) -> Bool {
-            rule.declarations.contains { $0.name == "content" || $0.name == "all" }
-        }
         guard
-            matched.rules.contains(where: setsContent)
-                || matched.scopedRules.contains(where: { $0.rules.contains(where: setsContent) })
+            matched.rules.contains(where: \.setsContent)
+                || matched.scopedRules.contains(where: { $0.rules.contains(where: \.setsContent) })
         else { return nil }
         return matched
+    }
+
+    private func canMatchGeneratedContent(_ node: Node, pseudoElement: String) -> Bool {
+        guard node.isElement else { return false }
+        if shadowSheets.isEmpty {
+            guard let buckets = pseudoElementContentRules[pseudoElement] else { return false }
+            return hasMatchingContentRule(in: buckets, for: node, host: nil)
+        }
+        let root = node.root(composed: false)
+        let inShadow = root.shadowOptions != nil
+        let local = inShadow ? shadowSheets[ObjectIdentifier(root)] : nil
+        if inShadow {
+            if let local {
+                if let buckets = local.pseudoElementContentRules[pseudoElement],
+                    local.hasMatchingContentRule(
+                        in: buckets,
+                        for: node,
+                        host: root.documentFragmentHost
+                    )
+                {
+                    return true
+                }
+            } else if let buckets = pseudoElementContentRules[pseudoElement],
+                hasMatchingContentRule(
+                    in: buckets,
+                    for: node,
+                    host: root.documentFragmentHost,
+                    userAgentOnly: true
+                )
+            {
+                return true
+            }
+        } else if let buckets = pseudoElementContentRules[pseudoElement],
+            hasMatchingContentRule(in: buckets, for: node, host: nil)
+        {
+            return true
+        }
+        if let shadow = node.shadowRoot, let inner = shadowSheets[ObjectIdentifier(shadow)],
+            let buckets = inner.pseudoElementContentRules[pseudoElement],
+            inner.hasMatchingContentRule(in: buckets, for: node, host: node)
+        {
+            return true
+        }
+        var slot = node.assignedSlot
+        while let currentSlot = slot {
+            let slotRoot = currentSlot.root(composed: false)
+            if let slotSheet = shadowSheets[ObjectIdentifier(slotRoot)],
+                let buckets = slotSheet.slottedPseudoElementContentRules[pseudoElement],
+                buckets.containsCandidate(
+                    for: node,
+                    where: { rule in
+                        !rule.isStartingStyle
+                            && rule.mediaMatches(slotSheet.viewportWidth, height: slotSheet.viewportHeight)
+                            && rule.selector.matchesSlotted(
+                                node,
+                                slot: currentSlot,
+                                shadowHost: slotRoot.documentFragmentHost
+                            )
+                    }
+                )
+            {
+                return true
+            }
+            slot = currentSlot.assignedSlot
+        }
+        if inShadow, let partAttr = node.attributeList["part"], !partAttr.isEmpty {
+            var exposed = Set<String>()
+            forEachSelectorToken(partAttr) { exposed.insert(String($0)) }
+            var currentShadowRoot: Node? = root
+            while !exposed.isEmpty, let shadowRoot = currentShadowRoot,
+                let host = shadowRoot.documentFragmentHost
+            {
+                let outerRoot = host.root(composed: false)
+                let outerInShadow = outerRoot.shadowOptions != nil
+                let outerSheet = outerInShadow ? shadowSheets[ObjectIdentifier(outerRoot)] : self
+                if let outerSheet, let byName = outerSheet.partPseudoElementContentRules[pseudoElement] {
+                    let outerHost = outerInShadow ? outerRoot.documentFragmentHost : nil
+                    for token in exposed {
+                        guard let candidates = byName[token] else { continue }
+                        if candidates.contains(where: { rule in
+                            !rule.isStartingStyle
+                                && rule.mediaMatches(
+                                    outerSheet.viewportWidth,
+                                    height: outerSheet.viewportHeight
+                                )
+                                && rule.selector.matchesPart(
+                                    node,
+                                    host: host,
+                                    exposedParts: exposed,
+                                    outerShadowHost: outerHost
+                                )
+                        }) {
+                            return true
+                        }
+                    }
+                }
+                if outerInShadow, let exportAttr = host.attributeList["exportparts"], !exportAttr.isEmpty {
+                    exposed = Self.mappedExportParts(exposed, exportAttr: exportAttr)
+                    currentShadowRoot = outerRoot
+                } else {
+                    break
+                }
+            }
+        }
+        return false
+    }
+
+    private func hasMatchingContentRule(
+        in buckets: RuleBuckets,
+        for node: Node,
+        host: Node?,
+        userAgentOnly: Bool = false
+    ) -> Bool {
+        var ancestors = AncestorCheck(node, shadowHost: host)
+        return buckets.containsCandidate(for: node) { rule in
+            if rule.isStartingStyle { return false }
+            if userAgentOnly, rule.origin != .userAgent, rule.origin != .user { return false }
+            if !rule.mediaMatches(viewportWidth, height: viewportHeight) { return false }
+            guard ancestors.mayMatch(rule.selector) else { return false }
+            if rule.scopes.isEmpty {
+                return rule.selector.matchesOriginating(node, shadowHost: host, visited: false)
+            }
+            return Self.matchScopes(
+                rule.scopes,
+                for: node,
+                selector: rule.selector,
+                shadowHost: host,
+                visited: false
+            ) != nil
+        }
     }
 
     /// Keep history-dependent selector matches out of style queries, layout,
@@ -815,7 +1146,9 @@ public struct StyleSheet: Sendable {
             inline: pseudoElement == nil ? node.attributeList["style"].map(CSSParser.declarations) ?? [] : [],
             presentation: pseudoElement == nil ? presentationDeclarations(node) : [],
             isHTMLTable: pseudoElement == nil && node.namespace == .html && node.tag == "table",
-            quirksMode: node.nodeDocument?.quirksMode == true
+            quirksMode: node.nodeDocument?.quirksMode == true,
+            treeCount: Self.treeCount(for: node),
+            hasTreeCounting: hasTreeCountingFunctions || (local?.hasTreeCountingFunctions ?? false)
         )
         if !node.hidingReasons.isEmpty {
             result.isHidden = pseudoElement == nil
@@ -1433,62 +1766,71 @@ public struct StyleSheet: Sendable {
         history: (String) -> [Candidate]
     ) -> ComputedStyle {
         let hasRegistrations = !registeredProperties.isEmpty
-        // Unregistered custom properties inherit universally. A registration can
-        // opt out while still exposing its initial value to var().
-        var result = ComputedStyle(
-            properties: parent.properties.filter { inheritedProperties.contains($0.key) },
-            customProperties: parent.customProperties
-        )
-        for (name, registration) in registeredProperties {
-            if !registration.inherits || result[name] == nil {
-                result[name] = registration.initialValue
-                if registration.needsElement(result[name]) { needingElement.append(name) }
+        // Inherited values and custom properties share parent storage in O(1) with zero allocation.
+        var result = parent.inherited
+        if hasRegistrations {
+            for (name, registration) in registeredProperties {
+                if !registration.inherits || result[name] == nil {
+                    result[name] = registration.initialValue
+                    if registration.needsElement(result[name]) { needingElement.append(name) }
+                }
             }
         }
         var deferred: [Declaration] = []
         for (name, winner) in winners {
             let declaration = winner.declaration
+            let slot = declaration.name == name ? declaration.styleSlot : StylePropertySlot.classify(name)
             switch declaration.wideKeyword {
             case .inherit:
-                result[name] =
-                    parent[name] ?? (hasRegistrations ? registeredProperties[name]?.initialValue : nil)
+                let inheritedValue =
+                    parent.get(name, slot: slot)
+                    ?? (hasRegistrations ? registeredProperties[name]?.initialValue : nil)
+                result.set(name, slot: slot, to: inheritedValue)
                 if hasRegistrations, let registration = registeredProperties[name],
-                    registration.needsElement(result[name])
+                    registration.needsElement(inheritedValue)
                 {
                     needingElement.append(name)
                 }
             case .initial:
-                result[name] =
-                    name == "color"
+                let initialValue =
+                    slot == .color
                     ? "black"
                     : (hasRegistrations ? registeredProperties[name]?.initialValue : nil)
+                result.set(name, slot: slot, to: initialValue)
                 if hasRegistrations, let registration = registeredProperties[name],
-                    registration.needsElement(result[name])
+                    registration.needsElement(initialValue)
                 {
                     needingElement.append(name)
                 }
             case .unset:
                 let registration = hasRegistrations ? registeredProperties[name] : nil
-                let inherits =
-                    registration?.inherits ?? (name.hasPrefix("--") || inheritedProperties.contains(name))
-                result[name] = (inherits ? parent[name] : nil) ?? registration?.initialValue
-                if let registration, registration.needsElement(result[name]) {
+                let inherits = registration?.inherits ?? slot.isInherited
+                let unsetValue =
+                    (inherits ? parent.get(name, slot: slot) : nil) ?? registration?.initialValue
+                result.set(name, slot: slot, to: unsetValue)
+                if let registration, registration.needsElement(unsetValue) {
                     needingElement.append(name)
                 }
             case .revert, .revertLayer, .revertRule:
                 break
             case nil:
                 if declaration.hasSubstitution {
-                    result[name] = declaration.value
+                    result.set(name, slot: slot, to: declaration.value)
                     deferred.append(declaration)
                 } else if hasRegistrations, let registration = registeredProperties[name] {
-                    result[name] =
+                    let resolvedValue =
                         registration.normalizedValue(declaration.value)
-                        ?? (registration.inherits ? parent[name] : nil)
+                        ?? (registration.inherits ? parent.get(name, slot: slot) : nil)
                         ?? registration.initialValue
-                    if registration.needsElement(result[name]) { needingElement.append(name) }
+                    result.set(name, slot: slot, to: resolvedValue)
+                    if registration.needsElement(resolvedValue) { needingElement.append(name) }
                 } else {
-                    result[name] = declaration.value
+                    result.setParsed(
+                        name,
+                        slot: slot,
+                        value: declaration.value,
+                        parsed: declaration.name == name ? declaration.parsedValue : nil
+                    )
                     if declaration.needsElement { needingElement.append(name) }
                 }
             }
@@ -1524,6 +1866,12 @@ public struct StyleSheet: Sendable {
                 containers: containers,
                 rootFontSize: rootFontSize
             )
+        }
+        if matched.isEmpty && !matched.isHTMLTable && registeredProperties.isEmpty
+            && !parent.hasUnnormalizedFontWidth && !parent.hasUnnormalizedFontWeight
+            && parent.textAlignValue != .matchParent
+        {
+            return parent.inherited
         }
         var result: ComputedStyle
         var needingElement: [String] = []
@@ -1568,7 +1916,8 @@ public struct StyleSheet: Sendable {
                 for: result,
                 inheriting: parent,
                 containers: containers,
-                rootFontSize: rootFontSize
+                rootFontSize: rootFontSize,
+                treeCount: matched.treeCount
             )
             // Compute `color` before registered custom properties so `<color>` values using `currentColor`
             // observe the element's final computed color (e.g. after `light-dark()`).
@@ -1591,21 +1940,28 @@ public struct StyleSheet: Sendable {
                 }
             }
         }
-        result["font-width"] = CSSFontWidth.computed(result["font-width"], inheriting: parent["font-width"])
-        result["font-weight"] = CSSFontWeight.computed(
-            result["font-weight"],
-            inheriting: parent["font-weight"]
-        )
-        if matched.isHTMLTable, winners["text-align"] == nil,
-            let inherited = result["text-align"],
-            inherited == "-webkit-left" || inherited == "-webkit-right" || inherited == "-webkit-center"
-        {
-            result["text-align"] = "start"
+        if winners["font-width"] != nil || cascade.hasAll || result.hasUnnormalizedFontWidth {
+            result["font-width"] = CSSFontWidth.computed(
+                result["font-width"],
+                inheriting: parent["font-width"]
+            )
         }
-        if result["text-align"] == "match-parent" {
+        if winners["font-weight"] != nil || cascade.hasAll || result.hasUnnormalizedFontWeight {
+            result["font-weight"] = CSSFontWeight.computed(
+                result["font-weight"],
+                inheriting: parent["font-weight"]
+            )
+        }
+        if matched.isHTMLTable, winners["text-align"] == nil {
+            let inherited = result.textAlignValue
+            if inherited == .webkitLeft || inherited == .webkitRight || inherited == .webkitCenter {
+                result["text-align"] = "start"
+            }
+        }
+        if result.textAlignValue == .matchParent {
             // CSS Text 3 §6.1. The direction of the parent decides the side.
             let inherited = parent["text-align"] ?? "start"
-            let rtl = parent["direction"] == "rtl"
+            let rtl = parent.directionValue.isRTL
             result["text-align"] =
                 switch inherited {
                 // HTML §15.3.10. Only the default style of header cells declares this value. They are
@@ -1617,7 +1973,7 @@ public struct StyleSheet: Sendable {
                 default: inherited
                 }
         }
-        if result["overflow-x"] != nil || result["overflow-y"] != nil {
+        if result.hasExplicitOverflow {
             // CSS Overflow §3. A scrollable axis prevents visible or clip on its opposite axis.
             let x = result["overflow-x"] ?? "visible"
             let y = result["overflow-y"] ?? "visible"
@@ -1634,7 +1990,7 @@ public struct StyleSheet: Sendable {
         }
         // HTML §15.3.8 pads a list at its inline start. The cascade stores that side as the left one, so
         // the default moves when the list is right to left, unless the page sets the right side.
-        if result["direction"]?.asciiLowercased == "rtl", let start = winners["padding-left"],
+        if result.directionValue.isRTL, let start = winners["padding-left"],
             start.origin == .userAgent, start.declaration.isInlineStart
         {
             result["padding-left"] = nil
@@ -1643,11 +1999,20 @@ public struct StyleSheet: Sendable {
         return resolvingFloat(in: result)
     }
 
+    private static func treeCount(for node: Node) -> CSSTreeCount {
+        guard node.isElement,
+            let forward = node.elementSiblingPosition(reversed: false, sameType: false, limit: .max),
+            let reversed = node.elementSiblingPosition(reversed: true, sameType: false, limit: .max)
+        else { return .root }
+        return CSSTreeCount(siblingIndex: Int(forward), siblingCount: Int(forward + reversed - 1))
+    }
+
     private func elementContext(
         for style: ComputedStyle,
         inheriting parent: ComputedStyle,
         containers: [ContainerSnapshot] = [],
-        rootFontSize: Double = 16
+        rootFontSize: Double = 16,
+        treeCount: CSSTreeCount = .root
     ) -> CSSElementContext {
         func lengths(fontSize: Double) -> CSSLength {
             CSSLength(
@@ -1660,7 +2025,10 @@ public struct StyleSheet: Sendable {
         }
         let initial = lengths(fontSize: 16)
         let parentSize = parent["font-size"].flatMap { initial.resolve($0, basis: 16) } ?? 16
-        let size = style["font-size"].flatMap { lengths(fontSize: parentSize).resolve($0, basis: parentSize) }
+        let rawFontSize = style["font-size"].map {
+            CSSMathReduction.replacingTreeCounting(in: $0, with: treeCount)
+        }
+        let size = rawFontSize.flatMap { lengths(fontSize: parentSize).resolve($0, basis: parentSize) }
         let elementSize = size ?? parentSize
         let effectiveRoot = parent.isEmpty ? elementSize : rootFontSize
         let elementLengths = CSSLength(
@@ -1673,7 +2041,8 @@ public struct StyleSheet: Sendable {
         return CSSElementContext(
             lengths: elementLengths,
             isDark: CSSElementContext.usesDarkScheme(style["color-scheme"], prefersDark: prefersDark),
-            inheritedColor: parent["color"]
+            inheritedColor: parent["color"],
+            treeCount: treeCount
         )
     }
 
@@ -1766,26 +2135,38 @@ public struct StyleSheet: Sendable {
     }
 
     private func resolvingFloat(in style: ComputedStyle) -> ComputedStyle {
-        guard let value = style["float"] else { return style }
-        var result = style
-        switch style["position"]?.asciiLowercased {
-        case "absolute", "fixed":
+        guard style.hasExplicitFloat else { return style }
+        let pos = style.positionValue
+        if pos == .absolute || pos == .fixed {
+            if style.floatSideValue == .none && style["float"] == "none" { return style }
+            var result = style
             result["float"] = "none"
-        default:
-            result["float"] = CSSPropertyValue.normalized(value, for: "float")
+            return result
         }
+        guard let value = style["float"] else { return style }
+        let normalized = CSSPropertyValue.normalized(value, for: "float")
+        if normalized == value { return style }
+        var result = style
+        result["float"] = normalized
         return result
     }
 
     private struct IndexedRules {
         var ordinary = RuleBuckets()
         var pseudo: [String: RuleBuckets] = [:]
+        var pseudoContent: [String: RuleBuckets] = [:]
         var slotted = RuleBuckets()
         var slottedPseudo: [String: RuleBuckets] = [:]
+        var slottedPseudoContent: [String: RuleBuckets] = [:]
         var part: [String: [SelectorRule]] = [:]
         var partPseudo: [String: [String: [SelectorRule]]] = [:]
+        var partPseudoContent: [String: [String: [SelectorRule]]] = [:]
+        var pseudoElementsWithContent: Set<String> = []
+        var nextSourceOrder = 0
+        var nextStyleRule = 0
         var hasContainerQueries = false
         var hasStartingStyle = false
+        var hasTreeCountingFunctions = false
     }
 
     private static func index(
@@ -1793,47 +2174,81 @@ public struct StyleSheet: Sendable {
         actions: inout UserActionState
     ) -> IndexedRules {
         var result = IndexedRules()
-        var sourceOrder = 0
         for (styleRule, rule) in parsed.enumerated() {
-            if !rule.containers.isEmpty { result.hasContainerQueries = true }
-            if rule.isStartingStyle { result.hasStartingStyle = true }
-            for selector in rule.selectors where !selector.isUnsupported {
-                actions.formUnion(selector.userActions)
-                sourceOrder += 1
-                let selectorRule = SelectorRule(
-                    selector: selector,
-                    declarations: rule.declarations,
-                    layer: rule.layer,
-                    media: rule.media,
-                    containers: rule.containers,
-                    scopes: rule.scopes,
-                    origin: rule.origin,
-                    sourceOrder: sourceOrder,
-                    styleRule: styleRule,
-                    isStartingStyle: rule.isStartingStyle
-                )
-                if selector.isSlotted {
-                    if let pseudoElement = selector.pseudoElement {
-                        result.slottedPseudo[pseudoElement, default: RuleBuckets()].append(selectorRule)
-                    } else {
-                        result.slotted.append(selectorRule)
-                    }
-                } else if let partSelector = selector.partSelector, let firstName = partSelector.names.first {
-                    if let pseudoElement = selector.pseudoElement {
-                        result.partPseudo[pseudoElement, default: [:]][firstName, default: []].append(
+            indexRule(rule, styleRule: styleRule, into: &result, actions: &actions)
+        }
+        result.nextStyleRule = parsed.count
+        return result
+    }
+
+    private static func indexRule(
+        _ rule: Rule,
+        styleRule: Int,
+        into result: inout IndexedRules,
+        actions: inout UserActionState
+    ) {
+        if !rule.containers.isEmpty { result.hasContainerQueries = true }
+        if rule.isStartingStyle { result.hasStartingStyle = true }
+        if !result.hasTreeCountingFunctions,
+            rule.declarations.contains(where: {
+                CSSMathReduction.containsTreeCountingFunction($0.value)
+            })
+        {
+            result.hasTreeCountingFunctions = true
+        }
+        let setsContent = rule.declarations.contains { $0.name == "content" || $0.name == "all" }
+        let indexContent = setsContent && !rule.isStartingStyle
+        for selector in rule.selectors where !selector.isUnsupported {
+            actions.formUnion(selector.userActions)
+            result.nextSourceOrder += 1
+            let selectorRule = SelectorRule(
+                selector: selector,
+                declarations: rule.declarations,
+                layer: rule.layer,
+                media: rule.media,
+                containers: rule.containers,
+                scopes: rule.scopes,
+                origin: rule.origin,
+                sourceOrder: result.nextSourceOrder,
+                styleRule: styleRule,
+                isStartingStyle: rule.isStartingStyle,
+                setsContent: setsContent
+            )
+            if selector.isSlotted {
+                if let pseudoElement = selector.pseudoElement {
+                    result.slottedPseudo[pseudoElement, default: RuleBuckets()].append(selectorRule)
+                    if indexContent {
+                        result.slottedPseudoContent[pseudoElement, default: RuleBuckets()].append(
                             selectorRule
                         )
-                    } else {
-                        result.part[firstName, default: []].append(selectorRule)
+                        result.pseudoElementsWithContent.insert(pseudoElement)
                     }
-                } else if let pseudoElement = selector.pseudoElement {
-                    result.pseudo[pseudoElement, default: RuleBuckets()].append(selectorRule)
                 } else {
-                    result.ordinary.append(selectorRule)
+                    result.slotted.append(selectorRule)
                 }
+            } else if let partSelector = selector.partSelector, let firstName = partSelector.names.first {
+                if let pseudoElement = selector.pseudoElement {
+                    result.partPseudo[pseudoElement, default: [:]][firstName, default: []].append(
+                        selectorRule
+                    )
+                    if indexContent {
+                        result.partPseudoContent[pseudoElement, default: [:]][firstName, default: []]
+                            .append(selectorRule)
+                        result.pseudoElementsWithContent.insert(pseudoElement)
+                    }
+                } else {
+                    result.part[firstName, default: []].append(selectorRule)
+                }
+            } else if let pseudoElement = selector.pseudoElement {
+                result.pseudo[pseudoElement, default: RuleBuckets()].append(selectorRule)
+                if indexContent {
+                    result.pseudoContent[pseudoElement, default: RuleBuckets()].append(selectorRule)
+                    result.pseudoElementsWithContent.insert(pseudoElement)
+                }
+            } else {
+                result.ordinary.append(selectorRule)
             }
         }
-        return result
     }
 
     private static func activeRegistrations(
@@ -1923,8 +2338,10 @@ let inheritedProperties = svgPaintProperties.union([
     "word-spacing", "word-break", "overflow-wrap", "line-break", "hyphens", "hyphenate-character",
     "hyphenate-limit-chars",
     "list-style", "list-style-image", "list-style-position", "list-style-type", "quotes", "tab-size",
+    "ruby-align", "ruby-position",
     "scrollbar-color",
     "image-rendering", "image-orientation", "text-anchor", "dominant-baseline",
+    "writing-mode", "text-orientation", "glyph-orientation-vertical",
 ]).union(CSSFontProperties.details)
 
 private struct Candidate {

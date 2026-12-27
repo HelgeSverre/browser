@@ -166,7 +166,9 @@ extension Engine {
     @discardableResult
     func tableState(of box: Box) -> TableState {
         if let state = box.tableState, state.generation == prepareGeneration { return state }
-        let grid = TableGrid(box: box)
+        let grid = TableGrid(box: box) {
+            Box(node: Node(tag: "col"), style: ComputedStyle(), parent: nil, engine: self, isGenerated: true)
+        }
         let borders = box.hasCollapsedBorders ? CollapsedBorders(grid: grid, table: box, scale: scale) : nil
         let state = TableState(generation: prepareGeneration, grid: grid, borders: borders)
         box.tableState = state
@@ -571,7 +573,7 @@ struct TableGrid {
     let slots: [Slot]
     let columnCount: Int
 
-    init(box: Box) {
+    init(box: Box, emptyColumn: () -> Box) {
         let rows = TableGrid.orderedRows(in: box)
         var groupEnds = Array(1..<(rows.count + 1))
         for index in rows.indices.dropLast().reversed()
@@ -618,6 +620,22 @@ struct TableGrid {
                 }
                 columns = zip(columns, isKept).filter(\.1).map(\.0)
                 largest = positions[largest]
+            }
+        }
+        // CSS 2.2 §17.5.5: in an RTL table, logical column 0 sits at the right edge.
+        // Mirror slots and declared column tracks into visual left-to-right order so
+        // column origins, colspans, and collapsed border lines all advance left-to-right.
+        if box.directionKind.isRTL, largest > 1 {
+            for index in slots.indices {
+                slots[index].column = largest - slots[index].column - slots[index].columnSpan
+            }
+            if !columns.isEmpty {
+                let paddingCount = largest - columns.count
+                if paddingCount > 0 {
+                    let placeholder = Track(box: emptyColumn(), group: nil)
+                    columns.append(contentsOf: repeatElement(placeholder, count: paddingCount))
+                }
+                columns.reverse()
             }
         }
         self.rows = rows

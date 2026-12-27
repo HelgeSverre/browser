@@ -162,13 +162,15 @@ extension JSInterpreter {
     ///
     /// The frame gives up its reference to the coroutine, so the caller of this has to keep it.
     @inline(__always)
+    /// Saves a frame into `coroutine` and pops it. Returns the coroutine reference that the frame owned
+    /// so the caller can release it after leaving any `_withUnsafeGuaranteedRef` scope.
     private func suspend(
         _ frame: JSFramePointer,
         to coroutine: JSCoroutine,
         _ state: JSCoroutine.State,
         live: Int,
         at pc: UnsafePointer<Int32>
-    ) {
+    ) -> Unmanaged<JSCoroutine>? {
         let start = frame.pointee.registers + JSBytecode.functionRegister
         let count = live - JSBytecode.functionRegister
         let end = frame.pointee.registers + coroutine.code._withUnsafeGuaranteedRef { $0.registerCount }
@@ -199,12 +201,21 @@ extension JSInterpreter {
         }
         if !pendingErrors.isEmpty { takePendingErrors(of: frame, coroutine) }
         coroutine.state = state
+        let owned: Unmanaged<JSCoroutine>?
+        if frame.pointee.flags.contains(.isCoroutine) {
+            frame.pointee.flags = JSFrame.Flags(
+                rawValue: frame.pointee.flags.rawValue & ~JSFrame.Flags.isCoroutine.rawValue
+            )
+            owned = frame.pointee.coroutine
+        } else {
+            owned = nil
+        }
         execution.pointee.frameStack.top = top
         execution.pointee.callDepth = execution.pointee.callDepth &- 1
         execution.pointee.strict = frame.pointee.callerIsStrict
         execution.pointee.frame = frame.pointee.caller
         execution.pointee.frameStack.pop(frame)
-        if frame.pointee.flags.contains(.isCoroutine) { frame.pointee.coroutine.release() }
+        return owned
     }
 
     @inline(never)
@@ -358,7 +369,21 @@ extension JSInterpreter {
             return try settle(coroutine, requests, operation, value)
         }
         guard coroutine.state == .awaiting else { return }
-        _ = try run(coroutine, operation, value)
+        do {
+            _ = try run(coroutine, operation, value)
+        } catch {
+            // If entering the frame threw before running, settle the promise instead of wedging it.
+            if coroutine.state == .awaiting {
+                coroutine.state = .completed
+                if let promise = coroutine.promise {
+                    if let reason = catchValue(for: error) {
+                        try rejectPromise(promise, reason: reason)
+                        return
+                    }
+                }
+            }
+            throw error
+        }
     }
 
     private func run(
@@ -457,9 +482,10 @@ extension JSInterpreter {
                 result = caller.pointee.result
                 isEntry = caller.pointee.flags.contains(.isEntry)
                 let outer = caller.pointee.coroutine
-                outer._withUnsafeGuaranteedRef {
+                let released = outer._withUnsafeGuaranteedRef {
                     suspend(caller, to: $0, .yielded, live: Int(pc[3]), at: pc)
                 }
+                released?.release()
             default:
                 result.store(
                     outcome == .result ? value : iteratorResult(value, done: outcome == .returned)
@@ -562,16 +588,18 @@ extension JSInterpreter {
             result.end()
             UnsafeMutableRawPointer(result).copyMemory(from: slot, byteCount: MemoryLayout<JSValue>.stride)
             slot.initialize(to: .undefined)
-            frame.pointee.coroutine._withUnsafeGuaranteedRef {
+            let released = frame.pointee.coroutine._withUnsafeGuaranteedRef {
                 suspend(frame, to: $0, .yielded, live: Int(pc[2]), at: pc)
             }
+            released?.release()
             caller.pointee.instruction = next + 4
             return caller
         }
         let value = slot.take()
-        frame.pointee.coroutine._withUnsafeGuaranteedRef {
+        let released = frame.pointee.coroutine._withUnsafeGuaranteedRef {
             suspend(frame, to: $0, .yielded, live: Int(pc[2]), at: pc)
         }
+        released?.release()
         return deliver(value, .value, to: result, isEntry: isEntry)
     }
 
@@ -673,9 +701,10 @@ extension JSInterpreter {
     ) -> JSFramePointer? {
         let result = frame.pointee.result
         let isEntry = frame.pointee.flags.contains(.isEntry)
-        frame.pointee.coroutine._withUnsafeGuaranteedRef {
+        let released = frame.pointee.coroutine._withUnsafeGuaranteedRef {
             suspend(frame, to: $0, .yielded, live: Int(pc[3]), at: pc)
         }
+        released?.release()
         return deliver(value, outcome, to: result, isEntry: isEntry)
     }
 
@@ -701,11 +730,12 @@ extension JSInterpreter {
         _ = begin(frame, pc)
         let slot = register(1, frame, pc)
         if frame.pointee.flags.contains(.isCoroutine) {
-            try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
+            let released = try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
                 try resume(coroutine, when: slot.pointee)
                 slot.end()
-                suspend(frame, to: coroutine, .awaiting, live: Int(pc[2]), at: pc)
+                return suspend(frame, to: coroutine, .awaiting, live: Int(pc[2]), at: pc)
             }
+            released?.release()
             return nil
         }
         let coroutine = JSCoroutine(frame)
@@ -715,7 +745,8 @@ extension JSInterpreter {
         slot.end()
         let result = frame.pointee.result
         let isEntry = frame.pointee.flags.contains(.isEntry)
-        suspend(frame, to: coroutine, .awaiting, live: Int(pc[2]), at: pc)
+        let released = suspend(frame, to: coroutine, .awaiting, live: Int(pc[2]), at: pc)
+        released?.release()
         return returned(promise, to: result, isEntry: isEntry)
     }
 
@@ -803,17 +834,41 @@ extension JSInterpreter {
         _ value: JSValue
     ) throws {
         switch coroutine.state {
-        case .awaiting: try go(on: coroutine, requests, operation, value)
+        case .awaiting:
+            do {
+                try go(on: coroutine, requests, operation, value)
+            } catch {
+                // Pre-entry failure before the frame ran: reject head request instead of wedging the queue.
+                if coroutine.state == .awaiting {
+                    guard let reason = catchValue(for: error) else {
+                        requests.removeAll()
+                        coroutine.state = .completed
+                        throw error
+                    }
+                    if let request = requests.removeFirst() {
+                        try rejectPromise(request.promise, reason: reason)
+                    }
+                    try drain(coroutine, requests)
+                    return
+                }
+                throw error
+            }
         case .draining:
             // The value of a `return` has settled, for which no statement of the generator runs.
-            if let request = requests.removeFirst() {
-                if operation == .throw {
-                    try rejectPromise(request.promise, reason: value)
-                } else {
-                    try resolvePromise(request.promise, with: iteratorResult(value, done: true))
+            do {
+                if let request = requests.removeFirst() {
+                    if operation == .throw {
+                        try rejectPromise(request.promise, reason: value)
+                    } else {
+                        try resolvePromise(request.promise, with: iteratorResult(value, done: true))
+                    }
                 }
+                try drain(coroutine, requests)
+            } catch {
+                requests.removeAll()
+                coroutine.state = .completed
+                throw error
             }
-            try drain(coroutine, requests)
         default: break
         }
     }
@@ -852,13 +907,14 @@ extension JSInterpreter {
         _ = begin(frame, pc)
         let slot = register(1, frame, pc)
         let value = slot.take()
-        return try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
+        var released: Unmanaged<JSCoroutine>?
+        let nextFrame: JSFramePointer? = try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
             guard let requests = coroutine.requests else { return nil }
             if let request = requests.removeFirst() {
                 try resolvePromise(request.promise, with: iteratorResult(value, done: false))
             }
             guard let request = requests.first else {
-                suspend(frame, to: coroutine, .yielded, live: Int(pc[2]), at: pc)
+                released = suspend(frame, to: coroutine, .yielded, live: Int(pc[2]), at: pc)
                 return nil
             }
             slot.store(request.value)
@@ -867,6 +923,8 @@ extension JSInterpreter {
                 pc + (request.operation == .next ? Int(pc[3]) : JSBytecode.yieldLength)
             return frame
         }
+        released?.release()
+        return nextFrame
     }
 
     @inline(never)
@@ -876,10 +934,16 @@ extension JSInterpreter {
         try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
             guard let requests = coroutine.requests else { return }
             coroutine.state = .draining
-            if let request = requests.removeFirst() {
-                try resolvePromise(request.promise, with: iteratorResult(value, done: true))
+            do {
+                if let request = requests.removeFirst() {
+                    try resolvePromise(request.promise, with: iteratorResult(value, done: true))
+                }
+                try drain(coroutine, requests)
+            } catch {
+                requests.removeAll()
+                coroutine.state = .completed
+                throw error
             }
-            try drain(coroutine, requests)
         }
         if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
         completeCoroutine(of: frame)
@@ -891,10 +955,16 @@ extension JSInterpreter {
         try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
             guard let requests = coroutine.requests else { return }
             coroutine.state = .draining
-            if let request = requests.removeFirst() {
-                try rejectPromise(request.promise, reason: reason)
+            do {
+                if let request = requests.removeFirst() {
+                    try rejectPromise(request.promise, reason: reason)
+                }
+                try drain(coroutine, requests)
+            } catch {
+                requests.removeAll()
+                coroutine.state = .completed
+                throw error
             }
-            try drain(coroutine, requests)
         }
         unwind(to: frame.pointee.caller)
     }

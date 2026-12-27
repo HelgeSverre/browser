@@ -462,7 +462,7 @@ struct JSBytecodeCompiler {
         holdsVariables: Bool = false
     ) -> JSBlockEnvironment {
         let layout = JSEnvironmentLayout(
-            variables: variables.filter { captured.contains(JSString($0)) }.map(JSIdentifier.init),
+            variables: variables.filter { captured.contains(JSString($0)) }.map { JSIdentifier($0) },
             lexicals: lexicals.filter { captured.contains(JSString($0.name)) },
             functions: functions.map(\.declarationName).filter { captured.contains(JSString($0)) }
         )
