@@ -17,6 +17,9 @@ final class ScriptFetches {
         let headers: AuthorRequestHeaders
         let cacheMode: FetchCacheMode
         let fetchMode: ScriptFetchMode?
+        let redirectMode: FetchRedirectMode
+        let integrity: String
+        let keepaliveLease: KeepaliveLease?
         let credentials: ScriptCredentials
         let policy: ResourceRequestPolicy
         let clientHints: ClientHintContext?
@@ -172,7 +175,7 @@ final class ScriptFetches {
         }
     }
 
-    private final class BeaconQuota: Sendable {
+    fileprivate final class BeaconQuota: Sendable {
         private let inFlight = Mutex(0)
 
         func reserve(_ byteCount: Int) -> Bool {
@@ -194,6 +197,34 @@ final class ScriptFetches {
         }
     }
 
+    /// Idempotent reservation handle for a keepalive fetch sharing the 64 KiB `BeaconQuota`.
+    final class KeepaliveLease: Sendable {
+        private let quota: BeaconQuota
+        private let remaining: Mutex<Int>
+
+        fileprivate init(quota: BeaconQuota, byteCount: Int) {
+            self.quota = quota
+            self.remaining = Mutex(byteCount)
+        }
+
+        func release() {
+            let amount = remaining.withLock { current in
+                defer { current = 0 }
+                return current
+            }
+            quota.release(amount)
+        }
+
+        deinit {
+            release()
+        }
+    }
+
+    func reserveKeepalive(byteCount: Int) -> KeepaliveLease? {
+        guard beaconQuota.reserve(byteCount) else { return nil }
+        return KeepaliveLease(quota: beaconQuota, byteCount: byteCount)
+    }
+
     private struct ResourceRecord {
         let url: URL
         let client: URL
@@ -205,6 +236,7 @@ final class ScriptFetches {
 
     private var deadlines = Deadlines()
     private var beaconQuota = BeaconQuota()
+    private var keepaliveLeases: [Int: KeepaliveLease] = [:]
     private var pendingBeacons: [Request] = []
     private var inbox = DocumentInbox<Reply>()
     private var pending: [Request] = []
@@ -402,6 +434,9 @@ final class ScriptFetches {
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
         fetchMode: ScriptFetchMode = .cors,
+        redirectMode: FetchRedirectMode = .follow,
+        integrity: String = "",
+        keepaliveLease: KeepaliveLease? = nil,
         initiatorType: String? = nil,
         observesUpload: Bool = false,
         context: JSContext
@@ -430,6 +465,9 @@ final class ScriptFetches {
         }
         nextID &+= 1
         consumers[nextID] = consumer
+        if let keepaliveLease {
+            keepaliveLeases[nextID] = keepaliveLease
+        }
         if let initiatorType {
             resourceRecords[nextID] = ResourceRecord(
                 url: url,
@@ -451,6 +489,9 @@ final class ScriptFetches {
                 headers: headers,
                 cacheMode: cacheMode,
                 fetchMode: fetchMode,
+                redirectMode: redirectMode,
+                integrity: integrity,
+                keepaliveLease: keepaliveLease,
                 credentials: credentials,
                 policy: policy.connectionPolicy(
                     sameOriginOnly: fetchMode == .sameOrigin,
@@ -496,6 +537,9 @@ final class ScriptFetches {
                 headers: headers,
                 cacheMode: .default,
                 fetchMode: nil,
+                redirectMode: .follow,
+                integrity: "",
+                keepaliveLease: nil,
                 credentials: .include,
                 policy: policy.connectionPolicy(sameOriginOnly: false, type: .ping),
                 clientHints: policy.network?.clientHints,
@@ -515,6 +559,7 @@ final class ScriptFetches {
     func cancel(_ id: Int) {
         aborts.removeValue(forKey: id)?.remove()
         deadlines.remove(id)
+        keepaliveLeases.removeValue(forKey: id)?.release()
         pending.removeAll { $0.id == id }
         active.removeValue(forKey: id)?.cancel()
         consumers.removeValue(forKey: id)
@@ -601,6 +646,7 @@ final class ScriptFetches {
                         }
                     }
                 }
+                defer { request.keepaliveLease?.release() }
                 do {
                     try Task.checkCancellation()
                     let stream = try await session.fetchScriptStream(
@@ -614,39 +660,98 @@ final class ScriptFetches {
                         headers: request.headers,
                         cacheMode: request.cacheMode,
                         fetchMode: request.fetchMode,
+                        redirectMode: request.redirectMode,
                         inspector: request.inspector,
                         clientHints: request.clientHints,
                         bodyProgress: bodyProgress
                     )
                     try Task.checkCancellation()
-                    let content = request.method == .head || stream.head.isOpaque ? nil : body
-                    inbox.post(Reply(id: request.id, delivery: .head(stream.head, content)), at: now())
-                    var receivedBytes = 0
-                    while let chunk = try await stream.next() {
-                        if request.notifyChunks && deadlines.expired(request.id, at: now()) {
-                            throw URLError(.timedOut)
+                    if !request.integrity.isEmpty {
+                        // Fetch §4.5: Subresource Integrity requires buffering the complete decoded body
+                        // before resolving the fetch promise, and rejects opaque / opaque-redirect responses.
+                        guard !stream.head.isOpaque && !stream.head.isOpaqueRedirect else {
+                            stream.cancel()
+                            throw BrowserSessionError.policyRejected
                         }
-                        receivedBytes += chunk.count
-                        // One outstanding notification per body, even for tiny wire fragments.
-                        if content?.append(chunk) == true, request.notifyChunks {
-                            inbox.post(Reply(id: request.id, delivery: .progress(body)), at: now())
+                        var buffered = Data()
+                        if request.method == .head {
+                            stream.cancel()
+                        } else {
+                            while let chunk = try await stream.next() {
+                                buffered.append(chunk)
+                            }
                         }
+                        let verifiedHead = stream.head.withData(buffered)
+                        try verifiedHead.verifyScriptIntegrity(request.integrity, from: request.client)
+                        let content = request.method == .head ? nil : body
+                        if !buffered.isEmpty { _ = content?.append(buffered) }
+                        body.finish()
+                        let endTime = now()
+                        let completedTiming = stream.completedTiming()
+                        inbox.post(
+                            Reply(id: request.id, delivery: .head(verifiedHead, content)),
+                            at: endTime
+                        )
+                        inbox.post(
+                            Reply(
+                                id: request.id,
+                                delivery: .finished(
+                                    success: true,
+                                    bodyByteCount: buffered.count,
+                                    endTime: endTime,
+                                    timing: completedTiming
+                                )
+                            ),
+                            at: endTime
+                        )
+                    } else if stream.head.isOpaqueRedirect {
+                        stream.cancel()
+                        body.finish()
+                        let endTime = now()
+                        let completedTiming = stream.completedTiming()
+                        inbox.post(Reply(id: request.id, delivery: .head(stream.head, nil)), at: endTime)
+                        inbox.post(
+                            Reply(
+                                id: request.id,
+                                delivery: .finished(
+                                    success: true,
+                                    bodyByteCount: 0,
+                                    endTime: endTime,
+                                    timing: completedTiming
+                                )
+                            ),
+                            at: endTime
+                        )
+                    } else {
+                        let content = request.method == .head || stream.head.isOpaque ? nil : body
+                        inbox.post(Reply(id: request.id, delivery: .head(stream.head, content)), at: now())
+                        var receivedBytes = 0
+                        while let chunk = try await stream.next() {
+                            if request.notifyChunks && deadlines.expired(request.id, at: now()) {
+                                throw URLError(.timedOut)
+                            }
+                            receivedBytes += chunk.count
+                            // One outstanding notification per body, even for tiny wire fragments.
+                            if content?.append(chunk) == true, request.notifyChunks {
+                                inbox.post(Reply(id: request.id, delivery: .progress(body)), at: now())
+                            }
+                        }
+                        body.finish()
+                        let endTime = now()
+                        let completedTiming = stream.completedTiming()
+                        inbox.post(
+                            Reply(
+                                id: request.id,
+                                delivery: .finished(
+                                    success: true,
+                                    bodyByteCount: receivedBytes,
+                                    endTime: endTime,
+                                    timing: completedTiming
+                                )
+                            ),
+                            at: endTime
+                        )
                     }
-                    body.finish()
-                    let endTime = now()
-                    let completedTiming = stream.completedTiming()
-                    inbox.post(
-                        Reply(
-                            id: request.id,
-                            delivery: .finished(
-                                success: true,
-                                bodyByteCount: receivedBytes,
-                                endTime: endTime,
-                                timing: completedTiming
-                            )
-                        ),
-                        at: endTime
-                    )
                 } catch {
                     if !request.notifyChunks { body.finish(error) }
                     let fatal = error is BrowserSessionError
@@ -799,6 +904,7 @@ final class ScriptFetches {
             } else if case .promise(let promise, let owner) = consumers.removeValue(forKey: reply.id),
                 let response
             {
+                keepaliveLeases.removeValue(forKey: reply.id)?.release()
                 if let owner, !owner.isActive {
                     cancel(reply.id)
                     try context.reject(promise, typeError: "The document is no longer active")
@@ -818,6 +924,7 @@ final class ScriptFetches {
         case .finished(let success, let fatal, let bodyByteCount, let endTime, let timing):
             aborts.removeValue(forKey: reply.id)?.remove()
             deadlines.remove(reply.id)
+            keepaliveLeases.removeValue(forKey: reply.id)?.release()
             active.removeValue(forKey: reply.id)
             let record = resourceRecords.removeValue(forKey: reply.id)
             if success, let record, let head = record.head {
@@ -867,6 +974,8 @@ final class ScriptFetches {
         pending.removeAll()
         for beacon in pendingBeacons { beaconQuota.release(beacon.bodyByteCount) }
         pendingBeacons.removeAll()
+        for lease in keepaliveLeases.values { lease.release() }
+        keepaliveLeases.removeAll()
         consumers.removeAll()
         resourceRecords.removeAll()
         reporting?.close()

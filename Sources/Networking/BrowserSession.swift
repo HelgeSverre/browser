@@ -65,6 +65,7 @@ public struct Response: Sendable {
     package fileprivate(set) var crossedOrigin = false
     package fileprivate(set) var isCORS = false
     package fileprivate(set) var isOpaque = false
+    package fileprivate(set) var isOpaqueRedirect = false
     package internal(set) var gemini: GeminiVisit?
     package fileprivate(set) var referrer: String?
     package fileprivate(set) var headers: [String: [String]]
@@ -98,6 +99,35 @@ public struct Response: Sendable {
     /// HTTP field names are case-insensitive.
     public func headerValues(for field: String) -> [String] {
         headers[field.lowercased()] ?? []
+    }
+
+    package func withData(_ newData: Data) -> Response {
+        var copy = Response(
+            data: newData,
+            url: url,
+            status: status,
+            mimeType: mimeType,
+            headers: headers,
+            navigationContext: navigationContext,
+            statusText: statusText
+        )
+        copy.download = download
+        copy.navigationTiming = navigationTiming
+        copy.timingRequestURL = timingRequestURL
+        copy.timingAllowOrigin = timingAllowOrigin
+        copy.timingAllowPassed = timingAllowPassed
+        copy.contentEncoding = contentEncoding
+        copy.serverTiming = serverTiming
+        copy.contentLength = contentLength
+        copy.acceptedClientHints = acceptedClientHints
+        copy.redirected = redirected
+        copy.crossedOrigin = crossedOrigin
+        copy.isCORS = isCORS
+        copy.isOpaque = isOpaque
+        copy.isOpaqueRedirect = isOpaqueRedirect
+        copy.gemini = gemini
+        copy.referrer = referrer
+        return copy
     }
 
     package var lastModified: Date? { headerValues(for: "Last-Modified").first.flatMap(parseHTTPDate) }
@@ -229,12 +259,20 @@ public enum BrowserSessionError: Error, Sendable, Equatable {
     case unsupportedScheme(String?)
     case nonHTTPResponse(URL?)
     case tooManyRedirects
+    case redirectDisallowed
     case mixedContent
     case policyRejected
     case responseTooLarge
     case corsRejected
     case offline
     case blockedByClient
+}
+
+/// Controls how HTTP redirect responses are handled (WHATWG Fetch §4.4).
+public enum FetchRedirectMode: String, Sendable, Equatable {
+    case follow
+    case error
+    case manual
 }
 
 /// Controls whether a script-initiated read may send and receive cookies.
@@ -581,7 +619,8 @@ public actor BrowserSession {
         clientHints: ClientHintContext? = nil,
         timingForDocument: Bool = false,
         credentialless: Bool = false,
-        downloadFolder: URL? = nil
+        downloadFolder: URL? = nil,
+        redirectMode: FetchRedirectMode = .follow
     ) async throws -> Response {
         // An off-site child cannot submit with the top-level document's
         // SameSite privileges, even when the action points back to that site.
@@ -615,7 +654,8 @@ public actor BrowserSession {
                 inspector: inspector,
                 clientHints: clientHints,
                 timingForDocument: timingForDocument,
-                credentialless: credentialless
+                credentialless: credentialless,
+                redirectMode: redirectMode
             )
         ).response
     }
@@ -764,6 +804,7 @@ public actor BrowserSession {
         headers: AuthorRequestHeaders = .init(),
         cacheMode: FetchCacheMode = .default,
         fetchMode: ScriptFetchMode? = .cors,
+        redirectMode: FetchRedirectMode = .follow,
         inspector: NetworkLog.Source? = nil,
         maxBytes: Int = .max,
         clientHints: ClientHintContext? = nil,
@@ -782,6 +823,7 @@ public actor BrowserSession {
                 method: method,
                 headers: headers,
                 cacheMode: cacheMode,
+                redirectMode: redirectMode,
                 inspector: inspector,
                 streaming: true,
                 maxBytes: maxBytes,
@@ -857,6 +899,7 @@ public actor BrowserSession {
         var headers: AuthorRequestHeaders = .init()
         var destination = RequestDestination.empty
         var cacheMode: FetchCacheMode = .default
+        var redirectMode: FetchRedirectMode = .follow
         var inspector: NetworkLog.Source? = nil
         var streaming: Bool = false
         var maxBytes: Int = .max
@@ -887,6 +930,7 @@ public actor BrowserSession {
         var clientHints: ClientHintContext? = nil
         var timingForDocument: Bool = false
         var credentialless: Bool = false
+        var redirectMode: FetchRedirectMode = .follow
         var bodyProgress: (@Sendable (RequestBodyProgress) -> Void)? = nil
     }
 
@@ -930,6 +974,7 @@ public actor BrowserSession {
                 inspector: options.inspector,
                 clientHints: options.clientHints,
                 timingForDocument: !options.opaqueImport,
+                redirectMode: options.redirectMode,
                 bodyProgress: options.bodyProgress
             )
         )
@@ -1245,6 +1290,50 @@ public actor BrowserSession {
                     response.headers = try script.exposedHeaders(fields)
                     response.isOpaque = script.isOpaque
                     response.isCORS = !script.isOpaque && script.originHeader != nil
+                }
+                let isRedirectStatus = [301, 302, 303, 307, 308].contains(http.statusCode)
+                let hasLocationHeader = http.value(forHTTPHeaderField: "Location") != nil
+                if isRedirectStatus && hasLocationHeader {
+                    switch options.redirectMode {
+                    case .error:
+                        throw BrowserSessionError.redirectDisallowed
+                    case .manual:
+                        response = response.withData(Data())
+                        response.isOpaqueRedirect = true
+                        response.headers = [:]
+                        response.redirected = false
+                        response.crossedOrigin = crossedOrigin
+                        response.referrer = referer
+                        if checkTimingAccess {
+                            response.timingRequestURL = url
+                            response.timingAllowPassed = timingAllowPassed
+                        }
+                        if (collectTiming && !awaitingDecision) || (script != nil && !opaqueImport) {
+                            response.navigationTiming = NavigationFetchTiming(
+                                restart: restartTime,
+                                redirectStart: crossedOrigin ? nil : redirectStart,
+                                redirectEnd: crossedOrigin ? nil : redirectEnd,
+                                redirectCount: crossedOrigin ? 0 : redirects,
+                                fetchStart: fetchStart,
+                                result: result
+                            )
+                        }
+                        if awaitingDecision {
+                            try Task.checkCancellation()
+                            try collector.accept(
+                                received ?? response,
+                                pending: result.pending,
+                                makeTiming: nil
+                            )
+                            handedOff = true
+                            response.download = result.pending?.download
+                        } else {
+                            hop?.finish(received ?? response)
+                        }
+                        return Transfer(response: response, task: task, collector: collector)
+                    case .follow:
+                        break
+                    }
                 }
                 guard let redirected = redirectURL(from: http, relativeTo: current) else {
                     response.redirected = redirects > 0
