@@ -217,15 +217,31 @@ The cycles of the sections that stay behind go to the interpreter and to objects
 
 ### 3.2 Measurements
 
-@SECTIONS@
+Thousand cycles per section, measured during the work on 26 December 2026. The numbers are not from the last commit: the sort by bits, the reuse of for-in enumerations and the search of the registry came after them.
 
-@KERNELS@
+| Section | Ours | Before | QuickJS |
+| --- | ---: | ---: | ---: |
+| `arrays/typed-arrays` | 235 | 802 | 315 |
+| `arrays/library` | 599 | 2,285 | 743 |
+| `arrays/sort` | 1,093 | 3,549 | 1,190 |
+| `collections/map-and-set` | 630 | 1,646 | 687 |
+| `collections/for-of-in` | 585 | 1,272 | 590 |
+| `collections/object-keys` | 696 | 2,548 | 409 |
+| `newer/set-methods-and-grouping` | 619 | 3,200 | 377 |
+| `newer/array-copies` | 487 | 1,553 | 273 |
+
+Two kernels of the last commit, cycles as the kernel script prints them, on a busy Mac:
+
+| Kernel | Ours | Before the last commit | QuickJS |
+| --- | ---: | ---: | ---: |
+| for-in loop | 417 | 671 | 348 |
+| Sort of a typed array | 84 | 191 | not recorded |
 
 ### 3.3 What limits the rest
 
 Five sections take at most what QuickJS takes, within noise. Three do not: `object-keys`, `set-methods-and-grouping` and `array-copies`. They create many small objects and little else happens to them.
 
-@LIMITS@
+A profile of these three on the last commit is still to be made.
 
 ### 3.4 Checking a change
 
