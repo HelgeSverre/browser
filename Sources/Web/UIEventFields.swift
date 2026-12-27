@@ -20,15 +20,150 @@ struct UIEventFields {
         view.slot[object] != nil
     }
 
-    /// Legacy `createEvent("UIEvent")` and `initUIEvent()` state: a nullable Window view and detail.
-    func initializeLegacy(_ object: JSObject, in context: JSContext, view: JSValue, detail: JSValue) throws {
-        let window: JSValue
+    private func validatedWindow(_ view: JSValue, in context: JSContext) throws -> JSValue {
         switch view {
-        case .undefined, .null: window = .null
-        case .object(let candidate) where candidate === context.globalObject: window = view
+        case .undefined, .null: return .null
+        case .object(let candidate) where candidate === context.globalObject: return view
         default: throw JSError.type("Expected a Window")
         }
+    }
+
+    /// Legacy `createEvent("UIEvent")` and `initUIEvent()` state: a nullable Window view and detail.
+    func initializeLegacy(_ object: JSObject, in context: JSContext, view: JSValue, detail: JSValue) throws {
+        let window = try validatedWindow(view, in: context)
         initialize(object, view: window, detail: Int(try context.int32(detail)))
+    }
+
+    func initializeLegacyFocus(_ object: JSObject, event: DOMEvent) {
+        initialize(object, view: .null, detail: 0)
+        event.isFocusEvent = true
+        event.relatedTarget = nil
+        relatedTarget.slot[object] = .null
+    }
+
+    func initializeLegacyComposition(_ object: JSObject, event: DOMEvent) {
+        initialize(object, view: .null, detail: 0)
+        event.compositionData = ""
+    }
+
+    func initializeLegacyKeyboard(_ object: JSObject, event: DOMEvent) {
+        initialize(object, view: .null, detail: 0)
+        var keyboard = KeyboardEventDetails(key: "", code: "")
+        keyboard.keyCode = 0
+        event.keyboard = keyboard
+    }
+
+    func initializeLegacyMouse(_ object: JSObject, event: DOMEvent, isDrag: Bool = false) {
+        initialize(object, view: .null, detail: 0)
+        event.mouse = MouseEventDetails()
+        event.relatedTarget = nil
+        relatedTarget.slot[object] = .null
+        if isDrag {
+            dragDataTransfer.slot[object] = .null
+        }
+    }
+
+    /// UI Events §10.2.2 `MouseEvent.prototype.initMouseEvent`.
+    func applyLegacyMouseInit(
+        _ object: JSObject,
+        event: DOMEvent,
+        in context: JSContext,
+        view: JSValue,
+        detail: JSValue,
+        screenX: JSValue,
+        screenY: JSValue,
+        clientX: JSValue,
+        clientY: JSValue,
+        ctrlKey: JSValue,
+        altKey: JSValue,
+        shiftKey: JSValue,
+        metaKey: JSValue,
+        button: JSValue,
+        relatedTarget relatedValue: JSValue
+    ) throws {
+        let window = try validatedWindow(view, in: context)
+        let detailValue = Int(try context.int32(detail))
+        let screenXValue = Double(try context.int32(screenX))
+        let screenYValue = Double(try context.int32(screenY))
+        let clientXValue = Double(try context.int32(clientX))
+        let clientYValue = Double(try context.int32(clientY))
+        var modifiers = DOMEventModifiers()
+        modifiers.ctrlKey = ctrlKey.isTruthy
+        modifiers.altKey = altKey.isTruthy
+        modifiers.shiftKey = shiftKey.isTruthy
+        modifiers.metaKey = metaKey.isTruthy
+        let buttonValue = Int(Int16(truncatingIfNeeded: try context.int32(button)))
+        let related: (slot: JSValue, target: DOMEventTarget?)
+        switch relatedValue {
+        case .undefined, .null:
+            related = (.null, nil)
+        case .object(let candidate) where candidate.eventTarget != nil:
+            related = (.object(candidate), candidate.eventTarget)
+        default:
+            throw JSError.type("Expected an EventTarget")
+        }
+        guard !event.dispatching else { return }
+
+        initialize(object, view: window, detail: detailValue)
+        var mouse = event.mouse ?? MouseEventDetails()
+        mouse.detail = detailValue
+        mouse.screenX = screenXValue
+        mouse.screenY = screenYValue
+        mouse.clientX = clientXValue
+        mouse.clientY = clientYValue
+        mouse.modifiers = modifiers
+        mouse.button = buttonValue
+        event.mouse = mouse
+        relatedTarget.slot[object] = related.slot
+        event.relatedTarget = related.target
+    }
+
+    /// UI Events §10.2.3 `KeyboardEvent.prototype.initKeyboardEvent`.
+    func applyLegacyKeyboardInit(
+        _ object: JSObject,
+        event: DOMEvent,
+        in context: JSContext,
+        view: JSValue,
+        key: JSValue,
+        location: JSValue,
+        ctrlKey: JSValue,
+        altKey: JSValue,
+        shiftKey: JSValue,
+        metaKey: JSValue
+    ) throws {
+        let window = try validatedWindow(view, in: context)
+        let keyValue = try context.eventString(key)
+        let locationValue = UInt32(bitPattern: try context.int32(location))
+        var modifiers = DOMEventModifiers()
+        modifiers.ctrlKey = ctrlKey.isTruthy
+        modifiers.altKey = altKey.isTruthy
+        modifiers.shiftKey = shiftKey.isTruthy
+        modifiers.metaKey = metaKey.isTruthy
+        guard !event.dispatching else { return }
+
+        initialize(object, view: window, detail: 0)
+        var keyboard = KeyboardEventDetails(key: keyValue, code: "")
+        keyboard.keyCode = 0
+        keyboard.charCode = 0
+        keyboard.location = locationValue
+        keyboard.modifiers = modifiers
+        event.keyboard = keyboard
+    }
+
+    /// UI Events §10.2.1 `CompositionEvent.prototype.initCompositionEvent`.
+    func applyLegacyCompositionInit(
+        _ object: JSObject,
+        event: DOMEvent,
+        in context: JSContext,
+        view: JSValue,
+        data: JSValue
+    ) throws {
+        let window = try validatedWindow(view, in: context)
+        let dataValue = try context.eventString(data)
+        guard !event.dispatching else { return }
+
+        initialize(object, view: window, detail: 0)
+        event.compositionData = dataValue
     }
 
     func initializeNative(_ object: JSObject, event: DOMEvent, view: JSValue) {
@@ -52,7 +187,9 @@ struct UIEventFields {
 
     private func setRelatedTarget(_ value: JSValue, on object: JSObject, event: DOMEvent) throws {
         switch value {
-        case .undefined, .null: relatedTarget.slot[object] = .null
+        case .undefined, .null:
+            relatedTarget.slot[object] = .null
+            event.relatedTarget = nil
         case .object(let target) where target.eventTarget != nil:
             relatedTarget.slot[object] = .object(target)
             event.relatedTarget = target.eventTarget
