@@ -145,4 +145,57 @@ describe("resource declarations", () => {
         }
         expect(trace).toEqual(["async", "sync"]);
     });
+
+    test("a stack disposes in reverse order, once, and hands its resources over", () => {
+        const trace = [];
+        const stack = new DisposableStack();
+        const resource = { [Symbol.dispose]() { trace.push(this === resource); } };
+        expect(stack.use(resource)).toBe(resource);
+        expect(stack.use(null)).toBe(null);
+        expect(stack.adopt("a", value => { trace.push(value); })).toBe("a");
+        expect(stack.defer(function () { "use strict"; trace.push(this); })).toBe(undefined);
+        const moved = stack.move();
+        expect(stack.disposed).toBe(true);
+        expect(() => stack.defer(() => {})).toThrow(ReferenceError);
+        stack.dispose();
+        expect(trace).toEqual([]);
+        { using owner = moved; expect(owner.disposed).toBe(false); }
+        moved.dispose();
+        expect(moved.disposed).toBe(true);
+        expect(trace).toEqual([undefined, "a", true]);
+        expect(DisposableStack.prototype[Symbol.dispose]).toBe(DisposableStack.prototype.dispose);
+        expect(() => new DisposableStack().use({})).toThrow(TypeError);
+        expect(() => DisposableStack()).toThrow(TypeError);
+        expect(() => DisposableStack.prototype.dispose.call(new AsyncDisposableStack())).toThrow(TypeError);
+    });
+
+    test("a stack runs every disposal and nests the errors", () => {
+        const stack = new DisposableStack();
+        const trace = [];
+        stack.defer(() => { throw 1; });
+        stack.defer(() => { trace.push("between"); });
+        stack.defer(() => { throw 2; });
+        let caught;
+        try { stack.dispose(); } catch (error) { caught = error; }
+        expect(caught instanceof SuppressedError).toBe(true);
+        expect([caught.error, caught.suppressed].join()).toBe("1,2");
+        expect(trace).toEqual(["between"]);
+    });
+
+    test("an async stack awaits each disposal before the next", async () => {
+        const trace = [];
+        const stack = new AsyncDisposableStack();
+        stack.use({ [Symbol.dispose]() { trace.push("sync"); } });
+        stack.use({ async [Symbol.asyncDispose]() { await null; trace.push("async"); } });
+        stack.adopt("b", async value => { await null; trace.push(value); });
+        stack.defer(async () => { await null; throw "late"; });
+        let reason;
+        await stack.disposeAsync().catch(error => { reason = error; });
+        expect(reason).toBe("late");
+        expect(trace).toEqual(["b", "async", "sync"]);
+        expect(await stack.disposeAsync()).toBe(undefined);
+        let rejected = false;
+        await AsyncDisposableStack.prototype.disposeAsync.call({}).catch(error => { rejected = error instanceof TypeError; });
+        expect(rejected).toBe(true);
+    });
 });

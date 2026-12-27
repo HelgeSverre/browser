@@ -219,6 +219,7 @@ extension JSNumberFormat {
             }
             parts.append((type, text))
         }
+        if let unit { parts = try adding(unit, to: parts, for: number) }
         if !asParts { return .string(parts.map(\.value).joined()) }
         return .object(
             interpreter.makeArray(
@@ -230,6 +231,41 @@ extension JSNumberFormat {
                 }
             )
         )
+    }
+
+    /// Puts the name of the unit where the locale has it. The name can depend on the number, and can
+    /// stand on both sides of it.
+    private func adding(_ unit: String, to number: [Part], for value: Double) throws -> [Part] {
+        let width = ["narrow": "narrow", "long": "full-name"][unitDisplay] ?? "short"
+        let result = try unicodeText(
+            of: value,
+            skeleton: "\(skeleton) unit/\(unit) unit-width-\(width)",
+            locale: identifier
+        )
+        let text = result.units
+        let fields = result.fields(.number)
+        // UNUM_PERCENT_FIELD and UNUM_MEASURE_UNIT_FIELD.
+        let names = fields.filter { $0.field == 8 || $0.field == 11 }.map(\.range)
+            .sorted { $0.lowerBound < $1.lowerBound }
+        let digits = fields.filter { $0.field != 8 && $0.field != 11 }.map(\.range)
+        let start = digits.map(\.lowerBound).min() ?? 0
+        let end = digits.map(\.upperBound).max() ?? start
+        func parts(in range: Range<Int>) -> [Part] {
+            var parts: [Part] = []
+            var position = range.lowerBound
+            func append(_ type: String, upTo end: Int) {
+                guard end > position else { return }
+                parts.append((type, String(decoding: text[position..<end], as: UTF16.self)))
+                position = end
+            }
+            for name in names where range.contains(name.lowerBound) {
+                append("literal", upTo: name.lowerBound)
+                append("unit", upTo: name.upperBound)
+            }
+            append("literal", upTo: range.upperBound)
+            return parts
+        }
+        return parts(in: 0..<start) + number + parts(in: end..<text.count)
     }
 
     private func compactScale(forMagnitude magnitude: Int) -> Int {

@@ -18,6 +18,8 @@ struct JSNumberFormat {
     let currency: String?
     let currencyDisplay: String
     let currencySign: String
+    let unit: String?
+    let unitDisplay: String
     let minimumInteger: Int
     let fraction: ClosedRange<Int>?
     let significant: ClosedRange<Int>?
@@ -40,6 +42,10 @@ struct JSNumberFormat {
             set("currency", .string(currency))
             set("currencyDisplay", .string(currencyDisplay))
             set("currencySign", .string(currencySign))
+        }
+        if let unit {
+            set("unit", .string(unit))
+            set("unitDisplay", .string(unitDisplay))
         }
         let digits = digitOptions
         for (name, value) in digits.precision { set(name, value) }
@@ -150,15 +156,13 @@ extension JSInterpreter {
         let currencySign = try option("currencySign", "standard", ["standard", "accounting"])
         let unit = try intlOption(options, "unit")
         if style == "unit", unit == nil { throw JSError.type("unit is required") }
-        _ = try option("unitDisplay", "short", ["short", "narrow", "long"])
+        if let unit, !JSIntlValues.isUnit(unit) { throw JSError.range("invalid unit") }
+        let unitDisplay = try option("unitDisplay", "short", ["short", "narrow", "long"])
         let notation = try option(
             "notation",
             "standard",
             ["standard", "scientific", "engineering", "compact"]
         )
-        guard style != "unit" else {
-            throw JSError.range("unsupported number format style")
-        }
 
         var minimum = 0
         var maximum = style == "percent" ? 0 : 3
@@ -244,6 +248,8 @@ extension JSInterpreter {
             currency: style == "currency" ? currency?.uppercased() : nil,
             currencyDisplay: display,
             currencySign: currencySign,
+            unit: style == "unit" ? unit : nil,
+            unitDisplay: unitDisplay,
             minimumInteger: integer,
             fraction: fraction,
             significant: significant,
