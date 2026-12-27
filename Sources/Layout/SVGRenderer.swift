@@ -1803,6 +1803,19 @@ struct SVGRenderer {
             path = path.copy(using: &space) ?? path
             context.concatenate(space.inverted())
         }
+        if stroke.requiresCustomOutline {
+            let outline = stroke.outline(of: path, node: node)
+            context.addPath(outline)
+            if case .color(let color) = brush {
+                context.setFillColor(color.multiplied(by: opacity).cgColor)
+                context.fillPath()
+            } else {
+                context.clip()
+                context.concatenate(space)
+                pour(brush, opacity: opacity)
+            }
+            return
+        }
         stroke.apply(to: context, for: path, of: node)
         context.addPath(path)
         if case .color(let color) = brush {

@@ -82,7 +82,7 @@ extension CSSPropertyValue {
             "baseline-shift": .length(negative: true, keywords: ["baseline", "sub", "super"]),
             "fill-rule": .keywords(["nonzero", "evenodd"]),
             "stroke-linecap": .keywords(["butt", "round", "square"]),
-            "stroke-linejoin": .keywords(["miter", "round", "bevel"]),
+            "stroke-linejoin": .keywords(["miter", "miter-clip", "round", "bevel", "arcs"]),
             "vector-effect": .keywords(["none", "non-scaling-stroke"]),
             "text-anchor": .keywords(["start", "middle", "end"]),
             "writing-mode": .keywords([
