@@ -53,11 +53,12 @@ struct SVGAnimationState {
         while let current = stack.popLast() {
             let tag = current.tag.lowercased()
             if current.namespace == .svg,
-                tag == "set" || tag == "animate" || tag == "animatetransform" || tag == "animatemotion"
+                tag == "set" || tag == "animate" || tag == "animatecolor" || tag == "animatetransform"
+                    || tag == "animatemotion"
             {
                 if let animation = SVGAnimation(node: current, tag: tag, fragment: fragment) {
                     let target: Node?
-                    if let href = svgAnimAttr(current, "href") ?? svgAnimAttr(current, "xlink:href"),
+                    if let href = current.svgReference ?? svgAnimAttr(current, "xlink:href"),
                         !href.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     {
                         target = fragment.element(href)
@@ -255,6 +256,7 @@ private struct SVGAnimation {
         enum SyncbaseAnchor: Equatable {
             case begin
             case end
+            case repeatIteration(Int)
         }
 
         enum TimeSpec: Equatable {
@@ -400,7 +402,8 @@ private struct SVGAnimation {
             if let clock = SVGAnimation.parseClockValue(trimmed), clock.isFinite {
                 return .offset(clock)
             }
-            // SMIL syncbase syntax: `<id>.begin[±<clock>]` or `<id>.end[±<clock>]`.
+            // SMIL syncbase syntax: `<id>.begin[±<clock>]`, `<id>.end[±<clock>]`,
+            // or `<id>.repeat(<int>)[±<clock>]` (SMIL 3.0 §5.4.1; count must be >= 1).
             var searchEnd = trimmed.endIndex
             while let dot = trimmed[..<searchEnd].lastIndex(of: ".") {
                 let idPart = trimmed[..<dot]
@@ -414,6 +417,18 @@ private struct SVGAnimation {
                     } else if afterDot.hasPrefix("end") {
                         anchor = .end
                         remainder = afterDot.dropFirst(3)
+                    } else if afterDot.hasPrefix("repeat("),
+                        let closeParen = afterDot.firstIndex(of: ")")
+                    {
+                        let countStart = afterDot.index(afterDot.startIndex, offsetBy: 7)
+                        let countSlice = afterDot[countStart..<closeParen]
+                        guard !countSlice.isEmpty,
+                            countSlice.allSatisfy({ $0.isASCII && $0.isNumber }),
+                            let count = Int(countSlice),
+                            count >= 1
+                        else { return nil }
+                        anchor = .repeatIteration(count)
+                        remainder = afterDot[afterDot.index(after: closeParen)...]
                     } else {
                         anchor = nil
                         remainder = afterDot
@@ -678,6 +693,7 @@ private struct SVGAnimation {
     }
 
     struct ValueSpec {
+        let valueKind: ValueKind
         let values: [String]
         let keyTimes: [Double]?
         let keySplines: [KeySpline]?
@@ -688,8 +704,9 @@ private struct SVGAnimation {
         let hasTo: Bool
         let byValue: String?
 
-        init?(node: Node, attributeName: String) {
-            let valueKind = ValueKind(attributeName: attributeName)
+        init?(node: Node, attributeName: String, forcedKind: ValueKind? = nil) {
+            let valueKind = forcedKind ?? ValueKind(attributeName: attributeName)
+            self.valueKind = valueKind
             let requestedMode = CalcMode(svgAnimAttr(node, "calcMode"))
             let rawKeyTimes = svgAnimAttr(node, "keyTimes")?.trimmingCharacters(in: .whitespacesAndNewlines)
             let rawKeySplines = svgAnimAttr(node, "keySplines")
@@ -786,7 +803,6 @@ private struct SVGAnimation {
             accumulate: Bool,
             currentColor: Color
         ) -> String? {
-            let valueKind = ValueKind(attributeName: attributeName)
             let clampNonNegative = valueKind.clampNonNegative
             if isByOnly {
                 guard let byValue else { return nil }
@@ -832,6 +848,8 @@ private struct SVGAnimation {
                 resolvedValues = [f, resolvedTo]
             } else if values.count == 1, hasTo, !hasFrom, let base, !base.isEmpty {
                 resolvedValues = [base, values[0]]
+            } else if values.count == 1, hasTo, !hasFrom, valueKind == .color, attributeName == "fill" {
+                resolvedValues = ["rgb(0, 0, 0)", values[0]]
             } else {
                 resolvedValues = values
             }
@@ -1166,7 +1184,7 @@ private struct SVGAnimation {
             var byOnly = false
 
             if let mpath = node.children.first(where: { $0.isElement && $0.tag.lowercased() == "mpath" }) {
-                let href = (svgAnimAttr(mpath, "href") ?? svgAnimAttr(mpath, "xlink:href"))?
+                let href = (mpath.svgReference ?? svgAnimAttr(mpath, "xlink:href"))?
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let href, !href.isEmpty,
                     let target = fragment.element(href),
@@ -1395,9 +1413,13 @@ private struct SVGAnimation {
             attributeName = attr
             additive = false
             kind = .set(to.trimmingCharacters(in: .whitespacesAndNewlines))
-        case "animate":
+        case "animate", "animatecolor":
             guard let attr = canonicalAttr, !attr.isEmpty,
-                let spec = ValueSpec(node: node, attributeName: attr)
+                let spec = ValueSpec(
+                    node: node,
+                    attributeName: attr,
+                    forcedKind: tag == "animatecolor" ? .color : nil
+                )
             else { return nil }
             attributeName = attr
             additive = rawAdditive == "sum" || (rawAdditive != "replace" && spec.isByOnly)
@@ -1481,19 +1503,50 @@ private struct SVGAnimation {
                         hasOpenTerm = true
                         continue
                     }
-                    let targetIntervals = current[targetIndex].animation.timing.intervals
+                    let targetTiming = current[targetIndex].animation.timing
+                    let targetIntervals = targetTiming.intervals
                     if targetIntervals.isEmpty {
                         hasOpenTerm = true
                         continue
                     }
-                    for interval in targetIntervals {
-                        let base = anchor == .begin ? interval.begin : interval.end
-                        if base.isFinite {
-                            let resolved = base + offset
-                            if resolved.isFinite {
-                                times.append(resolved)
+                    switch anchor {
+                    case .begin, .end:
+                        for interval in targetIntervals {
+                            let base = anchor == .begin ? interval.begin : interval.end
+                            if base.isFinite {
+                                let resolved = base + offset
+                                if resolved.isFinite {
+                                    times.append(resolved)
+                                }
+                            } else {
+                                hasOpenTerm = true
                             }
-                        } else {
+                        }
+                    case .repeatIteration(let repeatIndex):
+                        let dur = targetTiming.duration
+                        guard repeatIndex >= 1, dur.isFinite, dur > 0 else {
+                            hasOpenTerm = true
+                            continue
+                        }
+                        let repeatOffset = Double(repeatIndex) * dur
+                        guard repeatOffset.isFinite else {
+                            hasOpenTerm = true
+                            continue
+                        }
+                        var emittedAny = false
+                        for interval in targetIntervals {
+                            guard interval.begin.isFinite else { continue }
+                            if interval.contentDuration.isInfinite
+                                || repeatOffset < interval.contentDuration - 1e-12
+                            {
+                                let resolved = interval.begin + repeatOffset + offset
+                                if resolved.isFinite {
+                                    times.append(resolved)
+                                    emittedAny = true
+                                }
+                            }
+                        }
+                        if !emittedAny {
                             hasOpenTerm = true
                         }
                     }
@@ -1658,7 +1711,17 @@ private struct SVGAnimation {
                 return nil
             }
             return euclideanDistance(left, right)
-        case .color, .lengthList, .general:
+        case .color:
+            guard let c0 = parseColor(from, currentColor: currentColor),
+                let c1 = parseColor(to, currentColor: currentColor)
+            else { return nil }
+            let dr = Double(c1.x - c0.x)
+            let dg = Double(c1.y - c0.y)
+            let db = Double(c1.z - c0.z)
+            let da = Double(c1.w - c0.w)
+            let distance = (dr * dr + dg * dg + db * db + da * da).squareRoot()
+            return distance.isFinite ? distance : nil
+        case .lengthList, .general:
             break
         }
         if let left = parseLength(from), let right = parseLength(to),
@@ -2335,7 +2398,21 @@ private struct SVGAnimation {
                 summed.append(total)
             }
             return formatViewBoxNumbers(summed)
-        case .color, .lengthList, .general:
+        case .color:
+            guard let c0 = parseColor(a, currentColor: currentColor),
+                let c1 = parseColor(b, currentColor: currentColor)
+            else { return nil }
+            let s = Float(scaleB)
+            guard s.isFinite else { return nil }
+            return formatColor(
+                Color(
+                    min(1, max(0, c0.x + c1.x * s)),
+                    min(1, max(0, c0.y + c1.y * s)),
+                    min(1, max(0, c0.z + c1.z * s)),
+                    min(1, max(0, c0.w + c1.w * s))
+                )
+            )
+        case .lengthList, .general:
             break
         }
         if let left = parseLength(a), let right = parseLength(b),
@@ -2411,7 +2488,20 @@ private struct SVGAnimation {
                 }
             }
             return t < 1 ? from : to
-        case .color, .lengthList, .general:
+        case .color:
+            guard let c0 = parseColor(from, currentColor: currentColor),
+                let c1 = parseColor(to, currentColor: currentColor)
+            else { return t < 1 ? from : to }
+            let ft = Float(t)
+            return formatColor(
+                Color(
+                    c0.x + (c1.x - c0.x) * ft,
+                    c0.y + (c1.y - c0.y) * ft,
+                    c0.z + (c1.z - c0.z) * ft,
+                    c0.w + (c1.w - c0.w) * ft
+                )
+            )
+        case .lengthList, .general:
             break
         }
         if let left = parseLength(from), let right = parseLength(to),
