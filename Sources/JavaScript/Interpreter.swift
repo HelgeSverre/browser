@@ -231,6 +231,12 @@ final class JSInterpreter {
     var wrappedIteratorPrototype = JSObject(prototype: nil)
     var iteratorConstructor: JSObject?
     var regExpConstructor: JSObject?
+    /// Cached `objectPrototype.shapeID` proven free of descriptor keys (`enumerable`, `configurable`,
+    /// `value`, `writable`, `get`, `set`) with no prototype, proxy, or host properties.
+    var safeDescriptorPrototypeShapeID: UInt32 = 0
+    /// Cached `objectPrototype.shapeID` proven to have only writable data properties with no prototype,
+    /// proxy, host properties, or intrinsic prototype dispatch.
+    var safeAssignPrototypeShapeID: UInt32 = 0
     var legacyMatch = JSRegExpLegacyMatch()
     var makeHostException: ((JSInterpreter, JSHostException) -> JSObject)?
     var hostFunctions: [JSString: ([JSValue]) throws -> JSValue] = [:]
@@ -334,6 +340,21 @@ final class JSInterpreter {
     // MARK: Allocation
 
     func makeObject(prototype: JSObject?, kind: JSObject.Kind = .ordinary) -> JSObject {
+        if kind == .ordinary, let prototype,
+            let pooled = realm.takeOrdinaryObject(
+                prototype: prototype,
+                shape: realm.shapes.root(.ordinary)
+            )
+        {
+            realm.add(pooled)
+            return pooled
+        }
+        if kind == .array, let prototype,
+            let pooled = realm.takeArrayObject(prototype: prototype, shape: realm.shapes.root(.array))
+        {
+            realm.add(pooled)
+            return pooled
+        }
         let object = JSObject(prototype: prototype, kind: kind, shapes: realm.shapes)
         realm.add(object)
         return object
@@ -347,6 +368,15 @@ final class JSInterpreter {
         _ slots: UnsafeMutablePointer<JSValue>,
         _ slotClass: UInt8
     ) -> JSObject {
+        if let pooled = realm.takeOrdinaryObject(
+            prototype: objectPrototype,
+            shape: shape,
+            slots: slots,
+            slotClass: slotClass
+        ) {
+            realm.add(pooled)
+            return pooled
+        }
         let object = JSObject(prototype: objectPrototype, shape: shape, slots, slotClass)
         realm.add(object)
         return object
@@ -408,7 +438,34 @@ final class JSInterpreter {
         return array
     }
 
-    func makeArray() -> JSObject { makeObject(prototype: arrayPrototype, kind: .array) }
+    func makeArray() -> JSObject { makePooledArray() }
+
+    /// Fast-path ordinary object allocation from the realm pool.
+    @inline(__always)
+    func makePooledObject() -> JSObject {
+        if let pooled = realm.takeOrdinaryObject(
+            prototype: objectPrototype,
+            shape: realm.shapes.root(.ordinary)
+        ) {
+            realm.add(pooled)
+            return pooled
+        }
+        let object = JSObject(prototype: objectPrototype, kind: .ordinary, shapes: realm.shapes)
+        realm.add(object)
+        return object
+    }
+
+    /// Fast-path array allocation from the realm pool.
+    @inline(__always)
+    func makePooledArray() -> JSObject {
+        if let pooled = realm.takeArrayObject(prototype: arrayPrototype, shape: realm.shapes.root(.array)) {
+            realm.add(pooled)
+            return pooled
+        }
+        let array = JSObject(prototype: arrayPrototype, kind: .array, shapes: realm.shapes)
+        realm.add(array)
+        return array
+    }
 
     /// An array of the results of `value`, which must not run a script, for the numbers below `count`.
     @inline(__always)
@@ -934,6 +991,32 @@ final class JSInterpreter {
         return try callBack(.object(getter), this: receiver, count: 0) { _ in .undefined }
     }
 
+    /// Invokes a setter with a single argument without allocating a Swift argument array.
+    func callSetter(_ setter: JSObject, receiver: JSValue, _ value: JSValue) throws {
+        if let code = setter.enteredCode {
+            _ = try code._withUnsafeGuaranteedRef { code in
+                let count = code.entry.takesEveryArgument ? 1 : min(1, code.parameterCount)
+                return try run(code, setter, count: count) { registers in
+                    if count > 0 { registers.initialize(to: value) }
+                    return receiver
+                }
+            }
+            return
+        }
+        if let node = setter.asFunction?.node, node.kind == .normal, let code = try enterableCode(of: setter)
+        {
+            _ = try code._withUnsafeGuaranteedRef { code in
+                let count = code.entry.takesEveryArgument ? 1 : min(1, code.parameterCount)
+                return try run(code, setter, count: count) { registers in
+                    if count > 0 { registers.initialize(to: value) }
+                    return receiver
+                }
+            }
+            return
+        }
+        _ = try call(.object(setter), this: receiver, [value])
+    }
+
     /// `GetV`: reads a property of any value that is not `undefined` or `null`.
     func getValue(_ base: JSValue, _ key: String) throws -> JSValue {
         try getValue(base, JSPropertyKey.string(key))
@@ -1194,7 +1277,7 @@ final class JSInterpreter {
                 switch property.slot {
                 case .accessor(_, let setter):
                     guard let setter else { return false }
-                    _ = try call(.object(setter), this: receiver, [value])
+                    try callSetter(setter, receiver: receiver, value)
                     return true
                 case .host(let accessor):
                     guard let setter = accessor.setter else { return false }

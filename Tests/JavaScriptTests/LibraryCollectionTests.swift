@@ -384,6 +384,52 @@ struct LibraryCollectionTests {
                 && Reflect.get(target, 'g', { d: 3 }) === 6 && Reflect.get(target, sym) === 11
                 && Reflect.get(target, keyObj) === 7
             """,
+            // Reflect.set, Reflect.has, Reflect.ownKeys direct bodies and fallbacks.
+            """
+            const sym = Symbol('r');
+            const obj = { a: 1, [sym]: 2 };
+            Object.defineProperty(obj, 'ro', { value: 5, writable: false, configurable: false });
+            const arr = [10, 20];
+            let err = false;
+            try { Reflect.set(1, 'a', 2); } catch (e) { err = e instanceof TypeError; }
+            let hasErr = false;
+            try { Reflect.has(1, 'a'); } catch (e) { hasErr = e instanceof TypeError; }
+            const ok = Reflect.set(obj, 'a', 9) === true && obj.a === 9
+                && Reflect.set(obj, 'ro', 6) === false && obj.ro === 5
+                && Reflect.set(obj, 'a', 4, { a: 0 }) === true && obj.a === 9
+                && Reflect.has(obj, 'a') === true && Reflect.has(obj, 'toString') === true
+                && Reflect.has(arr, '0') === true && Reflect.has(arr, 'length') === true
+                && Reflect.ownKeys(obj).length === 3
+                && Reflect.ownKeys({ x: 1, y: 2 }).join(',') === 'x,y'
+                && err && hasErr;
+            ok
+            """,
+            // Proxy handler trap-slot caching invalidates on overwrite, delete, accessor conversion, and revoke.
+            """
+            const target = { a: 1 };
+            const handler = {
+                get(t, k) { return t[k] + 1; },
+                set(t, k, v) { t[k] = v; return true; },
+                has(t, k) { return k in t; },
+            };
+            const { proxy, revoke } = Proxy.revocable(target, handler);
+            const first = proxy.a === 2 && ('a' in proxy) && ((proxy.a = 5) === 5) && target.a === 5;
+            handler.get = (t, k) => t[k] + 10;
+            const second = proxy.a === 15;
+            delete handler.get;
+            const third = proxy.a === 5;
+            Object.defineProperty(handler, 'get', { get() { return (t, k) => t[k] + 100; }, configurable: true });
+            const fourth = proxy.a === 105;
+            Object.defineProperty(handler, 'get', { value: 123, configurable: true });
+            let notFnErr = false;
+            try { proxy.a; } catch (e) { notFnErr = e instanceof TypeError; }
+            revoke();
+            let revokedGet = false, revokedSet = false, revokedHas = false;
+            try { proxy.a; } catch (e) { revokedGet = e instanceof TypeError; }
+            try { proxy.a = 1; } catch (e) { revokedSet = e instanceof TypeError; }
+            try { 'a' in proxy; } catch (e) { revokedHas = e instanceof TypeError; }
+            first && second && third && fourth && notFnErr && revokedGet && revokedSet && revokedHas
+            """,
         ])
     }
 }

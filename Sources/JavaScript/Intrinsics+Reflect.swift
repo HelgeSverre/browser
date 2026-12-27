@@ -46,7 +46,18 @@ extension JSInterpreter {
                 try interpreter.deleteProperty(object, try interpreter.toPropertyKey(arguments.at(1)))
             )
         }
-        method(reflect, "get", 2) { interpreter, _, arguments, _ in
+        let getDirect: JSDirectBody = { arguments, count, result, _ in
+            guard count >= 2 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let object) = args[0],
+                case .string(let name) = args[1],
+                let packed = name.packedASCII,
+                object.hostProperties?.value == nil,
+                let value = object.ownData(packed: packed)
+            else { return false }
+            return JSDirect.store(value, in: result)
+        }
+        method(reflect, "get", 2, direct: getDirect) { interpreter, _, arguments, _ in
             let object = try target(arguments, "get")
             let rawKey = arguments.at(1)
             if case .string(let name) = rawKey {
@@ -78,11 +89,24 @@ extension JSInterpreter {
             try interpreter.getPrototypeOf(try target(arguments, "getPrototypeOf")).map(JSValue.object)
                 ?? .null
         }
-        method(reflect, "has", 2) { interpreter, _, arguments, _ in
+        let hasDirect: JSDirectBody = { arguments, count, result, _ in
+            guard count >= 2 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let object) = args[0],
+                case .string(let name) = args[1],
+                let packed = name.packedASCII,
+                object.hostProperties?.lazy == nil,
+                object.storesName(packed),
+                object.shape.index(packed: packed) != nil
+            else { return false }
+            return JSDirect.store(.boolean(true), in: result)
+        }
+        method(reflect, "has", 2, direct: hasDirect) { interpreter, _, arguments, _ in
             let object = try target(arguments, "has")
             let rawKey = arguments.at(1)
             if case .string(let name) = rawKey {
-                if let packed = name.packedASCII, object.storesName(packed),
+                if let packed = name.packedASCII, object.hostProperties?.lazy == nil,
+                    object.storesName(packed),
                     object.shape.index(packed: packed) != nil
                 {
                     return .boolean(true)
@@ -94,14 +118,45 @@ extension JSInterpreter {
         method(reflect, "isExtensible", 1) { interpreter, _, arguments, _ in
             .boolean(try interpreter.isExtensible(try target(arguments, "isExtensible")))
         }
-        method(reflect, "ownKeys", 1) { interpreter, _, arguments, _ in
+        let ownKeysDirect: JSDirectBody = { arguments, count, result, rawInterpreter in
+            guard count >= 1 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let object) = args[0],
+                object.hasFastOrdinaryShape,
+                !object.hasStoredSymbols,
+                let keyCount = object.countOrdinaryStringKeys(enumerableOnly: false)
+            else { return false }
+            return Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter)._withUnsafeGuaranteedRef {
+                interpreter in
+                let remaining = interpreter.executionState.pointee.stepsRemaining
+                guard keyCount <= 62, remaining & 63 >= 2 + keyCount else { return false }
+                let array = interpreter.makePooledArray()
+                array.fillStringKeys(of: object, count: keyCount, enumerableOnly: false)
+                interpreter.executionState.pointee.stepsRemaining = remaining &- keyCount
+                return JSDirect.store(.object(array), in: result)
+            }
+        }
+        method(reflect, "ownKeys", 1, direct: ownKeysDirect) { interpreter, _, arguments, _ in
             let keys = try interpreter.ownPropertyKeys(try target(arguments, "ownKeys"))
             return .object(interpreter.makeArray(keys.map(\.value)))
         }
         method(reflect, "preventExtensions", 1) { interpreter, _, arguments, _ in
             .boolean(try interpreter.preventExtensions(try target(arguments, "preventExtensions")))
         }
-        method(reflect, "set", 3) { interpreter, _, arguments, _ in
+        let setDirect: JSDirectBody = { arguments, count, result, _ in
+            guard count >= 3 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let object) = args[0],
+                case .string(let name) = args[1],
+                let packed = name.packedASCII
+            else { return false }
+            if count >= 4 {
+                guard case .object(let receiver) = args[3], receiver === object else { return false }
+            }
+            guard case .stored = object.replaceData(name, packed: packed, args[2]) else { return false }
+            return JSDirect.store(.boolean(true), in: result)
+        }
+        method(reflect, "set", 3, direct: setDirect) { interpreter, _, arguments, _ in
             let object = try target(arguments, "set")
             let rawKey = arguments.at(1)
             let receiver = arguments.count > 3 ? arguments[3] : arguments[0]

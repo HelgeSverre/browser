@@ -98,7 +98,37 @@ extension JSObject {
     }
 }
 
+extension JSSiteCache<JSWriteEntry> {
+    /// The setter of a cached accessor entry matching `object`, or nil if no cached setter entry applies
+    /// (or if the accessor has no setter).
+    @inline(__always)
+    static func findSetter(_ cache: UnsafeMutablePointer<JSWriteCache>, of object: Unmanaged<JSObject>)
+        -> Unmanaged<JSObject>?
+    {
+        object._withUnsafeGuaranteedRef { object in
+            let shapeID = object.shapeID
+            return firstMatch(cache, shapeID) { entry in
+                guard entry.pointee.kind == .setter else { return nil }
+                let depth = entry.pointee.depth
+                let end: Unmanaged<JSObject>
+                if depth == 0 {
+                    end = Unmanaged.passUnretained(object)
+                } else {
+                    guard let reached = object.end(of: JSWriteEntry.hops(of: entry), depth: depth) else {
+                        return nil
+                    }
+                    end = reached
+                }
+                let setter = end._withUnsafeGuaranteedRef { $0.cachedStorage(at: entry.pointee.slot + 1) }
+                guard setter.isObject else { return nil }
+                return setter.knownObject
+            }
+        }
+    }
+}
+
 extension JSInterpreter {
+
     /// Assigns a named property of an object through the cache of a site. `name` is not an index and no
     /// other canonical number.
     ///
@@ -112,13 +142,21 @@ extension JSInterpreter {
         _ value: JSValue,
         _ cache: UnsafeMutablePointer<JSWriteCache>
     ) throws {
+        if object.isProxy {
+            return try put(.object(object), .string(name), value)
+        }
         let generation = realm.shapes.generation.pointee
         let match = JSWriteCache.firstMatch(cache, object.shapeID) {
             object.assign(name, value, by: $0, generation)
         }
         switch match ?? assignUncached(object, name, packed, value, cache) {
         case .done: return
-        case .setter(let setter): _ = try call(setter, this: .object(object), [value])
+        case .setter(let setter):
+            if case .object(let function) = setter {
+                try callSetter(function, receiver: .object(object), value)
+            } else {
+                try put(.object(object), .string(name), value)
+            }
         case .undecided: try put(.object(object), .string(name), value)
         }
     }
