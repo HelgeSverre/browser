@@ -86,17 +86,34 @@ extension JSInterpreter {
             }
             return (0..<values.count).map { values[Int(order[$0])] }
         }
-        // The bits of numbers of either sign, as integers that are in the same order. NaN comes last.
-        var keys = values.map { value -> Int64 in
-            guard case .number(let number) = value, !number.isNaN else { return .max }
-            let bits = Int64(bitPattern: number.bitPattern)
-            return bits < 0 ? ~(bits & .max) : bits
+        // Only numbers that are not in memory of the engine come here.
+        let keys = values.map { value -> UInt64 in
+            guard case .number(let number) = value else { return .max }
+            return JSNumberSort.key(number)
         }
-        keys.sort()
-        return keys.map { key in
-            if key == .max { return .number(.nan) }
-            return .number(Double(bitPattern: key < 0 ? UInt64(bitPattern: ~key) | 1 << 63 : UInt64(key)))
+        return JSNumberSort.sorted(keys).map { .number(JSNumberSort.number($0)) }
+    }
+
+    /// Stores the numbers of a typed array in their order in one of the same kind and length. Returns false
+    /// if they are BigInts or not in memory of the engine.
+    private func sortNumbers(of view: JSTypedArray, into target: JSTypedArray) throws -> Bool {
+        let (kind, width, count) = (view.elementKind, view.elementKind.byteWidth, view.length)
+        guard !kind.isBigInt, let source = view.start, let start = target.start, target.length == count
+        else { return false }
+        try step(count: count)
+        let keys = [UInt64](unsafeUninitializedCapacity: count) { keys, initialized in
+            for index in 0..<count {
+                keys.initializeElement(
+                    at: index,
+                    to: JSNumberSort.key(kind.number(at: source + index &* width))
+                )
+            }
+            initialized = count
         }
+        for (index, key) in JSNumberSort.sorted(keys).enumerated() {
+            kind.store(JSNumberSort.number(key), at: start + index &* width)
+        }
+        return true
     }
 
     private static func reversedElementBytes(
@@ -476,6 +493,9 @@ extension JSInterpreter {
                 this,
                 operation: "TypedArray.prototype.sort"
             )
+            if case .undefined = comparator, try interpreter.sortNumbers(of: view, into: view) {
+                return .object(object)
+            }
             let sorted = try interpreter.sortedTypedArrayValues(
                 view,
                 comparator: comparator
@@ -520,6 +540,11 @@ extension JSInterpreter {
                 operation: "TypedArray.prototype.toSorted"
             )
             let result = try interpreter.typedArrayCreateSameType(view.elementKind, length: view.length)
+            if case .undefined = comparator, let target = result.typedArray,
+                try interpreter.sortNumbers(of: view, into: target)
+            {
+                return .object(result)
+            }
             let sorted = try interpreter.sortedTypedArrayValues(
                 view,
                 comparator: comparator

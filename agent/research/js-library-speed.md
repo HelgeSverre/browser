@@ -183,3 +183,53 @@ The cycles of the sections that stay behind go to the interpreter and to objects
 - Compare generated texts with Node and QuickJS: empty, long, not ASCII and with unpaired surrogates, for every function. A form that is not canonical shows up as two equal strings that differ.
 - Node differs in dates: it uses historical zone offsets and accepts more texts in `Date.parse`.
 - Collation has to be checked in locales that contract or reorder letters (`cs`, `sv`, `nb`, `th`).
+
+## 3. Arrays, Map, Set, weak collections and typed arrays
+
+### 3.1 Design
+
+| File | Content |
+|---|---|
+| `DenseElements.swift` | The elements of an array in one block |
+| `ArrayDirect.swift` | Array functions for arrays without holes, and the check that nothing they rely on has changed |
+| `ArraySort.swift` | The merge sort and the sort for numbers of typed arrays |
+| `KeyedCollection.swift` | The table of a `Map` or `Set`, its keys and the operations on two sets |
+| `WeakCollection.swift` | The tables of `WeakMap` and `WeakSet`, and who has an entry for a key |
+| `Intrinsics+Keyed.swift` | The functions of the four collections |
+| `TypedDirect.swift` | Typed arrays and `DataView` |
+| `Registry.swift`, `Realm.swift` | When a dead object that holds others is found |
+
+**Elements.** An array has one pointer to a block. The block starts with a header (count, capacity, removed elements at the front), and the values follow. Small blocks come from the lists of freed property storage of the thread. `shift` moves the start instead of the elements.
+
+**Direct bodies.** `slice`, `concat`, `splice`, `fill`, `reverse`, `indexOf`, `includes`, `flat`, `with`, `toReversed`, `toSpliced` and others take their arguments from the registers and copy whole ranges of values. They apply if the array has no holes and its shape and prototype are the ordinary ones. Guards (`JSPropertyGuard`, `JSAbsenceGuard`) watch the constructor, the species and `Symbol.isConcatSpreadable`. Otherwise the general body follows the specification step by step.
+
+**Sorting.** The sort orders 32-bit numbers of the values, so a comparator that throws or changes the array finds valid values everywhere. It is a stable powersort, which takes little time for input with sorted parts. Without a comparator each text has its first 8 bytes as an integer (4 code units if any text is not ASCII), and only equal ones need the whole texts. Typed arrays sort integers made of the bits of the numbers, byte by byte.
+
+**Map and Set.** The entries are in one block in insertion order: the values, then a hash for each entry, then the chains and buckets of the table. Up to 5 entries of a `Map` or 10 of a `Set` have no table and are searched from start to end. An object is hashed by its address, a number by its bits and a string by its text. A deleted entry leaves a gap with the hash 0. The gaps are closed when the block is full and enough of them have collected. An iteration keeps the number of entries that came before, so it stays right when entries move. The methods of `Set` use the stored hashes of both sets.
+
+**Weak collections.** A table has the addresses of keys and their values. An object or symbol has a mark if a weak collection knows it. When it ends it removes its entries, so there never is one without a key. With up to 6 weak collections that have entries, each of them is asked. For more of them one table for the process has the collections of each key. A lock protects all of this, because the last reference can go on any thread. The values that go with a key are released in a loop, not one inside the other.
+
+**Loops.** `for of`, spread, `Array.from` and constructors read arrays, maps, sets and typed arrays without an iterator while the iterator methods are the original ones. `for in` takes the names from a cache by shape, looks at no prototype whose shape is known to have no enumerable name, and uses one object again for all loops that reach their end.
+
+**Dead collections.** The realm holds every object that can be part of a reference cycle, and finds out later that nothing else does. It used to look when 64 newer ones had come. A loop that fills a `Map` with 300 objects and drops it had 19,000 dead objects in memory then, more than the caches of the processor hold. Now it also looks for each 512 new objects. A `Map`, `Set` or `WeakMap` that never held an object is not registered at all.
+
+**Callbacks.** `forEach`, `map`, `find` and the others enter the code of the callback without a list of arguments, also if no call has entered it before. The text of the error for a missing callback is only made for the error.
+
+### 3.2 Measurements
+
+@SECTIONS@
+
+@KERNELS@
+
+### 3.3 What limits the rest
+
+Five sections take at most what QuickJS takes, within noise. Three do not: `object-keys`, `set-methods-and-grouping` and `array-copies`. They create many small objects and little else happens to them.
+
+@LIMITS@
+
+### 3.4 Checking a change
+
+- Compare random programs with Node and QuickJS: arrays with holes, frozen, sealed and sparse arrays, subclasses, proxies, getters that change the length, and changed species, iterators and prototypes. Changes of a collection during a loop, `forEach` and a method of `Set` need cases of their own.
+- QuickJS differs from the specification in a `set` between overlapping typed arrays of different kinds. A comparator like `(x, y) => y - x` is inconsistent for `NaN`, so every engine has its own order then.
+- Build long chains of maps, sets and weak keys and drop them. A mistake there nests one destruction in the other and overflows the stack only at some 100,000 links.
+- An address sanitizer build finds mistakes in the blocks. They are initialized and released by hand.

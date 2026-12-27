@@ -209,6 +209,12 @@ extension JSInterpreter {
     @inline(never)
     func forInStart(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
+        if let spare = enumerationCache.spare, let names = spare.enumeration {
+            enumerationCache.spare = nil
+            try names.start(register(2, frame, pc).pointee, using: self)
+            register(1, frame, pc).store(.object(spare))
+            return
+        }
         let names = try JSPropertyEnumeration(register(2, frame, pc).pointee, using: self)
         let holder = makeObject(prototype: nil)
         holder.enumeration = names
@@ -223,6 +229,8 @@ extension JSInterpreter {
         guard case .object(let object) = holder.pointee, let names = object.enumeration,
             let name = try names.next(using: self)
         else {
+            // No script can reach the object.
+            if case .object(let object) = holder.pointee { enumerationCache.spare = object }
             holder.store(.undefined)
             return false
         }

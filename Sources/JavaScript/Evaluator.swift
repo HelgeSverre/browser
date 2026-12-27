@@ -80,8 +80,14 @@ final class JSEnumerationCache {
         return !hasEnumerable
     }
 
-    /// Lets go of the shapes.
-    func release() { names = [Names](repeating: Names(), count: 16) }
+    /// The object that stood for a loop which has ended, for the next loop.
+    var spare: JSObject?
+
+    /// Lets go of the shapes and the object.
+    func release() {
+        names = [Names](repeating: Names(), count: 16)
+        spare = nil
+    }
 }
 
 /// A for-in loop enumerates one prototype at a time. Snapshot each holder's keys
@@ -109,6 +115,11 @@ final class JSPropertyEnumeration: JSReferenceHolder {
     private var isFirst = true
 
     init(_ subject: JSValue, using interpreter: JSInterpreter) throws {
+        try start(subject, using: interpreter)
+    }
+
+    /// Begins to enumerate a value. Nothing is left of an earlier one that has come to its end.
+    func start(_ subject: JSValue, using interpreter: JSInterpreter) throws {
         guard !JSInterpreter.isNullish(subject) else { return }
         let object = try interpreter.toObject(subject)
         holder = object
@@ -116,6 +127,16 @@ final class JSPropertyEnumeration: JSReferenceHolder {
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(holder) }
+
+    /// Forgets the value that has come to its end.
+    private func finish() {
+        keys = []
+        plainKeys = []
+        plainCount = 0
+        if !seen.isEmpty { seen = [] }
+        seenIndex = nil
+        isFirst = true
+    }
 
     /// Lists the keys of a holder that the loop has reached.
     private func list(_ object: JSObject, using interpreter: JSInterpreter) throws {
@@ -189,6 +210,7 @@ final class JSPropertyEnumeration: JSReferenceHolder {
             plainShape = nil
             if let holder { try list(holder, using: interpreter) }
         }
+        finish()
         return nil
     }
 }

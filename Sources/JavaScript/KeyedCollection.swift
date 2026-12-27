@@ -335,6 +335,7 @@ final class JSCollection {
         let copy = JSCollection(isSet: isSet)
         guard count > 0, let values else { return copy }
         copy.allocate(count)
+        copy.holdsObjects = holdsObjects
         for slot in first..<used where hashes[slot] != 0 {
             let entry = values + slot &* valuesPerEntry
             let copied = copy.append(entry, hashes[slot])
