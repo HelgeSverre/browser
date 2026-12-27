@@ -22,6 +22,43 @@ describe("synchronous generators", () => {
         expect(trace).toEqual([["next", 1, undefined], ["throw", "a"], ["return", "b"], ["next", 1, 7]]);
     });
 
+    test("nested native yield* observes patched Generator.prototype.next and reuses buffers", () => {
+        function* walk(low, high) {
+            if (low > high) return 0;
+            const mid = (low + high) >> 1;
+            const left = yield* walk(low, mid - 1);
+            yield mid;
+            return left + 1 + (yield* walk(mid + 1, high));
+        }
+        const collect = () => {
+            const out = [];
+            const g = walk(1, 31);
+            let step = g.next();
+            for (; !step.done; step = g.next()) out.push(step.value);
+            return [out.length, step.value, out[0], out[out.length - 1]];
+        };
+        expect(collect()).toEqual([31, 31, 1, 31]);
+        expect(collect()).toEqual([31, 31, 1, 31]);
+
+        const proto = Object.getPrototypeOf(Object.getPrototypeOf(walk(1, 0)));
+        const originalNext = proto.next;
+        let patchedCalls = 0;
+        proto.next = function (value) {
+            patchedCalls++;
+            return originalNext.call(this, value);
+        };
+        try {
+            function* inner() { yield 10; return 20; }
+            function* outer() { return (yield* inner()) + 5; }
+            const g = outer();
+            expect(g.next()).toEqual({ value: 10, done: false });
+            expect(g.next()).toEqual({ value: 25, done: true });
+            expect(patchedCalls >= 2).toBe(true);
+        } finally {
+            proto.next = originalNext;
+        }
+    });
+
     test("a missing throw closes the delegate and a final return unwinds the caller", () => {
         let closed = 0;
         const inner = {
