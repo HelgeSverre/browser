@@ -402,6 +402,86 @@ struct UserActionInvalidationTests {
         #expect(!fillColor(mutedColor, in: updated))
     }
 
+    @Test func reflowTextReusesShapedMeasurementsAndMatchesFreshLayout() throws {
+        let paragraphs = (0..<24).map { index in
+            "<p id=\"p\(index)\">Paragraph \(index) with <b>bold AV</b> words, ice-cream and Zoë 山.</p>"
+        }.joined()
+        let document = HTMLParser.parse("<main>\(paragraphs)<p id=\"edited\">Initial text</p></main>")
+        let css = """
+            body { margin: 0; font: 15px/20px Helvetica; }
+            p { margin: 0 0 8px 0; padding: 2px 4px; }
+            """
+        let viewport = CGSize(width: 260, height: 600)
+        let engine = LayoutEngine(document, css: css, viewport: viewport, images: [:], fonts: [:])
+        let edited = try #require(document.descendants.first { $0["id"] == "edited" })
+
+        for step in [
+            "Updated line one",
+            "A longer replacement sentence that wraps across two lines here.",
+        ] {
+            edited.textContent = step
+            engine.reflowText(in: edited)
+            let reflowed = engine.paint(scroll: 0)
+            let freshEngine = LayoutEngine(document, css: css, viewport: viewport, images: [:], fonts: [:])
+            let fresh = freshEngine.paint(scroll: 0)
+            #expect(reflowed.contentHeight == fresh.contentHeight)
+            for node in document.descendants where node.isElement {
+                let id = ObjectIdentifier(node)
+                #expect(reflowed.frames[id] == fresh.frames[id])
+            }
+            #expect(
+                engine.selectAllText().map(engine.selectedText)
+                    == freshEngine.selectAllText().map(freshEngine.selectedText)
+            )
+        }
+    }
+
+    @Test func geometryDamageUpdateClassifiesPaintOutOfFlowAndPreservesPaintIntegrity() throws {
+        let document = HTMLParser.parse(
+            """
+            <main style="position:relative;width:240px;height:160px">
+              <p id="copy" style="width:120px;height:24px">hello</p>
+              <div id="badge" style="position:absolute;left:10px;top:12px;width:40px;height:20px"></div>
+            </main>
+            """
+        )
+        let viewport = CGSize(width: 300, height: 200)
+        let engine = LayoutEngine(
+            document,
+            css: "body, p { margin: 0; }",
+            viewport: viewport,
+            images: [:],
+            fonts: [:]
+        )
+        let copy = try #require(document.descendants.first { $0["id"] == "copy" })
+        let badge = try #require(document.descendants.first { $0["id"] == "badge" })
+
+        // Background color is paint-only for both geometry and subsequent paint.
+        copy.setAttribute("style", value: "width:120px;height:24px;background-color:#112233")
+        #expect(engine.updateForGeometry() == .paintOnly)
+        #expect(!engine.requiresPaintRebuild)
+        // Subsequent Page.applyLayout must still see a pending repaint.
+        #expect(engine.updateAttributeStyles() == .paint)
+
+        // Text color is paint-only for geometry, but requires rebuild before visual paint.
+        copy.setAttribute("style", value: "width:120px;height:24px;background-color:#112233;color:#ff0000")
+        #expect(engine.updateForGeometry() == .paintOnly)
+        #expect(engine.requiresPaintRebuild)
+        #expect(engine.updateAttributeStyles() == .rebuild)
+
+        // Overflow-invariant abspos move uses Place-only fast path and updates box frame.
+        badge.setAttribute("style", value: "position:absolute;left:50px;top:40px;width:40px;height:20px")
+        #expect(engine.updateForGeometry() == .repositionedOutOfFlow)
+        let movedBox = try #require(engine.clientBoxes(scroll: 0)[ObjectIdentifier(badge)])
+        #expect(movedBox.rects.first == CGRect(x: 50, y: 40, width: 40, height: 20))
+
+        // Width change falls back cleanly to `.rebuild` without mutating prior boxes.
+        copy.setAttribute("style", value: "width:180px;height:24px;background-color:#112233;color:#ff0000")
+        #expect(engine.updateForGeometry() == .rebuild)
+        let unchangedCopy = try #require(engine.clientBoxes(scroll: 0)[ObjectIdentifier(copy)])
+        #expect(unchangedCopy.rects.first?.width == 120)
+    }
+
     private func fillColor(_ expected: Color, in commands: [DrawCommand]) -> Bool {
         for command in commands {
             switch command {

@@ -20,6 +20,33 @@ extension Engine {
         lines: inout InlineLines?
     ) -> Double {
         let firstLetter = startsBlock ? FirstLetterStyle.resolve(for: container, sheet: sheet) : nil
+        let cacheKey: (decorations: [InlineLayoutCache.DecorationKey], items: [InlineLayoutCache.ItemKey])?
+        if floats == nil, lines == nil, clamp == nil, firstLine == nil, firstLetter == nil,
+            container.lines.isEmpty, container.textSources.isEmpty, container.textStrokes.isEmpty,
+            container.emphasisMarks.isEmpty, container.interactionFragments.isEmpty,
+            container.ellipsized == nil, container.overflowExtent.width == 0,
+            container.startOverflow == 0, !container.fontCascade.hasPendingFaces,
+            container.opacityEffect == nil, container.transformEffect == nil,
+            let built = inlineLayoutCacheKey(for: children, in: container)
+        {
+            if let cached = container.inlineLayoutCache,
+                cached.matches(
+                    container: container,
+                    width: width,
+                    y: y,
+                    scale: scale,
+                    startsBlock: startsBlock,
+                    decorationParents: built.decorations,
+                    items: built.items
+                )
+            {
+                cached.apply(to: container)
+                return cached.height
+            }
+            cacheKey = built
+        } else {
+            cacheKey = nil
+        }
         var firstLetterMatch:
             (
                 index: Int, box: Box, context: InlineContext?, prefix: String, remainder: String
@@ -385,7 +412,123 @@ extension Engine {
         } else if output.maxLineEnd - width > output.tolerance {
             container.overflowExtent.width = max(container.overflowExtent.width, output.maxLineEnd - width)
         }
-        return max(output.cursor, localDropCapBottom ?? output.cursor) - y
+        let height = max(output.cursor, localDropCapBottom ?? output.cursor) - y
+        if let cacheKey {
+            container.inlineLayoutCache = InlineLayoutCache(
+                container: container,
+                width: width,
+                y: y,
+                scale: scale,
+                startsBlock: startsBlock,
+                decorationParents: cacheKey.decorations,
+                items: cacheKey.items,
+                height: height
+            )
+        }
+        return height
+    }
+
+    private func inlineLayoutCacheKey(
+        for children: [InlineContent],
+        in container: Box
+    ) -> (decorations: [InlineLayoutCache.DecorationKey], items: [InlineLayoutCache.ItemKey])? {
+        func contextChain(_ context: InlineContext?) -> [InlineLayoutCache.ContextKey]? {
+            var result: [InlineLayoutCache.ContextKey] = []
+            var current = context
+            while let ctx = current {
+                if ctx.isContainingBlock || ctx.box.fontCascade.hasPendingFaces
+                    || ctx.box.opacityEffect != nil || ctx.box.transformEffect != nil
+                {
+                    return nil
+                }
+                result.append(
+                    InlineLayoutCache.ContextKey(
+                        boxID: ObjectIdentifier(ctx.box),
+                        styleGeneration: ctx.box.styleGeneration,
+                        inlineOffset: ctx.box.inlineOffset,
+                        margin: ctx.box.margin,
+                        border: ctx.box.border,
+                        padding: ctx.box.padding
+                    )
+                )
+                current = ctx.parent
+            }
+            return result
+        }
+
+        var items: [InlineLayoutCache.ItemKey] = []
+        items.reserveCapacity(children.count)
+        for child in children {
+            switch child {
+            case .float, .outOfFlow:
+                return nil
+            case .wordBreak:
+                items.append(.wordBreak)
+            case .edge(let edge, let context):
+                if context.isContainingBlock || context.box.fontCascade.hasPendingFaces
+                    || context.box.opacityEffect != nil || context.box.transformEffect != nil
+                {
+                    return nil
+                }
+                items.append(
+                    .edge(
+                        isStart: edge == .start,
+                        context: InlineLayoutCache.ContextKey(
+                            boxID: ObjectIdentifier(context.box),
+                            styleGeneration: context.box.styleGeneration,
+                            inlineOffset: context.box.inlineOffset,
+                            margin: context.box.margin,
+                            border: context.box.border,
+                            padding: context.box.padding
+                        )
+                    )
+                )
+            case .box(let item, let context):
+                guard let contexts = contextChain(context) else { return nil }
+                if item.node.tag == "#text" {
+                    if item.fontCascade.hasPendingFaces { return nil }
+                    let mode = whitespaceMode(of: item)
+                    let rules = LineBreakRules(item, wraps: mode.wraps, breaksSpaces: mode.breaksSpaces)
+                    items.append(
+                        .text(
+                            boxID: ObjectIdentifier(item),
+                            styleGeneration: item.styleGeneration,
+                            data: item.node.data,
+                            cascadeID: ObjectIdentifier(item.fontCascade),
+                            spacing: item.spacing,
+                            continuesWord: item.continuesWord,
+                            writingMode: item.writingModeKind,
+                            mode: mode,
+                            rules: rules,
+                            contexts: contexts
+                        )
+                    )
+                } else if item.node.tag == "br" {
+                    items.append(
+                        .br(
+                            boxID: ObjectIdentifier(item),
+                            styleGeneration: item.styleGeneration,
+                            contexts: contexts
+                        )
+                    )
+                } else {
+                    return nil
+                }
+            }
+        }
+
+        var decorations: [InlineLayoutCache.DecorationKey] = []
+        var parent = container.decorationParent
+        while let current = parent {
+            decorations.append(
+                InlineLayoutCache.DecorationKey(
+                    boxID: ObjectIdentifier(current),
+                    styleGeneration: current.styleGeneration
+                )
+            )
+            parent = current.decorationParent
+        }
+        return (decorations, items)
     }
 
     private func paintFloatedFirstLetter(
@@ -577,8 +720,8 @@ extension Engine {
         let useCache = textOverride == nil && continuesWord == nil
         if useCache, let cached = box.inlineTextCache, cached.cascade === box.fontCascade,
             cached.spacing == box.spacing, cached.transform == transform,
-            cached.continuesWord == continues, cached.mode == mode,
-            cached.rules == rules,
+            cached.continuesWord == continues, cached.writingMode == box.writingModeKind,
+            cached.mode == mode, cached.rules == rules,
             cached.source.utf8.elementsEqual(source.utf8)
         {
             return cached.pieces
