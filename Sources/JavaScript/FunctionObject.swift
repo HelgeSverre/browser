@@ -89,6 +89,45 @@ class JSFunction: JSObject {
         fileprivate(set) var captures: (any JSReferenceHolder)?
     }
 
+    /// Resets all `JSFunction` and `JSObject` fields without draining `heap`, for recycling a uniquely
+    /// owned non-native script function into its realm's pool. Never called from `deinit`.
+    @inline(__always)
+    final func resetFunctionFieldsForPool(_ heap: JSThreadHeap) {
+        assert(!isNative && extra == nil && builtinSlots == nil)
+        nodeRef?.release()
+        nodeRef = nil
+        code = nil
+        forwarding = .none
+        if let closure = closureRef {
+            closureRef = nil
+            if closure.isOnlyReference { heap.discard(closure) } else { closure.release() }
+        }
+        resetObjectFieldsForPool(heap)
+    }
+
+    /// Resets a uniquely owned non-native script function for its realm's pool and drains `heap` if needed.
+    @inline(__always)
+    final func resetFunctionForPool(_ heap: JSThreadHeap) {
+        resetFunctionFieldsForPool(heap)
+        heap.drainIfNeeded()
+    }
+
+    /// Reinitializes a pooled non-native script function for immediate reuse within its realm.
+    @inline(__always)
+    final func reinitFromPool(
+        _ node: JSFunctionNode,
+        closure: JSScope,
+        prototype: JSObject,
+        shapes: JSShapeTable
+    ) {
+        assert(nodeRef == nil && closureRef == nil && code == nil && forwarding == .none)
+        assert(!isNative && extra == nil && builtinSlots == nil)
+        nodeRef = .passRetained(node)
+        closureRef = .passRetained(closure)
+        let shape = node.hasPrototypeProperty ? shapes.constructorRoot : shapes.functionRoot
+        reinitFromPool(prototype: prototype, shape: shape, flags: .callable)
+    }
+
     /// Leaves a function that does nothing, for one that is being destroyed or gives up its references.
     /// Returns nil if it did so before.
     final func takeTarget() -> Target? {
@@ -259,4 +298,55 @@ extension JSObject {
     /// The body of an intrinsic.
     @inline(__always)
     var builtinBody: JSBuiltinBody? { asFunction?.native?.body }
+}
+
+extension JSInterpreter {
+    /// Creates or reuses a pooled non-native script function in the current realm.
+    @inline(__always)
+    func makePooledFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
+        var closure = scope
+        if node.bindsOwnName { node.dropUnusedOwnName(stackLimit: executionState.pointee.stackLimit) }
+        if node.bindsOwnName {
+            if let recycled = JSThreadHeap.takeScope() {
+                recycled.enter(scope)
+                closure = recycled
+            } else {
+                closure = makeScope(parent: scope)
+            }
+            setStaticLayout(closure, node.ownNameScopeLayout())
+        }
+        if !closure.registeredInRealm { registerScope(closure) }
+        let prototype = functionPrototype(for: node)
+        let function: JSFunction
+        if let pooled = realm.takeFunction(node, closure: closure, prototype: prototype, shapes: realm.shapes)
+        {
+            function = pooled
+        } else {
+            function = JSFunction(node, closure: closure, prototype: prototype, shapes: realm.shapes)
+        }
+        realm.add(function)
+        if let code = node.compiledRaw, !closure.hasWith {
+            function.code = Unmanaged.fromOpaque(code)
+        }
+        if node.bindsOwnName, let name = node.name {
+            node.ownNameScopeLayout().declareNames(in: closure) {
+                closure.bindings[name] = JSScope.Binding(
+                    value: .object(function),
+                    mutable: false,
+                    throwsOnAssignment: false
+                )
+            }
+        }
+        return function
+    }
+
+    @inline(never)
+    func newPooledFunction(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) {
+        _ = begin(frame, pc)
+        let node = bytecode(of: frame).functions[pc[2]].pointee
+        let function = makePooledFunction(node, scope: frame.pointee.environment)
+        let target = register(1, frame, pc)
+        if !target.isPlain { target.end() }
+        target.initialize(to: .object(function))
+    }
 }

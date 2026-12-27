@@ -400,7 +400,7 @@ extension JSInterpreter {
         let result = frame.pointee.result
         let step = Int(frame.pointee.callerStep)
         let caller = pop(frame)
-        if !result.isPlain { result.clear() }
+        if !result.isPlain { result.end() }
         result.words.pointee = value
         guard flags == 0, let caller else { return nil }
         caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + step
@@ -430,7 +430,7 @@ extension JSInterpreter {
         let result = frame.pointee.result
         let step = Int(frame.pointee.callerStep)
         guard let caller = pop(frame) else { return nil }
-        if !result.isPlain { result.clear() }
+        if !result.isPlain { result.end() }
         result.words.pointee = object
         caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + step
         return caller
@@ -465,7 +465,8 @@ extension JSInterpreter {
             target.store(result)
             return nil
         }
-        target.store(result)
+        if !target.isPlain { target.end() }
+        target.initialize(to: result)
         if flags.contains(.isEntry) { return nil }
         caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + step
         return caller
@@ -498,7 +499,7 @@ extension JSInterpreter {
         var register = frame.pointee.registers + JSBytecode.functionRegister
         let end = frame.pointee.registers + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
         while register < end {
-            if !register.isPlain { register.clear() }
+            if !register.isPlain { register.end() }
             register += 1
         }
         state.pointee.frameStack.top = frame.pointee.callerTop.unsafelyUnwrapped
@@ -697,7 +698,7 @@ extension JSInterpreter {
             // Release argument registers so dead objects do not stay rooted in the caller's window.
             for index in 0..<count {
                 let slot = arguments + index
-                if !slot.isPlain { slot.clear() }
+                if !slot.isPlain { slot.end() }
             }
         }
         return complete(try body(self, window[1], buffer, nil), window, frame, pc)

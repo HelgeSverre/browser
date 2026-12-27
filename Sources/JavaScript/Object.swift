@@ -142,7 +142,7 @@ final class JSClassElements {
         }
     }
 
-    final class Field {
+    struct Field {
         let key: FieldKey
         /// Nil if the field starts with `constant`.
         let initializer: JSObject?
@@ -1618,7 +1618,7 @@ extension JSObject {
     }
 
     @inline(__always)
-    func passOnAndDestroyStoredValues(_ heap: JSThreadHeap) {
+    func passOnAndDestroyStoredValues(_ heap: JSThreadHeap, recycleInto realm: JSRealm? = nil) {
         if let slots {
             self.slots = nil
             let count = Int(shape.slotCount)
@@ -1627,6 +1627,15 @@ extension JSObject {
                 if slot.holdsPlainData { continue }
                 if slot.isObject {
                     let taken = slot.knownObject
+                    if let realm, taken.isOnlyReference,
+                        taken._withUnsafeGuaranteedRef({
+                            $0.isShallow && $0.hasNoStoredValues && $0.isPoolable && $0.realm === realm
+                        })
+                    {
+                        slot.setUndefined()
+                        realm.recycleShallow(taken, in: heap)
+                        continue
+                    }
                     if taken._withUnsafeGuaranteedRef({ !$0.isShallow }) {
                         slot.setUndefined()
                         heap.discard(taken)
@@ -1655,24 +1664,30 @@ extension JSObject {
         elements.destroy()
     }
 
-    /// Whether this object holds only ordinary or array state and can be safely reset and recycled
-    /// inside its realm's object pool when uniquely referenced.
+    @inline(__always)
+    final var hasNoStoredValues: Bool { slots == nil && elements.isEmpty }
+
+    /// Whether this object holds only ordinary, array, or non-native script function state and can be
+    /// safely reset and recycled inside its realm's object pool when uniquely referenced.
     @inline(__always)
     final var isPoolable: Bool {
-        (kind == .ordinary || kind == .array) && extra == nil && builtinSlots == nil
-            && (flags.rawValue
+        guard extra == nil, builtinSlots == nil,
+            (flags.rawValue
                 & (Flags.weakKey.rawValue | Flags.permanent.rawValue
                     | Flags.usesIntrinsicPrototype.rawValue | Flags.htmlDDA.rawValue
                     | Flags.refusesPrivateElements.rawValue))
                 == 0
+        else { return false }
+        if kind == .ordinary || kind == .array { return true }
+        return kind == .function && !unsafeDowncast(self, to: JSFunction.self).isNative
     }
 
-    /// Resets every field so a uniquely owned object can enter its realm's pool without retaining
-    /// the realm, prototype, slots, or elements.
+    /// Resets every `JSObject` field without draining `heap`, so callers can also recycle a
+    /// `JSFunction` subclass or nested shallow children before draining once.
     @inline(__always)
-    final func resetForPool(_ heap: JSThreadHeap) {
+    final func resetObjectFieldsForPool(_ heap: JSThreadHeap, recycleInto realm: JSRealm? = nil) {
         if holdsObjects {
-            passOnAndDestroyStoredValues(heap)
+            passOnAndDestroyStoredValues(heap, recycleInto: realm)
         } else {
             assertHoldsNoObject()
             destroyStoredValues()
@@ -1691,7 +1706,34 @@ extension JSObject {
                 heap.discard(prototype)
             }
         }
-        heap.drain()
+    }
+
+    /// Resets every field so a uniquely owned object can enter its realm's pool without retaining
+    /// the realm, prototype, slots, or elements.
+    @inline(__always)
+    final func resetForPool(_ heap: JSThreadHeap, recycleInto realm: JSRealm? = nil) {
+        resetObjectFieldsForPool(heap, recycleInto: realm)
+        heap.drainIfNeeded()
+    }
+
+    /// Installs a cached 1-step class `prototype` or `constructor` shape holding a single object slot,
+    /// bypassing `defineOwn` hashing and shape-table lookups for fresh class objects.
+    @inline(__always)
+    final func installClassLinkShape(_ shape: JSShape, slotClass: UInt8, slotIndex: Int, _ target: JSObject) {
+        assert(slots == nil && self.slotClass == 0)
+        let count = Int(shape.slotCount)
+        let buffer = JSSlotBuffer.allocate(slotClass)
+        if count > 1 {
+            buffer.initialize(repeating: .undefined, count: count)
+            (buffer + slotIndex).pointee = .object(target)
+        } else {
+            buffer.initialize(to: .object(target))
+        }
+        slots = buffer
+        self.slotClass = slotClass
+        self.shape = shape
+        shapeID = shape.id
+        if !holdsObjects { beginHoldingObjects() }
     }
 
     /// Reinitializes a pooled object for immediate reuse within its realm.
@@ -1699,6 +1741,7 @@ extension JSObject {
     final func reinitFromPool(
         prototype: JSObject,
         shape: JSShape,
+        flags: Flags = Flags(rawValue: 0),
         slots: UnsafeMutablePointer<JSValue>? = nil,
         slotClass: UInt8 = 0
     ) {
@@ -1707,7 +1750,7 @@ extension JSObject {
         self.shape = shape
         self.shapeID = shape.id
         self.prototypeRef = .passRetained(prototype)
-        self.flags = .lengthWritable
+        self.flags = Flags(rawValue: Flags.lengthWritable.rawValue | flags.rawValue)
         if let slots {
             self.slots = slots
             self.slotClass = slotClass
@@ -2527,9 +2570,10 @@ extension JSObject {
     // MARK: Class elements
 
     /// Gives the object a field of its class, or returns false if that takes a definition that can fail.
-    func addField(_ field: JSClassElements.Field, _ value: JSValue, _ realm: JSRealm) -> Bool {
-        add(value, &field.addition, realm) {
-            switch field.key {
+    func addField(_ field: inout JSClassElements.Field, _ value: JSValue, _ realm: JSRealm) -> Bool {
+        let key = field.key
+        return add(value, &field.addition, realm) {
+            switch key {
             case .property(.string(let name)):
                 let packed = name.packedASCII
                 guard canAppendData(name, packed) else { return false }

@@ -707,6 +707,124 @@ struct ObjectCreationTests {
         #expect(weakCheck.description == "0|42|400|399")
     }
 
+    @Test("function and class pooling resets closures, prototypes, scopes, and cross-realm state")
+    func functionAndClassPoolingInvariants() throws {
+        // 1. Arrow and constructor functions with mutated captured variables and lazy `prototype`s.
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            (() => {
+                const makeArrow = (start) => {
+                    let n = start;
+                    return () => ++n;
+                };
+                const makeCtor = (start) => {
+                    let n = start;
+                    return function Ctor(x) { return n + x; };
+                };
+                let lastArrow = null;
+                let lastCtor = null;
+                let leaked = 0;
+                for (let i = 0; i < 600; i++) {
+                    const a = makeArrow(i);
+                    const c = makeCtor(i);
+                    if (a() !== i + 1 || c(10) !== i + 10) leaked++;
+                    if (Object.hasOwn(a, 'prototype')) leaked++;
+                    if (i === 50) c.prototype.marker = 'old';
+                    if (i === 51 && c.prototype.marker !== undefined) leaked++;
+                    if (i % 7 === 0) {
+                        lastArrow = a;
+                        lastCtor = c;
+                    }
+                }
+                const freshArrow = (x) => x;
+                const freshCtor = function (x) { return x; };
+                freshCtor.added = 1;
+                const anotherCtor = function (x) { return x; };
+                return [
+                    leaked,
+                    lastArrow(),
+                    lastCtor(1),
+                    typeof freshArrow.prototype,
+                    freshCtor.name,
+                    anotherCtor.added === undefined,
+                ].join('|');
+            })();
+            """
+        )
+        #expect(result.description == "0|597|596|undefined|freshCtor|true")
+
+        // 2. WeakMap/WeakSet keys and WeakRef/FinalizationRegistry preserve distinct function identities.
+        let weakContext = JSContext()
+        let weakResult = try weakContext.evaluate(
+            """
+            (() => {
+                const wm = new WeakMap();
+                const ws = new WeakSet();
+                let collisions = 0;
+                for (let i = 0; i < 400; i++) {
+                    const f = () => i;
+                    if (wm.has(f) || ws.has(f)) collisions++;
+                    wm.set(f, i);
+                    ws.add(f);
+                }
+                const wr = new WeakRef(() => 99);
+                const fr = new FinalizationRegistry(() => {});
+                const target = () => 1;
+                fr.register(target, 'tok');
+                for (let i = 0; i < 400; i++) (() => i)();
+                return [collisions, wr.deref()?.() ?? 'gone'].join('|');
+            })();
+            """
+        )
+        #expect(weakResult.description == "0|99")
+
+        // 3. Cross-realm function pooling clears cleanly on collectCycles and never leaks realm identity.
+        let other = self.context()
+        let host = self.context()
+        host.setGlobal("otherMake", value: try other.evaluate("((v) => () => v)"))
+        for round in 0..<3 {
+            #expect(try host.evaluate("otherMake(\(round))()").description == "\(round)")
+            _ = try host.evaluate("disturb()")
+            _ = try other.evaluate("disturb()")
+        }
+
+        // 4. Classes with heritage, fields, static blocks, computed keys, private members, and cycle passes.
+        let classResult = try host.evaluate(
+            """
+            (() => {
+                class Base {
+                    static baseTag = 'B';
+                    baseVal = 10;
+                    greet() { return this.baseVal; }
+                }
+                let sum = 0;
+                for (let i = 0; i < 120; i++) {
+                    if (i === 40 || i === 80) disturb();
+                    const key = 'm' + (i & 3);
+                    const Sub = class Local extends Base {
+                        static k = i;
+                        static { this.k += 1; }
+                        #secret = i;
+                        f = i + 2;
+                        [key]() { return this.#secret + this.f; }
+                        get v() { return super.greet() + this.f; }
+                    };
+                    const inst = new Sub();
+                    sum += Sub.k + inst.v + inst[key]() + (inst instanceof Base ? 1 : 0);
+                }
+                const NullBase = class extends null {
+                    constructor() { return Object.create(new.target.prototype); }
+                    static s = 7;
+                };
+                return [sum, NullBase.s, Object.getPrototypeOf(NullBase.prototype) === null].join('|');
+            })();
+            """
+        )
+        // Sum over i=0..119: (i+1) + (10+i+2) + (i+i+2) + 1 = 4i + 16 -> 4*(119*120/2) + 120*16 = 28560 + 1920 = 30480
+        #expect(classResult.description == "30480|7|true")
+    }
+
     @Test(
         "Object direct bodies respect prototype mutations, non-enumerables, integrity, and defineProperty rules"
     )

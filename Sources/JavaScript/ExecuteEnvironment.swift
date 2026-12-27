@@ -382,11 +382,29 @@ extension JSInterpreter {
     // A frame holds one reference to its innermost record while `scopeDepth` is not zero. The record
     // around the function belongs to the function.
 
+    @inline(__always)
+    func makePooledScope(_ environment: JSBlockEnvironment, parent: JSScope) -> JSScope {
+        let scope: JSScope
+        if let recycled = JSThreadHeap.takeScope() {
+            recycled.enter(parent)
+            scope = recycled
+        } else {
+            scope = makeScope(parent: parent)
+        }
+        setStaticLayout(scope, environment.layout)
+        scope.install(environment.names)
+        if environment.holdsVariables {
+            scope.isVarScope = true
+            scope.varScopeRaw = scope.reference
+        }
+        return scope
+    }
+
     /// Enters the record of a function that needs one.
     @inline(never)
     func enterEnvironment(_ frame: JSFramePointer, newTarget: JSObject?) {
         guard let environment = bytecode(of: frame).environment else { return }
-        let scope = makeScope(environment.pointee.block, parent: frame.pointee.environment)
+        let scope = makePooledScope(environment.pointee.block, parent: frame.pointee.environment)
         scope.isVarScope = true
         scope.varScopeRaw = scope.reference
         if bytecode(of: frame).entry.isDerived {
@@ -414,7 +432,7 @@ extension JSInterpreter {
     @inline(never)
     func pushScope(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         let block = bytecode(of: frame).blocks[pc[1]]
-        enter(makeScope(block.pointee, parent: frame.pointee.environment), frame)
+        enter(makePooledScope(block.pointee, parent: frame.pointee.environment), frame)
     }
 
     @inline(never)
@@ -429,13 +447,19 @@ extension JSInterpreter {
 
     @inline(__always)
     private func leaveScope(_ frame: JSFramePointer) {
-        let scope = Unmanaged<JSScope>.fromOpaque(frame.pointee.scope).takeRetainedValue()
+        let scope = Unmanaged<JSScope>.fromOpaque(frame.pointee.scope)
         frame.pointee.scopeDepth -= 1
         // Closing the context empties the records of functions that still run.
-        let parent = scope.parent ?? globalObjectScope
+        let parent = scope._withUnsafeGuaranteedRef { $0.parent ?? globalObjectScope }
         frame.pointee.scope = parent.reference
         if frame.pointee.scopeDepth > 0 { _ = Unmanaged.passRetained(parent) }
-        recycleScopeIfUnregistered(scope)
+        if scope._withUnsafeGuaranteedRef({ !$0.registeredInRealm && $0.resources.isEmpty }),
+            scope.isOnlyReference
+        {
+            JSThreadHeap.keepScopeUnmanaged(scope)
+        } else {
+            scope.release()
+        }
     }
 
     @inline(never)
@@ -443,17 +467,19 @@ extension JSInterpreter {
         let scope = frame.pointee.environment
         // Nothing else can reach a record that is not registered.
         guard scope.registeredInRealm else { return }
-        let copy: JSScope
-        if let recycled = JSThreadHeap.takeScope() {
-            recycled.enter(scope.parent)
-            copy = recycled
+        let copyRef: Unmanaged<JSScope>
+        if let recycled = JSThreadHeap.takeScopeUnmanaged() {
+            recycled._withUnsafeGuaranteedRef { $0.enter(scope.parent) }
+            copyRef = recycled
         } else {
-            copy = makeScope(parent: scope.parent)
+            copyRef = .passRetained(makeScope(parent: scope.parent))
         }
-        copy.layoutID = scope.layoutID
-        copy.hasDynamicLayout = scope.hasDynamicLayout
-        copy.copyBindings(of: scope)
-        frame.pointee.scope = Unmanaged.passRetained(copy).toOpaque()
+        copyRef._withUnsafeGuaranteedRef { copy in
+            copy.layoutID = scope.layoutID
+            copy.hasDynamicLayout = scope.hasDynamicLayout
+            copy.copyBindings(of: scope)
+        }
+        frame.pointee.scope = copyRef.toOpaque()
         Unmanaged.passUnretained(scope).release()
     }
 
