@@ -161,6 +161,7 @@ final class JSRegExpParser {
     private var groupCount = 0
     private var groupNames: [String?] = [nil]
     private var groupsByName: [String: [Int]] = [:]
+    private var referencedGroupNames: [String] = []
     /// The alternatives enclosing each named group, to tell duplicates in the same alternative.
     private var groupPaths: [Int: [(alternation: Int, branch: Int)]] = [:]
     private var path: [(alternation: Int, branch: Int)] = []
@@ -192,6 +193,9 @@ final class JSRegExpParser {
         let parser = JSRegExpParser(source, flags, maximumGroups: maximumGroups)
         try parser.scanGroups()
         let node = try parser.disjunction()
+        for name in parser.referencedGroupNames where parser.groupsByName[name] == nil {
+            throw parser.failure("reference to a group that does not exist")
+        }
         return JSRegExpPattern(
             bodies: parser.bodies,
             groupsByName: parser.groupsByName,
@@ -679,7 +683,9 @@ final class JSRegExpParser {
         if unit == 107, isUnicode || hasNamedGroups {
             index += 1
             guard consume("<") else { throw failure("invalid named reference") }
-            return .namedBackreference(try groupName())
+            let name = try groupName()
+            referencedGroupNames.append(name)
+            return .namedBackreference(name)
         }
         let start = index
         index += 1

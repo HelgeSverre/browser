@@ -458,6 +458,7 @@ extension JSInterpreter {
     func newRegExp(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
         let pattern = bytecode(of: frame).patterns[pc[2]].pointee
+        if !pattern.isCompiled { try compileRegExpLiteral(pattern) }
         register(1, frame, pc).store(.object(makeRegExp(pattern)))
     }
 

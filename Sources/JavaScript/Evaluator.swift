@@ -1373,7 +1373,9 @@ extension JSInterpreter {
             return try getSuper(reference, try toPropertyKey(reference.key))
         case .superCall(let arguments): return try callSuper(arguments, in: scope)
         case .newTarget: return newTarget(in: scope)
-        case .regExp(let pattern): return .object(makeRegExp(pattern))
+        case .regExp(let pattern):
+            if !pattern.isCompiled { try compileRegExpLiteral(pattern) }
+            return .object(makeRegExp(pattern))
         default: preconditionFailure("expression classification changed")
         }
     }

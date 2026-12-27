@@ -4,21 +4,56 @@ import Foundation
 /// a distinct object with its own lastIndex. compile replaces the pattern.
 final class JSRegExpState {
     let source: JSString
-    let program: JSRegExpProgram
+    let flags: JSRegExpFlags
     let flagText: JSString
     /// A match updates `RegExp.$1` and its siblings, unless a subclass created the object.
     let recordsLegacyMatch: Bool
+    /// Compiled program, or nil for a validated literal awaiting its first execution.
+    private(set) var compiledProgram: JSRegExpProgram?
+
+    @inline(__always)
+    var isCompiled: Bool { compiledProgram != nil }
+
+    @inline(__always)
+    var program: JSRegExpProgram {
+        guard let compiledProgram else {
+            preconditionFailure("regular expression literal was used before compilation")
+        }
+        return compiledProgram
+    }
 
     init(source: JSString, program: JSRegExpProgram, recordsLegacyMatch: Bool = true) {
         self.source = source
-        self.program = program
+        self.flags = program.flags
+        self.compiledProgram = program
         self.recordsLegacyMatch = recordsLegacyMatch
         self.flagText = JSString(program.flags.text)
     }
 
+    /// Creates a validated literal state whose program is compiled on first execution.
+    init(source: JSString, flags: JSRegExpFlags, recordsLegacyMatch: Bool = true) {
+        self.source = source
+        self.flags = flags
+        self.compiledProgram = nil
+        self.recordsLegacyMatch = recordsLegacyMatch
+        self.flagText = JSString(flags.text)
+    }
+
+    @discardableResult
+    func resolveProgram(
+        using compile: (JSString, JSRegExpFlags) throws -> JSRegExpProgram
+    ) rethrows -> JSRegExpProgram {
+        if let compiledProgram { return compiledProgram }
+        let program = try compile(source, flags)
+        compiledProgram = program
+        return program
+    }
+
     /// The pattern as the constructor of the realm copies it.
     var recordingLegacyMatch: JSRegExpState {
-        recordsLegacyMatch ? self : JSRegExpState(source: source, program: program)
+        if recordsLegacyMatch { return self }
+        if let compiledProgram { return JSRegExpState(source: source, program: compiledProgram) }
+        return JSRegExpState(source: source, flags: flags)
     }
 }
 
@@ -45,6 +80,19 @@ private final class JSObjectBox {
 extension JSInterpreter {
     // MARK: Abstract operations
 
+    static func validateRegExpLiteral(_ source: JSString, _ flagText: String) throws -> JSRegExpFlags {
+        guard let flags = JSRegExpFlags(parsing: flagText) else {
+            throw JSSyntaxFailure("invalid regular expression flags '\(flagText)'")
+        }
+        _ = try JSRegExpParser.parse(
+            source,
+            flags: flags,
+            maximumSourceLength: .max,
+            maximumGroups: .max
+        )
+        return flags
+    }
+
     static func compileRegExp(
         _ source: JSString,
         _ flagText: String,
@@ -54,6 +102,24 @@ extension JSInterpreter {
             throw JSSyntaxFailure("invalid regular expression flags '\(flagText)'")
         }
         return try JSRegExpProgram(source: source, flags: flags, limits: limits)
+    }
+
+    func compileRegExp(_ source: JSString, _ flagText: String) throws -> JSRegExpProgram {
+        guard let flags = JSRegExpFlags(parsing: flagText) else {
+            throw JSSyntaxFailure("invalid regular expression flags '\(flagText)'")
+        }
+        return try regExpIntrinsics.compile(source, flags: flags, limits: limits)
+    }
+
+    @inline(never)
+    func compileRegExpLiteral(_ state: JSRegExpState) throws {
+        do {
+            try state.resolveProgram { source, flags in
+                try regExpIntrinsics.compile(source, flags: flags, limits: limits)
+            }
+        } catch let failure as JSSyntaxFailure {
+            throw JSError.syntax(failure.message)
+        }
     }
 
     /// `RegExpInitialize`.
@@ -68,7 +134,7 @@ extension JSInterpreter {
         var flagText = ""
         if case .undefined = flags {} else { flagText = try toString(flags) }
         do {
-            let program = try JSInterpreter.compileRegExp(source, flagText, limits: limits)
+            let program = try compileRegExp(source, flagText)
             object.regExp = JSRegExpState(
                 source: source,
                 program: program,

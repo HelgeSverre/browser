@@ -1,3 +1,137 @@
+/// Bounded per-interpreter LRU cache of compiled regular expression programs.
+/// Keyed by exact source pattern, canonical flags, and compilation limits.
+final class JSRegExpProgramCache {
+    static let defaultMaximumEntries = 256
+    static let defaultMaximumBytes = 1 * 1024 * 1024
+
+    struct Key: Hashable {
+        let source: JSString
+        let flags: JSRegExpFlags
+        let maximumSourceLength: Int
+        let maximumTokens: Int
+    }
+
+    private struct Slot {
+        var key: Key
+        var program: JSRegExpProgram?
+        var byteCost: Int
+        var previous: Int
+        var next: Int
+    }
+
+    let maximumEntries: Int
+    let maximumBytes: Int
+    private var indexByKey: [Key: Int] = [:]
+    private var slots: [Slot] = []
+    private var freeList: [Int] = []
+    private var head = -1
+    private var tail = -1
+    private(set) var totalBytes = 0
+    private(set) var hitCount = 0
+    private(set) var missCount = 0
+    private(set) var evictionCount = 0
+
+    var count: Int { indexByKey.count }
+
+    init(
+        maximumEntries: Int = defaultMaximumEntries,
+        maximumBytes: Int = defaultMaximumBytes
+    ) {
+        self.maximumEntries = maximumEntries
+        self.maximumBytes = maximumBytes
+    }
+
+    func get(_ key: Key) -> JSRegExpProgram? {
+        guard let index = indexByKey[key], let program = slots[index].program else {
+            missCount += 1
+            return nil
+        }
+        hitCount += 1
+        moveToHead(index)
+        return program
+    }
+
+    func insert(_ key: Key, program: JSRegExpProgram) {
+        guard maximumEntries > 0, maximumBytes > 0 else { return }
+        let byteCost = program.estimatedByteSize + key.source.byteCount + 64
+        if byteCost > maximumBytes { return }
+
+        if let existing = indexByKey[key] {
+            totalBytes -= slots[existing].byteCost
+            slots[existing].program = program
+            slots[existing].byteCost = byteCost
+            totalBytes += byteCost
+            moveToHead(existing)
+            evictIfNeeded()
+            return
+        }
+
+        evictFor(incomingBytes: byteCost)
+        let index: Int
+        if let reused = freeList.popLast() {
+            index = reused
+            slots[index] = Slot(key: key, program: program, byteCost: byteCost, previous: -1, next: head)
+        } else {
+            index = slots.count
+            slots.append(Slot(key: key, program: program, byteCost: byteCost, previous: -1, next: head))
+        }
+        if head != -1 { slots[head].previous = index }
+        head = index
+        if tail == -1 { tail = index }
+        indexByKey[key] = index
+        totalBytes += byteCost
+    }
+
+    func release() {
+        indexByKey.removeAll()
+        slots.removeAll()
+        freeList.removeAll()
+        head = -1
+        tail = -1
+        totalBytes = 0
+    }
+
+    private func moveToHead(_ index: Int) {
+        guard index != head else { return }
+        let previous = slots[index].previous
+        let next = slots[index].next
+        if previous != -1 { slots[previous].next = next }
+        if next != -1 { slots[next].previous = previous } else { tail = previous }
+        slots[index].previous = -1
+        slots[index].next = head
+        if head != -1 { slots[head].previous = index }
+        head = index
+    }
+
+    private func evictFor(incomingBytes: Int) {
+        while tail != -1 && (indexByKey.count >= maximumEntries || totalBytes + incomingBytes > maximumBytes)
+        {
+            evictTail()
+        }
+    }
+
+    private func evictIfNeeded() {
+        while tail != -1 && (indexByKey.count > maximumEntries || totalBytes > maximumBytes) {
+            evictTail()
+        }
+    }
+
+    private func evictTail() {
+        let victim = tail
+        guard victim != -1 else { return }
+        let previous = slots[victim].previous
+        if previous != -1 { slots[previous].next = -1 } else { head = -1 }
+        tail = previous
+        indexByKey.removeValue(forKey: slots[victim].key)
+        totalBytes -= slots[victim].byteCost
+        slots[victim].program = nil
+        slots[victim].previous = -1
+        slots[victim].next = -1
+        freeList.append(victim)
+        evictionCount += 1
+    }
+}
+
 /// What the operations on regular expressions use of their realm, so that they can carry out several
 /// steps of the specification at once while script has changed none of the properties involved.
 final class JSRegExpIntrinsics {
@@ -10,6 +144,24 @@ final class JSRegExpIntrinsics {
     private var workspace = JSRegExpWorkspace()
     /// The shape of the `groups` object of the pattern that made the last one.
     private var groups: (program: JSRegExpProgram, shape: Unmanaged<JSShape>, generation: UInt32)?
+    let programCache = JSRegExpProgramCache()
+
+    func compile(
+        _ source: JSString,
+        flags: JSRegExpFlags,
+        limits: JSExecutionLimits
+    ) throws -> JSRegExpProgram {
+        let key = JSRegExpProgramCache.Key(
+            source: source,
+            flags: flags,
+            maximumSourceLength: limits.maximumSourceLength,
+            maximumTokens: limits.maximumTokens
+        )
+        if let cached = programCache.get(key) { return cached }
+        let program = try JSRegExpProgram(source: source, flags: flags, limits: limits)
+        programCache.insert(key, program: program)
+        return program
+    }
 
     /// Notes the functions of a realm that has all of them, before any script runs.
     func install(prototype: JSObject, constructor: JSObject, stringMatch: JSObject, _ realm: JSRealm) {
@@ -35,6 +187,7 @@ final class JSRegExpIntrinsics {
         exec = nil
         stringMatch = nil
         groups = nil
+        programCache.release()
         workspace = JSRegExpWorkspace()
         objectShapeID = 0
     }
@@ -159,11 +312,12 @@ extension JSInterpreter {
         from index: Int,
         _ workspace: JSRegExpWorkspace
     ) throws -> Bool {
-        let flags = state.program.flags
+        let program = state.program
+        let flags = program.flags
         let isSticky = flags.contains(.sticky)
         let movesIndex = isSticky || flags.contains(.global)
         let isFound = try find(
-            state.program,
+            program,
             input,
             from: movesIndex ? index : 0,
             sticky: isSticky,
@@ -177,18 +331,30 @@ extension JSInterpreter {
                 try setOrThrow(object, "lastIndex", .number(Double(index)))
             }
         }
-        if isFound, object == nil || object?.realm === realm { noteMatch(state, text, workspace) }
+        if isFound, object == nil || object?.realm === realm {
+            noteMatch(program, recordsLegacyMatch: state.recordsLegacyMatch, text, workspace)
+        }
         return isFound
     }
 
     @inline(__always)
-    private func noteMatch(_ state: JSRegExpState, _ text: JSString, _ workspace: JSRegExpWorkspace) {
+    private func noteMatch(
+        _ program: JSRegExpProgram,
+        recordsLegacyMatch: Bool,
+        _ text: JSString,
+        _ workspace: JSRegExpWorkspace
+    ) {
         legacyMatch.record(
             text,
             workspace.registers,
-            count: (state.program.groupCount + 1) * 2,
-            isAvailable: state.recordsLegacyMatch
+            count: (program.groupCount + 1) * 2,
+            isAvailable: recordsLegacyMatch
         )
+    }
+
+    @inline(__always)
+    private func noteMatch(_ state: JSRegExpState, _ text: JSString, _ workspace: JSRegExpWorkspace) {
+        noteMatch(state.program, recordsLegacyMatch: state.recordsLegacyMatch, text, workspace)
     }
 
     /// `RegExpBuiltinExec`.
@@ -220,6 +386,7 @@ extension JSInterpreter {
             regExpIntrinsics.methodsAreIntact
         else { return nil }
         try step()  // evaluation of the literal
+        if !state.isCompiled { try compileRegExpLiteral(state) }
         return try match(nil, state, text)
     }
 
