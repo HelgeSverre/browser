@@ -1381,64 +1381,26 @@ final class ScriptAnimations {
     private var nextOrder: UInt64 = 0
     private var nextPlaybackEventID: UInt64 = 0
 
-    let animationEffectPrototype: JSObject
-    let keyframeEffectPrototype: JSObject
-    let animationPrototype: JSObject
-    let cssAnimationPrototype: JSObject
-    let cssTransitionPrototype: JSObject
+    private var installedInterfaces:
+        (
+            effect: JSObject,
+            keyframeEffect: JSObject,
+            animation: JSObject,
+            cssAnimation: JSObject,
+            cssTransition: JSObject
+        )?
 
-    private struct Tracked {
-        let animation: ScriptAnimation
-        let object: JSObject
-    }
-
-    private struct WeakTracked {
-        weak var animation: ScriptAnimation?
-        weak var object: JSObject?
-    }
-
-    private struct PendingPlaybackEvent {
-        let id: UInt64
-        let type: String
-        let object: JSObject
-        weak var animation: ScriptAnimation?
-        let currentTime: Double?
-        let timelineTime: Double?
-        let due: ContinuousClock.Instant
-    }
-
-    private var tracked: [Tracked] = []
-    private var timelineWrappers: [DocumentTimeline.AnimationHandle: Tracked] = [:]
-    private var liveWrappers: [DocumentTimeline.AnimationHandle: WeakTracked] = [:]
-    private var pendingPlaybackEvents: [PendingPlaybackEvent] = []
-
-    /// Flushes pending CSS style updates on `Page` before `getAnimations()`.
-    var syncAnimations: ((AnimationScope) -> Void)?
-
-    enum AnimationScope {
-        case element(Node, subtree: Bool)
-        case treeRoot(Node)
-    }
-
-    private final class OwnerBox {
-        weak var animations: ScriptAnimations?
-    }
-
-    init(
-        context: JSContext,
-        events: EventInterfaces,
-        clock: PerformanceClock,
-        origin: ContinuousClock.Instant? = nil,
-        timeline: DocumentTimeline? = nil
+    private func ensureInterfaces() -> (
+        effect: JSObject,
+        keyframeEffect: JSObject,
+        animation: JSObject,
+        cssAnimation: JSObject,
+        cssTransition: JSObject
     ) {
-        self.context = context
-        self.events = events
-        self.clock = clock
-        self.origin = origin ?? clock.now()
-        self.timeline = timeline
-
+        if let installedInterfaces { return installedInterfaces }
         let box = OwnerBox()
-        let animationEffectPrototype = context.installHostInterface("AnimationEffect") { interface in
+        box.animations = self
+        let effect = context.makeLazyHostInterface("AnimationEffect") { interface in
             interface.method("getTiming", length: 0) { [weak box] receiver, _ in
                 guard let owner = box?.animations else { throw JSError.host("Animation realm closed") }
                 let effect = try Self.requireEffect(receiver)
@@ -1470,16 +1432,15 @@ final class ScriptAnimations {
             }
         }
 
-        let keyframeEffectInterface = context.installHostInterface(
+        let keyframeEffectInterface = context.makeLazyHostInterface(
             "KeyframeEffect",
             length: 1,
-            inheriting: animationEffectPrototype
+            inheriting: effect
         ) { [weak box] object, arguments in
             guard let owner = box?.animations else { throw JSError.host("Animation realm closed") }
             guard let first = arguments.first else {
                 throw JSError.type("KeyframeEffect constructor requires at least 1 argument")
             }
-            // Copy constructor: new KeyframeEffect(source)
             if arguments.count == 1, case .object(let srcObj) = first,
                 let source = srcObj.hostState as? ScriptKeyframeEffect
             {
@@ -1523,7 +1484,7 @@ final class ScriptAnimations {
         }
         let installedKeyframeEffect = keyframeEffectInterface.prototype
 
-        let animationInterface = context.installHostInterface(
+        let animationInterface = context.makeLazyHostInterface(
             "Animation",
             length: 0,
             inheriting: events.targetPrototype
@@ -1597,7 +1558,7 @@ final class ScriptAnimations {
         }
         let installedAnimation = animationInterface.prototype
 
-        let installedCSSAnimation = context.installHostInterface(
+        let installedCSSAnimation = context.makeLazyHostInterface(
             "CSSAnimation",
             inheriting: installedAnimation
         ) { interface in
@@ -1610,7 +1571,7 @@ final class ScriptAnimations {
             }
         }
 
-        let installedCSSTransition = context.installHostInterface(
+        let installedCSSTransition = context.makeLazyHostInterface(
             "CSSTransition",
             inheriting: installedAnimation
         ) { interface in
@@ -1623,13 +1584,99 @@ final class ScriptAnimations {
             }
         }
 
-        self.animationEffectPrototype = animationEffectPrototype
-        self.keyframeEffectPrototype = installedKeyframeEffect
-        self.animationPrototype = installedAnimation
-        self.cssAnimationPrototype = installedCSSAnimation
-        self.cssTransitionPrototype = installedCSSTransition
-        box.animations = self
+        // Install remaining Animation and KeyframeEffect members
+        let pair = (
+            effect: effect,
+            keyframeEffect: installedKeyframeEffect,
+            animation: installedAnimation,
+            cssAnimation: installedCSSAnimation,
+            cssTransition: installedCSSTransition
+        )
+        installedInterfaces = pair
+        installEffectAndAnimationMembers(
+            keyframeEffectInterface: keyframeEffectInterface,
+            animationInterface: animationInterface
+        )
+        return pair
+    }
 
+    var animationEffectPrototype: JSObject { ensureInterfaces().effect }
+    var keyframeEffectPrototype: JSObject { ensureInterfaces().keyframeEffect }
+    var animationPrototype: JSObject { ensureInterfaces().animation }
+    var cssAnimationPrototype: JSObject { ensureInterfaces().cssAnimation }
+    var cssTransitionPrototype: JSObject { ensureInterfaces().cssTransition }
+
+    private struct Tracked {
+        let animation: ScriptAnimation
+        let object: JSObject
+    }
+
+    private struct WeakTracked {
+        weak var animation: ScriptAnimation?
+        weak var object: JSObject?
+    }
+
+    private struct PendingPlaybackEvent {
+        let id: UInt64
+        let type: String
+        let object: JSObject
+        weak var animation: ScriptAnimation?
+        let currentTime: Double?
+        let timelineTime: Double?
+        let due: ContinuousClock.Instant
+    }
+
+    private var tracked: [Tracked] = []
+    private var timelineWrappers: [DocumentTimeline.AnimationHandle: Tracked] = [:]
+    private var liveWrappers: [DocumentTimeline.AnimationHandle: WeakTracked] = [:]
+    private var pendingPlaybackEvents: [PendingPlaybackEvent] = []
+
+    /// Flushes pending CSS style updates on `Page` before `getAnimations()`.
+    var syncAnimations: ((AnimationScope) -> Void)?
+
+    enum AnimationScope {
+        case element(Node, subtree: Bool)
+        case treeRoot(Node)
+    }
+
+    private final class OwnerBox {
+        weak var animations: ScriptAnimations?
+    }
+
+    init(
+        context: JSContext,
+        events: EventInterfaces,
+        clock: PerformanceClock,
+        origin: ContinuousClock.Instant? = nil,
+        timeline: DocumentTimeline? = nil
+    ) {
+        self.context = context
+        self.events = events
+        self.clock = clock
+        self.origin = origin ?? clock.now()
+        self.timeline = timeline
+
+        context.defineLazyGlobals(schema: LazyWebAPIs.animations.schema) { [weak self] index in
+            guard let self else { return }
+            let pair = self.ensureInterfaces()
+            let name = LazyWebAPIs.animations[index]
+            let prototype: JSObject =
+                switch name {
+                case "AnimationEffect": pair.effect
+                case "KeyframeEffect": pair.keyframeEffect
+                case "Animation": pair.animation
+                case "CSSAnimation": pair.cssAnimation
+                case "CSSTransition": pair.cssTransition
+                default: pair.animation
+                }
+            self.context.exposeLazyGlobal(name, for: prototype)
+        }
+    }
+
+    private func installEffectAndAnimationMembers(
+        keyframeEffectInterface: JSHostInterface,
+        animationInterface: JSHostInterface
+    ) {
         installKeyframeEffectMembers(on: keyframeEffectInterface)
         installAnimationMembers(on: animationInterface)
     }

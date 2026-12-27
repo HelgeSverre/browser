@@ -278,11 +278,15 @@ final class TypedOMInterfaces {
 
     unowned let context: JSContext
     private var prototypes: [Kind: JSObject] = [:]
-    let matrixPrototype: JSObject
+    private let matrixPrototypeProvider: () -> JSObject
+    var matrixPrototype: JSObject { matrixPrototypeProvider() }
 
     init(_ bridge: ScriptBridge) {
         context = bridge.context
-        matrixPrototype = bridge.matrixPrototype
+        matrixPrototypeProvider = { [weak bridge] in
+            guard let bridge else { preconditionFailure("Bridge closed during DOMMatrix access") }
+            return bridge.matrixPrototype
+        }
         installStyleValue()
         installNumericValues()
         installMathValues()
@@ -293,6 +297,11 @@ final class TypedOMInterfaces {
 
     // MARK: Interfaces
 
+    func prototype(named name: String) -> JSObject? {
+        guard let kind = Kind(rawValue: name) else { return nil }
+        return prototypes[kind]
+    }
+
     /// An interface that scripts cannot construct.
     @discardableResult
     func install(
@@ -300,7 +309,7 @@ final class TypedOMInterfaces {
         inheriting parent: Kind? = nil,
         configure: (JSHostInterface) -> Void
     ) -> JSObject {
-        let prototype = context.installHostInterface(
+        let prototype = context.makeLazyHostInterface(
             kind.rawValue,
             inheriting: parent.flatMap { prototypes[$0] },
             configure: configure
@@ -315,7 +324,7 @@ final class TypedOMInterfaces {
         length: Int,
         construct: @escaping (TypedOMInterfaces, [JSValue]) throws -> TypedValueState
     ) -> JSHostInterface {
-        let interface = context.installHostInterface(
+        let interface = context.makeLazyHostInterface(
             kind.rawValue,
             length: length,
             inheriting: parent.flatMap { prototypes[$0] }

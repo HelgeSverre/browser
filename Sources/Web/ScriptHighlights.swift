@@ -139,7 +139,10 @@ private final class HighlightRegistryState: JSReferenceHolder {
 
 extension ScriptBridge {
     /// Installs CSS Custom Highlight API 1 (`Highlight`, `HighlightRegistry`, and `CSS.highlights`).
-    func installHighlights(on css: JSObject) {
+    @discardableResult
+    func installHighlights(on css: JSObject? = nil, staged: Bool = false)
+        -> (highlight: JSObject, registry: JSObject, object: JSObject)
+    {
         let context = self.context
 
         func requireHighlight(_ value: JSValue?) throws -> (JSObject, HighlightState) {
@@ -182,13 +185,17 @@ extension ScriptBridge {
             registryState.onChange?()
         }
 
-        let highlight = context.installHostInterface("Highlight", length: 0) { object, arguments in
+        let initHighlight: (JSObject, [JSValue]) throws -> Void = { object, arguments in
             let state = HighlightState()
             for argument in arguments {
                 state.add(try RangeInterfaces.requireAbstractRange(argument))
             }
             object.hostState = state
         }
+        let highlight =
+            staged
+            ? context.makeLazyHostInterface("Highlight", length: 0, initialize: initHighlight)
+            : context.installHostInterface("Highlight", length: 0, initialize: initHighlight)
         highlight.accessor(
             "priority",
             get: { receiver in .number(Double(try requireHighlight(receiver).1.priority)) },
@@ -271,7 +278,7 @@ extension ScriptBridge {
             return .undefined
         }
 
-        let registryPrototype = context.installHostInterface("HighlightRegistry") { interface in
+        let configureRegistry: (JSHostInterface) -> Void = { interface in
             interface.getter("size") { receiver in
                 .number(Double(try requireRegistry(receiver).count))
             }
@@ -325,6 +332,10 @@ extension ScriptBridge {
                 pair: { state, index in state.pair(at: index) }
             )
         }
+        let registryPrototype =
+            staged
+            ? context.makeLazyHostInterface("HighlightRegistry", configure: configureRegistry)
+            : context.installHostInterface("HighlightRegistry", configure: configureRegistry)
 
         let registry = context.makeHostObject(prototype: registryPrototype)
         registryState.onChange = { [weak self] in
@@ -336,6 +347,7 @@ extension ScriptBridge {
             registryState?.export() ?? []
         }
         registry.hostState = registryState
-        css.defineAccessor("highlights", getter: { .object(registry) })
+        css?.defineAccessor("highlights", getter: { .object(registry) })
+        return (highlight.prototype, registryPrototype, registry)
     }
 }

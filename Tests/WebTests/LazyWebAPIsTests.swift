@@ -150,4 +150,82 @@ import Testing
         )
         #expect(insecure == "true")
     }
+
+    @Test func lazyDOMCSSOMAndCoreSubsystemsPreserveSemanticsAndDeletes() async throws {
+        let result = try await run(
+            """
+            let status = "ok";
+            const names = Object.getOwnPropertyNames(window);
+            const required = [
+              "HTMLDivElement", "HTMLImageElement", "Image", "HTMLAudioElement", "Audio",
+              "HTMLOptionElement", "Option", "HTMLCanvasElement",
+              "SVGElement", "SVGSVGElement", "SVGPathElement", "SVGNumber",
+              "CSSRule", "CSSStyleRule", "CSS", "CSSStyleSheet", "CSSStyleDeclaration",
+              "StylePropertyMap", "DOMTokenList", "Highlight", "HighlightRegistry",
+              "DOMMatrix", "DOMMatrixReadOnly", "SVGMatrix", "WebKitCSSMatrix",
+              "WebAssembly", "Performance", "performance", "PerformanceObserver",
+              "ReportingObserver", "Report", "Animation", "KeyframeEffect",
+              "MouseEvent", "PointerEvent", "KeyboardEvent", "DataTransfer",
+              "Path2D", "ImageData", "OffscreenCanvas", "WebGLRenderingContext",
+            ];
+            for (const name of required) {
+              if (!names.includes(name)) { status = "missing:" + name; break; }
+            }
+            if (status === "ok") {
+              delete window.HTMLDivElement;
+              window.HTMLSpanElement = 42;
+              delete window.Image;
+              delete window.MouseEvent;
+              delete window.SVGPathElement;
+              delete window.CSS;
+              delete window.CSSRule;
+
+              const div = document.createElement("div");
+              const span = document.createElement("span");
+              const img = document.createElement("img");
+              const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+              div.dispatchEvent(new CustomEvent("x"));
+              new Highlight();
+              const sheet = new CSSStyleSheet();
+              sheet.insertRule(".a { color: red; }", 0);
+              const rule = sheet.cssRules[0];
+
+              if ("HTMLDivElement" in window) status = "resurrected:HTMLDivElement";
+              else if (window.HTMLSpanElement !== 42) status = "overwrote:HTMLSpanElement";
+              else if ("Image" in window) status = "resurrected:Image";
+              else if ("MouseEvent" in window) status = "resurrected:MouseEvent";
+              else if ("SVGPathElement" in window) status = "resurrected:SVGPathElement";
+              else if ("CSS" in window) status = "resurrected:CSS";
+              else if ("CSSRule" in window) status = "resurrected:CSSRule";
+              else if (Object.getPrototypeOf(div).constructor.name !== "HTMLDivElement") status = "bad-div-ctor";
+              else if (!(img instanceof HTMLImageElement)) status = "bad-img-instanceof";
+              else if (!(path instanceof SVGGeometryElement)) status = "bad-svg-instanceof";
+              else if (!(rule instanceof CSSStyleRule)) status = "bad-rule-instanceof";
+              else if (Object.getPrototypeOf(CSSStyleRule.prototype) !== CSSGroupingRule.prototype) status = "bad-rule-chain";
+              else if (Object.getPrototypeOf(PointerEvent.prototype).constructor.name !== "MouseEvent") status = "bad-pointer-parent";
+              else if (Object.getPrototypeOf(Object.getPrototypeOf(PointerEvent.prototype)) !== UIEvent.prototype) status = "bad-pointer-chain";
+              else if (!(new DOMMatrix() instanceof DOMMatrixReadOnly)) status = "bad-matrix-instanceof";
+              else if (SVGMatrix !== DOMMatrix || WebKitCSSMatrix !== DOMMatrix) status = "bad-matrix-alias";
+              else if (typeof WebAssembly.compile !== "function") status = "bad-wasm";
+              else if (!(performance instanceof Performance)) status = "bad-perf";
+              else if (typeof performance.now() !== "number") status = "bad-perf-now";
+              else if (typeof ReportingObserver !== "function") status = "bad-reporting";
+              else if (typeof Animation !== "function") status = "bad-animation";
+              else if (!(div.classList instanceof DOMTokenList)) status = "bad-tokenlist";
+              else if (Object.getOwnPropertyDescriptor(window, "HTMLButtonElement").enumerable !== false) status = "bad-enum";
+              else if (Object.getOwnPropertyDescriptor(window, "HTMLButtonElement").writable !== true) status = "bad-writable";
+              else if (Object.getOwnPropertyDescriptor(window, "HTMLButtonElement").configurable !== true) status = "bad-config";
+              else if (Object.getOwnPropertyDescriptor(window, "performance").get === undefined) status = "bad-perf-desc";
+            }
+            const after = Object.getOwnPropertyNames(window);
+            const removed = new Set(["HTMLDivElement", "Image", "MouseEvent", "SVGPathElement", "CSS", "CSSRule"]);
+            const expected = names.filter(name => !removed.has(name));
+            if (status === "ok" && JSON.stringify(expected) !== JSON.stringify(after)) {
+              status = "order-changed";
+            }
+            document.title = status;
+            """
+        )
+        #expect(result == "ok")
+    }
 }

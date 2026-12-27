@@ -238,7 +238,7 @@ final class ScriptRequest: JSReferenceHolder {
     static func install(
         in context: JSContext,
         events: EventInterfaces,
-        streams: ScriptStreams.Readable,
+        streams: @escaping () -> ScriptStreams.Readable,
         headers: JSObject,
         bodyPrototypes: ScriptBlob.Prototypes,
         settings: @escaping () -> Settings
@@ -250,7 +250,7 @@ final class ScriptRequest: JSReferenceHolder {
                 arguments,
                 in: context,
                 events: events,
-                streams: streams,
+                streams: streams(),
                 settings: settings,
                 cloning: cloning
             )

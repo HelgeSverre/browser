@@ -101,9 +101,10 @@ final class ReportingQueue {
     private weak var timers: ScriptTimers?
     private let reportBodySlot = JSHostSlot("body")
     private let observerCallbackSlot = JSHostSlot("callback")
-    private let reportBodyPrototype: JSObject
-    private let violationBodyPrototype: JSObject
-    private let reportPrototype: JSObject
+    private var reportBodyPrototype: JSObject?
+    private var violationBodyPrototype: JSObject?
+    private var reportPrototype: JSObject?
+    private var reportingObserverPrototype: JSObject?
     private var observers: [(object: JSObject, state: Observer)] = []
     private var bufferedReports: [String: [ReportData]] = [:]
     private var insertionOrder: [ReportData] = []
@@ -123,16 +124,35 @@ final class ReportingQueue {
         self.context = context
         self.events = events
         self.timers = timers
-        reportBodyPrototype = context.installHostInterface("ReportBody") { [weak context] interface in
+        context.defineLazyGlobals(schema: LazyWebAPIs.reporting.schema) { [weak self, weak context] index in
+            guard let self, let context else { return }
+            self.ensureInterfaces(in: context)
+            let name = LazyWebAPIs.reporting[index]
+            let prototype: JSObject? =
+                switch name {
+                case "ReportBody": self.reportBodyPrototype
+                case "CSPViolationReportBody": self.violationBodyPrototype
+                case "Report": self.reportPrototype
+                case "ReportingObserver": self.reportingObserverPrototype
+                default: nil
+                }
+            if let prototype { context.exposeLazyGlobal(name, for: prototype) }
+        }
+    }
+
+    private func ensureInterfaces(in context: JSContext) {
+        if reportPrototype != nil { return }
+        let reportBody = context.makeLazyHostInterface("ReportBody") { [weak context] interface in
             interface.method("toJSON", length: 0) { receiver, _ in
                 let state = try ReportBodyState.read(receiver)
                 guard let context else { return .undefined }
                 return .object(try state.toJSON(in: context))
             }
         }
-        violationBodyPrototype = context.installHostInterface(
+        reportBodyPrototype = reportBody
+        violationBodyPrototype = context.makeLazyHostInterface(
             "CSPViolationReportBody",
-            inheriting: reportBodyPrototype
+            inheriting: reportBody
         ) { interface in
             for name in Self.violationFields {
                 interface.getter(name) { receiver in
@@ -143,7 +163,8 @@ final class ReportingQueue {
                 }
             }
         }
-        reportPrototype = context.installHostInterface("Report") { [weak context, reportBodySlot] interface in
+        reportPrototype = context.makeLazyHostInterface("Report") {
+            [weak context, reportBodySlot] interface in
             interface.getter("type") { .string(try ReportState.read($0).type) }
             interface.getter("url") { .string(try ReportState.read($0).url) }
             interface.getter("body") { receiver in
@@ -169,7 +190,7 @@ final class ReportingQueue {
     }
 
     private func installReportingObserver(in context: JSContext) {
-        let interface = context.installHostInterface("ReportingObserver", length: 1) {
+        let interface = context.makeLazyHostInterface("ReportingObserver", length: 1) {
             [weak context, observerCallbackSlot] object, arguments in
             guard let context else { throw JSError.host("Context closed") }
             guard let callback = arguments.first, callback.isCallable else {
@@ -180,6 +201,7 @@ final class ReportingQueue {
             observerCallbackSlot[object] = callback
             object.hostState = Observer(types: types, buffered: buffered)
         }
+        reportingObserverPrototype = interface.prototype
         func requireObserver(_ receiver: JSValue) throws -> (JSObject, Observer) {
             guard case .object(let object) = receiver, let state = object.hostState as? Observer else {
                 throw JSError.type("Expected a ReportingObserver")
@@ -333,6 +355,10 @@ final class ReportingQueue {
     }
 
     private func makeReportObject(for data: ReportData, in context: JSContext) -> JSObject {
+        ensureInterfaces(in: context)
+        guard let reportPrototype, let violationBodyPrototype, let reportBodyPrototype else {
+            preconditionFailure("ReportingQueue interfaces missing")
+        }
         let bodyState: ReportBodyState?
         let bodyObject: JSObject?
         if let fields = data.body {

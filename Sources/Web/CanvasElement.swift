@@ -23,7 +23,10 @@ final class CanvasBindings {
         realm = CanvasRealm(
             in: bridge.context,
             events: bridge.events,
-            matrixPrototype: bridge.matrixPrototype,
+            matrixPrototype: { [weak bridge] in
+                guard let bridge else { preconditionFailure("Bridge closed during DOMMatrix access") }
+                return bridge.matrixPrototype
+            },
             blobPrototype: bridge.fetches.bodyPrototypes!.blob,
             isWindow: true
         )
@@ -60,8 +63,8 @@ final class CanvasBindings {
         return prototype
     }
 
-    func installElement(inheriting html: JSObject) -> JSObject {
-        bridge.context.installHostInterface("HTMLCanvasElement", inheriting: html) { element in
+    func installElement(inheriting html: JSObject, staged: Bool = false) -> JSObject {
+        let configure: (JSHostInterface) -> Void = { element in
             for attribute in ["width", "height"] {
                 element.accessor(
                     attribute,
@@ -185,6 +188,18 @@ final class CanvasBindings {
                 return .string("data:\(encoded.mimeType);base64,\(encoded.data.base64EncodedString())")
             }
         }
+        if staged {
+            return bridge.context.makeLazyHostInterface(
+                "HTMLCanvasElement",
+                inheriting: html,
+                configure: configure
+            )
+        }
+        return bridge.context.installHostInterface(
+            "HTMLCanvasElement",
+            inheriting: html,
+            configure: configure
+        )
     }
 
     /// The type and quality arguments of the two encoding methods.

@@ -337,7 +337,11 @@ final class SVGValues {
 
     func install(_ name: String, _ configure: (JSHostInterface) -> Void) {
         guard let bridge else { return }
-        prototypes[name] = bridge.context.installHostInterface(name, configure: configure)
+        prototypes[name] = bridge.context.makeLazyHostInterface(name, configure: configure)
+    }
+
+    func prototype(named name: String) -> JSObject? {
+        prototypes[name]
     }
 
     // MARK: Element geometry

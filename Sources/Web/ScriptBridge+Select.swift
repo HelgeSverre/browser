@@ -2,7 +2,11 @@ import DOM
 import JavaScript
 
 extension ScriptBridge {
-    func installSelectionMembers(on prototype: JSHostInterface, kind: WebInterface) {
+    func installSelectionMembers(
+        on prototype: JSHostInterface,
+        kind: WebInterface,
+        installFactory: Bool = true
+    ) {
         func element(_ bridge: ScriptBridge, _ receiver: JSValue) throws -> Node {
             if kind == .webHTMLOptionsCollection {
                 guard case .options(let select) = try CollectionSource.from(receiver).kind else {
@@ -49,7 +53,7 @@ extension ScriptBridge {
         if kind != .webHTMLOptionsCollection { boolean("disabled", attribute: "disabled") }
         if kind == .webHTMLOptGroupElement { return }
         if kind == .webHTMLOptionElement {
-            installOptionFactory(prototype.prototype)
+            if installFactory { installOptionFactory(prototype.prototype) }
             boolean("defaultSelected", attribute: "selected")
             property(
                 "selected",
@@ -244,7 +248,7 @@ extension ScriptBridge {
         }
     }
 
-    private func installOptionFactory(_ prototype: JSObject) {
+    func installOptionFactory(_ prototype: JSObject) {
         context.installHostFactory("Option", prototype: prototype) { [weak self] arguments in
             guard let self else { return .undefined }
             let text: String

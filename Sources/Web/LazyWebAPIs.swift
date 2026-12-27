@@ -220,7 +220,7 @@ enum LazyWebAPIs {
         "RTCErrorEvent",
         "RTCPeerConnection",
     ])
-    static let webGL = schema([
+    static let webGLNames = [
         "WebGLObject",
         "WebGLBuffer",
         "WebGLFramebuffer",
@@ -238,5 +238,294 @@ enum LazyWebAPIs {
         "WebGLTransformFeedback",
         "WebGLRenderingContext",
         "WebGL2RenderingContext",
+    ]
+    static let webGL = schema(webGLNames)
+    static let canvasWindowNames =
+        ["Path2D", "ImageData"] + webGLNames
+        + [
+            "TextMetrics",
+            "CanvasPattern",
+            "CanvasGradient",
+            "CanvasRenderingContext2D",
+            "OffscreenCanvasRenderingContext2D",
+            "ImageBitmapRenderingContext",
+            "OffscreenCanvas",
+        ]
+
+    // MARK: - Core ScriptBridge / WebGlobals subsystems
+
+    /// A lazy global schema paired with its ordered names so Web code can dispatch
+    /// by index without accessing `JSLazyPropertySchema.keys` across modules.
+    struct Group {
+        let names: [String]
+        let schema: JSLazyPropertySchema
+
+        init(_ names: [String]) {
+            self.names = names
+            self.schema = JSLazyPropertySchema(names.map { JSString($0) })
+        }
+
+        subscript(_ index: Int) -> String { names[index] }
+    }
+
+    static let webAssembly = schema(["WebAssembly"])
+    static let domMatrixWindow = Group([
+        "DOMMatrixReadOnly",
+        "DOMMatrix",
+        "SVGMatrix",
+        "WebKitCSSMatrix",
     ])
+    static let domMatrixWorker = Group([
+        "DOMMatrixReadOnly",
+        "DOMMatrix",
+    ])
+    static let reporting = Group([
+        "ReportBody",
+        "CSPViolationReportBody",
+        "Report",
+        "ReportingObserver",
+    ])
+    static let svgValues = [
+        "SVGNumber", "SVGLength", "SVGAngle", "SVGTransform", "SVGPreserveAspectRatio", "SVGUnitTypes",
+        "SVGLengthList", "SVGNumberList", "SVGPointList", "SVGTransformList", "SVGStringList",
+        "SVGAnimatedString", "SVGAnimatedNumber", "SVGAnimatedInteger", "SVGAnimatedBoolean",
+        "SVGAnimatedEnumeration",
+        "SVGAnimatedLength", "SVGAnimatedAngle", "SVGAnimatedLengthList", "SVGAnimatedNumberList",
+        "SVGAnimatedTransformList", "SVGAnimatedRect", "SVGAnimatedPreserveAspectRatio",
+    ]
+    static let streams = schema([
+        "CountQueuingStrategy",
+        "ByteLengthQueuingStrategy",
+        "ReadableStreamDefaultController",
+        "ReadableStreamBYOBRequest",
+        "ReadableByteStreamController",
+        "ReadableStream",
+        "ReadableStreamDefaultReader",
+        "ReadableStreamBYOBReader",
+        "WritableStreamDefaultController",
+        "WritableStream",
+        "WritableStreamDefaultWriter",
+        "TransformStreamDefaultController",
+        "TransformStream",
+        "CompressionStream",
+        "DecompressionStream",
+    ])
+    static let textEncodingStreams = schema([
+        "TextEncoderStream",
+        "TextDecoderStream",
+    ])
+    static let animations = Group([
+        "AnimationEffect",
+        "KeyframeEffect",
+        "Animation",
+        "CSSAnimation",
+        "CSSTransition",
+    ])
+    static let performanceWindow = Group([
+        "PerformanceEntry",
+        "PerformanceMeasure",
+        "PerformanceMark",
+        "PerformanceServerTiming",
+        "PerformanceResourceTiming",
+        "PerformanceNavigationTiming",
+        "PerformancePaintTiming",
+        "VisibilityStateEntry",
+        "PerformanceEventTiming",
+        "LargestContentfulPaint",
+        "Performance",
+        "performance",
+        "PerformanceTiming",
+        "PerformanceNavigation",
+        "EventCounts",
+        "PerformanceObserver",
+        "PerformanceObserverEntryList",
+    ])
+    static let performanceWorker = Group([
+        "PerformanceEntry",
+        "PerformanceMeasure",
+        "PerformanceMark",
+        "PerformanceServerTiming",
+        "PerformanceResourceTiming",
+        "Performance",
+        "performance",
+        "PerformanceObserver",
+        "PerformanceObserverEntryList",
+    ])
+    static let windowEvents = Group([
+        "FormDataEvent",
+        "SubmitEvent",
+        "HashChangeEvent",
+        "StorageEvent",
+        "DataTransferItem",
+        "DataTransferItemList",
+        "DataTransfer",
+        "ClipboardEvent",
+        "UIEvent",
+        "FocusEvent",
+        "CompositionEvent",
+        "KeyboardEvent",
+        "InputEvent",
+        "MouseEvent",
+        "DragEvent",
+        "PointerEvent",
+        "WheelEvent",
+        "AnimationEvent",
+        "TransitionEvent",
+        "AnimationPlaybackEvent",
+        "MediaQueryListEvent",
+        "ToggleEvent",
+        "CommandEvent",
+        "WebGLContextEvent",
+        "PageTransitionEvent",
+        "BeforeUnloadEvent",
+    ])
+    static let cssStyleDeclaration = schema(["CSSStyleDeclaration"])
+    static let cssRules = Group([
+        "CSSRule",
+        "CSSGroupingRule",
+        "CSSStyleRule",
+        "CSSNestedDeclarations",
+        "CSSFontFaceDescriptors",
+        "CSSFontFaceRule",
+        "CSSFontFeatureValuesMap",
+        "CSSFontFeatureValuesRule",
+        "CSSCounterStyleRule",
+        "CSSPageRule",
+        "CSSLayerBlockRule",
+        "CSSScopeRule",
+        "CSSStartingStyleRule",
+        "CSSPositionTryDescriptors",
+        "CSSPositionTryRule",
+        "CSSNamespaceRule",
+        "CSSLayerStatementRule",
+        "CSSPropertyRule",
+        "MediaList",
+        "CSSConditionRule",
+        "CSSSupportsRule",
+        "CSSMediaRule",
+        "CSSImportRule",
+        "CSSContainerRule",
+        "CSSKeyframeRule",
+        "CSSKeyframesRule",
+        "CSSRuleList",
+        "StyleSheetList",
+    ])
+    static let cssAndStyleSheets = Group([
+        "CSS",
+        "CSSStyleValue",
+        "CSSKeywordValue",
+        "CSSImageValue",
+        "CSSNumericValue",
+        "CSSUnitValue",
+        "CSSMathValue",
+        "CSSMathSum",
+        "CSSMathProduct",
+        "CSSMathNegate",
+        "CSSMathInvert",
+        "CSSMathMin",
+        "CSSMathMax",
+        "CSSMathClamp",
+        "CSSNumericArray",
+        "CSSUnparsedValue",
+        "CSSVariableReferenceValue",
+        "CSSTransformValue",
+        "CSSTransformComponent",
+        "CSSTranslate",
+        "CSSRotate",
+        "CSSScale",
+        "CSSSkew",
+        "CSSSkewX",
+        "CSSSkewY",
+        "CSSPerspective",
+        "CSSMatrixComponent",
+        "CSSPositionValue",
+        "CSSColorValue",
+        "CSSColor",
+        "CSSRGB",
+        "CSSHSL",
+        "CSSHWB",
+        "CSSLab",
+        "CSSLCH",
+        "CSSOKLab",
+        "CSSOKLCH",
+        "Highlight",
+        "HighlightRegistry",
+        "StyleSheet",
+        "CSSStyleSheet",
+    ])
+    static let stylePropertyMaps = Group([
+        "StylePropertyMapReadOnly",
+        "StylePropertyMap",
+    ])
+    static let tokenList = schema(["DOMTokenList"])
+    static let timeRanges = schema(["TimeRanges"])
+    static let mediaError = schema(["MediaError"])
+    static let videoPlaybackQuality = schema(["VideoPlaybackQuality"])
+    static let pip = Group([
+        "PictureInPictureWindow",
+        "PictureInPictureEvent",
+    ])
+    static let styleAndMedia = Group(
+        ["CSSStyleDeclaration"]
+            + cssRules.names
+            + cssAndStyleSheets.names
+            + stylePropertyMaps.names
+            + ["DOMTokenList", "TimeRanges", "MediaError", "VideoPlaybackQuality"]
+            + pip.names
+    )
+    static let fetchExtras = Group([
+        "WebSocket",
+        "EventSource",
+        "XMLHttpRequestEventTarget",
+        "XMLHttpRequestUpload",
+        "XMLHttpRequest",
+    ])
+}
+
+extension JSContext {
+    /// Installs a host interface prototype and constructor onto a detached staging object
+    /// so lazy creation triggered while wrapping a host object never overwrites or
+    /// resurrects a deleted or redefined global binding.
+    func makeLazyHostInterface(
+        _ name: String,
+        length: Int = 0,
+        inheriting parent: JSObject? = nil,
+        configure: (JSHostInterface) -> Void = { _ in }
+    ) -> JSObject {
+        let staging = (try? makeObject()) ?? makeHostObject(prototype: globalObject)
+        let interface = installHostInterface(
+            name,
+            length: length,
+            inheriting: parent,
+            on: staging
+        ) { _, _ in
+            throw JSError.type("\(name) cannot be constructed directly")
+        }
+        configure(interface)
+        return interface.prototype
+    }
+
+    /// Variant for constructible lazy host interfaces built on a detached staging object.
+    func makeLazyHostInterface(
+        _ name: String,
+        length: Int,
+        inheriting parent: JSObject? = nil,
+        initialize: @escaping (JSObject, [JSValue]) throws -> Void
+    ) -> JSHostInterface {
+        let staging = (try? makeObject()) ?? makeHostObject(prototype: globalObject)
+        return installHostInterface(
+            name,
+            length: length,
+            inheriting: parent,
+            on: staging,
+            initialize: initialize
+        )
+    }
+
+    /// Exposes a lazily built interface's constructor on the global object.
+    /// Only call from inside a `defineLazyGlobals` installer so deleted or
+    /// redefined globals are never overwritten.
+    func exposeLazyGlobal(_ name: String, for prototype: JSObject) {
+        installGlobalAlias(name, for: prototype)
+    }
 }

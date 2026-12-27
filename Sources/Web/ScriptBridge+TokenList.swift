@@ -116,8 +116,9 @@ extension ScriptBridge {
         return list
     }
 
-    func installTokenListPrototype() -> JSObject {
-        context.installHostInterface("DOMTokenList") { interface in
+    func installTokenListPrototype(staged: Bool = false) -> JSObject {
+        let context = self.context
+        let configure: (JSHostInterface) -> Void = { interface in
             func argument(_ index: Int, of arguments: [JSValue], in context: JSContext) throws -> String {
                 guard arguments.indices.contains(index) else { throw JSError.type("Missing token") }
                 return try context.string(arguments[index])
@@ -206,6 +207,9 @@ extension ScriptBridge {
             }
             context.installValueIterable(on: interface.prototype)
         }
+        return staged
+            ? context.makeLazyHostInterface("DOMTokenList", configure: configure)
+            : context.installHostInterface("DOMTokenList", configure: configure)
     }
 }
 

@@ -488,8 +488,8 @@ extension ScriptBridge {
         return imageRequests.selection(for: node)
     }
 
-    func installImagePrototype(_ prototype: JSHostInterface) {
-        context.installHostFactory("Image", prototype: prototype.prototype) { [weak self] arguments in
+    func installImageFactory(for prototype: JSObject) {
+        context.installHostFactory("Image", prototype: prototype) { [weak self] arguments in
             guard let self else { return .undefined }
             let node = Node(tag: "img")
             for (name, argument) in zip(["width", "height"], arguments) {
@@ -498,6 +498,10 @@ extension ScriptBridge {
             }
             return wrapNewNode(node)
         }
+    }
+
+    func installImagePrototype(_ prototype: JSHostInterface, installFactory: Bool = true) {
+        if installFactory { installImageFactory(for: prototype.prototype) }
 
         prototype.getter("complete") { [weak self] receiver in
             guard let self else { return .undefined }
