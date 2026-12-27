@@ -1918,7 +1918,7 @@ public final class Page {
             where node.nodeDocument === document {
                 let reply: Result<Response, Error>?
                 if let task = preloadedDeferred[index] {
-                    reply = await task.value
+                    reply = await SpeculativePreloads.awaitValue(of: task)
                 } else if shouldPrefetch, case .classic = script.kind, case .external = script.source {
                     if prefetched == nil { prefetched = try await prefetchedClassic }
                     reply = prefetched?[index]
@@ -3159,7 +3159,7 @@ public final class Page {
         var (files, failedImages, blocked) = try await imageFiles
         if !preloadedImageTasks.isEmpty {
             for (source, task) in preloadedImageTasks {
-                switch await task.value {
+                switch await SpeculativePreloads.awaitValue(of: task) {
                 case .success(let response):
                     files[source] = response
                 case .failure(let error as ContentBlocked):
@@ -3779,7 +3779,7 @@ public final class Page {
                         policy: policyStamp
                     )
                 {
-                    response = try await preloaded.value.get()
+                    response = try await SpeculativePreloads.awaitValue(of: preloaded).get()
                 } else {
                     response = try await resources.script(path, script: script, policy: policy)
                 }
@@ -4275,9 +4275,91 @@ private final class SpeculativePreloads {
     private var modules: [ModuleKey: FetchTask] = [:]
     private var images: [ImageKey: FetchTask] = [:]
     private var stylePreloads: [URL: FetchTask] = [:]
+    private var allTasks: [FetchTask] = []
     private var consumedScripts: Set<ScriptKey> = []
     private var consumedModules: Set<ModuleKey> = []
     private var consumedImages: Set<ImageKey> = []
+
+    /// Awaits a speculative fetch task while propagating structured cancellation to it.
+    static func awaitValue(of task: FetchTask) async -> Result<Response, Error> {
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// Deterministic FIFO slot gate so speculative fetches stay within
+    /// `session.requestConcurrency` (`httpMaximumConnectionsPerHost`) without races.
+    private final class SlotGate: Sendable {
+        private enum Entry {
+            case waiting(CheckedContinuation<Bool, Never>?)
+            case granted
+            case cancelled
+        }
+
+        private struct State {
+            var entries: [Entry]
+            var next: Int
+        }
+
+        private let state: Mutex<State>
+
+        init(limit: Int, count: Int) {
+            let initial = min(max(1, limit), count)
+            var entries = Array(repeating: Entry.waiting(nil), count: count)
+            for index in 0..<initial {
+                entries[index] = .granted
+            }
+            state = Mutex(State(entries: entries, next: initial))
+        }
+
+        func waitForTurn(_ id: Int) async -> Bool {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let immediate: Bool? = state.withLock { s in
+                        switch s.entries[id] {
+                        case .granted:
+                            return true
+                        case .cancelled:
+                            return false
+                        case .waiting:
+                            s.entries[id] = .waiting(continuation)
+                            return nil
+                        }
+                    }
+                    if let immediate {
+                        continuation.resume(returning: immediate)
+                    }
+                }
+            } onCancel: {
+                let pending: CheckedContinuation<Bool, Never>? = state.withLock { s in
+                    guard case .waiting(let continuation) = s.entries[id] else { return nil }
+                    s.entries[id] = .cancelled
+                    return continuation
+                }
+                pending?.resume(returning: false)
+            }
+        }
+
+        func release() {
+            let toResume: CheckedContinuation<Bool, Never>? = state.withLock { s in
+                while s.next < s.entries.count {
+                    let index = s.next
+                    s.next += 1
+                    switch s.entries[index] {
+                    case .waiting(let continuation):
+                        s.entries[index] = .granted
+                        return continuation
+                    case .cancelled, .granted:
+                        continue
+                    }
+                }
+                return nil
+            }
+            toResume?.resume(returning: true)
+        }
+    }
 
     func start(
         html: String,
@@ -4594,11 +4676,19 @@ private final class SpeculativePreloads {
         }
 
         // Launch blocking classic scripts first so lower-priority images never
-        // crowd out the parser-blocking request under tight connection limits.
-        for item in highPriority + normalPriority + lowPriority {
+        // crowd out the parser-blocking request under tight connection limits,
+        // and bound active fetches to `session.requestConcurrency`.
+        let planned = highPriority + normalPriority + lowPriority
+        let gate = SlotGate(limit: resources.session.requestConcurrency, count: planned.count)
+        for (id, item) in planned.enumerated() {
+            let task: FetchTask
             switch item.target {
             case .script(let key, let docScript, let taskPolicy):
-                scripts[key] = Task { [resources] in
+                task = Task { [resources] in
+                    guard await gate.waitForTurn(id) else {
+                        return .failure(CancellationError())
+                    }
+                    defer { gate.release() }
                     do {
                         try Task.checkCancellation()
                         return .success(
@@ -4612,8 +4702,13 @@ private final class SpeculativePreloads {
                         return .failure(error)
                     }
                 }
+                scripts[key] = task
             case .module(let key, let request, let taskPolicy):
-                modules[key] = Task { [resources] in
+                task = Task { [resources] in
+                    guard await gate.waitForTurn(id) else {
+                        return .failure(CancellationError())
+                    }
+                    defer { gate.release() }
                     do {
                         try Task.checkCancellation()
                         return .success(try await resources.module(request, policy: taskPolicy))
@@ -4621,11 +4716,16 @@ private final class SpeculativePreloads {
                         return .failure(error)
                     }
                 }
+                modules[key] = task
             case .image(let key, var taskPolicy):
                 if let imageNetwork {
                     taskPolicy.network = imageNetwork
                 }
-                images[key] = Task { [imageResources] in
+                task = Task { [imageResources] in
+                    guard await gate.waitForTurn(id) else {
+                        return .failure(CancellationError())
+                    }
+                    defer { gate.release() }
                     do {
                         try Task.checkCancellation()
                         return .success(
@@ -4639,8 +4739,13 @@ private final class SpeculativePreloads {
                         return .failure(error)
                     }
                 }
+                images[key] = task
             case .stylePreload(let request, let taskPolicy):
-                stylePreloads[request.url] = Task { [resources] in
+                task = Task { [resources] in
+                    guard await gate.waitForTurn(id) else {
+                        return .failure(CancellationError())
+                    }
+                    defer { gate.release() }
                     do {
                         try Task.checkCancellation()
                         return .success(try await resources.styleSheet(request, policy: taskPolicy))
@@ -4648,7 +4753,9 @@ private final class SpeculativePreloads {
                         return .failure(error)
                     }
                 }
+                stylePreloads[request.url] = task
             }
+            allTasks.append(task)
         }
     }
 
@@ -4695,10 +4802,8 @@ private final class SpeculativePreloads {
     }
 
     func cancelRemaining() {
-        for task in scripts.values { task.cancel() }
-        for task in modules.values { task.cancel() }
-        for task in images.values { task.cancel() }
-        for task in stylePreloads.values { task.cancel() }
+        for task in allTasks { task.cancel() }
+        allTasks.removeAll()
         scripts.removeAll()
         modules.removeAll()
         images.removeAll()
