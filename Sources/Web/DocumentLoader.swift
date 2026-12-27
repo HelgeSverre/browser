@@ -525,7 +525,11 @@ final class DocumentModules {
                         do {
                             try Task.checkCancellation()
                             if let preloadedTask {
-                                result = await preloadedTask.value
+                                result = await withTaskCancellationHandler {
+                                    await preloadedTask.value
+                                } onCancel: {
+                                    preloadedTask.cancel()
+                                }
                             } else {
                                 result = .success(try await resources.module(request, policy: policy))
                             }
