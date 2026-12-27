@@ -94,12 +94,42 @@ struct JSDenseElements: ~Copyable {
     /// Releases the first `count` elements and gives up the storage.
     private static func free(_ storage: UnsafeMutablePointer<JSValue>, count: UInt32) {
         let header = header(storage).pointee
-        (storage + 1 + Int(header.vacant)).deinitializeRegisters(count: Int(count))
+        let values = storage + 1 + Int(header.vacant)
+        let n = Int(count)
+        if n > 1 {
+            freeValuesBatched(values, count: n)
+        } else {
+            values.deinitializeRegisters(count: n)
+        }
         if header.sizeClass != 0 {
             JSSlotBuffer.free(storage, header.sizeClass)
         } else {
             Darwin.free(storage)
         }
+    }
+
+    /// Destroys element slots while batching weak-keyed objects so `JSWeakKeys.lock` is acquired once per
+    /// chunk instead of once per object.
+    private static func freeValuesBatched(_ values: UnsafeMutablePointer<JSValue>, count: Int) {
+        let chunkLimit = 512
+        var weakKeys: ContiguousArray<Unmanaged<JSObject>> = []
+        @inline(__always)
+        func flushWeakKeys() {
+            weakKeys.withUnsafeBufferPointer { JSWeakKeys.end($0) }
+            for index in 0..<weakKeys.count { weakKeys[index].release() }
+            weakKeys.removeAll(keepingCapacity: true)
+        }
+        for index in 0..<count {
+            let slot = values + index
+            if slot.holdsPlainData { continue }
+            if slot.isObject, slot.knownObject._withUnsafeGuaranteedRef({ $0.isWeakKey }) {
+                weakKeys.append(slot.knownObject)
+                if weakKeys.count == chunkLimit { flushWeakKeys() }
+            } else {
+                slot.deinitialize(count: 1)
+            }
+        }
+        if !weakKeys.isEmpty { flushWeakKeys() }
     }
 
     /// Makes room for `added` elements behind the last one.

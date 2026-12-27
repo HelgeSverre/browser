@@ -419,7 +419,9 @@ extension JSInterpreter {
             (this - 1).knownObject._withUnsafeGuaranteedRef { constructor in
                 let node = unsafeDowncast(constructor, to: JSFunction.self).nodeRef
                 this.knownObject._withUnsafeGuaranteedRef { object in
-                    node?._withUnsafeGuaranteedRef { $0.noteInstance(object) }
+                    node?._withUnsafeGuaranteedRef { node in
+                        if !object.matchesInstanceLayout(of: node) { node.noteInstance(object) }
+                    }
                 }
             }
         }
@@ -976,6 +978,10 @@ extension JSInterpreter {
         return try enter(code, window, count, of: newTarget, frame, pc)
     }
 
+    private enum ConstructorKeys {
+        static let prototype = JSShapeKey.string("prototype")
+    }
+
     /// Enters the constructor in a window. The one of a class that extends no other gets a new object.
     @inline(__always)
     private func enter(
@@ -986,50 +992,55 @@ extension JSInterpreter {
         _ frame: JSFramePointer,
         _ pc: UnsafePointer<Int32>
     ) throws -> JSFramePointer {
-        let object = window.knownObject.takeUnretainedValue()
-        let target = newTarget ?? object
-        var flags = target === object ? JSFrame.Flags.constructs.union(.isNewTarget) : .constructs
-        if code._withUnsafeGuaranteedRef({ $0.entry.isDerived }) {
-            flags = flags.union(.isDerived)
-            if code._withUnsafeGuaranteedRef({ $0.entry.forwardsArguments }) {
-                return try forward(code, window, count, of: target, flags, frame, pc)
-            }
-            (window + 1).store(.undefined)
-        } else if code._withUnsafeGuaranteedRef({ $0.entry.returnsObject }), target === object,
-            object.classElements == nil
-        {
-            // Nothing can see an object that the function does not return.
-            (window + 1).store(.undefined)
-            flags = .none
-        } else {
-            let known = data(of: target, .string("prototype"), &executionState.pointee.constructorPrototype)
-            let instance =
-                if case .object(let prototype)? = known {
-                    makeObject(prototype: prototype)
-                } else {
-                    makeObject(prototype: try prototype(forNew: target, default: objectPrototype))
+        try window.knownObject._withUnsafeGuaranteedRef { object in
+            let target = newTarget ?? object
+            var flags = target === object ? JSFrame.Flags.constructs.union(.isNewTarget) : .constructs
+            if code._withUnsafeGuaranteedRef({ $0.entry.isDerived }) {
+                flags = flags.union(.isDerived)
+                if code._withUnsafeGuaranteedRef({ $0.entry.forwardsArguments }) {
+                    return try forward(code, window, count, of: target, flags, frame, pc)
                 }
-            instance.reserveSlots(target.instanceSlots)
-            (window + 1).store(.object(instance))
-            if object.classElements != nil { try initializeInstance(instance, of: object) }
-        }
-        let result = register(1, frame, pc)
-        if code._withUnsafeGuaranteedRef({ $0.isConstructedPlainly }) {
-            let entered = try pushFrame(code, window, count, result: result, flags: flags, steps: 0)
-            if let register = code._withUnsafeGuaranteedRef({ $0.entry.newTargetRegister }) {
-                entered.pointee.registers[register] = .object(target)
+                (window + 1).store(.undefined)
+            } else if code._withUnsafeGuaranteedRef({ $0.entry.returnsObject }), target === object,
+                object.classElements == nil
+            {
+                // Nothing can see an object that the function does not return.
+                (window + 1).store(.undefined)
+                flags = .none
+            } else {
+                let known = data(
+                    of: target,
+                    ConstructorKeys.prototype,
+                    &executionState.pointee.constructorPrototype
+                )
+                let instance =
+                    if case .object(let prototype)? = known {
+                        makeObject(prototype: prototype)
+                    } else {
+                        makeObject(prototype: try prototype(forNew: target, default: objectPrototype))
+                    }
+                instance.reserveSlots(target.instanceSlots)
+                (window + 1).store(.object(instance))
+                if object.classElements != nil { try initializeInstance(instance, of: object) }
             }
-            return entered
+            let result = register(1, frame, pc)
+            if code._withUnsafeGuaranteedRef({ $0.isConstructedPlainly }) {
+                let entered = try pushFrame(code, window, count, result: result, flags: flags, steps: 0)
+                if let register = code._withUnsafeGuaranteedRef({ $0.entry.newTargetRegister }) {
+                    entered.pointee.registers[register] = .object(target)
+                }
+                return entered
+            }
+            return try prepareFrame(
+                code,
+                window,
+                count,
+                result: result,
+                flags: flags,
+                steps: 0,
+                newTarget: target
+            )
         }
-        return try prepareFrame(
-            code,
-            window,
-            count,
-            result: result,
-            flags: flags,
-            steps: 0,
-            newTarget: target
-        )
     }
 
     /// Enters the constructor of a class that extends another one and declares none, and then the
@@ -1046,13 +1057,13 @@ extension JSInterpreter {
     ) throws -> JSFramePointer {
         // Classes that extend each other this way nest here.
         try checkStack()
-        let parent = superConstructor(of: window.knownObject.takeUnretainedValue())
+        let parent = window.knownObject._withUnsafeGuaranteedRef { prototype(of: $0) }
         // The window of the superclass takes the place of the arguments, which move behind it.
         let inner = window - JSBytecode.functionRegister
         let arguments = inner - JSBytecode.functionRegister
         try executionState.pointee.frameStack.grow(to: arguments + count)
         for index in (0..<count).reversed() { (arguments + index).store((inner + index).take()) }
-        inner.store(parent)
+        inner.store(parent.map(JSValue.object) ?? .null)
         (inner + 1).store(.object(newTarget))
         (window + 1).store(.undefined)
         let entered = try pushFrame(

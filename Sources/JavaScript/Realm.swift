@@ -38,7 +38,7 @@ final class JSRealm {
     private var objectsUntilSearch = JSRealm.searchInterval
     /// A dead entry can keep any number of objects alive that are not registered. Searching this often
     /// lets their memory be used again while it is still in the cache.
-    private static var searchInterval: Int { 512 }
+    private static var searchInterval: Int { 1024 }
     private var collectionInterval = JSRealm.minimumCollectionInterval
     private(set) var collecting = false
     /// Set when the host has ended the context during a cycle pass.
@@ -46,6 +46,8 @@ final class JSRealm {
     /// Set when the realm has begun to empty its objects. It registers nothing from then on, because
     /// nothing would empty its registry again, and an object keeps its realm.
     private var isClosed = false
+    /// Set when the realm creates a `WeakRef`, whose turn-kept targets may outlive a mid-script pass.
+    var hasWeakRefs = false
     fileprivate(set) var needsIdleCollection = false
 
     /// Whether enough has been allocated since the last cycle pass to justify another. Only what is
@@ -228,9 +230,12 @@ final class JSRealm {
         var count: Int { realm.objects.count + realm.scopes.count + 32 }
 
         func prepare() {
-            // An in-script pass preserves the host's caches and the turn's kept
-            // objects. Revisit those roots at the usual outermost boundary.
-            realm.needsIdleCollection = interpreter.activations > 0
+            // An in-script pass preserves the turn's kept objects (WeakRef / FinalizationRegistry).
+            // Revisit those roots at the usual outermost boundary only when this realm uses them,
+            // avoiding an immediate redundant full pass at settle() when nothing was turn-pinned.
+            realm.needsIdleCollection =
+                interpreter.activations > 0
+                && (realm.hasWeakRefs || !realm.finalizationRegistries.isEmpty)
             realm.objects.compact()
             realm.scopes.compact()
         }

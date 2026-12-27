@@ -226,7 +226,7 @@ final class JSThreadHeap {
 extension Unmanaged {
     /// Whether nothing else keeps the instance alive. Counts no reference of its own.
     @inline(__always)
-    fileprivate var isOnlyReference: Bool {
+    var isOnlyReference: Bool {
         var reference = self
         return withUnsafeMutablePointer(to: &reference) { pointer in
             // Both types are one pointer to the instance.
