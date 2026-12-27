@@ -152,9 +152,18 @@ extension JSInterpreter {
         let value =
             try field.initializer.map { try call(.object($0), this: .object(object), []) } ?? field.constant
         if !field.namesFunction, object.allowsPrivateElements, object.addField(field, value, realm) { return }
-        switch field.key {
+        try defineFieldValue(key: field.key, value: value, namesFunction: field.namesFunction, on: object)
+    }
+
+    private func defineFieldValue(
+        key: JSClassElements.FieldKey,
+        value: JSValue,
+        namesFunction: Bool,
+        on object: JSObject
+    ) throws {
+        switch key {
         case .property(let key):
-            if field.namesFunction, case .object(let function) = value,
+            if namesFunction, case .object(let function) = value,
                 case .data(.string("")) = function.ownProperty("name")?.slot
             {
                 function.defineOwn(
@@ -170,8 +179,12 @@ extension JSInterpreter {
     /// `InitializeInstanceElements`.
     func initializeInstance(_ object: JSObject, of constructor: JSObject) throws {
         guard let elements = constructor.classElements else { return }
-        for method in elements.privateMethods { try addPrivateMethod(method, to: object) }
-        for field in elements.fields { try defineField(field, on: object) }
+        for index in 0..<elements.privateMethods.count {
+            try addPrivateMethod(elements.privateMethods[index], to: object)
+        }
+        for index in 0..<elements.fields.count {
+            try defineField(elements.fields[index], on: object)
+        }
     }
 
     /// `ClassDefinitionEvaluation`.
@@ -198,8 +211,10 @@ extension JSInterpreter {
         return try body()
     }
 
-    /// The record for the members of a class.
+    /// The record for the members of a class, or the enclosing scope when the class has neither private
+    /// names nor its own binding name.
     func classScope(_ node: JSClassNode, in scope: JSScope) -> JSScope {
+        guard !node.privateNames.isEmpty || node.name != nil else { return scope }
         let classScope = makeScope(node.environment, parent: scope)
         registerScope(classScope)
         return classScope
@@ -251,11 +266,19 @@ extension JSInterpreter {
         prototype: JSObject,
         keys: [JSPropertyKey]
     ) throws {
-        let elements = JSClassElements()
+        enum StaticElement {
+            case field(
+                key: JSClassElements.FieldKey,
+                initializer: JSObject?,
+                constant: JSValue,
+                namesFunction: Bool
+            )
+            case block(JSObject)
+        }
+        var elements: JSClassElements?
         var keys = keys[...]
         var staticPrivateMethods: [JSClassElements.PrivateMethod] = []
-        var staticFields: [JSClassElements.Field?] = []
-        var staticBlocks: [Int: JSObject] = [:]
+        var staticElements: [StaticElement] = []
 
         for member in node.members {
             let target = member.isStatic ? constructor : prototype
@@ -267,8 +290,7 @@ extension JSInterpreter {
                 function = created
             }
             if member.kind == .staticBlock {
-                staticBlocks[staticFields.count] = function
-                staticFields.append(nil)
+                if let function { staticElements.append(.block(function)) }
                 continue
             }
             var namesFunction = false
@@ -283,12 +305,26 @@ extension JSInterpreter {
             if let privateName = member.privateName, let name = classScope.privateName(privateName) {
                 switch member.kind {
                 case .field:
-                    let field = JSClassElements.Field(
-                        key: .private(name),
-                        initializer: function,
-                        constant: constant ?? .undefined
-                    )
-                    if member.isStatic { staticFields.append(field) } else { elements.fields.append(field) }
+                    if member.isStatic {
+                        staticElements.append(
+                            .field(
+                                key: .private(name),
+                                initializer: function,
+                                constant: constant ?? .undefined,
+                                namesFunction: false
+                            )
+                        )
+                    } else {
+                        let targetElements = elements ?? JSClassElements()
+                        elements = targetElements
+                        targetElements.fields.append(
+                            JSClassElements.Field(
+                                key: .private(name),
+                                initializer: function,
+                                constant: constant ?? .undefined
+                            )
+                        )
+                    }
                 case .method, .getter, .setter:
                     guard let function else { continue }
                     let slot: JSProperty.Slot =
@@ -304,7 +340,9 @@ extension JSInterpreter {
                     if member.isStatic {
                         merge(into: &staticPrivateMethods)
                     } else {
-                        merge(into: &elements.privateMethods)
+                        let targetElements = elements ?? JSClassElements()
+                        elements = targetElements
+                        merge(into: &targetElements.privateMethods)
                     }
                 case .staticBlock: break
                 }
@@ -317,13 +355,27 @@ extension JSInterpreter {
             case .computed: key = keys.removeFirst()
             }
             if member.kind == .field {
-                let field = JSClassElements.Field(
-                    key: .property(key),
-                    initializer: function,
-                    constant: constant ?? .undefined,
-                    namesFunction: namesFunction
-                )
-                if member.isStatic { staticFields.append(field) } else { elements.fields.append(field) }
+                if member.isStatic {
+                    staticElements.append(
+                        .field(
+                            key: .property(key),
+                            initializer: function,
+                            constant: constant ?? .undefined,
+                            namesFunction: namesFunction
+                        )
+                    )
+                } else {
+                    let targetElements = elements ?? JSClassElements()
+                    elements = targetElements
+                    targetElements.fields.append(
+                        JSClassElements.Field(
+                            key: .property(key),
+                            initializer: function,
+                            constant: constant ?? .undefined,
+                            namesFunction: namesFunction
+                        )
+                    )
+                }
                 continue
             }
             guard let function else { continue }
@@ -350,14 +402,22 @@ extension JSInterpreter {
                 $0.flags.insert(.initialized)
             }
         }
-        if !elements.fields.isEmpty || !elements.privateMethods.isEmpty {
+        if let elements {
             constructor.classElements = elements
         }
         for method in staticPrivateMethods { try addPrivateMethod(method, to: constructor) }
-        for (position, field) in staticFields.enumerated() {
-            if let field {
-                try defineField(field, on: constructor)
-            } else if let block = staticBlocks[position] {
+        for index in 0..<staticElements.count {
+            switch staticElements[index] {
+            case .field(let key, let initializer, let constant, let namesFunction):
+                let value =
+                    try initializer.map { try call(.object($0), this: .object(constructor), []) } ?? constant
+                try defineFieldValue(
+                    key: key,
+                    value: value,
+                    namesFunction: namesFunction,
+                    on: constructor
+                )
+            case .block(let block):
                 _ = try call(.object(block), this: .object(constructor), [])
             }
         }

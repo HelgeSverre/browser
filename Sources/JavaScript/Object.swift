@@ -880,7 +880,10 @@ public class JSObject: CustomStringConvertible {
             if case .weakRef(let record) = builtinSlots { return record }
             return nil
         }
-        set { builtinSlots = newValue.map(BuiltinSlots.weakRef) }
+        set {
+            builtinSlots = newValue.map(BuiltinSlots.weakRef)
+            if newValue != nil { realm?.hasWeakRefs = true }
+        }
     }
     /// The `[[CleanupCallback]]` and `[[Cells]]` slots of a FinalizationRegistry.
     final var finalizationRegistry: JSFinalizationRegistry? {
@@ -1539,6 +1542,7 @@ extension JSObject {
 
     /// Makes `realm` the realm of the object for good. An object that has stored nothing shares the
     /// shapes of the realm from then on.
+    @inline(__always)
     func enter(_ realm: JSRealm) {
         guard shape.realm == nil else {
             assert(self.realm === realm, "the object belongs to another realm")
@@ -1826,8 +1830,18 @@ extension JSObject {
         growSlots(from: used, toHold: used + count)
     }
 
+    /// Whether this object already matches the slot count and buffer sizing learned for `node`.
+    @inline(__always)
+    func matchesInstanceLayout(of node: JSFunctionNode) -> Bool {
+        let count = shape.slotCount
+        return count == node.instanceSlots
+            && JSSlotBuffer.capacity(of: slotClass) <= max(2 * Int(count), 4)
+    }
+
     /// Gives back reserved room if the object uses less than half of it.
+    @inline(__always)
     func trimSlots() {
+        guard JSSlotBuffer.capacity(of: slotClass) > max(2 * Int(shape.slotCount), 4) else { return }
         var (buffer, sizeClass) = (slots, slotClass)
         JSSlotBuffer.trim(&buffer, &sizeClass, slotCount: Int(shape.slotCount))
         if sizeClass != slotClass { (slots, slotClass) = (buffer, sizeClass) }

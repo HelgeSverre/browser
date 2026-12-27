@@ -211,6 +211,21 @@ struct LibraryCollectionTests {
             has && !next.has(first) && next.has(second)
             """,
             """
+            const map = new WeakMap(), kept = {};
+            const once = {};
+            map.set(once, 1);
+            map.delete(once);
+            map.set(kept, 42);
+            let batch = [];
+            for (let i = 0; i < 600; i++) {
+                const key = { i };
+                batch.push(key);
+                map.set(key, i & 1 ? batch[i - 1] : i);
+            }
+            batch = null;
+            map.get(kept) === 42 && !map.has(once)
+            """,
+            """
             let mapFailed = false;
             try { new Map([,]); } catch (e) { mapFailed = e instanceof TypeError; }
             new Set([,]).size === 1 && new Set([,]).has(undefined) && new Set(new Array(3)).size === 1 && mapFailed

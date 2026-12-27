@@ -165,33 +165,85 @@ enum JSWeakKeys {
         }
     }
 
+    /// Removes all table lines for `key` into `values`. The caller has the lock.
+    private static func removeLines(of key: UInt, into values: inout [JSValue]) {
+        var place = place(key, in: table.pointee.capacity)
+        while table.pointee.count > 0, table.pointee.lines[place].key != 0 {
+            let line = table.pointee.lines[place]
+            guard line.key == key else {
+                place = (place + 1) & (table.pointee.capacity - 1)
+                continue
+            }
+            removeLine(at: place)
+            if let collection = line.owner.pointee.collection {
+                collection._withUnsafeGuaranteedRef { $0.takeValue(of: key, into: &values) }
+            }
+            releaseLine(of: line.owner)
+        }
+    }
+
     /// Takes the entries for a key that is about to be destroyed out of all collections. Returns their
     /// values, apart from numbers and the like, which the caller releases.
     static func end(_ key: UnsafeMutableRawPointer) -> [JSValue] {
         let key = UInt(bitPattern: key)
         var values: [JSValue] = []
         os_unfair_lock_lock(lock)
-        if !table.pointee.hasLines {
-            for owner in table.pointee.owners {
-                owner.pointee.collection?._withUnsafeGuaranteedRef { $0.takeValue(of: key, into: &values) }
-            }
-        } else if table.pointee.count > 0 {
-            var place = place(key, in: table.pointee.capacity)
-            while table.pointee.count > 0, table.pointee.lines[place].key != 0 {
-                let line = table.pointee.lines[place]
-                guard line.key == key else {
-                    place = (place + 1) & (table.pointee.capacity - 1)
-                    continue
+        if table.pointee.ownerCount > 0 {
+            if !table.pointee.hasLines {
+                table.pointee.owners.withUnsafeBufferPointer { owners in
+                    for index in 0..<owners.count {
+                        owners[index].pointee.collection?._withUnsafeGuaranteedRef {
+                            $0.takeValue(of: key, into: &values)
+                        }
+                    }
                 }
-                removeLine(at: place)
-                if let collection = line.owner.pointee.collection {
-                    collection._withUnsafeGuaranteedRef { $0.takeValue(of: key, into: &values) }
-                }
-                releaseLine(of: line.owner)
+            } else if table.pointee.count > 0 {
+                removeLines(of: key, into: &values)
             }
         }
         os_unfair_lock_unlock(lock)
         return values
+    }
+
+    /// Removes weak entries for every object in `keys` whose reference in the caller's batch is the only
+    /// one. Checking uniqueness under `JSWeakKeys.lock` prevents racing with `tryRetain` in cycle
+    /// collection, and clearing `isWeakKey` lets each object's subsequent `deinit` skip locking again.
+    static func end(_ keys: UnsafeBufferPointer<Unmanaged<JSObject>>) {
+        guard !keys.isEmpty else { return }
+        var values: [JSValue] = []
+        withUnsafeTemporaryAllocation(of: UInt.self, capacity: keys.count) { dying in
+            var dyingCount = 0
+            os_unfair_lock_lock(lock)
+            for index in 0..<keys.count {
+                let ref = keys[index]
+                guard ref.isOnlyReference else { continue }
+                ref._withUnsafeGuaranteedRef { $0.isWeakKey = false }
+                dying[dyingCount] = UInt(bitPattern: ref.toOpaque())
+                dyingCount += 1
+            }
+            if dyingCount > 0, table.pointee.ownerCount > 0 {
+                if !table.pointee.hasLines {
+                    table.pointee.owners.withUnsafeBufferPointer { owners in
+                        for ownerIndex in 0..<owners.count {
+                            guard let collection = owners[ownerIndex].pointee.collection else { continue }
+                            collection._withUnsafeGuaranteedRef { collection in
+                                guard collection.count > 0 else { return }
+                                for keyIndex in 0..<dyingCount {
+                                    collection.takeValue(of: dying[keyIndex], into: &values)
+                                    if collection.count == 0 { break }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for keyIndex in 0..<dyingCount where table.pointee.count > 0 {
+                        removeLines(of: dying[keyIndex], into: &values)
+                    }
+                }
+            }
+            os_unfair_lock_unlock(lock)
+        }
+        JSThreadHeap.release(values, ofWeakCollection: true)
     }
 
     /// Forgets a collection that is gone or empty.
@@ -228,7 +280,7 @@ final class JSWeakCollection {
     /// The values of a `WeakMap` in the places of their keys.
     private var values = UnsafeMutablePointer<JSValue>(bitPattern: 8).unsafelyUnwrapped
     private var capacity = 0
-    private var count = 0
+    fileprivate var count = 0
     private var owner: UnsafeMutablePointer<JSWeakKeys.Owner>?
     private let lock = JSWeakKeys.lock
 
@@ -284,23 +336,50 @@ final class JSWeakCollection {
         let address = Self.address(key)
         guard address != 0 else { return }
         if key.isObject {
-            key.knownObject._withUnsafeGuaranteedRef { $0.isWeakKey = true }
+            key.knownObject._withUnsafeGuaranteedRef {
+                if !$0.isWeakKey { $0.isWeakKey = true }
+            }
         } else if case .symbol(let symbol) = key.pointee {
-            symbol.isWeakKey.store(true, ordering: .relaxed)
+            if !symbol.isWeakKey.load(ordering: .relaxed) {
+                symbol.isWeakKey.store(true, ordering: .relaxed)
+            }
         }
         var previous = JSValue.undefined
         os_unfair_lock_lock(lock)
-        var place = find(address)
-        if place >= 0 {
+        var place = -1
+        var existing = false
+        if count > 0 {
+            let mask = capacity &- 1
+            var probe = JSWeakKeys.place(address, in: capacity)
+            while true {
+                let stored = keys[probe]
+                if stored == address {
+                    place = probe
+                    existing = true
+                    break
+                }
+                if stored == 0 {
+                    place = probe
+                    break
+                }
+                probe = (probe &+ 1) & mask
+            }
+        }
+        if existing {
             if !isSet { swap(&previous, &values[place]) }
         } else {
             let owner = currentOwner()
-            if count * 4 >= capacity * 3 { grow() }
-            place = JSWeakKeys.place(address, in: capacity)
-            while keys[place] != 0 { place = (place &+ 1) & (capacity &- 1) }
+            if count * 4 >= capacity * 3 {
+                grow()
+                place = -1
+            }
+            if place < 0 {
+                let mask = capacity &- 1
+                place = JSWeakKeys.place(address, in: capacity)
+                while keys[place] != 0 { place = (place &+ 1) & mask }
+            }
             keys[place] = address
             count += 1
-            if !isSet { (values + place).setUndefined() }
             JSWeakKeys.insert(address, owner)
         }
         if !isSet { (values + place).initializeCopy(of: value) }
@@ -327,17 +406,20 @@ final class JSWeakCollection {
     private func grow() {
         let (oldKeys, oldValues, oldCapacity) = (keys, values, capacity)
         capacity = max(8, capacity * 2)
-        keys = .allocate(capacity: capacity)
-        keys.initialize(repeating: 0, count: capacity)
+        guard let allocated = calloc(capacity, MemoryLayout<UInt>.stride) else {
+            fatalError("no memory for weak collection keys")
+        }
+        keys = allocated.assumingMemoryBound(to: UInt.self)
         if !isSet { values = .allocate(capacity: capacity) }
+        let mask = capacity &- 1
         for old in 0..<oldCapacity where oldKeys[old] != 0 {
             var place = JSWeakKeys.place(oldKeys[old], in: capacity)
-            while keys[place] != 0 { place = (place &+ 1) & (capacity &- 1) }
+            while keys[place] != 0 { place = (place &+ 1) & mask }
             keys[place] = oldKeys[old]
             if !isSet { (values + place).moveInitialize(from: oldValues + old, count: 1) }
         }
         if oldCapacity > 0 {
-            oldKeys.deallocate()
+            Darwin.free(oldKeys)
             if !isSet { oldValues.deallocate() }
         }
     }
@@ -420,7 +502,7 @@ final class JSWeakCollection {
             values.deallocate()
             heap.drain()
         }
-        keys.deallocate()
+        Darwin.free(keys)
     }
 }
 

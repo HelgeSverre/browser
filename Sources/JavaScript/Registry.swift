@@ -7,7 +7,7 @@
 /// Most entries die young. The latest ones form a window, which is searched for dead entries now and
 /// then. Those that survive a search of a full window are searched again when their number has doubled.
 final class JSRegistry<Value: AnyObject> {
-    private static var windowSize: Int { 64 }
+    private static var windowSize: Int { 256 }
     private static var minimumCompactionThreshold: Int { 4096 }
 
     private var entries = UnsafeMutableBufferPointer<Value>(start: nil, count: 0)
