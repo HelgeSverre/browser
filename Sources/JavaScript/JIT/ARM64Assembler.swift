@@ -202,13 +202,15 @@
 
         private struct Fixup {
             let instructionIndex: Int
-            let labelIndex: Int
             let kind: FixupKind
+            let next: Int
         }
 
         private var words: [UInt32] = []
         private var labels: [Int?] = []
+        private var fixupHeads: [Int] = []
         private var fixups: [Fixup] = []
+        private var unresolvedFixupCount = 0
 
         init(capacity: Int = 64) {
             words.reserveCapacity(capacity)
@@ -229,7 +231,15 @@
         mutating func makeLabel() -> Label {
             let index = labels.count
             labels.append(nil)
+            fixupHeads.append(-1)
             return Label(index: index)
+        }
+
+        private mutating func addFixup(instructionIndex: Int, labelIndex: Int, kind: FixupKind) {
+            let head = fixupHeads[labelIndex]
+            fixupHeads[labelIndex] = fixups.count
+            fixups.append(Fixup(instructionIndex: instructionIndex, kind: kind, next: head))
+            unresolvedFixupCount += 1
         }
 
         /// Binds `label` to the current instruction position and patches any forward branches to it.
@@ -242,21 +252,22 @@
             let targetIndex = words.count
             labels[label.index] = targetIndex
 
-            var remaining: [Fixup] = []
-            remaining.reserveCapacity(fixups.count)
-            for fixup in fixups {
-                if fixup.labelIndex == label.index {
-                    patch(fixup, targetIndex: targetIndex)
-                } else {
-                    remaining.append(fixup)
-                }
+            var cursor = fixupHeads[label.index]
+            fixupHeads[label.index] = -1
+            while cursor >= 0 {
+                let fixup = fixups[cursor]
+                patch(fixup, targetIndex: targetIndex)
+                unresolvedFixupCount -= 1
+                cursor = fixup.next
             }
-            fixups = remaining
         }
 
         /// Verifies that all referenced labels have been bound and returns the assembled code words.
         func finish() -> [UInt32] {
-            precondition(fixups.isEmpty, "Unresolved branch fixups remain for \(fixups.count) instruction(s)")
+            precondition(
+                unresolvedFixupCount == 0,
+                "Unresolved branch fixups remain for \(unresolvedFixupCount) instruction(s)"
+            )
             return words
         }
 
@@ -396,7 +407,7 @@
             } else {
                 let index = words.count
                 emitWord(0x1000_0000 | dst.encoding)
-                fixups.append(Fixup(instructionIndex: index, labelIndex: label.index, kind: .adr21))
+                addFixup(instructionIndex: index, labelIndex: label.index, kind: .adr21)
             }
         }
 
@@ -1992,7 +2003,7 @@
             } else {
                 let index = words.count
                 emitWord(baseOp)
-                fixups.append(Fixup(instructionIndex: index, labelIndex: label.index, kind: .branch26))
+                addFixup(instructionIndex: index, labelIndex: label.index, kind: .branch26)
             }
         }
 
@@ -2003,7 +2014,7 @@
             } else {
                 let index = words.count
                 emitWord(baseWord)
-                fixups.append(Fixup(instructionIndex: index, labelIndex: label.index, kind: .branch19))
+                addFixup(instructionIndex: index, labelIndex: label.index, kind: .branch19)
             }
         }
 
@@ -2020,7 +2031,7 @@
             } else {
                 let index = words.count
                 emitWord(baseWord)
-                fixups.append(Fixup(instructionIndex: index, labelIndex: label.index, kind: .branch14))
+                addFixup(instructionIndex: index, labelIndex: label.index, kind: .branch14)
             }
         }
 

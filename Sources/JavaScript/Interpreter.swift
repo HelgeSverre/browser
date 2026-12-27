@@ -125,10 +125,15 @@ final class JSInterpreter {
         var failure: (any Error)?
         /// Where the instructions go on in a build that calls them in a loop.
         var resume = JSResumePoint()
+        /// Call-count threshold for tiering a function up to the ARM64 baseline JIT.
+        /// `UInt32.max` disables JIT tier-up (`.off` or unsupported host).
+        var jitThreshold: UInt32 = .max
     }
 
     let limits: JSExecutionLimits
     let jitMode: JSJITMode
+    /// Executable memory pool for baseline JIT code, allocated lazily on first compilation.
+    var jitCodePool: JSJITCodePool? = nil
     let realm = JSRealm()
     let executionState: UnsafeMutablePointer<ExecutionState>
     let lookupCache = JSLookupCache()
@@ -273,6 +278,17 @@ final class JSInterpreter {
         executionState = UnsafeMutablePointer<ExecutionState>.allocate(capacity: 1)
         executionState.initialize(to: ExecutionState())
         executionState.pointee.maximumCallDepth = limits.maximumCallDepth
+        let jitThreshold: UInt32
+        if !JSJITCodePool.isSupported {
+            jitThreshold = .max
+        } else {
+            switch limits.jitMode {
+            case .off: jitThreshold = .max
+            case .auto: jitThreshold = 64
+            case .force: jitThreshold = 1
+            }
+        }
+        executionState.pointee.jitThreshold = jitThreshold
         objectPrototype = JSObject(prototype: nil)
         functionPrototype = JSNativeFunction(
             .builtin(constructs: false, initialName: ""),
@@ -777,6 +793,29 @@ final class JSInterpreter {
     /// Forgets the error that a function has caught in the meantime.
     @inline(never)
     func endUnwinding() { sourceStack?.unwinding = nil }
+
+    /// Compiles `code` with the ARM64 baseline JIT into `jitCodePool`, caching the entry point
+    /// and bytecode-word offset map on `code`. Returns the compiled entry point or `nil`.
+    @inline(never)
+    func compileForJIT(_ code: JSBytecode) -> UnsafeRawPointer? {
+        if let entry = code.jitEntry { return entry }
+        guard !code.jitAttempted else { return nil }
+        code.jitAttempted = true
+        guard jitMode != .off, JSJITCodePool.isSupported else { return nil }
+        let pool: JSJITCodePool
+        if let existing = jitCodePool {
+            pool = existing
+        } else {
+            let created = JSJITCodePool()
+            jitCodePool = created
+            pool = created
+        }
+        guard let compiled = JSBaselineCompiler.compile(code, into: pool) else { return nil }
+        code.jitCodePool = pool
+        code.jitOffsets = compiled.offsets
+        code.jitEntry = compiled.entry
+        return compiled.entry
+    }
 
     @inline(never) private func checkPeriodicGuards(_ remaining: Int) throws {
         try checkStack()

@@ -59,14 +59,51 @@ extension JSInterpreter {
         state.pointee.globalObject = Unmanaged.passUnretained(globalObject)
         state.pointee.handlers = jsHandlers
         let (registers, constants, readCaches, variables, pc) = parts(of: entry)
+        var startFrame = entry
+        var startPC = pc
+        var startRegisters = registers
+        var startConstants = constants
+        var startReadCaches = readCaches
+        var startVariables = variables
+        #if arch(arm64) && os(macOS)
+            let threshold = state.pointee.jitThreshold
+            if threshold != .max {
+                let isCompiled: Bool = entry.pointee.code._withUnsafeGuaranteedRef { code in
+                    if code.jitEntry != nil { return true }
+                    if !code.jitAttempted {
+                        let count = code.callCount &+ 1
+                        code.callCount = count
+                        if count >= threshold {
+                            return compileForJIT(code) != nil
+                        }
+                    }
+                    return false
+                }
+                if isCompiled {
+                    let (nextFrame, nextPC) = executeJITLoop(UnsafeMutableRawPointer(state), entry, pc)
+                    guard let nextFrame, let nextPC else {
+                        if let failure = state.pointee.failure {
+                            state.pointee.failure = nil
+                            throw failure
+                        }
+                        return
+                    }
+                    startFrame = nextFrame
+                    startPC = nextPC
+                    (startRegisters, startConstants, startReadCaches, startVariables, _) = parts(
+                        of: startFrame
+                    )
+                }
+            }
+        #endif
         #if DEBUG
             var point = JSResumePoint(
-                pc: pc,
-                registers: registers,
-                frame: entry,
-                constants: constants,
-                readCaches: readCaches,
-                variables: variables
+                pc: startPC,
+                registers: startRegisters,
+                frame: startFrame,
+                constants: startConstants,
+                readCaches: startReadCaches,
+                variables: startVariables
             )
             while let pc = point.pc {
                 state.pointee.resume.pc = nil
@@ -86,12 +123,12 @@ extension JSInterpreter {
         #else
             next(
                 UnsafeMutableRawPointer(state),
-                pc,
-                registers,
-                UnsafeMutableRawPointer(entry),
-                constants,
-                readCaches,
-                variables,
+                startPC,
+                startRegisters,
+                UnsafeMutableRawPointer(startFrame),
+                startConstants,
+                startReadCaches,
+                startVariables,
                 UnsafeRawPointer(jsHandlers)
             )
         #endif
@@ -105,7 +142,7 @@ extension JSInterpreter {
     /// and the instruction to go on with, or no frame when the function that `execute` started has
     /// returned.
     @inline(__always)
-    fileprivate func perform(_ pc: UnsafePointer<Int32>, _ frame: JSFramePointer) throws -> (
+    func perform(_ pc: UnsafePointer<Int32>, _ frame: JSFramePointer) throws -> (
         JSFramePointer?, UnsafePointer<Int32>
     ) {
         // `JSBytecode.defect` accepts no other byte, and the operands of each case are the ones that
@@ -528,6 +565,106 @@ private func resume(_ s: S, _ pc: PC, _ frame: JSFramePointer) {
     )
 }
 
+/// Dispatches compiled ARM64 frames in a flat loop, keeping native stack depth O(1) across
+/// JS calls, returns, OSR entries, and exception handlers.
+///
+/// Must not match `run[A-Z][A-Za-z]*(_:_:_:_:_:_:_:_:)` because `agent/js-tail-calls` forbids
+/// indirect calls (`blr`) inside `run*` handlers.
+@inline(never)
+private func executeJITLoop(
+    _ s: S,
+    _ initialFrame: JSFramePointer,
+    _ initialPC: PC
+) -> (JSFramePointer?, PC?) {
+    #if arch(arm64) && os(macOS)
+        var currentFrame = initialFrame
+        var currentPC = initialPC
+        var outFrame: UnsafeMutableRawPointer? = nil
+        var outPC: UnsafePointer<Int32>? = nil
+        let statePtr = state(s)
+        let runtimePtr = JSJITRuntime.sharedPointer
+
+        while true {
+            let (entry, offsets, words, wordCount, shouldTryCompile):
+                (
+                    UnsafeRawPointer?, UnsafeMutablePointer<UInt32>?, UnsafeMutablePointer<Int32>, Int, Bool
+                ) = currentFrame.pointee.code._withUnsafeGuaranteedRef { code in
+                    if let jitEntry = code.jitEntry, let jitOffsets = code.jitOffsets {
+                        return (jitEntry, jitOffsets, code.words, code.wordCount, false)
+                    }
+                    if !code.jitAttempted {
+                        let threshold = statePtr.pointee.jitThreshold
+                        if threshold != .max {
+                            if code.callCount >= threshold {
+                                return (nil, nil, code.words, code.wordCount, true)
+                            }
+                            if currentPC == UnsafePointer(code.words) {
+                                let count = code.callCount &+ 1
+                                code.callCount = count
+                                if count >= threshold {
+                                    return (nil, nil, code.words, code.wordCount, true)
+                                }
+                            }
+                        }
+                    }
+                    return (nil, nil, code.words, code.wordCount, false)
+                }
+
+            var resolvedEntry = entry
+            var resolvedOffsets = offsets
+            if shouldTryCompile {
+                let interpreter = statePtr.pointee.interpreter.unsafelyUnwrapped
+                resolvedEntry = currentFrame.pointee.code._withUnsafeGuaranteedRef { code in
+                    interpreter._withUnsafeGuaranteedRef { $0.compileForJIT(code) }
+                }
+                if resolvedEntry != nil {
+                    resolvedOffsets = currentFrame.pointee.code._withUnsafeGuaranteedRef { $0.jitOffsets }
+                }
+            }
+
+            guard let jitEntry = resolvedEntry, let jitOffsets = resolvedOffsets else {
+                return (currentFrame, currentPC)
+            }
+
+            let wordIndex = currentPC - UnsafePointer(words)
+            guard wordIndex >= 0, wordIndex < wordCount else {
+                return (currentFrame, currentPC)
+            }
+            let nativeOffset = jitOffsets[wordIndex]
+            guard nativeOffset != UInt32.max else {
+                return (currentFrame, currentPC)
+            }
+
+            let targetAddr = jitEntry + Int(nativeOffset)
+            let trampoline = unsafeBitCast(jitEntry, to: JSJITTrampoline.self)
+            let keepGoing = trampoline(
+                s,
+                UnsafeMutableRawPointer(currentFrame),
+                targetAddr,
+                &outFrame,
+                &outPC,
+                runtimePtr
+            )
+            guard keepGoing, let rawNextFrame = outFrame, let nextPC = outPC else {
+                return (nil, nil)
+            }
+            currentFrame = rawNextFrame.assumingMemoryBound(to: JSFrame.self)
+            currentPC = nextPC
+        }
+    #else
+        return (initialFrame, initialPC)
+    #endif
+}
+
+/// Bridges from the interpreter's tail-call dispatch chain into `executeJITLoop` and resumes
+/// in the interpreter if JIT execution hands off to an uncompiled frame.
+@inline(never)
+private func runJITBridge(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let (nextFrame, nextPC) = executeJITLoop(s, frame(f), pc)
+    guard let nextFrame, let nextPC else { return }
+    resume(s, nextPC, nextFrame)
+}
+
 /// Carries out the instruction at `pc` in the general way and goes on behind it.
 @inline(never)
 private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
@@ -542,6 +679,28 @@ private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
     }
     // Without a frame, the function that `execute` started has returned or failed.
     guard let target else { return }
+    #if arch(arm64) && os(macOS)
+        let jitThreshold = state(s).pointee.jitThreshold
+        if jitThreshold != .max,
+            target == frame(f),
+            UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.loop.rawValue
+        {
+            let shouldEnterJIT: Bool = target.pointee.code._withUnsafeGuaranteedRef { code in
+                if code.jitEntry != nil { return true }
+                if !code.jitAttempted {
+                    // Each periodic `.loop` poll represents ~64 step charges; bump toward threshold so
+                    // hot loops OSR-compile promptly without adding any instructions to `runLoop`.
+                    let bumped = code.callCount > UInt32.max - 16 ? UInt32.max - 1 : code.callCount &+ 16
+                    code.callCount = bumped
+                    return bumped >= jitThreshold
+                }
+                return false
+            }
+            if shouldEnterJIT {
+                return runJITBridge(s, next, r, UnsafeMutableRawPointer(target), k, c, v, t)
+            }
+        }
+    #endif
     resume(s, next, target)
 }
 
@@ -2182,6 +2341,23 @@ private func enter(
     state.pointee.strict = code.strict
     state.pointee.frame = entered
     let (constants, readCaches, variables, first) = code.tables
+    #if arch(arm64) && os(macOS)
+        let jitThreshold = state.pointee.jitThreshold
+        if jitThreshold != .max {
+            if code.jitEntry != nil || code.bumpCallCount() == jitThreshold {
+                return runJITBridge(
+                    s,
+                    first,
+                    UnsafeMutableRawPointer(registers),
+                    UnsafeMutableRawPointer(entered),
+                    constants,
+                    readCaches,
+                    variables,
+                    t
+                )
+            }
+        }
+    #endif
     next(
         s,
         first,
@@ -2877,6 +3053,18 @@ extension Unmanaged<JSBytecode> {
 
     @_transparent
     fileprivate var words: UnsafePointer<Int32> { _withUnsafeGuaranteedRef { UnsafePointer($0.words) } }
+
+    @_transparent
+    fileprivate var jitEntry: UnsafeRawPointer? { _withUnsafeGuaranteedRef { $0.jitEntry } }
+
+    @_transparent
+    fileprivate func bumpCallCount() -> UInt32 {
+        _withUnsafeGuaranteedRef { code in
+            let next = code.callCount &+ 1
+            code.callCount = next
+            return next
+        }
+    }
 
     /// The constants, read caches and variables of the code, and its first instruction.
     @_transparent

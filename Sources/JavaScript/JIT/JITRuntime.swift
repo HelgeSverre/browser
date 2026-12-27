@@ -15,6 +15,7 @@ struct JSJITOffsets: Sendable {
         let frame: Int
         let maximumCallDepth: Int
         let failure: Int
+        let jitThreshold: Int
     }
 
     struct FrameOffsets: Sendable {
@@ -136,7 +137,8 @@ struct JSJITOffsets: Sendable {
             frameStack: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.frameStack)!,
             frame: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.frame)!,
             maximumCallDepth: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.maximumCallDepth)!,
-            failure: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.failure)!
+            failure: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.failure)!,
+            jitThreshold: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.jitThreshold)!
         )
 
         let frame = FrameOffsets(
@@ -468,6 +470,22 @@ typealias JSJITCompileIfHotFn =
         _ code: UnsafeMutableRawPointer
     ) -> UnsafeRawPointer?
 
+/// Entry signature of baseline-compiled ARM64 functions.
+///
+/// Jumps straight to `targetAddr` (either function entry or a mid-function bytecode boundary for
+/// resume / OSR) after saving callee-saved registers and loading the pinned JIT frame registers.
+/// Returns `true` if bytecode execution should continue at `(outFrame, outPC)`, or `false` if
+/// the entry frame returned or terminated with an unhandled error in `ExecutionState.failure`.
+typealias JSJITTrampoline =
+    @convention(c) (
+        _ state: UnsafeMutableRawPointer,
+        _ frame: UnsafeMutableRawPointer,
+        _ targetAddr: UnsafeRawPointer,
+        _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+        _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>,
+        _ runtime: UnsafeRawPointer
+    ) -> Bool
+
 /// C-ABI table of runtime helper callbacks exposed to compiled ARM64 code.
 struct JSJITRuntime: Sendable {
     var performOne: JSJITPerformOneFn
@@ -479,6 +497,13 @@ struct JSJITRuntime: Sendable {
         chargeSteps: jsJITChargeSteps,
         compileIfHot: jsJITCompileIfHot
     )
+
+    /// Stable heap-allocated pointer to `JSJITRuntime.shared` passed in `x5`/`x28` to compiled code.
+    nonisolated(unsafe) static let sharedPointer: UnsafeRawPointer = {
+        let pointer = UnsafeMutablePointer<JSJITRuntime>.allocate(capacity: 1)
+        pointer.initialize(to: shared)
+        return UnsafeRawPointer(pointer)
+    }()
 }
 
 private func jsJITPerformOne(
@@ -494,7 +519,7 @@ private func jsJITPerformOne(
     var target: JSFramePointer?
     var nextPC = pc
     do {
-        (target, nextPC) = try interpreter._withUnsafeGuaranteedRef { try $0.performOne(pc, frame) }
+        (target, nextPC) = try interpreter._withUnsafeGuaranteedRef { try $0.perform(pc, frame) }
     } catch {
         target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
         if let target { nextPC = target.pointee.instruction.unsafelyUnwrapped }
@@ -545,375 +570,4 @@ private func jsJITCompileIfHot(
     _ = rawState
     _ = rawCode
     return nil
-}
-
-extension JSInterpreter {
-    /// Carries out exactly one bytecode instruction at `pc` in `frame`.
-    /// Mirrors `Execute.swift`'s `fileprivate func perform(_:_:)` so Phase B1b requires zero edits
-    /// to `Execute.swift`. Returns `(nextFrame, nextPC)`, or `(nil, _)` when the entry frame exits.
-    func performOne(_ pc: UnsafePointer<Int32>, _ frame: JSFramePointer) throws -> (
-        JSFramePointer?, UnsafePointer<Int32>
-    ) {
-        let opcode = unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self)
-        var length = 0
-        switch opcode {
-        // MARK: Moves
-        case .loadConstant:
-            register(1, frame, pc).store(rightOperand(2, isNumber: true, frame, pc).pointee)
-            length = 3
-        case .loadUndefined:
-            register(1, frame, pc).store(.undefined)
-            length = 2
-        case .loadNull:
-            register(1, frame, pc).store(.null)
-            length = 2
-        case .loadTrue:
-            register(1, frame, pc).store(.boolean(true))
-            length = 2
-        case .loadFalse:
-            register(1, frame, pc).store(.boolean(false))
-            length = 2
-        case .move:
-            register(1, frame, pc).store(register(2, frame, pc).pointee)
-            length = 3
-        case .throwUninitialized, .throwConstantAssignment, .throwReferenceError:
-            try throwNameError(frame, pc)
-
-        // MARK: Operators
-        case .add, .subtract, .multiply, .divide, .remainder, .bitwiseAnd, .bitwiseOr, .bitwiseXor,
-            .leftShift,
-            .rightShift, .unsignedRightShift, .power, .instanceOf, .isIn, .addNumber, .subtractNumber,
-            .multiplyNumber, .divideNumber, .remainderNumber, .bitwiseAndNumber, .bitwiseOrNumber,
-            .bitwiseXorNumber, .leftShiftNumber, .rightShiftNumber, .unsignedRightShiftNumber, .looselyEqual,
-            .looselyNotEqual:
-            try applyBinary(frame, pc)
-            length = 4
-        case .negate, .bitwiseNot, .typeOf, .toNumber, .toNumeric:
-            try applyUnary(frame, pc)
-            length = 3
-        case .not:
-            register(1, frame, pc).store(.boolean(!JSInterpreter.toBoolean(register(2, frame, pc).pointee)))
-            length = 3
-        case .increment, .decrement:
-            try updateRegister(frame, pc)
-            length = 2
-        case .postIncrement, .postDecrement:
-            try updateRegister(frame, pc)
-            length = 3
-        case .less, .greater, .lessOrEqual, .greaterOrEqual:
-            register(1, frame, pc).store(.boolean(try compareValues(frame, pc)))
-            length = 4
-        case .strictlyEqual, .strictlyNotEqual:
-            let isEqual = JSInterpreter.isStrictlyEqual(
-                register(2, frame, pc).pointee,
-                register(3, frame, pc).pointee
-            )
-            register(1, frame, pc).store(.boolean(isEqual == (opcode == .strictlyEqual)))
-            length = 4
-
-        // MARK: Branches
-        case .jump: length = Int(pc[1])
-        case .jumpIfTrue, .jumpIfFalse:
-            let isTrue = JSInterpreter.toBoolean(register(1, frame, pc).pointee)
-            length = isTrue == (opcode == .jumpIfTrue) ? Int(pc[2]) : 3
-        case .jumpIfNullish, .jumpIfNotNullish:
-            let isNullish = JSInterpreter.isNullish(register(1, frame, pc).pointee)
-            length = isNullish == (opcode == .jumpIfNullish) ? Int(pc[2]) : 3
-        case .jumpIfLess, .jumpIfGreater, .jumpIfLessOrEqual, .jumpIfGreaterOrEqual, .jumpIfLessNumber,
-            .jumpIfGreaterNumber, .jumpIfLessOrEqualNumber, .jumpIfGreaterOrEqualNumber:
-            length = try compareValues(frame, pc) ? Int(pc[3]) : 4
-        case .jumpIfNotLess, .jumpIfNotGreater, .jumpIfNotLessOrEqual, .jumpIfNotGreaterOrEqual,
-            .jumpIfNotLessNumber, .jumpIfNotGreaterNumber, .jumpIfNotLessOrEqualNumber,
-            .jumpIfNotGreaterOrEqualNumber:
-            length = try compareValues(frame, pc) ? 4 : Int(pc[3])
-        case .jumpIfStrictlyEqual, .jumpIfStrictlyNotEqual:
-            let isEqual = JSInterpreter.isStrictlyEqual(
-                register(1, frame, pc).pointee,
-                register(2, frame, pc).pointee
-            )
-            length = isEqual == (opcode == .jumpIfStrictlyEqual) ? Int(pc[3]) : 4
-        case .jumpIfStrictlyEqualNumber, .jumpIfStrictlyNotEqualNumber:
-            let isEqual = JSInterpreter.isStrictlyEqual(
-                register(1, frame, pc).pointee,
-                rightOperand(2, isNumber: true, frame, pc).pointee
-            )
-            length = isEqual == (opcode == .jumpIfStrictlyEqualNumber) ? Int(pc[3]) : 4
-        case .jumpIfNotUndefined:
-            if case .undefined = register(1, frame, pc).pointee { length = 3 } else { length = Int(pc[2]) }
-        case .switchInteger, .switchNumber:
-            length = pc.switchDistance(
-                register(1, frame, pc),
-                UnsafePointer(bytecode(of: frame).jumpTables.start)
-            )
-        case .loop:
-            try chargeLoop(frame, pc)
-            length = Int(pc[1])
-
-        // MARK: Variables
-        case .getVariable:
-            try getVariable(frame, pc)
-            length = 3
-        case .getCallVariable:
-            try getCallVariable(frame, pc)
-            length = 4
-        case .typeOfVariable:
-            try typeOfVariable(frame, pc)
-            length = 3
-        case .setVariable:
-            try setVariable(frame, pc)
-            length = 3
-        case .resolveVariable:
-            try resolveVariable(frame, pc)
-            length = 3
-        case .resolveAndGetVariable:
-            try resolveAndGetVariable(frame, pc)
-            length = 4
-        case .setResolvedVariable:
-            try setResolvedVariable(frame, pc)
-            length = 4
-        case .initializeVariable:
-            try initializeVariable(frame, pc)
-            length = 3
-        case .incrementVariable, .postIncrementVariable, .decrementVariable, .postDecrementVariable:
-            try updateVariable(frame, pc)
-            length = 3
-        case .hoistFunction:
-            try hoistFunction(frame, pc)
-            length = 3
-        case .hoistGlobalFunction:
-            try hoistGlobalFunction(frame, pc)
-            length = 3
-        case .deleteVariable:
-            try deleteVariable(frame, pc)
-            length = 3
-        case .getOuterThis, .getOuterNewTarget, .importMeta:
-            try getOuterValue(frame, pc)
-            length = 2
-
-        // MARK: Environment records
-        case .pushScope:
-            try pushScope(frame, pc)
-            length = 2
-        case .pushWith:
-            try pushWith(frame, pc)
-            length = 2
-        case .popScope:
-            try popScope(frame)
-            length = 1
-        case .copyScope:
-            try copyScope(frame)
-            length = 1
-
-        // MARK: Members
-        case .getNamed:
-            try getNamed(frame, pc)
-            length = 5
-        case .getLength:
-            try getLength(frame, pc)
-            length = 5
-        case .setNamed:
-            try setNamed(frame, pc)
-            length = 5
-        case .getElement:
-            try getElement(frame, pc)
-            length = 4
-        case .setElement:
-            try setElement(frame, pc)
-            length = 4
-        case .getPrivate:
-            try getPrivate(frame, pc)
-            length = 4
-        case .setPrivate:
-            try setPrivate(frame, pc)
-            length = 4
-        case .hasPrivate:
-            try hasPrivate(frame, pc)
-            length = 4
-        case .beginClass:
-            try beginClass(frame, pc)
-            length = 4
-        case .classKey:
-            try classKey(frame, pc)
-            length = 4
-        case .finishClass:
-            try finishClass(frame, pc)
-            length = 5
-        case .setStrict:
-            strict = pc[1] != 0
-            length = 2
-        case .getSuperBase:
-            try getSuperBase(frame, pc)
-            length = 2
-        case .getSuperConstructor:
-            try getSuperConstructor(frame, pc)
-            length = 2
-        case .bindThis, .bindOuterThis:
-            try bindThis(frame, pc)
-            length = 2
-        case .checkThis:
-            try checkThis(frame, pc)
-            length = 1
-        case .getSuperNamed:
-            try getSuperNamed(frame, pc)
-            length = 6
-        case .getSuper, .setSuper:
-            try accessSuper(frame, pc)
-            length = 5
-        case .deleteMember:
-            try deleteMember(frame, pc)
-            length = 4
-        case .toPropertyKey:
-            try convertPropertyKey(frame, pc)
-            length = 4
-
-        // MARK: Literals
-        case .newArray:
-            try newArray(frame, pc)
-            length = 4
-        case .appendElements:
-            try appendElements(frame, pc)
-            length = 4
-        case .appendSpread:
-            try appendSpread(frame, pc)
-            length = 3
-        case .appendHoles:
-            try appendHoles(frame, pc)
-            length = 3
-        case .newObject:
-            try newObject(frame, pc)
-            length = 3
-        case .newObjectFromPlan:
-            try newObjectFromPlan(frame, pc)
-            length = 5
-        case .defineProperty:
-            try defineProperty(frame, pc)
-            length = 4
-        case .defineComputedProperty:
-            try defineProperty(frame, pc)
-            length = 5
-        case .newFunction:
-            newPooledFunction(frame, pc)
-            length = 3
-        case .newRegExp:
-            try newRegExp(frame, pc)
-            length = 3
-        case .appendSubstitution:
-            try appendSubstitution(frame, pc)
-            length = 4
-        case .templateObject:
-            try templateObject(frame, pc)
-            length = 3
-        case .dynamicImport:
-            try dynamicImport(frame, pc)
-            length = 4
-
-        // MARK: Calls
-        case .call:
-            let next = try call(frame, pc)
-            return (next, next.pointee.instruction.unsafelyUnwrapped)
-        case .callMethod:
-            let next = try callMethod(frame, pc)
-            return (next, next.pointee.instruction.unsafelyUnwrapped)
-        case .callNamed:
-            let next = try callNamed(frame, pc)
-            return (next, next.pointee.instruction.unsafelyUnwrapped)
-        case .callWithSpread:
-            let next = try callWithSpread(frame, pc)
-            return (next, next.pointee.instruction.unsafelyUnwrapped)
-        case .applyElements, .applyElementsTo:
-            let next = try applyElements(frame, pc)
-            return (next, next.pointee.instruction.unsafelyUnwrapped)
-        case .construct, .constructWithSpread, .superCall, .superCallWithSpread:
-            let next = try construct(frame, pc)
-            return (next, next.pointee.instruction.unsafelyUnwrapped)
-        case .matchPattern: length = try matchPattern(frame, pc) ? Int(pc[5]) : 6
-
-        // MARK: Iteration and patterns
-        case .getIterator:
-            try getIterator(frame, pc)
-            length = 3
-        case .iteratorNext, .iteratorValue:
-            let next = try iteratorNext(frame, pc)
-            return (next, next.pointee.instruction.unsafelyUnwrapped)
-        case .iteratorRest:
-            try iteratorRest(frame, pc)
-            length = 3
-        case .iteratorClose:
-            try iteratorClose(frame, pc)
-            length = 2
-        case .forInStart:
-            try forInStart(frame, pc)
-            length = 3
-        case .forInNext: length = try forInNext(frame, pc) ? 4 : Int(pc[3])
-        case .getAsyncIterator:
-            try getAsyncIterator(frame, pc)
-            length = 3
-        case .asyncNext:
-            try asyncNext(frame, pc)
-            length = 3
-        case .iteratorResult: length = try iteratorResult(frame, pc) ? 4 : Int(pc[3])
-        case .asyncClose: length = try asyncClose(frame, pc) ? 4 : Int(pc[3])
-        case .checkClosed:
-            try checkClosed(frame, pc)
-            length = 3
-        case .requireObject:
-            try requireObject(frame, pc)
-            length = 3
-        case .restObject:
-            try restObject(frame, pc)
-            length = 5
-
-        // MARK: Coroutines
-        case .createGenerator:
-            guard let caller = try createGenerator(frame, pc) else { return (nil, pc) }
-            return (caller, caller.pointee.instruction.unsafelyUnwrapped)
-        case .yield:
-            guard let target = yieldValue(frame, pc) else { return (nil, pc) }
-            return (target, target.pointee.instruction.unsafelyUnwrapped)
-        case .yieldStar:
-            guard let target = try yieldStar(frame, pc) else { return (nil, pc) }
-            return (target, target.pointee.instruction.unsafelyUnwrapped)
-        case .await:
-            guard let caller = try awaitValue(frame, pc) else { return (nil, pc) }
-            return (caller, caller.pointee.instruction.unsafelyUnwrapped)
-        case .returnAsync:
-            guard let caller = try returnFromAsync(frame, pc) else { return (nil, pc) }
-            return (caller, caller.pointee.instruction.unsafelyUnwrapped)
-        case .returnGenerator:
-            guard let target = returnFromGenerator(frame, pc) else { return (nil, pc) }
-            return (target, target.pointee.instruction.unsafelyUnwrapped)
-        case .yieldAsync:
-            guard let target = try yieldAsync(frame, pc) else { return (nil, pc) }
-            return (target, target.pointee.instruction.unsafelyUnwrapped)
-        case .delegate: length = try delegate(frame, pc) ? 5 : Int(pc[4])
-        case .returnAsyncGenerator:
-            try returnFromAsyncGenerator(frame, pc)
-            return (nil, pc)
-
-        // MARK: Completion
-        case .return:
-            guard let caller = try leave(frame, pc) else { return (nil, pc) }
-            return (caller, caller.pointee.instruction.unsafelyUnwrapped)
-        case .throw:
-            guard let handling = raise(frame, pc) else { return (nil, pc) }
-            return (handling, handling.pointee.instruction.unsafelyUnwrapped)
-        case .endFinally:
-            try endFinally(frame, pc)
-            length = 2
-        case .getDisposer:
-            try getDisposer(frame, pc)
-            length = 2
-        case .dispose:
-            try dispose(frame, pc)
-            length = 4
-        case .getAsyncDisposer:
-            try getAsyncDisposer(frame, pc)
-            length = 4
-        case .disposeNext: length = try disposeNext(frame, pc) ? 6 : Int(pc[5])
-        case .disposalFailed:
-            disposalFailed(frame, pc)
-            length = 3
-        }
-        return (frame, pc + length)
-    }
 }
