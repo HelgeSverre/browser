@@ -1174,6 +1174,30 @@ struct BytecodeExecutionTests {
                 const hasP = events.filter(e => e === 'has:p').length;
                 if (hasP !== 2) return 'hasP:' + hasP + ':' + events.join(',');
 
+                // Deleting a with-object property during Symbol.unscopables must not read outer scope
+                {
+                    let outerX = 100;
+                    const delObj = { outerX: 1 };
+                    Object.defineProperty(Object.prototype, Symbol.unscopables, {
+                        configurable: true,
+                        get() {
+                            delete delObj.outerX;
+                            delete Object.prototype[Symbol.unscopables];
+                            return undefined;
+                        },
+                    });
+                    try {
+                        with (delObj) {
+                            outerX += 5;
+                        }
+                    } finally {
+                        delete Object.prototype[Symbol.unscopables];
+                    }
+                    if (!Number.isNaN(delObj.outerX) || outerX !== 100) {
+                        return 'unscopableDel:' + delObj.outerX + ':' + outerX;
+                    }
+                }
+
                 // Unwinding via break, continue, return, and throw
                 let out = 0;
                 function testUnwind(mode) {

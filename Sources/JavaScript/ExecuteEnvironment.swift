@@ -231,7 +231,15 @@ extension JSInterpreter {
         }
         if case .number(0) = reference {
             let scope = frame.pointee.environment
-            if scope.isWith, case .found(let value) = fastWithReadOrParent(variable, in: scope) {
+            let packed = variable.cache.pointee.name
+            if scope.isWith, packed.length > 0, let objectRaw = scope.objectRaw,
+                let value = Unmanaged<JSObject>.fromOpaque(objectRaw)._withUnsafeGuaranteedRef({ object in
+                    guard isSimpleWithObject(object), object.shape.index(packed: packed) != nil else {
+                        return nil as JSValue?
+                    }
+                    return object.ownData(packed: packed)
+                })
+            {
                 return value
             }
         }
