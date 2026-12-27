@@ -306,6 +306,30 @@ public class JSObject: CustomStringConvertible {
     private final var slots: UnsafeMutablePointer<JSValue>?
     /// The length of an array and its dense prefix. Indexes past the prefix are stored properties.
     private(set) final var elements = JSDenseElements()
+
+    /// Runtime-probed byte offsets of hot `JSObject` stored fields for JIT code generation.
+    static func jitFieldOffsets() -> (
+        shapeID: Int,
+        slots: Int,
+        elements: Int,
+        flags: Int,
+        prototypeRef: Int
+    ) {
+        let probe = JSObject(prototype: nil)
+        let base = UnsafeRawPointer(Unmanaged.passUnretained(probe).toOpaque())
+        let shapeID = withUnsafeMutablePointer(to: &probe.shapeID) { UnsafeRawPointer($0) - base }
+        let slots = withUnsafeMutablePointer(to: &probe.slots) { UnsafeRawPointer($0) - base }
+        let elements = withUnsafeMutablePointer(to: &probe.elements) { UnsafeRawPointer($0) - base }
+        let flags = withUnsafeMutablePointer(to: &probe.flags) { UnsafeRawPointer($0) - base }
+        let prototypeRef = withUnsafeMutablePointer(to: &probe.prototypeRef) { UnsafeRawPointer($0) - base }
+        return (
+            shapeID: shapeID,
+            slots: slots,
+            elements: elements,
+            flags: flags,
+            prototypeRef: prototypeRef
+        )
+    }
     /// The position that a cycle pass gave this object. It says nothing about any other pass.
     final var graphPosition: Int32 = 0
     private(set) final var builtinSlots: BuiltinSlots? {

@@ -1,5 +1,6 @@
 import Commands
 import Foundation
+import JavaScript
 
 struct Options {
     let selected: [Benchmark]
@@ -13,6 +14,7 @@ struct Options {
     let profile: Int?
     let page: URL?
     let traceLayouts: Bool
+    let jitMode: JSJITMode?
 
     private static let page = Option<URL>(
         "page",
@@ -73,12 +75,19 @@ struct Options {
         "trace-layouts",
         help: "Count and summarize forced layouts triggered during --page runs."
     )
+    private static let noJIT = Flag("no-jit", help: "Disable baseline JavaScript JIT compilation.")
+    private static let jit = Option<JSJITMode>(
+        "jit",
+        valueName: "mode",
+        help: "Baseline JavaScript JIT mode: auto, off, or force."
+    ) { JSJITMode(rawValue: $0.lowercased()) }
 
     static let command = Command(
         "Benchmarks",
         summary: "Measure checked browser workloads. Use an optimized build for comparisons.",
         parameters: [
-            filter, page, traceLayouts, samples, warmups, output, baseline, chrome, profile, compare, list,
+            filter, page, traceLayouts, noJIT, jit, samples, warmups, output, baseline, chrome, profile,
+            compare, list,
         ]
     )
 
@@ -119,6 +128,9 @@ struct Options {
         {
             throw parsed.error("No selected workload has a Chrome equivalent.")
         }
+        guard !(parsed[noJIT] && parsed[jit] != nil) else {
+            throw parsed.error("--no-jit cannot be combined with --jit.")
+        }
         return Options(
             selected: selected,
             samples: parsed[samples] ?? 11,
@@ -130,7 +142,8 @@ struct Options {
             chrome: parsed[chrome],
             profile: profile,
             page: page,
-            traceLayouts: parsed[traceLayouts]
+            traceLayouts: parsed[traceLayouts],
+            jitMode: parsed[noJIT] ? .off : parsed[jit]
         )
     }
 }

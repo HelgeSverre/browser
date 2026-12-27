@@ -1,6 +1,7 @@
 import Commands
 import Foundation
 import Rendering
+import Web
 
 struct Options {
     var input: URL
@@ -12,6 +13,7 @@ struct Options {
     var classicScrollbars: Bool
     var metal: Bool
     var scripts: Bool
+    var jitMode: WebJITMode?
     var diagnostics: Bool
     var trace: Bool
     var scriptsToEvaluate: [String]
@@ -47,6 +49,12 @@ struct Options {
     )
     private static let metal = Flag("metal", help: "Render on the GPU.")
     private static let scripts = Flag("scripts", help: "Run the page's scripts.")
+    private static let noJIT = Flag("no-jit", help: "Disable baseline JavaScript JIT compilation.")
+    private static let jit = Option<WebJITMode>(
+        "jit",
+        valueName: "mode",
+        help: "Baseline JavaScript JIT mode: auto, off, or force."
+    ) { WebJITMode(rawValue: $0.lowercased()) }
     private static let diagnostics = Flag(
         "diagnostics",
         help: "Print fixed error categories without titles, font names or traces."
@@ -75,7 +83,8 @@ struct Options {
         "Snapshot",
         summary: "Render a page to a PNG without opening a window.",
         parameters: [
-            scale, fullPage, classicScrollbars, metal, scripts, diagnostics, trace, evaluate, wait, compare,
+            scale, fullPage, classicScrollbars, metal, scripts, noJIT, jit, diagnostics, trace, evaluate,
+            wait, compare,
             input, output, width, height,
         ],
         discussion: """
@@ -111,6 +120,9 @@ struct Options {
         } catch {
             throw parsed.error("A \(width) × \(height) viewport at scale \(scale) exceeds the render limits.")
         }
+        guard !(parsed[noJIT] && parsed[jit] != nil) else {
+            throw parsed.error("--no-jit cannot be combined with --jit.")
+        }
         let files = parsed[compare]?.map { URL(fileURLWithPath: $0) }
         return Options(
             input: URL(string: source).flatMap { $0.scheme == nil ? nil : $0 }
@@ -123,6 +135,7 @@ struct Options {
             classicScrollbars: parsed[classicScrollbars],
             metal: parsed[metal],
             scripts: parsed[scripts] || parsed[wait] != nil || !parsed.values(for: evaluate).isEmpty,
+            jitMode: parsed[noJIT] ? .off : parsed[jit],
             diagnostics: parsed[diagnostics],
             trace: parsed[trace],
             scriptsToEvaluate: parsed.values(for: evaluate),

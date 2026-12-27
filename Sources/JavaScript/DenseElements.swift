@@ -32,6 +32,38 @@ struct JSDenseElements: ~Copyable {
         storedLength = UInt32(truncatingIfNeeded: length)
     }
 
+    /// Verified byte offsets of `JSDenseElements` and its `Header` for JIT bounds checks and loads.
+    static var jitLayoutOffsets:
+        (
+            storage: Int,
+            storedLength: Int,
+            headerCount: Int,
+            headerVacant: Int,
+            headerCapacity: Int,
+            headerSizeClass: Int
+        )
+    {
+        var sample = JSDenseElements(holes: 0)
+        let (storage, storedLength) = withUnsafeMutablePointer(to: &sample) { basePtr -> (Int, Int) in
+            let base = UnsafeRawPointer(basePtr)
+            let storageOffset = withUnsafeMutablePointer(to: &basePtr.pointee.storage) {
+                UnsafeRawPointer($0) - base
+            }
+            let lengthOffset = withUnsafeMutablePointer(to: &basePtr.pointee.storedLength) {
+                UnsafeRawPointer($0) - base
+            }
+            return (storageOffset, lengthOffset)
+        }
+        return (
+            storage: storage,
+            storedLength: storedLength,
+            headerCount: MemoryLayout<Header>.offset(of: \.count)!,
+            headerVacant: MemoryLayout<Header>.offset(of: \.vacant)!,
+            headerCapacity: MemoryLayout<Header>.offset(of: \.capacity)!,
+            headerSizeClass: MemoryLayout<Header>.offset(of: \.sizeClass)!
+        )
+    }
+
     private init(storage: UnsafeMutablePointer<JSValue>?, length: UInt32) {
         self.storage = storage
         storedLength = length

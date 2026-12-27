@@ -47,6 +47,8 @@ enum Snapshot {
         write: @Sendable (String) -> Void,
         diagnose: @Sendable (String) -> Void
     ) async throws -> Int32 {
+        if let jitMode = options.jitMode { WebJITMode.setDefault(jitMode) }
+        defer { if options.jitMode != nil { WebJITMode.setDefault(nil) } }
         let viewport = CGSize(width: options.width, height: options.height)
         let scrollbarStyle: ScrollbarStyle = options.classicScrollbars ? .classic : .overlay
         let page = try await Page.load(

@@ -1,4 +1,5 @@
 import Foundation
+import JavaScript
 
 package enum Runner {
     static func workloads() -> [Benchmark] {
@@ -20,6 +21,8 @@ package enum Runner {
             print(try Report.read(files[1]).describe(relativeTo: baseline))
             return
         }
+        if let jitMode = options.jitMode { JSJITMode.setDefault(jitMode) }
+        defer { if options.jitMode != nil { JSJITMode.setDefault(nil) } }
         let baseline = try options.baseline.map(Report.read)
         var report = Report(
             environment: .current(),

@@ -54,6 +54,15 @@ class JSFunction: JSObject {
         super.init(prototype: prototype, kind: .function, shape: shape, flags: .callable)
     }
 
+    /// Runtime-probed byte offsets of hot `JSFunction` stored fields for JIT code generation.
+    static func jitFunctionFieldOffsets() -> (code: Int, closureRef: Int) {
+        let probe = JSNativeFunction(.released, length: 0, prototype: nil)
+        let base = UnsafeRawPointer(Unmanaged.passUnretained(probe).toOpaque())
+        let code = withUnsafeMutablePointer(to: &probe.code) { UnsafeRawPointer($0) - base }
+        let closureRef = withUnsafeMutablePointer(to: &probe.closureRef) { UnsafeRawPointer($0) - base }
+        return (code: code, closureRef: closureRef)
+    }
+
     final var node: JSFunctionNode? { nodeRef?.takeUnretainedValue() }
     final var closure: JSScope? { closureRef?.takeUnretainedValue() }
     @inline(__always)

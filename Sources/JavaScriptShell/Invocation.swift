@@ -1,4 +1,5 @@
 import Commands
+import JavaScript
 
 enum Invocation {
     enum Source {
@@ -10,8 +11,8 @@ enum Invocation {
     enum Mode { case evaluate, print, check }
 
     case help, version, completion
-    case tests(paths: [String], filter: String?)
-    case script(Source?, mode: Mode, arguments: [String], repl: Bool)
+    case tests(paths: [String], filter: String?, jitMode: JSJITMode?)
+    case script(Source?, mode: Mode, arguments: [String], repl: Bool, jitMode: JSJITMode?)
 
     private static let evaluate = Option<String>(
         "eval",
@@ -43,6 +44,12 @@ enum Invocation {
         help: "Write the zsh completion script."
     ) { $0 == "zsh" ? $0 : nil }
     private static let versionFlag = Flag("version", short: "v", help: "Show the Browser engine version.")
+    private static let noJIT = Flag("no-jit", help: "Disable baseline JIT compilation.")
+    private static let jit = Option<JSJITMode>(
+        "jit",
+        valueName: "mode",
+        help: "Baseline JIT mode: auto, off, or force."
+    ) { JSJITMode(rawValue: $0.lowercased()) }
     private static let file = Argument<String>(
         "file|-",
         required: false,
@@ -58,7 +65,8 @@ enum Invocation {
         "js",
         summary: "Run JavaScript with Browser’s Swift engine.",
         parameters: [
-            evaluate, printValue, check, interactive, test, filter, completions, versionFlag, file, arguments,
+            evaluate, printValue, check, interactive, test, filter, noJIT, jit, completions, versionFlag,
+            file, arguments,
         ],
         discussion: """
             With no source, js opens a terminal REPL or reads a script from a pipe.
@@ -85,11 +93,15 @@ enum Invocation {
         let rest = parsed[Self.arguments]
         let operands = (filename.map { [$0] } ?? []) + rest
         let repl = parsed[interactive]
+        guard !(parsed[noJIT] && parsed[jit] != nil) else {
+            throw parsed.error("--no-jit cannot be combined with --jit.")
+        }
+        let jitMode: JSJITMode? = parsed[noJIT] ? .off : parsed[jit]
         if parsed[test] {
             guard eval == nil, expression == nil, !parsed[check], !repl else {
                 throw parsed.error("--test cannot be combined with script execution options.")
             }
-            return .tests(paths: operands, filter: parsed[filter])
+            return .tests(paths: operands, filter: parsed[filter], jitMode: jitMode)
         }
         guard parsed[filter] == nil else { throw parsed.error("--filter requires --test.") }
         guard eval == nil || expression == nil else { throw parsed.error("Choose either --eval or --print.") }
@@ -98,15 +110,15 @@ enum Invocation {
         }
         let mode: Mode = parsed[check] ? .check : expression == nil ? .evaluate : .print
         if let source = eval ?? expression {
-            return .script(.inline(source), mode: mode, arguments: operands, repl: repl)
+            return .script(.inline(source), mode: mode, arguments: operands, repl: repl, jitMode: jitMode)
         }
         if let filename {
             let source: Source = filename == "-" ? .standardInput : .file(filename)
-            return .script(source, mode: mode, arguments: rest, repl: repl)
+            return .script(source, mode: mode, arguments: rest, repl: repl, jitMode: jitMode)
         }
         if repl || (terminal && mode != .check) {
-            return .script(nil, mode: .evaluate, arguments: [], repl: true)
+            return .script(nil, mode: .evaluate, arguments: [], repl: true, jitMode: jitMode)
         }
-        return .script(.standardInput, mode: mode, arguments: [], repl: false)
+        return .script(.standardInput, mode: mode, arguments: [], repl: false, jitMode: jitMode)
     }
 }
