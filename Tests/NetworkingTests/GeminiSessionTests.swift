@@ -120,9 +120,15 @@ struct GeminiSessionTests {
     }
 
     @Test func aBrokenConnectionLeavesAnIncompletePageButNoFile() async throws {
+        let breakDownload = AsyncStream<Void>.makeStream()
+        defer { breakDownload.continuation.finish() }
         try await withGeminiServer { data in
             let isFile = String(decoding: data, as: UTF8.self).contains("file")
-            return ServerReply("20 \(isFile ? "application/zip" : "text/plain")\r\nHalf", breaksOff: true)
+            return ServerReply(
+                "20 \(isFile ? "application/zip" : "text/plain")\r\nHalf",
+                breaksOff: true,
+                breakAfter: isFile ? breakDownload.stream : nil
+            )
         } run: { server in
             let session = BrowserSession()
             let page = try await session.navigate(to: server)
@@ -135,8 +141,18 @@ struct GeminiSessionTests {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
             defer { try? FileManager.default.removeItem(at: folder) }
             let file = server.appending(path: "file")
-            let download = try await session.navigate(to: file, downloadFolder: folder).download
-            for await _ in try #require(download).updates {}
+            let download = try #require(
+                try await session.navigate(to: file, downloadFolder: folder).download
+            )
+            var updates = download.updates.makeAsyncIterator()
+            #expect(await updates.next() == .receiving(bytes: 4, total: nil))
+            breakDownload.continuation.finish()
+            var last: Download.State?
+            while let state = await updates.next() { last = state }
+            guard case .failed = last else {
+                Issue.record("Expected the broken download to fail, got \(String(describing: last))")
+                return
+            }
             #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
         }
     }

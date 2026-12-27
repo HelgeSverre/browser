@@ -1,5 +1,6 @@
 import ConformanceSupport
 import Foundation
+import Synchronization
 import Testing
 
 @testable import Networking
@@ -54,6 +55,15 @@ struct FileServerSessionTests {
             #expect(entries.map(\.name) == [Data("inner".utf8), Data("notes.txt".utf8)])
             #expect(entries.map(\.kind) == [.directory, .file])
             #expect(entries.last?.size == 5)
+            let listing = try #require(FileListing(body: response.data))
+            let place = try #require(listing.place)
+            #expect(!place.isLocal)
+            #expect(place.isEncrypted == false)
+            #expect(place.isUnencryptedRemote)
+            #expect(place.offers.contains(.download))
+            #expect(place.offers.contains(.reportAccess) == isModern)
+            #expect(!listing.path.isEmpty)
+            #expect(listing.readAt > Date(timeIntervalSince1970: 0))
         }
     }
 
@@ -94,11 +104,245 @@ struct FileServerSessionTests {
             await #expect(throws: BrowserSessionError.policyRejected) {
                 try await session.navigate(to: #require(URL(string: "ftp://127.0.0.1:25/")))
             }
-            // The server's own words explain a missing file.
+            // The server's own words explain a missing file, distinct from permission refusal.
             let error = await #expect(throws: URLError.self) {
                 try await session.navigate(to: url(server, "missing"))
             }
+            #expect(error?.code == .fileDoesNotExist)
             #expect(error?.localizedDescription == "No such file")
+            #expect(FTPReply(code: 550, text: "No such file").error.code == .fileDoesNotExist)
+            #expect(
+                FTPReply(code: 550, text: "private: Permission denied").error.code == .noPermissionsToReadFile
+            )
+            #expect(
+                FTPReply(code: 553, text: "Access denied").error.code == .noPermissionsToReadFile
+            )
         }
+    }
+
+    @Test func openingThreeFoldersLogsInOnce() async throws {
+        let controller = FTPServerController(
+            loginDirectory: "/home/my \"dir\"",
+            extraFeatures: ["REST STREAM", "MFMT", "AVBL", "SITE CHMOD UTIME"],
+            availableSpace: 42_000_000
+        )
+        try await withFTPServer(files: Self.files, controller: controller) { server in
+            let session = BrowserSession()
+            _ = try await session.navigate(to: server)
+            _ = try await session.navigate(to: url(server, "docs/"))
+            _ = try await session.navigate(to: url(server, "docs/inner/"))
+            // Re-opening a relative folder after CWD proves PWD reset works.
+            let docs = try await session.navigate(to: url(server, "docs/"))
+            let entries = try #require(FileListing(body: docs.data)).entries
+            #expect(entries.map(\.name).contains(Data("notes.txt".utf8)))
+            #expect(controller.loginCount == 1)
+
+            let caps = try await session.fileServerCapabilities(for: server)
+            #expect(caps.listsFacts)
+            #expect(caps.supportsResume)
+            #expect(caps.supportsSetModifiedTime)
+            #expect(caps.supportsAvailableSpace)
+            #expect(caps.supportsChangePermissions)
+            #expect(try await session.fileServerAvailableSpace(for: server) == 42_000_000)
+            #expect(controller.loginCount == 1)
+        }
+    }
+
+    @Test func droppedIdleConnectionReconnectsOnNextRead() async throws {
+        let controller = FTPServerController()
+        try await withFTPServer(files: Self.files, controller: controller) { server in
+            let session = BrowserSession()
+            _ = try await session.navigate(to: server)
+            #expect(controller.loginCount == 1)
+            controller.dropAllConnections()
+            let docs = try await session.navigate(to: url(server, "docs/"))
+            let entries = try #require(FileListing(body: docs.data)).entries
+            #expect(entries.map(\.name).contains(Data("notes.txt".utf8)))
+            #expect(controller.loginCount == 2)
+        }
+    }
+
+    @Test func idleConnectionClosesAfterTimeout() async throws {
+        let controller = FTPServerController()
+        try await withFTPServer(files: Self.files, controller: controller) { server in
+            let pool = FileServerPool(idleTimeout: .milliseconds(80))
+            let address = try #require(FileServerAddress(server))
+            let login = ServerLogin(user: "anonymous", password: "anonymous@")
+            _ = try await pool.list(address, login: login)
+            #expect(await pool.openConnectionCount() == 1)
+            try await Task.sleep(for: .milliseconds(250))
+            #expect(await pool.openConnectionCount() == 0)
+        }
+    }
+
+    @Test func separateAccountsAndSessionsDoNotShareConnections() async throws {
+        let controller = FTPServerController()
+        try await withFTPServer(files: Self.files, controller: controller) { server in
+            let firstAccount = try #require(
+                FileServerAddress(server)?.url(with: ServerLogin(user: "alice", password: "one"))
+            )
+            let secondAccount = try #require(
+                FileServerAddress(server)?.url(with: ServerLogin(user: "bob", password: "two"))
+            )
+            let sessionA = BrowserSession()
+            let sessionB = BrowserSession()
+            _ = try await sessionA.navigate(to: firstAccount)
+            _ = try await sessionA.navigate(to: secondAccount)
+            #expect(controller.loginCount == 2)
+            #expect(await sessionA.fileServerPool.openConnectionCount() == 2)
+
+            _ = try await sessionB.navigate(to: firstAccount)
+            #expect(controller.loginCount == 3)
+            #expect(await sessionB.fileServerPool.openConnectionCount() == 1)
+        }
+    }
+
+    @Test func transferRunsConcurrentlyWithBrowsingOrWaitsAtLimit() async throws {
+        let controller = FTPServerController()
+        try await withFTPServer(files: Self.files, controller: controller) { server in
+            let session = BrowserSession()
+            _ = try await session.navigate(to: server)
+            #expect(controller.loginCount == 1)
+
+            controller.setHoldNextTransfer(true)
+            let fileURL = try url(server, "docs/notes.txt")
+            let transferTask = Task { try await session.navigate(to: fileURL) }
+            await controller.waitForHeldTransfer()
+
+            // Browsing completes while the file transfer is still held open on its second connection.
+            let browse = try await session.navigate(to: url(server, "docs/"))
+            #expect(browse.mimeType == FileListing.mediaType)
+            #expect(controller.loginCount == 2)
+
+            controller.releaseHeldTransfer()
+            #expect(try await transferTask.value.data == Data("Hello".utf8))
+        }
+
+        let limited = FTPServerController(maxConnections: 1)
+        try await withFTPServer(files: Self.files, controller: limited) { server in
+            let session = BrowserSession()
+            _ = try await session.navigate(to: server)
+            #expect(limited.loginCount == 1)
+            // With maxConnections == 1, the second login is rejected with 421 and waits for primary.
+            let file = try await session.navigate(to: url(server, "docs/notes.txt"))
+            #expect(file.data == Data("Hello".utf8))
+            #expect(limited.loginCount == 1)
+        }
+    }
+
+    @Test func mutatingCommandIsNeverRetriedAndCancelDoesNotCorrupt() async throws {
+        let controller = FTPServerController()
+        try await withFTPServer(files: Self.files, controller: controller) { server in
+            let pool = FileServerPool()
+            let address = try #require(FileServerAddress(server))
+            let login = ServerLogin(user: "anonymous", password: "anonymous@")
+            _ = try await pool.list(address, login: login)
+
+            controller.dropAfterReceiving("MKD")
+            await #expect(throws: URLError.self) {
+                try await pool.withWrite(for: address, login: login) { client in
+                    let ftp = try #require(client as? FTPClient)
+                    _ = try await ftp.sendCommand("MKD", Data("newdir".utf8))
+                }
+            }
+            #expect(controller.commands.count { $0.hasPrefix("MKD ") } == 1)
+
+            // Cancelling a running read discards that connection so the next command succeeds cleanly.
+            controller.setHoldNextTransfer(true)
+            let notesAddress = try #require(FileServerAddress(url(server, "docs/notes.txt")))
+            let cancelledTask = Task {
+                try await pool.withTransfer(for: notesAddress, login: login, kind: .read) { client in
+                    guard case .file = try await client.open(notesAddress.path) else { return Data() }
+                    var collected = Data()
+                    try await client.read { collected.append($0) }
+                    return collected
+                }
+            }
+            await controller.waitForHeldTransfer()
+            cancelledTask.cancel()
+            controller.releaseHeldTransfer()
+            _ = try? await cancelledTask.value
+
+            let after = try await pool.list(address, login: login)
+            #expect(after.listing.entries.map(\.name).contains(Data("docs".utf8)))
+        }
+    }
+
+    @Test func closeAllCancelsWaitersAndCanRetryPreventsDoubleDelivery() async throws {
+        let controller = FTPServerController()
+        try await withFTPServer(files: Self.files, controller: controller) { server in
+            let pool = FileServerPool()
+            let address = try #require(FileServerAddress(server))
+            let login = ServerLogin(user: "anonymous", password: "anonymous@")
+            _ = try await pool.list(address, login: login)
+
+            // When canRetry returns false after delivery started, a dropped read does not retry.
+            let attempts = Mutex(0)
+            controller.dropAfterReceiving("CWD")
+            await #expect(throws: URLError.self) {
+                try await pool.withRead(
+                    for: address,
+                    login: login,
+                    canRetry: { attempts.withLock { $0 == 0 } }
+                ) { client in
+                    attempts.withLock { $0 += 1 }
+                    _ = try await client.open(Data("docs/".utf8))
+                }
+            }
+            #expect(attempts.withLock { $0 } == 1)
+
+            // Queued waiters are resumed with CancellationError when closeAll() runs.
+            let notesAddress = try #require(FileServerAddress(url(server, "docs/notes.txt")))
+            controller.setHoldNextTransfer(true)
+            let holder = Task {
+                try await pool.withRead(for: notesAddress, login: login) { client in
+                    guard case .file = try await client.open(notesAddress.path) else { return Data() }
+                    var collected = Data()
+                    try await client.read { collected.append($0) }
+                    return collected
+                }
+            }
+            await controller.waitForHeldTransfer()
+            let waiter = Task {
+                try await pool.list(address, login: login)
+            }
+            // Wait until the waiter task has queued behind the held primary.
+            try await Task.sleep(for: .milliseconds(50))
+            await pool.closeAll()
+            controller.releaseHeldTransfer()
+            await #expect(throws: CancellationError.self) { _ = try await waiter.value }
+            _ = try? await holder.value
+            #expect(await pool.openConnectionCount() == 0)
+        }
+
+        // Concurrent initial browse + transfer on a 1-connection server both succeed.
+        let limited = FTPServerController(maxConnections: 1)
+        try await withFTPServer(files: Self.files, controller: limited) { server in
+            let session = BrowserSession()
+            async let folder = session.navigate(to: server)
+            async let file = session.navigate(to: url(server, "docs/notes.txt"))
+            let (folderResponse, fileResponse) = try await (folder, file)
+            #expect(folderResponse.mimeType == FileListing.mediaType)
+            #expect(fileResponse.data == Data("Hello".utf8))
+            #expect(limited.loginCount == 1)
+        }
+    }
+
+    @Test func capabilitiesAndPWDParsingHandleEdgeCases() {
+        let reply = FTPReply(code: 257, text: "\"/dir \"\"quoted\"\"/sub\" is current directory.")
+        #expect(reply.directoryPath == Data("/dir \"quoted\"/sub".utf8))
+        #expect(FTPReply(code: 250, text: "\"/dir\"").directoryPath == nil)
+        #expect(FTPReply(code: 257, text: "unquoted").directoryPath == nil)
+
+        let caps = FileServerCapabilities(
+            ftpFeaturesReply: "Features\n MLSTX\n RESTART\n MFMT\n SITE CHMOD UTIME\nEnd"
+        )
+        #expect(!caps.listsFacts)
+        #expect(!caps.supportsResume)
+        #expect(caps.supportsSetModifiedTime)
+        #expect(!caps.supportsAvailableSpace)
+        #expect(caps.supportsChangePermissions)
+        #expect(caps.hasFeature("mfmt"))
+        #expect(!caps.hasFeature("mlst"))
     }
 }

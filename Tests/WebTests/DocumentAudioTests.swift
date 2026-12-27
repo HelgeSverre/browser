@@ -81,16 +81,22 @@ import Testing
         page.observeAudio { playing, muted in
             states.withLock { $0.append("\(playing)/\(muted)") }
         }
+        let audioNode = try #require(page.document.descendants.first { $0.tag == "audio" })
+        #expect(audioNode.effectiveMediaPlaybackState == [.paused])
         try await pressKey(page, session)
         #expect(!page.isPlayingAudio)
+        #expect(audioNode.effectiveMediaPlaybackState == [.playing, .buffering])
         try await drainAudioTasks(page, session)
         #expect(page.title == "playing/started/")
         #expect(page.isAudible && output.playing)
+        #expect(audioNode.effectiveMediaPlaybackState == [.playing])
         page.toggleAudioMute()
         #expect(page.isPlayingAudio && page.isAudioMuted && !page.isAudible)
         #expect(output.playing && output.muted)
+        #expect(audioNode.effectiveMediaPlaybackState == [.playing])
         try await pressKey(page, session)
         #expect(!output.playing && !page.isPlayingAudio)
+        #expect(audioNode.effectiveMediaPlaybackState == [.paused])
         try await drainAudioTasks(page, session)
         try await pressKey(page, session)
         try await drainAudioTasks(page, session)
@@ -99,6 +105,7 @@ import Testing
         #expect(page.isAudible && !output.muted)
         output.finished?(true)
         try await drainAudioTasks(page, session)
+        #expect(audioNode.effectiveMediaPlaybackState == [.paused])
         #expect(page.title == "playing/started/pause/playing/started/pause/true")
         #expect(!page.isPlayingAudio && !output.playing)
         #expect(
@@ -253,8 +260,11 @@ import Testing
         page.toggleAudioMute()
         page.toggleAudioMute()
         #expect(output.muted && !page.isAudible)
+        let audioNode = try #require(page.document.descendants.first { $0.tag == "audio" })
+        #expect(audioNode.effectiveMediaPlaybackState == [.playing, .muted])
         try await pressKey(page, session)
         #expect(!output.muted && page.isAudible)
+        #expect(audioNode.effectiveMediaPlaybackState == [.playing])
         #expect(page.diagnostics.isEmpty)
     }
 

@@ -1,152 +1,52 @@
 import Foundation
 import simd
 
-/// Parses absolute or relative `oklab()` components and converts them to the
-/// engine's gamma-encoded sRGB color representation.
-func parseOKLab(_ body: String) -> SIMD4<Float>? {
-    if let relative = parseRelativeColor(body) {
-        return evaluateRelativeOKLab(relative)
-    }
-    guard let arguments = parseOKLabArguments(body),
-        let lightness = oklabUnitInterval(arguments.components[0]),
-        let a = oklabOpponent(arguments.components[1]),
-        let b = oklabOpponent(arguments.components[2])
-    else { return nil }
-
-    return oklabColor(lightness: lightness, a: a, b: b, alpha: arguments.alpha)
-}
-
-/// Parses absolute or relative `oklch()` components and converts polar chroma
-/// and hue to the rectangular OKLab components used by the conversion matrices.
-func parseOKLCH(_ body: String) -> SIMD4<Float>? {
-    if let relative = parseRelativeColor(body) {
-        return evaluateRelativeOKLCH(relative)
-    }
-    guard let arguments = parseOKLabArguments(body),
-        let lightness = oklabUnitInterval(arguments.components[0]),
-        let chroma = oklabChroma(arguments.components[1]),
-        let hue = oklabHue(arguments.components[2])
-    else { return nil }
-
-    let radians = hue * .pi / 180
-    return oklabColor(
-        lightness: lightness,
-        a: chroma * cos(radians),
-        b: chroma * sin(radians),
-        alpha: arguments.alpha
-    )
-}
-
-private func evaluateRelativeOKLab(_ parts: RelativeColorParts) -> SIMD4<Float>? {
-    let origin = parts.origin
-    let lab = oklab(from: SIMD3(Double(origin.x), Double(origin.y), Double(origin.z)))
-    let channels: [String: Double] = [
-        "l": lab.x,
-        "a": lab.y,
-        "b": lab.z,
-        "alpha": Double(origin.w),
-    ]
-    guard
-        let lightness = evaluateColorChannel(parts.channels[0], channels: channels, percentageReference: 1),
-        let a = evaluateColorChannel(parts.channels[1], channels: channels, percentageReference: 0.4),
-        let b = evaluateColorChannel(parts.channels[2], channels: channels, percentageReference: 0.4)
-    else { return nil }
-    let alpha: Double
-    if let alphaToken = parts.alpha {
-        guard let evaluated = evaluateColorChannel(alphaToken, channels: channels, percentageReference: 1)
+extension ColorParser {
+    /// Parses absolute or relative `oklab()` components and converts them to the
+    /// engine's gamma-encoded sRGB color representation.
+    func oklab(_ body: String) -> SIMD4<Float>? {
+        let arguments = ColorArguments(body, self) { origin in
+            let lab = CSS.oklab(from: origin)
+            return ["l": lab.x, "a": lab.y, "b": lab.z, "alpha": Double(origin.w)]
+        }
+        guard let arguments, !arguments.isLegacy,
+            let lightness = arguments.number(0, percentageReference: 1),
+            let a = arguments.number(1, percentageReference: 0.4),
+            let b = arguments.number(2, percentageReference: 0.4),
+            let alpha = arguments.alpha
         else { return nil }
-        alpha = min(1, max(0, evaluated))
-    } else {
-        alpha = Double(origin.w)
+        return oklabColor(lightness: min(1, max(0, lightness)), a: a, b: b, alpha: alpha)
     }
-    return oklabColor(lightness: min(1, max(0, lightness)), a: a, b: b, alpha: alpha)
-}
 
-private func evaluateRelativeOKLCH(_ parts: RelativeColorParts) -> SIMD4<Float>? {
-    let origin = parts.origin
-    let lab = oklab(from: SIMD3(Double(origin.x), Double(origin.y), Double(origin.z)))
-    let chroma0 = hypot(lab.y, lab.z)
-    var hue0 = chroma0 < 1e-7 ? 0 : atan2(lab.z, lab.y) * 180 / .pi
-    if hue0 < 0 { hue0 += 360 }
-    let channels: [String: Double] = [
-        "l": lab.x,
-        "c": chroma0,
-        "h": hue0,
-        "alpha": Double(origin.w),
-    ]
-    guard
-        let lightness = evaluateColorChannel(parts.channels[0], channels: channels, percentageReference: 1),
-        let chroma = evaluateColorChannel(parts.channels[1], channels: channels, percentageReference: 0.4),
-        let rawHue = evaluateColorChannel(
-            parts.channels[2],
-            channels: channels,
-            percentageReference: 0,
-            allowPercentages: false,
-            allowAngles: true
+    /// Parses absolute or relative `oklch()` components and converts polar chroma
+    /// and hue to the rectangular OKLab components used by the conversion matrices.
+    func oklch(_ body: String) -> SIMD4<Float>? {
+        let arguments = ColorArguments(body, self) { origin in
+            let lab = CSS.oklab(from: origin)
+            let chroma = hypot(lab.y, lab.z)
+            let hue = chroma < 1e-7 ? 0 : atan2(lab.z, lab.y) * 180 / .pi
+            return [
+                "l": lab.x, "c": chroma, "h": hue < 0 ? hue + 360 : hue, "alpha": Double(origin.w),
+            ]
+        }
+        guard let arguments, !arguments.isLegacy,
+            let lightness = arguments.number(0, percentageReference: 1),
+            let chroma = arguments.number(1, percentageReference: 0.4).map({ max(0, $0) }),
+            let hue = arguments.hue(2),
+            let alpha = arguments.alpha
+        else { return nil }
+        let radians = hue * .pi / 180
+        return oklabColor(
+            lightness: min(1, max(0, lightness)),
+            a: chroma * cos(radians),
+            b: chroma * sin(radians),
+            alpha: alpha
         )
-    else { return nil }
-    let alpha: Double
-    if let alphaToken = parts.alpha {
-        guard let evaluated = evaluateColorChannel(alphaToken, channels: channels, percentageReference: 1)
-        else { return nil }
-        alpha = min(1, max(0, evaluated))
-    } else {
-        alpha = Double(origin.w)
-    }
-    let clampedChroma = max(0, chroma)
-    let radians = rawHue * .pi / 180
-    return oklabColor(
-        lightness: min(1, max(0, lightness)),
-        a: clampedChroma * cos(radians),
-        b: clampedChroma * sin(radians),
-        alpha: alpha
-    )
-}
-
-private struct OKLabArguments {
-    let components: [String]
-    let alpha: Double
-}
-
-private func parseOKLabArguments(_ body: String) -> OKLabArguments? {
-    // CSS Color 4's OKLab functions use space-separated components. Commas
-    // are intentionally rejected because these functions have no legacy form.
-    guard !body.contains(",") else { return nil }
-    let tokens = splitModernColorArguments(body)
-
-    switch tokens.count {
-    case 3: return OKLabArguments(components: tokens, alpha: 1)
-    case 5 where tokens[3] == "/":
-        guard let alpha = oklabUnitInterval(tokens[4]) else { return nil }
-        return OKLabArguments(components: Array(tokens.prefix(3)), alpha: alpha)
-    default: return nil
     }
 }
 
-private func oklabUnitInterval(_ text: String) -> Double? {
-    guard let value = oklabComponent(text, percentageScale: 0.01) else { return nil }
-    return min(1, max(0, value))
-}
-
-private func oklabOpponent(_ text: String) -> Double? {
-    oklabComponent(text, percentageScale: 0.004)
-}
-
-private func oklabChroma(_ text: String) -> Double? {
-    guard let value = oklabComponent(text, percentageScale: 0.004) else { return nil }
-    return max(0, value)
-}
-
-private func oklabHue(_ text: String) -> Double? {
-    text == "none" ? 0 : cssAngle(text, allowingUnitless: true)
-}
-
-private func oklabComponent(_ text: String, percentageScale: Double) -> Double? {
-    if text == "none" { return 0 }
-    let isPercentage = text.hasSuffix("%")
-    let number = isPercentage ? text.dropLast() : text[...]
-    guard let value = cssNumber(String(number)) else { return nil }
-    return isPercentage ? value * percentageScale : value
+private func oklab(from color: SIMD4<Float>) -> SIMD3<Double> {
+    oklab(from: SIMD3(Double(color.x), Double(color.y), Double(color.z)))
 }
 
 private func oklabColor(lightness: Double, a: Double, b: Double, alpha: Double) -> SIMD4<Float> {
@@ -255,14 +155,18 @@ func clippedEncodedSRGB(_ linear: SIMD3<Double>) -> SIMD3<Double> {
     )
 }
 
-private func srgbTransfer(_ component: Double) -> Double {
-    if component <= 0.0031308 { return 12.92 * component }
-    return 1.055 * pow(component, 1 / 2.4) - 0.055
+func srgbTransfer(_ component: Double) -> Double {
+    let sign = component < 0 ? -1.0 : 1.0
+    let absValue = abs(component)
+    if absValue <= 0.0031308 { return sign * 12.92 * absValue }
+    return sign * (1.055 * pow(absValue, 1 / 2.4) - 0.055)
 }
 
-private func inverseSRGBTransfer(_ component: Double) -> Double {
-    if component <= 0.04045 { return component / 12.92 }
-    return pow((component + 0.055) / 1.055, 2.4)
+func inverseSRGBTransfer(_ component: Double) -> Double {
+    let sign = component < 0 ? -1.0 : 1.0
+    let absValue = abs(component)
+    if absValue <= 0.04045 { return sign * absValue / 12.92 }
+    return sign * pow((absValue + 0.055) / 1.055, 2.4)
 }
 
 private func clampSRGB(_ component: Double) -> Double {

@@ -64,7 +64,7 @@ final class ScriptAbortSignal: ScriptEventTarget {
         listeners = events.listeners.forSingleTarget()
     }
 
-    private static func make(
+    static func make(
         in context: JSContext,
         events: EventInterfaces,
         prototype: JSObject? = nil

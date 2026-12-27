@@ -266,6 +266,9 @@ extension JSInterpreter {
 
     /// `ArraySpeciesCreate`.
     func arraySpeciesCreate(_ original: JSObject, _ length: Double) throws -> JSObject {
+        if original.isUnmodifiedArray(arrayPrototype), arrayIntrinsics.speciesIsIntact {
+            return try arrayCreate(length)
+        }
         guard try isArray(.object(original)) else { return try arrayCreate(length) }
         var constructor = try get(original, "constructor")
         if case .object(let object) = constructor {
@@ -288,13 +291,16 @@ extension JSInterpreter {
 
     /// Creates the result of `Array.from` or `Array.of` with the receiver when it is a constructor.
     private func arrayFromConstructor(_ this: JSValue, length: Double?) throws -> JSObject {
+        if case .object(let constructor) = this, constructor === arrayIntrinsics.array {
+            return try arrayCreate(length ?? 0)
+        }
         guard case .object(let constructor) = this, JSInterpreter.isConstructor(constructor) else {
             return try arrayCreate(length ?? 0)
         }
         return try constructObject(constructor, length.map { [.number($0)] } ?? [])
     }
 
-    /// Both `from` methods validate the optional mapper before looking up the iterator.
+    /// The `from` methods validate the optional mapper before looking up the iterator.
     func arrayFromMapper(_ arguments: [JSValue], operation: String) throws -> (JSValue, Double) throws ->
         JSValue
     {
@@ -302,7 +308,9 @@ extension JSInterpreter {
         if case .undefined = mapper { return { value, _ in value } }
         _ = try requireCallable(mapper, operation)
         let thisArg = arguments.at(2)
-        return { value, index in try self.call(mapper, this: thisArg, [value, .number(index)]) }
+        return { value, index in
+            try self.callBack(mapper, this: thisArg, count: 2) { $0 == 0 ? value : .number(index) }
+        }
     }
 
     /// `IsConcatSpreadable`.
@@ -328,16 +336,10 @@ extension JSInterpreter {
         var index = 0.0
         while index < length {
             try step()
-            let key = arrayKey(index)
             defer { index += 1 }
-            guard try hasProperty(source, key) else { continue }
-            var element = try get(source, key)
+            guard var element = try elementIfPresent(of: source, at: index) else { continue }
             if let mapper {
-                element = try call(
-                    mapper.callback,
-                    this: mapper.this,
-                    [element, .number(index), .object(source)]
-                )
+                element = try callBack(mapper.callback, this: mapper.this, element, index, source)
             }
             if depth > 0, case .object(let inner) = element, try isArray(element) {
                 position = try flatten(
@@ -352,7 +354,7 @@ extension JSInterpreter {
                 guard position < JSInterpreter.maximumSafeInteger else {
                     throw JSError.type("the flattened array is too long")
                 }
-                try createDataProperty(target, arrayKey(position), element)
+                try createElement(position, of: target, element)
                 position += 1
             }
         }
@@ -362,11 +364,15 @@ extension JSInterpreter {
     /// Reads every element of an array-like into a list. Holes read as `undefined`.
     private func elements(of object: JSObject, length: Double, reversed: Bool = false) throws -> [JSValue] {
         guard length <= 4_294_967_295 else { throw JSError.range("invalid array length") }
+        if object.hasDenseElements(upTo: length), !reversed {
+            try step(count: Int(length))
+            return UnsafeBufferPointer(rebasing: object.elements.buffer[..<Int(length)]).copies
+        }
         var values: [JSValue] = []
         var index = 0.0
         while index < length {
             try step()
-            values.append(try get(object, arrayKey(reversed ? length - 1 - index : index)))
+            values.append(try element(of: object, at: reversed ? length - 1 - index : index))
             index += 1
         }
         return values
@@ -375,6 +381,7 @@ extension JSInterpreter {
     func installArrayAdditions(_ array: JSObject) {
         let arrayPrototype = arrayPrototype
         defineSpeciesGetter(on: array)
+        arrayIntrinsics.install(array, arrayPrototype, objectPrototype)
 
         method(array, "of", 0) { interpreter, this, arguments, _ in
             let result = try interpreter.arrayFromConstructor(this, length: Double(arguments.count))
@@ -391,16 +398,9 @@ extension JSInterpreter {
             if !JSInterpreter.isNullish(iteratorMethod) {
                 _ = try interpreter.requireCallable(iteratorMethod, "Array.from")
                 let result = try interpreter.arrayFromConstructor(this, length: nil)
-                let record = try interpreter.getIterator(items, method: iteratorMethod)
                 var index = 0.0
-                while let next = try interpreter.iteratorStep(record) {
-                    try interpreter.closingOnThrow(record) {
-                        try interpreter.createDataProperty(
-                            result,
-                            interpreter.arrayKey(index),
-                            try mapped(next, index)
-                        )
-                    }
+                try interpreter.forEachValue(of: items, method: iteratorMethod) { value in
+                    try interpreter.createElement(index, of: result, try mapped(value, index))
                     index += 1
                 }
                 try interpreter.setLength(result, index)
@@ -412,12 +412,8 @@ extension JSInterpreter {
             var index = 0.0
             while index < length {
                 try interpreter.step()
-                let key = interpreter.arrayKey(index)
-                try interpreter.createDataProperty(
-                    result,
-                    key,
-                    try mapped(try interpreter.get(source, key), index)
-                )
+                let value = try mapped(try interpreter.element(of: source, at: index), index)
+                try interpreter.createElement(index, of: result, value)
                 index += 1
             }
             try interpreter.setLength(result, length)
@@ -498,19 +494,22 @@ extension JSInterpreter {
             return .object(capability.promise)
         }
 
-        method(arrayPrototype, "at", 1) { interpreter, this, arguments, _ in
+        method(arrayPrototype, "at", 1, direct: JSArrayDirect.at) { interpreter, this, arguments, _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             let relative = try interpreter.toIntegerOrInfinity(arguments.at(0))
             let index = relative >= 0 ? relative : length + relative
             guard index >= 0, index < length else { return .undefined }
-            return try interpreter.get(object, interpreter.arrayKey(index))
+            return try interpreter.element(of: object, at: index)
         }
-        method(arrayPrototype, "fill", 1) { interpreter, this, arguments, _ in
+        method(arrayPrototype, "fill", 1, direct: JSArrayDirect.fill) { interpreter, this, arguments, _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             var index = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: 0)
             let end = try interpreter.relativeIndex(arguments.at(2), length: length, fallback: length)
+            if try interpreter.fillElements(of: object, from: index, to: end, with: arguments.at(0)) {
+                return .object(object)
+            }
             while index < end {
                 try interpreter.step()
                 try interpreter.setOrThrow(object, interpreter.arrayKey(index), arguments.at(0))
@@ -518,21 +517,28 @@ extension JSInterpreter {
             }
             return .object(object)
         }
-        method(arrayPrototype, "copyWithin", 2) { interpreter, this, arguments, _ in
+        method(arrayPrototype, "copyWithin", 2, direct: JSArrayDirect.copyWithin) {
+            interpreter,
+            this,
+            arguments,
+            _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             let target = try interpreter.relativeIndex(arguments.at(0), length: length, fallback: 0)
             let start = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: 0)
             let end = try interpreter.relativeIndex(arguments.at(2), length: length, fallback: length)
             var count = min(end - start, length - target)
+            if try interpreter.copyElements(within: object, from: start, to: target, count: count) {
+                return .object(object)
+            }
             // Overlapping ranges copy from the end, so no element is overwritten before it is read.
             let backward = start < target && target < start + count
             var (from, to) = backward ? (start + count - 1, target + count - 1) : (start, target)
             while count > 0 {
                 try interpreter.step()
-                let (source, destination) = (interpreter.arrayKey(from), interpreter.arrayKey(to))
-                if try interpreter.hasProperty(object, source) {
-                    try interpreter.setOrThrow(object, destination, try interpreter.get(object, source))
+                let destination = interpreter.arrayKey(to)
+                if let value = try interpreter.elementIfPresent(of: object, at: from) {
+                    try interpreter.setOrThrow(object, destination, value)
                 } else {
                     try interpreter.deleteOrThrow(object, destination)
                 }
@@ -542,7 +548,7 @@ extension JSInterpreter {
             }
             return .object(object)
         }
-        method(arrayPrototype, "flat", 0) { interpreter, this, arguments, _ in
+        method(arrayPrototype, "flat", 0, direct: JSArrayDirect.flat) { interpreter, this, arguments, _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             var depth = 1.0
@@ -576,11 +582,13 @@ extension JSInterpreter {
                 let callback = try interpreter.requireCallable(arguments.at(0), "Array.prototype.\(name)")
                 while index >= 0 {
                     try interpreter.step()
-                    let value = try interpreter.get(object, interpreter.arrayKey(index))
-                    let result = try interpreter.call(
+                    let value = try interpreter.element(of: object, at: index)
+                    let result = try interpreter.callBack(
                         callback,
                         this: arguments.at(1),
-                        [value, .number(index), .object(object)]
+                        value,
+                        index,
+                        object
                     )
                     if JSInterpreter.toBoolean(result) { return returnsIndex ? .number(index) : value }
                     index -= 1
@@ -610,12 +618,13 @@ extension JSInterpreter {
         }
 
         // The methods that return a changed copy and leave the receiver alone.
-        method(arrayPrototype, "toReversed", 0) { interpreter, this, _, _ in
+        method(arrayPrototype, "toReversed", 0, direct: JSArrayDirect.toReversed) { interpreter, this, _, _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
-            return .object(
-                interpreter.makeArray(try interpreter.elements(of: object, length: length, reversed: true))
-            )
+            var values = try interpreter.elements(of: object, length: length, reversed: true)
+            let copy = interpreter.makeArray()
+            copy.moveElements(from: &values)
+            return .object(copy)
         }
         method(arrayPrototype, "toSorted", 1) { interpreter, this, arguments, _ in
             let comparator = arguments.at(0)
@@ -625,12 +634,23 @@ extension JSInterpreter {
             }
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
-            let values = try interpreter.elements(of: object, length: length)
-            return .object(
-                interpreter.makeArray(try interpreter.sortedValues(values, comparator: comparator))
-            )
+            let sorted = interpreter.makeArray()
+            if object.hasDenseElements(upTo: length) {
+                try interpreter.step(count: Int(length))
+                sorted.appendElements(of: object, from: 0, count: Int(length))
+            } else {
+                var values = try interpreter.elements(of: object, length: length)
+                sorted.moveElements(from: &values)
+            }
+            // No script can reach the array yet.
+            try interpreter.sort(sorted.elements.mutableBuffer, comparator: comparator)
+            return .object(sorted)
         }
-        method(arrayPrototype, "toSpliced", 2) { interpreter, this, arguments, _ in
+        method(arrayPrototype, "toSpliced", 2, direct: JSArrayDirect.toSpliced) {
+            interpreter,
+            this,
+            arguments,
+            _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             let start = try interpreter.relativeIndex(arguments.at(0), length: length, fallback: 0)
@@ -650,19 +670,19 @@ extension JSInterpreter {
             var index = 0.0
             while index < start {
                 try interpreter.step()
-                values.append(try interpreter.get(object, interpreter.arrayKey(index)))
+                values.append(try interpreter.element(of: object, at: index))
                 index += 1
             }
             values += items
             index = start + skipCount
             while index < length {
                 try interpreter.step()
-                values.append(try interpreter.get(object, interpreter.arrayKey(index)))
+                values.append(try interpreter.element(of: object, at: index))
                 index += 1
             }
             return .object(interpreter.makeArray(values))
         }
-        method(arrayPrototype, "with", 2) { interpreter, this, arguments, _ in
+        method(arrayPrototype, "with", 2, direct: JSArrayDirect.with) { interpreter, this, arguments, _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             let relative = try interpreter.toIntegerOrInfinity(arguments.at(0))
@@ -675,7 +695,7 @@ extension JSInterpreter {
                 try interpreter.step()
                 values.append(
                     position == index
-                        ? arguments.at(1) : try interpreter.get(object, interpreter.arrayKey(position))
+                        ? arguments.at(1) : try interpreter.element(of: object, at: position)
                 )
                 position += 1
             }
@@ -695,73 +715,57 @@ extension JSInterpreter {
         )
     }
 
+    /// `GroupBy`: the values of an iterable in an array for each key that the callback returns, under the
+    /// keys that `key` makes of them.
+    private func groups(_ arguments: [JSValue], _ operation: String, key: (JSValue) throws -> JSValue) throws
+        -> JSCollection
+    {
+        let items = arguments.at(0)
+        if JSInterpreter.isNullish(items) { throw JSError.type("\(operation) requires an iterable") }
+        let callback = try requireCallable(arguments.at(1), operation)
+        let groups = JSCollection(isSet: false)
+        var index = 0.0
+        try forEachValue(of: items) { value in
+            let group = try key(
+                try callBack(callback, this: .undefined, count: 2) { $0 == 0 ? value : .number(index) }
+            )
+            if case .object(let values)? = groups.value(for: group) {
+                values.appendElement(value)
+            } else {
+                groups.set(group, .object(makeArray(count: 1) { _ in value }))
+            }
+            index += 1
+        }
+        return groups
+    }
+
     /// `Object.groupBy` and `Map.groupBy`.
     func installGrouping() {
-        func groups(
-            _ interpreter: JSInterpreter,
-            _ arguments: [JSValue],
-            _ operation: String,
-            key: (JSValue) throws -> JSValue
-        ) throws -> [(key: JSValue, values: [JSValue])] {
-            let items = arguments.at(0)
-            if JSInterpreter.isNullish(items) { throw JSError.type("\(operation) requires an iterable") }
-            let callback = try interpreter.requireCallable(arguments.at(1), operation)
-            let record = try interpreter.getIterator(items)
-            var result: [(key: JSValue, values: [JSValue])] = []
-            var positions: [JSCollectionKey: Int] = [:]
-            var index = 0.0
-            while let value = try interpreter.iteratorStep(record) {
-                let group = try interpreter.closingOnThrow(record) {
-                    try key(try interpreter.call(callback, this: .undefined, [value, .number(index)]))
-                }
-                let lookup = JSCollectionKey(group)
-                if let position = positions[lookup] {
-                    result[position].values.append(value)
-                } else {
-                    positions[lookup] = result.count
-                    result.append((group, [value]))
-                }
-                index += 1
-            }
-            return result
-        }
         if case .object(let object) = try? get(globalObject, "Object") {
             method(object, "groupBy", 2) { interpreter, _, arguments, _ in
-                let grouped = try groups(interpreter, arguments, "Object.groupBy") { value in
+                let groups = try interpreter.groups(arguments, "Object.groupBy") { value in
                     switch try interpreter.toPropertyKey(value) {
                     case .string(let name): return .string(name)
                     case .symbol(let symbol): return .symbol(symbol)
                     }
                 }
                 let result = interpreter.makeObject(prototype: nil)
-                for group in grouped {
-                    let key = try interpreter.toPropertyKey(group.key)
-                    try interpreter.createDataProperty(
-                        result,
-                        key,
-                        .object(interpreter.makeArray(group.values))
+                var position = 0
+                while let group = groups.next(&position) {
+                    result.defineOwn(
+                        try interpreter.toPropertyKey(groups.key(at: group).pointee),
+                        JSProperty(slot: .data(groups.value(at: group).pointee)),
+                        origin: .data
                     )
                 }
                 return .object(result)
             }
         }
-        if case .object(let map) = try? get(globalObject, "Map"),
-            case .object(let prototype) = try? get(map, "prototype"),
-            case .object(let setter) = try? get(prototype, "set")
-        {
+        if case .object(let map) = try? get(globalObject, "Map") {
             method(map, "groupBy", 2) { interpreter, _, arguments, _ in
-                let grouped = try groups(interpreter, arguments, "Map.groupBy") { value in
-                    if case .number(let number) = value, number == 0 { return .number(0) }
-                    return value
-                }
-                let result = try interpreter.constructObject(map, [])
-                for group in grouped {
-                    _ = try interpreter.call(
-                        .object(setter),
-                        this: .object(result),
-                        [group.key, .object(interpreter.makeArray(group.values))]
-                    )
-                }
+                let groups = try interpreter.groups(arguments, "Map.groupBy") { $0 }
+                let result = interpreter.makeObject(prototype: interpreter.mapPrototype)
+                result.collection = groups
                 return .object(result)
             }
         }

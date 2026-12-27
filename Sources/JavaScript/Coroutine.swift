@@ -1,0 +1,971 @@
+/// A function that has stopped in the middle of its code and can go on: the body of a generator, or an
+/// async function at an `await`.
+///
+/// While the function is stopped, this has everything that its frame had, and nothing else refers to the
+/// values. While it runs, the frame has them, and this is empty apart from the memory for the registers.
+/// Moving them is a copy of plain memory in both directions, so it counts no references.
+///
+/// The registers go back to the stack to run. All instructions then find them as they do in any other
+/// function, and the windows of calls follow them.
+final class JSCoroutine {
+    enum State: UInt8 {
+        /// The parameters have their values, and no statement has run.
+        case start
+        /// The function has stopped at a `yield`.
+        case yielded
+        /// The function waits for a promise. A job or a reaction of the promise holds the coroutine.
+        case awaiting
+        case running
+        /// An async generator has ended and settles what is left of its requests. A job or a reaction of a
+        /// promise holds the coroutine, or the code that settles them.
+        case draining
+        /// The function has returned or failed, or has ended without having run.
+        case completed
+    }
+
+    /// What a coroutine hands to the code that has resumed it.
+    enum Outcome: UInt8 {
+        /// The operand of a `yield`.
+        case value
+        /// The result object of the iterator that a `yield*` delegates to.
+        case result
+        /// What the function has returned.
+        case returned
+    }
+
+    fileprivate(set) var state = State.start
+    /// How the function goes on at a `yield*`.
+    fileprivate(set) var operation = JSIteratorOperation.next
+    /// `ExecutionState.strict` where the function has stopped.
+    fileprivate var strict = false
+    fileprivate let slotClass: UInt8
+    fileprivate var scopeDepth: Int32 = 0
+    /// The function in the first register keeps the code.
+    fileprivate let code: Unmanaged<JSBytecode>
+    fileprivate var instruction: UnsafePointer<Int32>
+    /// The innermost environment record. Holds a reference while `scopeDepth` is not zero.
+    fileprivate var scope: UnsafeMutableRawPointer
+    /// The registers of the function, from `JSBytecode.functionRegister` on. The first `count` have a value.
+    fileprivate let registers: UnsafeMutablePointer<JSValue>
+    fileprivate var count = 0
+    /// The errors that wait for the end of the `finally` blocks that the function is in.
+    fileprivate var pendingErrors: [JSInterpreter.PendingError] = []
+    /// What the call of an async function has returned.
+    fileprivate var promise: JSObject?
+    /// What an async generator still has to answer. Nil for any other function.
+    fileprivate let requests: JSGeneratorRequests?
+
+    fileprivate init(_ frame: JSFramePointer) {
+        code = frame.pointee.code
+        scope = frame.pointee.scope
+        instruction = frame.pointee.instruction.unsafelyUnwrapped
+        let capacity = code._withUnsafeGuaranteedRef { $0.registerCount } - JSBytecode.functionRegister
+        slotClass = JSSlotBuffer.sizeClass(for: capacity)
+        registers = JSSlotBuffer.allocate(slotClass)
+        requests = code._withUnsafeGuaranteedRef { $0.entry.isAsyncGenerator } ? JSGeneratorRequests() : nil
+    }
+
+    var isAsyncGenerator: Bool { requests != nil }
+
+    deinit {
+        if count > 0 { releaseContents() }
+        JSSlotBuffer.free(registers, slotClass)
+    }
+
+    /// Ends a function that is stopped.
+    fileprivate func complete() {
+        state = .completed
+        if count > 0 { releaseContents() }
+    }
+
+    /// Releases what a stopped function holds, without nesting for values that hold others.
+    private func releaseContents() {
+        let heap = JSThreadHeap.current
+        let held = count
+        count = 0
+        for index in 0..<held { heap.takeObject(from: &registers[index]) }
+        registers.deinitialize(count: held)
+        if scopeDepth > 0 {
+            scopeDepth = 0
+            heap.discard(Unmanaged<JSScope>.fromOpaque(scope))
+        }
+        pendingErrors = []
+        heap.drain()
+    }
+}
+
+extension JSCoroutine: JSReferenceHolder {
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        for index in 0..<count { graph.visit(registers[index]) }
+        if scopeDepth > 0 { graph.visit(JSScope.record(of: scope)) }
+        graph.visit(promise)
+        requests?.visitReferences(&graph)
+    }
+}
+
+/// The calls of `next`, `return` and `throw` that an async generator has not answered yet, the oldest one
+/// first. While the generator runs, that is the one it runs for.
+final class JSGeneratorRequests {
+    struct Request {
+        let operation: JSIteratorOperation
+        let value: JSValue
+        let promise: JSObject
+    }
+
+    private var requests: [Request?] = []
+    private var head = 0
+
+    var first: Request? { head < requests.count ? requests[head] : nil }
+    var count: Int { requests.count - head }
+
+    func append(_ request: Request) { requests.append(request) }
+
+    func removeFirst() -> Request? {
+        guard let request = first else { return nil }
+        requests[head] = nil
+        head += 1
+        // The places in front of the head are given up when they are as many as those behind it.
+        if head * 2 >= requests.count {
+            requests.removeFirst(head)
+            head = 0
+        }
+        return request
+    }
+
+    func removeAll() {
+        requests = []
+        head = 0
+    }
+
+    fileprivate func visitReferences(_ graph: inout JSReferenceGraph) {
+        requests.claimStorage()
+        for case let request? in requests {
+            graph.visit(request.value)
+            graph.visit(request.promise)
+        }
+    }
+}
+
+extension JSFrame.Flags {
+    /// The frame belongs to a coroutine, which it holds.
+    static let isCoroutine = JSFrame.Flags(rawValue: 32)
+    /// A `return` that has reached a `yield*` has resumed the generator. When it returns, so does the
+    /// generator that delegates to it.
+    static let isReturning = JSFrame.Flags(rawValue: 64)
+}
+
+extension JSInterpreter {
+    // MARK: Stopping
+
+    /// Moves everything that a frame has to a coroutine and ends the frame. The function goes on at `pc`.
+    /// Its registers from `live` on are temporaries that nothing reads again.
+    ///
+    /// The frame gives up its reference to the coroutine, so the caller of this has to keep it.
+    @inline(__always)
+    /// Saves a frame into `coroutine` and pops it. Returns the coroutine reference that the frame owned
+    /// so the caller can release it after leaving any `_withUnsafeGuaranteedRef` scope.
+    private func suspend(
+        _ frame: JSFramePointer,
+        to coroutine: JSCoroutine,
+        _ state: JSCoroutine.State,
+        live: Int,
+        at pc: UnsafePointer<Int32>
+    ) -> Unmanaged<JSCoroutine>? {
+        let start = frame.pointee.registers + JSBytecode.functionRegister
+        let count = live - JSBytecode.functionRegister
+        let end = frame.pointee.registers + coroutine.code._withUnsafeGuaranteedRef { $0.registerCount }
+        var register = start + count
+        while register < end {
+            if !register.isPlain { register.clear() }
+            register += 1
+        }
+        UnsafeMutableRawPointer(coroutine.registers).copyMemory(
+            from: start,
+            byteCount: count &* MemoryLayout<JSValue>.stride
+        )
+        // The function was entered with the registers of its caller, which stay in use.
+        let top = frame.pointee.callerTop.unsafelyUnwrapped
+        register = start
+        while register < top, register < start + count {
+            register.setUndefined()
+            register += 1
+        }
+        coroutine.count = count
+        coroutine.instruction = pc
+        coroutine.scope = frame.pointee.scope
+        coroutine.scopeDepth = frame.pointee.scopeDepth
+        let execution = executionState
+        coroutine.strict = execution.pointee.strict
+        if frame.pointee.scopeDepth > 0, !frame.pointee.environment.registeredInRealm {
+            registerScope(frame.pointee.environment)
+        }
+        if !pendingErrors.isEmpty { takePendingErrors(of: frame, coroutine) }
+        coroutine.state = state
+        let owned: Unmanaged<JSCoroutine>?
+        if frame.pointee.flags.contains(.isCoroutine) {
+            frame.pointee.flags = JSFrame.Flags(
+                rawValue: frame.pointee.flags.rawValue & ~JSFrame.Flags.isCoroutine.rawValue
+            )
+            owned = frame.pointee.coroutine
+        } else {
+            owned = nil
+        }
+        execution.pointee.frameStack.top = top
+        execution.pointee.callDepth = execution.pointee.callDepth &- 1
+        execution.pointee.strict = frame.pointee.callerIsStrict
+        execution.pointee.frame = frame.pointee.caller
+        execution.pointee.frameStack.pop(frame)
+        return owned
+    }
+
+    @inline(never)
+    private func takePendingErrors(of frame: JSFramePointer, _ coroutine: JSCoroutine) {
+        while let last = pendingErrors.last, last.frame >= frame {
+            if last.frame == frame { coroutine.pendingErrors.insert(last, at: 0) }
+            pendingErrors.removeLast()
+        }
+    }
+
+    @inline(never)
+    private func restorePendingErrors(of frame: JSFramePointer, _ coroutine: JSCoroutine) {
+        while let last = pendingErrors.last, last.frame >= frame { pendingErrors.removeLast() }
+        for error in coroutine.pendingErrors { pendingErrors.append(error.moved(to: frame)) }
+        coroutine.pendingErrors = []
+    }
+
+    /// Ends the coroutine of a frame that ends.
+    @inline(__always)
+    func completeCoroutine(of frame: JSFramePointer) {
+        guard frame.pointee.flags.contains(.isCoroutine) else { return }
+        frame.pointee.flags = JSFrame.Flags(
+            rawValue: frame.pointee.flags.rawValue & ~JSFrame.Flags.isCoroutine.rawValue
+        )
+        frame.pointee.coroutine._withUnsafeGuaranteedRef {
+            if $0.state != .draining { $0.state = .completed }
+        }
+        frame.pointee.coroutine.release()
+    }
+
+    // MARK: Going on
+
+    /// Makes a stopped function the innermost one. It goes on with `value`: after a `yield` for `next`, at
+    /// the way out behind it for `return`, and at the `yield` itself for `throw`, where the caller has to
+    /// raise the value. A `yield*` always runs again, with the operation.
+    @inline(__always)
+    private func enter(
+        _ coroutine: JSCoroutine,
+        _ operation: JSIteratorOperation,
+        _ value: JSValue,
+        result: UnsafeMutablePointer<JSValue>,
+        flags: JSFrame.Flags
+    ) throws -> JSFramePointer {
+        let state = executionState
+        let depth = state.pointee.callDepth
+        guard depth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
+        let start = state.pointee.frameStack.top
+        let registers = start - JSBytecode.functionRegister
+        let registerCount = coroutine.code._withUnsafeGuaranteedRef { $0.registerCount }
+        let end = registers + registerCount
+        try state.pointee.frameStack.reach(end)
+        let frame = try state.pointee.frameStack.push()
+        UnsafeMutableRawPointer(start).copyMemory(
+            from: coroutine.registers,
+            byteCount: coroutine.count &* MemoryLayout<JSValue>.stride
+        )
+        var register = start + coroutine.count
+        while register < end {
+            register.setUndefined()
+            register += 1
+        }
+        coroutine.count = 0
+        state.pointee.frameStack.top = end
+        frame.start(
+            coroutine.code,
+            at: coroutine.instruction,
+            registers: registers,
+            scope: coroutine.scope,
+            flags: flags.union(.isCoroutine),
+            callerIsStrict: state.pointee.strict,
+            callerTop: start,
+            result: result,
+            caller: state.pointee.frame,
+            sourceDepth: state.pointee.sourceDepth
+        )
+        frame.pointee.scopeDepth = coroutine.scopeDepth
+        coroutine.scopeDepth = 0
+        frame.pointee.coroutine = .passRetained(coroutine)
+        state.pointee.callDepth = depth &+ 1
+        state.pointee.strict = coroutine.strict
+        state.pointee.frame = frame
+        if !coroutine.pendingErrors.isEmpty { restorePendingErrors(of: frame, coroutine) }
+        let isStarted = coroutine.state != .start
+        coroutine.state = .running
+        guard isStarted else { return frame }
+        let pc = coroutine.instruction
+        // The register had the value that has left the function, so it holds none.
+        self.register(1, frame, pc).store(value)
+        let opcode = UInt8(truncatingIfNeeded: pc.pointee)
+        if opcode == JSOpcode.yieldStar.rawValue {
+            coroutine.operation = operation
+        } else if operation != .throw {
+            let length = opcode == JSOpcode.await.rawValue ? JSBytecode.awaitLength : Int(pc[3])
+            frame.pointee.instruction = pc + (operation == .next ? length : JSBytecode.yieldLength)
+        }
+        return frame
+    }
+
+    /// The generator that `next` of an iteration resumes, if that is all it does.
+    @inline(__always)
+    func resumable(_ iterator: JSObject, _ next: UnsafeMutablePointer<JSValue>) -> JSCoroutine? {
+        guard next.isObject else { return nil }
+        return next.knownObject._withUnsafeGuaranteedRef { resumable(iterator, $0) }
+    }
+
+    /// The same for the two registers of an iteration.
+    @inline(__always)
+    func resumable(_ iteration: UnsafeMutablePointer<JSValue>) -> JSCoroutine? {
+        guard iteration.isObject, (iteration + 1).isObject else { return nil }
+        return iteration.knownObject._withUnsafeGuaranteedRef { resumable($0, iteration + 1) }
+    }
+
+    @inline(__always)
+    func resumable(_ iterator: JSObject, _ next: JSObject) -> JSCoroutine? {
+        guard next.asFunction?.forwarding == .resume, case .coroutine(let coroutine) = iterator.builtinSlots,
+            iterator.realm === realm, coroutine.state == .start || coroutine.state == .yielded,
+            !coroutine.isAsyncGenerator
+        else { return nil }
+        return coroutine
+    }
+
+    /// Resumes a generator for the instruction that runs, which gets what the generator hands over
+    /// when `deliver` reaches it.
+    @inline(never)
+    func enter(
+        _ coroutine: JSCoroutine,
+        _ value: JSValue,
+        result: UnsafeMutablePointer<JSValue>
+    ) throws -> JSFramePointer {
+        try enter(coroutine, .next, value, result: result, flags: .none)
+    }
+
+    /// Resumes a generator from other code and returns what it hands over.
+    func resume(_ coroutine: JSCoroutine, _ operation: JSIteratorOperation, _ value: JSValue) throws -> (
+        value: JSValue, outcome: JSCoroutine.Outcome
+    ) {
+        if coroutine.state == .start, operation != .next { coroutine.complete() }
+        switch coroutine.state {
+        case .running: throw JSError.type("generator is already running")
+        case .completed, .draining:
+            if operation == .throw { throw JSThrow(value: value) }
+            return (operation == .return ? value : .undefined, .returned)
+        case .start, .yielded, .awaiting: break
+        }
+        return (try run(coroutine, operation, value), deliveredOutcome)
+    }
+
+    /// Goes on with an async function after its `await`, in a job of its own.
+    func settle(_ coroutine: JSCoroutine, _ operation: JSIteratorOperation, _ value: JSValue) throws {
+        if let requests = coroutine.requests {
+            return try settle(coroutine, requests, operation, value)
+        }
+        guard coroutine.state == .awaiting else { return }
+        do {
+            _ = try run(coroutine, operation, value)
+        } catch {
+            // If entering the frame threw before running, settle the promise instead of wedging it.
+            if coroutine.state == .awaiting {
+                coroutine.state = .completed
+                if let promise = coroutine.promise {
+                    if let reason = catchValue(for: error) {
+                        try rejectPromise(promise, reason: reason)
+                        return
+                    }
+                }
+            }
+            throw error
+        }
+    }
+
+    private func run(
+        _ coroutine: JSCoroutine,
+        _ operation: JSIteratorOperation,
+        _ value: JSValue
+    ) throws -> JSValue {
+        try checkStack()
+        let slot = try executionState.pointee.frameStack.reserve(1)
+        // The function has stopped or ended when an error arrives here, and has left plain values.
+        defer { executionState.pointee.frameStack.release(slot, count: 1) }
+        let frame = try enter(coroutine, operation, value, result: slot, flags: .isEntry)
+        if operation == .throw, coroutine.operation == .next {
+            if executionState.pointee.hasUnwinding { endUnwinding() }
+            if let target = raise(value) {
+                try execute(target)
+            } else if let failure = executionState.pointee.failure {
+                executionState.pointee.failure = nil
+                throw failure
+            }
+        } else {
+            try execute(frame)
+        }
+        return slot.take()
+    }
+
+    /// The `next` method of a generator that is its own iterator, or nil if finding it could run a script.
+    func plainNext(of generator: JSObject) -> JSValue? {
+        guard generator.coroutine != nil, let iteratorIdentity else { return nil }
+        let state = executionState
+        let isKnown =
+            generator.shapeID == state.pointee.plainGenerator.receiver
+            && withUnsafeBytes(of: state.pointee.plainGenerator.hops) { hops in
+                generator.end(
+                    of: hops.baseAddress.unsafelyUnwrapped.assumingMemoryBound(to: UInt32.self),
+                    depth: 3
+                )
+            } != nil && generator.prototype?.prototype === generatorPrototypeObject
+            && generatorPrototypeObject.prototype === iteratorPrototype
+        guard isKnown || rememberPlainGenerator(generator),
+            case .object(let method)? = data(
+                of: iteratorPrototype,
+                .symbol(symbols.iterator),
+                &state.pointee.generatorIterator
+            ), method === iteratorIdentity
+        else { return nil }
+        return data(of: generatorPrototypeObject, .string("next"), &state.pointee.generatorNext)
+    }
+
+    @inline(never)
+    private func rememberPlainGenerator(_ generator: JSObject) -> Bool {
+        func hasNone(_ object: JSObject, before parent: JSObject) -> Bool {
+            !object.isProxy && object.prototype === parent && object.ownProperty(.string("next")) == nil
+                && object.ownProperty(.symbol(symbols.iterator)) == nil
+        }
+        guard let own = generator.prototype, hasNone(generator, before: own),
+            hasNone(own, before: generatorPrototypeObject), !generatorPrototypeObject.isProxy,
+            generatorPrototypeObject.prototype === iteratorPrototype,
+            generatorPrototypeObject.ownProperty(.symbol(symbols.iterator)) == nil
+        else { return false }
+        if let receiver = generator.observedShapeID(absence: true),
+            let hops = observedHops(of: generator, depth: 3, endLacksName: true)
+        {
+            executionState.pointee.plainGenerator = (receiver, hops)
+        }
+        return true
+    }
+
+    // MARK: Handing over
+
+    /// Hands a value to the code that has resumed the function that has just been left. Returns the frame to
+    /// go on in, or nil if other code has resumed it.
+    private func deliver(
+        _ value: JSValue,
+        _ outcome: JSCoroutine.Outcome,
+        to result: UnsafeMutablePointer<JSValue>,
+        isEntry: Bool,
+        isReturning: Bool = false
+    ) -> JSFramePointer? {
+        var result = result
+        var isEntry = isEntry
+        while !isEntry, let caller = executionState.pointee.frame {
+            let pc = caller.pointee.instruction.unsafelyUnwrapped
+            switch unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self) {
+            case .iteratorNext, .iteratorValue:
+                do { try deliver(value, outcome, toIteration: caller, pc, result) } catch {
+                    return recover(from: error, caller, pc)
+                }
+                return caller
+            case .yieldStar where outcome == .returned:
+                result.store(value)
+                caller.pointee.instruction = pc + (isReturning ? JSBytecode.yieldStarLength : Int(pc[4]))
+                return caller
+            case .yieldStar:
+                // What a generator yields to a delegation leaves the outer generator the same way.
+                result = caller.pointee.result
+                isEntry = caller.pointee.flags.contains(.isEntry)
+                let outer = caller.pointee.coroutine
+                let released = outer._withUnsafeGuaranteedRef {
+                    suspend(caller, to: $0, .yielded, live: Int(pc[3]), at: pc)
+                }
+                released?.release()
+            default:
+                result.store(
+                    outcome == .result ? value : iteratorResult(value, done: outcome == .returned)
+                )
+                caller.pointee.instruction = pc + JSBytecode.callLength
+                return caller
+            }
+        }
+        deliveredOutcome = outcome
+        result.store(value)
+        return nil
+    }
+
+    private func deliver(
+        _ value: JSValue,
+        _ outcome: JSCoroutine.Outcome,
+        toIteration frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>,
+        _ result: UnsafeMutablePointer<JSValue>
+    ) throws {
+        let isLoop = UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.iteratorNext.rawValue
+        var item: JSValue? = outcome == .returned ? nil : value
+        if outcome == .result {
+            do { item = try iteratorStepValue(value) } catch {
+                endIteration(of: frame)
+                throw error
+            }
+        }
+        if let item {
+            result.store(item)
+            frame.pointee.instruction = pc + (isLoop ? 4 : 3)
+        } else {
+            endIteration(of: frame)
+            if !isLoop { result.store(.undefined) }
+            frame.pointee.instruction = pc + (isLoop ? Int(pc[3]) : 3)
+        }
+    }
+
+    /// Marks the iteration of the instruction that a function runs as ended, so that nothing closes it.
+    @inline(never)
+    func endIteration(of frame: JSFramePointer) {
+        guard let pc = frame.pointee.instruction else { return }
+        switch unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self) {
+        case .iteratorNext, .iteratorValue: register(2, frame, pc).store(.undefined)
+        default: break
+        }
+    }
+
+    // MARK: Instructions
+
+    // Each of these returns the frame to go on in, or nil if the function that `execute` has started
+    // has been left.
+
+    /// Stops a generator function that has its parameters and returns the generator to its caller.
+    @inline(never)
+    func createGenerator(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer? {
+        _ = begin(frame, pc)
+        let window = frame.pointee.registers + JSBytecode.functionRegister
+        guard case .object(let function) = window.pointee else { return frame }
+        let known = data(of: function, .string("prototype"), &executionState.pointee.generatorPrototype)
+        let iterator: JSObject
+        if case .object(let prototype)? = known {
+            iterator = makeObject(prototype: prototype)
+        } else {
+            let isAsync = bytecode(of: frame).entry.isAsyncGenerator
+            iterator = makeObject(
+                prototype: try prototype(forNew: function, default: generatorPrototype(isAsync: isAsync))
+            )
+        }
+        let coroutine = JSCoroutine(frame)
+        let result = frame.pointee.result
+        let isEntry = frame.pointee.flags.contains(.isEntry)
+        _ = suspend(frame, to: coroutine, .start, live: Int(pc[1]), at: pc + JSBytecode.createGeneratorLength)
+        iterator.coroutine = coroutine
+        return returned(iterator, to: result, isEntry: isEntry)
+    }
+
+    /// Hands the object that a function makes for its caller to it, whose frame is the innermost one again.
+    private func returned(
+        _ object: JSObject,
+        to result: UnsafeMutablePointer<JSValue>,
+        isEntry: Bool
+    ) -> JSFramePointer? {
+        result.store(.object(object))
+        guard !isEntry, let caller = executionState.pointee.frame else { return nil }
+        caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + JSBytecode.callLength
+        return caller
+    }
+
+    @inline(never)
+    func yieldValue(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) -> JSFramePointer? {
+        _ = begin(frame, pc)
+        let slot = register(1, frame, pc)
+        let result = frame.pointee.result
+        let isEntry = frame.pointee.flags.contains(.isEntry)
+        if !isEntry, let caller = frame.pointee.caller, let next = caller.pointee.instruction,
+            UInt8(truncatingIfNeeded: next.pointee) == JSOpcode.iteratorNext.rawValue
+        {
+            // The value of a loop moves from one register to the other.
+            result.end()
+            UnsafeMutableRawPointer(result).copyMemory(from: slot, byteCount: MemoryLayout<JSValue>.stride)
+            slot.initialize(to: .undefined)
+            let released = frame.pointee.coroutine._withUnsafeGuaranteedRef {
+                suspend(frame, to: $0, .yielded, live: Int(pc[2]), at: pc)
+            }
+            released?.release()
+            caller.pointee.instruction = next + 4
+            return caller
+        }
+        let value = slot.take()
+        let released = frame.pointee.coroutine._withUnsafeGuaranteedRef {
+            suspend(frame, to: $0, .yielded, live: Int(pc[2]), at: pc)
+        }
+        released?.release()
+        return deliver(value, .value, to: result, isEntry: isEntry)
+    }
+
+    /// Resumes the iterator that a generator delegates to, the way the generator was resumed.
+    @inline(never)
+    func yieldStar(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer? {
+        _ = begin(frame, pc)
+        let slot = register(1, frame, pc)
+        let iteration = register(2, frame, pc)
+        guard case .object(let iterator) = iteration.pointee else { return frame }
+        let operation = frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
+            let operation = coroutine.operation
+            coroutine.operation = .next
+            return operation
+        }
+        let received = slot.take()
+        if case .number(let position) = iteration[1] {
+            if operation == .next {
+                guard let value = try nextValue(of: iteration) else {
+                    frame.pointee.instruction = pc + Int(pc[4])
+                    return frame
+                }
+                return stop(frame, pc, value, .value)
+            }
+            // The other operations look for a method of the iterator, so there has to be one.
+            let made = arrayIterator(of: iterator, at: position)
+            (iteration + 1).store(initialArrayIteratorNext.map(JSValue.object) ?? .undefined)
+            iteration.store(.object(made))
+            return try resumeDelegate(made, operation, received, frame, pc)
+        }
+        try step()
+        if operation == .next, let inner = resumable(iterator, iteration + 1) {
+            return try enter(inner, received, result: slot)
+        }
+        return try resumeDelegate(iterator, operation, received, frame, pc)
+    }
+
+    /// The same for an iterator that is not a generator or that gets another operation than `next`.
+    private func resumeDelegate(
+        _ iterator: JSObject,
+        _ operation: JSIteratorOperation,
+        _ received: JSValue,
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>
+    ) throws -> JSFramePointer? {
+        let slot = register(1, frame, pc)
+        let answer: JSValue
+        if operation == .next {
+            answer = try call(register(2, frame, pc)[1], this: .object(iterator), [received])
+        } else {
+            let method = try get(iterator, operation.rawValue)
+            if JSInterpreter.isNullish(method) {
+                if operation == .return {
+                    slot.store(received)
+                    frame.pointee.instruction = pc + JSBytecode.yieldStarLength
+                    return frame
+                }
+                try iteratorClose(JSIteratorRecord(iterator: iterator, next: .undefined))
+                throw JSError.type("delegate has no throw method")
+            }
+            if case .object(let function) = method, let inner = iterator.coroutine, inner.state == .yielded,
+                iterator.realm === realm, !inner.isAsyncGenerator,
+                function.asFunction?.forwarding
+                    == (operation == .return ? .resumeWithReturn : .resumeWithThrow)
+            {
+                let isReturning = operation == .return
+                let target = try enter(
+                    inner,
+                    operation,
+                    received,
+                    result: slot,
+                    flags: isReturning ? .isReturning : .none
+                )
+                return isReturning || inner.operation == .throw ? target : raise(received)
+            }
+            answer = try call(method, this: .object(iterator), [received])
+        }
+        guard case .object(let object) = answer else {
+            throw JSError.type("an iterator result must be an object")
+        }
+        let state = executionState
+        let done = try data(of: object, .string("done"), &state.pointee.iteratorDone) ?? get(object, "done")
+        if JSInterpreter.toBoolean(done) {
+            slot.store(
+                try data(of: object, .string("value"), &state.pointee.iteratorValue) ?? get(object, "value")
+            )
+            frame.pointee.instruction = pc + (operation == .return ? JSBytecode.yieldStarLength : Int(pc[4]))
+            return frame
+        }
+        return stop(frame, pc, answer, .result)
+    }
+
+    /// Stops a generator with what the iterator that it delegates to has produced.
+    private func stop(
+        _ frame: JSFramePointer,
+        _ pc: UnsafePointer<Int32>,
+        _ value: JSValue,
+        _ outcome: JSCoroutine.Outcome
+    ) -> JSFramePointer? {
+        let result = frame.pointee.result
+        let isEntry = frame.pointee.flags.contains(.isEntry)
+        let released = frame.pointee.coroutine._withUnsafeGuaranteedRef {
+            suspend(frame, to: $0, .yielded, live: Int(pc[3]), at: pc)
+        }
+        released?.release()
+        return deliver(value, outcome, to: result, isEntry: isEntry)
+    }
+
+    @inline(never)
+    func returnFromGenerator(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) -> JSFramePointer? {
+        let value = register(1, frame, pc).take()
+        let result = frame.pointee.result
+        let isEntry = frame.pointee.flags.contains(.isEntry)
+        let isReturning = frame.pointee.flags.contains(.isReturning)
+        if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
+        completeCoroutine(of: frame)
+        pop(frame)
+        return deliver(value, .returned, to: result, isEntry: isEntry, isReturning: isReturning)
+    }
+
+    // MARK: Async functions
+
+    // An async function runs like any other one up to its first `await`. Only there does it get a
+    // coroutine and a promise, and its caller goes on with the promise.
+
+    @inline(never)
+    func awaitValue(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer? {
+        _ = begin(frame, pc)
+        let slot = register(1, frame, pc)
+        if frame.pointee.flags.contains(.isCoroutine) {
+            let released = try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
+                try resume(coroutine, when: slot.pointee)
+                slot.end()
+                return suspend(frame, to: coroutine, .awaiting, live: Int(pc[2]), at: pc)
+            }
+            released?.release()
+            return nil
+        }
+        let coroutine = JSCoroutine(frame)
+        let promise = makePromise()
+        coroutine.promise = promise
+        try resume(coroutine, when: slot.pointee)
+        slot.end()
+        let result = frame.pointee.result
+        let isEntry = frame.pointee.flags.contains(.isEntry)
+        let released = suspend(frame, to: coroutine, .awaiting, live: Int(pc[2]), at: pc)
+        released?.release()
+        return returned(promise, to: result, isEntry: isEntry)
+    }
+
+    @inline(never)
+    func returnFromAsync(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer? {
+        _ = begin(frame, pc)
+        let value = register(1, frame, pc).take()
+        let isStopped = frame.pointee.flags.contains(.isCoroutine)
+        let promise = promise(of: frame)
+        try resolvePromise(promise, with: value)
+        let result = frame.pointee.result
+        let isEntry = frame.pointee.flags.contains(.isEntry)
+        if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
+        completeCoroutine(of: frame)
+        pop(frame)
+        return isStopped ? nil : returned(promise, to: result, isEntry: isEntry)
+    }
+
+    /// Ends an async function that does not handle a value which is thrown. Its caller goes on.
+    func reject(_ frame: JSFramePointer, _ reason: JSValue) throws -> JSFramePointer? {
+        let isStopped = frame.pointee.flags.contains(.isCoroutine)
+        let promise = promise(of: frame)
+        try rejectPromise(promise, reason: reason)
+        let result = frame.pointee.result
+        let isEntry = frame.pointee.flags.contains(.isEntry)
+        unwind(to: frame.pointee.caller)
+        return isStopped ? nil : returned(promise, to: result, isEntry: isEntry)
+    }
+
+    private func promise(of frame: JSFramePointer) -> JSObject {
+        guard frame.pointee.flags.contains(.isCoroutine) else { return makePromise() }
+        return frame.pointee.coroutine._withUnsafeGuaranteedRef { $0.promise } ?? makePromise()
+    }
+
+    // MARK: Async generators
+
+    // Each request has a promise and waits in a list while the generator is busy with an earlier one.
+    // Settling a promise can run a script that makes another request. The generator then still counts as
+    // running, so that request only joins the list.
+
+    /// Carries out `next`, `return` or `throw` of an async generator and returns the promise for it, or
+    /// nil if the object is none that runs as bytecode.
+    func request(_ iterator: JSObject, _ operation: JSIteratorOperation, _ value: JSValue) throws -> JSObject?
+    {
+        guard let coroutine = iterator.coroutine, let requests = coroutine.requests else { return nil }
+        guard requests.count < limits.maximumQueuedJobs else {
+            throw JSError.budgetExceeded("maximumQueuedJobs reached")
+        }
+        if coroutine.state == .start, operation != .next { coroutine.complete() }
+        let request = JSGeneratorRequests.Request(operation: operation, value: value, promise: makePromise())
+        switch coroutine.state {
+        case .awaiting, .running, .draining: requests.append(request)
+        case .start, .yielded:
+            requests.append(request)
+            do { try go(on: coroutine, requests, operation, value) } catch {
+                // The generator has not been entered and stays as it was.
+                guard coroutine.state != .completed, let reason = catchValue(for: error) else { throw error }
+                _ = requests.removeFirst()
+                try rejectPromise(request.promise, reason: reason)
+            }
+        case .completed:
+            requests.append(request)
+            try drain(coroutine, requests)
+        }
+        return request.promise
+    }
+
+    private func go(
+        on coroutine: JSCoroutine,
+        _ requests: JSGeneratorRequests,
+        _ operation: JSIteratorOperation,
+        _ value: JSValue
+    ) throws {
+        do { _ = try run(coroutine, operation, value) } catch {
+            // No request is answered after an error that a script cannot observe.
+            if coroutine.state == .completed { requests.removeAll() }
+            throw error
+        }
+    }
+
+    private func settle(
+        _ coroutine: JSCoroutine,
+        _ requests: JSGeneratorRequests,
+        _ operation: JSIteratorOperation,
+        _ value: JSValue
+    ) throws {
+        switch coroutine.state {
+        case .awaiting:
+            do {
+                try go(on: coroutine, requests, operation, value)
+            } catch {
+                // Pre-entry failure before the frame ran: reject head request instead of wedging the queue.
+                if coroutine.state == .awaiting {
+                    guard let reason = catchValue(for: error) else {
+                        requests.removeAll()
+                        coroutine.state = .completed
+                        throw error
+                    }
+                    if let request = requests.removeFirst() {
+                        try rejectPromise(request.promise, reason: reason)
+                    }
+                    try drain(coroutine, requests)
+                    return
+                }
+                throw error
+            }
+        case .draining:
+            // The value of a `return` has settled, for which no statement of the generator runs.
+            do {
+                if let request = requests.removeFirst() {
+                    if operation == .throw {
+                        try rejectPromise(request.promise, reason: value)
+                    } else {
+                        try resolvePromise(request.promise, with: iteratorResult(value, done: true))
+                    }
+                }
+                try drain(coroutine, requests)
+            } catch {
+                requests.removeAll()
+                coroutine.state = .completed
+                throw error
+            }
+        default: break
+        }
+    }
+
+    /// Answers the requests to a generator that has ended, up to a `return`, whose value has to settle.
+    private func drain(_ coroutine: JSCoroutine, _ requests: JSGeneratorRequests) throws {
+        coroutine.state = .draining
+        do {
+            while let request = requests.first {
+                if request.operation == .return {
+                    do { return try resume(coroutine, when: request.value) } catch {
+                        guard let reason = catchValue(for: error) else { throw error }
+                        _ = requests.removeFirst()
+                        try rejectPromise(request.promise, reason: reason)
+                        continue
+                    }
+                }
+                _ = requests.removeFirst()
+                if request.operation == .throw {
+                    try rejectPromise(request.promise, reason: request.value)
+                } else {
+                    try resolvePromise(request.promise, with: iteratorResult(.undefined, done: true))
+                }
+            }
+        } catch {
+            requests.removeAll()
+            coroutine.state = .completed
+            throw error
+        }
+        coroutine.state = .completed
+    }
+
+    /// Answers a request with a value and goes on with the next one, or stops.
+    @inline(never)
+    func yieldAsync(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer? {
+        _ = begin(frame, pc)
+        let slot = register(1, frame, pc)
+        let value = slot.take()
+        var released: Unmanaged<JSCoroutine>?
+        let nextFrame: JSFramePointer? = try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
+            guard let requests = coroutine.requests else { return nil }
+            if let request = requests.removeFirst() {
+                try resolvePromise(request.promise, with: iteratorResult(value, done: false))
+            }
+            guard let request = requests.first else {
+                released = suspend(frame, to: coroutine, .yielded, live: Int(pc[2]), at: pc)
+                return nil
+            }
+            slot.store(request.value)
+            if request.operation == .throw { return raise(request.value) }
+            frame.pointee.instruction =
+                pc + (request.operation == .next ? Int(pc[3]) : JSBytecode.yieldLength)
+            return frame
+        }
+        released?.release()
+        return nextFrame
+    }
+
+    @inline(never)
+    func returnFromAsyncGenerator(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let value = register(1, frame, pc).take()
+        try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
+            guard let requests = coroutine.requests else { return }
+            coroutine.state = .draining
+            do {
+                if let request = requests.removeFirst() {
+                    try resolvePromise(request.promise, with: iteratorResult(value, done: true))
+                }
+                try drain(coroutine, requests)
+            } catch {
+                requests.removeAll()
+                coroutine.state = .completed
+                throw error
+            }
+        }
+        if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
+        completeCoroutine(of: frame)
+        pop(frame)
+    }
+
+    /// Ends an async generator that does not handle a value which is thrown.
+    func rejectRequest(_ frame: JSFramePointer, _ reason: JSValue) throws {
+        try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
+            guard let requests = coroutine.requests else { return }
+            coroutine.state = .draining
+            do {
+                if let request = requests.removeFirst() {
+                    try rejectPromise(request.promise, reason: reason)
+                }
+                try drain(coroutine, requests)
+            } catch {
+                requests.removeAll()
+                coroutine.state = .completed
+                throw error
+            }
+        }
+        unwind(to: frame.pointee.caller)
+    }
+}

@@ -133,11 +133,11 @@ extension Node {
         let wasUserEdited = valueState?.userEdited == true
         valueState = ControlValue(raw: raw, dirty: true, userEdited: userEdited)
         guard domControlValue != old else {
-            if wasUserEdited != userEdited { formControlStateChanged() }
+            if wasUserEdited != userEdited { textControlChanged() }
             return false
         }
         if moveCursor { moveTextCursorToEnd() }
-        formControlStateChanged()
+        textControlChanged()
         return true
     }
 

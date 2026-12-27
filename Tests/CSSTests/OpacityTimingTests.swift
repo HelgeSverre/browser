@@ -145,4 +145,83 @@ struct OpacityTimingTests {
         let current = try #require(advanced.sample(elapsed: 0).value.flatMap(normalizedComponent))
         #expect(abs(current - 0.26875) < 1e-12)
     }
+
+    @Test func perKeyframeCompositeOverridesEffectCompositeAndInterpolatesEndpoints() throws {
+        // Effect-level `add` inherited by `auto` (nil) stops.
+        let inherited = CSSAnimationEffect(
+            name: "inherit",
+            properties: [
+                "width": [
+                    CSSKeyframeStop(offset: 0, value: "10px"),
+                    CSSKeyframeStop(offset: 1, value: "30px"),
+                ]
+            ],
+            duration: 1,
+            timing: .linear,
+            composition: .add
+        )
+        #expect(inherited.sampleProperty("width", elapsed: 0.5, underlying: "20px").value == "40px")
+
+        // Mixed per-keyframe ops: stop 0 is `replace` (10px), stop 1 is `add` (30px + 20px = 50px).
+        let mixedWidth = CSSAnimationEffect(
+            name: "mixed-width",
+            properties: [
+                "width": [
+                    CSSKeyframeStop(offset: 0, value: "10px", composite: .replace),
+                    CSSKeyframeStop(offset: 1, value: "30px", composite: .add),
+                ]
+            ],
+            duration: 1,
+            timing: .linear,
+            composition: .replace
+        )
+        #expect(mixedWidth.sampleProperty("width", elapsed: 0.5, underlying: "20px").value == "30px")
+
+        // Mixed opacity endpoints: stop 0 is `add` (0.3 + 0.2 = 0.5), stop 1 is `replace` (0.6).
+        let mixedOpacity = CSSAnimationEffect(
+            name: "mixed-opacity",
+            properties: [
+                "opacity": [
+                    CSSKeyframeStop(offset: 0, value: "0.2", composite: .add),
+                    CSSKeyframeStop(offset: 1, value: "0.6", composite: .replace),
+                ]
+            ],
+            duration: 1,
+            timing: .linear,
+            composition: .replace
+        )
+        let sampledOpacity = try #require(mixedOpacity.sampleOpacity(elapsed: 0.5, underlying: 0.3).opacity)
+        #expect(abs(sampledOpacity - 0.55) < 1e-12)
+        #expect(mixedOpacity.sampleOpacity(elapsed: 0.5, underlying: 0.3).usesUnderlying)
+
+        // Implicit endpoint synthesized from underlying uses `replace` even when effect is `add`.
+        let implicitStart = CSSAnimationEffect(
+            name: "implicit",
+            properties: ["opacity": [CSSKeyframeStop(offset: 1, value: "0.4")]],
+            duration: 1,
+            timing: .linear,
+            composition: .add
+        )
+        // Start = underlying (0.2), end = underlying + 0.4 = 0.6 -> midpoint = 0.4.
+        let implicitMid = try #require(implicitStart.sampleOpacity(elapsed: 0.5, underlying: 0.2).opacity)
+        #expect(abs(implicitMid - 0.4) < 1e-12)
+
+        // Mixed transform endpoints: stop 0 is `replace` (0px), stop 1 is `add` (20px + 40px = 60px).
+        let mixedTransform = CSSAnimationEffect(
+            name: "mixed-transform",
+            properties: [
+                "transform": [
+                    CSSKeyframeStop(offset: 0, value: "translateX(0px)", composite: .replace),
+                    CSSKeyframeStop(offset: 1, value: "translateX(40px)", composite: .add),
+                ]
+            ],
+            duration: 1,
+            timing: .linear,
+            composition: .replace
+        )
+        let transformSample = mixedTransform.sampleTransform(elapsed: 0.5, underlying: "translateX(20px)")
+        let matrix = try #require(transformSample.result?.matrix)
+        #expect(abs(matrix[3][0] - 30) < 1e-6)
+        #expect(transformSample.usesUnderlying)
+    }
 }

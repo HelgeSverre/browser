@@ -1,11 +1,50 @@
+import Foundation
 import JavaScript
 import Networking
+import Synchronization
 
 /// WHATWG Storage Standard §6.1 (`StorageManager`).
 /// `[SecureContext]`, exposed in Window and DedicatedWorker (`persist()` is Window-only).
 enum ScriptStorageManager {
-    // Matches LocalStorage's per-origin 5 MiB bucket budget.
+    // Fallback when disk capacity cannot be queried (distinct from localStorage's 5 MiB limit).
     static let defaultQuotaBytes = 5 * 1024 * 1024
+
+    // Per-origin quota overrides used by isolated tests to verify enforcement without filling the disk.
+    private static let quotaOverrides = Mutex<[String: Int]>([:])
+
+    static func setQuotaOverride(_ bytes: Int?, forOrigin origin: String) {
+        quotaOverrides.withLock { $0[origin] = bytes }
+    }
+
+    static func quota(for key: LocalStorage.Key) -> Int {
+        if let override = quotaOverrides.withLock({ $0[key.origin] }) { return override }
+        let probeURL =
+            key.storageDirectory ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        if let values = try? probeURL.resourceValues(
+            forKeys: [
+                .volumeAvailableCapacityForImportantUsageKey,
+                .volumeAvailableCapacityKey,
+            ]
+        ) {
+            let available =
+                values.volumeAvailableCapacityForImportantUsage
+                ?? values.volumeAvailableCapacity.map(Int64.init)
+            if let available, available > 0 {
+                // Report 60% of available volume space, clamped safely below Int.max/2 and JS safe integers.
+                let fraction = Int64(Double(available) * 0.6)
+                let maxSafe = min(Int64(Int.max / 2), 0x1F_FFFF_FFFF_FFFF)
+                let clamped = min(fraction, maxSafe)
+                if clamped > 0 { return Int(clamped) }
+            }
+        }
+        return defaultQuotaBytes
+    }
+
+    static func usage(for key: LocalStorage.Key) -> Int {
+        ScriptFileSystem.usage(for: key)
+            + IDBStorageRegistry.shared.usage(for: key)
+            + ScriptCacheStorage.usage(for: key)
+    }
 
     private final class State {
         weak var events: EventInterfaces?
@@ -49,9 +88,9 @@ enum ScriptStorageManager {
                     try state.requireNonOpaqueOrigin()
                     let estimate = try context.makeObject()
                     guard let events = state.events else { throw JSError.host("Context closed") }
-                    // Other storage backends do not yet expose their byte counts.
-                    estimate["usage"] = .number(Double(ScriptFileSystem.usage(for: events.ports.storageKey)))
-                    estimate["quota"] = .number(Double(defaultQuotaBytes))
+                    let key = events.ports.storageKey
+                    estimate["usage"] = .number(Double(usage(for: key)))
+                    estimate["quota"] = .number(Double(quota(for: key)))
                     try context.resolve(promise, with: .object(estimate))
                 } catch {
                     try context.reject(promise, because: error)

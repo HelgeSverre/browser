@@ -13,7 +13,7 @@ protocol ScriptEventTarget: JSReferenceHolder {
 /// script values it references. In particular, detail can point back to the event.
 final class EventInterfaces {
     let context: JSContext
-    private let clock: PerformanceClock
+    let clock: PerformanceClock
     private let installTrusted: (JSObject) -> Void
     private let detail = JSHostSlot("detail")
     private let timeStamp = JSHostSlot("timeStamp")
@@ -49,7 +49,8 @@ final class EventInterfaces {
     )
     var wrapNode: (DOMEventTarget?) -> JSValue = { _ in .null }
     var scrollOffset: () -> CGPoint = { .zero }
-    var targetOrigin: (Node) -> CGPoint? = { _ in nil }
+    /// A point of the viewport relative to the border edge of a node.
+    var targetOffset: (Node, CGPoint) -> CGPoint? = { _, _ in nil }
     var afterCallback: () -> Void = {}
     var reportException: (Error) -> Void = { _ in }
     var reportThrownValue: ((JSValue) -> Void)?
@@ -73,6 +74,7 @@ final class EventInterfaces {
     private lazy var submitPrototype = installEvent("SubmitEvent")
     private lazy var transferPrototype = ScriptDataTransfer.install(in: context)
     private lazy var mousePrototype = installEvent("MouseEvent")
+    private lazy var dragPrototype = installEvent("DragEvent")
     private lazy var pointerPrototype = installEvent("PointerEvent")
     private lazy var wheelPrototype = installEvent("WheelEvent")
     private lazy var messagePrototype = installEvent("MessageEvent")
@@ -167,6 +169,7 @@ final class EventInterfaces {
             _ = keyboardPrototype
             _ = inputPrototype
             _ = mousePrototype
+            _ = dragPrototype
             _ = pointerPrototype
             _ = wheelPrototype
             _ = animationPrototype
@@ -230,6 +233,7 @@ final class EventInterfaces {
         if event.compositionData != nil { return compositionPrototype }
         if event.keyboard != nil { return keyboardPrototype }
         if event.input != nil { return inputPrototype }
+        if event.dragData != nil { return dragPrototype }
         if event.pointer != nil { return pointerPrototype }
         if event.wheel != nil { return wheelPrototype }
         if event.mouse != nil { return mousePrototype }
@@ -266,6 +270,11 @@ final class EventInterfaces {
             let transfer = context.makeHostObject(prototype: transferPrototype)
             transfer.hostState = store
             clipboardData.slot[object] = .object(transfer)
+        }
+        if let store = event.dragData {
+            let transfer = context.makeHostObject(prototype: transferPrototype)
+            transfer.hostState = store
+            uiFields.setDragDataTransfer(.object(transfer), on: object)
         }
         if ui != nil {
             let window = (event.target as? Node)?.nodeDocument?.documentWindow
@@ -536,13 +545,49 @@ final class EventInterfaces {
         return interface.prototype
     }
 
+    private static func asciiLowercased(_ string: String) -> String {
+        var result = String.UnicodeScalarView()
+        result.reserveCapacity(string.unicodeScalars.count)
+        for scalar in string.unicodeScalars {
+            if scalar.value >= 0x41 && scalar.value <= 0x5A,
+                let lower = Unicode.Scalar(scalar.value + 0x20)
+            {
+                result.append(lower)
+            } else {
+                result.append(scalar)
+            }
+        }
+        return String(result)
+    }
+
     func createEvent(_ name: String) throws -> JSValue {
-        enum Interface { case event, beforeUnload, custom, ui }
+        enum Interface {
+            case event
+            case beforeUnload
+            case composition
+            case custom
+            case drag
+            case focus
+            case hashChange
+            case keyboard
+            case message
+            case mouse
+            case storage
+            case ui
+        }
         let interface: Interface
-        switch name.lowercased() {
-        case "event", "events", "htmlevents": interface = .event
+        switch Self.asciiLowercased(name) {
+        case "event", "events", "htmlevents", "svgevents": interface = .event
         case "beforeunloadevent": interface = .beforeUnload
+        case "compositionevent", "textevent": interface = .composition
         case "customevent": interface = .custom
+        case "dragevent": interface = .drag
+        case "focusevent": interface = .focus
+        case "hashchangeevent": interface = .hashChange
+        case "keyboardevent": interface = .keyboard
+        case "messageevent": interface = .message
+        case "mouseevent", "mouseevents": interface = .mouse
+        case "storageevent": interface = .storage
         case "uievent", "uievents": interface = .ui
         default: throw JSHostException("NotSupportedError", "Unsupported event interface")
         }
@@ -553,14 +598,50 @@ final class EventInterfaces {
             switch interface {
             case .event: eventPrototype
             case .beforeUnload: beforeUnloadPrototype
+            case .composition: compositionPrototype
             case .custom: customPrototype
+            case .drag: dragPrototype
+            case .focus: focusPrototype
+            case .hashChange: hashChangePrototype
+            case .keyboard: keyboardPrototype
+            case .message: messagePrototype
+            case .mouse: mousePrototype
+            case .storage: storagePrototype
             case .ui: uiPrototype
             }
         let object = context.makeHostObject(prototype: prototype)
         switch interface {
         case .event: break
         case .beforeUnload: documentFields.returnValue[object] = .string("")
+        case .composition: uiFields.initializeLegacyComposition(object, event: event)
         case .custom: detail[object] = .null
+        case .drag: uiFields.initializeLegacyMouse(object, event: event, isDrag: true)
+        case .focus: uiFields.initializeLegacyFocus(object, event: event)
+        case .hashChange:
+            oldURL.slot[object] = .string("")
+            newURL.slot[object] = .string("")
+        case .keyboard: uiFields.initializeLegacyKeyboard(object, event: event)
+        case .message:
+            try messageFields.initialize(
+                object,
+                in: context,
+                data: .null,
+                origin: "",
+                lastEventID: "",
+                source: .null,
+                ports: []
+            )
+        case .mouse: uiFields.initializeLegacyMouse(object, event: event)
+        case .storage:
+            try storageFields.initialize(
+                object,
+                in: context,
+                key: .null,
+                new: .null,
+                old: .null,
+                area: .null,
+                url: .string("")
+            )
         case .ui: try uiFields.initializeLegacy(object, in: context, view: .null, detail: .undefined)
         }
         bind(object, to: event)
@@ -573,7 +654,7 @@ final class EventInterfaces {
         let storage = name == "StorageEvent"
         let inheritsUI = ["FocusEvent", "InputEvent", "MouseEvent", "CompositionEvent", "KeyboardEvent"]
             .contains(name)
-        let inheritsMouse = name == "PointerEvent" || name == "WheelEvent"
+        let inheritsMouse = name == "PointerEvent" || name == "WheelEvent" || name == "DragEvent"
         let ui = inheritsUI || name == "UIEvent" || inheritsMouse
         let parent =
             name == "Event"
@@ -750,9 +831,12 @@ final class EventInterfaces {
                     in: context,
                     wrap: { [weak self] in self?.wrapNode($0) ?? .null },
                     scrollOffset: { [weak self] in self?.scrollOffset() ?? .zero },
-                    targetOrigin: { [weak self] in self?.targetOrigin($0) }
+                    targetOffset: { [weak self] in self?.targetOffset($0, $1) }
                 )
-            case "KeyboardEvent": uiFields.installKeyboard(on: interface, in: context)
+                installLegacyMouseInit(on: interface)
+            case "KeyboardEvent":
+                uiFields.installKeyboard(on: interface, in: context)
+                installLegacyKeyboardInit(on: interface)
             case "PointerEvent":
                 uiFields.installPointer(
                     on: interface,
@@ -760,7 +844,10 @@ final class EventInterfaces {
                     wrap: { [weak self] event in self.map { .object($0.wrap(event)) } ?? .undefined }
                 )
             case "WheelEvent": uiFields.installWheel(on: interface)
-            case "CompositionEvent": uiFields.installComposition(on: interface)
+            case "DragEvent": uiFields.installDrag(on: interface)
+            case "CompositionEvent":
+                uiFields.installComposition(on: interface)
+                installLegacyCompositionInit(on: interface)
             default:
                 uiFields.install(on: interface)
                 if name == "UIEvent" { installLegacyUIInit(on: interface) }
@@ -938,6 +1025,105 @@ final class EventInterfaces {
             func argument(_ index: Int) -> JSValue { arguments.dropFirst(index).first ?? .undefined }
             try uiFields.initializeLegacy(object, in: context, view: argument(3), detail: argument(4))
             event.initialize(type: type, bubbles: argument(1).isTruthy, cancelable: argument(2).isTruthy)
+            target[object] = nil
+            return .undefined
+        }
+    }
+
+    /// UI Events §10.2.2 legacy `initMouseEvent(...)`.
+    private func installLegacyMouseInit(on interface: JSHostInterface) {
+        interface.method("initMouseEvent", length: 1) { [weak self] receiver, arguments in
+            let event = try Self.event(receiver)
+            guard let self, case .object(let object) = receiver, event.mouse != nil else {
+                throw JSError.type("Expected a MouseEvent")
+            }
+            guard let first = arguments.first else {
+                throw JSError.type("Missing event type")
+            }
+            func argument(_ index: Int) -> JSValue { arguments.dropFirst(index).first ?? .undefined }
+            let type = try context.string(first)
+            let bubbles = argument(1).isTruthy
+            let cancelable = argument(2).isTruthy
+            try uiFields.applyLegacyMouseInit(
+                object,
+                event: event,
+                in: context,
+                view: argument(3),
+                detail: argument(4),
+                screenX: argument(5),
+                screenY: argument(6),
+                clientX: argument(7),
+                clientY: argument(8),
+                ctrlKey: argument(9),
+                altKey: argument(10),
+                shiftKey: argument(11),
+                metaKey: argument(12),
+                button: argument(13),
+                relatedTarget: argument(14)
+            )
+            guard !event.dispatching else { return .undefined }
+            event.initialize(type: type, bubbles: bubbles, cancelable: cancelable)
+            target[object] = nil
+            return .undefined
+        }
+    }
+
+    /// UI Events §10.2.3 legacy `initKeyboardEvent(...)`.
+    private func installLegacyKeyboardInit(on interface: JSHostInterface) {
+        interface.method("initKeyboardEvent", length: 1) { [weak self] receiver, arguments in
+            let event = try Self.event(receiver)
+            guard let self, case .object(let object) = receiver, event.keyboard != nil else {
+                throw JSError.type("Expected a KeyboardEvent")
+            }
+            guard let first = arguments.first else {
+                throw JSError.type("Missing event type")
+            }
+            func argument(_ index: Int) -> JSValue { arguments.dropFirst(index).first ?? .undefined }
+            let type = try context.string(first)
+            let bubbles = argument(1).isTruthy
+            let cancelable = argument(2).isTruthy
+            try uiFields.applyLegacyKeyboardInit(
+                object,
+                event: event,
+                in: context,
+                view: argument(3),
+                key: argument(4),
+                location: argument(5),
+                ctrlKey: argument(6),
+                altKey: argument(7),
+                shiftKey: argument(8),
+                metaKey: argument(9)
+            )
+            guard !event.dispatching else { return .undefined }
+            event.initialize(type: type, bubbles: bubbles, cancelable: cancelable)
+            target[object] = nil
+            return .undefined
+        }
+    }
+
+    /// UI Events §10.2.1 legacy `initCompositionEvent(...)`.
+    private func installLegacyCompositionInit(on interface: JSHostInterface) {
+        interface.method("initCompositionEvent", length: 1) { [weak self] receiver, arguments in
+            let event = try Self.event(receiver)
+            guard let self, case .object(let object) = receiver, event.compositionData != nil else {
+                throw JSError.type("Expected a CompositionEvent")
+            }
+            guard let first = arguments.first else {
+                throw JSError.type("Missing event type")
+            }
+            func argument(_ index: Int) -> JSValue { arguments.dropFirst(index).first ?? .undefined }
+            let type = try context.string(first)
+            let bubbles = argument(1).isTruthy
+            let cancelable = argument(2).isTruthy
+            try uiFields.applyLegacyCompositionInit(
+                object,
+                event: event,
+                in: context,
+                view: argument(3),
+                data: argument(4)
+            )
+            guard !event.dispatching else { return .undefined }
+            event.initialize(type: type, bubbles: bubbles, cancelable: cancelable)
             target[object] = nil
             return .undefined
         }

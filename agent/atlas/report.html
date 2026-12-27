@@ -130,8 +130,9 @@ function render() {
             const summary = element(row,'summary');
             element(summary,'small',String(i+1).padStart(2,'0'));
             element(summary,'strong',s.label);
+            const maxDelta = s.pixels && s.maxChannelDelta != null ? ` (max Δ ${s.maxChannelDelta}/255)` : '';
             const delta = s.shifts.length ? ` · Δ ${+s.shifts[0].delta.toFixed(3)}px` : '';
-            element(summary,'span',changed(s) ? `${s.known?'Known · ':''}${s.pixels.toLocaleString()} pixels${delta}` : 'Match',changed(s)?'fail':'');
+            element(summary,'span',changed(s) ? `${s.known?'Known · ':''}${s.pixels.toLocaleString()} pixels${maxDelta}${delta}` : 'Match',changed(s)?'fail':'');
             const preview = crop(element(summary,'div','','strip'),page,i,view);
             preview.style.aspectRatio = page.width+'/'+s.previewHeight;
             row.ontoggle = () => { if(row.open && row.children.length===1) inspect(row,page,i) };

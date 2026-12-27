@@ -57,7 +57,16 @@ struct WindowOpenRequestTests {
         #expect(try open("about:%62lank") == nil)
         #expect(try open("about:/blank") == nil)
         #expect(try open("child", target: "_self") == nil)
-        #expect(try open("child", target: "existing") == nil)
+        #expect(try open("child", target: "_parent") == nil)
+        #expect(try open("child", target: "_top") == nil)
+        #expect(try open("child", target: "_custom") == nil)
+        let named = try #require(try open("child", target: "existing"))
+        #expect(named.targetName == "existing")
+        #expect(request.targetName == "")
+        let detached = try #require(
+            try WindowOpenRequest(url: "child", target: "existing", features: "noopener", from: bridge)
+        )
+        #expect(detached.targetName == "")
         #expect(throws: JSHostException.self) { try open("http://[", target: "_self") }
         for address in ["data:,text", "javascript:0", "//user@page.test", "//other.test", "//page.test:81"] {
             #expect(try open(address) == nil)

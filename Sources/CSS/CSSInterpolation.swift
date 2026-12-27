@@ -11,6 +11,10 @@ package struct CSSInterpolationContext: Sendable, Equatable {
     package var referenceBox: CGSize
     package var currentColor: SIMD4<Float>?
     package var zeroAdvance: Double?
+    /// The size that relative values of `font-size` refer to.
+    package var parentFontSize: Double
+    /// The family decides the sizes of the `font-size` keywords.
+    package var fontFamily: String?
 
     package init(
         fontSize: Double = 16,
@@ -18,7 +22,9 @@ package struct CSSInterpolationContext: Sendable, Equatable {
         viewport: CGSize = CGSize(width: 800, height: 600),
         referenceBox: CGSize = .zero,
         currentColor: SIMD4<Float>? = nil,
-        zeroAdvance: Double? = nil
+        zeroAdvance: Double? = nil,
+        parentFontSize: Double = 16,
+        fontFamily: String? = nil
     ) {
         self.fontSize = fontSize
         self.rootFontSize = rootFontSize
@@ -26,6 +32,8 @@ package struct CSSInterpolationContext: Sendable, Equatable {
         self.referenceBox = referenceBox
         self.currentColor = currentColor
         self.zeroAdvance = zeroAdvance
+        self.parentFontSize = parentFontSize
+        self.fontFamily = fontFamily
     }
 
     package var cssLength: CSSLength {
@@ -53,12 +61,26 @@ package enum CSSInterpolation {
         case unitNumber  // 0...1 (opacity, fill-opacity, ...)
         case integer(min: Double?)  // z-index, order, column-count
         case nonNegativeNumber  // flex-grow, flex-shrink, tab-size, stroke-miterlimit
+        case zoom  // non-negative number or percentage (100% == 1)
+        case aspectRatio  // log-ratio interpolation for matching <ratio> / auto <ratio>
         case fontWeight  // 1...1000
         case fontWidth  // percentage >= 0
+        case fontSizeAdjust  // matching metric basis + non-negative number
+        case fontVariations  // numbers for the same axes
         case lineHeight  // unitless number OR length/percentage >= 0
         case length(nonNegative: Bool, allowsPercent: Bool)
         case borderWidth  // length >= 0 + thin/medium/thick
         case borderRadius  // 1 or 2 non-negative length-percentages
+        case borderSpacing  // 1 or 2 non-negative lengths (no percentages)
+        case svgLength(nonNegative: Bool)  // <length-percentage> or SVG user-unit <number>
+        case dashArray  // repeatable list of non-negative SVG lengths/percentages (`none` discrete)
+        case offsetRotate  // matching auto/reverse + angle or bare angle
+        case offsetPath  // ray() + basic shapes / path() / shape()
+        case objectViewBox  // inset() / rect() / xywh() without round
+        case overflowClipMargin  // matching <visual-box> + non-negative <length>
+        case borderImageSlice  // 4-side <number> | <percentage> + matching fill
+        case borderImageWidth  // 4-side <length-percentage> | <number> | auto
+        case borderImageOutset  // 4-side <length> | <number>
         case color
         case transform
         case translate
@@ -70,6 +92,8 @@ package enum CSSInterpolation {
         case clipPath
         case position(multiLayer: Bool, allowsZ: Bool)
         case backgroundSize
+        case backgroundImage
+        case gridTrackList
         case visibility
         case display
         case notAnimatable
@@ -92,10 +116,18 @@ package enum CSSInterpolation {
             return .integer(min: 1)
         case "flex-grow", "flex-shrink", "tab-size", "stroke-miterlimit":
             return .nonNegativeNumber
+        case "zoom":
+            return .zoom
+        case "aspect-ratio":
+            return .aspectRatio
         case "font-weight":
             return .fontWeight
         case "font-width":
             return .fontWidth
+        case "font-size-adjust":
+            return .fontSizeAdjust
+        case "font-variation-settings":
+            return .fontVariations
         case "line-height":
             return .lineHeight
         case "width", "height", "min-width", "max-width", "min-height", "max-height",
@@ -111,18 +143,43 @@ package enum CSSInterpolation {
             "letter-spacing", "word-spacing", "text-indent", "vertical-align",
             "text-underline-offset", "outline-offset",
             "background-position-x", "background-position-y",
+            "-webkit-mask-position-x", "-webkit-mask-position-y",
             "scroll-margin-top", "scroll-margin-right",
-            "scroll-margin-bottom", "scroll-margin-left":
+            "scroll-margin-bottom", "scroll-margin-left",
+            "offset-distance":
             return .length(nonNegative: false, allowsPercent: true)
+        case "stroke-dashoffset", "cx", "cy", "x", "y":
+            return .svgLength(nonNegative: false)
+        case "r", "rx", "ry":
+            return .svgLength(nonNegative: true)
+        case "stroke-dasharray":
+            return .dashArray
+        case "border-spacing":
+            return .borderSpacing
+        case "offset-rotate":
+            return .offsetRotate
+        case "offset-path":
+            return .offsetPath
+        case "object-view-box":
+            return .objectViewBox
+        case "overflow-clip-margin":
+            return .overflowClipMargin
+        case "border-image-slice":
+            return .borderImageSlice
+        case "border-image-width":
+            return .borderImageWidth
+        case "border-image-outset":
+            return .borderImageOutset
         case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
-            "outline-width", "column-rule-width", "text-decoration-thickness":
+            "outline-width", "column-rule-width", "text-decoration-thickness",
+            "-webkit-text-stroke-width":
             return .borderWidth
         case "border-top-left-radius", "border-top-right-radius",
             "border-bottom-right-radius", "border-bottom-left-radius":
             return .borderRadius
         case "color", "background-color",
             "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
-            "outline-color", "text-decoration-color", "column-rule-color",
+            "outline-color", "text-decoration-color", "text-emphasis-color", "column-rule-color",
             "fill", "stroke", "caret-color", "accent-color", "flood-color", "stop-color",
             "-webkit-text-fill-color", "-webkit-text-stroke-color":
             return .color
@@ -146,10 +203,14 @@ package enum CSSInterpolation {
             return .position(multiLayer: true, allowsZ: false)
         case "transform-origin":
             return .position(multiLayer: false, allowsZ: true)
-        case "perspective-origin", "object-position":
+        case "perspective-origin", "object-position", "offset-anchor", "offset-position":
             return .position(multiLayer: false, allowsZ: false)
         case "background-size", "mask-size":
             return .backgroundSize
+        case "background-image":
+            return .backgroundImage
+        case "grid-template-rows", "grid-template-columns":
+            return .gridTrackList
         case "visibility":
             return .visibility
         case "display":
@@ -170,9 +231,10 @@ package enum CSSInterpolation {
     package static func initialValue(for rawName: String) -> String {
         let name = canonicalCSSProperty(rawName)
         switch name {
-        case "opacity", "fill-opacity", "stroke-opacity", "flood-opacity", "stop-opacity", "flex-shrink":
+        case "opacity", "fill-opacity", "stroke-opacity", "flood-opacity", "stop-opacity", "flex-shrink",
+            "border-image-width", "zoom":
             return "1"
-        case "flex-grow", "order":
+        case "flex-grow", "order", "border-image-outset":
             return "0"
         case "tab-size":
             return "8"
@@ -180,11 +242,12 @@ package enum CSSInterpolation {
             return "4"
         case "font-weight":
             return "400"
-        case "font-width":
+        case "font-width", "border-image-slice":
             return "100%"
         case "font-size":
             return "16px"
-        case "line-height", "letter-spacing", "word-spacing", "row-gap", "column-gap":
+        case "line-height", "letter-spacing", "word-spacing", "row-gap", "column-gap",
+            "font-variation-settings":
             return "normal"
         case "visibility":
             return "visible"
@@ -195,7 +258,7 @@ package enum CSSInterpolation {
         case "background-color":
             return "rgba(0, 0, 0, 0)"
         case "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
-            "outline-color", "text-decoration-color", "column-rule-color":
+            "outline-color", "text-decoration-color", "text-emphasis-color", "column-rule-color":
             return "currentcolor"
         case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
             "outline-width", "column-rule-width":
@@ -204,27 +267,45 @@ package enum CSSInterpolation {
             "padding-top", "padding-right", "padding-bottom", "padding-left",
             "border-top-left-radius", "border-top-right-radius",
             "border-bottom-right-radius", "border-bottom-left-radius",
-            "outline-offset", "text-indent",
+            "border-spacing", "outline-offset", "text-indent",
             "scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left",
             "scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left":
             return "0px"
         case "stroke-width":
             return "1px"
+        case "offset-distance", "stroke-dashoffset", "cx", "cy", "x", "y", "r", "overflow-clip-margin",
+            "-webkit-text-stroke-width":
+            return "0px"
+        case "offset-rotate":
+            return "auto"
+        case "offset-position":
+            return "normal"
+        case "background-position-x", "background-position-y",
+            "-webkit-mask-position-x", "-webkit-mask-position-y":
+            return "0%"
         case "background-position", "mask-position":
             return "0% 0%"
         case "transform-origin", "perspective-origin", "object-position":
             return "50% 50%"
         case "width", "height", "min-width", "min-height", "top", "right", "bottom", "left",
             "z-index", "flex-basis", "column-count", "column-width", "background-size", "mask-size",
-            "caret-color", "accent-color", "text-decoration-thickness", "text-underline-offset":
+            "caret-color", "accent-color", "text-decoration-thickness", "text-underline-offset",
+            "offset-anchor", "rx", "ry", "aspect-ratio":
             return "auto"
         case "transform", "translate", "rotate", "scale", "filter", "backdrop-filter",
-            "box-shadow", "text-shadow", "clip-path", "max-width", "max-height", "perspective",
-            "background-image", "stroke", "border-top-style", "border-right-style",
-            "border-bottom-style", "border-left-style", "outline-style", "text-decoration-line":
+            "box-shadow", "text-shadow", "clip-path", "offset-path", "object-view-box",
+            "max-width", "max-height", "perspective",
+            "background-image", "list-style-image", "counter-reset", "counter-increment", "counter-set",
+            "stroke", "stroke-dasharray", "border-top-style", "border-right-style",
+            "border-bottom-style", "border-left-style", "outline-style", "text-decoration-line",
+            "grid-template-rows", "grid-template-columns", "font-size-adjust":
             return "none"
         case "vertical-align":
             return "baseline"
+        case "list-style-type":
+            return "disc"
+        case "list-style-position":
+            return "outside"
         default:
             return "initial"
         }
@@ -285,17 +366,88 @@ package enum CSSInterpolation {
         case .integer, .nonNegativeNumber:
             guard let va = cssNumber(a), let vb = cssNumber(b) else { return false }
             return abs(va - vb) < 1e-9
+        case .zoom:
+            guard let va = parseZoom(a), let vb = parseZoom(b) else { return false }
+            return abs(va - vb) < 1e-9
+        case .aspectRatio:
+            return aspectRatiosEqual(a, b)
         case .fontWeight:
             guard let va = CSSFontWeight.absolute(a), let vb = CSSFontWeight.absolute(b) else { return false }
             return abs(va - vb) < 1e-9
         case .fontWidth:
             guard let va = CSSFontWidth.number(a), let vb = CSSFontWidth.number(b) else { return false }
             return abs(va - vb) < 1e-9
+        case .fontSizeAdjust:
+            return fontSizeAdjustsEqual(a, b)
+        case .fontVariations:
+            return CSSFontSetting.computed(a, as: .variation) == CSSFontSetting.computed(b, as: .variation)
         case .length(_, let allowsPercent):
             if let la = parseLinearLengthPercent(a, context: context, allowsPercent: allowsPercent),
                 let lb = parseLinearLengthPercent(b, context: context, allowsPercent: allowsPercent)
             {
                 return abs(la.px - lb.px) < 1e-9 && abs(la.percent - lb.percent) < 1e-9
+            }
+            return a.lowercased() == b.lowercased()
+        case .svgLength:
+            if let la = parseSVGLength(a, context: context),
+                let lb = parseSVGLength(b, context: context)
+            {
+                return abs(la.px - lb.px) < 1e-9 && abs(la.percent - lb.percent) < 1e-9
+            }
+            return a.lowercased() == b.lowercased()
+        case .dashArray:
+            if let da = parseDashArray(a, context: context),
+                let db = parseDashArray(b, context: context),
+                let count = safeLCM(da.count, db.count)
+            {
+                for index in 0..<count {
+                    let la = da[index % da.count]
+                    let lb = db[index % db.count]
+                    if abs(la.px - lb.px) >= 1e-9 || abs(la.percent - lb.percent) >= 1e-9 {
+                        return false
+                    }
+                }
+                return true
+            }
+            return a.lowercased() == b.lowercased()
+        case .borderSpacing:
+            if let sa = parseBorderSpacing(a, context: context),
+                let sb = parseBorderSpacing(b, context: context)
+            {
+                return abs(sa.x - sb.x) < 1e-9 && abs(sa.y - sb.y) < 1e-9
+            }
+            return a.lowercased() == b.lowercased()
+        case .offsetRotate:
+            switch (CSSMotionPath.Rotate.parse(a), CSSMotionPath.Rotate.parse(b)) {
+            case (.auto(let da)?, .auto(let db)?), (.fixed(let da)?, .fixed(let db)?):
+                return abs(da - db) < 1e-9
+            default:
+                return a.lowercased() == b.lowercased()
+            }
+        case .offsetPath:
+            return offsetPathsEqual(a, b, context: context)
+        case .objectViewBox:
+            return objectViewBoxesEqual(a, b, context: context)
+        case .overflowClipMargin:
+            if let ma = parseOverflowClipMargin(a, context: context),
+                let mb = parseOverflowClipMargin(b, context: context)
+            {
+                return ma.box == mb.box && abs(ma.length - mb.length) < 1e-9
+            }
+            return a.lowercased() == b.lowercased()
+        case .borderImageSlice:
+            if let sa = BorderImageSlice.parse(a), let sb = BorderImageSlice.parse(b) {
+                return borderImageSlicesEqual(sa, sb)
+            }
+            return a.lowercased() == b.lowercased()
+        case .borderImageWidth:
+            if let wa = BorderImageWidth.parse(a), let wb = BorderImageWidth.parse(b) {
+                return borderImageWidthsEqual(wa, wb, context: context)
+            }
+            return a.lowercased() == b.lowercased()
+        case .borderImageOutset:
+            if let oa = BorderImageOutset.parse(a), let ob = BorderImageOutset.parse(b) {
+                return borderImageOutsetsEqual(oa, ob, context: context)
             }
             return a.lowercased() == b.lowercased()
         case .borderWidth:
@@ -312,6 +464,15 @@ package enum CSSInterpolation {
                 && abs(ca.z - cb.z) < 1e-4 && abs(ca.w - cb.w) < 1e-4
         case .transform:
             return TransformInterpolation.listsEqual(a, b, context: context)
+        case .backgroundImage:
+            return backgroundImagesEqual(a, b)
+        case .gridTrackList:
+            if let ga = parseGridTrackList(a, context: context),
+                let gb = parseGridTrackList(b, context: context)
+            {
+                return gridTrackListsEqual(ga, gb)
+            }
+            return a.lowercased() == b.lowercased()
         default:
             return a.lowercased() == b.lowercased()
         }
@@ -352,6 +513,174 @@ package enum CSSInterpolation {
                 return chosen
             }
         }
+    }
+
+    /// Web Animations 1 §5.3.2. Combines an interpolated `effect` value with an `underlying`
+    /// value according to `operation` (`replace`, `add`, or `accumulate`). Discrete and
+    /// non-interpolable properties fall back to `replace`.
+    package static func composite(
+        property: String,
+        underlying: String,
+        effect: String,
+        operation: AnimationComposition,
+        context: CSSInterpolationContext = .init()
+    ) -> String {
+        guard operation != .replace else { return effect }
+        let type = propertyType(for: property)
+        let base = underlying.trimmingCharacters(in: .cssWhitespace)
+        let value = effect.trimmingCharacters(in: .cssWhitespace)
+        switch type {
+        case .unitNumber:
+            guard let a = normalizedComponent(base), let b = normalizedComponent(value) else { return effect }
+            return formatNumber(clamp01(a + b))
+        case .integer(let minimum):
+            guard let a = cssNumber(base), a.isFinite, let b = cssNumber(value), b.isFinite else {
+                return effect
+            }
+            var sum = floor(a + b + 0.5)
+            guard sum.isFinite else { return effect }
+            if let minimum { sum = max(minimum, sum) }
+            let clamped = min(Double(Int32.max), max(Double(Int32.min), sum))
+            return String(Int(clamped))
+        case .nonNegativeNumber:
+            guard let a = cssNumber(base), let b = cssNumber(value) else { return effect }
+            return formatNumber(max(0, a + b))
+        case .zoom:
+            guard let a = parseZoom(base), let b = parseZoom(value) else { return effect }
+            let sum = max(0, a + b)
+            guard sum.isFinite else { return effect }
+            return formatNumber(sum)
+        case .aspectRatio:
+            return compositeAspectRatio(underlying: base, effect: value) ?? effect
+        case .fontWeight:
+            guard let a = CSSFontWeight.absolute(base), let b = CSSFontWeight.absolute(value) else {
+                return effect
+            }
+            return formatNumber(min(1000, max(1, a + b)))
+        case .fontWidth:
+            guard let a = CSSFontWidth.number(base), let b = CSSFontWidth.number(value) else {
+                return effect
+            }
+            return formatNumber(max(0, a + b)) + "%"
+        case .fontSizeAdjust:
+            return compositeFontSizeAdjust(underlying: base, effect: value) ?? effect
+        case .lineHeight:
+            if let a = cssNumber(base), let b = cssNumber(value), a >= 0, b >= 0 {
+                return formatNumber(max(0, a + b))
+            }
+            return addLengthPercent(base, value, nonNegative: true, context: context) ?? effect
+        case .length(let nonNegative, let allowsPercent):
+            return addLengthPercent(
+                base,
+                value,
+                nonNegative: nonNegative,
+                allowsPercent: allowsPercent,
+                context: context
+            ) ?? effect
+        case .svgLength(let nonNegative):
+            return addSVGLength(base, value, nonNegative: nonNegative, context: context) ?? effect
+        case .dashArray:
+            return addDashArray(base, value, context: context) ?? effect
+        case .borderSpacing:
+            return addBorderSpacing(base, value, context: context) ?? effect
+        case .offsetRotate:
+            return compositeOffsetRotate(base, value) ?? effect
+        case .overflowClipMargin:
+            return addOverflowClipMargin(base, value, context: context) ?? effect
+        case .borderImageSlice:
+            return addBorderImageSlice(base, value) ?? effect
+        case .borderImageWidth:
+            return addBorderImageWidth(base, value, context: context) ?? effect
+        case .borderImageOutset:
+            return addBorderImageOutset(base, value, context: context) ?? effect
+        case .borderWidth:
+            guard let a = resolveBorderWidth(base, context: context),
+                let b = resolveBorderWidth(value, context: context)
+            else { return effect }
+            return formatNumber(max(0, a + b)) + "px"
+        case .borderRadius:
+            let fa = splitWhitespace(base)
+            let tb = splitWhitespace(value)
+            guard (1...2).contains(fa.count), (1...2).contains(tb.count),
+                let rx = addLengthPercent(
+                    fa[0],
+                    tb[0],
+                    nonNegative: true,
+                    context: context
+                ),
+                let ry = addLengthPercent(
+                    fa.count == 2 ? fa[1] : fa[0],
+                    tb.count == 2 ? tb[1] : tb[0],
+                    nonNegative: true,
+                    context: context
+                )
+            else { return effect }
+            return rx == ry ? rx : "\(rx) \(ry)"
+        case .color:
+            guard let a = resolveColor(base, context: context),
+                let b = resolveColor(value, context: context)
+            else { return effect }
+            return serializeColor(addColor(a, b))
+        case .transform:
+            return TransformInterpolation.compositeCSSText(
+                underlying: base,
+                effect: value,
+                operation: operation,
+                context: context
+            ) ?? effect
+        case .translate:
+            return TransformInterpolation.compositeTranslate(
+                underlying: base,
+                effect: value,
+                operation: operation,
+                context: context
+            ) ?? effect
+        case .rotate:
+            return TransformInterpolation.compositeRotate(
+                underlying: base,
+                effect: value,
+                operation: operation
+            ) ?? effect
+        case .scale:
+            return TransformInterpolation.compositeScale(
+                underlying: base,
+                effect: value,
+                operation: operation
+            ) ?? effect
+        case .filter:
+            return compositeFilter(underlying: base, effect: value, operation: operation, context: context)
+                ?? effect
+        case .boxShadow:
+            return compositeShadows(
+                underlying: base,
+                effect: value,
+                operation: operation,
+                isBoxShadow: true,
+                context: context
+            ) ?? effect
+        case .textShadow:
+            return compositeShadows(
+                underlying: base,
+                effect: value,
+                operation: operation,
+                isBoxShadow: false,
+                context: context
+            ) ?? effect
+        case .fontVariations, .clipPath, .offsetPath, .objectViewBox, .position, .backgroundSize,
+            .backgroundImage, .gridTrackList, .visibility, .display, .discrete, .notAnimatable:
+            return effect
+        }
+    }
+
+    private static func addColor(_ c1: SIMD4<Float>, _ c2: SIMD4<Float>) -> SIMD4<Float> {
+        let a1 = clamp01(Double(c1.w))
+        let a2 = clamp01(Double(c2.w))
+        let a = clamp01(a1 + a2)
+        guard a.isFinite, a > 1e-9 else { return SIMD4<Float>(0, 0, 0, 0) }
+        let r = clamp01((Double(c1.x) * a1 + Double(c2.x) * a2) / a)
+        let g = clamp01((Double(c1.y) * a1 + Double(c2.y) * a2) / a)
+        let b = clamp01((Double(c1.z) * a1 + Double(c2.z) * a2) / a)
+        return SIMD4<Float>(Float(r), Float(g), Float(b), Float(a))
     }
 
     // MARK: - Premultiplied sRGB Color Interpolation (CSS Color 4)
@@ -420,6 +749,15 @@ package enum CSSInterpolation {
             else { return nil }
             return formatNumber(max(0, a + (b - a) * p))
 
+        case .zoom:
+            guard p.isFinite, let a = parseZoom(from), let b = parseZoom(to) else { return nil }
+            let value = max(0, p == 1 ? b : a + (b - a) * p)
+            guard value.isFinite else { return nil }
+            return formatNumber(value)
+
+        case .aspectRatio:
+            return interpolateAspectRatio(from: from, to: to, progress: p)
+
         case .fontWeight:
             guard let a = CSSFontWeight.absolute(from.trimmingCharacters(in: .cssWhitespace)),
                 let b = CSSFontWeight.absolute(to.trimmingCharacters(in: .cssWhitespace))
@@ -431,6 +769,12 @@ package enum CSSInterpolation {
                 let b = CSSFontWidth.number(to.trimmingCharacters(in: .cssWhitespace))
             else { return nil }
             return formatNumber(max(0, a + (b - a) * p)) + "%"
+
+        case .fontSizeAdjust:
+            return interpolateFontSizeAdjust(from: from, to: to, progress: p)
+
+        case .fontVariations:
+            return CSSFontSetting.interpolateVariations(from: from, to: to, progress: p)
 
         case .lineHeight:
             let fa = from.trimmingCharacters(in: .cssWhitespace)
@@ -456,11 +800,50 @@ package enum CSSInterpolation {
                 context: context
             )
 
+        case .svgLength(let nonNegative):
+            return interpolateSVGLength(
+                from: from,
+                to: to,
+                progress: p,
+                nonNegative: nonNegative,
+                context: context
+            )
+
+        case .dashArray:
+            return interpolateDashArray(from: from, to: to, progress: p, context: context)
+
+        case .borderSpacing:
+            return interpolateBorderSpacing(from: from, to: to, progress: p, context: context)
+
+        case .offsetRotate:
+            return interpolateOffsetRotate(from: from, to: to, progress: p)
+
+        case .offsetPath:
+            return interpolateOffsetPath(from: from, to: to, progress: p, context: context)
+
+        case .objectViewBox:
+            return interpolateObjectViewBox(from: from, to: to, progress: p, context: context)
+
+        case .overflowClipMargin:
+            return interpolateOverflowClipMargin(from: from, to: to, progress: p, context: context)
+
+        case .borderImageSlice:
+            return interpolateBorderImageSlice(from: from, to: to, progress: p)
+
+        case .borderImageWidth:
+            return interpolateBorderImageWidth(from: from, to: to, progress: p, context: context)
+
+        case .borderImageOutset:
+            return interpolateBorderImageOutset(from: from, to: to, progress: p, context: context)
+
         case .borderWidth:
-            guard let a = resolveBorderWidth(from, context: context),
-                let b = resolveBorderWidth(to, context: context)
+            guard p.isFinite,
+                let a = resolveBorderWidth(from, context: context), a.isFinite,
+                let b = resolveBorderWidth(to, context: context), b.isFinite
             else { return nil }
-            return formatNumber(max(0, a + (b - a) * p)) + "px"
+            let value = max(0, a + (b - a) * p)
+            guard value.isFinite else { return nil }
+            return formatNumber(value) + "px"
 
         case .borderRadius:
             return interpolateBorderRadius(from: from, to: to, progress: p, context: context)
@@ -517,6 +900,12 @@ package enum CSSInterpolation {
         case .backgroundSize:
             return interpolateBackgroundSize(from: from, to: to, progress: p, context: context)
 
+        case .backgroundImage:
+            return interpolateBackgroundImage(from: from, to: to, progress: p)
+
+        case .gridTrackList:
+            return interpolateGridTrackList(from: from, to: to, progress: p, context: context)
+
         case .visibility, .display, .discrete, .notAnimatable:
             return nil
         }
@@ -559,7 +948,7 @@ package enum CSSInterpolation {
     private static let nonLinearMathFunctions: [String] = [
         "min(", "max(", "clamp(", "round(", "mod(", "rem(", "abs(", "sign(",
         "sin(", "cos(", "tan(", "asin(", "acos(", "atan(", "atan2(",
-        "sqrt(", "pow(", "hypot(", "log(", "exp(",
+        "sqrt(", "pow(", "hypot(", "log(", "exp(", "progress(",
     ]
 
     private static func containsNonLinearMathFunction(_ lower: String) -> Bool {
@@ -609,6 +998,227 @@ package enum CSSInterpolation {
         guard abs((v200 - v100) - pct) < 1e-6 else { return nil }
         if !allowsPercent && abs(pct) > 1e-9 { return nil }
         return LinearLengthPercent(px: v0, percent: pct)
+    }
+
+    static func addLengthPercent(
+        _ lhs: String,
+        _ rhs: String,
+        nonNegative: Bool = false,
+        allowsPercent: Bool = true,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseLinearLengthPercent(lhs, context: context, allowsPercent: allowsPercent),
+            let b = parseLinearLengthPercent(rhs, context: context, allowsPercent: allowsPercent)
+        else { return nil }
+        var px = a.px + b.px
+        var pct = a.percent + b.percent
+        if abs(px) < 1e-9 { px = 0 }
+        if abs(pct) < 1e-9 { pct = 0 }
+        return formatLengthPercent(px: px, percent: pct, nonNegative: nonNegative)
+    }
+
+    private static func parseSVGLength(
+        _ raw: String,
+        context: CSSInterpolationContext
+    ) -> LinearLengthPercent? {
+        let text = raw.trimmingCharacters(in: .cssWhitespace)
+        if let number = cssNumber(text), number.isFinite {
+            return LinearLengthPercent(px: number, percent: 0)
+        }
+        return parseLinearLengthPercent(text, context: context, allowsPercent: true)
+    }
+
+    private static func addSVGLength(
+        _ lhs: String,
+        _ rhs: String,
+        nonNegative: Bool,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseSVGLength(lhs, context: context),
+            let b = parseSVGLength(rhs, context: context)
+        else { return nil }
+        var px = a.px + b.px
+        var pct = a.percent + b.percent
+        guard px.isFinite, pct.isFinite else { return nil }
+        if abs(px) < 1e-9 { px = 0 }
+        if abs(pct) < 1e-9 { pct = 0 }
+        return formatLengthPercent(px: px, percent: pct, nonNegative: nonNegative)
+    }
+
+    private static func interpolateSVGLength(
+        from: String,
+        to: String,
+        progress p: Double,
+        nonNegative: Bool,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard p.isFinite,
+            let a = parseSVGLength(from, context: context),
+            let b = parseSVGLength(to, context: context)
+        else { return nil }
+        var px = a.px + (b.px - a.px) * p
+        var pct = a.percent + (b.percent - a.percent) * p
+        guard px.isFinite, pct.isFinite else { return nil }
+        if abs(px) < 1e-9 { px = 0 }
+        if abs(pct) < 1e-9 { pct = 0 }
+        return formatLengthPercent(px: px, percent: pct, nonNegative: nonNegative)
+    }
+
+    private static func parseDashArray(
+        _ raw: String,
+        context: CSSInterpolationContext
+    ) -> [LinearLengthPercent]? {
+        let text = raw.trimmingCharacters(in: .cssWhitespace)
+        guard !text.isEmpty, text.asciiLowercased != "none",
+            let tokens = svgLengthList(text), !tokens.isEmpty
+        else { return nil }
+        var result: [LinearLengthPercent] = []
+        result.reserveCapacity(tokens.count)
+        for token in tokens {
+            guard let entry = parseSVGLength(token, context: context) else { return nil }
+            if (entry.percent == 0 && entry.px < 0) || (entry.px == 0 && entry.percent < 0) {
+                return nil
+            }
+            result.append(entry)
+        }
+        return result
+    }
+
+    private static func addDashArray(
+        _ lhs: String,
+        _ rhs: String,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseDashArray(lhs, context: context),
+            let b = parseDashArray(rhs, context: context),
+            let count = safeLCM(a.count, b.count)
+        else { return nil }
+        var parts: [String] = []
+        parts.reserveCapacity(count)
+        for index in 0..<count {
+            let ea = a[index % a.count]
+            let eb = b[index % b.count]
+            var px = ea.px + eb.px
+            var pct = ea.percent + eb.percent
+            guard px.isFinite, pct.isFinite else { return nil }
+            if abs(px) < 1e-9 { px = 0 }
+            if abs(pct) < 1e-9 { pct = 0 }
+            parts.append(formatLengthPercent(px: px, percent: pct, nonNegative: true))
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    private static func interpolateDashArray(
+        from: String,
+        to: String,
+        progress p: Double,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard p.isFinite,
+            let a = parseDashArray(from, context: context),
+            let b = parseDashArray(to, context: context),
+            let count = safeLCM(a.count, b.count)
+        else { return nil }
+        var parts: [String] = []
+        parts.reserveCapacity(count)
+        for index in 0..<count {
+            let ea = a[index % a.count]
+            let eb = b[index % b.count]
+            var px = ea.px + (eb.px - ea.px) * p
+            var pct = ea.percent + (eb.percent - ea.percent) * p
+            guard px.isFinite, pct.isFinite else { return nil }
+            if abs(px) < 1e-9 { px = 0 }
+            if abs(pct) < 1e-9 { pct = 0 }
+            parts.append(formatLengthPercent(px: px, percent: pct, nonNegative: true))
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    private static func parseBorderSpacing(
+        _ raw: String,
+        context: CSSInterpolationContext
+    ) -> (x: Double, y: Double)? {
+        let parts = splitWhitespace(raw)
+        guard (1...2).contains(parts.count),
+            let x = parseLinearLengthPercent(parts[0], context: context, allowsPercent: false),
+            let y = parseLinearLengthPercent(
+                parts.count == 2 ? parts[1] : parts[0],
+                context: context,
+                allowsPercent: false
+            ),
+            x.px >= 0, y.px >= 0
+        else { return nil }
+        return (x.px, y.px)
+    }
+
+    private static func formatBorderSpacing(x: Double, y: Double) -> String {
+        let sx = formatNumber(max(0, abs(x) < 1e-9 ? 0 : x)) + "px"
+        let sy = formatNumber(max(0, abs(y) < 1e-9 ? 0 : y)) + "px"
+        return sx == sy ? sx : "\(sx) \(sy)"
+    }
+
+    private static func addBorderSpacing(
+        _ lhs: String,
+        _ rhs: String,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseBorderSpacing(lhs, context: context),
+            let b = parseBorderSpacing(rhs, context: context)
+        else { return nil }
+        let x = a.x + b.x
+        let y = a.y + b.y
+        guard x.isFinite, y.isFinite else { return nil }
+        return formatBorderSpacing(x: x, y: y)
+    }
+
+    private static func interpolateBorderSpacing(
+        from: String,
+        to: String,
+        progress p: Double,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard p.isFinite,
+            let a = parseBorderSpacing(from, context: context),
+            let b = parseBorderSpacing(to, context: context)
+        else { return nil }
+        let x = a.x + (b.x - a.x) * p
+        let y = a.y + (b.y - a.y) * p
+        guard x.isFinite, y.isFinite else { return nil }
+        return formatBorderSpacing(x: x, y: y)
+    }
+
+    private static func compositeOffsetRotate(_ base: String, _ value: String) -> String? {
+        switch (CSSMotionPath.Rotate.parse(base), CSSMotionPath.Rotate.parse(value)) {
+        case (.auto(let a)?, .auto(let b)?):
+            let sum = a + b
+            guard sum.isFinite else { return nil }
+            return CSSMotionPath.Rotate.auto(offsetDegrees: sum).serialized
+        case (.fixed(let a)?, .fixed(let b)?):
+            let sum = a + b
+            guard sum.isFinite else { return nil }
+            return CSSMotionPath.Rotate.fixed(degrees: sum).serialized
+        default:
+            return nil
+        }
+    }
+
+    private static func interpolateOffsetRotate(
+        from: String,
+        to: String,
+        progress p: Double
+    ) -> String? {
+        switch (CSSMotionPath.Rotate.parse(from), CSSMotionPath.Rotate.parse(to)) {
+        case (.auto(let a)?, .auto(let b)?):
+            let angle = a + (b - a) * p
+            guard angle.isFinite else { return nil }
+            return CSSMotionPath.Rotate.auto(offsetDegrees: abs(angle) < 1e-9 ? 0 : angle).serialized
+        case (.fixed(let a)?, .fixed(let b)?):
+            let angle = a + (b - a) * p
+            guard angle.isFinite else { return nil }
+            return CSSMotionPath.Rotate.fixed(degrees: abs(angle) < 1e-9 ? 0 : angle).serialized
+        default:
+            return nil
+        }
     }
 
     static func interpolateLengthPercent(
@@ -690,10 +1300,7 @@ package enum CSSInterpolation {
 
     private static func resolveColor(_ raw: String, context: CSSInterpolationContext) -> SIMD4<Float>? {
         let trimmed = raw.trimmingCharacters(in: .cssWhitespace)
-        if trimmed.lowercased() == "currentcolor" {
-            return context.currentColor ?? SIMD4<Float>(0, 0, 0, 1)
-        }
-        return parseColor(trimmed)
+        return parseColor(trimmed, currentColor: context.currentColor ?? SIMD4<Float>(0, 0, 0, 1))
     }
 
     // MARK: - Filters (CSS Filter Effects 1 §9)
@@ -751,6 +1358,38 @@ package enum CSSInterpolation {
                     offsetY: ay + (by - ay) * p,
                     blur: max(0, ab + (bb - ab) * p),
                     color: CSSInterpolation.interpolateColor(from: ac, to: bc, progress: p)
+                )
+            default:
+                return nil
+            }
+        }
+
+        func accumulated(with other: FilterOp) -> FilterOp? {
+            switch (self, other) {
+            case (.blur(let a), .blur(let b)):
+                return .blur(max(0, a + b))
+            case (.brightness(let a), .brightness(let b)):
+                return .brightness(max(0, a + b - 1))
+            case (.contrast(let a), .contrast(let b)):
+                return .contrast(max(0, a + b - 1))
+            case (.grayscale(let a), .grayscale(let b)):
+                return .grayscale(clamp01(a + b))
+            case (.hueRotate(let a), .hueRotate(let b)):
+                return .hueRotate(a + b)
+            case (.invert(let a), .invert(let b)):
+                return .invert(clamp01(a + b))
+            case (.opacity(let a), .opacity(let b)):
+                return .opacity(clamp01(a + b - 1))
+            case (.saturate(let a), .saturate(let b)):
+                return .saturate(max(0, a + b - 1))
+            case (.sepia(let a), .sepia(let b)):
+                return .sepia(clamp01(a + b))
+            case (.dropShadow(let ax, let ay, let ab, let ac), .dropShadow(let bx, let by, let bb, let bc)):
+                return .dropShadow(
+                    offsetX: ax + bx,
+                    offsetY: ay + by,
+                    blur: max(0, ab + bb),
+                    color: CSSInterpolation.addColor(ac, bc)
                 )
             default:
                 return nil
@@ -827,9 +1466,39 @@ package enum CSSInterpolation {
                     color = context.currentColor ?? SIMD4<Float>(0, 0, 0, 1)
                 }
                 ops.append(.dropShadow(offsetX: offsetX, offsetY: offsetY, blur: blur, color: color))
+            case .url:
+                // Filter Effects 1 §9: SVG filter references are not interpolable (discrete fallback).
+                return nil
             }
         }
         return ops
+    }
+
+    private static func compositeFilter(
+        underlying: String,
+        effect: String,
+        operation: AnimationComposition,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseFilterList(underlying, context: context),
+            let b = parseFilterList(effect, context: context)
+        else { return nil }
+        if a.isEmpty { return b.isEmpty ? "none" : b.map(\.cssText).joined(separator: " ") }
+        if b.isEmpty { return a.map(\.cssText).joined(separator: " ") }
+        if operation == .accumulate && a.count == b.count {
+            var merged: [FilterOp] = []
+            merged.reserveCapacity(a.count)
+            var matched = true
+            for (lhs, rhs) in zip(a, b) {
+                guard let combined = lhs.accumulated(with: rhs) else {
+                    matched = false
+                    break
+                }
+                merged.append(combined)
+            }
+            if matched { return merged.map(\.cssText).joined(separator: " ") }
+        }
+        return (a + b).map(\.cssText).joined(separator: " ")
     }
 
     private static func interpolateFilter(
@@ -946,6 +1615,55 @@ package enum CSSInterpolation {
         return list.map { serializeShadow($0, isBoxShadow: isBoxShadow) }.joined(separator: ", ")
     }
 
+    private static func compositeShadows(
+        underlying: String,
+        effect: String,
+        operation: AnimationComposition,
+        isBoxShadow: Bool,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseShadowList(underlying, isBoxShadow: isBoxShadow, context: context),
+            let b = parseShadowList(effect, isBoxShadow: isBoxShadow, context: context)
+        else { return nil }
+        if a.isEmpty {
+            return b.isEmpty
+                ? "none" : b.map { serializeShadow($0, isBoxShadow: isBoxShadow) }.joined(separator: ", ")
+        }
+        if b.isEmpty {
+            return a.map { serializeShadow($0, isBoxShadow: isBoxShadow) }.joined(separator: ", ")
+        }
+        if operation == .accumulate {
+            let count = max(a.count, b.count)
+            var merged: [ParsedShadow] = []
+            merged.reserveCapacity(count)
+            var matched = true
+            for i in 0..<count {
+                if i < a.count && i < b.count {
+                    guard a[i].inset == b[i].inset else {
+                        matched = false
+                        break
+                    }
+                    merged.append(
+                        ParsedShadow(
+                            inset: a[i].inset,
+                            offsetX: a[i].offsetX + b[i].offsetX,
+                            offsetY: a[i].offsetY + b[i].offsetY,
+                            blur: max(0, a[i].blur + b[i].blur),
+                            spread: a[i].spread + b[i].spread,
+                            color: addColor(a[i].color, b[i].color)
+                        )
+                    )
+                } else {
+                    merged.append(i < a.count ? a[i] : b[i])
+                }
+            }
+            if matched {
+                return merged.map { serializeShadow($0, isBoxShadow: isBoxShadow) }.joined(separator: ", ")
+            }
+        }
+        return (a + b).map { serializeShadow($0, isBoxShadow: isBoxShadow) }.joined(separator: ", ")
+    }
+
     private static func interpolateShadows(
         from: String,
         to: String,
@@ -1007,87 +1725,466 @@ package enum CSSInterpolation {
         progress p: Double,
         context: CSSInterpolationContext
     ) -> String? {
-        guard let a = CSSInsetClipPath(from), let b = CSSInsetClipPath(to),
-            a.referenceBoxToken == b.referenceBoxToken
-        else { return nil }
-        guard
-            let top = interpolateLengthPercent(
-                from: a.top,
-                to: b.top,
-                progress: p,
-                nonNegative: false,
-                context: context
-            ),
-            let right = interpolateLengthPercent(
-                from: a.right,
-                to: b.right,
-                progress: p,
-                nonNegative: false,
-                context: context
-            ),
-            let bottom = interpolateLengthPercent(
-                from: a.bottom,
-                to: b.bottom,
-                progress: p,
-                nonNegative: false,
-                context: context
-            ),
-            let left = interpolateLengthPercent(
-                from: a.left,
-                to: b.left,
-                progress: p,
-                nonNegative: false,
-                context: context
-            )
-        else { return nil }
-
-        var inner = collapseQuad([top, right, bottom, left]).joined(separator: " ")
-        if a.roundX != nil || b.roundX != nil {
-            let zeros = ["0px", "0px", "0px", "0px"]
-            func interpolateQuad(_ lhs: [String], _ rhs: [String]) -> [String]? {
-                var out: [String] = []
-                out.reserveCapacity(4)
-                for (l, r) in zip(lhs, rhs) {
-                    guard
-                        let v = interpolateLengthPercent(
-                            from: l,
-                            to: r,
-                            progress: p,
-                            nonNegative: true,
-                            context: context
-                        )
-                    else { return nil }
-                    out.append(v)
-                }
-                return out
-            }
-            guard let rx = interpolateQuad(a.roundX ?? zeros, b.roundX ?? zeros),
-                let ry = interpolateQuad(a.roundY ?? zeros, b.roundY ?? zeros)
-            else { return nil }
-            let isZero: (String) -> Bool = { $0 == "0px" || $0 == "0%" }
-            if !(rx.allSatisfy(isZero) && ry.allSatisfy(isZero)) {
-                let xText = collapseQuad(rx).joined(separator: " ")
-                if rx == ry {
-                    inner += " round " + xText
-                } else {
-                    let yText = collapseQuad(ry).joined(separator: " ")
-                    inner += " round " + xText + " / " + yText
-                }
-            }
-        }
-        if let box = a.referenceBoxToken {
-            return "inset(\(inner)) \(box)"
-        }
-        return "inset(\(inner))"
+        guard let start = CSSClipPath(from), let end = CSSClipPath(to) else { return nil }
+        return start.interpolated(to: end, progress: p, context: context)
     }
 
-    private static func collapseQuad(_ values: [String]) -> [String] {
+    // MARK: - offset-path & object-view-box
+
+    private static func parseOffsetClipShape(_ value: String) -> CSSClipPath? {
+        guard let clip = CSSClipPath(value), clip.reference != .halfBorder else { return nil }
+        switch clip.shape {
+        case .box, .url:
+            return nil
+        default:
+            return clip
+        }
+    }
+
+    private static func interpolateOffsetPath(
+        from: String,
+        to: String,
+        progress p: Double,
+        context: CSSInterpolationContext
+    ) -> String? {
+        if case .ray(let aDeg, let aSize, let aContain, let aPos)? = CSSMotionPath.Path.parse(from),
+            case .ray(let bDeg, let bSize, let bContain, let bPos)? = CSSMotionPath.Path.parse(to)
+        {
+            guard aSize == bSize, aContain == bContain, (aPos == nil) == (bPos == nil) else { return nil }
+            var deg = aDeg + (bDeg - aDeg) * p
+            guard deg.isFinite else { return nil }
+            if abs(deg) < 1e-9 { deg = 0 }
+            var parts = ["\(formatNumber(deg))deg"]
+            if aSize != .closestSide { parts.append(aSize.rawValue) }
+            if aContain { parts.append("contain") }
+            if let aPos, let bPos {
+                guard let pa = parseSinglePosition(aPos.text, allowsZ: false, context: context),
+                    let pb = parseSinglePosition(bPos.text, allowsZ: false, context: context)
+                else { return nil }
+                var xPx = pa.x.px + (pb.x.px - pa.x.px) * p
+                var xPct = pa.x.percent + (pb.x.percent - pa.x.percent) * p
+                var yPx = pa.y.px + (pb.y.px - pa.y.px) * p
+                var yPct = pa.y.percent + (pb.y.percent - pa.y.percent) * p
+                guard xPx.isFinite, xPct.isFinite, yPx.isFinite, yPct.isFinite else { return nil }
+                if abs(xPx) < 1e-9 { xPx = 0 }
+                if abs(xPct) < 1e-9 { xPct = 0 }
+                if abs(yPx) < 1e-9 { yPx = 0 }
+                if abs(yPct) < 1e-9 { yPct = 0 }
+                let x = formatLengthPercent(px: xPx, percent: xPct, nonNegative: false)
+                let y = formatLengthPercent(px: yPx, percent: yPct, nonNegative: false)
+                parts.append("at \(x) \(y)")
+            }
+            return "ray(\(parts.joined(separator: " ")))"
+        }
+        guard let start = parseOffsetClipShape(from), let end = parseOffsetClipShape(to) else {
+            return nil
+        }
+        return start.interpolated(to: end, progress: p, context: context)
+    }
+
+    private static func offsetPathsEqual(
+        _ a: String,
+        _ b: String,
+        context: CSSInterpolationContext
+    ) -> Bool {
+        if case .ray(let aDeg, let aSize, let aContain, let aPos)? = CSSMotionPath.Path.parse(a),
+            case .ray(let bDeg, let bSize, let bContain, let bPos)? = CSSMotionPath.Path.parse(b)
+        {
+            guard aSize == bSize, aContain == bContain, abs(aDeg - bDeg) < 1e-9 else { return false }
+            switch (aPos, bPos) {
+            case (nil, nil):
+                return true
+            case (let pa?, let pb?):
+                guard let posA = parseSinglePosition(pa.text, allowsZ: false, context: context),
+                    let posB = parseSinglePosition(pb.text, allowsZ: false, context: context)
+                else { return pa == pb }
+                return abs(posA.x.px - posB.x.px) < 1e-9 && abs(posA.x.percent - posB.x.percent) < 1e-9
+                    && abs(posA.y.px - posB.y.px) < 1e-9 && abs(posA.y.percent - posB.y.percent) < 1e-9
+            default:
+                return false
+            }
+        }
+        if let start = parseOffsetClipShape(a), let end = parseOffsetClipShape(b) {
+            return start.computed(context) == end.computed(context)
+        }
+        return a.lowercased() == b.lowercased()
+    }
+
+    private static func interpolateObjectViewBox(
+        from: String,
+        to: String,
+        progress p: Double,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let start = CSSClipPath.objectViewBox(from),
+            let end = CSSClipPath.objectViewBox(to)
+        else { return nil }
+        let edges = zip(start.edges, end.edges).compactMap {
+            interpolateLengthPercent(from: $0, to: $1, progress: p, nonNegative: false, context: context)
+        }
+        guard edges.count == 4 else { return nil }
+        return "inset(\(collapseFourSides(edges).joined(separator: " ")))"
+    }
+
+    private static func objectViewBoxesEqual(
+        _ a: String,
+        _ b: String,
+        context: CSSInterpolationContext
+    ) -> Bool {
+        guard let start = CSSClipPath.objectViewBox(a),
+            let end = CSSClipPath.objectViewBox(b)
+        else { return a.lowercased() == b.lowercased() }
+        for (ea, eb) in zip(start.edges, end.edges) {
+            guard let la = parseLinearLengthPercent(ea, context: context),
+                let lb = parseLinearLengthPercent(eb, context: context),
+                abs(la.px - lb.px) < 1e-9, abs(la.percent - lb.percent) < 1e-9
+            else { return false }
+        }
+        return true
+    }
+
+    // MARK: - overflow-clip-margin
+
+    private enum OverflowClipVisualBox: String {
+        case contentBox = "content-box"
+        case paddingBox = "padding-box"
+        case borderBox = "border-box"
+    }
+
+    private static func parseOverflowClipMargin(
+        _ raw: String,
+        context: CSSInterpolationContext
+    ) -> (box: OverflowClipVisualBox, length: Double)? {
+        let tokens = splitWhitespace(raw)
+        guard (1...2).contains(tokens.count) else { return nil }
+        var box: OverflowClipVisualBox?
+        var length: Double?
+        for token in tokens {
+            let lower = token.asciiLowercased
+            if let parsedBox = OverflowClipVisualBox(rawValue: lower) {
+                guard box == nil else { return nil }
+                box = parsedBox
+            } else if !token.contains("%"),
+                let resolved = context.cssLength.resolve(token, basis: 0),
+                resolved.isFinite, resolved >= 0
+            {
+                guard length == nil else { return nil }
+                length = resolved
+            } else {
+                return nil
+            }
+        }
+        return (box: box ?? .paddingBox, length: length ?? 0)
+    }
+
+    private static func formatOverflowClipMargin(box: OverflowClipVisualBox, length: Double) -> String {
+        let clamped = max(0, abs(length) < 1e-9 ? 0 : length)
+        let lenText = "\(formatNumber(clamped))px"
+        return box == .paddingBox ? lenText : "\(box.rawValue) \(lenText)"
+    }
+
+    private static func interpolateOverflowClipMargin(
+        from: String,
+        to: String,
+        progress p: Double,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseOverflowClipMargin(from, context: context),
+            let b = parseOverflowClipMargin(to, context: context),
+            a.box == b.box
+        else { return nil }
+        let value = a.length + (b.length - a.length) * p
+        guard value.isFinite else { return nil }
+        return formatOverflowClipMargin(box: a.box, length: value)
+    }
+
+    private static func addOverflowClipMargin(
+        _ base: String,
+        _ effect: String,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseOverflowClipMargin(base, context: context),
+            let b = parseOverflowClipMargin(effect, context: context),
+            a.box == b.box
+        else { return nil }
+        let sum = a.length + b.length
+        guard sum.isFinite else { return nil }
+        return formatOverflowClipMargin(box: a.box, length: sum)
+    }
+
+    // MARK: - border-image-slice / border-image-width / border-image-outset
+
+    private static func collapseFourSides(_ values: [String]) -> [String] {
         guard values.count == 4 else { return values }
-        let (t, r, b, l) = (values[0], values[1], values[2], values[3])
-        if l != r { return [t, r, b, l] }
-        if b != t { return [t, r, b] }
-        if r != t { return [t, r] }
-        return [t]
+        if values[3] != values[1] { return values }
+        if values[2] != values[0] { return Array(values[..<3]) }
+        return Array(values[..<(values[1] == values[0] ? 1 : 2)])
+    }
+
+    private static func borderImageSliceSides(_ slice: BorderImageSlice) -> [BorderImageSlice.Value] {
+        [slice.top, slice.right, slice.bottom, slice.left]
+    }
+
+    private static func borderImageSlicesEqual(_ a: BorderImageSlice, _ b: BorderImageSlice) -> Bool {
+        guard a.fill == b.fill else { return false }
+        for (sa, sb) in zip(borderImageSliceSides(a), borderImageSliceSides(b)) {
+            switch (sa, sb) {
+            case (.number(let na), .number(let nb)), (.percentage(let na), .percentage(let nb)):
+                if abs(na - nb) >= 1e-9 { return false }
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func interpolateBorderImageSlice(
+        from: String,
+        to: String,
+        progress p: Double
+    ) -> String? {
+        guard let a = BorderImageSlice.parse(from), let b = BorderImageSlice.parse(to),
+            a.fill == b.fill
+        else { return nil }
+        var sides: [String] = []
+        sides.reserveCapacity(4)
+        for (sa, sb) in zip(borderImageSliceSides(a), borderImageSliceSides(b)) {
+            switch (sa, sb) {
+            case (.number(let na), .number(let nb)):
+                let v = na + (nb - na) * p
+                guard v.isFinite else { return nil }
+                sides.append(formatNumber(max(0, abs(v) < 1e-9 ? 0 : v)))
+            case (.percentage(let pa), .percentage(let pb)):
+                let v = (pa + (pb - pa) * p) * 100
+                guard v.isFinite else { return nil }
+                sides.append(formatNumber(max(0, abs(v) < 1e-9 ? 0 : v)) + "%")
+            default:
+                return nil
+            }
+        }
+        let text = collapseFourSides(sides).joined(separator: " ")
+        return a.fill ? "\(text) fill" : text
+    }
+
+    private static func addBorderImageSlice(_ base: String, _ effect: String) -> String? {
+        guard let a = BorderImageSlice.parse(base), let b = BorderImageSlice.parse(effect),
+            a.fill == b.fill
+        else { return nil }
+        var sides: [String] = []
+        sides.reserveCapacity(4)
+        for (sa, sb) in zip(borderImageSliceSides(a), borderImageSliceSides(b)) {
+            switch (sa, sb) {
+            case (.number(let na), .number(let nb)):
+                let sum = na + nb
+                guard sum.isFinite else { return nil }
+                sides.append(formatNumber(max(0, sum)))
+            case (.percentage(let pa), .percentage(let pb)):
+                let sum = (pa + pb) * 100
+                guard sum.isFinite else { return nil }
+                sides.append(formatNumber(max(0, sum)) + "%")
+            default:
+                return nil
+            }
+        }
+        let text = collapseFourSides(sides).joined(separator: " ")
+        return a.fill ? "\(text) fill" : text
+    }
+
+    private static func borderImageWidthSides(_ width: BorderImageWidth) -> [BorderImageWidth.Value] {
+        [width.top, width.right, width.bottom, width.left]
+    }
+
+    private static func borderImageWidthLengthPercent(
+        _ value: BorderImageWidth.Value
+    ) -> String? {
+        switch value {
+        case .percentage(let p): return "\(formatNumber(p * 100))%"
+        case .length(let raw): return raw
+        case .number, .auto: return nil
+        }
+    }
+
+    private static func borderImageWidthsEqual(
+        _ a: BorderImageWidth,
+        _ b: BorderImageWidth,
+        context: CSSInterpolationContext
+    ) -> Bool {
+        for (sa, sb) in zip(borderImageWidthSides(a), borderImageWidthSides(b)) {
+            switch (sa, sb) {
+            case (.auto, .auto):
+                continue
+            case (.number(let na), .number(let nb)):
+                if abs(na - nb) >= 1e-9 { return false }
+            default:
+                guard let ta = borderImageWidthLengthPercent(sa),
+                    let tb = borderImageWidthLengthPercent(sb),
+                    let la = parseLinearLengthPercent(ta, context: context),
+                    let lb = parseLinearLengthPercent(tb, context: context),
+                    abs(la.px - lb.px) < 1e-9, abs(la.percent - lb.percent) < 1e-9
+                else { return false }
+            }
+        }
+        return true
+    }
+
+    private static func interpolateBorderImageWidth(
+        from: String,
+        to: String,
+        progress p: Double,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = BorderImageWidth.parse(from), let b = BorderImageWidth.parse(to) else {
+            return nil
+        }
+        var sides: [String] = []
+        sides.reserveCapacity(4)
+        for (sa, sb) in zip(borderImageWidthSides(a), borderImageWidthSides(b)) {
+            switch (sa, sb) {
+            case (.auto, .auto):
+                sides.append("auto")
+            case (.number(let na), .number(let nb)):
+                let v = na + (nb - na) * p
+                guard v.isFinite else { return nil }
+                sides.append(formatNumber(max(0, abs(v) < 1e-9 ? 0 : v)))
+            default:
+                guard let ta = borderImageWidthLengthPercent(sa),
+                    let tb = borderImageWidthLengthPercent(sb),
+                    let mixed = interpolateLengthPercent(
+                        from: ta,
+                        to: tb,
+                        progress: p,
+                        nonNegative: true,
+                        context: context
+                    )
+                else { return nil }
+                sides.append(mixed)
+            }
+        }
+        return collapseFourSides(sides).joined(separator: " ")
+    }
+
+    private static func addBorderImageWidth(
+        _ base: String,
+        _ effect: String,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = BorderImageWidth.parse(base), let b = BorderImageWidth.parse(effect) else {
+            return nil
+        }
+        var sides: [String] = []
+        sides.reserveCapacity(4)
+        for (sa, sb) in zip(borderImageWidthSides(a), borderImageWidthSides(b)) {
+            switch (sa, sb) {
+            case (.auto, .auto):
+                sides.append("auto")
+            case (.number(let na), .number(let nb)):
+                let sum = na + nb
+                guard sum.isFinite else { return nil }
+                sides.append(formatNumber(max(0, sum)))
+            default:
+                guard let ta = borderImageWidthLengthPercent(sa),
+                    let tb = borderImageWidthLengthPercent(sb),
+                    let sum = addLengthPercent(ta, tb, nonNegative: true, context: context)
+                else { return nil }
+                sides.append(sum)
+            }
+        }
+        return collapseFourSides(sides).joined(separator: " ")
+    }
+
+    private static func borderImageOutsetSides(_ outset: BorderImageOutset) -> [BorderImageOutset.Value] {
+        [outset.top, outset.right, outset.bottom, outset.left]
+    }
+
+    private static func borderImageOutsetsEqual(
+        _ a: BorderImageOutset,
+        _ b: BorderImageOutset,
+        context: CSSInterpolationContext
+    ) -> Bool {
+        for (sa, sb) in zip(borderImageOutsetSides(a), borderImageOutsetSides(b)) {
+            switch (sa, sb) {
+            case (.number(let na), .number(let nb)):
+                if abs(na - nb) >= 1e-9 { return false }
+            case (.length(let la), .length(let lb)):
+                guard let va = context.cssLength.resolve(la, basis: 0),
+                    let vb = context.cssLength.resolve(lb, basis: 0),
+                    abs(va - vb) < 1e-9
+                else { return false }
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func interpolateBorderImageOutset(
+        from: String,
+        to: String,
+        progress p: Double,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = BorderImageOutset.parse(from), let b = BorderImageOutset.parse(to) else {
+            return nil
+        }
+        var sides: [String] = []
+        sides.reserveCapacity(4)
+        for (sa, sb) in zip(borderImageOutsetSides(a), borderImageOutsetSides(b)) {
+            switch (sa, sb) {
+            case (.number(let na), .number(let nb)):
+                let v = na + (nb - na) * p
+                guard v.isFinite else { return nil }
+                sides.append(formatNumber(max(0, abs(v) < 1e-9 ? 0 : v)))
+            case (.length(let la), .length(let lb)):
+                guard
+                    let mixed = interpolateLengthPercent(
+                        from: la,
+                        to: lb,
+                        progress: p,
+                        nonNegative: true,
+                        allowsPercent: false,
+                        context: context
+                    )
+                else { return nil }
+                sides.append(mixed)
+            default:
+                return nil
+            }
+        }
+        return collapseFourSides(sides).joined(separator: " ")
+    }
+
+    private static func addBorderImageOutset(
+        _ base: String,
+        _ effect: String,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = BorderImageOutset.parse(base), let b = BorderImageOutset.parse(effect) else {
+            return nil
+        }
+        var sides: [String] = []
+        sides.reserveCapacity(4)
+        for (sa, sb) in zip(borderImageOutsetSides(a), borderImageOutsetSides(b)) {
+            switch (sa, sb) {
+            case (.number(let na), .number(let nb)):
+                let sum = na + nb
+                guard sum.isFinite else { return nil }
+                sides.append(formatNumber(max(0, sum)))
+            case (.length(let la), .length(let lb)):
+                guard
+                    let sum = addLengthPercent(
+                        la,
+                        lb,
+                        nonNegative: true,
+                        allowsPercent: false,
+                        context: context
+                    )
+                else { return nil }
+                sides.append(sum)
+            default:
+                return nil
+            }
+        }
+        return collapseFourSides(sides).joined(separator: " ")
     }
 
     // MARK: - Positions (background-position, transform-origin, object-position)
@@ -1337,6 +2434,519 @@ package enum CSSInterpolation {
         }
     }
 
+    // MARK: - grid-template-rows / grid-template-columns (CSS Grid 2 §7.2)
+
+    private enum GridTrackBreadth {
+        case length(LinearLengthPercent)
+        case flex(Double)
+        case keyword(String)  // auto, min-content, max-content
+    }
+
+    private enum GridTrackSize {
+        case breadth(GridTrackBreadth)
+        case fitContent(LinearLengthPercent)
+        case minmax(min: GridTrackBreadth, max: GridTrackBreadth)
+    }
+
+    private struct ParsedGridTrackList {
+        var tracks: [GridTrackSize]
+        var lineNames: [[String]]  // count == tracks.count + 1
+    }
+
+    private static func tokenizeGridTrackList(_ source: String) -> [String]? {
+        var tokens: [String] = []
+        var index = source.startIndex
+        while index < source.endIndex {
+            let character = source[index]
+            if character.isWhitespace {
+                index = source.index(after: index)
+            } else if character == "[" {
+                let nameStart = source.index(after: index)
+                guard let end = source[nameStart...].firstIndex(of: "]") else { return nil }
+                if source[nameStart..<end].contains("[") { return nil }
+                let after = source.index(after: end)
+                tokens.append(String(source[index..<after]))
+                index = after
+            } else {
+                let start = index
+                var depth = 0
+                while index < source.endIndex {
+                    let current = source[index]
+                    if depth == 0 && (current.isWhitespace || current == "[") { break }
+                    index = source.index(after: index)
+                    if current == "(" {
+                        depth += 1
+                    } else if current == ")" {
+                        depth -= 1
+                        if depth < 0 { return nil }
+                        if depth == 0 { break }
+                    }
+                }
+                if depth != 0 { return nil }
+                let token = String(source[start..<index])
+                if !token.isEmpty { tokens.append(token) }
+            }
+        }
+        return tokens
+    }
+
+    private static func parseGridLineNames(_ token: String) -> [String]? {
+        guard token.hasPrefix("["), token.hasSuffix("]") else { return nil }
+        return splitWhitespace(String(token.dropFirst().dropLast()))
+    }
+
+    private static func parseGridTrackBreadth(
+        _ raw: String,
+        context: CSSInterpolationContext,
+        allowFlex: Bool
+    ) -> GridTrackBreadth? {
+        let text = raw.trimmingCharacters(in: .cssWhitespace)
+        guard !text.isEmpty else { return nil }
+        let lower = text.lowercased()
+        switch lower {
+        case "auto", "min-content", "max-content":
+            return .keyword(lower)
+        default:
+            break
+        }
+        if lower.hasSuffix("fr") {
+            guard allowFlex,
+                let amount = cssNumber(String(text.dropLast(2))),
+                amount.isFinite, amount >= 0
+            else { return nil }
+            return .flex(amount)
+        }
+        guard let lp = parseLinearLengthPercent(text, context: context, allowsPercent: true) else {
+            return nil
+        }
+        if !lower.hasPrefix("calc(") && (lp.px < 0 || lp.percent < 0) {
+            return nil
+        }
+        return .length(lp)
+    }
+
+    private static func parseGridTrackSize(
+        _ raw: String,
+        context: CSSInterpolationContext
+    ) -> GridTrackSize? {
+        let token = raw.trimmingCharacters(in: .cssWhitespace)
+        let lower = token.lowercased()
+        if lower.hasPrefix("minmax(") && token.hasSuffix(")") {
+            let inner = String(token.dropFirst(7).dropLast())
+            let parts = CSSComponentScanner.splitTopLevel(inner, separator: ",", keepEmptyLast: true)
+            guard parts.count == 2,
+                let minBreadth = parseGridTrackBreadth(parts[0], context: context, allowFlex: false),
+                let maxBreadth = parseGridTrackBreadth(parts[1], context: context, allowFlex: true)
+            else { return nil }
+            return .minmax(min: minBreadth, max: maxBreadth)
+        }
+        if lower.hasPrefix("fit-content(") && token.hasSuffix(")") {
+            let inner = String(token.dropFirst(12).dropLast()).trimmingCharacters(in: .cssWhitespace)
+            guard let lp = parseLinearLengthPercent(inner, context: context, allowsPercent: true) else {
+                return nil
+            }
+            if !inner.lowercased().hasPrefix("calc(") && (lp.px < 0 || lp.percent < 0) {
+                return nil
+            }
+            return .fitContent(lp)
+        }
+        return parseGridTrackBreadth(token, context: context, allowFlex: true).map(GridTrackSize.breadth)
+    }
+
+    // Matches Grid.swift's gridExpansionRange (CSS Grid 2 §5.4 / memory safety) so
+    // an oversized repeat() falls back discretely instead of exhausting memory.
+    private static let maxGridTrackCount = 10_000
+
+    private static func parseGridTrackList(
+        _ source: String,
+        context: CSSInterpolationContext
+    ) -> ParsedGridTrackList? {
+        let cleaned = CSSComponentScanner.strippingComments(source).trimmingCharacters(in: .cssWhitespace)
+        guard !cleaned.isEmpty else { return nil }
+        let lower = cleaned.lowercased()
+        if lower == "none" || lower == "subgrid" || lower.hasPrefix("subgrid ")
+            || lower.hasPrefix("subgrid[")
+        {
+            return nil
+        }
+        guard let tokens = tokenizeGridTrackList(cleaned), !tokens.isEmpty else { return nil }
+
+        var tracks: [GridTrackSize] = []
+        var lineNames: [[String]] = [[]]
+        for token in tokens {
+            if let names = parseGridLineNames(token) {
+                lineNames[tracks.count].append(contentsOf: names)
+            } else if token.lowercased().hasPrefix("repeat(") && token.hasSuffix(")") {
+                let inner = String(token.dropFirst(7).dropLast())
+                let parts = CSSComponentScanner.splitTopLevel(inner, separator: ",", keepEmptyLast: true)
+                guard parts.count == 2 else { return nil }
+                let countText = parts[0].trimmingCharacters(in: .cssWhitespace)
+                let countLower = countText.lowercased()
+                if countLower == "auto-fill" || countLower == "auto-fit" {
+                    return nil
+                }
+                guard !countText.isEmpty,
+                    countText.allSatisfy({ $0.isASCII && $0.isNumber }),
+                    let count = Int(countText),
+                    count >= 1
+                else { return nil }
+                guard let bodyTokens = tokenizeGridTrackList(parts[1]), !bodyTokens.isEmpty else {
+                    return nil
+                }
+                var segTracks: [GridTrackSize] = []
+                var segLines: [[String]] = [[]]
+                for bodyToken in bodyTokens {
+                    if let names = parseGridLineNames(bodyToken) {
+                        segLines[segTracks.count].append(contentsOf: names)
+                    } else if bodyToken.lowercased().hasPrefix("repeat(") {
+                        // CSS Grid 2 §7.2.3.1 disallows nested repeat().
+                        return nil
+                    } else {
+                        guard let size = parseGridTrackSize(bodyToken, context: context) else { return nil }
+                        segTracks.append(size)
+                        segLines.append([])
+                    }
+                }
+                guard !segTracks.isEmpty,
+                    count <= (Self.maxGridTrackCount - tracks.count) / segTracks.count
+                else { return nil }
+                for _ in 0..<count {
+                    for (index, track) in segTracks.enumerated() {
+                        lineNames[tracks.count].append(contentsOf: segLines[index])
+                        tracks.append(track)
+                        lineNames.append([])
+                    }
+                    lineNames[tracks.count].append(contentsOf: segLines[segTracks.count])
+                }
+            } else {
+                guard tracks.count < Self.maxGridTrackCount,
+                    let size = parseGridTrackSize(token, context: context)
+                else { return nil }
+                tracks.append(size)
+                lineNames.append([])
+            }
+        }
+        guard !tracks.isEmpty else { return nil }
+        return ParsedGridTrackList(tracks: tracks, lineNames: lineNames)
+    }
+
+    private static func linearLengthsEqual(_ a: LinearLengthPercent, _ b: LinearLengthPercent) -> Bool {
+        abs(a.px - b.px) < 1e-9 && abs(a.percent - b.percent) < 1e-9
+    }
+
+    private static func gridTrackBreadthsEqual(_ a: GridTrackBreadth, _ b: GridTrackBreadth) -> Bool {
+        switch (a, b) {
+        case (.length(let la), .length(let lb)):
+            return linearLengthsEqual(la, lb)
+        case (.flex(let fa), .flex(let fb)):
+            return abs(fa - fb) < 1e-9
+        case (.keyword(let ka), .keyword(let kb)):
+            return ka == kb
+        default:
+            return false
+        }
+    }
+
+    private static func gridTrackListsEqual(_ a: ParsedGridTrackList, _ b: ParsedGridTrackList) -> Bool {
+        guard a.tracks.count == b.tracks.count, a.lineNames == b.lineNames else { return false }
+        for (ta, tb) in zip(a.tracks, b.tracks) {
+            switch (ta, tb) {
+            case (.breadth(let ba), .breadth(let bb)):
+                if !gridTrackBreadthsEqual(ba, bb) { return false }
+            case (.fitContent(let la), .fitContent(let lb)):
+                if !linearLengthsEqual(la, lb) { return false }
+            case (.minmax(let minA, let maxA), .minmax(let minB, let maxB)):
+                if !gridTrackBreadthsEqual(minA, minB) || !gridTrackBreadthsEqual(maxA, maxB) {
+                    return false
+                }
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func formatNonNegativeLengthPercent(
+        _ a: LinearLengthPercent,
+        _ b: LinearLengthPercent,
+        progress p: Double
+    ) -> String {
+        var px = a.px + (b.px - a.px) * p
+        var pct = a.percent + (b.percent - a.percent) * p
+        if abs(px) < 1e-9 { px = 0 }
+        if abs(pct) < 1e-9 { pct = 0 }
+        return formatLengthPercent(px: px, percent: pct, nonNegative: true)
+    }
+
+    private static func interpolateGridTrackBreadth(
+        _ a: GridTrackBreadth,
+        _ b: GridTrackBreadth,
+        progress p: Double
+    ) -> String? {
+        switch (a, b) {
+        case (.length(let la), .length(let lb)):
+            return formatNonNegativeLengthPercent(la, lb, progress: p)
+        case (.flex(let fa), .flex(let fb)):
+            var value = max(0, fa + (fb - fa) * p)
+            if abs(value) < 1e-9 { value = 0 }
+            return "\(formatNumber(value))fr"
+        case (.keyword(let ka), .keyword(let kb)) where ka == kb:
+            return ka
+        default:
+            return nil
+        }
+    }
+
+    private static func interpolateGridTrackList(
+        from: String,
+        to: String,
+        progress p: Double,
+        context: CSSInterpolationContext
+    ) -> String? {
+        guard let a = parseGridTrackList(from, context: context),
+            let b = parseGridTrackList(to, context: context),
+            a.tracks.count == b.tracks.count
+        else { return nil }
+
+        var parts: [String] = []
+        parts.reserveCapacity(a.tracks.count * 2 + 1)
+        for index in 0..<a.tracks.count {
+            let names =
+                a.lineNames[index] == b.lineNames[index]
+                ? a.lineNames[index]
+                : (p < 0.5 ? a.lineNames[index] : b.lineNames[index])
+            if !names.isEmpty {
+                parts.append("[" + names.joined(separator: " ") + "]")
+            }
+            switch (a.tracks[index], b.tracks[index]) {
+            case (.breadth(let ba), .breadth(let bb)):
+                guard let value = interpolateGridTrackBreadth(ba, bb, progress: p) else { return nil }
+                parts.append(value)
+            case (.fitContent(let la), .fitContent(let lb)):
+                parts.append("fit-content(\(formatNonNegativeLengthPercent(la, lb, progress: p)))")
+            case (.minmax(let minA, let maxA), .minmax(let minB, let maxB)):
+                guard let minValue = interpolateGridTrackBreadth(minA, minB, progress: p),
+                    let maxValue = interpolateGridTrackBreadth(maxA, maxB, progress: p)
+                else { return nil }
+                parts.append("minmax(\(minValue), \(maxValue))")
+            default:
+                return nil
+            }
+        }
+        let trailing =
+            a.lineNames[a.tracks.count] == b.lineNames[a.tracks.count]
+            ? a.lineNames[a.tracks.count]
+            : (p < 0.5 ? a.lineNames[a.tracks.count] : b.lineNames[a.tracks.count])
+        if !trailing.isEmpty {
+            parts.append("[" + trailing.joined(separator: " ") + "]")
+        }
+        return parts.joined(separator: " ")
+    }
+
+    // MARK: - Zoom, Aspect Ratio, Font Size Adjust, Background Image
+
+    private static func parseZoom(_ raw: String) -> Double? {
+        let text = raw.trimmingCharacters(in: .cssWhitespace)
+        guard !text.isEmpty else { return nil }
+        if text.utf8.last == 0x25 {
+            guard let pct = cssNumber(String(text.dropLast())), pct.isFinite, pct >= 0 else { return nil }
+            return pct / 100.0
+        }
+        guard let num = cssNumber(text), num.isFinite, num >= 0 else { return nil }
+        return num
+    }
+
+    private enum ParsedAspectRatio: Equatable {
+        case autoOnly
+        case ratio(Double)
+        case autoWithRatio(Double)
+    }
+
+    private static func parseAspectRatio(_ raw: String) -> ParsedAspectRatio? {
+        let text = raw.trimmingCharacters(in: .cssWhitespace)
+        guard !text.isEmpty, let parsed = CSSAspectRatio(text) else { return nil }
+        switch parsed {
+        case .auto(let fallback):
+            guard let ratio = fallback, ratio.isFinite, ratio > 0 else { return .autoOnly }
+            return .autoWithRatio(ratio)
+        case .ratio(let ratio):
+            guard ratio.isFinite, ratio > 0 else { return .autoOnly }
+            return .ratio(ratio)
+        }
+    }
+
+    private static func formatAspectRatio(_ ratio: Double, withAuto: Bool) -> String {
+        let serialized = "\(formatNumber(ratio)) / 1"
+        return withAuto ? "auto \(serialized)" : serialized
+    }
+
+    private static func aspectRatiosEqual(_ lhs: String, _ rhs: String) -> Bool {
+        guard let a = parseAspectRatio(lhs), let b = parseAspectRatio(rhs) else {
+            return lhs.lowercased() == rhs.lowercased()
+        }
+        switch (a, b) {
+        case (.autoOnly, .autoOnly):
+            return true
+        case (.ratio(let ra), .ratio(let rb)), (.autoWithRatio(let ra), .autoWithRatio(let rb)):
+            return abs(ra - rb) < 1e-9
+        default:
+            return false
+        }
+    }
+
+    private static func interpolateAspectRatio(from: String, to: String, progress p: Double) -> String? {
+        guard p.isFinite, let a = parseAspectRatio(from), let b = parseAspectRatio(to) else { return nil }
+        let ra: Double
+        let rb: Double
+        let withAuto: Bool
+        switch (a, b) {
+        case (.ratio(let fa), .ratio(let fb)):
+            ra = fa
+            rb = fb
+            withAuto = false
+        case (.autoWithRatio(let fa), .autoWithRatio(let fb)):
+            ra = fa
+            rb = fb
+            withAuto = true
+        default:
+            return nil
+        }
+        // CSS Values 4 §11.1: <ratio> interpolates linearly in log space.
+        let value: Double =
+            if p == 0 {
+                ra
+            } else if p == 1 {
+                rb
+            } else {
+                exp(log(ra) + (log(rb) - log(ra)) * p)
+            }
+        guard value.isFinite, value > 0 else { return nil }
+        return formatAspectRatio(value, withAuto: withAuto)
+    }
+
+    private static func compositeAspectRatio(underlying: String, effect: String) -> String? {
+        guard let a = parseAspectRatio(underlying), let b = parseAspectRatio(effect) else { return nil }
+        switch (a, b) {
+        case (.ratio(let ra), .ratio(let rb)):
+            let product = ra * rb
+            guard product.isFinite, product > 0 else { return nil }
+            return formatAspectRatio(product, withAuto: false)
+        case (.autoWithRatio(let ra), .autoWithRatio(let rb)):
+            let product = ra * rb
+            guard product.isFinite, product > 0 else { return nil }
+            return formatAspectRatio(product, withAuto: true)
+        default:
+            return nil
+        }
+    }
+
+    private static func formatFontSizeAdjust(metric: CSSFontSizeAdjust.Metric, value: Double) -> String {
+        let number = formatNumber(value)
+        return metric == .exHeight ? number : "\(metric.rawValue) \(number)"
+    }
+
+    private static func fontSizeAdjustsEqual(_ lhs: String, _ rhs: String) -> Bool {
+        let a = lhs.trimmingCharacters(in: .cssWhitespace)
+        let b = rhs.trimmingCharacters(in: .cssWhitespace)
+        if a.asciiLowercased == "none" && b.asciiLowercased == "none" { return true }
+        guard let pa = CSSFontSizeAdjust.parse(a), let pb = CSSFontSizeAdjust.parse(b),
+            pa.metric == pb.metric
+        else { return false }
+        switch (pa.value, pb.value) {
+        case (.fromFont, .fromFont):
+            return true
+        case (.number(let va), .number(let vb)):
+            return abs(va - vb) < 1e-9
+        default:
+            return false
+        }
+    }
+
+    private static func interpolateFontSizeAdjust(from: String, to: String, progress p: Double) -> String? {
+        guard p.isFinite,
+            let a = CSSFontSizeAdjust.parse(from),
+            let b = CSSFontSizeAdjust.parse(to),
+            a.metric == b.metric,
+            case .number(let va) = a.value,
+            case .number(let vb) = b.value
+        else { return nil }
+        let value = max(0, p == 1 ? vb : va + (vb - va) * p)
+        guard value.isFinite else { return nil }
+        return formatFontSizeAdjust(metric: a.metric, value: value)
+    }
+
+    private static func compositeFontSizeAdjust(underlying: String, effect: String) -> String? {
+        guard let a = CSSFontSizeAdjust.parse(underlying),
+            let b = CSSFontSizeAdjust.parse(effect),
+            a.metric == b.metric,
+            case .number(let va) = a.value,
+            case .number(let vb) = b.value
+        else { return nil }
+        let sum = max(0, va + vb)
+        guard sum.isFinite else { return nil }
+        return formatFontSizeAdjust(metric: a.metric, value: sum)
+    }
+
+    private static func parseBackgroundImageLayers(_ raw: String) -> [String]? {
+        let trimmed = raw.trimmingCharacters(in: .cssWhitespace)
+        guard !trimmed.isEmpty, !trimmed.hasSuffix(",") else { return nil }
+        let parts = CSSComponentScanner.splitTopLevel(trimmed, separator: ",", keepEmptyLast: true)
+        guard !parts.isEmpty else { return nil }
+        var layers: [String] = []
+        layers.reserveCapacity(parts.count)
+        for part in parts {
+            let token = part.trimmingCharacters(in: .cssWhitespace)
+            guard !token.isEmpty, let normalized = normalizedBackgroundImage(token) else { return nil }
+            layers.append(normalized)
+        }
+        return layers
+    }
+
+    private static func backgroundImagesEqual(_ lhs: String, _ rhs: String) -> Bool {
+        guard let a = parseBackgroundImageLayers(lhs),
+            let b = parseBackgroundImageLayers(rhs),
+            let count = safeLCM(a.count, b.count)
+        else { return lhs.lowercased() == rhs.lowercased() }
+        for index in 0..<count {
+            if a[index % a.count] != b[index % b.count] { return false }
+        }
+        return true
+    }
+
+    private static func interpolateBackgroundImage(from: String, to: String, progress p: Double) -> String? {
+        guard p.isFinite,
+            let fromLayers = parseBackgroundImageLayers(from),
+            let toLayers = parseBackgroundImageLayers(to),
+            let count = safeLCM(fromLayers.count, toLayers.count)
+        else { return nil }
+        var result: [String] = []
+        result.reserveCapacity(count)
+        var hasInterpolatedImage = false
+        for index in 0..<count {
+            let f = fromLayers[index % fromLayers.count]
+            let t = toLayers[index % toLayers.count]
+            let fNone = f.asciiLowercased == "none"
+            let tNone = t.asciiLowercased == "none"
+            if fNone || tNone {
+                guard fNone && tNone else { return nil }
+                result.append("none")
+                continue
+            }
+            hasInterpolatedImage = true
+            if f == t || p <= 0 {
+                result.append(f)
+            } else if p >= 1 {
+                result.append(t)
+            } else {
+                let fromWeight = formatNumber(clamp01(1 - p) * 100) + "%"
+                let toWeight = formatNumber(clamp01(p) * 100) + "%"
+                result.append("cross-fade(\(fromWeight) \(f), \(toWeight) \(t))")
+            }
+        }
+        guard hasInterpolatedImage else { return nil }
+        return result.joined(separator: ", ")
+    }
+
     // MARK: - Utilities
 
     private static func clamp01(_ value: Double) -> Double { min(1, max(0, value)) }
@@ -1362,5 +2972,12 @@ package enum CSSInterpolation {
 
     private static func lcm(_ a: Int, _ b: Int) -> Int {
         (a / gcd(a, b)) * b
+    }
+
+    /// Overflow-safe LCM for repeatable-list interpolation (`stroke-dasharray`).
+    private static func safeLCM(_ a: Int, _ b: Int) -> Int? {
+        guard a > 0, b > 0 else { return nil }
+        let (product, overflow) = (a / gcd(a, b)).multipliedReportingOverflow(by: b)
+        return overflow ? nil : product
     }
 }

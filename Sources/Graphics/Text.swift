@@ -11,18 +11,21 @@ public struct TextSpacing: Sendable, Hashable {
     }
 }
 
-/// Measurement, line breaking and painting must use the same shaping settings.
+/// Measurement, line breaking and painting must use the same shaping settings. Synthetic capitals can be
+/// longer than the letters they replace, unless the caller relies on the offsets in the text.
 package func attributedText(
-    _ text: String,
+    _ source: String,
     font: CTFont,
     spacing: TextSpacing,
-    color: CGColor? = nil
+    color: CGColor? = nil,
+    keepsLength: Bool = false
 ) -> NSAttributedString {
     // Build Core Text's attributes directly to avoid bridging a Swift dictionary for each run.
     let attributes = NSMutableDictionary(object: font, forKey: kCTFontAttributeName as NSString)
     // Core Text tracking adds advance after each grapheme, including a final one.
     if spacing.letter != 0 { attributes[kCTTrackingAttributeName as NSString] = spacing.letter }
     if let color { attributes[kCTForegroundColorAttributeName as NSString] = color }
+    let text = attributes.addSynthesis(of: font, to: source, keepsLength: keepsLength)
     let base = CFAttributedStringCreate(nil, text as CFString, attributes) as NSAttributedString
     guard spacing.word != 0, text.unicodeScalars.contains(where: wordSeparators.contains) else {
         return base
@@ -63,15 +66,19 @@ package func textBounds(_ line: CTLine, at origin: CGPoint) -> CGRect {
         height: max(0, ascent + descent + leading)
     )
     let ink = glyphInkBounds(in: line) ?? CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
-    guard !ink.isNull, !ink.isEmpty else { return advance }
-    return advance.union(
-        CGRect(
-            x: origin.x + ink.minX,
-            y: origin.y - ink.maxY,
-            width: ink.width,
-            height: ink.height
+    let bounds =
+        ink.isNull || ink.isEmpty
+        ? advance
+        : advance.union(
+            CGRect(
+                x: origin.x + ink.minX,
+                y: origin.y - ink.maxY,
+                width: ink.width,
+                height: ink.height
+            )
         )
-    )
+    let styled = GlyphStyle.envelope(of: line)
+    return styled.isPlain ? bounds : styled.bounds(bounds, baseline: origin)
 }
 
 /// The outlines of a shaped Core Text line in the top-left CSS coordinate
@@ -87,6 +94,7 @@ package func glyphPath(_ line: CTLine, at baseline: CGPoint) -> CGPath {
             let fontValue = (CTRunGetAttributes(run) as NSDictionary).object(forKey: kCTFontAttributeName)
         else { continue }
         let font = fontValue as! CTFont
+        let style = GlyphStyle(run, font: font)
 
         var glyphs = [CGGlyph](repeating: 0, count: count)
         var positions = [CGPoint](repeating: .zero, count: count)
@@ -94,7 +102,7 @@ package func glyphPath(_ line: CTLine, at baseline: CGPoint) -> CGPath {
         CTRunGetPositions(run, CFRangeMake(0, count), &positions)
         let textMatrix = CTRunGetTextMatrix(run)
         for glyphIndex in 0..<count {
-            guard let outline = CTFontCreatePathForGlyph(font, glyphs[glyphIndex], nil) else { continue }
+            guard let outline = style.outline(of: glyphs[glyphIndex], in: font) else { continue }
             let position = positions[glyphIndex]
             var transform = CGAffineTransform(
                 a: textMatrix.a,

@@ -39,7 +39,8 @@ struct BackgroundGeometry {
         intrinsic: CGSize?,
         scale: Double,
         size: String,
-        position: String,
+        positionX: String,
+        positionY: String,
         repeatValue: String
     ) {
         // A propagated canvas background can have a zero-height positioning
@@ -81,8 +82,14 @@ struct BackgroundGeometry {
         }
         guard tile.width > 0, tile.height > 0 else { return nil }
         let remaining = CGSize(width: area.width - tile.width, height: area.height - tile.height)
-        let position = box.position(splitWhitespace(position), in: remaining, background: true)
-        let offset = CGPoint(x: position.x.snapped(to: scale), y: position.y.snapped(to: scale))
+        let xPosition =
+            CSSPositionAxis(positionX, axis: .horizontal)?.resolve(remaining.width, lengths: box.lengths) ?? 0
+        let yPosition =
+            CSSPositionAxis(positionY, axis: .vertical)?.resolve(remaining.height, lengths: box.lengths) ?? 0
+        let offset = CGPoint(
+            x: CGFloat(xPosition).snapped(to: scale),
+            y: CGFloat(yPosition).snapped(to: scale)
+        )
         let x = Self.axis(
             repeatMode: horizontal,
             start: area.minX,

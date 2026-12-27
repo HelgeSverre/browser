@@ -134,16 +134,26 @@ extension ScriptBridge {
         expose(["scrollX", "pageXOffset"]) { $0.scrollOffset.x }
         expose(["scrollY", "pageYOffset"]) { $0.scrollOffset.y }
         installVisualViewport()
-        for name in ["scroll", "scrollTo"] {
+        for name in ["scroll", "scrollTo", "scrollBy"] {
             window[name] = .object(
                 context.makeHostFunction(name, length: 0) { [weak self] arguments in
                     guard let self else { return .undefined }
                     let promise = try context.makePromise()
                     do {
-                        if let top = try viewportScrollTop(arguments),
-                            clientGeometry?.scrollViewport(to: top) == true
-                        {
-                            scrollChanged = true
+                        let offsets = try scrollOffsets(arguments)
+                        if let top = offsets.top {
+                            let target: Double
+                            if name == "scrollBy" {
+                                let delta = top.isFinite ? top : 0
+                                let current = clientGeometry?.resolveViewport()?.scrollOffset.y ?? 0
+                                target = current + delta
+                            } else {
+                                target = top
+                            }
+                            if clientGeometry?.scrollViewport(to: target, behavior: offsets.behavior) == true
+                            {
+                                scrollChanged = true
+                            }
                         }
                         // The viewport currently completes scroll requests synchronously.
                         let result = try context.makeObject()
@@ -206,15 +216,17 @@ extension ScriptBridge {
         )
     }
 
-    private func viewportScrollTop(_ arguments: [JSValue]) throws -> Double? {
-        // The viewport scrolls vertically, but both coordinates must undergo Web IDL conversion.
+    private func scrollOffsets(
+        _ arguments: [JSValue]
+    ) throws -> (left: Double?, top: Double?, behavior: ClientGeometry.ScrollBehavior) {
         if arguments.count >= 2 {
-            _ = try context.number(arguments[0])
-            return try context.number(arguments[1])
+            let left = try context.number(arguments[0])
+            let top = try context.number(arguments[1])
+            return (left, top, .auto)
         }
         let options = arguments.first ?? .undefined
         switch options {
-        case .undefined, .null: return nil
+        case .undefined, .null: return (nil, nil, .auto)
         case .object: break
         default: throw JSError.type("Expected a scroll options dictionary")
         }
@@ -224,14 +236,17 @@ extension ScriptBridge {
             if case .undefined = value { return nil }
             return value
         }
-        if let behavior = try member("behavior") {
-            switch try context.string(behavior) {
-            case "auto", "instant", "smooth": break
-            default: throw JSError.type("Invalid scroll behavior")
+        var behavior: ClientGeometry.ScrollBehavior = .auto
+        if let behaviorValue = try member("behavior") {
+            guard let parsed = ClientGeometry.ScrollBehavior(rawValue: try context.string(behaviorValue))
+            else {
+                throw JSError.type("Invalid scroll behavior")
             }
+            behavior = parsed
         }
-        if let left = try member("left") { _ = try context.number(left) }
-        return try member("top").map(context.number)
+        let left = try member("left").map(context.number)
+        let top = try member("top").map(context.number)
+        return (left, top, behavior)
     }
 
     private enum DimensionKind: String {
@@ -270,6 +285,23 @@ extension ScriptBridge {
         for (name, axis) in [("Width", \CGSize.width), ("Height", \CGSize.height)] {
             prototype.getter(kind.rawValue + name) { [weak self] receiver in
                 guard let self else { return .undefined }
+                if kind == .offset || kind == .client {
+                    let node = try wrappedElement(from: receiver)
+                    if kind == .offset, node.namespace != .html {
+                        throw JSError.type("Expected an HTMLElement")
+                    }
+                    let (targetDocument, geometry) = geometryOwner(for: node)
+                    guard node.root(composed: true) === targetDocument else {
+                        return .number(0)
+                    }
+                    if let definite = geometry?.definiteDimension(
+                        for: node,
+                        isClient: kind == .client,
+                        isHorizontal: axis == \.width
+                    ) {
+                        return .number(definite.rounded())
+                    }
+                }
                 guard let box = try measuredBox(receiver, kind: kind) else {
                     return .number(0)
                 }
@@ -279,7 +311,7 @@ extension ScriptBridge {
                 case .scroll: size = box.scrollSize
                 case .offset:
                     // Each fragment shares the same translation, so it cancels in the border-box size.
-                    size = box.rects.reduce(CGRect.null) { $0.union($1) }.size
+                    size = box.layoutRects.reduce(CGRect.null) { $0.union($1) }.size
                 }
                 return .number(Double(size[keyPath: axis]).rounded())
             }
@@ -313,14 +345,41 @@ extension ScriptBridge {
                 }
             )
         }
+        for name in ["scroll", "scrollTo", "scrollBy"] {
+            prototype.method(name, length: 0) { [weak self] receiver, arguments in
+                guard let self else { return .undefined }
+                let node = try wrappedElement(from: receiver)
+                let offsets = try scrollOffsets(arguments)
+                guard node.root(composed: true) === document else { return .undefined }
+                if clientGeometry?.scroll(
+                    node,
+                    toLeft: offsets.left,
+                    top: offsets.top,
+                    relative: name == "scrollBy",
+                    behavior: offsets.behavior
+                ) == true {
+                    scrollChanged = true
+                }
+                return .undefined
+            }
+        }
         for method in ["getClientRects", "getBoundingClientRect"] {
             prototype.method(method, length: 0) { [weak self] receiver, _ in
                 guard let self else { return .undefined }
                 let node = try wrappedElement(from: receiver)
                 let (targetDocument, geometry) = geometryOwner(for: node)
-                let frames =
-                    node.root(composed: true) === targetDocument
-                    ? geometry?.box(for: node)?.rects ?? [] : []
+                let frames: [CGRect]
+                if node.root(composed: true) === targetDocument {
+                    if let box = geometry?.box(for: node) {
+                        frames = box.rects
+                    } else if node.namespace == .svg {
+                        frames = geometry?.svgRects(for: node) ?? []
+                    } else {
+                        frames = []
+                    }
+                } else {
+                    frames = []
+                }
                 if method == "getClientRects" { return rectangles.snapshot(frames) }
                 let bounds = frames.reduce(CGRect.null) { $1.isEmpty ? $0 : $0.union($1) }
                 return rectangles.rectangle(bounds.isNull ? frames.first ?? .zero : bounds)

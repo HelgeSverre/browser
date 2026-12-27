@@ -1,8 +1,11 @@
+import DOM
 import Foundation
 import Layout
 import Networking
+import Synchronization
 import Testing
-import Web
+
+@testable import Web
 
 @Suite struct NodeInterfaceTests {
     private let url = URL(string: "https://example.org/")!
@@ -160,6 +163,22 @@ import Web
         ("[frame.clientLeft, frame.clientTop].join()", "3,3"),
         ("(link.relList.add('noopener'), link.rel + link.relList.supports('noopener'))", "noopenertrue"),
         ("document.createElement('link').relList.supports('stylesheet')", "true"),
+        (
+            "[document.designMode, (() => { document.designMode = 'invalid'; return document.designMode; })(), (() => { document.designMode = 'ON'; const v = document.designMode; document.designMode = 'Off'; return v + ',' + document.designMode; })()].join()",
+            "off,off,on,off"
+        ),
+        (
+            "(() => { const d = document.implementation.createHTMLDocument('t'); const p = d.createElement('p'); p.setAttribute('contenteditable', 'false'); d.designMode = 'on'; return [Object.prototype.hasOwnProperty.call(Document.prototype, 'designMode'), d.designMode, p.isContentEditable].join(); })()",
+            "true,on,true"
+        ),
+        (
+            "[document.createElement('iframe').loading, (() => { const f = document.createElement('iframe'); f.loading = 'LAZY'; return f.loading; })(), (() => { const f = document.createElement('iframe'); f.loading = 'invalid'; return f.loading; })()].join()",
+            "eager,lazy,eager"
+        ),
+        (
+            "[typeof HTMLInputElement.prototype.showPicker, typeof HTMLSelectElement.prototype.showPicker, Object.prototype.hasOwnProperty.call(HTMLIFrameElement.prototype, 'loading')].join()",
+            "function,function,true"
+        ),
     ])
     func elementMembersFollowTheirAttributesAndTree(expression: String, expected: String) async throws {
         let page = Page(
@@ -184,6 +203,160 @@ import Web
         )
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "value:" + expected)
+    }
+
+    @Test func lazyIframeDefersUntilScrolledOrEagerAndSrcdocLoadsImmediately() async throws {
+        LazyFrameProtocol.reset()
+        defer { LazyFrameProtocol.reset() }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LazyFrameProtocol.self]
+        let session = BrowserSession(configuration: config)
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0 }
+                  iframe { display: block; width: 100px; height: 60px; border: 0 }
+                  .spacer { height: 2000px }
+                </style>
+                <button id="eager">eager</button>
+                <button id="scroll">scroll</button>
+                <iframe id="inline" loading="lazy" srcdoc="<p>srcdoc</p>"></iframe>
+                <iframe id="near" loading="lazy" src="/near.html"></iframe>
+                <div class="spacer"></div>
+                <iframe id="far-scroll" loading="lazy" src="/far-scroll.html"></iframe>
+                <iframe id="far-eager" loading="lazy" src="/far-eager.html"></iframe>
+                <script>
+                  window.addEventListener("load", () => {
+                    document.title = "inline:" + document.getElementById("inline").contentDocument.body.textContent;
+                  });
+                  document.getElementById("eager").onclick = () => {
+                    document.getElementById("far-eager").loading = "eager";
+                  };
+                  document.getElementById("scroll").onclick = () => {
+                    window.scrollTo(0, 2060);
+                  };
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 400, height: 300))
+        )
+        // Parent load finishes without waiting for deferred lazy iframes; srcdoc & near load.
+        let initialDeadline = ContinuousClock.now + .seconds(2)
+        while page.title.isEmpty && ContinuousClock.now < initialDeadline {
+            if try await page.runDueTask(session: session) == nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        #expect(page.title == "inline:srcdoc")
+        let initial = LazyFrameProtocol.paths()
+        #expect(initial.contains("/near.html"))
+        #expect(!initial.contains("/far-scroll.html"))
+        #expect(!initial.contains("/far-eager.html"))
+
+        func click(_ id: String) async throws {
+            let button = try #require(page.document.descendants.first { $0["id"] == id })
+            let target = ObjectIdentifier(button)
+            let mouse = MouseEventDetails()
+            for phase in [DocumentInput.PointerPhase.down, .up] {
+                let input = DocumentInput(
+                    documentID: ObjectIdentifier(page.document),
+                    action: .pointer(phase, target: target, focus: nil, mouse: mouse)
+                )
+                _ = try await page.runDueTask(session: session, input: input)
+            }
+        }
+
+        // Switching loading to eager triggers the load even while offscreen.
+        try await click("eager")
+        let afterEagerDeadline = ContinuousClock.now + .seconds(2)
+        while !LazyFrameProtocol.paths().contains("/far-eager.html")
+            && ContinuousClock.now < afterEagerDeadline
+        {
+            _ = try await page.runDueTask(session: session)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(LazyFrameProtocol.paths().contains("/far-eager.html"))
+        #expect(!LazyFrameProtocol.paths().contains("/far-scroll.html"))
+
+        // Scrolling the remaining lazy iframe into view triggers its load.
+        try await click("scroll")
+        let afterScrollDeadline = ContinuousClock.now + .seconds(2)
+        while !LazyFrameProtocol.paths().contains("/far-scroll.html")
+            && ContinuousClock.now < afterScrollDeadline
+        {
+            _ = try await page.runDueTask(session: session)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(LazyFrameProtocol.paths().contains("/far-scroll.html"))
+    }
+
+    @Test func showPickerValidatesStateActivationAndOpensSelectPicker() async throws {
+        let page = Page(
+            html: """
+                <button id="input-btn">input</button>
+                <button id="select-btn">select</button>
+                <input id="text" type="text">
+                <input id="ro" type="date" readonly>
+                <input id="dis" type="date" disabled>
+                <select id="sel"><option>One</option><option>Two</option></select>
+                <select id="sel-dis" disabled><option>One</option></select>
+                <script>
+                  const err = fn => {
+                    try { fn(); return "ok"; }
+                    catch (e) { return e.name; }
+                  };
+                  document.title = [
+                    err(() => HTMLInputElement.prototype.showPicker.call({})),
+                    err(() => HTMLSelectElement.prototype.showPicker.call({})),
+                    err(() => document.getElementById("dis").showPicker()),
+                    err(() => document.getElementById("ro").showPicker()),
+                    err(() => document.getElementById("sel-dis").showPicker()),
+                    err(() => document.getElementById("text").showPicker()),
+                    err(() => document.getElementById("sel").showPicker())
+                  ].join(",");
+                  document.getElementById("input-btn").onclick = () => {
+                    document.title = "input:" + (document.getElementById("text").showPicker() === undefined);
+                  };
+                  document.getElementById("select-btn").onclick = () => {
+                    document.getElementById("sel").showPicker();
+                  };
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 300, height: 200))
+        )
+        #expect(
+            page.title
+                == "TypeError,TypeError,InvalidStateError,InvalidStateError,InvalidStateError,NotAllowedError,NotAllowedError"
+        )
+        func click(_ id: String) async throws -> Page.TaskUpdate? {
+            let button = try #require(page.document.descendants.first { $0["id"] == id })
+            let target = ObjectIdentifier(button)
+            let mouse = MouseEventDetails()
+            var last: Page.TaskUpdate?
+            for phase in [DocumentInput.PointerPhase.down, .up] {
+                let input = DocumentInput(
+                    documentID: ObjectIdentifier(page.document),
+                    action: .pointer(phase, target: target, focus: nil, mouse: mouse)
+                )
+                last = try await page.runDueTask(session: session, input: input)
+            }
+            return last
+        }
+        _ = try await click("input-btn")
+        #expect(page.title == "input:true")
+        let update = try #require(try await click("select-btn"))
+        #expect(update.selectPicker != nil)
+        #expect(page.diagnostics.isEmpty)
     }
 
     @Test func attributeNamespacesSeparateQualifiedLookupFromReflection() async throws {
@@ -1298,4 +1471,28 @@ private final class ReferrerEchoProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+}
+
+private final class LazyFrameProtocol: URLProtocol, @unchecked Sendable {
+    private static let recorded = Mutex<[String]>([])
+    static func reset() { recorded.withLock { $0.removeAll() } }
+    static func paths() -> [String] { recorded.withLock { $0 } }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!
+        Self.recorded.withLock { $0.append(url.path) }
+        guard
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "text/html"]
+            )
+        else { return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("<p>loaded</p>".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
 }

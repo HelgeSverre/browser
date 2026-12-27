@@ -72,7 +72,8 @@ struct Tokenizer {
         case stop
     }
 
-    private var bytes: [UInt8]
+    private var bytes: [UInt8] = []
+    private var endsWithCarriageReturn = false
     private let scriptingEnabled: Bool
     private var position = 0
     private var rawTextTag: String?
@@ -93,14 +94,35 @@ struct Tokenizer {
 
     init(_ source: String, scriptingEnabled: Bool, trackLocations: Bool = false) {
         self.trackLocations = trackLocations
-        self.bytes = Array(source.utf8)
         self.scriptingEnabled = scriptingEnabled
+        append(source)
+    }
+
+    /// HTML §13.2.3.5. Each CR LF pair, also one split over two inputs, and each other CR becomes a line feed.
+    private mutating func append(_ source: String) {
+        var input = Array(source.utf8)
+        guard let last = input.last else { return }
+        if endsWithCarriageReturn, input.first == 0x0A { input.removeFirst() }
+        endsWithCarriageReturn = last == 0x0D
+        if input.contains(0x0D) {
+            var end = 0
+            var previous: UInt8 = 0
+            for byte in input {
+                if byte != 0x0A || previous != 0x0D {
+                    input[end] = byte == 0x0D ? 0x0A : byte
+                    end += 1
+                }
+                previous = byte
+            }
+            input.removeSubrange(end...)
+        }
+        if bytes.isEmpty { bytes = input } else { bytes.append(contentsOf: input) }
     }
 
     /// Stop before tokenizing past a script. Its writes may supply part of
     /// the very next token, including the beginning of a tag or reference.
     mutating func feed(_ source: String, final: Bool, emit: ([Token]) -> Tokenizer) {
-        bytes.append(contentsOf: source.utf8)
+        append(source)
         while true {
             let batch = tokens(final: final, pauseAtScript: true)
             let nested = emit(batch)
@@ -108,6 +130,16 @@ struct Tokenizer {
             rawTextTag = nested.rawTextTag
             if !nested.bytes.isEmpty { bytes.insert(contentsOf: nested.bytes, at: position) }
         }
+        if position > 0 {
+            bytes.removeFirst(position)
+            position = 0
+        }
+    }
+
+    /// Incrementally tokenize a chunk without pausing at scripts (for speculative scanning).
+    mutating func scanChunk(_ source: String, final: Bool, _ emit: (Token) -> Void) {
+        append(source)
+        tokenize(final: final, pauseAtScript: false, emit)
         if position > 0 {
             bytes.removeFirst(position)
             position = 0
@@ -517,9 +549,6 @@ struct Tokenizer {
             if byte == 0x0A {
                 location = (location.line + 1, 1)
                 i += 1
-            } else if byte == 0x0D {
-                location = (location.line + 1, 1)
-                i += (i + 1 < end && bytes[i + 1] == 0x0A) ? 2 : 1
             } else if byte < 0x80 {
                 location.column += 1
                 i += 1
@@ -870,13 +899,18 @@ final class Builder {
     /// boundaries for all open-element searches.
     private var templateRoots: [TemplateRoot] = []
     private var inertTemplateDepth = 0
+    private var ignoresLineBreak = false
+    /// HTML §13.2.6.4.7: tracks whether a `<frameset>` start tag may replace an empty `<body>`.
+    private var framesetOk = true
+    private enum FramesetMode { case none, inFrameset, afterFrameset, afterAfterFrameset }
+    private var framesetMode: FramesetMode = .none
     private var scope: ArraySlice<Node> { stack[(templateRoots.last?.stackIndex ?? 0)...] }
     private var html: Node?
     private var head: Node?
     private var body: Node?
     private static let voidElements: Set<String> = [
-        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
-        "track", "wbr",
+        "area", "base", "br", "col", "embed", "frame", "hr", "img", "input", "link", "meta", "param",
+        "source", "track", "wbr",
     ]
     private static let headElements: Set<String> = [
         "base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style", "title",
@@ -909,6 +943,10 @@ final class Builder {
     private static let tableBoundaries: Set<String> = ["table"]
     private static let trTags: Set<String> = ["tr"]
     private static let cellTags: Set<String> = ["td", "th"]
+    private static let captionTags: Set<String> = ["caption"]
+    private static let captionEndTags: Set<String> = [
+        "caption", "col", "colgroup", "tbody", "td", "tfoot", "th", "thead", "tr",
+    ]
     private static let cellBoundaries: Set<String> = ["tr", "table"]
 
     init(
@@ -928,7 +966,11 @@ final class Builder {
             document.ownerDocument = (context.templateContents ?? context).nodeDocument
             initial = false
             html = document
-            if context.namespace != .html || context.tag != "html" { body = document }
+            if context.namespace == .html && context.tag == "frameset" {
+                framesetMode = .inFrameset
+            } else if context.namespace != .html || context.tag != "html" {
+                body = document
+            }
         } else {
             document = Node(tag: "#document")
             // HTML §13.2.6.4.1. The author of a srcdoc document is not asked for a doctype.
@@ -976,7 +1018,7 @@ final class Builder {
     }
 
     func finish() -> Node {
-        ensureBody()
+        if framesetMode == .none { ensureBody() }
         return document
     }
 
@@ -996,19 +1038,28 @@ final class Builder {
             default: initial = false
             }
         }
+        let skipsLineBreak = ignoresLineBreak
+        ignoresLineBreak = false
         switch token {
         case .doctype: break
         case .startTag(let name, let attributes, let selfClosing, let sourceStart):
             let closesItself = selfClosing && (fragmentContext == nil || namespaceForStartTag(name) != .html)
             start(name, attributes, closesItself)
             if let sourceStart, current.tag == name { current.sourceStart = sourceStart }
+            // HTML §13.2.6.4.7. Authors can start the content of these elements on its own line.
+            switch name {
+            case "pre", "listing", "textarea":
+                ignoresLineBreak = current.tag == name && current.namespace == .html
+            default: break
+            }
         case .endTag(let name):
             let closed = current
             end(name)
             if inertTemplateDepth == 0, closed.tag == name, name == "script" || name == "style" {
                 insertion?.completed(closed)
             }
-        case .text(let value): text(value)
+        case .text(let value):
+            text(skipsLineBreak && value.utf8.first == 0x0A ? String(value.dropFirst()) : value)
         case .comment(let value): append(makeNode(tag: "#comment", data: value), to: current)
         }
     }
@@ -1048,6 +1099,27 @@ final class Builder {
     }
 
     private func start(_ name: String, _ attributes: AttributeList, _ selfClosing: Bool) {
+        // HTML §13.2.6.4.20–22: frameset insertion modes.
+        if framesetMode != .none, templateRoots.isEmpty {
+            switch name {
+            case "html":
+                if let html, fragmentContext == nil { html.attributeList.mergeMissing(attributes) }
+            case "frameset" where framesetMode == .inFrameset:
+                let node = makeNode(tag: name, attributes: attributes)
+                append(node, to: current)
+                pushStack(node)
+            case "frame" where framesetMode == .inFrameset:
+                append(makeNode(tag: name, attributes: attributes), to: current)
+            case "noframes":
+                let parent = framesetMode == .inFrameset ? current : (html ?? current)
+                let node = makeNode(tag: name, attributes: attributes)
+                append(node, to: parent)
+                if !selfClosing { pushStack(node) }
+            default:
+                break
+            }
+            return
+        }
         if fragmentContext != nil, body === document, name == "html" || name == "head" || name == "body" {
             return
         }
@@ -1114,12 +1186,44 @@ final class Builder {
             }
             return
         }
+        if templateRoots.isEmpty, name == "frameset" {
+            if body == nil {
+                _ = ensureHead()
+                closeThrough("head")
+                let parent = ensureHTML()
+                let node = makeNode(tag: name, attributes: attributes)
+                append(node, to: parent)
+                resetStack([document, parent, node])
+                framesetMode = .inFrameset
+            } else if framesetOk, fragmentContext == nil,
+                stack.count >= 3, stack[1].tag == "html", stack[2].tag == "body",
+                let existingBody = body
+            {
+                _ = existingBody.parent?.remove(existingBody)
+                body = nil
+                let parent = stack[1]
+                let node = makeNode(tag: name, attributes: attributes)
+                append(node, to: parent)
+                resetStack([document, parent, node])
+                framesetMode = .inFrameset
+            }
+            return
+        }
+        if templateRoots.isEmpty, name == "frame" {
+            // HTML §13.2.6.4.7: `<frame>` in body is a parse error and ignored.
+            return
+        }
         if templateRoots.isEmpty { ensureBody() }
+        if templateRoots.isEmpty, !Self.headElements.contains(name) {
+            framesetOk = false
+        }
 
         if shouldExitForeignContent(for: name) {
             popForeignContent(for: name)
         }
 
+        // HTML §13.2.6.4.12. A template is already handled above. Any other tag ends the group.
+        if name != "col", isInColumnGroup { popStack() }
         if name == "table", shouldCloseTableForNewTable {
             // A table start tag in table context closes the active table before
             // creating its sibling. This also handles a select opened from a
@@ -1199,6 +1303,33 @@ final class Builder {
     }
 
     private func end(_ name: String) {
+        if framesetMode != .none, templateRoots.isEmpty {
+            if name == "noframes", current.tag == "noframes" {
+                popStack()
+                return
+            }
+            switch framesetMode {
+            case .inFrameset:
+                if name == "frameset" {
+                    // HTML §13.2.6.4.20: never pop the root html element.
+                    guard stack.count > 1, !(fragmentContext == nil && current === html) else { return }
+                    if let index = scope.lastIndex(where: { $0.tag == "frameset" }) {
+                        removeStackSubrange(index..<stack.endIndex)
+                    }
+                    if fragmentContext == nil, current.tag != "frameset" {
+                        framesetMode = .afterFrameset
+                    }
+                }
+            case .afterFrameset:
+                if name == "html" {
+                    framesetMode = .afterAfterFrameset
+                    if stack.count > 1, current === html { popStack() }
+                }
+            case .afterAfterFrameset, .none:
+                break
+            }
+            return
+        }
         if name == "template", !scope.contains(where: { $0.tag == "template" }),
             let root = templateRoots.popLast()
         {
@@ -1218,6 +1349,18 @@ final class Builder {
 
     private func text(_ value: String) {
         guard !value.isEmpty else { return }
+        if framesetMode != .none, templateRoots.isEmpty {
+            if current.tag == "noframes" {
+                appendText(value)
+                return
+            }
+            let whitespace = String(decoding: value.utf8.filter(Tokenizer.isASCIIWhitespace), as: UTF8.self)
+            if !whitespace.isEmpty {
+                let target = framesetMode == .afterAfterFrameset ? (html ?? current) : current
+                appendText(whitespace, to: target)
+            }
+            return
+        }
         // The tokenizer coalesces character tokens. Only the initial HTML spaces
         // belong to the old insertion mode when text starts an implied body.
         if body == nil, current === document || current === html || current === head {
@@ -1229,10 +1372,17 @@ final class Builder {
             if head != nil, split != utf8.startIndex { appendText(String(value[..<split])) }
             guard split != utf8.endIndex else { return }
             ensureBody()
+            framesetOk = false
             appendText(split == utf8.startIndex ? value : String(value[split...]))
             return
         }
+        if templateRoots.isEmpty, body != nil, current.tag != "noframes",
+            !value.utf8.allSatisfy(Tokenizer.isASCIIWhitespace)
+        {
+            framesetOk = false
+        }
         if isInTableContext, fostersContent, !value.allSatisfy(\.isWhitespace) {
+            if isInColumnGroup { popStack() }
             fosterText(value)
             return
         }
@@ -1260,6 +1410,10 @@ final class Builder {
         if Self.blockElements.contains(name) {
             closeInScope(Self.pTags, before: Self.pBoundaries)
             return
+        }
+        // HTML §13.2.6.4.11. The parts of a table end an open caption.
+        if Self.captionEndTags.contains(name) {
+            closeInScope(Self.captionTags, before: Self.tableBoundaries)
         }
         switch name {
         case "li":
@@ -1370,6 +1524,8 @@ final class Builder {
             }
         }
     }
+
+    private var isInColumnGroup: Bool { current.tag == "colgroup" && current.namespace == .html }
 
     private var shouldCloseTableForNewTable: Bool {
         guard let tableIndex else { return false }

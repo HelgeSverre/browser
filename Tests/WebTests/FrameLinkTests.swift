@@ -1,5 +1,7 @@
+import CoreGraphics
 import DOM
 import Foundation
+import Graphics
 import Layout
 import Networking
 import Synchronization
@@ -307,6 +309,135 @@ struct FrameLinkTests {
             #expect(tree(page) == "/[/based /next]")
             #expect(FrameLinkPages.requests.withLock { $0.last } == "/next from " + referrer)
         }
+    }
+
+    @Test func framesetLoadsChildDocumentsAndLaysOutTracks() async throws {
+        let page = try await load(
+            """
+            <!doctype html>
+            <frameset cols="25%,*" border="0">
+              <frame name="nav" src="/long">
+              <frame name="content" src="/content">
+            </frameset>
+            <noframes><p>fallback</p></noframes>
+            """
+        )
+        defer { page.close() }
+        #expect(tree(page) == "/[/long /content]")
+        let frames = page.document.descendants.filter { $0.tag == "frame" }
+        try #require(frames.count == 2)
+        let navID = ObjectIdentifier(frames[0])
+        let contentID = ObjectIdentifier(frames[1])
+
+        let large = page.layout(viewport: CGSize(width: 800, height: 600), scroll: 0)
+        #expect(large.embeddedViewports[navID] == CGRect(x: 0, y: 0, width: 200, height: 600))
+        #expect(large.embeddedViewports[contentID] == CGRect(x: 200, y: 0, width: 600, height: 600))
+        #expect(
+            !large.displayList.commands.contains { command in
+                if case .text(let text, _, _, _, _) = command { return text.contains("fallback") }
+                return false
+            }
+        )
+
+        let small = page.layout(viewport: CGSize(width: 400, height: 300), scroll: 0)
+        #expect(small.embeddedViewports[navID] == CGRect(x: 0, y: 0, width: 100, height: 300))
+        #expect(small.embeddedViewports[contentID] == CGRect(x: 100, y: 0, width: 300, height: 300))
+
+        // Nested framesets allocate pixel, percentage, and proportional tracks with explicit borders.
+        let nested = try await load(
+            """
+            <!doctype html>
+            <frameset cols="100,*" border="4" bordercolor="#444444">
+              <frame name="side" src="/menu">
+              <frameset rows="25%,75%">
+                <frame name="top" src="/content">
+                <frame name="bottom" src="/next">
+              </frameset>
+            </frameset>
+            """
+        )
+        defer { nested.close() }
+        let nestedFrames = nested.document.descendants.filter { $0.tag == "frame" }
+        try #require(nestedFrames.count == 3)
+        let result = nested.layout(viewport: CGSize(width: 800, height: 400), scroll: 0)
+        #expect(
+            result.embeddedViewports[ObjectIdentifier(nestedFrames[0])]
+                == CGRect(x: 0, y: 0, width: 100, height: 400)
+        )
+        #expect(
+            result.embeddedViewports[ObjectIdentifier(nestedFrames[1])]
+                == CGRect(x: 104, y: 0, width: 696, height: 99)
+        )
+        #expect(
+            result.embeddedViewports[ObjectIdentifier(nestedFrames[2])]
+                == CGRect(x: 104, y: 103, width: 696, height: 297)
+        )
+        #expect(
+            result.displayList.commands.contains { command in
+                if case .fill(let rect, _, _) = command {
+                    return rect == CGRect(x: 100, y: 0, width: 4, height: 400)
+                }
+                return false
+            }
+        )
+    }
+
+    @Test func framesetNavigatesNamedSiblingAndPreservesScroll() async throws {
+        let page = try await load(
+            """
+            <!doctype html>
+            <frameset cols="25%,*" border="0">
+              <frame name="nav" src="/long">
+              <frame name="content" src="/content">
+            </frameset>
+            """
+        )
+        defer { page.close() }
+        #expect(tree(page) == "/[/long /content]")
+        let navPage = try #require(document("/long", in: page))
+        let navFrame = try #require(navPage.embeddingFrame)
+        let layout = page.makeLayout(viewport: CGSize(width: 800, height: 200))
+        _ = layout.paint(scroll: 0)
+        #expect(navFrame.scroll(by: 120))
+        _ = layout.paint(scroll: 0)
+        _ = try await navPage.evaluateConsole(
+            "document.title = String(window.scrollY)",
+            in: navPage.console,
+            session: session
+        )
+        #expect(navPage.title == "120")
+
+        #expect(try await click(navPage, target: "content", href: "/next", in: page) == "none")
+        #expect(tree(page) == "/[/long /next]")
+        #expect(page.url.path == "/")
+        #expect(document("/long", in: page) === navPage)
+        _ = layout.paint(scroll: 0)
+        _ = try await navPage.evaluateConsole(
+            "document.title = String(window.scrollY)",
+            in: navPage.console,
+            session: session
+        )
+        #expect(navPage.title == "120")
+    }
+
+    @Test func framesetExposesWindowFramesAndIgnoresSrcdocOnFrame() async throws {
+        let page = try await load(
+            """
+            <!doctype html>
+            <frameset cols="50%,50%" border="0">
+              <frame name="first" srcdoc="<p>ignored</p>" src="/content">
+              <frame name="second" src="/next">
+            </frameset>
+            """
+        )
+        defer { page.close() }
+        #expect(tree(page) == "/[/content /next]")
+        _ = try await page.evaluateConsole(
+            "document.title = [window.length, window.first.location.pathname, window.second.location.pathname].join('|')",
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "2|/content|/next")
     }
 
     private func load(

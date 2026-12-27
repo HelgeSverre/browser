@@ -88,7 +88,8 @@ struct AudioOutputTests {
         page.mediaCapture = provider
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
 
         #expect(page.title == "InvalidStateError")
         #expect(provider.selectionRequests == 0)

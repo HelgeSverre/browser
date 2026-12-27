@@ -41,674 +41,30 @@ extension Double {
     }
 }
 
-public struct LayoutResult {
-    public var displayList: DisplayList
-    public var frames: [ObjectIdentifier: CGRect]
-    /// Content rectangles available to embedded documents after replacement sizing.
-    public var embeddedViewports: [ObjectIdentifier: CGRect]
-    /// Embedded document paint order, used when their visible areas overlap.
-    public internal(set) var embeddedViewportOrder: [ObjectIdentifier] = []
-    public var contentHeight: Double
-    public var links: [LinkRegion]
-    public internal(set) var focusTargets: [FocusTarget] = []
-    package var overridesNativeFocus = Set<ObjectIdentifier>()
-    var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
-    package var hitRegions: [HitRegion] = []
-    package var listBoxes: [ListBoxSnapshot] = []
-    package var ancestorClips = ObservationClips()
-    package var programmaticFocusTargets: [FocusTarget] = []
-    /// The painted embedded documents. Their content is also part of `displayList`.
-    package var embeddedDisplayLists: [DisplayList] = []
-}
-
-/// Native popup controls reserve different space for overlay and classic scrollbars.
-public enum ScrollbarStyle: Sendable, Equatable {
-    case overlay, classic
-}
-
-public final class LayoutEngine {
-    package typealias CanvasProvider = (Node) -> (size: CGSize, bitmap: CGImage?)
-    package typealias ImageDimensions = (width: String?, height: String?)
-    package typealias ImageProvider = (Node, CGSize) -> (image: DecodedImage?, dimensions: ImageDimensions?)
-    package typealias VideoControlsProvider = (Node) -> VideoControlsViewState?
-    package typealias EmbeddedContentProvider = (ObjectIdentifier, CGSize, Double, ScrollbarStyle) ->
-        DisplayList?
-
-    private(set) var engine: Engine
-    private(set) var root: Box
-    private var textIndex: RenderedText?
-    private var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
-    private let interactionCandidates: [Node]
-    private var userActionMatcher: UserActionMatcher?
-    private let embeddedContentProvider: EmbeddedContentProvider?
-    package typealias PaintObserver = (CGSize, LayoutResult) -> Void
-    /// Look up the observer at paint time so registration never invalidates layout.
-    package var paintObserver: (() -> PaintObserver?)?
-    package var didPresent: ((LayoutEngine, LayoutViewport, LayoutResult) -> Void)?
-
-    package func clientBoxes(scroll: Double) -> [ObjectIdentifier: ClientBox] {
-        root.clientBoxes(
-            scroll: scroll,
-            scale: engine.scale,
-            viewport: engine.viewport,
-            at: engine.timeline?.currentInstant ?? .now
-        )
-    }
-
-    package func resizeBoxes(for targets: Set<ObjectIdentifier>) -> [ObjectIdentifier: ResizeBox] {
-        root.resizeBoxes(for: targets, scale: engine.scale)
-    }
-
-    /// CSSOM resolves a generated box's physical dimensions before transforms.
-    /// Its parent in the box tree can differ from its originating element.
-    package func generatedBox(for node: Node, pseudoElement: String) -> CSSUsedBox? {
-        var pending = [root]
-        while let box = pending.popLast() {
-            if box.pseudoElement == pseudoElement, box.node.parent === node {
-                guard !box.isInlineContainer, box.display != "contents" else { return nil }
-                return box.used
-            }
-            if !box.isGenerated { pending.append(contentsOf: box.children) }
-        }
-        return nil
-    }
-
-    /// Report the initial layout and subsequent reflows even for clipped
-    /// frames, which never request an embedded display list.
-    package var didLayoutEmbeddedViewports: (([ObjectIdentifier: LayoutViewport]) -> Void)? {
-        didSet { didLayoutEmbeddedViewports?(embeddedViewports()) }
-    }
-
-    /// Read all embedded content boxes before navigation without painting or
-    /// entering any child document. Clipping and transforms don't affect size.
-    package func embeddedViewports() -> [ObjectIdentifier: LayoutViewport] {
-        var viewports: [ObjectIdentifier: LayoutViewport] = [:]
-        var pending = [root]
-        while let box = pending.popLast() {
-            if box.embedsDocument, !box.isGenerated {
-                viewports[ObjectIdentifier(box.node)] = LayoutViewport(
-                    size: box.contentBox(in: box.frame).size,
-                    scale: engine.scale,
-                    scrollbarStyle: engine.scrollbarStyle
-                )
-            }
-            pending.append(contentsOf: box.children)
-        }
-        return viewports
-    }
-
-    public var contentHeight: Double { root.frame.height + root.overflowExtent.height }
-    public convenience init(
-        _ document: Node,
-        css: String,
-        viewport: CGSize,
-        images: [String: CGImage],
-        fonts: [String: [Data]],
-        scriptingEnabled: Bool = true,
-        scale: Double = 1,
-        scrollbarStyle: ScrollbarStyle = .overlay
-    ) {
-        let sheet = Self.styleSheet(
-            css: css,
-            scriptingEnabled: scriptingEnabled,
-            viewport: viewport
-        )
-        self.init(
-            document,
-            sheet: sheet,
-            viewport: viewport,
-            images: images.mapValues(DecodedImage.init),
-            fontSources: FontSource.sources(fonts, rules: sheet.fontFaces),
-            scale: scale,
-            scrollbarStyle: scrollbarStyle
-        )
-    }
-
-    package static func styleSheet(css: String, scriptingEnabled: Bool, viewport: CGSize) -> StyleSheet {
-        let defaults =
-            scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
-        return StyleSheet(author: css, userAgent: defaults, viewport: viewport)
-    }
-
-    package static func styleSheet(css: String, scriptingEnabled: Bool, viewportWidth: Double) -> StyleSheet {
-        let defaults =
-            scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
-        return StyleSheet(author: css, userAgent: defaults, viewportWidth: viewportWidth)
-    }
-
-    package static func styleSheet(
-        authorSheets: [ParsedAuthorStyleSheet],
-        user: UserStyles? = nil,
-        scriptingEnabled: Bool,
-        viewportWidth: Double,
-        viewportHeight: Double? = nil
-    ) -> StyleSheet {
-        let defaults =
-            scriptingEnabled ? userAgentCSS + "\nnoscript { display:none !important }" : userAgentCSS
-        return StyleSheet(
-            authorSheets: authorSheets,
-            userAgent: defaults,
-            user: user,
-            viewportWidth: viewportWidth,
-            viewportHeight: viewportHeight
-        )
-    }
-
-    package convenience init(
-        _ document: Node,
-        sheet: StyleSheet,
-        viewport: CGSize,
-        images: [String: DecodedImage],
-        fontSources: [FontSource],
-        scale: Double,
-        scrollbarStyle: ScrollbarStyle,
-        scrollOffsets: ElementScrollOffsets = ElementScrollOffsets(),
-        imageProvider: ImageProvider? = nil,
-        canvasProvider: CanvasProvider? = nil,
-        videoControlsProvider: VideoControlsProvider? = nil,
-        embeddedContentProvider: EmbeddedContentProvider? = nil
-    ) {
-        let tree = PreparedLayout(
-            document,
-            sheet: sheet,
-            viewport: viewport,
-            images: images,
-            fontSources: fontSources,
-            scale: scale,
-            scrollbarStyle: scrollbarStyle,
-            scrollOffsets: scrollOffsets,
-            imageProvider: imageProvider,
-            canvasProvider: canvasProvider,
-            videoControlsProvider: videoControlsProvider
-        )
-        self.init(tree, embeddedContentProvider: embeddedContentProvider)
-    }
-
-    package init(
-        _ tree: PreparedLayout,
-        timeline: DocumentTimeline = DocumentTimeline(),
-        requestFonts: ((Set<String>) -> Void)? = nil,
-        embeddedContentProvider: EmbeddedContentProvider? = nil
-    ) {
-        engine = tree.engine
-        engine.timeline = timeline
-        root = tree.root
-        engine.requestFonts = requestFonts
-        self.embeddedContentProvider = embeddedContentProvider
-        // Tree order survives reflow, scrolling and changes to paint order.
-        interactionCandidates = tree.root.node.flatTreeDescendants.filter(\.canReceiveInteraction)
-        engine.layoutDocument(root)
-        userActionMatcher = engine.sheet.userActionMatcher(in: tree.root.node)
-    }
-
-    /// Rebuild the edited element's boxes to bind the new text nodes. Other
-    /// elements keep their cascade, but line breaks can affect the whole flow.
-    package func reflowText(in element: Node) {
-        textIndex = nil
-        engine.textMeasurements.removeAll(keepingCapacity: true)
-        root = engine.reflow(root, rebuilding: element)
-        engine.layoutDocument(root)
-    }
-
-    /// Image arrivals don't change selector matches. Keep the cascade even
-    /// when a newly replaced inline or an intrinsic size requires reflow.
-    package func refreshImages(_ images: [String: DecodedImage], provider: @escaping ImageProvider)
-        -> Bool
-    {
-        engine.scrollGeometry = nil
-        switch engine.updateImages(in: root, images: images, provider: provider) {
-        case .paint: return false
-        case .reflow: root = engine.reflow(root)
-        case .rebuild: root = engine.build(root.node)
-        }
-        textIndex = nil
-        engine.layoutDocument(root)
-        didLayoutEmbeddedViewports?(embeddedViewports())
-        return true
-    }
-
-    public func resize(to size: CGSize, scale: Double? = nil, scrollbarStyle: ScrollbarStyle? = nil) {
-        let newScale = scale.map(Engine.validScale) ?? engine.scale
-        let newStyle = scrollbarStyle ?? engine.scrollbarStyle
-        let controlsChanged = newStyle != engine.scrollbarStyle
-        guard size != engine.viewport || newScale != engine.scale || controlsChanged else { return }
-        textIndex = nil
-        let fontsChanged = engine.fonts.resize(to: size)
-        let mediaChanged = fontsChanged || engine.sheet.mediaChanges(at: size)
-        let recascade =
-            controlsChanged || newScale != engine.scale || mediaChanged || engine.hasQueryContainers
-        // A selector that was outside its media range may have changed while
-        // the interaction matcher was ignoring it.
-        if mediaChanged && !engine.sheet.userActions.isEmpty { engine.clearMatches() }
-        engine.scrollbarStyle = newStyle
-        engine.scale = newScale
-        engine.viewport = size
-        engine.sheet = engine.sheet.resized(to: size)
-        root = recascade ? engine.build(root.node) : engine.reflow(root)
-        engine.layoutDocument(root)
-        if recascade { userActionMatcher = engine.sheet.userActionMatcher(in: root.node) }
-        didLayoutEmbeddedViewports?(embeddedViewports())
-    }
-    /// A canvas height extends painting below the viewport, as in a capture of the whole
-    /// document. Layout, viewport units and fixed positioning keep using the viewport.
-    public func paint(scroll: Double, canvasHeight: Double? = nil) -> LayoutResult {
-        paintFrame(scroll: scroll, canvasHeight: canvasHeight)
-    }
-
-    /// This is not a new document presentation. Avoid publishing a fictitious
-    /// scroll to scripts, observers, child documents or input dispatch.
-    package func scrollSnapshot(near scroll: Double = 0, palette: SelectionPalette) -> (
-        ScrollSnapshot, LayoutResult
-    )? {
-        guard contentHeight > engine.viewport.height, contentHeight.isFinite else { return nil }
-        expireEffects()
-        let recording = ScrollSnapshot.Recording(
-            size: CGSize(width: engine.viewport.width, height: contentHeight),
-            viewport: engine.viewport,
-            scroll: scroll
-        )
-        let result = engine.paint(
-            root,
-            scroll: 0,
-            canvasHeight: contentHeight,
-            scale: engine.scale,
-            candidates: interactionCandidates,
-            embeddedContentProvider: nil,
-            controlSelectionPalette: palette,
-            recording: recording
-        )
-        guard recording.supported, result.embeddedViewports.values.allSatisfy(\.isEmpty) else { return nil }
-        let snapshot = ScrollSnapshot(result.displayList, recording: recording, scale: engine.scale)
-        return (snapshot, result)
-    }
-
-    package func paint(scroll: Double, selection: TextSelection?, palette: SelectionPalette) -> LayoutResult {
-        guard let selection, !selection.isCollapsed else {
-            return paintFrame(scroll: scroll, palette: palette)
-        }
-        let fragments = selectionFragments(for: selection, scroll: scroll)
-        let highlights = fragments.isEmpty ? nil : SelectionPaint(fragments, palette: palette, engine: engine)
-        return paintFrame(scroll: scroll, selection: highlights, palette: palette)
-    }
-
-    package func paintEmbedded(scroll: Double) -> LayoutResult {
-        paintFrame(scroll: scroll, transparent: true)
-    }
-
-    private func paintFrame(
-        scroll: Double,
-        canvasHeight: Double? = nil,
-        selection: SelectionPaint? = nil,
-        palette: SelectionPalette = .fallback,
-        transparent: Bool = false,
-        publishesGeometry: Bool = true
-    ) -> LayoutResult {
-        expireEffects()
-        let observer = publishesGeometry ? paintObserver?() : nil
-        let result = engine.paint(
-            root,
-            scroll: scroll,
-            canvasHeight: canvasHeight,
-            scale: engine.scale,
-            candidates: interactionCandidates,
-            embeddedContentProvider: publishesGeometry ? embeddedContentProvider : nil,
-            selection: selection,
-            controlSelectionPalette: palette,
-            transparent: transparent,
-            observesGeometry: observer != nil
-        )
-        if publishesGeometry {
-            scrollPorts = result.scrollPorts
-            engine.timeline?.didPaint(result.displayList)
-        }
-        if publishesGeometry, let didPresent {
-            didPresent(
-                self,
-                LayoutViewport(
-                    size: engine.viewport,
-                    scroll: scroll,
-                    scale: engine.scale,
-                    scrollbarStyle: engine.scrollbarStyle
-                ),
-                result
-            )
-        }
-        observer?(engine.viewport, result)
-        return result
-    }
-
-    /// Interaction changes can affect siblings and ancestors, generated content,
-    /// or previously hidden elements. Keep the parsed sheet and loaded assets.
-    package func updateUserActions(_ changes: UserActionState) -> Bool {
-        let repaintsCaret =
-            changes.contains(.focus) && interactionCandidates.contains(where: \.isTextEntryControl)
-        guard !engine.sheet.userActions.isDisjoint(with: changes) else { return repaintsCaret }
-        var update: Engine.PaintStyleUpdate
-        if let changed = userActionMatcher?.changedElements(for: changes) {
-            guard !changed.isEmpty else { return repaintsCaret }
-            var changedIDs = Set<ObjectIdentifier>()
-            var ancestorIDs = Set<ObjectIdentifier>()
-            var invalidatedSVG = Set<ObjectIdentifier>()
-            for node in changed {
-                let id = ObjectIdentifier(node)
-                changedIDs.insert(id)
-                var current = node.flatTreeParent
-                while let ancestor = current {
-                    let ancestorID = ObjectIdentifier(ancestor)
-                    if !ancestorIDs.insert(ancestorID).inserted { break }
-                    current = ancestor.flatTreeParent
-                }
-                // SVG descendants have no boxes of their own. Repaint the enclosing image.
-                if node.namespace == .svg,
-                    let svg = node.elementAncestors.last(where: { $0.tag == "svg" })
-                {
-                    invalidatedSVG.insert(ObjectIdentifier(svg))
-                }
-            }
-            update = Engine.PaintStyleUpdate(changedIDs: changedIDs, ancestorIDs: ancestorIDs)
-            update.invalidatedSVG = invalidatedSVG
-            engine.evictMatches(for: changedIDs)
-        } else {
-            // A retained attribute update can change the match baseline for this state.
-            userActionMatcher = engine.sheet.userActionMatcher(in: root.node)
-            update = Engine.PaintStyleUpdate()
-            engine.clearMatches()
-        }
-        textIndex = nil
-        if engine.updatePaintStyles(root, update: &update) {
-            if update.invalidatesScrollGeometry || update.effectsChanged {
-                engine.scrollGeometry = nil
-            }
-            return true
-        }
-        root = engine.build(root.node)
-        engine.layoutDocument(root)
-        didLayoutEmbeddedViewports?(embeddedViewports())
-        return true
-    }
-
-    /// Each wheel axis chains independently until a scroll container moves.
-    package func scroll(at id: ObjectIdentifier, by delta: CGVector) -> CGVector {
-        var remaining = delta
-        var port = scrollPorts[id]
-        while let current = port, remaining != .zero {
-            let overflow = current.box.overflow
-            let movement = scroll(
-                current,
-                by: CGVector(
-                    dx: overflow.allowsWheelX ? remaining.dx : 0,
-                    dy: overflow.allowsWheelY ? remaining.dy : 0
-                ),
-                wheel: true
-            )
-            if movement.dx != 0 { remaining.dx = 0 }
-            if movement.dy != 0 { remaining.dy = 0 }
-            port = current.parent
-        }
-        return remaining
-    }
-
-    /// Reveal from the inside out. Each scroll changes the target for the next ancestor.
-    package func reveal(_ id: ObjectIdentifier, rect: CGRect) -> CGRect {
-        var port = scrollPorts[id]?.ancestor(of: id)
-        var target = rect
-        while let current = port {
-            let movement = scroll(current, by: target.revealOffset(in: current.bounds))
-            target = target.offsetBy(dx: -movement.dx, dy: -movement.dy)
-            port = current.parent
-        }
-        return target
-    }
-
-    private func scroll(_ port: ScrollPort, by delta: CGVector, wheel: Bool = false) -> CGVector {
-        guard delta.dx.isFinite, delta.dy.isFinite, delta != .zero else { return .zero }
-        let previous = wheel ? port.box.wheelOffset : port.box.scrollOffset
-        let point = CGPoint(x: previous.x + delta.dx, y: previous.y + delta.dy)
-        let movement = scroll(port.box, to: point, wheel: wheel)
-        guard wheel else { return movement }
-        // A fractional wheel movement belongs to this port even before its
-        // visible offset changes. Only chain axes that reached their limit.
-        let next = port.box.wheelOffset
-        return CGVector(dx: next.x - previous.x, dy: next.y - previous.y)
-    }
-
-    package func scroll(_ client: ClientBox, to point: CGPoint) -> Bool {
-        guard let box = client.scrollContainer else { return false }
-        return scroll(box, to: point) != .zero
-    }
-
-    private func scroll(_ box: Box, to point: CGPoint, wheel: Bool = false) -> CGVector {
-        let previous = box.scrollOffset
-        box.setScrollOffset(point, wheel: wheel)
-        let next = box.scrollOffset
-        guard next != previous else { return .zero }
-        engine.scrollGeometry = nil
-        engine.scrollOffsets[box.node] = next
-        textIndex = nil
-        return CGVector(dx: next.x - previous.x, dy: next.y - previous.y)
-    }
-
-    package enum AttributeStyleUpdate { case unchanged, paint, rebuild }
-
-    private lazy var attributeSelectors = engine.sheet.attributeSelectorNames
-
-    /// For attributes without native semantics, only a selector or a generated
-    /// value can change an existing layout.
-    package func usesStyleAttribute(_ name: String) -> Bool {
-        attributeSelectors.contains(name) || engine.generatedAttributes.contains(name)
-    }
-
-    /// An attribute may affect other elements through selectors.
-    package func updateAttributeStyles() -> AttributeStyleUpdate {
-        engine.clearMatches()
-        userActionMatcher = nil
-        var update = Engine.PaintStyleUpdate(attributesChanged: true)
-        guard engine.updatePaintStyles(root, update: &update) else {
-            update.restore()
-            engine.clearMatches()
-            return .rebuild
-        }
-        // Selection colors are resolved when painting the highlighted range,
-        // independently of the normal box styles compared above.
-        guard !update.previous.isEmpty || update.effectsChanged else {
-            return engine.sheet.hasSelectionRules ? .paint : .unchanged
-        }
-        textIndex = nil
-        return .paint
-    }
-
-    /// Reuse the shaped text across edits and scrolls, until layout changes.
-    package func matches(for query: String) -> [TextMatch] {
-        guard !query.isEmpty else { return [] }
-        return renderedText().matches(for: query)
-    }
-
-    package func textPosition(at point: CGPoint, scroll: Double) -> Int? {
-        renderedText().position(at: point, scroll: scroll)
-    }
-
-    package func textPosition(at point: CGPoint, scroll: Double, extendingFrom anchor: Int) -> Int? {
-        renderedText().position(at: point, scroll: scroll, extendingFrom: anchor)
-    }
-
-    package func textSelection(
-        at point: CGPoint,
-        scroll: Double,
-        granularity: TextGranularity = .character,
-        extendingFrom anchor: Int? = nil
-    ) -> TextSelection? {
-        renderedText().selection(
-            at: point,
-            scroll: scroll,
-            granularity: granularity,
-            extendingFrom: anchor
-        )
-    }
-
-    package func textControlPosition(in control: Node, at point: CGPoint, scroll: Double) -> Int? {
-        guard point.x.isFinite, point.y.isFinite,
-            let (field, origin) = textControlGeometry(in: control, scroll: scroll)
-        else { return nil }
-        return field.position(at: point, origin: origin)
-    }
-
-    package func textControlPosition(
-        in control: Node,
-        from offset: Int,
-        movingByLines lines: Int,
-        preferredX: Double? = nil,
-        scroll: Double
-    ) -> TextControlCaret? {
-        guard let (field, origin) = textControlGeometry(in: control, scroll: scroll) else { return nil }
-        return field.caret(from: offset, movingByLines: lines, preferredX: preferredX, origin: origin)
-    }
-
-    private func textControlGeometry(in control: Node, scroll: Double) -> (TextControlGeometry, CGPoint)? {
-        guard let client = clientBoxes(scroll: scroll)[ObjectIdentifier(control)],
-            let box = client.control, let field = box.textGeometry, let frame = client.rects.first
-        else { return nil }
-        return (field, box.scrolledContent(in: frame).origin)
-    }
-
-    package func preventsTextSelection(at point: CGPoint, scroll: Double) -> Bool {
-        renderedText().preventsSelection(at: point, scroll: scroll)
-    }
-
-    package func selectAllText() -> TextSelection? {
-        renderedText().selectAll()
-    }
-
-    package func selectedText(in selection: TextSelection) -> String {
-        renderedText().selectedText(in: selection)
-    }
-
-    package func selectionRects(for selection: TextSelection, scroll: Double) -> [CGRect] {
-        selectionFragments(for: selection, scroll: scroll).map(\.rect)
-    }
-
-    package func selectionFragments(for selection: TextSelection, scroll: Double) -> [TextSelectionFragment] {
-        renderedText().fragments(for: selection, scroll: scroll)
-    }
-
-    private func expireEffects() {
-        if engine.expireEffects(in: root) { textIndex = nil }
-    }
-
-    package func refreshAnimatedStyles() -> AttributeStyleUpdate {
-        guard let timeline = engine.timeline else { return .unchanged }
-        let (update, structureChanged) = timeline.refreshAnimatedStyles(
-            in: root,
-            fonts: engine.fonts,
-            sheet: engine.sheet
-        )
-        switch update {
-        case .unchanged:
-            return .unchanged
-        case .paint:
-            textIndex = nil
-            engine.scrollGeometry = nil
-            if engine.hasPositionedBoxes { engine.positionedOrder = PositionedOrder(root: root) }
-            return .paint
-        case .rebuild:
-            textIndex = nil
-            if structureChanged {
-                root = engine.build(root.node)
-                engine.layoutDocument(root)
-            } else {
-                engine.relayoutForAnimation(root)
-            }
-            return .rebuild
-        }
-    }
-
-    private func renderedText() -> RenderedText {
-        expireEffects()
-        if let textIndex { return textIndex }
-        let index = RenderedText(
-            root: root,
-            frames: paintFrame(scroll: 0, publishesGeometry: false).frames,
-            viewport: engine.viewport
-        )
-        textIndex = index
-        return index
-    }
-
-    public func scrollOffset(forFragment fragment: String) -> Double {
-        let raw = fragment.hasPrefix("#") ? String(fragment.dropFirst()) : fragment
-        return fragmentScrollOffset(raw, from: 0)
-    }
-
-    /// HTML selects the literal fragment before trying its UTF-8 percent-decoded form.
-    /// A missing indicated part leaves the viewport in place.
-    package func fragmentScrollOffset(_ raw: String, from current: Double) -> Double {
-        guard !raw.isEmpty else { return 0 }
-        let elements = root.node.descendants
-        func indicated(_ name: String) -> Node? {
-            elements.first { $0["id"] == name }
-                ?? elements.first { $0.namespace == .html && $0.tag == "a" && $0["name"] == name }
-        }
-        let decoded = raw.removingPercentEncoding ?? raw
-        guard let target = indicated(raw) ?? (decoded != raw ? indicated(decoded) : nil) else {
-            return decoded.lowercased() == "top" ? 0 : current
-        }
-
-        // Use unclipped client rectangles so wrapped inlines and overflow descendants
-        // can be reached without publishing a provisional paint to the document.
-        let clients = clientBoxes(scroll: 0)
-        guard let rects = clients[ObjectIdentifier(target)]?.rects,
-            var top = rects.map(\.minY).min()
-        else { return current }
-        var fixed = false
-        func align(_ box: Box) -> Bool {
-            if box.node === target {
-                top -= box.value("scroll-margin-top", 0) ?? 0
-            } else {
-                guard box.children.contains(where: align) else { return false }
-                if fixed { return true }
-                if box.node === root.node.firstElementChild {
-                    top -= max(0, box.value("scroll-padding-top", engine.viewport.height) ?? 0)
-                } else if box.isScrollContainer, let client = clients[ObjectIdentifier(box.node)],
-                    let bounds = client.rects.first
-                {
-                    let padding = max(0, box.value("scroll-padding-top", client.size.height) ?? 0)
-                    let delta = top - bounds.minY - box.border.top - padding
-                    let next = CGPoint(x: box.scrollOffset.x, y: box.scrollOffset.y + delta)
-                    top -= scroll(box, to: next).dy
-                }
-            }
-            if box.positioning == .fixed { fixed = true }
-            return true
-        }
-        guard align(root), !fixed else { return current }
-        return max(0, min(top, contentHeight - engine.viewport.height))
-    }
-
-    public static func render(
-        _ document: Node,
-        css: String,
-        viewport: CGSize,
-        images: [String: CGImage] = [:],
-        fonts: [String: [Data]] = [:],
-        scroll: Double = 0,
-        scale: Double = 1
-    ) -> LayoutResult {
-        LayoutEngine(document, css: css, viewport: viewport, images: images, fonts: fonts, scale: scale)
-            .paint(scroll: scroll)
-    }
+struct FieldsetLegendLayout {
+    /// Distance the fieldset's painted border and background top edge shifts down
+    /// so the rendered legend straddles the top border midline.
+    let borderTopInset: Double
+    /// Horizontal span of the rendered legend border box relative to the fieldset border box.
+    let notchMinX: Double
+    let notchMaxX: Double
+    let borderTopWidth: Double
 }
 
 extension Box {
     var used: CSSUsedBox {
         var used = CSSUsedBox()
-        used.size = self["box-sizing"] == "border-box" ? frame.size : contentBox(in: frame).size
+        used.size = boxSizingKind.isBorderBox ? frame.size : contentBox(in: frame).size
         used.borderSize = frame.size
         used.margin = (margin.top, margin.right, margin.bottom, margin.left)
         used.padding = (padding.top, padding.right, padding.bottom, padding.left)
+        used.gridTemplateColumns = resolvedGridColumns
+        used.gridTemplateRows = resolvedGridRows
         return used
     }
 }
 
-struct Edges {
+struct Edges: Equatable {
     var top = 0.0, right = 0.0, bottom = 0.0, left = 0.0
     var horizontal: Double { left + right }
     var vertical: Double { top + bottom }
@@ -764,35 +120,41 @@ final class Box {
 
     // A change to these properties requires rebuilding the box. Float blockification
     // can change the outer display type but preserves the inner layout mode.
-    enum Positioning { case `static`, relative, absolute, fixed, other }
+    enum Positioning { case `static`, relative, absolute, fixed, sticky }
     let positioning: Positioning
     var isTopLayer: Bool {
         !isGenerated && (node.isModalDialog || node.isFullscreenElement || node.isPopoverOpen)
     }
     var backdrop: Box?
-    private(set) lazy var isFlex = display.contains("flex")
-    private(set) lazy var isGrid = display.contains("grid")
-    var hasBorderRadius: Bool {
-        style["border-top-left-radius"] != nil || style["border-top-right-radius"] != nil
-            || style["border-bottom-right-radius"] != nil || style["border-bottom-left-radius"] != nil
-    }
+    var isFlex: Bool { displayKind.isFlex }
+    var isGrid: Bool { displayKind.isGrid }
+    var resolvedGridColumns: String?
+    var resolvedGridRows: String?
+    var gridGeometry: Engine.GridGeometry?
+    private(set) lazy var hasLayoutContainment = style.hasLayoutContainment
+    /// Whether a hint or containment makes this box a containing block for fixed descendants.
+    private(set) lazy var fixedContainingBlockHint = style.fixedContainingBlockHint
+    private(set) lazy var isLegacyFlexbox = isFlex && LegacyFlexbox(style) != nil
+    var hasBorderRadius: Bool { style.hasBorderRadius }
 
     let pseudoElement: String?
+    /// The box whose text decorations also cross this one.
+    private(set) unowned var decorationParent: Box?
     var opacityEffect: (sample: OpacityEffect, release: ContinuousClock.Instant?)?
     var transformEffect:
         (
             sample: @Sendable (ContinuousClock.Instant, CGSize) -> TransformFrame,
             release: ContinuousClock.Instant?
         )?
-    var cascadedStyle: [String: String]
-    var style: [String: String]
+    var cascadedStyle: ComputedStyle
+    var style: ComputedStyle
     /// Original `style` values displaced by active main-thread animations, so
     /// `cascadedStyle` stays unanimated and finished animations restore cleanly.
     var animatedBaseStyle: [String: String?] = [:]
     /// Original `style` values displaced by an ancestor's active inherited
     /// main-thread animation, kept separate from this box's own `animatedBaseStyle`.
     var inheritedAnimatedBaseStyle: [String: String?] = [:]
-    var unanimatedStyle: [String: String] {
+    var unanimatedStyle: ComputedStyle {
         guard !animatedBaseStyle.isEmpty || !inheritedAnimatedBaseStyle.isEmpty else { return style }
         var base = style
         for (key, value) in inheritedAnimatedBaseStyle {
@@ -803,41 +165,93 @@ final class Box {
         }
         return base
     }
+    /// The font size that the cascade gives descendants while an animation changes this one.
+    var unanimatedFontSize: Double {
+        guard animatedBaseStyle["font-size"] != nil || inheritedAnimatedBaseStyle["font-size"] != nil
+        else { return fontSize }
+        return resolvedFontSize(cascadedStyle["font-size"] ?? "", parent: nil) ?? 16
+    }
     let usedUserSelect: UsedUserSelect
     var children: [Box] = []
     // Keep the inheritance path through display:contents for paint-only
     // recascades. Formatting and painting use the flattened children.
     fileprivate var childrenBeforeFlattening: [Box]?
     var styleChildren: [Box] { childrenBeforeFlattening ?? children }
-    fileprivate var hiddenChildren: [Node] = []
-    var display: String
+    var hiddenChildren: [Node] = []
+    var display: String {
+        didSet { _displayKind = Display(display) }
+    }
+    private var _displayKind: Display
+    var displayKind: Display {
+        get { _displayKind }
+        set { display = newValue.rawKeyword }
+    }
+    var isListItem: Bool
+    var generatedContent: [GeneratedContent.Item] = []
+    var counterChanges: CounterChanges?
+    /// The counters around a query container, for contents that change during layout.
+    var outerCounters: CounterScopes?
+    /// Set on the box of a `::marker`.
+    var markerContent: MarkerContent?
+    var markerImage: (image: CGImage, color: Color, shape: MarkerShape, pixels: Int, isRTL: Bool)?
+    /// The box of a `::marker` or its text.
+    var isMarkerPart = false
+    var isOutsideMarker = false
+    /// The baseline of the first line that this box lays out itself, below its content edge.
+    var firstLineBaseline: Double?
     var font: CTFont { fontCascade.primary }
     private(set) var fontCascade: FontCascade
     let scale: Double
     var fontMetrics: FontMetrics { fontCascade.metrics(scale: scale) }
     let rootFontSize: Double
+    fileprivate weak var rootBox: Box?
     var zeroAdvance: Double { fontCascade.zeroAdvance }
+    var capHeight: Double { fontCascade.capHeight }
+    var xHeight: Double { fontCascade.xHeight }
+    var icAdvance: Double { fontCascade.icAdvance }
     private(set) var fontSize: Double
     private var specifiedLineHeight: Double?
     var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
+    var usesNormalLineHeight: Bool { specifiedLineHeight == nil }
     private(set) var spacing: TextSpacing
+    var styleGeneration: UInt64 = 0
     var inlineTextCache: InlineTextCache?
+    var inlineLayoutCache: InlineLayoutCache?
+    /// Whether the text before this one ends inside a word.
+    var continuesWord = false
     var color: Color
     private(set) var visitedInk: Color?
     var image: DecodedImage?
+    /// CSS gradient string when generated `content` replaces this box with a gradient.
+    var generatedGradient: String?
+    /// Whether the bitmap of an `svg` element shows other images, which can still arrive.
+    var dependsOnSVGImages = false
+    /// Whether the bitmap of an `svg` element has lengths in units of the viewport.
+    var dependsOnViewport = false
+    /// Whether that bitmap shows elements of another `svg` element.
+    var dependsOnOtherSVG = false
+    /// The border-box height that a flex container with a definite height stretches the item to.
+    var stretchedHeight: Double?
     // A flex automatic minimum can depend on image content even when
     // both of the element's dimensions are definite.
     var measuredIntrinsicWidth = false
     var select: SelectControl?
     private(set) var canvasSize: CGSize?
-    private let autoSizes: Bool
+    let autoSizes: Bool
+    var isFrameset: Bool {
+        node.namespace == .html && node.tag == "frameset"
+    }
     var embedsDocument: Bool {
-        node.tag == "iframe" || node.objectRepresentation == .document
+        node.tag == "iframe" || node.tag == "frame" || node.objectRepresentation == .document
     }
     var isReplaced: Bool {
-        image != nil || canvasSize != nil || autoSizes || node.tag == "svg" || node.tag == "video"
-            || embedsDocument
+        image != nil || generatedGradient != nil || canvasSize != nil || autoSizes || node.tag == "svg"
+            || node.tag == "video" || embedsDocument || reservesImage
     }
+    /// Whether an `img` element has a size to keep free for its image. Generated content takes the
+    /// place of an image that is missing.
+    var reservesImage: Bool { hasImageSize && children.isEmpty && image == nil }
+    private let hasImageSize: Bool
     var embeddedViewportSize: CGSize? {
         embedsDocument ? CGSize(width: 300, height: 150) : nil
     }
@@ -849,9 +263,15 @@ final class Box {
         // A video is replaced even before metadata and its first frame arrive.
         // Its fallback object size reserves a stable surface for the player.
         if node.tag == "video", image == nil { return (CGSize(width: 300, height: 150), nil) }
-        if node.tag == "svg" { return SVGImage.inlineDimensions(node, lengths: lengths) }
-        guard let size = canvasSize ?? image?.naturalSize else { return nil }
-        let ratio: Double? = size.width > 0 && size.height > 0 ? size.width / size.height : nil
+        if generatedGradient != nil { return (CGSize(width: 300, height: 150), nil) }
+        if node.tag == "svg" {
+            let natural = SVGNaturalSize(node, lengths: lengths)
+            return (natural.size, natural.ratio)
+        }
+        guard let size = canvasSize ?? image?.naturalSize else { return reservesImage ? (.zero, nil) : nil }
+        let hasRatio =
+            size.width > 0 && size.height > 0 && (canvasSize != nil || image?.hasNaturalRatio == true)
+        let ratio: Double? = hasRatio ? size.width / size.height : nil
         return (size, ratio)
     }
 
@@ -860,9 +280,10 @@ final class Box {
     var preferredRatio: PreferredRatio? {
         switch aspectRatio {
         case .auto(let fallback):
-            return (naturalDimensions?.ratio ?? fallback).map { PreferredRatio(value: $0, insets: extras) }
+            let natural = containment == .both ? nil : naturalDimensions?.ratio
+            return (natural ?? fallback).map { PreferredRatio(value: $0, insets: extras) }
         case .ratio(let value):
-            return PreferredRatio(value: value, insets: self["box-sizing"] == "border-box" ? .zero : extras)
+            return PreferredRatio(value: value, insets: boxSizingKind.isBorderBox ? .zero : extras)
         }
     }
 
@@ -878,34 +299,93 @@ final class Box {
         }
     }
     var frame = CGRect.zero
+    /// The place of an out-of-flow box in its parent's flow.
+    var staticPosition = StaticPosition()
+    /// CSS Position 3 §2.1. An ancestor can contain a fixed box in place of the viewport.
+    var isCapturedFixed = false
+    /// The scroll containers between this box and its containing block, which do not scroll it.
+    var bypassedScrollers: [ScrollerReference] = []
+    /// The border boxes of an inline box on its lines, without relative offsets. Only a containing
+    /// block, a mask or a clip shape needs them.
+    var inlineFragments: [CGRect]?
+    /// The relative offset of a box that its container's lines flatten.
+    var inlineOffset = CGPoint.zero
+    /// The distance that a sticky box moved for the scroll positions of the last paint or measurement.
+    var stickyOffset = CGPoint.zero
+    /// The unshifted baselines of the first and last text, when relative offsets move any of it.
+    var unshiftedBaselines: (first: Double, last: Double)?
     var tableBackgrounds: [TableBackground] = []
+    var tableState: TableState?
+    /// Set when every row or every column covered by a table cell has `visibility: collapse`.
+    var isInCollapsedTrack = false
+    /// Set when a visible spanning cell intersects a collapsed row or column and must clip.
+    var clipsCollapsedSpan = false
+    /// This table's or cell's share of the borders of a collapsed table.
+    var collapsedBorder: Edges?
+    /// Set while a table measures the row around a scroll container that fits its cell.
+    var ignoresContentHeight = false
     var flowOffsetY = 0.0
     let overflow: Overflow
+    let baseContainment: SizeContainment
+    let contentVisibility: ContentVisibility
+    var isAutoSkipped = false
     var overflowExtent = CGSize.zero
+    /// How far lines that start at the right edge continue past the left one.
+    var startOverflow = 0.0
     var scrollOffset = CGPoint.zero
     var propagatesOverflowToViewport = false
     /// Retain subpixel wheel input between events without shifting painted content.
     var wheelOffset = CGPoint.zero
     var textGeometry: TextControlGeometry?
-    /// First baseline exported by a flex formatting context for inline layout.
+    /// First and last baselines exported by flex and grid formatting contexts.
     var firstFlexBaseline: Double?
+    var lastFlexBaseline: Double?
+    var firstGridBaseline: Double?
+    var lastGridBaseline: Double?
     var margin = Edges(), padding = Edges(), border = Edges()
+    /// The margin edges that the parent's `margin-trim` removes from this box.
+    var trimmedMargins: TrimmedEdges = []
+    /// Whether this box's `margin-trim` last set `trimmedMargins` on its children.
+    var trimsChildMargins = false
     var preparedState: (width: Double, scale: Double, generation: UInt64)?
     var lines: [DrawCommand] = []
+    var columnRules: [ColumnRuleSegment] = []
+    var framesetRules: [FramesetRuleSegment] = []
+    var legendLayout: FieldsetLegendLayout?
+    var columnFragments: [ColumnFragmentSlice]?
     var ellipsized: EllipsizedContent?
     /// Opaque underlines and strikethroughs, which `lines` holds among other fills.
     var textStrokes: [DrawCommand] = []
+    /// Emphasis marks kept separate from `lines` so `.text` commands stay 1-to-1 with `textSources`.
+    var emphasisMarks: [DrawCommand] = []
     var textSources: [TextSource] = []
+    /// The visible shapes of a hidden `svg` element at a content size.
+    var visibleShapes: (size: CGSize, shapes: [(node: Node, path: CGPath)])?
     var interactionFragments: [(CGRect, Node)] = []
     var decoratedInlines = Set<ObjectIdentifier>()
+    /// The elements of the inline stacking contexts with a part in `lines`.
+    var inlineLayers = Set<ObjectIdentifier>()
     /// Offset from the top border edge to the first baseline of this formatting context.
     var firstBaseline: Double? {
         if let firstFlexBaseline { return firstFlexBaseline }
+        if let firstGridBaseline { return firstGridBaseline }
         if let textControlBaseline { return textControlBaseline }
         let top = border.top + padding.top + flowOffsetY
-        if let baseline = lines.textBaseline() { return top + baseline }
+        if let baseline = textBaseline() { return top + baseline }
         for child in children where !child.outOfFlow {
             if let baseline = child.firstBaseline { return top + child.frame.minY + baseline }
+        }
+        return nil
+    }
+    /// Offset from the top border edge to the last baseline of this formatting context.
+    var lastBaseline: Double? {
+        if let lastFlexBaseline { return lastFlexBaseline }
+        if let lastGridBaseline { return lastGridBaseline }
+        if let textControlBaseline { return textControlBaseline }
+        let top = border.top + padding.top + flowOffsetY
+        if let baseline = textBaseline(last: true) { return top + baseline }
+        for child in children.reversed() where !child.outOfFlow {
+            if let baseline = child.lastBaseline { return top + child.frame.minY + baseline }
         }
         return nil
     }
@@ -916,13 +396,12 @@ final class Box {
     var resolvedContainerSize: (width: Double, height: Double?)?
     fileprivate var otherContents = OtherContainerContents()
     var isQueryContainer: Bool {
-        guard !isGenerated, display != "none", display != "contents" else { return false }
-        let type = style["container-type"]?.asciiLowercased
-        return type == "inline-size" || type == "size"
+        !isGenerated && displayKind != .none && displayKind != .contents
+            && style.containerTypeKind.isQueryContainer
     }
     var isSizeContainer: Bool {
-        !isGenerated && display != "none" && display != "contents"
-            && style["container-type"]?.asciiLowercased == "size"
+        !isGenerated && displayKind != .none && displayKind != .contents
+            && style.containerTypeKind.isSizeContainer
     }
     var containerNames: [String] {
         guard let raw = style["container-name"], !raw.isEmpty, raw.asciiLowercased != "none" else {
@@ -931,18 +410,38 @@ final class Box {
         return splitWhitespace(raw)
     }
     var childContainers: [ContainerSnapshot] {
-        guard isQueryContainer, let size = resolvedContainerSize else { return ancestorContainers }
+        if isQueryContainer, let size = resolvedContainerSize {
+            let snapshot = ContainerSnapshot(
+                names: containerNames,
+                width: size.width,
+                height: size.height,
+                fontSize: fontSize,
+                customProperties: style.customProperties
+            )
+            return [snapshot] + ancestorContainers
+        }
+        guard !isGenerated, displayKind != .none else {
+            return ancestorContainers
+        }
+        let names = displayKind == .contents ? [] : containerNames
+        // Skip redundant unnamed snapshots when custom properties match the nearest ancestor snapshot.
+        if names.isEmpty, let top = ancestorContainers.first,
+            top.customProperties == style.customProperties
+        {
+            return ancestorContainers
+        }
         let snapshot = ContainerSnapshot(
-            names: containerNames,
-            width: size.width,
-            height: size.height,
-            fontSize: fontSize
+            names: names,
+            width: nil,
+            height: nil,
+            fontSize: fontSize,
+            customProperties: style.customProperties
         )
         return [snapshot] + ancestorContainers
     }
     var hasViewportTypography = false
-    var outOfFlow: Bool { positioning == .absolute || positioning == .fixed }
-    var order: Int { Int(self["order"]) ?? 0 }
+    var outOfFlow: Bool { positioning == .absolute || positioning == .fixed || isOutsideMarker }
+    var order: Int { style.orderIntValue }
     var flow: [Box] {
         children.filter {
             !$0.outOfFlow && !$0.isCollapsibleWhitespace
@@ -955,23 +454,30 @@ final class Box {
     subscript(_ key: String) -> String { style[key] ?? "" }
 
     static func isVisibilityHidden(_ visibility: String?) -> Bool {
-        visibility == "hidden" || visibility == "collapse"
+        Visibility(visibility ?? "").isHidden
     }
 
-    var isHidden: Bool { Self.isVisibilityHidden(style["visibility"]) }
+    var isHidden: Bool { style.visibilityKind.isHidden }
 
     func resolvedColor(_ property: String, fallback: Color? = nil) -> Color? {
-        let raw = self[property]
-        guard !raw.isEmpty else { return fallback }
-        if raw.lowercased() == "currentcolor" { return color }
-        return parseColor(raw) ?? fallback
+        style.resolvedColorProperty(property, currentColor: color) ?? fallback
     }
     var lengths: CSSLength {
-        CSSLength(
+        let root = node.tag == "html" ? self : rootBox
+        return CSSLength(
             fontSize: fontSize,
             viewport: viewport,
             rootFontSize: rootFontSize,
             zeroAdvance: zeroAdvance,
+            capHeight: capHeight,
+            xHeight: xHeight,
+            icAdvance: icAdvance,
+            lineHeight: lineHeight,
+            rootZeroAdvance: root?.zeroAdvance,
+            rootCapHeight: root?.capHeight,
+            rootXHeight: root?.xHeight,
+            rootIcAdvance: root?.icAdvance,
+            rootLineHeight: root?.lineHeight,
             containerWidth: ancestorContainerWidth,
             containerHeight: ancestorContainerHeight
         )
@@ -981,52 +487,177 @@ final class Box {
         guard !value.isEmpty else { return nil }
         return lengths.resolve(value, basis: basis)?.layoutUnit()
     }
-    func value(_ key: String, _ basis: Double) -> Double? {
-        guard let raw = style[key], !raw.isEmpty else { return nil }
-        return length(raw, basis)
+    func value(_ key: String, _ basis: Double, overrides: AnchorLayoutOverride? = nil) -> Double? {
+        if let overrides {
+            guard let raw = overrides.value(for: key, in: style), !raw.isEmpty else { return nil }
+            return length(raw, basis)
+        }
+        return style.resolveDimension(key, using: lengths, basis: basis)?.layoutUnit()
+    }
+
+    @inline(__always)
+    func value(_ prop: CSSBoxLength, _ basis: Double, overrides: AnchorLayoutOverride? = nil) -> Double? {
+        if let overrides {
+            guard let raw = overrides.value(for: prop.cssName, in: style), !raw.isEmpty else { return nil }
+            return length(raw, basis)
+        }
+        return style.resolve(prop, basis: basis, lengths: { lengths })?.layoutUnit()
+    }
+
+    @inline(__always)
+    func intrinsicKeyword(_ prop: CSSBoxLength, overrides: AnchorLayoutOverride? = nil)
+        -> IntrinsicSizeKeyword?
+    {
+        if let overrides {
+            return IntrinsicSizeKeyword(overrides.string(for: prop.cssName, in: style))
+        }
+        if let dim = style.boxDimension(prop) {
+            return IntrinsicSizeKeyword(dim)
+        }
+        if let extra = style.boxLengthExtra(prop) {
+            return IntrinsicSizeKeyword(extra)
+        }
+        return nil
     }
 
     /// Border-box limits. An indefinite containing block gives a percentage
     /// maximum no upper bound, whereas a definite zero resolves it to zero.
-    func heightLimits(in height: Double?) -> ClosedRange<Double> {
-        let minimum = dimension("min-height", height ?? 0, percentagesAreAuto: height == nil) ?? extras.height
-        let maximum = dimension("max-height", height ?? 0, percentagesAreAuto: height == nil) ?? .infinity
+    func heightLimits(in height: Double?, overrides: AnchorLayoutOverride? = nil) -> ClosedRange<Double> {
+        let minIsStretch: Bool
+        let maxIsStretch: Bool
+        if let overrides {
+            minIsStretch = IntrinsicSizeKeyword(overrides.string(for: "min-height", in: style)) == .stretch
+            maxIsStretch = IntrinsicSizeKeyword(overrides.string(for: "max-height", in: style)) == .stretch
+        } else {
+            minIsStretch =
+                style.boxDimension(.minHeight) == .stretch
+                || (style.boxLengthExtra(.minHeight).map { IntrinsicSizeKeyword($0) == .stretch } ?? false)
+            maxIsStretch =
+                style.boxDimension(.maxHeight) == .stretch
+                || (style.boxLengthExtra(.maxHeight).map { IntrinsicSizeKeyword($0) == .stretch } ?? false)
+        }
+        let minimum =
+            dimension(.minHeight, height ?? 0, percentagesAreAuto: height == nil, overrides: overrides)
+            ?? (minIsStretch ? height.map { max(extras.height, $0 - margin.vertical) } : nil)
+            ?? extras.height
+        let maximum =
+            dimension(.maxHeight, height ?? 0, percentagesAreAuto: height == nil, overrides: overrides)
+            ?? (maxIsStretch ? height.map { max(extras.height, $0 - margin.vertical) } : nil)
+            ?? .infinity
         return minimum...max(minimum, maximum)
     }
 
     /// Border-box width limits. `defaultMax` applies when `max-width` is unset
     /// or does not resolve to a definite length.
-    func widthLimits(in width: Double, defaultMax: Double = .infinity) -> ClosedRange<Double> {
-        let minimum = dimension("min-width", width) ?? 0
-        let maximum = dimension("max-width", width) ?? defaultMax
+    func widthLimits(
+        in width: Double,
+        defaultMax: Double = .infinity,
+        percentagesAreAuto: Bool = false,
+        overrides: AnchorLayoutOverride? = nil
+    ) -> ClosedRange<Double> {
+        let minimum = dimension(.minWidth, width, overrides: overrides) ?? 0
+        let maximum =
+            dimension(.maxWidth, width, percentagesAreAuto: percentagesAreAuto, overrides: overrides)
+            ?? defaultMax
         return minimum...max(minimum, maximum)
     }
 
-    func clampWidth(_ value: Double, in width: Double, defaultMax: Double = .infinity) -> Double {
-        let limits = widthLimits(in: width, defaultMax: defaultMax)
+    func clampWidth(
+        _ value: Double,
+        in width: Double,
+        defaultMax: Double = .infinity,
+        overrides: AnchorLayoutOverride? = nil
+    ) -> Double {
+        let limits = widthLimits(in: width, defaultMax: defaultMax, overrides: overrides)
         return max(limits.lowerBound, min(value, limits.upperBound))
     }
 
     func gap(vertical: Bool, basis: Double) -> Double {
-        let property = vertical ? "row-gap" : "column-gap"
+        let prop: CSSBoxLength = vertical ? .rowGap : .columnGap
+        if let dim = style.boxDimension(prop) {
+            if dim == .normal { return 0 }
+            if let fast = dim.resolveFast(basis: basis) { return max(0, fast.layoutUnit()) }
+            return max(0, lengths.resolve(dim, basis: basis)?.layoutUnit() ?? 0)
+        }
+        guard style.hasNonInheritedExtras else { return 0 }
+        let property = prop.cssName
         let raw = self[property].isEmpty ? self["gap"] : self[property]
         guard !raw.isEmpty, raw != "normal" else { return 0 }
         let parts = splitWhitespace(raw)
         let token = vertical ? (parts.first ?? raw) : (parts.dropFirst().first ?? parts.first ?? raw)
-        return length(token, basis) ?? 0
+        return max(0, length(token, basis) ?? 0)
     }
 
     func borderBoxLength(_ size: Double, extra: Double) -> Double {
-        max(extra, size + (self["box-sizing"] == "border-box" ? 0 : extra))
+        max(extra, size + (boxSizingKind.isBorderBox ? 0 : extra))
     }
 
-    func dimension(_ axis: String, _ basis: Double, percentagesAreAuto: Bool = false) -> Double? {
-        if percentagesAreAuto && self[axis].contains("%") { return nil }
+    func dimension(
+        _ prop: CSSBoxLength,
+        _ basis: Double,
+        percentagesAreAuto: Bool = false,
+        overrides: AnchorLayoutOverride? = nil
+    ) -> Double? {
+        let isWidth = prop == .width || prop == .minWidth || prop == .maxWidth
+        let extra = isWidth ? extras.width : extras.height
+        if overrides == nil {
+            if let dim = style.boxDimension(prop) {
+                if percentagesAreAuto && dim.isPercentage { return nil }
+                if dim.isKeywordOnly { return nil }
+                let resolved = dim.resolveFast(basis: basis) ?? lengths.resolve(dim, basis: basis)
+                guard let size = resolved?.layoutUnit() else { return nil }
+                return borderBoxLength(size, extra: extra)
+            }
+            if let raw = style.boxLengthExtra(prop), !raw.isEmpty {
+                if percentagesAreAuto && raw.contains("%") { return nil }
+                guard let size = length(raw, basis) else { return nil }
+                return borderBoxLength(size, extra: extra)
+            }
+            guard prop == .width || prop == .height else { return nil }
+            let axis = prop.cssName
+            guard let hint = node[axis],
+                ["img", "table", "td", "th", "iframe", "object", "video"].contains(node.tag)
+            else { return nil }
+            guard
+                let size = DimensionHint(html: hint)?.resolved(
+                    against: basis,
+                    percentagesAreAuto: percentagesAreAuto
+                )
+            else { return nil }
+            return node.tag == "video" ? size : borderBoxLength(size, extra: extra)
+        }
+        return dimension(
+            prop.cssName,
+            basis,
+            percentagesAreAuto: percentagesAreAuto,
+            overrides: overrides
+        )
+    }
+
+    func dimension(
+        _ axis: String,
+        _ basis: Double,
+        percentagesAreAuto: Bool = false,
+        overrides: AnchorLayoutOverride? = nil
+    ) -> Double? {
+        if overrides == nil {
+            switch axis {
+            case "width": return dimension(.width, basis, percentagesAreAuto: percentagesAreAuto)
+            case "height": return dimension(.height, basis, percentagesAreAuto: percentagesAreAuto)
+            case "min-width": return dimension(.minWidth, basis, percentagesAreAuto: percentagesAreAuto)
+            case "min-height": return dimension(.minHeight, basis, percentagesAreAuto: percentagesAreAuto)
+            case "max-width": return dimension(.maxWidth, basis, percentagesAreAuto: percentagesAreAuto)
+            case "max-height": return dimension(.maxHeight, basis, percentagesAreAuto: percentagesAreAuto)
+            default: break
+            }
+        }
+        let raw = overrides?.string(for: axis, in: style) ?? self[axis]
+        if percentagesAreAuto && raw.contains("%") { return nil }
         let extra = axis.hasSuffix("width") ? extras.width : extras.height
-        if let size = value(axis, basis) {
+        if let size = value(axis, basis, overrides: overrides) {
             return borderBoxLength(size, extra: extra)
         }
-        guard self[axis].isEmpty, ["width", "height"].contains(axis),
+        guard raw.isEmpty, ["width", "height"].contains(axis),
             let hint = node[axis],
             ["img", "table", "td", "th", "iframe", "object", "video"].contains(node.tag)
         else { return nil }
@@ -1036,13 +667,12 @@ final class Box {
                 percentagesAreAuto: percentagesAreAuto
             )
         else { return nil }
-        guard node.tag == "img" || embedsDocument || node.tag == "object" else { return size }
-        return borderBoxLength(size, extra: extra)
+        return node.tag == "video" ? size : borderBoxLength(size, extra: extra)
     }
 
     init(
         node: Node,
-        style: [String: String],
+        style: ComputedStyle,
         parent: Box?,
         engine: Engine,
         isGenerated: Bool = false,
@@ -1053,33 +683,37 @@ final class Box {
         if isGenerated {
             usedUserSelect = .none
         } else {
-            switch style["user-select"]?.lowercased() {
-            case "none": usedUserSelect = .none
-            case "all": usedUserSelect = .all
-            case "text": usedUserSelect = .text
+            switch style.userSelectValue {
+            case .some(.none): usedUserSelect = .none
+            case .some(.all): usedUserSelect = .all
+            case .some(.text): usedUserSelect = .text
             default: usedUserSelect = parent?.usedUserSelect ?? .text
             }
         }
         self.pseudoElement = pseudoElement
         cascadedStyle = style
-        aspectRatio = style["aspect-ratio"].flatMap(CSSAspectRatio.init) ?? .auto()
         viewport = engine.viewport
         let containers = parent?.childContainers ?? []
         ancestorContainers = containers
         ancestorContainerWidth = containers.first(where: { $0.width != nil })?.width
         ancestorContainerHeight = containers.first(where: { $0.height != nil })?.height
-        display = style["display"] ?? "inline"
+        let (resolvedDisplay, resolvedListItem) = Self.usedDisplay(LegacyFlexbox.usedDisplay(style))
+        display = resolvedDisplay
+        _displayKind = Display(resolvedDisplay)
+        isListItem = resolvedListItem
         let resolvedPositioning: Positioning
-        switch style["position"] {
-        case nil, "", "static": resolvedPositioning = .static
-        case "relative": resolvedPositioning = .relative
-        case "absolute":
+        switch style.positionValue {
+        case .relative: resolvedPositioning = .relative
+        case .absolute:
             resolvedPositioning = .absolute
             engine.hasAbsoluteBoxes = true
-        case "fixed":
+        case .fixed:
             resolvedPositioning = .fixed
             engine.hasFixedBoxes = true
-        default: resolvedPositioning = .other
+        case .sticky:
+            resolvedPositioning = .sticky
+            engine.hasStickyBoxes = true
+        case .static: resolvedPositioning = .static
         }
         // CSS Position 4 §Top Layer: top-layer elements and their ::backdrop
         // pseudo-elements are out of flow against the initial containing block.
@@ -1093,32 +727,77 @@ final class Box {
             engine.hasPositionedBoxes = true
         } else {
             positioning = resolvedPositioning
-            if positioning != .static || style["z-index"] != nil { engine.hasPositionedBoxes = true }
+            if !engine.hasPositionedBoxes, node.tag != "#text", positioning != .static || style.mayStack {
+                engine.hasPositionedBoxes = true
+            }
         }
+        decorationParent = Self.decorationParent(
+            parent,
+            display: display,
+            style: style,
+            outOfFlow: positioning == .absolute || positioning == .fixed
+        )
+        if node.tag == "#text", style.textTransformKind.isCapitalize { engine.capitalizesText = true }
         let parentSize = parent?.fontSize ?? 16
-        let size =
-            CSSLength(
-                fontSize: parentSize,
-                viewport: engine.viewport,
-                rootFontSize: parent?.rootFontSize ?? 16,
-                containerWidth: ancestorContainerWidth,
-                containerHeight: ancestorContainerHeight
-            )
-            .resolve(style["font-size"] ?? "", basis: parentSize) ?? parentSize
+        let inheritedRoot = parent?.node.tag == "html" ? parent : parent?.rootBox
+        let size: Double
+        if let px = style.fontSizeDimension?.pixelValue {
+            size = px
+        } else {
+            size =
+                style.resolveFontSize(
+                    using: CSSLength(
+                        fontSize: parentSize,
+                        viewport: engine.viewport,
+                        rootFontSize: parent?.rootFontSize ?? 16,
+                        zeroAdvance: parent?.zeroAdvance,
+                        capHeight: parent?.capHeight,
+                        xHeight: parent?.xHeight,
+                        icAdvance: parent?.icAdvance,
+                        lineHeight: parent?.lineHeight,
+                        rootZeroAdvance: inheritedRoot?.zeroAdvance,
+                        rootCapHeight: inheritedRoot?.capHeight,
+                        rootXHeight: inheritedRoot?.xHeight,
+                        rootIcAdvance: inheritedRoot?.icAdvance,
+                        rootLineHeight: inheritedRoot?.lineHeight,
+                        containerWidth: ancestorContainerWidth,
+                        containerHeight: ancestorContainerHeight
+                    ),
+                    basis: parentSize
+                ) ?? parentSize
+        }
         fontSize = max(size, 0)
         rootFontSize = node.tag == "html" ? fontSize : parent?.rootFontSize ?? 16
-        let lengths = CSSLength(
+        rootBox = node.tag == "html" ? nil : inheritedRoot
+        scale = engine.scale
+        fontCascade = Self.cascade(
+            style: style,
+            size: fontSize,
+            fonts: engine.fonts,
+            language: node.elementAncestors.first.flatMap(contentLanguage)
+        )
+        // CSS Values 4 §6.1.1: `lh` in `line-height` resolves against the parent's line-height,
+        // and `rlh` on the root element uses the initial fallback rather than itself.
+        let root = node.tag == "html" ? nil : rootBox
+        let lineLengths = CSSLength(
             fontSize: fontSize,
             viewport: engine.viewport,
             rootFontSize: rootFontSize,
+            zeroAdvance: fontCascade.zeroAdvance,
+            capHeight: fontCascade.capHeight,
+            xHeight: fontCascade.xHeight,
+            icAdvance: fontCascade.icAdvance,
+            lineHeight: parent?.lineHeight,
+            rootZeroAdvance: node.tag == "html" ? fontCascade.zeroAdvance : root?.zeroAdvance,
+            rootCapHeight: node.tag == "html" ? fontCascade.capHeight : root?.capHeight,
+            rootXHeight: node.tag == "html" ? fontCascade.xHeight : root?.xHeight,
+            rootIcAdvance: node.tag == "html" ? fontCascade.icAdvance : root?.icAdvance,
+            rootLineHeight: root?.lineHeight,
             containerWidth: ancestorContainerWidth,
             containerHeight: ancestorContainerHeight
         )
-        scale = engine.scale
-        fontCascade = Self.cascade(style: style, size: fontSize, fonts: engine.fonts)
-        let line = style["line-height"] ?? ""
         var computed = style
-        switch lengths.evaluate(line, basis: fontSize) {
+        switch style.evaluateLineHeight(using: lineLengths, basis: fontSize) {
         case .number(let factor) where factor >= 0 && (factor * fontSize).isFinite:
             // A unitless multiplier is inherited and applied to each element's own font.
             // The line box consumes the font size as a layout distance, independent of
@@ -1128,22 +807,57 @@ final class Box {
         case .length(let pixels) where pixels >= 0:
             let height = pixels.layoutUnit(.toNearestOrAwayFromZero, scale: engine.scale)
             specifiedLineHeight = height
-            computed["line-height"] = "\(height)px"
+            computed.setLineHeightPixels(height)
         default:
             specifiedLineHeight = nil
         }
-        // A descendant with a different font inherits the computed length.
-        func resolvedSpacing(_ property: String) -> Double {
-            guard let value = style[property], let pixels = lengths.resolve(value, basis: size) else {
-                return 0
-            }
-            computed[property] = "\(pixels)px"
-            return pixels
-        }
-        spacing = TextSpacing(
-            letter: resolvedSpacing("letter-spacing"),
-            word: resolvedSpacing("word-spacing")
+        let ownLineHeight = specifiedLineHeight ?? fontCascade.metrics(scale: scale).normalHeight
+        let lengths = CSSLength(
+            fontSize: fontSize,
+            viewport: engine.viewport,
+            rootFontSize: rootFontSize,
+            zeroAdvance: fontCascade.zeroAdvance,
+            capHeight: fontCascade.capHeight,
+            xHeight: fontCascade.xHeight,
+            icAdvance: fontCascade.icAdvance,
+            lineHeight: ownLineHeight,
+            rootZeroAdvance: node.tag == "html" ? fontCascade.zeroAdvance : root?.zeroAdvance,
+            rootCapHeight: node.tag == "html" ? fontCascade.capHeight : root?.capHeight,
+            rootXHeight: node.tag == "html" ? fontCascade.xHeight : root?.xHeight,
+            rootIcAdvance: node.tag == "html" ? fontCascade.icAdvance : root?.icAdvance,
+            rootLineHeight: node.tag == "html" ? ownLineHeight : root?.lineHeight,
+            containerWidth: ancestorContainerWidth,
+            containerHeight: ancestorContainerHeight
         )
+        // A descendant with a different font inherits the computed length.
+        let letterPx: Double
+        if let px = style.letterSpacingDimension?.pixelValue {
+            letterPx = px
+        } else if let pixels = style.resolveDimension("letter-spacing", using: lengths, basis: size) {
+            computed.setLetterSpacingPixels(pixels)
+            letterPx = pixels
+        } else {
+            letterPx = 0
+        }
+        let wordPx: Double
+        if let px = style.wordSpacingDimension?.pixelValue {
+            wordPx = px
+        } else if let pixels = style.resolveDimension("word-spacing", using: lengths, basis: size) {
+            computed.setWordSpacingPixels(pixels)
+            wordPx = pixels
+        } else {
+            wordPx = 0
+        }
+        LegacyFlexbox(style)?.apply(to: &computed)
+        if parent?.isLegacyFlexbox == true { LegacyFlexbox.applyItem(to: &computed) }
+        if let indent = style["text-indent"] {
+            // A descendant with a different font inherits the length it has here.
+            computed["text-indent"] = lengths.computedTextIndent(indent)
+        }
+        if let spacing = style["border-spacing"], spacing != parent?.style["border-spacing"] {
+            computed["border-spacing"] = lengths.computedLengths(spacing)
+        }
+        spacing = TextSpacing(letter: letterPx, word: wordPx)
         let source =
             node.tag == "img" || node.tag == "video" || node.objectRepresentation == .image
             ? engine.imageProvider?(node, engine.viewport) : nil
@@ -1159,10 +873,27 @@ final class Box {
                 }
             }
         }
+        let ratioHint = node.dimensionRatio(source: source?.dimensions).map { $0.width / $0.height }
+        aspectRatio =
+            style["aspect-ratio"].map { CSSAspectRatio($0) ?? .auto() } ?? .auto(fallback: ratioHint)
+        hasImageSize = node.tag == "img" && (aspectRatio.value != nil || node.setsSize(in: computed))
+        if !computed.sharesInheritedStorage(with: style) || !computed.sharesNonInheritedStorage(with: style) {
+            computed.intern(in: engine.stylePool)
+        }
         self.style = computed
         overflow = Overflow(style: computed, node: node)
-        color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
-        if node.tag == "a", let href = node["href"], engine.visitedLink?(href) == true,
+        baseContainment = SizeContainment(style: computed, display: display, isGenerated: isGenerated)
+        contentVisibility = computed.contentVisibilityValue
+        if ContentVisibility.applies(display: _displayKind, isGenerated: isGenerated)
+            && contentVisibility == .auto
+        {
+            isAutoSkipped = engine.initialAutoSkipped(for: node)
+            engine.hasAutoContentVisibility = true
+        }
+        color = style.colorRGBA ?? parent?.color ?? Color(0, 0, 0, 1)
+        let linkHref =
+            node.namespace == .svg ? node.svgReference : (node.namespace == .html ? node["href"] : nil)
+        if node.tag == "a", let href = linkHref, engine.visitedLink?(href) == true,
             let value = engine.sheet.visitedTextColor(
                 for: node,
                 inheriting: parent?.style ?? [:],
@@ -1177,44 +908,50 @@ final class Box {
             visitedInk = ink
         }
         autoSizes = node.allowsAutoSizes
-        image = source?.image ?? node.imageSource.flatMap { engine.images[$0] }
+        image = (source?.image ?? node.imageSource.flatMap { engine.images[$0] })?
+            .oriented(ignoringEXIF: imageOrientationKind == .none)
         if node.tag == "canvas", node.namespace == .html, let canvas = engine.canvasProvider?(node) {
             canvasSize = canvas.size
             image = canvas.bitmap.map(DecodedImage.init)
         }
     }
 
-    static func cascade(style: [String: String], size fontSize: Double, fonts: FontBook)
-        -> FontCascade
-    {
-        fonts.cascade(
-            family: style["font-family"] ?? "Times",
-            size: max(0.01, fontSize),
-            weight: style["font-weight"].flatMap(Double.init) ?? CSSFontWeight.normal,
-            width: style["font-width"].flatMap { Double($0.dropLast()) } ?? CSSFontWidth.normal,
-            italic: style["font-style"] == "italic"
-        )
+    static func cascade(
+        style: ComputedStyle,
+        size fontSize: Double,
+        fonts: FontBook,
+        language: String? = nil
+    ) -> FontCascade {
+        fonts.cascade(for: FontRequest(style: style, size: fontSize, language: language))
     }
 
     func refreshFonts(using fonts: FontBook) {
-        fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
+        fontCascade = Self.cascade(
+            style: style,
+            size: fontSize,
+            fonts: fonts,
+            language: node.elementAncestors.first.flatMap(contentLanguage)
+        )
+        styleGeneration &+= 1
     }
 
-    private static let typographyProperties: Set<String> = [
+    private static let typographyProperties = Set([
         "font-family", "font-size", "font-weight", "font-width", "font-style",
         "line-height", "letter-spacing", "word-spacing",
-    ]
+    ]).union(CSSFontProperties.details)
 
     static func isInheritedAnimatedProperty(_ key: String) -> Bool {
         key == "color" || key == "visibility" || key == "cursor" || key == "pointer-events"
-            || typographyProperties.contains(key) || key.hasPrefix("text-")
+            || typographyProperties.contains(key)
+            || key.hasPrefix("text-") && !key.hasPrefix("text-decoration")
     }
 
     func inheritsAnimatedProperty(_ key: String, from parent: Box, sheet: StyleSheet?) -> Bool {
-        if node.tag == "#text" { return true }
+        if node.tag == "#text" || key == "color" && cascadedStyle.hasDependentColor { return true }
+        if key == "font-size" { return cascadedStyle.followsParentFontSize }
         guard cascadedStyle[key] == parent.cascadedStyle[key] else { return false }
         guard let sheet, cascadedStyle[key] != nil else { return true }
-        let source = isGenerated ? (node.parent ?? node) : node
+        let source = (isGenerated || (isAnonymousBox && pseudoElement != nil)) ? (node.parent ?? node) : node
         let rules = sheet.match(source, pseudoElement: pseudoElement)
         let own = sheet.style(for: rules, inheriting: [:])
         if key == "font-weight" {
@@ -1226,6 +963,18 @@ final class Box {
             return own[key] != alt[key]
         }
         return own[key] == nil
+    }
+
+    /// The value of a property that `inheritsAnimatedProperty` allows.
+    func inheritedValue(of key: String, from parent: Box) -> String? {
+        switch key {
+        case "color": return cascadedStyle.color(inheriting: parent.style[key])
+        case "font-size":
+            guard let size = cascadedStyle.declaredFontSize else { return parent.style[key] }
+            return resolvedFontSize(size, parent: parent).map { "\(max(0, $0))px" }
+                ?? cascadedStyle[key]
+        default: return parent.style[key]
+        }
     }
 
     /// Apply main-thread animated style overrides without mutating `cascadedStyle`.
@@ -1250,8 +999,9 @@ final class Box {
                 inheritsAnimatedProperty(key, from: parent, sheet: sheet)
             {
                 inheritedAnimatedBaseStyle.updateValue(original, forKey: key)
-                if style[key] != parent.style[key] {
-                    style[key] = parent.style[key]
+                let value = inheritedValue(of: key, from: parent)
+                if style[key] != value {
+                    style[key] = value
                     changedKeys.insert(key)
                 }
                 propagateKeys.insert(key)
@@ -1286,7 +1036,7 @@ final class Box {
         }
 
         if changedKeys.contains("display") || changedKeys.contains("position") {
-            display = style["display"] ?? "inline"
+            (display, isListItem) = Self.usedDisplay(LegacyFlexbox.usedDisplay(style))
             return (true, true, true)
         }
 
@@ -1295,7 +1045,7 @@ final class Box {
             refreshTypography(parent: parent, fonts: fonts)
         }
         if changedKeys.contains("color") {
-            color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
+            color = style.colorRGBA ?? parent?.color ?? Color(0, 0, 0, 1)
         }
 
         let descendant = propagateInheritedAnimatedStyle(
@@ -1306,6 +1056,7 @@ final class Box {
 
         let changed = !changedKeys.isEmpty || descendant.changed
         guard changed else { return (false, false, false) }
+        if !changedKeys.isEmpty { styleGeneration &+= 1 }
 
         let fixedContainingBlockChanged =
             wasFixedContainingBlock != establishesFixedContainingBlock
@@ -1345,8 +1096,9 @@ final class Box {
                     if isNew {
                         child.inheritedAnimatedBaseStyle.updateValue(child.style[key], forKey: key)
                     }
-                    if child.style[key] != style[key] {
-                        child.style[key] = style[key]
+                    let value = child.inheritedValue(of: key, from: self)
+                    if child.style[key] != value {
+                        child.style[key] = value
                         childChanged.insert(key)
                     }
                     if isNew || childChanged.contains(key) {
@@ -1367,13 +1119,14 @@ final class Box {
             }
             if !childChanged.isEmpty {
                 anyChanged = true
+                child.styleGeneration &+= 1
                 let childTypography = !childChanged.isDisjoint(with: Self.typographyProperties)
                 if childTypography {
                     child.refreshTypography(parent: self, fonts: fonts)
                     anyNeedsLayout = true
                 }
                 if childChanged.contains("color") {
-                    child.color = parseColor(child.style["color"] ?? "") ?? color
+                    child.color = child.style.colorRGBA ?? color
                 }
                 if child.isInlineContainer || child.node.tag == "#text"
                     || childChanged.contains(where: {
@@ -1396,29 +1149,59 @@ final class Box {
         return (anyChanged, anyNeedsLayout)
     }
 
-    private func refreshTypography(parent: Box?, fonts: FontBook?) {
+    private func resolvedFontSize(_ value: String, parent: Box?) -> Double? {
         let parentSize = parent?.fontSize ?? 16
-        let resolved =
-            CSSLength(
-                fontSize: parentSize,
-                viewport: viewport,
-                rootFontSize: rootFontSize,
-                containerWidth: ancestorContainerWidth,
-                containerHeight: ancestorContainerHeight
-            )
-            .resolve(style["font-size"] ?? "", basis: parentSize) ?? parentSize
-        fontSize = max(resolved, 0)
-        if let fonts {
-            fontCascade = Self.cascade(style: style, size: fontSize, fonts: fonts)
-        }
-        let lengths = CSSLength(
-            fontSize: fontSize,
+        let root = parent?.node.tag == "html" ? parent : parent?.rootBox
+        return CSSLength(
+            fontSize: parentSize,
             viewport: viewport,
             rootFontSize: rootFontSize,
+            zeroAdvance: parent?.zeroAdvance,
+            capHeight: parent?.capHeight,
+            xHeight: parent?.xHeight,
+            icAdvance: parent?.icAdvance,
+            lineHeight: parent?.lineHeight,
+            rootZeroAdvance: root?.zeroAdvance,
+            rootCapHeight: root?.capHeight,
+            rootXHeight: root?.xHeight,
+            rootIcAdvance: root?.icAdvance,
+            rootLineHeight: root?.lineHeight,
             containerWidth: ancestorContainerWidth,
             containerHeight: ancestorContainerHeight
         )
-        switch lengths.evaluate(style["line-height"] ?? "", basis: fontSize) {
+        .resolve(value, basis: parentSize)
+    }
+
+    private func refreshTypography(parent: Box?, fonts: FontBook?) {
+        let parentSize = parent?.fontSize ?? 16
+        fontSize = max(resolvedFontSize(style["font-size"] ?? "", parent: parent) ?? parentSize, 0)
+        if let fonts {
+            fontCascade = Self.cascade(
+                style: style,
+                size: fontSize,
+                fonts: fonts,
+                language: node.elementAncestors.first.flatMap(contentLanguage)
+            )
+        }
+        let root = node.tag == "html" ? nil : rootBox
+        let lineLengths = CSSLength(
+            fontSize: fontSize,
+            viewport: viewport,
+            rootFontSize: rootFontSize,
+            zeroAdvance: fontCascade.zeroAdvance,
+            capHeight: fontCascade.capHeight,
+            xHeight: fontCascade.xHeight,
+            icAdvance: fontCascade.icAdvance,
+            lineHeight: parent?.lineHeight,
+            rootZeroAdvance: node.tag == "html" ? fontCascade.zeroAdvance : root?.zeroAdvance,
+            rootCapHeight: node.tag == "html" ? fontCascade.capHeight : root?.capHeight,
+            rootXHeight: node.tag == "html" ? fontCascade.xHeight : root?.xHeight,
+            rootIcAdvance: node.tag == "html" ? fontCascade.icAdvance : root?.icAdvance,
+            rootLineHeight: root?.lineHeight,
+            containerWidth: ancestorContainerWidth,
+            containerHeight: ancestorContainerHeight
+        )
+        switch style.evaluateLineHeight(using: lineLengths, basis: fontSize) {
         case .number(let factor) where factor >= 0 && (factor * fontSize).isFinite:
             let layoutFontSize = fontSize.layoutUnit(.toNearestOrAwayFromZero)
             specifiedLineHeight = (factor * layoutFontSize).layoutUnit(scale: scale)
@@ -1427,9 +1210,11 @@ final class Box {
         default:
             specifiedLineHeight = nil
         }
-        let letter = style["letter-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
-        let word = style["word-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
+        let lengths = self.lengths
+        let letter = style.resolveDimension("letter-spacing", using: lengths, basis: fontSize) ?? 0
+        let word = style.resolveDimension("word-spacing", using: lengths, basis: fontSize) ?? 0
         spacing = TextSpacing(letter: letter, word: word)
+        styleGeneration &+= 1
     }
 }
 
@@ -1437,7 +1222,7 @@ extension Array where Element == DrawCommand {
     func textBaseline(last: Bool = false) -> Double? {
         for index in indices {
             switch self[last ? count - index - 1 : index] {
-            case .text(_, _, _, let point, _): return point.y
+            case .text(_, _, _, let point, _), .strokedText(_, _, _, let point, _, _): return point.y
             case .group(_, let effects, let children) where !effects.paintsOnlyShadows:
                 if let baseline = children.textBaseline(last: last) { return baseline }
             default: continue
@@ -1452,7 +1237,20 @@ final class Engine {
         let text: String
         let font: CTFont
         let spacing: TextSpacing
-        var isKerning = false
+        let isKerning: Bool
+        // Fonts can be equal and differ in these.
+        private let isCapitalized: Bool
+        private let isUnkerned: Bool
+
+        init(text: String, font: CTFont, spacing: TextSpacing, isKerning: Bool = false) {
+            self.text = text
+            self.font = font
+            self.spacing = spacing
+            self.isKerning = isKerning
+            let synthesis = fontSynthesis(of: font)
+            isCapitalized = synthesis?.capitalScale != nil
+            isUnkerned = synthesis?.disablesKerning == true
+        }
     }
 
     var viewport: CGSize
@@ -1467,11 +1265,20 @@ final class Engine {
     var videoControlsProvider: LayoutEngine.VideoControlsProvider?
     let scrollOffsets: ElementScrollOffsets
     private(set) var hasScrollContainers = false
-    fileprivate(set) var hasQueryContainers = false
-    fileprivate(set) var hasFixedBoxes = false
-    fileprivate var hasAbsoluteBoxes = false
-    fileprivate var hasPositionedBoxes = false
-    fileprivate(set) var positionedOrder: PositionedOrder?
+    var hasQueryContainers = false
+    var capitalizesText = false
+    var hasFixedBoxes = false
+    var hasAbsoluteBoxes = false
+    var hasStickyBoxes = false
+    var hasAutoContentVisibility = false
+    var lastRememberedSizes: [ObjectIdentifier: CGSize] = [:]
+    var autoSkippedNodes: [ObjectIdentifier: Bool] = [:]
+    var lastContentVisibilityScroll = 0.0
+    private(set) var sticky: StickyLayout?
+    /// Set for any style that can take a box out of the normal paint order.
+    var hasPositionedBoxes = false
+    var hasStackingLevels: Bool { hasPositionedBoxes || timeline?.changesStacking == true }
+    var positionedOrder: PositionedOrder?
     var scrollGeometry: ScrollGeometry?
 
     func expireEffects(in root: Box) -> Bool {
@@ -1485,7 +1292,7 @@ final class Engine {
         case .paint: break
         }
         scrollGeometry = nil
-        if hasPositionedBoxes { positionedOrder = PositionedOrder(root: root) }
+        if hasStackingLevels { positionedOrder = PositionedOrder(root: root) }
         return true
     }
     struct IntrinsicWidthKey: Hashable {
@@ -1493,25 +1300,46 @@ final class Engine {
         let width: Double
         let percentagesAreAuto: Bool
         let maxContent: Bool
+        var height: Double?
     }
 
     struct MinimumWidthKey: Hashable {
         let box: ObjectIdentifier
         let width: Double
+        var height: Double?
     }
 
     var fonts: FontBook
     var requestFonts: ((Set<String>) -> Void)?
     private var matched: [ObjectIdentifier: StyleSheet.MatchedRules] = [:]
+    fileprivate var stylePool = StylePool()
     var textMeasurements: [TextMeasurementKey: Double] = [:]
+    var textFallbackFonts: [TextMeasurementKey: [CTFont]] = [:]
+    var asciiFontCoverage: [ObjectIdentifier: Bool] = [:]
+
+    func clearTextMeasurements() {
+        textMeasurements.removeAll(keepingCapacity: true)
+        textFallbackFonts.removeAll(keepingCapacity: true)
+        asciiFontCoverage.removeAll(keepingCapacity: true)
+    }
     var columnMinimums: [ObjectIdentifier: (width: Double, height: Double)] = [:]
     var intrinsicWidths: [IntrinsicWidthKey: Double] = [:]
     var minimumWidths: [MinimumWidthKey: Double] = [:]
-    private var prepareGeneration: UInt64 = 0
+    private(set) var prepareGeneration: UInt64 = 0
+    /// Counts the cells, flex and grid containers around the box in progress. See `TableMeasure.maximum`.
+    var percentageColumnBarriers = 0
+    var besideFloatsSizes: [BesideFloatsKey: CGSize] = [:]
+    var definiteHeight = DefiniteHeight()
+    /// Whether any `svg` box has shown elements of another one.
+    var sharesSVGElements = false
     /// Counts the changes that can leave the unused contents of a query container out of date.
     private var cascadeGeneration: UInt64 = 0
     private(set) var inlineOutlines = Set<ObjectIdentifier>()
-    private(set) var generatedAttributes = Set<String>()
+    var generatedAttributes = Set<String>()
+    /// Whether a box that was built since the last full build shows a counter.
+    var usesCounters = false
+    weak var counterRoot: Box?
+    var propagatedFirstLine: FirstLineStyle?
     private(set) var topLayerBoxes: [ObjectIdentifier: Box] = [:]
 
     func discardOtherContainerContents() { cascadeGeneration &+= 1 }
@@ -1527,7 +1355,7 @@ final class Engine {
         }
     }
 
-    func originatingStyle(for node: Node, inheriting parent: [String: String]) -> [String: String] {
+    func originatingStyle(for node: Node, inheriting parent: ComputedStyle) -> ComputedStyle {
         let rules = matched[ObjectIdentifier(node)] ?? sheet.match(node)
         return sheet.style(for: rules, inheriting: parent)
     }
@@ -1552,24 +1380,35 @@ final class Engine {
         value.isFinite && value > 0 ? value : 1
     }
 
-    func reflow(_ box: Box, parent: Box? = nil, rebuilding element: Node? = nil) -> Box {
+    func reflow(_ box: Box, parent: Box? = nil, rebuilding elements: Set<ObjectIdentifier> = []) -> Box {
         let flattened = box.childrenBeforeFlattening != nil
-        if box.node === element || (element == nil && (box.hasViewportTypography || flattened)) {
+        if !box.isAnonymousBox,
+            elements.contains(ObjectIdentifier(box.node))
+                || (elements.isEmpty && (box.hasViewportTypography || flattened))
+        {
             return build(box.node, parent: parent)
         }
         if parent == nil { topLayerBoxes.removeAll(keepingCapacity: true) }
+        if box.dependsOnViewport, box.viewport != viewport { box.image = nil }
         box.viewport = viewport
         box.frame = .zero
         box.ellipsized = nil
+        box.columnRules.removeAll(keepingCapacity: true)
+        box.framesetRules.removeAll(keepingCapacity: true)
+        box.columnFragments = nil
+        box.legendLayout = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
+        box.emphasisMarks.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
-        if box.isTopLayer && box.display != "none" {
+        box.inlineLayers.removeAll(keepingCapacity: true)
+        box.unshiftedBaselines = nil
+        if box.isTopLayer && box.displayKind != .none {
             topLayerBoxes[ObjectIdentifier(box.node)] = box
             if let backdrop = box.backdrop {
-                if element == nil && backdrop.hasViewportTypography {
+                if elements.isEmpty && backdrop.hasViewportTypography {
                     box.backdrop = buildBackdrop(for: box.node, parent: box)
                 } else {
                     backdrop.viewport = viewport
@@ -1585,14 +1424,40 @@ final class Engine {
             box.childrenBeforeFlattening = nil
         }
         for index in box.children.indices {
-            box.children[index] = reflow(box.children[index], parent: box, rebuilding: element)
+            box.children[index] = reflow(
+                box.children[index],
+                parent: box.isAnonymousBox && box.pseudoElement == nil ? parent : box,
+                rebuilding: elements
+            )
         }
-        if flattened { prepareFormattingChildren(of: box) }
+        if flattened {
+            prepareFormattingChildren(of: box)
+        } else {
+            blockifyItems(of: box)
+        }
+        if parent == nil { resolveCounters(in: box) }
         return box
     }
 
     final class SiblingStyles {
-        var previous: (rules: StyleSheet.MatchedRules, values: [String: String])?
+        private var entries: [(rules: StyleSheet.MatchedRules, values: ComputedStyle)] = []
+        private var nextOverwrite = 0
+
+        func lookup(_ rules: StyleSheet.MatchedRules) -> ComputedStyle? {
+            for entry in entries where rules.matchesSameRules(as: entry.rules) {
+                return entry.values
+            }
+            return nil
+        }
+
+        func store(_ rules: StyleSheet.MatchedRules, values: ComputedStyle) {
+            if entries.count < 4 {
+                entries.append((rules, values))
+            } else {
+                entries[nextOverwrite] = (rules, values)
+                nextOverwrite = (nextOverwrite + 1) & 3
+            }
+        }
     }
 
     func build(_ node: Node, parent: Box? = nil, siblings: SiblingStyles? = nil) -> Box {
@@ -1601,32 +1466,43 @@ final class Engine {
             generatedAttributes.removeAll(keepingCapacity: true)
             topLayerBoxes.removeAll(keepingCapacity: true)
             hasQueryContainers = false
+            usesCounters = false
             hasFixedBoxes = false
             hasAbsoluteBoxes = false
+            hasStickyBoxes = false
+            hasAutoContentVisibility = false
             hasPositionedBoxes = false
+        }
+        defer {
+            if parent == nil { stylePool.clear() }
         }
         let cascaded = cascadedStyle(for: node, parent: parent, siblings: siblings)
         let responsiveFont = hasViewportTypography(cascaded)
         let style = resolvedFontSize(in: cascaded, parent: parent)
         let box = Box(node: node, style: style, parent: parent, engine: self)
         guard NativeStackLimit().hasSpace else { return box }
-        if box.isTopLayer && box.display != "none" {
+        if box.isTopLayer && box.displayKind != .none {
             topLayerBoxes[ObjectIdentifier(node)] = box
             box.backdrop = buildBackdrop(for: node, parent: box)
         }
-        if box.display == "inline", box["outline-style"].lowercased() == "solid" {
-            inlineOutlines.insert(ObjectIdentifier(node))
+        if box.displayKind == .inline {
+            let outlineStyle = box["outline-style"].lowercased()
+            if !outlineStyle.isEmpty, outlineStyle != "none", outlineStyle != "hidden" {
+                inlineOutlines.insert(ObjectIdentifier(node))
+            }
         }
         box.hasViewportTypography = responsiveFont
+        box.counterChanges = CounterChanges(style: style, isListItem: box.isListItem)
         if box.isQueryContainer {
             hasQueryContainers = true
             let est = estimateContainerSize(for: box, parent: parent)
             box.resolvedContainerSize = (
                 width: est.width,
-                height: box.isSizeContainer ? (est.height ?? viewport.height) : nil
+                height: box.isSizeContainer ? (est.height ?? 0) : nil
             )
         }
         buildChildren(of: box)
+        if parent == nil { resolveCounters(in: box) }
         return box
     }
 
@@ -1644,36 +1520,58 @@ final class Engine {
             if !label.isEmpty {
                 box.children = [build(Node(tag: "#text", data: label), parent: box)]
             }
-        } else if box.display != "none", !box.isReplaced, !box.usesTextControl {
+        } else if box.displayKind != .none, !box.isReplaced || box.reservesImage, !box.usesTextControl,
+            !box.hidesElementChildren
+        {
+            if !box.isGenerated, !node.tag.hasPrefix("#"), !box.isReplaced,
+                applyElementReplacedContent(to: box)
+            {
+                prepareFormattingChildren(of: box)
+                return
+            }
+            if box.isListItem, !box.isReplaced, let marker = buildMarker(for: box) {
+                box.children.append(marker)
+                box.hasViewportTypography = box.hasViewportTypography || marker.hasViewportTypography
+            }
             if let generated = buildGenerated("before", for: node, parent: box) {
                 box.children.append(generated)
                 box.hasViewportTypography = box.hasViewportTypography || generated.hasViewportTypography
             }
-            let contentChildren: [Node]
+            let skippedTags: Set<String> = [
+                "#comment", "head", "meta", "link", "style", "script", "template", "title", "base",
+            ]
             if node.isHTMLDetails {
                 let summary = node.disclosureSummary
-                if node["open"] == nil {
-                    contentChildren = summary.map { [$0] } ?? []
-                } else if let summary {
-                    contentChildren = [summary] + node.flatTreeChildren.filter { $0 !== summary }
-                } else {
-                    contentChildren = node.flatTreeChildren
+                if let summary {
+                    let item = build(summary, parent: box)
+                    if item.displayKind == .none {
+                        box.hiddenChildren.append(summary)
+                    } else {
+                        box.children.append(item)
+                    }
+                }
+                if node["open"] != nil {
+                    let bodyNodes = node.flatTreeChildren.filter {
+                        $0 !== summary && !skippedTags.contains($0.tag)
+                    }
+                    if let wrapper = buildDetailsContent(for: node, parent: box, children: bodyNodes) {
+                        box.children.append(wrapper)
+                        box.hasViewportTypography =
+                            box.hasViewportTypography || wrapper.hasViewportTypography
+                    }
                 }
             } else {
-                contentChildren = node.flatTreeChildren
-            }
-            // Siblings share the same inherited values, containers and root font.
-            // Keep reuse local to this parent and this pass through its children.
-            let siblings = contentChildren.count > 1 ? SiblingStyles() : nil
-            for child in contentChildren
-            where !["#comment", "head", "meta", "link", "style", "script", "template", "title", "base"]
-                .contains(child.tag)
-            {
-                let item = build(child, parent: box, siblings: siblings)
-                if item.display == "none" {
-                    box.hiddenChildren.append(child)
-                } else {
-                    box.children.append(item)
+                let contentChildren = node.flatTreeChildren
+                // Siblings share the same inherited values, containers and root font.
+                // Keep reuse local to this parent and this pass through its children.
+                let siblings = contentChildren.count > 1 ? SiblingStyles() : nil
+                for child in contentChildren where !skippedTags.contains(child.tag) {
+                    let item = build(child, parent: box, siblings: siblings)
+                    if item.displayKind == .none {
+                        box.hiddenChildren.append(child)
+                    } else {
+                        box.children.append(item)
+                    }
                 }
             }
             if let generated = buildGenerated("after", for: node, parent: box) {
@@ -1689,6 +1587,7 @@ final class Engine {
         box.hiddenChildren.removeAll(keepingCapacity: true)
         box.childrenBeforeFlattening = nil
         buildChildren(of: box)
+        if capitalizesText { markWordStarts(in: box) }
     }
 
     private func resizeContainer(_ box: Box, to size: (width: Double, height: Double?)) {
@@ -1719,6 +1618,7 @@ final class Engine {
             }
         } else {
             rebuildChildren(of: box)
+            resolveCounters(inContainer: box)
         }
         timeline?.applyEffects(toContentsOf: box, fonts: fonts, sheet: sheet)
     }
@@ -1766,35 +1666,64 @@ final class Engine {
     // CSS Display §2.5. Generate children (including pseudo-elements)
     // with their own inherited style before removing boxless wrappers.
     private func prepareFormattingChildren(of box: Box) {
-        if box.children.contains(where: { $0.display == "contents" }) {
+        if box.children.contains(where: { $0.displayKind == .contents }) {
             box.childrenBeforeFlattening = box.children
-            box.children = box.children.flatMap { $0.display == "contents" ? $0.children : [$0] }
+            box.children = box.children.flatMap { $0.displayKind == .contents ? $0.children : [$0] }
         }
-        if box.display != "contents" { fixupTableChildren(of: box) }
+        if box.displayKind != .contents { fixupTableChildren(of: box) }
+        if box.isLegacyFlexbox { wrapInlineChildren(of: box) }
+        blockifyItems(of: box)
     }
 
-    private func hasViewportTypography(_ cascaded: [String: String]) -> Bool {
-        ["font-size", "line-height", "letter-spacing", "word-spacing"].contains { key in
-            guard let value = cascaded[key]?.lowercased() else { return false }
-            // Skip substring searches for absolute and font-relative lengths.
-            guard value.utf8.contains(where: { $0 == UInt8(ascii: "v") || $0 == UInt8(ascii: "q") })
-            else { return false }
-            return ["vw", "vh", "vi", "vb", "vmin", "vmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"]
-                .contains { value.contains($0) }
+    /// CSS Display 3 §2.7. The items of a flex or grid container are block-level. The other
+    /// inline-level values only differ from their block-level counterparts on a line.
+    private func blockifyItems(of box: Box) {
+        guard box.isFlex || box.isGrid else { return }
+        for item in box.children where item.displayKind == .inline && !item.outOfFlow {
+            if item.node.tag != "#text", item.node.tag != "br" { item.displayKind = .block }
         }
     }
 
-    private func generatedText(_ value: String?, on node: Node) -> String? {
-        GeneratedContent.text(from: value) { name in
-            generatedAttributes.insert(name)
-            return node[name]
+    /// Whether a new viewport changes values that a box keeps. The cascade also computes the numbers.
+    func hasViewportTypography(_ cascaded: ComputedStyle) -> Bool {
+        cascaded.hasViewportTypography
+    }
+
+    private func buildDetailsContent(for node: Node, parent: Box, children: [Node]) -> Box? {
+        let rules = sheet.match(node, pseudoElement: "details-content")
+        let cascaded = cascadedStyle(for: node, parent: parent, rules: rules)
+        let style = resolvedFontSize(in: cascaded, parent: parent)
+        guard style.displayKind != .none else {
+            parent.hiddenChildren.append(contentsOf: children)
+            return nil
         }
+        let wrapperNode = Node(tag: "#anonymous-box")
+        wrapperNode.parent = node
+        let wrapper = Box(
+            node: wrapperNode,
+            style: style,
+            parent: parent,
+            engine: self,
+            pseudoElement: "details-content"
+        )
+        wrapper.hasViewportTypography = hasViewportTypography(cascaded)
+        let siblings = children.count > 1 ? SiblingStyles() : nil
+        for child in children {
+            let item = build(child, parent: wrapper, siblings: siblings)
+            if item.displayKind == .none {
+                wrapper.hiddenChildren.append(child)
+            } else {
+                wrapper.children.append(item)
+            }
+        }
+        prepareFormattingChildren(of: wrapper)
+        return wrapper
     }
 
     private func buildBackdrop(for node: Node, parent: Box) -> Box? {
         let cascaded = cascadedStyle(for: node, parent: parent, pseudoElement: "backdrop")
         let style = resolvedFontSize(in: cascaded, parent: parent)
-        guard style["display"] != "none" else { return nil }
+        guard style.displayKind != .none else { return nil }
         let generated = Node(tag: "#generated")
         generated.parent = node
         let box = Box(
@@ -1811,10 +1740,11 @@ final class Engine {
 
     private func buildGenerated(_ pseudoElement: String, for node: Node, parent: Box) -> Box? {
         guard let rules = sheet.matchGeneratedContent(node, pseudoElement: pseudoElement) else { return nil }
-        let style = cascadedStyle(for: node, parent: parent, rules: rules)
-        guard let content = generatedText(style["content"], on: node) else {
+        let cascaded = cascadedStyle(for: node, parent: parent, rules: rules)
+        guard let content = generatedContentParsed(cascaded["content"], on: node) else {
             return nil
         }
+        let style = resolvedFontSize(in: cascaded, parent: parent)
         let generated = Node(tag: "#generated")
         // The pseudo box is never inserted into `node.children`. Its private
         // parent link lets existing inline interaction lookup reach the
@@ -1828,13 +1758,13 @@ final class Engine {
             isGenerated: true,
             pseudoElement: pseudoElement
         )
-        box.hasViewportTypography = hasViewportTypography(style)
-        if !content.isEmpty {
-            let text = Node(tag: "#text", data: content)
-            text.parent = generated
-            box.children = [build(text, parent: box)]
+        box.hasViewportTypography = hasViewportTypography(cascaded)
+        box.counterChanges = CounterChanges(style: style, isListItem: box.isListItem)
+        populateGenerated(content, on: box)
+        if box.isListItem, !box.isReplaced, let marker = buildMarker(for: box) {
+            box.children.insert(marker, at: 0)
         }
-        return box.display == "none" ? nil : box
+        return box.displayKind == .none ? nil : box
     }
 
     func cascadedStyle(
@@ -1842,17 +1772,19 @@ final class Engine {
         parent: Box?,
         pseudoElement: String? = nil,
         siblings: SiblingStyles? = nil
-    ) -> [String: String] {
+    ) -> ComputedStyle {
         if node.tag == "#text" {
             let inherited = parent?.unanimatedStyle ?? [:]
-            var style: [String: String] = [:]
-            for property in Self.textInheritedProperties {
-                style[property] = inherited[property]
-            }
+            let includeBlock = parent.map { $0.isFlex || $0.isGrid || $0.displayKind == .contents } ?? false
+            var style = inherited.textInherited(includeBlock: includeBlock)
+            style.intern(in: stylePool)
             return style
         }
 
-        let source = node.tag == "#generated" ? node.parent ?? node : node
+        let source =
+            (node.tag == "#generated" || (node.tag == "#anonymous-box" && pseudoElement != nil))
+            ? node.parent ?? node : node
+        if pseudoElement == "marker", let parent { return markerStyle(for: source, parent: parent) }
         let rules: StyleSheet.MatchedRules
         if let pseudoElement {
             rules = sheet.match(source, pseudoElement: pseudoElement)
@@ -1869,10 +1801,10 @@ final class Engine {
         parent: Box?,
         rules: StyleSheet.MatchedRules,
         siblings: SiblingStyles? = nil
-    ) -> [String: String] {
-        var style: [String: String]
-        if let previous = siblings?.previous, rules.matchesSameRules(as: previous.rules) {
-            style = previous.values
+    ) -> ComputedStyle {
+        var style: ComputedStyle
+        if let cached = siblings?.lookup(rules) {
+            style = cached
         } else {
             style = sheet.style(
                 for: rules,
@@ -1880,47 +1812,55 @@ final class Engine {
                 containers: parent?.childContainers ?? [],
                 rootFontSize: parent?.rootFontSize ?? 16
             )
-            siblings?.previous = (rules, style)
+            style.intern(in: stylePool)
+            siblings?.store(rules, values: style)
         }
         // HTML presentational hints still depend on the individual element.
         if source.isListBox {
             style["overflow-x"] = "hidden"
             style["overflow-y"] = "auto"
-        }
-        if ["td", "th"].contains(source.tag) {
-            var ancestor = source.parent
-            while let current = ancestor, current.tag != "table" { ancestor = current.parent }
-            let padding = Double(ancestor?["cellpadding"] ?? "") ?? 1
-            for key in ["padding-left", "padding-top", "padding-right", "padding-bottom"] {
-                style[key] = style[key] ?? "\(padding)px"
-            }
-        }
-        if source.tag == "table", source["align"] == "center" {
-            style["margin-left"] = style["margin-left"] ?? "auto"
-            style["margin-right"] = style["margin-right"] ?? "auto"
+            style.intern(in: stylePool)
         }
         return style
     }
 
-    func resolvedFontSize(in original: [String: String], parent: Box?) -> [String: String] {
-        var style = original
+    func resolvedFontSize(in original: ComputedStyle, parent: Box?) -> ComputedStyle {
+        if let px = original.fontSizeDimension?.pixelValue, px >= 0 {
+            return original
+        }
         let containers = parent?.childContainers ?? []
-        if let size = style["font-size"],
-            let pixels = CSSLength(
-                fontSize: parent?.fontSize ?? 16,
-                viewport: viewport,
-                rootFontSize: parent?.rootFontSize ?? 16,
-                containerWidth: containers.first(where: { $0.width != nil })?.width,
-                containerHeight: containers.first(where: { $0.height != nil })?.height
+        let parentSize = parent?.unanimatedFontSize ?? 16
+        let root = parent?.node.tag == "html" ? parent : parent?.rootBox
+        guard
+            let pixels = original.resolveFontSize(
+                using: CSSLength(
+                    fontSize: parentSize,
+                    viewport: viewport,
+                    rootFontSize: parent?.rootFontSize ?? 16,
+                    zeroAdvance: parent?.zeroAdvance,
+                    capHeight: parent?.capHeight,
+                    xHeight: parent?.xHeight,
+                    icAdvance: parent?.icAdvance,
+                    lineHeight: parent?.lineHeight,
+                    rootZeroAdvance: root?.zeroAdvance,
+                    rootCapHeight: root?.capHeight,
+                    rootXHeight: root?.xHeight,
+                    rootIcAdvance: root?.icAdvance,
+                    rootLineHeight: root?.lineHeight,
+                    containerWidth: containers.first(where: { $0.width != nil })?.width,
+                    containerHeight: containers.first(where: { $0.height != nil })?.height
+                ),
+                basis: parentSize
             )
-            .resolve(size, basis: parent?.fontSize ?? 16)
-        {
-            style["font-size"] = "\(pixels)px"
-        }
+        else { return original }
+        var style = original
+        // Only a calculation can be negative.
+        style.setFontSizePixels(max(0, pixels))
+        style.intern(in: stylePool)
         return style
     }
 
-    fileprivate struct PaintStyleUpdate {
+    struct PaintStyleUpdate {
         let attributesChanged: Bool
         let changedIDs: Set<ObjectIdentifier>?
         let ancestorIDs: Set<ObjectIdentifier>?
@@ -1930,7 +1870,7 @@ final class Engine {
         var changedBoxes: [(box: Box, parent: Box?)] = []
         var previous:
             [(
-                box: Box, style: [String: String], cascaded: [String: String],
+                box: Box, style: ComputedStyle, cascaded: ComputedStyle,
                 animatedBase: [String: String?], inheritedAnimatedBase: [String: String?], color: Color
             )] = []
 
@@ -1957,7 +1897,7 @@ final class Engine {
 
     /// Re-cascades an existing tree without invoking block, flex, grid or inline
     /// layout. Every changed value must be independently paint-only.
-    fileprivate func updatePaintStyles(
+    func updatePaintStyles(
         _ box: Box,
         parent: Box? = nil,
         parentInheritedChanged: Bool = false,
@@ -1966,17 +1906,16 @@ final class Engine {
         if parent == nil { discardOtherContainerContents() }
         let nodeID = ObjectIdentifier(box.node)
         let isSVGInvalidated = update.invalidatedSVG.contains(nodeID)
-        if isSVGInvalidated { box.image = nil }
+        if isSVGInvalidated { box.discardSVGImage() }
 
         let shouldRecascade: Bool
         let isAncestor: Bool
         if let changedIDs = update.changedIDs, let ancestorIDs = update.ancestorIDs {
-            let isAnonymous = box.node.tag == "#anonymous-table-box"
             let isGeneratedChanged =
-                box.isGenerated
+                (box.isGenerated || box.pseudoElement != nil)
                 && box.node.parent.map { changedIDs.contains(ObjectIdentifier($0)) } == true
             let isSelfChanged = changedIDs.contains(nodeID) || isGeneratedChanged
-            isAncestor = ancestorIDs.contains(nodeID) || isAnonymous
+            isAncestor = ancestorIDs.contains(nodeID) || box.isAnonymousBox
             if parent != nil, !parentInheritedChanged, !isSelfChanged, !isSVGInvalidated, !isAncestor {
                 return true
             }
@@ -1988,12 +1927,24 @@ final class Engine {
 
         // Foreign, table, select, details and dialog subtrees can change structure or top-layer state.
         if update.attributesChanged,
-            box.node.namespace != .html || box.isTable || box.display.hasPrefix("table-") || box.select != nil
+            box.node.namespace != .html || box.isTable || box.displayKind.isTablePart || box.select != nil
                 || box.node.tag == "details" || box.node.isHTMLDialog
         {
             return false
         }
         if box.backdrop != nil, shouldRecascade { return false }
+        if box.isAnonymousBox && box.pseudoElement == nil {
+            for child in box.styleChildren
+            where !updatePaintStyles(
+                child,
+                parent: parent,
+                parentInheritedChanged: parentInheritedChanged,
+                update: &update
+            ) {
+                return false
+            }
+            return true
+        }
 
         var styleChanged = false
         if shouldRecascade {
@@ -2002,20 +1953,25 @@ final class Engine {
             if update.attributesChanged, !box.hasViewportTypography, hasViewportTypography(cascaded) {
                 return false
             }
-            let updated = box.isGenerated ? cascaded : resolvedFontSize(in: cascaded, parent: parent)
+            let updated = resolvedFontSize(in: cascaded, parent: parent)
             if updated != box.cascadedStyle {
                 styleChanged = true
-                let changed = Set(box.cascadedStyle.keys).union(updated.keys).filter {
-                    box.cascadedStyle[$0] != updated[$0]
-                }
+                let changed = updated.changedNames(from: box.cascadedStyle)
                 guard changed.allSatisfy({ Self.paintOnlyProperties.contains($0) }) else { return false }
                 // Adding or removing a filter can change the containing block.
-                if changed.contains("filter"), hasAbsoluteBoxes || update.attributesChanged { return false }
+                for name in ["filter", "backdrop-filter"] where changed.contains(name) {
+                    if hasAbsoluteBoxes || update.attributesChanged { return false }
+                    let previous = box.cascadedStyle[name] ?? "none"
+                    if hasFixedBoxes, (previous == "none") != ((updated[name] ?? "none") == "none") {
+                        return false
+                    }
+                }
                 if update.attributesChanged, changed.contains("background-image") { return false }
                 // Inline groups, fragment decorations and text visibility are baked into line commands.
                 if box.isInlineContainer || box.node.tag == "#text" {
                     if changed.contains(where: {
-                        ["opacity", "filter", "visibility"].contains($0) || $0.hasPrefix("background-")
+                        ["opacity", "filter", "backdrop-filter", "mix-blend-mode", "visibility"].contains($0)
+                            || $0.hasPrefix("background-")
                             || $0.hasPrefix("border-")
                     }) {
                         return false
@@ -2036,6 +1992,10 @@ final class Engine {
                     )
                 }
                 box.cascadedStyle = updated
+                if box.node.tag == "svg", changed.contains("visibility") { box.discardSVGImage() }
+                if !changed.isDisjoint(with: ComputedStyle.stackingProperties) { hasPositionedBoxes = true }
+                if updated.hasViewportNumbers { box.hasViewportTypography = true }
+                box.style.fontSizeBasis = updated.fontSizeBasis
                 for property in changed {
                     if box.animatedBaseStyle[property] != nil {
                         box.animatedBaseStyle.updateValue(updated[property], forKey: property)
@@ -2045,17 +2005,18 @@ final class Engine {
                         box.inheritsAnimatedProperty(property, from: parent, sheet: sheet)
                     {
                         box.inheritedAnimatedBaseStyle.updateValue(updated[property], forKey: property)
-                        box.style[property] = parent.style[property]
+                        box.style[property] = box.inheritedValue(of: property, from: parent)
                     } else {
                         box.inheritedAnimatedBaseStyle.removeValue(forKey: property)
                         box.style[property] = updated[property]
                     }
                 }
-                box.color = parseColor(box.style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
-                if box.isGenerated || box.node.isElement {
+                box.color = box.style.colorRGBA ?? parent?.color ?? Color(0, 0, 0, 1)
+                box.styleGeneration &+= 1
+                if box.isGenerated || box.pseudoElement != nil || box.node.isElement {
                     update.changedBoxes.append((box, parent))
                 }
-            } else if box.isGenerated || box.node.isElement,
+            } else if box.isGenerated || box.pseudoElement != nil || box.node.isElement,
                 let animName = box.cascadedStyle["animation-name"],
                 !animName.isEmpty, animName.lowercased() != "none"
             {
@@ -2067,17 +2028,17 @@ final class Engine {
 
         if let changedIDs = update.changedIDs, !shouldRecascade {
             for child in box.hiddenChildren where changedIDs.contains(ObjectIdentifier(child)) {
-                if cascadedStyle(for: child, parent: box)["display"] != "none" { return false }
+                if cascadedStyle(for: child, parent: box).displayKind != .none { return false }
             }
         } else {
-            for child in box.hiddenChildren where cascadedStyle(for: child, parent: box)["display"] != "none"
-            {
+            for child in box.hiddenChildren
+            where cascadedStyle(for: child, parent: box).displayKind != .none {
                 return false
             }
         }
 
-        if shouldRecascade, !box.node.tag.hasPrefix("#"), !box.isReplaced, box.select == nil,
-            !box.usesTextControl, !generatedContentMatches(box)
+        if shouldRecascade, !box.node.tag.hasPrefix("#"), !box.isReplaced || !box.generatedContent.isEmpty,
+            box.select == nil, !box.usesTextControl, !box.hidesElementChildren, !generatedContentMatches(box)
         {
             return false
         }
@@ -2108,7 +2069,7 @@ final class Engine {
                 case .unchanged: break
                 }
             }
-            if hasPositionedBoxes
+            if hasStackingLevels
                 && (update.invalidatesScrollGeometry || update.effectsChanged || update.changedIDs == nil)
             {
                 positionedOrder = PositionedOrder(root: box)
@@ -2117,11 +2078,11 @@ final class Engine {
         return true
     }
 
-    private func generatedContentMatches(_ box: Box) -> Bool {
-        for (pseudo, child) in [("before", box.styleChildren.first), ("after", box.styleChildren.last)] {
-            let existing = child.flatMap {
-                $0.pseudoElement == pseudo ? $0.children.first?.node.data ?? "" : nil
-            }
+    func generatedContentMatches(_ box: Box) -> Bool {
+        if box.isListItem, !markerMatches(box) { return false }
+        let children = box.styleChildren.dropFirst(box.markerBox == nil ? 0 : 1)
+        for (pseudo, child) in [("before", children.first), ("after", children.last)] {
+            let existing = child.flatMap { $0.pseudoElement == pseudo ? $0.generatedContent : nil }
             guard let rules = sheet.matchGeneratedContent(box.node, pseudoElement: pseudo) else {
                 if existing != nil { return false }
                 continue
@@ -2133,263 +2094,99 @@ final class Engine {
                 rootFontSize: box.rootFontSize
             )
             let expected =
-                style["display"] == "none"
-                ? nil : generatedText(style["content"], on: box.node)
+                style.displayKind == .none
+                ? nil : generatedContent(style["content"], on: box.node)
             if existing != expected { return false }
         }
         return true
     }
 
-    private static let textInheritedProperties = [
-        "font-family", "font-size", "font-weight", "font-width", "font-style", "color", "letter-spacing",
-        "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
-        "text-transform", "text-decoration", "text-decoration-line", "text-decoration-color",
-        "text-decoration-thickness", "text-underline-offset", "text-underline-position", "text-shadow",
-        "-webkit-text-fill-color", "overflow-wrap", "word-break",
-        "cursor", "pointer-events", "visibility",
+    static let textInheritedProperties =
+        [
+            "font-family", "font-size", "font-weight", "font-width", "font-style", "color", "letter-spacing",
+            "word-spacing", "line-height", "white-space-collapse", "text-wrap-mode", "text-wrap-style",
+            "text-transform", "text-shadow",
+            "text-emphasis-style", "text-emphasis-color", "text-emphasis-position", "text-emphasis-skip",
+            "-webkit-text-fill-color", "-webkit-text-stroke-width", "-webkit-text-stroke-color",
+            "paint-order",
+            "overflow-wrap", "word-break", "line-break", "hyphens",
+            "hyphenate-character", "hyphenate-limit-chars",
+            "cursor", "pointer-events", "visibility", "tab-size",
+        ] + CSSFontProperties.details
+
+    private static let blockInheritedProperties = [
+        "text-align", "text-align-last", "text-justify", "text-indent", "direction",
     ]
 
-    private static let paintOnlyProperties: Set<String> = [
-        "accent-color", "background-attachment", "background-blend-mode", "background-clip",
+    static let paintOnlyProperties: Set<String> = [
+        "accent-color", "backdrop-filter", "background-attachment", "background-blend-mode",
+        "background-clip",
         "background-color", "background-image", "background-origin", "background-position",
+        "background-position-x", "background-position-y",
+        "-webkit-mask-position-x", "-webkit-mask-position-y",
         "background-repeat", "background-size", "border-bottom-color", "border-left-color",
         "border-right-color", "border-top-color", "box-shadow", "caret-color", "cursor", "filter",
         "mix-blend-mode", "opacity", "pointer-events", "visibility",
     ]
 
-    private static let scrollGeometryInvalidatingProperties: Set<String> = [
+    static let scrollGeometryInvalidatingProperties: Set<String> = [
         "visibility", "cursor", "pointer-events", "outline-style", "box-shadow",
-        "opacity", "filter", "clip-path", "transform",
+        "opacity", "filter", "backdrop-filter", "clip-path", "transform", "mix-blend-mode",
     ]
 
-    func prepare(_ box: Box, width: Double) {
-        if let prepared = box.preparedState,
+    func prepare(_ box: Box, width: Double, overrides: AnchorLayoutOverride? = nil) {
+        if overrides == nil,
+            let prepared = box.preparedState,
             prepared.generation == prepareGeneration,
             prepared.width == width,
             prepared.scale == scale
         {
             return
         }
-        let marginFallback = box.value("margin", width) ?? 0
-        box.margin = Edges(
-            top: box.value("margin-top", width) ?? marginFallback,
-            right: box.value("margin-right", width) ?? marginFallback,
-            bottom: box.value("margin-bottom", width) ?? marginFallback,
-            left: box.value("margin-left", width) ?? marginFallback
-        )
-        box.border = Edges(
-            top: box.borderWidth(styleKey: "border-top-style", widthKey: "border-top-width", scale: scale),
-            right: box.borderWidth(
-                styleKey: "border-right-style",
-                widthKey: "border-right-width",
-                scale: scale
-            ),
-            bottom: box.borderWidth(
-                styleKey: "border-bottom-style",
-                widthKey: "border-bottom-width",
-                scale: scale
-            ),
-            left: box.borderWidth(styleKey: "border-left-style", widthKey: "border-left-width", scale: scale)
-        )
-        if box.hasCollapsedBorders {
+        if overrides == nil && !box.style.hasDeclaredMargin {
+            box.margin = Edges()
+        } else {
+            let marginFallback =
+                (overrides != nil || box.style.hasNonInheritedExtras)
+                ? (box.value("margin", width, overrides: overrides) ?? 0) : 0
+            box.margin = Edges(
+                top: box.value(.marginTop, width, overrides: overrides) ?? marginFallback,
+                right: box.value(.marginRight, width, overrides: overrides) ?? marginFallback,
+                bottom: box.value(.marginBottom, width, overrides: overrides) ?? marginFallback,
+                left: box.value(.marginLeft, width, overrides: overrides) ?? marginFallback
+            )
+            box.margin = box.trimmingMargins(box.margin)
+        }
+        if !box.style.hasPhysicalBorder {
+            box.border = Edges()
+        } else {
+            box.border = Edges(
+                top: box.borderWidth(side: 0, scale: scale),
+                right: box.borderWidth(side: 1, scale: scale),
+                bottom: box.borderWidth(side: 2, scale: scale),
+                left: box.borderWidth(side: 3, scale: scale)
+            )
+        }
+        if box.isTable { tableState(of: box) }
+        if let shared = box.collapsedBorder { box.border = shared }
+        if box.hasCollapsedBorders || !box.style.hasDeclaredPadding {
             box.padding = Edges()
         } else {
-            let paddingFallback = box.value("padding", width) ?? 0
+            let paddingFallback = box.style.hasNonInheritedExtras ? (box.value("padding", width) ?? 0) : 0
+            // Only a calculation can be negative. CSS Values 4 §10.12 clamps it.
             box.padding = Edges(
-                top: box.value("padding-top", width) ?? paddingFallback,
-                right: box.value("padding-right", width) ?? paddingFallback,
-                bottom: box.value("padding-bottom", width) ?? paddingFallback,
-                left: box.value("padding-left", width) ?? paddingFallback
+                top: max(0, box.value(.paddingTop, width) ?? paddingFallback),
+                right: max(0, box.value(.paddingRight, width) ?? paddingFallback),
+                bottom: max(0, box.value(.paddingBottom, width) ?? paddingFallback),
+                left: max(0, box.value(.paddingLeft, width) ?? paddingFallback)
             )
         }
         box.select?.addInsets(to: &box.padding)
-        box.preparedState = (width: width, scale: scale, generation: prepareGeneration)
-    }
-
-    enum WidthConstraint {
-        case available, minContent, maxContent
-    }
-
-    func intrinsic(
-        _ box: Box,
-        width: Double,
-        percentagesAreAuto: Bool = false,
-        maxContent: Bool = false
-    ) -> Double {
-        guard NativeStackLimit().hasSpace else { return 0 }
-        prepare(box, width: width)
-        if let size = box.dimension("width", width, percentagesAreAuto: percentagesAreAuto) { return size }
-        return intrinsicContentWidth(
-            of: box,
-            width: width,
-            percentagesAreAuto: percentagesAreAuto,
-            maxContent: maxContent
-        )
-    }
-
-    /// Measure a prepared box whose width wasn't specified.
-    func intrinsicContentWidth(
-        of box: Box,
-        width: Double,
-        percentagesAreAuto: Bool,
-        maxContent: Bool = false
-    ) -> Double {
-        box.measuredIntrinsicWidth = true
-        // The unwrapped advance of a text node has no containing-block dependencies.
-        let isText = box.node.tag == "#text"
-        let key = IntrinsicWidthKey(
-            box: ObjectIdentifier(box),
-            width: isText ? 0 : width,
-            percentagesAreAuto: isText || percentagesAreAuto,
-            maxContent: !isText && maxContent
-        )
-        if let cached = intrinsicWidths[key] { return cached }
-        let result: Double
-        if isText {
-            result = preferredInlineWidth(of: box, width: width, percentagesAreAuto: percentagesAreAuto)
-            intrinsicWidths[key] = result
-            return result
-        }
-        let avail = max(0, width - box.extras.width)
-        var preferred = 0.0
-        if box.isQueryContainer {
-            // CSS Containment 3 §2.1: inline-size / size query containers apply
-            // inline-axis size containment, so descendants do not contribute to
-            // their intrinsic inline size.
-            preferred = 0
-        } else if let ratio = box.preferredRatio,
-            let height = box.dimension("height", 0, percentagesAreAuto: true)
-        {
-            preferred = max(0, ratio.width(forHeight: height) - box.extras.width)
-        } else if let control = box.select {
-            preferred = control.widestLabel
-        } else if box.usesTextControl {
-            preferred = box.textControlWidth
-        } else if let size = box.nativeControlSize {
-            preferred = size.width
-        } else if let size = box.naturalDimensions?.size {
-            preferred = size.width
-        } else if let embeddedViewportSize = box.embeddedViewportSize {
-            preferred = embeddedViewportSize.width
-        } else if box.isTable {
-            preferred = tableWidth(box, width: avail)
-        } else if box.isGrid {
-            preferred = preferredGridWidth(of: box, width: avail, constraint: .maxContent)
-        } else if box.isFlex {
-            preferred = preferredFlexWidth(
-                of: box,
-                width: avail,
-                percentagesAreAuto: percentagesAreAuto,
-                constraint: maxContent ? .maxContent : .available
-            )
+        if overrides != nil {
+            box.preparedState = nil
         } else {
-            preferred = preferredInlineWidth(
-                of: box,
-                width: avail,
-                percentagesAreAuto: percentagesAreAuto,
-                constraint: maxContent ? .maxContent : .available
-            )
+            box.preparedState = (width: width, scale: scale, generation: prepareGeneration)
         }
-        result = box.clampWidth(
-            preferred + box.extras.width,
-            in: width,
-            defaultMax: maxContent ? .infinity : width
-        )
-        intrinsicWidths[key] = result
-        return result
-    }
-
-    /// Fit a prepared box to its content. A fit-content maximum must measure
-    /// the content independently of the preferred width it will constrain.
-    private func shrinkToFit(
-        _ box: Box,
-        width: Double,
-        available: Double,
-        percentagesAreAuto: Bool = false
-    ) -> Double {
-        let maximum = intrinsicContentWidth(
-            of: box,
-            width: width,
-            percentagesAreAuto: percentagesAreAuto,
-            maxContent: true
-        )
-        guard available < maximum else { return maximum }
-        return min(max(minimumContentWidth(of: box, width: width), available), maximum)
-    }
-
-    func minimumIntrinsicWidth(of box: Box, width: Double) -> Double {
-        guard NativeStackLimit().hasSpace else { return 0 }
-        prepare(box, width: width)
-        if let specified = box.dimension("width", width, percentagesAreAuto: true) {
-            if (box.isReplaced || box.node.tag == "img") && box["max-width"].contains("%") {
-                return box.clampWidth(specified, in: 0)
-            }
-            return specified
-        }
-        return minimumContentWidth(of: box, width: width)
-    }
-
-    /// Measure a prepared box's content before any specified width caps its automatic minimum.
-    func minimumContentWidth(of box: Box, width: Double) -> Double {
-        box.measuredIntrinsicWidth = true
-        let isText = box.node.tag == "#text"
-        let key = MinimumWidthKey(box: ObjectIdentifier(box), width: isText ? 0 : width)
-        if let cached = minimumWidths[key] { return cached }
-        let result: Double
-        if isText {
-            result = minimumTextWidth(box)
-            minimumWidths[key] = result
-            return result
-        }
-        if box.isReplaced || box.isTable || box.usesNativeRange || box.usesTextControl {
-            let natural = intrinsicContentWidth(
-                of: box,
-                width: width,
-                percentagesAreAuto: true,
-                maxContent: true
-            )
-            // CSS Sizing 3 §5.2.2: a compressible replaced element resolves a
-            // percentage width or max-width against zero for its min-content
-            // contribution, so `max-width: 100%` lets its container shrink.
-            if box.isReplaced, box["width"].contains("%") || box["max-width"].contains("%") {
-                let compressed = box["width"].contains("%") ? box.dimension("width", 0) ?? natural : natural
-                result = box.clampWidth(compressed, in: 0)
-            } else {
-                result = natural
-            }
-            minimumWidths[key] = result
-            return result
-        }
-        let available = max(0, width - box.extras.width)
-        var content = 0.0
-        if box.isQueryContainer {
-            // Inline-axis size containment breaks the cycle between container size and descendants.
-            content = 0
-        } else if box.isGrid {
-            content = preferredGridWidth(of: box, width: available, constraint: .minContent)
-        } else if box.isFlex {
-            content = preferredFlexWidth(
-                of: box,
-                width: available,
-                percentagesAreAuto: true,
-                constraint: .minContent
-            )
-        } else if box["text-wrap-mode"] == "nowrap" {
-            content = preferredInlineWidth(
-                of: box,
-                width: available,
-                percentagesAreAuto: true,
-                constraint: .minContent
-            )
-        } else {
-            for child in box.children where !child.outOfFlow {
-                let childWidth = minimumIntrinsicWidth(of: child, width: available)
-                content = max(content, childWidth + child.margin.horizontal)
-            }
-        }
-        result = box.clampWidth(content + box.extras.width, in: width)
-        minimumWidths[key] = result
-        return result
     }
 
     func layoutDocument(_ root: Box) {
@@ -2397,43 +2194,49 @@ final class Engine {
         discardOtherContainerContents()
         timeline?.update(root, sheet: sheet, viewport: viewport, fonts: fonts)
         relayoutForAnimation(root)
+        if hasAutoContentVisibility {
+            _ = updateContentVisibility(
+                for: root,
+                scroll: lastContentVisibilityScroll,
+                canvasHeight: nil,
+                selection: nil
+            )
+        }
     }
 
     func relayoutForAnimation(_ root: Box) {
         scrollGeometry = nil
+        sticky?.reset()
         hasScrollContainers = false
         prepareGeneration &+= 1
         columnMinimums.removeAll(keepingCapacity: true)
         intrinsicWidths.removeAll(keepingCapacity: true)
         minimumWidths.removeAll(keepingCapacity: true)
+        besideFloatsSizes.removeAll(keepingCapacity: true)
+        definiteHeight.dependents.removeAll(keepingCapacity: true)
+        if capitalizesText { markWordStarts(in: root) }
         layout(root, width: viewport.width, height: viewport.height)
+        root.propagateOverflowToViewport(offsets: scrollOffsets)
         if hasAbsoluteBoxes || hasFixedBoxes { positionOutOfFlowBoxes(in: root) }
-        positionedOrder = hasPositionedBoxes ? PositionedOrder(root: root) : nil
+        positionedOrder = hasStackingLevels ? PositionedOrder(root: root) : nil
         columnMinimums.removeAll(keepingCapacity: true)
         intrinsicWidths.removeAll(keepingCapacity: true)
         minimumWidths.removeAll(keepingCapacity: true)
+        besideFloatsSizes.removeAll(keepingCapacity: true)
+        definiteHeight.dependents.removeAll(keepingCapacity: true)
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
-        root.propagateOverflowToViewport(offsets: scrollOffsets)
         root.resolveOverflow(offsets: scrollOffsets)
+        recordLastRememberedSizes(in: root)
+        sticky = hasStickyBoxes ? StickyLayout(in: root, viewport: viewport) : nil
         timeline?.updateReferenceBoxes(root)
-        if !fonts.demand.sources.isEmpty {
-            requestFonts?(fonts.demand.sources)
-            fonts.demand.sources.removeAll(keepingCapacity: true)
-        }
+        requestPendingFonts()
     }
 
-    private func intrinsicKeywordWidth(of box: Box, width: Double, available: Double) -> Double? {
-        switch box["width"].lowercased() {
-        case "max-content":
-            return intrinsicContentWidth(of: box, width: width, percentagesAreAuto: false, maxContent: true)
-        case "min-content":
-            return minimumContentWidth(of: box, width: width)
-        case "fit-content":
-            return shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)
-        default:
-            return nil
-        }
+    func requestPendingFonts() {
+        guard !fonts.demand.sources.isEmpty else { return }
+        requestFonts?(fonts.demand.sources)
+        fonts.demand.sources.removeAll(keepingCapacity: true)
     }
 
     func layout(
@@ -2445,238 +2248,268 @@ final class Engine {
         forcedWidth: Double? = nil,
         forcedHeight: Double? = nil,
         forcedHeightIsDefinite: Bool = true,
-        parent: BlockParent? = nil
+        ignoreSpecifiedHeight: Bool = false,
+        availableWidth: Double? = nil,
+        parent: BlockParent? = nil,
+        overrides: AnchorLayoutOverride? = nil
     ) {
         guard NativeStackLimit().hasSpace else { return }
-        prepare(box, width: width)
+        let outerHeight = definiteHeight.value
+        defer { definiteHeight.value = outerHeight }
+        definiteHeight.value = height
+        prepare(box, width: width, overrides: overrides)
         box.overflowExtent = .zero
+        box.startOverflow = 0
+        box.flowOffsetY = 0
         box.ellipsized = nil
+        box.columnRules.removeAll(keepingCapacity: true)
+        box.framesetRules.removeAll(keepingCapacity: true)
+        box.columnFragments = nil
+        box.legendLayout = nil
+        box.firstLineBaseline = nil
         box.lines.removeAll(keepingCapacity: true)
         box.textStrokes.removeAll(keepingCapacity: true)
+        box.emphasisMarks.removeAll(keepingCapacity: true)
         box.textSources.removeAll(keepingCapacity: true)
         box.interactionFragments.removeAll(keepingCapacity: true)
         box.decoratedInlines.removeAll(keepingCapacity: true)
+        box.inlineLayers.removeAll(keepingCapacity: true)
+        box.unshiftedBaselines = nil
+        func prop(_ key: String) -> String {
+            overrides?.string(for: key, in: box.style) ?? box[key]
+        }
         let extra = box.extras
-        let available = max(0, width - box.margin.horizontal)
-        let preferred = intrinsicKeywordWidth(of: box, width: width, available: available)
+        let available = availableWidth ?? max(0, width - box.margin.horizontal)
+        let preferred = intrinsicKeywordWidth(
+            of: box,
+            width: width,
+            available: available,
+            overrides: overrides
+        )
         let ratio = box.preferredRatio
         // Stretch fills the margin box when no preferred size resolves. Keep
         // the full containing block for percentages and apply min/max below.
         let stretchHeight = stretch.height ? height.map { max(0, $0 - box.margin.vertical) } : nil
-        let specifiedHeight =
-            forcedHeight ?? box.dimension("height", height ?? 0, percentagesAreAuto: height == nil)
-            ?? stretchHeight
-        let transferredWidth = specifiedHeight.flatMap { ratio?.width(forHeight: $0) }
-        let specifiedWidth =
-            forcedWidth ?? preferred ?? box.dimension("width", width) ?? (stretch.width ? available : nil)
+        // The row reads a cell's own height, and it never limits the content (CSS 2.2 §17.5.3).
+        let isCell = box.isTableCell
+        let heightKeyword = box.intrinsicKeyword(.height, overrides: overrides)
+        let ownHeight: Double? =
+            if isCell || ignoreSpecifiedHeight {
+                nil
+            } else if box.ignoresContentHeight {
+                extra.height
+            } else if let dim = box.dimension(
+                .height,
+                height ?? 0,
+                percentagesAreAuto: height == nil,
+                overrides: overrides
+            ) {
+                dim
+            } else if heightKeyword == .stretch {
+                height.map { max(extra.height, $0 - box.margin.vertical) }
+            } else {
+                nil
+            }
+        let specifiedHeight = forcedHeight ?? ownHeight ?? stretchHeight
+        let definiteWidth =
+            forcedWidth
+            ?? box.dimension(.width, width, overrides: overrides)
+            ?? (stretch.width ? available : nil)
+        let specifiedWidth = forcedWidth ?? preferred ?? definiteWidth
+        var transferredWidth: Double?
+        if specifiedWidth == nil, let specifiedHeight, let ratio {
+            transferredWidth = self.width(
+                of: box,
+                through: ratio,
+                height: specifiedHeight,
+                in: width,
+                overrides: overrides
+            )
+        }
         lazy var fittedWidth = shrinkToFit(box, width: width, available: available, percentagesAreAuto: true)
         var outer: Double
         if let resolved = specifiedWidth ?? transferredWidth {
             outer = resolved
+        } else if box.isTable {
+            outer = fittedTableWidth(of: box, available: available)
+        } else if let filled = box.widthFromRatio(filling: available, height: height, overrides: overrides) {
+            outer = filled
         } else if fitContentWidth {
             outer = fittedWidth
-        } else if box.isTable || box.display.hasPrefix("inline-") || box.isReplaced
-            || box.select != nil || box.node.tag == "img" || box.usesNativeRange || box.usesTextControl
+        } else if box.displayKind.isInlinePrefixed || box.isReplaced
+            || box.select != nil || box.node.tag == "img" || box.nativeControlSize != nil
+            || box.usesTextControl
         {
-            let useIntrinsicWidth = box.canvasSize != nil || box.usesNativeRange || box.usesTextControl
+            // CSS 2 §10.3.2. A replaced element keeps its natural width in a narrower container.
+            let useIntrinsicWidth =
+                box.isReplaced || box.nativeControlSize != nil || box.usesTextControl
             outer = intrinsic(box, width: available, maxContent: useIntrinsicWidth)
         } else {
             outer = available
         }
         if forcedWidth == nil {
-            if box.style["max-width"] == "fit-content" {
-                outer = min(outer, fittedWidth)
+            let keywordMax = box.intrinsicKeyword(.maxWidth, overrides: overrides).flatMap {
+                resolveWidthKeyword(
+                    $0,
+                    of: box,
+                    width: width,
+                    available: available,
+                    fittedWidth: fittedWidth,
+                    forLimit: true
+                )
             }
-            outer = box.clampWidth(outer, in: width, defaultMax: outer)
+            let keywordMin = box.intrinsicKeyword(.minWidth, overrides: overrides).flatMap {
+                resolveWidthKeyword(
+                    $0,
+                    of: box,
+                    width: width,
+                    available: available,
+                    fittedWidth: fittedWidth,
+                    forLimit: true
+                )
+            }
+            outer = box.clampWidth(
+                outer,
+                through: definiteWidth == nil ? ratio : nil,
+                in: width,
+                height: height,
+                defaultMax: keywordMax ?? .infinity,
+                overrides: overrides
+            )
+            if let keywordMin { outer = max(outer, keywordMin) }
         }
+        if box.isTable { outer = max(outer, minimumTableWidth(of: box, width: available)) }
         let w = max(0, outer - extra.width)
         if parent != nil {
             // CSS 2 §10.3.3: resolve auto margins before positioning descendants.
-            let remaining = max(0, available - w - extra.width)
-            if box["margin-left"] == "auto" {
-                box.margin.left = box["margin-right"] == "auto" ? (remaining / 2).layoutUnit() : remaining
-                box.preparedState = nil
-            }
-            if box["margin-right"] == "auto" {
-                box.margin.right = remaining - (box["margin-left"] == "auto" ? box.margin.left : 0)
-                box.preparedState = nil
+            let leftAuto = overrides == nil ? box.style.isAutoMarginLeft : prop("margin-left") == "auto"
+            let rightAuto = overrides == nil ? box.style.isAutoMarginRight : prop("margin-right") == "auto"
+            if leftAuto || rightAuto {
+                let remaining = max(0, available - w - extra.width)
+                if leftAuto {
+                    box.margin.left = rightAuto ? (remaining / 2).layoutUnit() : remaining
+                    box.preparedState = nil
+                }
+                if rightAuto {
+                    box.margin.right = remaining - (leftAuto ? box.margin.left : 0)
+                    box.preparedState = nil
+                }
             }
         }
         let limits =
             forcedHeight.map { max(extra.height, $0)...max(extra.height, $0) }
-            ?? box.heightLimits(in: height)
+            ?? (isCell ? extra.height ... .infinity : box.heightLimits(in: height, overrides: overrides))
         let minimum = limits.lowerBound - extra.height
         let maximum = limits.upperBound - extra.height
-        let fixed = specifiedHeight ?? ratio?.height(forWidth: outer)
+        let fixed =
+            specifiedHeight
+            ?? (heightKeyword == nil || heightKeyword == .stretch ? ratio?.height(forWidth: outer) : nil)
         let h = forcedHeightIsDefinite ? fixed.map { max(minimum, min($0 - extra.height, maximum)) } : nil
+        let empty = box.containment == .both ? emptyHeight(of: box) : nil
         if box.isQueryContainer {
-            let actualHeight: Double? =
-                box.isSizeContainer ? (h ?? max(minimum, viewport.height)) : nil
+            let actualHeight = empty.map { h ?? max(minimum, min($0, maximum)) }
             resizeContainer(box, to: (width: w, height: actualHeight))
         }
+        if box.isPercentageColumnBarrier { percentageColumnBarriers += 1 }
+        defer { if box.isPercentageColumnBarrier { percentageColumnBarriers -= 1 } }
         let flowButton = box.isFlowButton
+        // CSS 2 §10.1 & §10.5: the root element's containing block is the
+        // initial containing block, whose dimensions match the viewport.
+        let childHeight = box.node.tag == "#document" ? height : h
+        definiteHeight.value = box.isGrid || box.isTable ? nil : childHeight
         var natural = 0.0
-        if box.node.tag == "#text" {
-            natural = inline([.box(box, nil)], in: box, y: 0, width: w)
+        if box.skipsContents {
+            natural = empty ?? 0
+        } else if box.node.tag == "#text" {
+            var lines: InlineLines?
+            natural = inline([.box(box, nil)], in: box, y: 0, width: w, lines: &lines)
         } else if box.isReplaced {
             natural = h ?? box.embeddedViewportSize?.height ?? box.naturalDimensions?.size.height ?? 0
         } else if let size = box.nativeControlSize {
             natural = size.height
         } else if box.usesTextControl {
-            natural = box.textControlHeight
+            natural =
+                box.usesContentFieldSizing ? box.textControlContentHeight(width: w) : box.textControlHeight
         } else if box.select != nil, box.node.isListBox {
             natural = box.layoutListBox(width: w)
         } else if box.isGrid {
-            natural = grid(box, width: w, height: h)
+            natural = grid(box, width: w, height: h, heightLimits: minimum...maximum)
         } else if box.isFlex {
             natural = flex(box, width: w, height: h, heightLimits: minimum...maximum)
         } else if box.isTable {
-            natural = table(box, width: w)
+            natural = table(
+                box,
+                width: w,
+                height: h,
+                heightLimits: minimum...maximum,
+                heightCoversCaptions: forcedHeight != nil || ownHeight == nil && stretchHeight != nil
+            )
+        } else if box.isFrameset {
+            natural = frameset(box, width: w, height: h)
+        } else if box.isMultiColumn {
+            natural = multiColumn(box, width: w, height: h)
         } else {
-            // CSS 2 §10.1 & §10.5: the root element's containing block is the
-            // initial containing block, whose dimensions match the viewport.
-            let childHeight = box.node.tag == "#document" ? height : h
             natural = blockWithFloats(box, width: w, height: childHeight, parent: flowButton ? nil : parent)
             if box.select != nil || box.node.isButtonInput, box.children.isEmpty {
                 natural = box.lineHeight
             }
         }
-        var used = h ?? natural
+        let contentHeight = empty ?? natural
+        let minHeightKeyword = box.intrinsicKeyword(.minHeight, overrides: overrides)
+        let maxHeightKeyword = box.intrinsicKeyword(.maxHeight, overrides: overrides)
+        let keywordMinHeight = minHeightKeyword.flatMap { $0 == .stretch ? nil : natural }
+        let keywordMaxHeight = maxHeightKeyword.flatMap { $0 == .stretch ? nil : natural }
+        let effectiveMinimum = max(minimum, keywordMinHeight ?? 0)
+        let effectiveMaximum = min(maximum, keywordMaxHeight ?? .infinity)
+        var used = h ?? contentHeight
         if specifiedHeight == nil, ratio != nil, !box.isReplaced,
-            box["min-height"].isEmpty || box["min-height"] == "auto",
-            !box.overflow.scrollable
+            !box.overflow.scrollable,
+            overrides == nil
+                ? (box.style.boxDimension(.minHeight) == nil || box.style.boxDimension(.minHeight) == .auto)
+                    && box.style.boxLengthExtra(.minHeight) == nil
+                : (prop("min-height").isEmpty || prop("min-height") == "auto")
         {
-            used = max(used, natural)
+            used = max(used, contentHeight)
         }
-        used = max(minimum, min(used, maximum))
-        box.frame.size = CGSize(width: w + extra.width, height: used + extra.height)
-        // HTML buttons center their anonymous flow box when it fits. Flex and
-        // grid buttons distribute the available space in their own layout.
-        if flowButton { box.flowOffsetY = max(0, (used - natural) / 2) }
-        box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, natural - used)
+        used =
+            box.isTable ? natural : max(effectiveMinimum, min(used, max(effectiveMinimum, effectiveMaximum)))
+        let tableWidth = box.isTable ? (box.tableState?.layout?.width ?? w) : w
+        box.frame.size = CGSize(width: tableWidth + extra.width, height: used + extra.height)
+        if isCell {
+            // A cell reports its free space here until the table aligns its content.
+            box.flowOffsetY = max(0, used - natural)
+        } else if let aligned = Self.blockAlignContentOffset(for: box, free: used - natural) {
+            box.flowOffsetY += aligned
+        } else if flowButton {
+            // HTML buttons center their anonymous flow box when it fits. Flex and
+            // grid buttons distribute the available space in their own layout.
+            box.flowOffsetY = max(0, (used - natural) / 2)
+        }
+        // A block that clamps its lines has reported where the rest of them end.
+        let bottom = max(natural, box.overflowExtent.height)
+        box.overflowExtent.height = box.select != nil && box.node.isListBox ? 0 : max(0, bottom - used)
         if box.overflow.scrollable { hasScrollContainers = true }
     }
 
-    // CSS Position §2.1. Walk after normal flow so all intervening boxes have
-    // final origins. Carry the nearest containing block in unscrolled coordinates.
-    private func positionOutOfFlowBoxes(in root: Box) {
-        let initial = CGRect(origin: .zero, size: viewport)
-        var pending = [(root, root.frame, initial)]
-        while let (box, frame, inherited) = pending.popLast() {
-            let content = box.flowContent(in: frame)
-            let containingBlock =
-                box.positioning != .static || box.establishesFixedContainingBlock
-                ? frame.inset(by: box.border) : inherited
-            for child in box.children {
-                let topLayer = child.isTopLayer
-                let fixed = child.positioning == .fixed || topLayer
-                if child.outOfFlow {
-                    // Painting and hit testing still walk the original parent chain,
-                    // except top-layer elements which use the initial containing block.
-                    let area =
-                        fixed ? initial : containingBlock.offsetBy(dx: -content.minX, dy: -content.minY)
-                    position(
-                        child,
-                        in: area,
-                        parent: topLayer ? root : box,
-                        content: topLayer ? initial : content
-                    )
-                }
-                if topLayer, let backdrop = child.backdrop {
-                    position(backdrop, in: initial, parent: root, content: initial)
-                }
-                guard !child.children.isEmpty else { continue }
-                let local =
-                    fixed ? child.frame : child.positionedFrame(at: content.origin, parentSize: frame.size)
-                pending.append((child, local, topLayer ? initial : containingBlock))
-            }
+    /// CSS Box Alignment 3 §5.1: block-container `align-content` shifts in-flow content
+    /// vertically when there is free block space; overflow defaults to `safe`.
+    private static func blockAlignContentOffset(for box: Box, free: Double) -> Double? {
+        guard !box.isGrid, !box.isFlex, !box.isTable, !box.isReplaced,
+            box.select == nil, !box.usesTextControl, box.nativeControlSize == nil,
+            box.containment != .both, box.node.tag != "#text",
+            box.displayKind.isBlockAlignableContainer
+        else { return nil }
+        let raw = box["align-content"].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let alignment = BoxAlignment(raw)
+        if alignment.kind == .normal { return nil }
+        if free < 0, !alignment.isUnsafe { return 0 }
+        switch alignment.kind {
+        case .center: return free / 2
+        case .end, .flexEnd, .lastBaseline: return free
+        case .start, .flexStart, .baseline, .firstBaseline, .stretch: return 0
+        default: return nil
         }
     }
 
-    private func position(_ child: Box, in area: CGRect, parent: Box, content: CGRect) {
-        let fixed = child.positioning == .fixed
-        let w = area.width
-        let h = area.height
-        prepare(child, width: w)
-        let margin = child.margin
-        var left = child.value("left", w)
-        var right = child.value("right", w)
-        if fixed, !parent.isFlex, left == nil, right == nil {
-            if parent["direction"] == "rtl" {
-                right = w - content.maxX
-            } else {
-                left = content.minX
-            }
-        }
-        let top = child.value("top", h)
-        let bottom = child.value("bottom", h)
-        let autoWidth = child["width"].isEmpty || child["width"] == "auto"
-        let availableWidth = max(0, w - (left ?? 0) - (right ?? 0) - margin.horizontal)
-        let width =
-            intrinsicKeywordWidth(of: child, width: w, available: availableWidth)
-            ?? child.dimension("width", w)
-            ?? (left != nil && right != nil && autoWidth
-                ? w - (left ?? 0) - (right ?? 0) - margin.horizontal
-                : shrinkToFit(child, width: w, available: w - (left ?? 0) - (right ?? 0) - margin.horizontal))
-        let autoHeight = child["height"].isEmpty || child["height"] == "auto"
-        let height =
-            top != nil && bottom != nil && autoHeight ? h - (top ?? 0) - (bottom ?? 0) - margin.vertical : nil
-        let constrained = child.clampWidth(width, in: w, defaultMax: width)
-        layout(child, width: w, height: h, forcedWidth: constrained, forcedHeight: height)
-        var resolvedMargin = margin
-        if let left, let right {
-            let remaining = w - left - right - child.frame.width
-            let autoLeft = child["margin-left"] == "auto"
-            let autoRight = child["margin-right"] == "auto"
-            if autoLeft && autoRight {
-                if remaining >= 0 {
-                    resolvedMargin.left = (remaining / 2).layoutUnit()
-                    resolvedMargin.right = remaining - resolvedMargin.left
-                } else if parent["direction"] == "rtl" {
-                    resolvedMargin.right = 0
-                    resolvedMargin.left = remaining
-                } else {
-                    resolvedMargin.left = 0
-                    resolvedMargin.right = remaining
-                }
-            } else if autoLeft {
-                resolvedMargin.left = remaining - resolvedMargin.right
-            } else if autoRight {
-                resolvedMargin.right = remaining - resolvedMargin.left
-            }
-        }
-        if let top, let bottom {
-            let remaining = h - top - bottom - child.frame.height
-            let autoTop = child["margin-top"] == "auto"
-            let autoBottom = child["margin-bottom"] == "auto"
-            if autoTop && autoBottom {
-                let half = max(0, remaining / 2).layoutUnit()
-                resolvedMargin.top = half
-                resolvedMargin.bottom = max(0, remaining - half)
-            } else if autoTop {
-                resolvedMargin.top = remaining - resolvedMargin.bottom
-            } else if autoBottom {
-                resolvedMargin.bottom = remaining - resolvedMargin.top
-            }
-        }
-        child.margin = resolvedMargin
-        child.preparedState = nil
-        var staticOrigin = CGPoint.zero
-        if parent.isFlex, (left == nil && right == nil) || (top == nil && bottom == nil) {
-            staticOrigin = staticFlexOffset(of: child, in: parent, size: content.size)
-            if fixed {
-                staticOrigin.x += content.minX
-                staticOrigin.y += content.minY
-            }
-        }
-        let x =
-            left.map { area.minX + $0 + resolvedMargin.left }
-            ?? right.map { area.maxX - $0 - child.frame.width - resolvedMargin.right }
-            ?? (staticOrigin.x + resolvedMargin.left)
-        let y =
-            top.map { area.minY + $0 + resolvedMargin.top }
-            ?? bottom.map { area.maxY - $0 - child.frame.height - resolvedMargin.bottom }
-            ?? (staticOrigin.y + resolvedMargin.top)
-        child.frame.origin = CGPoint(x: x, y: y)
-    }
 }

@@ -19,8 +19,15 @@ extension ScriptBridge {
 
     private func remove(_ child: Node, from parent: Node) throws {
         let reactions = customElements.removalReactions(child)
+        let affectsSheets =
+            isInRenderedDocument(parent)
+            && (child.containsStyleSheetAffectingNode || parent.isInsideStyleElement)
         guard parent.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
+        if child.namespace == .html, child.tag == "track" {
+            textTracks.trackDidDisconnect(child, from: parent)
+        }
         mediaPresentation.detach(in: child)
+        if affectsSheets { authorSheets(for: parent).invalidate() }
         invalidateLayout(rendering: parent)
         reactions?()
     }
@@ -32,6 +39,9 @@ extension ScriptBridge {
                 let element = cachedWrapper(for: node)
             {
                 mediaPresentation.reconnect(node: node, element: element)
+            }
+            if node.namespace == .html, node.tag == "track", let parent = node.parent {
+                textTracks.trackDidConnect(node, to: parent, in: self)
             }
             pending.append(contentsOf: node.children)
         }
@@ -347,11 +357,17 @@ extension ScriptBridge {
             let owner = try page.scriptRealm(using: frames.session)
         {
             let removesLocalContent = children.contains { $0.root(composed: true) === document }
+            let removesLocalSheets =
+                removesLocalContent
+                && children.contains {
+                    $0.parent?.isInsideStyleElement == true || $0.containsStyleSheetAffectingNode
+                }
             try owner.insertChildren(children, into: parent, at: position)
             if frames.owner(of: parent) === page {
                 page.startFrameNavigations(using: frames.session)
                 page.updatePendingResources(using: frames.session)
             }
+            if removesLocalSheets { authorSheets.invalidate() }
             if removesLocalContent { invalidateLayout() } else { frameContentChanged(page) }
             return
         }
@@ -361,6 +377,15 @@ extension ScriptBridge {
             || children.contains { !$0.isDocumentFragment || !$0.children.isEmpty }
         // Moving a connected child can invalidate a second parent.
         let detached = children.allSatisfy { $0.parent == nil && !$0.isDocumentFragment }
+        let isRendered = isInRenderedDocument(parent) || children.contains(where: isInRenderedDocument)
+        let affectsSheets =
+            changed && isRendered
+            && (parent.isInsideStyleElement
+                || removed.contains(where: \.containsStyleSheetAffectingNode)
+                || children.contains {
+                    $0.parent?.isInsideStyleElement == true || $0.containsStyleSheetAffectingNode
+                })
+        let sourceSheets = children.first(where: isInRenderedDocument).map(authorSheets(for:))
         let reactions = customElements.insertionReactions(children, into: parent, removing: removed)
         do {
             let inserted = try parent.insertChildren(children, at: position)
@@ -372,7 +397,18 @@ extension ScriptBridge {
         } catch {
             throw error.exception
         }
-        if changed { invalidateLayout(changingChildrenOf: detached ? parent : nil) }
+        if affectsSheets {
+            let targetSheets = authorSheets(for: parent)
+            targetSheets.invalidate()
+            if let sourceSheets, sourceSheets !== targetSheets {
+                sourceSheets.invalidate()
+            }
+        }
+        if changed, isRendered {
+            invalidateLayout(changingChildrenOf: detached ? parent : nil)
+        } else if changed {
+            changedOutsideDocument()
+        }
         reactions?()
     }
 
@@ -452,6 +488,45 @@ extension ScriptBridge {
                 }
             )
         }
+        prototype.method("getHTML", length: 0) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let element = try wrappedElement(from: receiver)
+            let options = try getHTMLOptions(arguments.first)
+            return try serializeMarkup(
+                of: element,
+                includingElement: false,
+                serializableShadowRoots: options.serializableShadowRoots,
+                shadowRoots: options.shadowRoots
+            )
+        }
+        prototype.method("setHTML", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let element = try wrappedElement(from: receiver)
+            guard let first = arguments.first else {
+                throw JSError.type("Element.setHTML requires a markup string")
+            }
+            let source = try context.string(first)
+            let config = try ScriptSanitizer.safeConfiguration(
+                from: arguments.count > 1 ? arguments[1] : nil,
+                in: context
+            )
+            if SanitizerConfiguration.isUnsafeElement(element) {
+                try insertChildren([], into: element, at: .replaceAll)
+                return .undefined
+            }
+            let fragment = parseInertHTML(
+                source,
+                fragmentContext: element,
+                allowDeclarativeShadowRoots: false
+            )
+            ScriptSanitizer.sanitizeSubtree(of: fragment, using: config)
+            try insertChildren(
+                [fragment],
+                into: element.templateContents ?? element,
+                at: .replaceAll
+            )
+            return .undefined
+        }
         prototype.method("setHTMLUnsafe", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let element = try wrappedElement(from: receiver)
@@ -497,6 +572,7 @@ extension ScriptBridge {
         prototype.method("scrollIntoView", length: 0) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let element = try wrappedElement(from: receiver)
+            var behavior: ClientGeometry.ScrollBehavior = .auto
             var block: ClientGeometry.ScrollLogicalPosition = .start
             var inline: ClientGeometry.ScrollLogicalPosition = .nearest
             if let arg = arguments.first {
@@ -508,10 +584,14 @@ extension ScriptBridge {
                     let behaviorValue = try context.property("behavior", of: arg)
                     if case .undefined = behaviorValue {
                     } else {
-                        switch try context.string(behaviorValue) {
-                        case "auto", "instant", "smooth": break
-                        default: throw JSError.type("Invalid scroll behavior")
+                        guard
+                            let parsed = ClientGeometry.ScrollBehavior(
+                                rawValue: try context.string(behaviorValue)
+                            )
+                        else {
+                            throw JSError.type("Invalid scroll behavior")
                         }
+                        behavior = parsed
                     }
                     let blockValue = try context.property("block", of: arg)
                     if case .undefined = blockValue {
@@ -546,7 +626,7 @@ extension ScriptBridge {
                 element,
                 block: block,
                 inline: inline,
-                computedStyle: computedStyle
+                behavior: behavior
             ) == true {
                 scrollChanged = true
             }
@@ -638,11 +718,47 @@ extension ScriptBridge {
         try serializeMarkup(of: wrappedElement(from: receiver), includingElement: includingElement)
     }
 
-    func serializeMarkup(of node: Node, includingElement: Bool) throws -> JSValue {
+    func getHTMLOptions(_ value: JSValue?) throws -> (
+        serializableShadowRoots: Bool, shadowRoots: Set<ObjectIdentifier>
+    ) {
+        guard let value else { return (false, []) }
+        switch value {
+        case .undefined, .null:
+            return (false, [])
+        case .object:
+            // Web IDL dictionary members are converted in lexicographic order.
+            let serializable = try context.property("serializableShadowRoots", of: value).isTruthy
+            let rootsValue = try context.property("shadowRoots", of: value)
+            var roots = Set<ObjectIdentifier>()
+            if case .undefined = rootsValue {
+                return (serializable, roots)
+            }
+            let iterable = try context.forEachIterable(rootsValue) { item in
+                let node = try wrappedNode(from: item)
+                guard node.shadowOptions != nil else {
+                    throw JSError.type("shadowRoots entries must be ShadowRoot instances")
+                }
+                roots.insert(ObjectIdentifier(node))
+            }
+            guard iterable else { throw JSError.type("shadowRoots must be iterable") }
+            return (serializable, roots)
+        default:
+            throw JSError.type("Expected a GetHTMLOptions dictionary")
+        }
+    }
+
+    func serializeMarkup(
+        of node: Node,
+        includingElement: Bool,
+        serializableShadowRoots: Bool = false,
+        shadowRoots: Set<ObjectIdentifier> = []
+    ) throws -> JSValue {
         do {
             let markup = try HTMLSerializer.serialize(
                 node,
                 includingElement: includingElement,
+                serializableShadowRoots: serializableShadowRoots,
+                shadowRoots: shadowRoots,
                 step: context.hostIterationStep
             )
             return .string(markup)

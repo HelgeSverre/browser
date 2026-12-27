@@ -374,7 +374,7 @@ enum ImageBitmap {
         }
         if blob.type == "image/svg+xml" || looksLikeSVG(data),
             let root = SVGImage.parse(data),
-            let decoded = SVGImage.standalone(root)
+            let decoded = Page.vectorImage(root)
         {
             return decoded.bitmap
         }

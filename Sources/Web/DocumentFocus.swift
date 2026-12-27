@@ -291,7 +291,7 @@ final class DocumentFocus {
 
 extension Node {
     fileprivate var requiresKeyboardInputForFocus: Bool {
-        if tag == "textarea" || (self["contenteditable"] != nil && naturallyFocusable) { return true }
+        if tag == "textarea" || (isEditable && naturallyFocusable) { return true }
         guard tag == "input" else { return false }
         switch self["type"]?.lowercased() {
         case "button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit":

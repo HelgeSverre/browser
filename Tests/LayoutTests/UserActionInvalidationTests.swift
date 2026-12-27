@@ -1,5 +1,6 @@
 import CoreGraphics
 import DOM
+import Foundation
 import Graphics
 import HTML
 import Layout
@@ -40,6 +41,28 @@ struct UserActionInvalidationTests {
         )
     }
 
+    @Test func aFilterFromAnActionMovesFixedDescendants() throws {
+        let document = HTMLParser.parse("<section><i></i></section>")
+        let section = try #require(document.descendants.first { $0.tag == "section" })
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 }
+                section { margin-left:30px; height:40px }
+                section:hover { filter:brightness(.5) }
+                i { position:fixed; left:4px; width:8px; height:8px }
+                """,
+            viewport: CGSize(width: 120, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+        let fixed = ObjectIdentifier(try #require(document.descendants.first { $0.tag == "i" }))
+        #expect(engine.paint(scroll: 0).frames[fixed]?.minX == 4)
+        section.userActionState.insert(.hover)
+        #expect(engine.updateUserActions(.hover))
+        #expect(engine.paint(scroll: 0).frames[fixed]?.minX == 34)
+    }
+
     @Test func cachedTextCommandsRefreshWhenAnActionChangesColor() throws {
         let document = HTMLParser.parse("<button>control</button>")
         let control = try #require(document.descendants.first { $0.tag == "button" })
@@ -58,6 +81,41 @@ struct UserActionInvalidationTests {
             textColor(named: "control", in: engine.paint(scroll: 0).displayList.commands)
                 == Color(1 / 255, 2 / 255, 3 / 255, 1)
         )
+    }
+
+    @Test("An action on a paint server repaints the other SVG elements that use it", arguments: ["a", "b"])
+    func sharedPaintServers(id: String) throws {
+        let document = HTMLParser.parse(
+            """
+            <svg><linearGradient id='a'><stop/></linearGradient>
+              <pattern id='b' width='1' height='1'><rect width='10' height='10'/></pattern></svg>
+            <p><svg><path d='M0 0h10v10h-10z' fill='url(#\(id))'/></svg></p>
+            """
+        )
+        let engine = LayoutEngine(
+            document,
+            css: """
+                svg { width: 10px; height: 10px } rect { fill: red } stop { stop-color: red }
+                svg:hover rect { fill: blue } svg:hover stop { stop-color: blue }
+                """,
+            viewport: CGSize(width: 120, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+        func shown() throws -> [UInt8] {
+            let images = engine.paint(scroll: 0).displayList.commands.compactMap { command -> CGImage? in
+                guard case .image(let bitmap, _, _) = command else { return nil }
+                return bitmap
+            }
+            try #require(images.count == 2)
+            let bytes = try #require(images[1].dataProvider?.data) as Data
+            return Array(bytes[..<4])
+        }
+        #expect(try shown() == [255, 0, 0, 255])
+        let first = try #require(document.descendants.first { $0.tag == "svg" })
+        first.userActionState.insert(.hover)
+        #expect(engine.updateUserActions(.hover))
+        #expect(try shown() == [0, 0, 255, 255])
     }
 
     @Test func stateChangesRebuildOnlyWhenTheyCanChangeMatchingRules() throws {
@@ -301,6 +359,127 @@ struct UserActionInvalidationTests {
             return nil
         }
         #expect(texts.contains("shown"))
+    }
+
+    @Test func mediaPseudoStateInvalidatesStyleAndUnsyncedMutedAttribute() throws {
+        let document = HTMLParser.parse("<video></video>")
+        let video = try #require(document.descendants.first { $0.tag == "video" })
+        let pausedColor = Color(4 / 255, 5 / 255, 6 / 255, 1)
+        let playingColor = Color(1 / 255, 2 / 255, 3 / 255, 1)
+        let mutedColor = Color(7 / 255, 8 / 255, 9 / 255, 1)
+        let engine = LayoutEngine(
+            document,
+            css: """
+                video { display: block; width: 20px; height: 20px }
+                video:paused { background-color: #040506 }
+                video:playing { background-color: #010203 }
+                video:muted { background-color: #070809 }
+                """,
+            viewport: CGSize(width: 120, height: 80),
+            images: [:],
+            fonts: [:]
+        )
+
+        #expect(fillColor(pausedColor, in: engine.paint(scroll: 0).displayList.commands))
+
+        // Unsynced :muted reacts to the muted content attribute.
+        #expect(engine.usesStyleAttribute("muted"))
+        video.setAttribute("muted", value: "")
+        #expect(engine.updateAttributeStyles() == .paint)
+        #expect(fillColor(mutedColor, in: engine.paint(scroll: 0).displayList.commands))
+
+        // Syncing identical effective state produces no spurious invalidation.
+        video.mediaPlaybackState = [.paused, .muted]
+        #expect(document.takeChangedElementStates().isEmpty)
+
+        // Live playback/mute transitions emit .mediaState and repaint without full layout.
+        video.mediaPlaybackState = [.playing]
+        let changes = document.takeChangedElementStates()
+        #expect(changes == .mediaState)
+        #expect(engine.updateUserActions(changes))
+        let updated = engine.paint(scroll: 0).displayList.commands
+        #expect(fillColor(playingColor, in: updated))
+        #expect(!fillColor(mutedColor, in: updated))
+    }
+
+    @Test func reflowTextReusesShapedMeasurementsAndMatchesFreshLayout() throws {
+        let paragraphs = (0..<24).map { index in
+            "<p id=\"p\(index)\">Paragraph \(index) with <b>bold AV</b> words, ice-cream and Zoë 山.</p>"
+        }.joined()
+        let document = HTMLParser.parse("<main>\(paragraphs)<p id=\"edited\">Initial text</p></main>")
+        let css = """
+            body { margin: 0; font: 15px/20px Helvetica; }
+            p { margin: 0 0 8px 0; padding: 2px 4px; }
+            """
+        let viewport = CGSize(width: 260, height: 600)
+        let engine = LayoutEngine(document, css: css, viewport: viewport, images: [:], fonts: [:])
+        let edited = try #require(document.descendants.first { $0["id"] == "edited" })
+
+        for step in [
+            "Updated line one",
+            "A longer replacement sentence that wraps across two lines here.",
+        ] {
+            edited.textContent = step
+            engine.reflowText(in: edited)
+            let reflowed = engine.paint(scroll: 0)
+            let freshEngine = LayoutEngine(document, css: css, viewport: viewport, images: [:], fonts: [:])
+            let fresh = freshEngine.paint(scroll: 0)
+            #expect(reflowed.contentHeight == fresh.contentHeight)
+            for node in document.descendants where node.isElement {
+                let id = ObjectIdentifier(node)
+                #expect(reflowed.frames[id] == fresh.frames[id])
+            }
+            #expect(
+                engine.selectAllText().map(engine.selectedText)
+                    == freshEngine.selectAllText().map(freshEngine.selectedText)
+            )
+        }
+    }
+
+    @Test func geometryDamageUpdateClassifiesPaintOutOfFlowAndPreservesPaintIntegrity() throws {
+        let document = HTMLParser.parse(
+            """
+            <main style="position:relative;width:240px;height:160px">
+              <p id="copy" style="width:120px;height:24px">hello</p>
+              <div id="badge" style="position:absolute;left:10px;top:12px;width:40px;height:20px"></div>
+            </main>
+            """
+        )
+        let viewport = CGSize(width: 300, height: 200)
+        let engine = LayoutEngine(
+            document,
+            css: "body, p { margin: 0; }",
+            viewport: viewport,
+            images: [:],
+            fonts: [:]
+        )
+        let copy = try #require(document.descendants.first { $0["id"] == "copy" })
+        let badge = try #require(document.descendants.first { $0["id"] == "badge" })
+
+        // Background color is paint-only for both geometry and subsequent paint.
+        copy.setAttribute("style", value: "width:120px;height:24px;background-color:#112233")
+        #expect(engine.updateForGeometry() == .paintOnly)
+        #expect(!engine.requiresPaintRebuild)
+        // Subsequent Page.applyLayout must still see a pending repaint.
+        #expect(engine.updateAttributeStyles() == .paint)
+
+        // Text color is paint-only for geometry, but requires rebuild before visual paint.
+        copy.setAttribute("style", value: "width:120px;height:24px;background-color:#112233;color:#ff0000")
+        #expect(engine.updateForGeometry() == .paintOnly)
+        #expect(engine.requiresPaintRebuild)
+        #expect(engine.updateAttributeStyles() == .rebuild)
+
+        // Overflow-invariant abspos move uses Place-only fast path and updates box frame.
+        badge.setAttribute("style", value: "position:absolute;left:50px;top:40px;width:40px;height:20px")
+        #expect(engine.updateForGeometry() == .repositionedOutOfFlow)
+        let movedBox = try #require(engine.clientBoxes(scroll: 0)[ObjectIdentifier(badge)])
+        #expect(movedBox.rects.first == CGRect(x: 50, y: 40, width: 40, height: 20))
+
+        // Width change falls back cleanly to `.rebuild` without mutating prior boxes.
+        copy.setAttribute("style", value: "width:180px;height:24px;background-color:#112233;color:#ff0000")
+        #expect(engine.updateForGeometry() == .rebuild)
+        let unchangedCopy = try #require(engine.clientBoxes(scroll: 0)[ObjectIdentifier(copy)])
+        #expect(unchangedCopy.rects.first?.width == 120)
     }
 
     private func fillColor(_ expected: Color, in commands: [DrawCommand]) -> Bool {

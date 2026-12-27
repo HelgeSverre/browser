@@ -94,10 +94,3 @@ package struct GopherAddress: Hashable, Sendable {
         return result
     }
 }
-
-extension URL {
-    /// Whether the address names a Gopher server. `GopherAddress` checks the rest.
-    public var isGopherAddress: Bool {
-        scheme?.lowercased() == "gopher" && host?.isEmpty == false
-    }
-}

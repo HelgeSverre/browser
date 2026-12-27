@@ -86,6 +86,31 @@ struct ObservedGeometryTests {
         #expect(layout(document, css: css, viewport: viewport).paint(scroll: 10).ancestorClips.isEmpty)
     }
 
+    @Test func overflowOfATableClipsItsCellsButNotItsCaptions() throws {
+        let document = HTMLParser.parse(
+            "<table><caption><p></p></caption><tr><td><div></div></table>"
+        )
+        let css = """
+            body, p { margin:0 }
+            table { width:50px; table-layout:fixed; border-spacing:0; overflow:hidden }
+            p { height:10px }
+            td { padding:0 }
+            div { width:90px; height:20px }
+            """
+        let engine = layout(
+            document,
+            css: css,
+            viewport: CGSize(width: 100, height: 100),
+            didPaint: { _, _ in }
+        )
+        let result = engine.paint(scroll: 0)
+        func clip(_ tag: String) throws -> CGRect? {
+            result.ancestorClips[ObjectIdentifier(try #require(document.descendants.first { $0.tag == tag }))]
+        }
+        #expect(try clip("p") == nil)
+        #expect(try clip("div") == CGRect(x: 0, y: 10, width: 50, height: 20))
+    }
+
     @Test func observedInlineBoundsUnionWrappedFragmentsBeforeClipping() throws {
         let document = HTMLParser.parse(
             """
@@ -144,6 +169,267 @@ struct ObservedGeometryTests {
         #expect(result.hitRegions.last { $0.contains(CGPoint(x: 5, y: 35)) }?.nodeID != containedID)
     }
 
+    @Test func lowStackStopsPaintEarlyRecordsFlagAndReportsOnce() throws {
+        let document = HTMLParser.parse(
+            """
+            <div id="outer">
+                <div id="first"></div>
+                <div id="second"><div id="deep"></div></div>
+            </div>
+            """
+        )
+        let css = """
+            body { margin: 0 }
+            #outer { width: 100px; height: 80px }
+            #first, #second, #deep { width: 40px; height: 20px }
+            """
+        let viewport = CGSize(width: 120, height: 100)
+        let outerID = ObjectIdentifier(try #require(document.descendants.first { $0["id"] == "outer" }))
+        let deepID = ObjectIdentifier(try #require(document.descendants.first { $0["id"] == "deep" }))
+
+        let normalEngine = layout(document, css: css, viewport: viewport)
+        var normalDiagnostics: [String] = []
+        let normal = normalEngine.paint(
+            scroll: 0,
+            hasStackSpace: { true },
+            reportLowStack: { normalDiagnostics.append($0) }
+        )
+        #expect(!normal.stoppedForLowStack)
+        #expect(normalDiagnostics.isEmpty)
+        #expect(normal.frames[outerID] != nil)
+        #expect(normal.frames[deepID] != nil)
+
+        let exhaustedEngine = layout(document, css: css, viewport: viewport)
+        var exhaustedDiagnostics: [String] = []
+        let exhausted = exhaustedEngine.paint(
+            scroll: 0,
+            hasStackSpace: { false },
+            reportLowStack: { exhaustedDiagnostics.append($0) }
+        )
+        #expect(exhausted.stoppedForLowStack)
+        #expect(exhaustedDiagnostics.count == 1)
+        #expect(exhaustedDiagnostics[0].contains("PaintPass"))
+        #expect(exhaustedDiagnostics[0].lowercased().contains("stack"))
+        #expect(exhausted.frames[outerID] == nil)
+
+        // Allow root -> html -> body -> #outer (4 visits), then exhaust stack before #deep.
+        let partialEngine = layout(document, css: css, viewport: viewport)
+        var remainingVisits = 4
+        var partialDiagnostics: [String] = []
+        let partial = partialEngine.paint(
+            scroll: 0,
+            hasStackSpace: {
+                guard remainingVisits > 0 else { return false }
+                remainingVisits -= 1
+                return true
+            },
+            reportLowStack: { partialDiagnostics.append($0) }
+        )
+        #expect(partial.stoppedForLowStack)
+        #expect(partialDiagnostics.count == 1)
+        #expect(partial.frames[outerID] != nil)
+        #expect(partial.frames[deepID] == nil)
+
+        // Normal scroll-snapshot bailout must not set stoppedForLowStack or emit a diagnostic.
+        let recording = ScrollSnapshot.Recording(size: viewport, viewport: viewport, scroll: 0)
+        recording.supported = false
+        var snapshotDiagnostics: [String] = []
+        let unsupported = normalEngine.engine.paint(
+            normalEngine.root,
+            scroll: 0,
+            scale: 1,
+            candidates: [],
+            embeddedContentProvider: nil,
+            recording: recording,
+            hasStackSpace: { false },
+            reportLowStack: { snapshotDiagnostics.append($0) }
+        )
+        #expect(!unsupported.stoppedForLowStack)
+        #expect(snapshotDiagnostics.isEmpty)
+    }
+
+    @Test func cssResizeEligibilityLogicalAxesAndGripGeometry() throws {
+        let document = HTMLParser.parse(
+            """
+            <textarea id="ta"></textarea>
+            <textarea id="ta-none"></textarea>
+            <div id="visible"></div>
+            <div id="auto"></div>
+            <div id="hidden"></div>
+            <div id="scroll"></div>
+            <div id="block-h"></div>
+            <div id="inline-h"></div>
+            <div id="block-v"></div>
+            <div id="inline-v"></div>
+            <div id="rtl"></div>
+            <div id="content-box"></div>
+            """
+        )
+        let css = """
+            body { margin: 0 }
+            #ta { width: 80px; height: 40px; border: 0; padding: 0; overflow: visible }
+            #ta-none { width: 80px; height: 40px; resize: none }
+            #visible { width: 80px; height: 40px; overflow: visible; resize: both }
+            #auto { width: 80px; height: 40px; overflow: auto; resize: both;
+                    min-width: 50px; max-width: 120px; min-height: 20px; max-height: 70px }
+            #hidden { width: 80px; height: 40px; overflow: hidden; resize: horizontal }
+            #scroll { width: 80px; height: 40px; overflow: scroll; resize: vertical }
+            #block-h { width: 80px; height: 40px; overflow: auto; resize: block }
+            #inline-h { width: 80px; height: 40px; overflow: auto; resize: inline }
+            #block-v { width: 80px; height: 40px; overflow: auto; writing-mode: vertical-rl; resize: block }
+            #inline-v { width: 80px; height: 40px; overflow: auto; writing-mode: vertical-rl; resize: inline }
+            #rtl { width: 80px; height: 40px; overflow: auto; direction: rtl; resize: both }
+            #content-box { width: 80px; height: 40px; padding: 5px; border: 2px solid black;
+                           box-sizing: content-box; overflow: auto; resize: both }
+            """
+        let viewport = CGSize(width: 240, height: 800)
+        let engine = layout(document, css: css, viewport: viewport)
+        let handles = engine.resizeHandles(in: viewport)
+        let byID = Dictionary(
+            uniqueKeysWithValues: document.descendants.compactMap { node in
+                node["id"].map { (ObjectIdentifier(node), $0) }
+            }
+        )
+        let handleByName = Dictionary(
+            uniqueKeysWithValues: handles.compactMap { handle in
+                byID[handle.nodeID].map { ($0, handle) }
+            }
+        )
+
+        #expect(handleByName["ta"] != nil)
+        #expect(handleByName["ta"]?.horizontal == true)
+        #expect(handleByName["ta"]?.vertical == true)
+        #expect(handleByName["ta"]?.cursor == "nwse-resize")
+        #expect(handleByName["ta-none"] == nil)
+        #expect(handleByName["visible"] == nil)
+
+        let auto = try #require(handleByName["auto"])
+        #expect(auto.horizontal && auto.vertical)
+        #expect(auto.cursor == "nwse-resize")
+        #expect(auto.rect.width == ResizeHandle.gripSize && auto.rect.height == ResizeHandle.gripSize)
+        #expect(handleByName["hidden"]?.horizontal == true && handleByName["hidden"]?.vertical == false)
+        #expect(handleByName["hidden"]?.cursor == "ew-resize")
+        #expect(handleByName["scroll"]?.horizontal == false && handleByName["scroll"]?.vertical == true)
+        #expect(handleByName["scroll"]?.cursor == "ns-resize")
+
+        // Logical block/inline axes flip in vertical writing modes.
+        #expect(handleByName["block-h"]?.horizontal == false && handleByName["block-h"]?.vertical == true)
+        #expect(handleByName["inline-h"]?.horizontal == true && handleByName["inline-h"]?.vertical == false)
+        #expect(handleByName["block-v"]?.horizontal == true && handleByName["block-v"]?.vertical == false)
+        #expect(handleByName["inline-v"]?.horizontal == false && handleByName["inline-v"]?.vertical == true)
+
+        // RTL places the grip at bottom-left with nesw-resize cursor and inverted horizontal drag delta.
+        let rtl = try #require(handleByName["rtl"])
+        #expect(rtl.isRTL)
+        #expect(rtl.cursor == "nesw-resize")
+        #expect(rtl.rect.minX == 0)
+        let rtlGrown = rtl.resizedBorderSize(from: rtl.borderSize, delta: CGSize(width: -20, height: 15))
+        #expect(rtlGrown == CGSize(width: 100, height: 55))
+
+        // Min/max clamping and axis locking.
+        #expect(
+            auto.resizedBorderSize(from: auto.borderSize, delta: CGSize(width: 100, height: 100))
+                == CGSize(width: 120, height: 70)
+        )
+        #expect(
+            auto.resizedBorderSize(from: auto.borderSize, delta: CGSize(width: -100, height: -100))
+                == CGSize(width: 50, height: 20)
+        )
+
+        // Content-box converts dragged border size back to content px and clamps non-negative.
+        let contentBox = try #require(handleByName["content-box"])
+        let contentInline = contentBox.inlineStyleSize(for: CGSize(width: 104, height: 64))
+        #expect(contentInline.width == 90 && contentInline.height == 50)
+        let contentClamped = contentBox.resizedBorderSize(
+            from: contentBox.borderSize,
+            delta: CGSize(width: -500, height: -500)
+        )
+        #expect(contentClamped == contentBox.extras)
+
+        // Hit-testing matches corner grip, misses interior, and tracks scroll offset.
+        let gripCenter = CGPoint(x: auto.rect.midX, y: auto.rect.midY)
+        #expect(engine.resizeHandleTarget(at: gripCenter, in: viewport)?.nodeID == auto.nodeID)
+        #expect(
+            engine.resizeHandleTarget(
+                at: CGPoint(x: auto.rect.minX - 20, y: auto.rect.minY - 10),
+                in: viewport
+            ) == nil
+        )
+        let scrolled = CGPoint(x: auto.rect.midX, y: auto.rect.midY - 30)
+        #expect(engine.resizeHandleTarget(at: scrolled, in: viewport, scroll: 30)?.nodeID == auto.nodeID)
+
+        // Paint emits diagonal grip images only for eligible boxes.
+        let painted = engine.paint(scroll: 0)
+        let gripImages = painted.displayList.commands.filter {
+            if case .image = $0 { return true }
+            return false
+        }
+        #expect(gripImages.count == handles.count)
+
+        let noneDoc = HTMLParser.parse(
+            "<div style='width:80px;height:40px;overflow:visible;resize:both'></div>"
+        )
+        let noneEngine = layout(noneDoc, css: "body { margin:0 }", viewport: viewport)
+        let nonePainted = noneEngine.paint(scroll: 0)
+        let noneImages = nonePainted.displayList.commands.filter {
+            if case .image = $0 { return true }
+            return false
+        }
+        #expect(noneImages.isEmpty)
+
+        // Inline style updater preserves unrelated declarations (including semicolons in url()).
+        let updated = ResizeHandle.updatingInlineStyle(
+            "color: red; background: url(data:image/svg+xml;utf8,<svg/>); width: 50px; height: 25px",
+            width: 120,
+            height: nil
+        )
+        #expect(
+            updated
+                == "color: red; background: url(data:image/svg+xml;utf8,<svg/>); height: 25px; width: 120px"
+        )
+
+        // Fixed resizable descendants survive an offscreen/clipped ancestor, and bypassed
+        // absolute boxes use their attachment origin instead of the scroller's content origin.
+        let fixedDoc = HTMLParser.parse(
+            """
+            <div style="overflow:hidden;height:0">
+              <div style="height:20px">
+                <textarea id="fixed-ta" style="position:fixed;left:10px;top:10px;width:80px;height:40px;resize:both"></textarea>
+              </div>
+            </div>
+            <section style="position:relative;width:200px;height:120px">
+              <div id="scroller" style="overflow:auto;width:100px;height:40px">
+                <div style="height:200px">
+                  <div id="bypass" style="position:absolute;left:20px;top:30px;width:60px;height:30px;overflow:auto;resize:both"></div>
+                </div>
+              </div>
+            </section>
+            """
+        )
+        let fixedEngine = layout(
+            fixedDoc,
+            css: "body { margin:0 }",
+            viewport: CGSize(width: 240, height: 200)
+        )
+        let scrollerID = try #require(
+            fixedDoc.descendants.first { $0["id"] == "scroller" }.map(ObjectIdentifier.init)
+        )
+        _ = fixedEngine.paint(scroll: 0)
+        _ = fixedEngine.scroll(at: scrollerID, by: CGVector(dx: 0, dy: 40))
+        let fixedHandles = fixedEngine.resizeHandles(in: CGSize(width: 240, height: 200))
+        let fixedID = try #require(
+            fixedDoc.descendants.first { $0["id"] == "fixed-ta" }.map(ObjectIdentifier.init)
+        )
+        let bypassID = try #require(
+            fixedDoc.descendants.first { $0["id"] == "bypass" }.map(ObjectIdentifier.init)
+        )
+        #expect(fixedHandles.contains { $0.nodeID == fixedID && $0.isFixed })
+        let bypassHandle = try #require(fixedHandles.first { $0.nodeID == bypassID })
+        // Bypassed absolute box sits at left:20, top:30 (unscrolled by #scroller), width:60, height:30.
+        #expect(bypassHandle.rect.maxX == 80)
+        #expect(bypassHandle.rect.maxY == 60)
+    }
+
     private func layout(
         _ document: Node,
         css: String,
@@ -163,5 +449,57 @@ struct ObservedGeometryTests {
         )
         engine.paintObserver = { didPaint }
         return engine
+    }
+
+    @Test("overflow-clip-margin updates recorded overflow clips for overflow: clip only")
+    func overflowClipMarginGeometry() throws {
+        let document = HTMLParser.parse(
+            """
+            <div id="pad"><div class="child"></div></div>
+            <div id="content"><div class="child"></div></div>
+            <div id="border"><div class="child"></div></div>
+            <div id="neg"><div class="child"></div></div>
+            <div id="hidden"><div class="child"></div></div>
+            <div id="xaxis"><div class="child"></div></div>
+            <div id="calc"><div class="child"></div></div>
+            """
+        )
+        let css = """
+            body { margin: 0 }
+            div { position: absolute; left: 20px; top: 20px; width: 40px; height: 20px;
+                  padding: 5px; border: 5px solid black; }
+            #pad { overflow: clip; overflow-clip-margin: 10px }
+            #content { overflow: clip; overflow-clip-margin: content-box }
+            #border { overflow: clip; overflow-clip-margin: border-box 5px }
+            #neg { overflow: clip; overflow-clip-margin: -10px }
+            #hidden { overflow: hidden; overflow-clip-margin: 15px }
+            #xaxis { overflow-x: clip; overflow-y: visible; overflow-clip-margin: 8px }
+            #calc { overflow: clip; overflow-clip-margin: calc(10vw - 5px) }
+            .child { position: static; width: 10px; height: 10px }
+            """
+        let engine = layout(document, css: css, viewport: CGSize(width: 200, height: 200))
+        func clip(for id: String) throws -> CGRect {
+            let node = try #require(document.descendants.first { $0["id"] == id })
+            func find(_ box: Box) -> Box? {
+                if box.node === node { return box }
+                for child in box.children {
+                    if let hit = find(child) { return hit }
+                }
+                return nil
+            }
+            let box = try #require(find(engine.root))
+            return box.overflowClip(in: CGRect(x: 20, y: 20, width: 60, height: 40))
+        }
+
+        // Frame [20, 80) x [20, 60), border 5 -> padding [25, 75) x [25, 55), content [30, 70) x [30, 50).
+        #expect(try clip(for: "pad") == CGRect(x: 15, y: 15, width: 70, height: 50))
+        #expect(try clip(for: "content") == CGRect(x: 30, y: 30, width: 40, height: 20))
+        #expect(try clip(for: "border") == CGRect(x: 15, y: 15, width: 70, height: 50))
+        #expect(try clip(for: "neg") == CGRect(x: 25, y: 25, width: 50, height: 30))
+        #expect(try clip(for: "hidden") == CGRect(x: 25, y: 25, width: 50, height: 30))
+        let xAxis = try clip(for: "xaxis")
+        #expect(xAxis.minX == 17 && xAxis.maxX == 83 && xAxis.minY == CGRect.infinite.minY)
+        // Viewport width is 200px, so calc(10vw - 5px) resolves to 15px (must not be rejected against .zero).
+        #expect(try clip(for: "calc") == CGRect(x: 10, y: 10, width: 80, height: 60))
     }
 }

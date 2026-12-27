@@ -11,6 +11,58 @@ extension Node {
         default: false
         }
     }
+
+    var isBaseElement: Bool {
+        tag == "base" && namespace == .html
+    }
+
+    var enclosingStyleElement: Node? {
+        var current: Node? = self
+        while let node = current {
+            if node.tag == "style", node.namespace == .html || node.namespace == .svg {
+                return node
+            }
+            current = node.parent
+        }
+        return nil
+    }
+
+    var isInsideStyleElement: Bool {
+        enclosingStyleElement != nil
+    }
+
+    var containsStyleSheetAffectingNode: Bool {
+        var stack: [Node] = [self]
+        while let node = stack.popLast() {
+            if node.isStyleSheetOwner || node.isBaseElement || node.shadowRoot != nil {
+                return true
+            }
+            if !node.children.isEmpty {
+                stack.append(contentsOf: node.children)
+            }
+        }
+        return false
+    }
+
+    func affectsStyleSheets(attribute name: String) -> Bool {
+        if isStyleSheetOwner {
+            let lower = name.asciiLowercased
+            if tag == "style" {
+                return lower == "type" || lower == "media"
+            }
+            switch lower {
+            case "rel", "href", "disabled", "type", "media", "crossorigin", "referrerpolicy", "integrity",
+                "as":
+                return true
+            default:
+                return false
+            }
+        }
+        if isBaseElement {
+            return name.asciiLowercased == "href"
+        }
+        return false
+    }
 }
 
 extension ScriptBridge {
@@ -35,16 +87,25 @@ extension ScriptBridge {
         }
     }
 
-    func invalidateLayout(rendering node: Node) {
+    /// Whether the node is in this document or in the document of a frame. Only those are laid out.
+    func isInRenderedDocument(_ node: Node) -> Bool {
+        let root = node.root(composed: true)
+        return root === document || root === framePage(rendering: node)?.document
+    }
+
+    func invalidateLayout(rendering node: Node, reason: String = "dom") {
+        guard isInRenderedDocument(node) else {
+            changedOutsideDocument()
+            return
+        }
         guard let page = framePage(rendering: node) else {
-            needsLayout = true
+            invalidateLayout(reason: reason)
             return
         }
         if let realm = page.scripts, realm !== self {
-            realm.needsLayout = true
+            realm.invalidateLayout(reason: reason)
         } else {
-            page.authorSheets.invalidate()
-            page.clientGeometry?.invalidate()
+            page.clientGeometry?.invalidate(reason: reason)
         }
         frameContentChanged(page)
     }
@@ -115,6 +176,7 @@ final class DocumentStyleSheets {
 
     struct Snapshot {
         var links: [(Node, Link)] = []
+        var styles: [(Node, String)] = []
         var fontLinks: [Node] = []
         var baseHref: String?
         var text: String { inputs.map { $0.content.text + "\n" }.joined() }
@@ -122,18 +184,22 @@ final class DocumentStyleSheets {
         var inputs: [Input] = []
         var shadows: [ObjectIdentifier: Snapshot] = [:]
 
-        mutating func append(_ id: ObjectIdentifier, css: String, media: String, source: Sheet?) {
+        mutating func append(
+            _ id: ObjectIdentifier,
+            css: String,
+            media: String,
+            source: Sheet?,
+            implicitScopeRoot: ObjectIdentifier? = nil
+        ) {
             let content = StyleSheetContent(
                 css: css,
                 media: media.lowercased() == "all" ? "" : media,
-                imports: source?.imports
+                imports: source?.imports,
+                implicitScopeRoot: implicitScopeRoot
             )
             inputs.append(Input(identifier: id, content: content, source: source))
         }
 
-        func sheet(for node: Node) -> Sheet? {
-            sheets.first { $0.node === node }
-        }
     }
 
     private let document: Node
@@ -141,18 +207,27 @@ final class DocumentStyleSheets {
 
     func adopt(_ sheet: Constructed, at index: Int, in root: Node) {
         let id = ObjectIdentifier(root)
-        if index == adopted[id, default: []].count {
-            adopted[id, default: []].append(sheet)
-        } else {
-            adopted[id]?[index] = sheet
+        var list = adopted[id, default: []]
+        if index == list.count {
+            list.append(sheet)
+            adopted[id] = list
+            invalidate()
+        } else if list.indices.contains(index), list[index] !== sheet {
+            list[index] = sheet
+            adopted[id] = list
+            invalidate()
         }
     }
 
     func truncate(to count: Int, in root: Node) {
-        adopted[ObjectIdentifier(root)]?.removeSubrange(count...)
+        let id = ObjectIdentifier(root)
+        guard let existing = adopted[id], count < existing.count else { return }
+        adopted[id]?.removeSubrange(count...)
+        invalidate()
     }
 
     private var requested: [ObjectIdentifier: Link] = [:]
+    private var requestedStyles: [ObjectIdentifier: String] = [:]
     private var pending: Set<ObjectIdentifier> = []
     private var linked: [ObjectIdentifier: Sheet] = [:]
     /// The imports loaded for a style element apply until its text changes.
@@ -170,6 +245,7 @@ final class DocumentStyleSheets {
 
     func begin(_ elements: [Node]) {
         requested.removeAll()
+        requestedStyles.removeAll()
         for node in elements where node.tag == "link" {
             requested[ObjectIdentifier(node)] = Link(node)
         }
@@ -181,14 +257,20 @@ final class DocumentStyleSheets {
         invalidate()
     }
 
-    /// Records the sheets fetched for the text that the parser saw.
+    /// Records the sheets fetched for the text of a style element.
     func setImports(
-        _ sheets: ImportedStyleSheets,
+        _ sheets: ImportedStyleSheets?,
         graph: StyleSheetGraph?,
         of style: Node,
         source: String
     ) {
-        styleImports[ObjectIdentifier(style)] = (source, sheets, graph)
+        let id = ObjectIdentifier(style)
+        requestedStyles[id] = source
+        if let sheets {
+            styleImports[id] = (source, sheets, graph)
+        } else {
+            styleImports[id] = nil
+        }
     }
 
     func activate(_ node: Node, externalSheet: Sheet? = nil) {
@@ -218,6 +300,37 @@ final class DocumentStyleSheets {
                 forget(id)
             }
             request(node, link)
+        }
+        for id in previous.keys { forget(id) }
+    }
+
+    /// Observe connected CSS `<style>` elements at the end of each script turn.
+    /// Removing an element or changing its text cancels any outstanding import load.
+    func reconcileStyles(
+        cancel: (ObjectIdentifier) -> Void,
+        request: (Node, String, String) -> Void
+    ) {
+        let styles = current.styles
+        guard !styles.isEmpty || !requestedStyles.isEmpty else { return }
+        var previous = requestedStyles
+        requestedStyles.removeAll(keepingCapacity: true)
+        func forget(_ id: ObjectIdentifier) {
+            styleImports[id] = nil
+            cancel(id)
+        }
+        for (node, source) in styles {
+            let id = ObjectIdentifier(node)
+            if let old = previous.removeValue(forKey: id) {
+                if old == source {
+                    requestedStyles[id] = source
+                    continue
+                }
+                forget(id)
+            }
+            let css = styleText(source)
+            guard !ImportPrelude(css: css).imports.isEmpty else { continue }
+            requestedStyles[id] = source
+            request(node, source, css)
         }
         for id in previous.keys { forget(id) }
     }
@@ -252,6 +365,18 @@ final class DocumentStyleSheets {
     func hasCurrentRequest(for node: Node) -> Bool {
         guard node.root(composed: false) === document, let link = Link(node) else { return false }
         return requested[ObjectIdentifier(node)] == link
+    }
+
+    func hasCurrentStyleRequest(for node: Node, source: String) -> Bool {
+        let root = node.root(composed: false)
+        guard node.isStyleSheetOwner, node.tag == "style", Self.isCSS(node),
+            root.tag == "#document" || root.shadowOptions != nil
+        else { return false }
+        return requestedStyles[ObjectIdentifier(node)] == source && node.textContent == source
+    }
+
+    func hasRuleEdit(for node: Node) -> Bool {
+        edits[ObjectIdentifier(node)] != nil
     }
 
     var current: Snapshot {
@@ -289,6 +414,30 @@ final class DocumentStyleSheets {
         return snapshot(for: root, collecting: &roots)
     }
 
+    /// The sheet that an element has now. Only elements in a document or shadow tree have one.
+    func sheet(of node: Node) -> Sheet? {
+        let id = ObjectIdentifier(node)
+        let root = node.root(composed: false)
+        guard node.isStyleSheetOwner, root.tag == "#document" || root.shadowOptions != nil,
+            !pending.contains(id)
+        else { return nil }
+        guard node.tag == "style" else {
+            guard let link = Link(node), requested[id] == link else { return nil }
+            return linked[id]
+        }
+        guard Self.isCSS(node) else { return nil }
+        let source = node.textContent
+        let loaded = styleImports[id].flatMap { $0.source == source ? $0 : nil }
+        return Sheet(
+            node: node,
+            source: source,
+            href: nil,
+            originClean: true,
+            imports: loaded?.sheets,
+            graph: loaded?.graph
+        )
+    }
+
     private func snapshot(for root: Node, collecting roots: inout [Node]) -> Snapshot {
         var result = Snapshot()
         for node in root.descendants {
@@ -300,28 +449,11 @@ final class DocumentStyleSheets {
             let id = ObjectIdentifier(node)
             if node.tag == "link" {
                 if node["as"]?.asciiLowercased == "font" { result.fontLinks.append(node) }
-                guard let link = Link(node) else { continue }
-                result.links.append((node, link))
-                guard requested[id] == link else { continue }
+                if let link = Link(node) { result.links.append((node, link)) }
+            } else if node.tag == "style", Self.isCSS(node), !pending.contains(id) {
+                result.styles.append((node, node.textContent))
             }
-            guard !pending.contains(id) else { continue }
-            let sheet: Sheet
-            if node.tag == "style" {
-                guard Self.isCSS(node) else { continue }
-                let source = node.textContent
-                let loaded = styleImports[id].flatMap { $0.source == source ? $0 : nil }
-                sheet = Sheet(
-                    node: node,
-                    source: source,
-                    href: nil,
-                    originClean: true,
-                    imports: loaded?.sheets,
-                    graph: loaded?.graph
-                )
-            } else {
-                guard let external = linked[id] else { continue }
-                sheet = external
-            }
+            guard let sheet = sheet(of: node) else { continue }
             result.sheets.append(sheet)
             if isDisabled(node, source: sheet.source) { continue }
 
@@ -334,7 +466,8 @@ final class DocumentStyleSheets {
             }
 
             let media = node["media"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            result.append(id, css: css, media: media, source: applied)
+            let scopeRoot = node.tag == "style" ? node.parent.map(ObjectIdentifier.init) : nil
+            result.append(id, css: css, media: media, source: applied, implicitScopeRoot: scopeRoot)
         }
         for sheet in adopted[ObjectIdentifier(root)] ?? [] where !sheet.disabled {
             result.append(ObjectIdentifier(sheet), css: sheet.text, media: sheet.media, source: nil)

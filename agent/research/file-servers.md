@@ -1,6 +1,6 @@
 # FTP and SFTP support
 
-Reviewed on 2026-12-23. The browser reads files and directories. It never writes to a server.
+Reviewed on 2026-12-26. The browser reads files and directories. It does not write to a server yet. The approved design for a native file view, which adds that, is in [file-views](../design/file-views/README.md).
 
 | Scheme | Protocol | Port | Encryption |
 | --- | --- | --- | --- |
@@ -18,6 +18,7 @@ RFC 1738 defines only the `ftp` address. `ftpes` and `ftps` follow common FTP cl
 | Transport | One `URLProtocol` for all four, so downloads, cancellation and the network log work as for HTTP |
 | Data connections | Passive only: `EPSV`, then `PASV`. The host that `PASV` names is ignored, because it is often wrong behind a router. |
 | Directories | `MLSD` if the server offers it, else `LIST` in the forms of `ls -l` and `dir` |
+| Rights | Allowed or refused only when FTP sends the `perm` fact. Otherwise unknown: SFTP never says, and the mode does not tell which groups the account is in. |
 | Explicit TLS | A framer below TLS sends `AUTH TLS`, because Network framework cannot add TLS to an open connection |
 | SSH algorithms | `curve25519-sha256` with AES-GCM, which CryptoKit offers and current servers accept |
 | SSH login | `password`, else `keyboard-interactive` with the password as every answer |
@@ -38,6 +39,6 @@ The app bundle declares all four schemes. macOS sends a link here at once if no 
 
 ## Left out
 
-- Uploading, renaming and deleting.
+- Uploading, renaming and deleting, until [#2079](https://github.com/HelgeSverre/browser/issues/2079) and [#2080](https://github.com/HelgeSverre/browser/issues/2080).
 - SSH keys and agents, and servers without AES-GCM or Curve25519.
 - Active mode, and FTP servers that insist on resuming the control connection's TLS session for data.

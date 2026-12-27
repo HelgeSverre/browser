@@ -25,10 +25,8 @@ extension ScriptBridge {
         } request: { node, link in
             if base == nil { base = documentBaseURL }
             let address = URLRecord.parse(link.href, base: base)?.href
-            let blob =
-                address.flatMap { $0.lowercased().hasPrefix("blob:") ? policy.blobURLs.resolve($0) : nil }
             let nonce = node.policyNonce
-            loader.enqueueResource(node, highPriority: true) { [policy] resources in
+            loader.enqueueStyleSheet(node) { [policy] resources in
                 guard let address, let url = URL(string: address) else { throw URLError(.badURL) }
                 let request = StyleSheetRequest(
                     link,
@@ -37,7 +35,37 @@ extension ScriptBridge {
                     document: resources.base,
                     policy: policy
                 )
-                return try await resources.styleSheet(request, policy: policy, blob: blob)
+                var sheetLoader = StyleSheetLoader(
+                    resources: resources,
+                    policies: [policy],
+                    opaqueOrigin: policy.opaqueOrigin
+                )
+                guard let loaded = try await sheetLoader.load([.link(request, policy: 0)]).first else {
+                    throw URLError(.badServerResponse)
+                }
+                return .link(loaded)
+            }
+        }
+        authorSheets.reconcileStyles { id in
+            loader.cancelResource(id)
+        } request: { node, source, css in
+            if base == nil { base = documentBaseURL }
+            let styleBase = base.flatMap { URL(string: $0.href) }
+            loader.enqueueStyleSheet(node) { [policy] resources in
+                var sheetLoader = StyleSheetLoader(
+                    resources: resources,
+                    policies: [policy],
+                    opaqueOrigin: policy.opaqueOrigin
+                )
+                let owner: StyleSheetLoader.Owner = .style(
+                    css: css,
+                    base: styleBase ?? resources.base,
+                    policy: 0
+                )
+                guard let loaded = try await sheetLoader.load([owner]).first else {
+                    throw URLError(.badServerResponse)
+                }
+                return .style(source: source, loaded: loaded)
             }
         }
     }

@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Layout
 
@@ -5,7 +6,7 @@ extension ScriptBridge {
     func innerText(of element: Node) -> DOMString {
         guard !element.children.isEmpty else { return "" }
         guard element.root(composed: true) === document else { return element.domTextContent }
-        var style: [String: String] = [:]
+        var style: ComputedStyle = [:]
         for ancestor in element.flatTreeElementAncestors.reversed() {
             style = computedStyle(ancestor, nil)
             if style["display"] == "none" { return element.domTextContent }
@@ -14,19 +15,24 @@ extension ScriptBridge {
         // Required block boundaries collapse to their maximum count. Explicit
         // breaks, including leading and trailing br elements, always survive.
         enum Work {
-            case visit(Node, [String: String])
+            /// `isItem` marks the children of a flex or grid container, which are block-level.
+            case visit(Node, ComputedStyle, isItem: Bool)
             case boundary(Int)
         }
         var text = InnerTextBuffer()
-        var work = element.children.reversed().map { Work.visit($0, style) }
+        func hasItems(_ style: ComputedStyle) -> Bool {
+            let display = style["display"] ?? "inline"
+            return display.hasSuffix("flex") || display.hasSuffix("grid")
+        }
+        var work = element.children.reversed().map { Work.visit($0, style, isItem: hasItems(style)) }
         while let item = work.popLast() {
             switch item {
             case .boundary(let count):
                 text.boundary(count)
-            case .visit(let node, let parentStyle):
+            case .visit(let node, let parentStyle, let isItem):
                 if node.isText {
                     if (parentStyle["visibility"] ?? "visible") == "visible" {
-                        text.append(node.data, style: parentStyle)
+                        text.append(node, style: parentStyle)
                     }
                     continue
                 }
@@ -37,22 +43,28 @@ extension ScriptBridge {
                 let visible = (childStyle["visibility"] ?? "visible") == "visible"
                 if node.tag == "br" {
                     if visible { text.newline() }
+                    text.insideWord = false
                     continue
                 }
+                if display != "contents", isItem || display != "inline" { text.insideWord = false }
                 if visible {
                     let lines: Int
                     switch display {
-                    case "block", "flow-root", "list-item", "flex", "grid", "table", "table-caption",
+                    case "block", "flow-root", "list-item", "flex", "grid", "-webkit-box", "table",
+                        "table-caption",
                         "table-row", "table-row-group", "table-header-group", "table-footer-group":
                         lines = node.tag == "p" ? 2 : 1
-                    default: lines = node.tag == "p" ? 2 : 0
+                    default: lines = node.tag == "p" ? 2 : isItem && display != "contents" ? 1 : 0
                     }
                     if lines > 0 {
                         text.boundary(lines)
                         work.append(.boundary(lines))
                     }
                 }
-                for child in node.children.reversed() { work.append(.visit(child, childStyle)) }
+                let holdsItems = display == "contents" ? isItem : hasItems(childStyle)
+                for child in node.children.reversed() {
+                    work.append(.visit(child, childStyle, isItem: holdsItems))
+                }
             }
         }
         return .unicode(text.value)
@@ -63,9 +75,11 @@ private struct InnerTextBuffer {
     var value = ""
     var breaks = 0
     var space = false
+    var insideWord = false
 
     mutating func boundary(_ count: Int) {
         space = false
+        insideWord = false
         if !value.isEmpty { breaks = max(breaks, count) }
     }
 
@@ -85,10 +99,12 @@ private struct InnerTextBuffer {
         space = false
     }
 
-    mutating func append(_ source: String, style: [String: String]) {
+    mutating func append(_ node: Node, style: ComputedStyle) {
         let mode = style["white-space-collapse"] ?? "collapse"
         let preserve = mode == "preserve" || mode == "break-spaces"
-        let text = textTransform(source, style: style["text-transform"] ?? "")
+        let transform = TextTransform(style["text-transform"] ?? "", of: node.elementAncestors.first)
+        let text = transform.apply(to: node.data, continuesWord: insideWord)
+        insideWord = TextTransform.endsInsideWord(node.data, after: insideWord)
         for character in text {
             let lineBreak = character == "\r" || character == "\n" || character == "\r\n"
             if lineBreak && (preserve || mode == "preserve-breaks") {

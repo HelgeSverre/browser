@@ -20,6 +20,49 @@ struct SnapshotTests {
         return (status, text.output, text.errors)
     }
 
+    /// The bytes of each pixel, from the top left.
+    private func pixels(of image: CGImage) throws -> [UInt8] {
+        var rgba = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        try rgba.withUnsafeMutableBytes { bytes in
+            let bitmap = try #require(
+                CGContext(
+                    data: bytes.baseAddress,
+                    width: image.width,
+                    height: image.height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: image.width * 4,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                        | CGBitmapInfo.byteOrder32Big.rawValue
+                )
+            )
+            bitmap.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        return rgba
+    }
+
+    @Test func listMarkersPaintOutsideAndInsideTheirItems() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appending(path: "index.html")
+        let output = folder.appending(path: "result.png")
+        try """
+        <!DOCTYPE html>
+        <style>body{margin:0;font:16px/20px Times;color:red}ul{margin:0;padding-left:20px}</style>
+        <ul style="list-style-type:square"><li><li style="list-style-position:inside"></ul>
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let result = await run([source.path, output.path, "40", "40"])
+        try #require(result.status == 0, "\(result.errors)")
+        let image = try PNG.read(output)
+        let rgba = try pixels(of: image)
+        func columns(_ rows: Range<Int>) -> Set<Int> {
+            Set(rows.flatMap { y in (0..<40).filter { rgba[(y * 40 + $0) * 4 + 1] == 0 } })
+        }
+        #expect(columns(0..<20) == Set(4..<9))
+        #expect(columns(20..<40) == Set(20..<25))
+    }
+
     private func flags(_ options: Options) -> [Bool] {
         [
             options.fullPage, options.classicScrollbars, options.metal, options.scripts,
@@ -55,23 +98,7 @@ struct SnapshotTests {
         let result = await run(arguments + (metal ? ["--metal"] : []))
         try #require(result.status == 0, "\(result.errors)")
         #expect(result.output.isEmpty)
-        let image = try PNG.read(output)
-        var rgba = [UInt8](repeating: 0, count: 16)
-        try rgba.withUnsafeMutableBytes { bytes in
-            let bitmap = try #require(
-                CGContext(
-                    data: bytes.baseAddress,
-                    width: 2,
-                    height: 2,
-                    bitsPerComponent: 8,
-                    bytesPerRow: 8,
-                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                        | CGBitmapInfo.byteOrder32Big.rawValue
-                )
-            )
-            bitmap.draw(image, in: CGRect(x: 0, y: 0, width: 2, height: 2))
-        }
+        let rgba = try pixels(of: PNG.read(output))
         #expect(rgba == [255, 0, 0, 255, 0, 0, 0, 255, 0, 252, 0, 255, 128, 0, 0, 255])
     }
 

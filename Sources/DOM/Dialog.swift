@@ -4,6 +4,8 @@ struct WeakNode {
 
 struct DialogState {
     var isModal = false
+    /// Orders the open dialogs of a document. A dialog that the parser opened keeps zero.
+    var openingIndex = 0
     var returnValue: DOMString = ""
     weak var previouslyFocused: Node?
 }
@@ -73,6 +75,53 @@ extension Node {
         guard dialogState?.isModal == true else { return }
         dialogState?.isModal = false
         nodeDocument?.removeModalDialog(self)
+    }
+
+    /// HTML §4.11.4 "dialog setup steps". An open dialog that a script inserts becomes the topmost one.
+    package func recordDialogOpening() {
+        guard let document = nodeDocument else { return }
+        document.dialogOpenings += 1
+        if dialogState == nil { dialogState = DialogState() }
+        dialogState?.openingIndex = document.dialogOpenings
+    }
+
+    /// The open dialogs of this document, in the order in which they opened.
+    private var openDialogs: [Node] {
+        flatTreeDescendants.filter { $0.isHTMLDialog && $0["open"] != nil }.enumerated()
+            .sorted {
+                ($0.element.dialogState?.openingIndex ?? 0, $0.offset)
+                    < ($1.element.dialogState?.openingIndex ?? 0, $1.offset)
+            }
+            .map(\.element)
+    }
+
+    /// The dialog that Escape asks to close. A modal dialog keeps the ones below it open.
+    package var dialogForCloseRequest: Node? {
+        guard let dialog = openDialogs.last(where: { $0.isModalDialog || $0.dialogClosedBy != "none" }),
+            dialog.dialogClosedBy != "none"
+        else { return nil }
+        return dialog
+    }
+
+    /// HTML §4.11.4 "nearest clicked dialog". The target of a click on the backdrop is the dialog.
+    private func clickedDialog(isInside: (Node) -> Bool) -> Node? {
+        if isModalDialog, !isInside(self) { return nil }
+        return flatTreeElementAncestors.first { $0.isHTMLDialog && $0["open"] != nil }
+    }
+
+    package func beginDialogDismissal(at target: Node?, isInside: (Node) -> Bool) {
+        pressedDialog = target?.clickedDialog(isInside: isInside)
+    }
+
+    /// HTML §4.11.4 "light dismiss open dialogs". Returns the dialog that a press and release outside closes.
+    package func finishDialogDismissal(at target: Node?, isInside: (Node) -> Bool) -> Node? {
+        let pressed = pressedDialog
+        pressedDialog = nil
+        let clicked = target?.clickedDialog(isInside: isInside)
+        guard clicked === pressed, let topmost = openDialogs.last, topmost !== clicked,
+            topmost.dialogClosedBy == "any"
+        else { return nil }
+        return topmost
     }
 
     /// The topmost currently open modal dialog in this document, if any.

@@ -109,6 +109,15 @@ final class AddressField: KitView, NSTextFieldDelegate {
         }
     }
 
+    /// The icon shown on the leading edge when `showsSite` is false (e.g., `.search`, `.folder`, `.server`).
+    var leadingIcon: Icon {
+        get { icon.icon }
+        set {
+            guard newValue != icon.icon else { return }
+            icon.icon = newValue
+        }
+    }
+
     /// Replaces the chips. A chip keeps its view while its place and content stay, so one that has
     /// the keyboard or an open popover is not rebuilt under the user.
     func setChips(_ shown: [(icons: [Icon], title: String, tone: StatusChip.Tone)]) {
@@ -163,7 +172,8 @@ final class AddressField: KitView, NSTextFieldDelegate {
     /// The host of a web address. Any other text, such as an internal page's address or a draft,
     /// is shown as it is.
     static func site(of address: String) -> String {
-        guard let url = URL(string: address), url.isNavigable, let host = url.host(percentEncoded: false)
+        guard let url = URL(string: address), url.isNavigable, !url.isFileURL,
+            let host = url.host(percentEncoded: false), !host.isEmpty
         else { return address }
         return host
     }

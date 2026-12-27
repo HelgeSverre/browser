@@ -8,30 +8,40 @@ import Graphics
 final class SelectControl {
     let label: String
     let widestLabel: Double
+    let selectedLabelWidth: Double
     private let indicatorWidth: CGFloat
     private var indicator: CGImage?
+    private var indicatorColor: Color?
 
     init(_ box: Box, engine: Engine) {
         if box.node.isListBox {
             label = ""
             indicatorWidth = 0
-            widestLabel = box.children.reduce(0) { widest, row in
+            let widest = box.children.reduce(0) { widest, row in
                 max(widest, ceil(engine.textWidth(row.rowLabel, box: row)) + row.rowIndent + 4)
             }
+            widestLabel = widest
+            selectedLabelWidth = widest
             return
         }
         var widest = 0.0
+        var selectedWidth = 0.0
         var selected: String?
         for option in box.node.options {
             let label = option.optionLabel
-            if selected == nil && option.optionSelected { selected = label }
             let indent = option.optionGroup == nil ? 0 : ceil(box.fontSize)
-            widest = max(widest, ceil(engine.textWidth(label, box: box)) + indent)
+            let width = ceil(engine.textWidth(label, box: box)) + indent
+            if selected == nil && option.optionSelected {
+                selected = label
+                selectedWidth = width
+            }
+            widest = max(widest, width)
         }
         self.label = selected ?? ""
         widestLabel = widest
+        selectedLabelWidth = selectedWidth
         let native =
-            box["appearance"] != "none" && box["-webkit-appearance"] != "none"
+            box.appearanceKind != .none && box.webkitAppearanceKind != .none
             && box.node.isDropDownSelect
         indicatorWidth = native ? (engine.scrollbarStyle == .classic ? 16 : 12) : 0
     }
@@ -51,7 +61,7 @@ final class SelectControl {
         guard let width = Int(exactly: ceil(scale) * 10), width > 0, width <= Int.max / 4 / width else {
             return nil
         }
-        if indicator?.width != width {
+        if indicator?.width != width || indicatorColor != color {
             guard
                 let context = CGContext(
                     data: nil,
@@ -76,6 +86,7 @@ final class SelectControl {
             context.addLine(to: CGPoint(x: 9, y: 7))
             context.strokePath()
             indicator = context.makeImage()
+            indicatorColor = color
         }
         let centerX = bounds.maxX - indicatorWidth / 2
         let centerY = floor(bounds.midY * scale) / scale

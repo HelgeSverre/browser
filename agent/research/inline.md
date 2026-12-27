@@ -42,8 +42,10 @@ list remains separate from DOM and layout state.
 1. Flatten descendants while keeping atomic inline boxes whole.
 2. Apply CSS whitespace collapsing or preservation before line breaking.
 3. Measure with Core Text using the computed `CTFont` and tracking.
-4. Break at spaces, forced segment breaks, or character boundaries for
-   `overflow-wrap: anywhere` and `word-break: break-all`.
+4. Break at forced segment breaks, spaces and the Unicode line breaking
+   opportunities that `word-break`, `line-break` and `hyphens` leave
+   (`LineBreaks.swift`). Without one, `overflow-wrap` allows breaks between
+   characters.
 5. Position each run at a common baseline and append immutable draw commands.
 
 ## Strengths and limitations 🟡
@@ -51,9 +53,8 @@ list remains separate from DOM and layout state.
 Core Text gives native shaping and metrics on macOS. The first implementation
 covers left/center/right alignment, normal/pre/pre-wrap/no-wrap whitespace,
 tracking, text transform, overflow wrapping and atomic inline images. Bidirectional
-reordering, discretionary hyphenation, justification, ruby, initial letters,
-vertical writing and script-specific line breaking are deliberately tracked for
-later conformance work. WPT CSS text and css-inline directories are the source
+reordering, automatic hyphenation, justification, ruby, initial letters and
+vertical writing are deliberately tracked for later conformance work. WPT CSS text and css-inline directories are the source
 of future regression cases.
 
 ## Sources

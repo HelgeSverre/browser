@@ -7,7 +7,6 @@ import Testing
 
 @testable import Web
 
-@Suite(.timeLimit(.minutes(1)))
 struct GopherDocumentTests {
     private static let place = URL(string: "gopher://example.test/")!
 

@@ -319,7 +319,7 @@ package actor FilterLists {
 
     /// Whoever can change a list on its way can decide what every page loads.
     package static func isAllowed(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" || (url.scheme?.lowercased() == "http" && url.isLoopbackAddress)
+        url.hasScheme(.https) || (url.hasScheme(.http) && url.isLoopbackAddress)
     }
 
     private static func describe(_ error: any Error) -> String {

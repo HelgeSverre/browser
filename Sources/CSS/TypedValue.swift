@@ -121,7 +121,8 @@ private struct NumericGrammar {
             (
                 """
                 background-position-x background-position-y background-position background-size \
-                object-position transform-origin perspective-origin mask-position mask-size translate
+                object-position transform-origin perspective-origin mask-position mask-size \
+                -webkit-mask-position-x -webkit-mask-position-y translate
                 """, compound(lengths)
             ),
             ("grid-auto-rows grid-auto-columns", compound(Self(bases: [.length, .percent, .flex]))),
@@ -156,6 +157,8 @@ extension CSSTypedValue {
     private static let listProperties: Set<String> = {
         var names: Set = [
             "font-family", "box-shadow", "text-shadow", "will-change", "mask-image", "mask-position",
+            "background-position-x", "background-position-y",
+            "-webkit-mask-position-x", "-webkit-mask-position-y",
         ]
         names.formUnion([
             "mask-size", "mask-repeat", "mask-origin", "mask-clip", "mask-composite", "mask-mode",
@@ -186,6 +189,11 @@ extension CSSTypedValue {
 
     /// Whether scripts can name the property.
     package static func isProperty(_ name: String) -> Bool { isSupportedProperty(name) }
+
+    /// The least number that a property accepts. A smaller calculation takes this value.
+    static func minimum(for property: String) -> Double {
+        NumericGrammar.properties[property]?.range.lowerBound ?? -.infinity
+    }
 
     /// A number as the value of a property. A number outside the range of the property becomes a
     /// calculation, which is clamped when it is used. Nil if the type does not fit.
@@ -422,7 +430,9 @@ enum CSSShorthands {
         "border-image", "border-inline", "border-inline-color", "border-inline-end", "border-inline-start",
         "border-inline-style", "border-inline-width", "border-left", "border-radius", "border-right",
         "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size",
-        "container", "flex", "flex-flow", "font", "gap", "grid", "grid-area", "grid-column", "grid-gap",
+        "container", "flex", "flex-flow", "font", "font-synthesis", "font-variant", "gap", "grid",
+        "grid-area",
+        "grid-column", "grid-gap",
         "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style", "margin",
         "margin-block", "margin-inline", "marker", "mask", "mask-border", "offset", "outline", "overflow",
         "overscroll-behavior", "padding", "padding-block", "padding-inline", "place-content", "place-items",

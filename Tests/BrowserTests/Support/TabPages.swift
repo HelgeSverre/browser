@@ -122,6 +122,10 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                     localStorage.asked = Number(localStorage.asked ?? 0) + 1;
                     return false;
                   };
+                  onpagehide = event => {
+                    const entry = event instanceof PageTransitionEvent && !event.persisted ? "hide" : "bad";
+                    localStorage.hidden = localStorage.hidden ? localStorage.hidden + "," + entry : entry;
+                  };
                 </script>
                 """
             case "/docs/start":

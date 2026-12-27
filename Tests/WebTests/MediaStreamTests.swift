@@ -193,6 +193,38 @@ struct MediaStreamTests {
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func contentHintAcceptsOnlyHintsOfTheTrackKindAndSurvivesCloning() async throws {
+        let page = Page(
+            html: "<script>document.title = 'ready';</script>",
+            url: URL(string: "https://media.example.test/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        let bridge = try #require(page.scripts)
+        let audio = try ScriptMedia.makeRemoteTrack(kind: .audio, in: bridge)
+        let video = try ScriptMedia.makeRemoteTrack(kind: .video, in: bridge)
+        bridge.context.setHostFunction("audioTrack") { _ in .object(audio) }
+        bridge.context.setHostFunction("videoTrack") { _ in .object(video) }
+        let result = try bridge.context.evaluate(
+            """
+            const a = audioTrack(), v = videoTrack();
+            const log = [a.contentHint === "", v.contentHint === ""];
+            a.contentHint = "speech"; log.push(a.contentHint);
+            a.contentHint = "motion"; log.push(a.contentHint);
+            a.contentHint = "bogus"; log.push(a.contentHint);
+            v.contentHint = "detail"; log.push(v.contentHint);
+            v.contentHint = "music"; log.push(v.contentHint);
+            log.push(a.clone().contentHint, v.clone().contentHint);
+            a.contentHint = ""; log.push(a.contentHint === "");
+            const get = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(a), "contentHint");
+            try { get.get.call({}); } catch (e) { log.push(e instanceof TypeError); }
+            log.join(",");
+            """
+        )
+        #expect(result.description == "true,true,speech,speech,speech,detail,detail,speech,detail,true,true")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     /// The site's answer covers its frames where the page's policy delegates the device. Each frame still
     /// gets device identifiers of its own.
     @Test func aFrameUsesTheAnswerOfItsSiteWhereThePolicyDelegatesTheDevice() async throws {

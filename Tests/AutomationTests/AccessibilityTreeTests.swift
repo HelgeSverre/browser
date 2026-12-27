@@ -1,4 +1,5 @@
 import Automation
+import CSS
 import DOM
 import Foundation
 import HTML
@@ -13,7 +14,7 @@ struct AccessibilityTreeTests {
         _ html: String,
         frameId: String = "frame-1",
         registry: NodeRegistry = NodeRegistry(),
-        computedStyle: ((Node) -> [String: String])? = nil,
+        computedStyle: ((Node) -> ComputedStyle)? = nil,
         focusedNode: Node? = nil,
         maxDepth: Int? = nil
     ) -> (document: Node, registry: NodeRegistry, tree: [AutomationAXNode]) {

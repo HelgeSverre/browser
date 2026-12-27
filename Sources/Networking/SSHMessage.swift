@@ -72,6 +72,8 @@ struct SSHReader {
 
     init(_ data: Data) { rest = data }
 
+    var hasRemaining: Bool { !rest.isEmpty }
+
     mutating func byte() throws -> UInt8 { try take(1).first ?? 0 }
     mutating func bool() throws -> Bool { try byte() != 0 }
     mutating func uint32() throws -> UInt32 { UInt32(try integer(4)) }

@@ -52,8 +52,70 @@ struct FTPReply: Equatable, Sendable {
         }
     }
 
+    /// The path quoted in a `257` reply (RFC 959 §4.1.2), with doubled quotes (`""`) unescaped to `"`.
+    var directoryPath: Data? {
+        guard code == 257 else { return nil }
+        let quote = UInt8(ascii: "\"")
+        let bytes = Array(text.utf8)
+        guard let start = bytes.firstIndex(of: quote) else { return nil }
+        var result: [UInt8] = []
+        var index = start + 1
+        while index < bytes.count {
+            let byte = bytes[index]
+            if byte == quote {
+                if index + 1 < bytes.count, bytes[index + 1] == quote {
+                    result.append(quote)
+                    index += 2
+                    continue
+                }
+                return Data(result)
+            }
+            result.append(byte)
+            index += 1
+        }
+        return nil
+    }
+
+    /// User-info key carrying the numeric FTP reply code on errors created from a server reply.
+    static let codeUserInfoKey = "FTPReplyCode"
+
     /// The refusal as an error that shows the server's words.
     var error: URLError {
-        URLError([450, 550, 553].contains(code) ? .fileDoesNotExist : .badServerResponse, saying: text)
+        let lower = text.lowercased()
+        let isPermissionRefusal =
+            (code == 550 || code == 553)
+            && (lower.contains("permission") || lower.contains("denied")
+                || lower.contains("not allowed") || lower.contains("forbidden")
+                || lower.contains("read-only") || lower.contains("read only")
+                || lower.contains("not permitted") || lower.contains("refused"))
+        let reason: URLError.Code =
+            switch code {
+            case 421: .networkConnectionLost
+            case _ where isPermissionRefusal: .noPermissionsToReadFile
+            case 450, 550, 553: .fileDoesNotExist
+            default: .badServerResponse
+            }
+        return URLError(
+            reason,
+            userInfo: [
+                NSLocalizedDescriptionKey: text,
+                Self.codeUserInfoKey: code,
+            ]
+        )
+    }
+
+    /// True when this reply means the requested path does not exist (as opposed to permission refused).
+    var isNotFound: Bool {
+        guard code == 550 || code == 553 || code == 450 else { return false }
+        let lower = text.lowercased()
+        return lower.contains("no such") || lower.contains("not found")
+            || lower.contains("does not exist") || lower.contains("nonexistent")
+    }
+
+    /// True when the server refused this action for permissions, policy, or lack of support.
+    var isActionRefusal: Bool {
+        if code == 500 || code == 502 || code == 504 || code == 530 || code == 532 { return true }
+        guard code == 550 || code == 553 else { return false }
+        return !isNotFound
     }
 }

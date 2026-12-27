@@ -7,6 +7,8 @@ public enum Icon: CaseIterable, Sendable {
     case folder, audio, muted, appearance, tabs, bookmark, shield, history, sliders
     case terminal, errorMark, warningMark, infoMark, chevronLeft, clear, filter, dockSide, dockBottom
     case camera, microphone, screen, bell, location, speaker, cameraOff, microphoneOff, clipboard
+    case file, fileText, fileImage, fileArchive, fileCode, fileTable, link, server, mac, lock
+    case upload, moveFolder, rename, trash, undo, stop, questionMark, chevronUp
 
     /// The side of the box the paths are drawn in.
     public static let box: CGFloat = 24
@@ -14,7 +16,9 @@ public enum Icon: CaseIterable, Sendable {
     /// Stroke width in box units.
     public var lineWidth: CGFloat {
         switch self {
-        case .close, .chevronRight, .chevronDown, .chevronLeft, .errorMark, .warningMark, .infoMark: 2
+        case .close, .chevronRight, .chevronDown, .chevronLeft, .chevronUp, .errorMark, .warningMark,
+            .infoMark, .questionMark:
+            2
         case .check, .more: 3
         default: 1.75
         }
@@ -75,6 +79,30 @@ public enum Icon: CaseIterable, Sendable {
         case .clipboard: PathData.path("M8 5h8v3H8zM8 6H6v14h12V6h-2")
         case .cameraOff: PathData.path(Self.cameraData + Self.slashData)
         case .microphoneOff: PathData.path(Self.microphoneData + Self.slashData)
+        case .file: PathData.path("M6 3h8l4 4v14H6zM14 3v4h4")
+        case .fileText: PathData.path("M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6")
+        case .fileImage: PathData.path("M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15 9h.01")
+        case .fileArchive: PathData.path("M4 4h16v5H4zM5 9v11h14V9M10 13h4")
+        case .fileCode: PathData.path("M9 8l-4 4 4 4M15 8l4 4-4 4")
+        case .fileTable: PathData.path("M4 5h16v14H4zM4 10h16M10 5v14")
+        case .link:
+            PathData.path(
+                "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"
+            )
+        case .server: PathData.path("M4 4h16v7H4zM4 13h16v7H4zM8 7.5h.01M8 16.5h.01")
+        case .mac: PathData.path("M4 5h16v11H4zM2 20h20")
+        case .lock: PathData.path("M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3")
+        case .upload: PathData.path("M12 16V5M7 9l5-5 5 5M5 20h14")
+        case .moveFolder:
+            PathData.path(
+                "M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM9 13h6M12.5 10.5L15 13l-2.5 2.5"
+            )
+        case .rename: PathData.path("M4 20l1-4L16 5l3 3L8 19zM14 7l3 3")
+        case .trash: PathData.path("M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13")
+        case .undo: PathData.path("M9 7L4 12l5 5M4 12h10a5 5 0 0 1 0 10h-2")
+        case .stop: PathData.path("M7 7h10v10H7z")
+        case .questionMark: PathData.path("M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2M12 18v.5")
+        case .chevronUp: PathData.path("M7 14l5-5 5 5")
         }
     }
 

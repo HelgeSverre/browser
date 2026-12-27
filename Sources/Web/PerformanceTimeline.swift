@@ -95,12 +95,13 @@ final class PerformanceTimeline {
             fallbackEnd: ContinuousClock.Instant,
             decodedSize: Int,
             renderBlocking: Bool = false,
-            opaqueClient: Bool = false
+            opaqueClient: Bool = false,
+            timingOverride: NavigationFetchTiming? = nil
         ) {
             name = String(requestURL.absoluteString.prefix { $0 != "#" })
             self.initiatorType = initiatorType
             self.renderBlocking = renderBlocking
-            let fetch = response.navigationTiming
+            let fetch = timingOverride ?? response.navigationTiming
             let fetchStartTime = clock.timestamp(at: fetch?.fetchStart ?? fallbackStart)
             let endInstant =
                 if let fetchedEnd = fetch?.responseEnd, fetchedEnd > fallbackEnd {
@@ -716,7 +717,8 @@ final class PerformanceTimeline {
         initiatorType: String,
         startTime: ContinuousClock.Instant,
         endTime: ContinuousClock.Instant,
-        decodedSize: Int
+        decodedSize: Int,
+        timing: NavigationFetchTiming? = nil
     ) {
         let timing = ResourceTiming(
             requestURL: requestURL,
@@ -726,7 +728,8 @@ final class PerformanceTimeline {
             clock: clock,
             fallbackStart: startTime,
             fallbackEnd: endTime,
-            decodedSize: decodedSize
+            decodedSize: decodedSize,
+            timingOverride: timing
         )
         recordResource(timing)
     }

@@ -40,34 +40,187 @@ struct JSSwitchSearch {
     }
 }
 
+/// What `for`-`in` loops have found out about shapes.
+final class JSEnumerationCache {
+    private struct Names {
+        var shape: JSShape?
+        var names: [JSString] = []
+    }
+
+    /// The names of the last shapes, each at the place that its identity chooses.
+    private var names = [Names](repeating: Names(), count: 16)
+    /// Identities of shapes without an enumerable name.
+    private var quiet: [UInt32] = Array(repeating: 0, count: 4)
+    private var nextQuiet = 0
+
+    /// The names of a shape without symbols that never changes.
+    fileprivate func names(of shape: JSShape) -> [JSString] {
+        let place = Int(shape.id & 15)
+        if names[place].shape === shape { return names[place].names }
+        var list: [JSString] = []
+        list.reserveCapacity(Int(shape.count))
+        shape.forEachProperty { key, _ in
+            if case .string(let name) = key { list.append(name) }
+        }
+        if shape.id != 0 { names[place] = Names(shape: shape, names: list) }
+        return list
+    }
+
+    /// Whether the object has no enumerable name.
+    fileprivate func hasNoEnumerableName(_ object: JSObject) -> Bool {
+        if object.shapeID != 0, quiet.contains(object.shapeID) { return true }
+        var hasEnumerable = false
+        object.shape.forEachProperty { key, property in
+            if case .string = key, property.attributes.contains(.enumerable) { hasEnumerable = true }
+        }
+        if !hasEnumerable, let id = object.observedShapeID(absence: true) {
+            quiet[nextQuiet] = id
+            nextQuiet = (nextQuiet + 1) & 3
+        }
+        return !hasEnumerable
+    }
+
+    /// The object that stood for a loop which has ended, for the next loop.
+    var spare: JSObject?
+
+    /// Lets go of the shapes and the object.
+    func release() {
+        names = [Names](repeating: Names(), count: 16)
+        spare = nil
+    }
+}
+
 /// A for-in loop enumerates one prototype at a time. Snapshot each holder's keys
 /// when it is reached, then check existence and enumerability at each step.
+///
+/// Most loops run over an object whose properties are all plain data and whose prototypes have no
+/// enumerable name. Those take no lookup for a key while the object keeps its shape, and none for the
+/// names of a prototype.
 final class JSPropertyEnumeration: JSReferenceHolder {
     private var holder: JSObject?
-    private var keys: ArraySlice<JSString> = []
-    private var visited: Set<JSString> = []
+    private var keys: [JSString] = []
+    /// The index of the next key.
+    private var index = 0
+    /// The shape that the first holder had when its keys were listed, if each of them is an enumerable
+    /// property for as long as the holder has that shape.
+    private var plainShape: JSShape?
+    /// All keys of the first holder, and how many of them the loop reached while it had that shape.
+    private var plainKeys: [JSString] = []
+    private var plainCount = 0
+    /// The other keys of earlier holders that were properties when the loop reached them. They hide the
+    /// same names of the holders that follow.
+    private var seen: [JSString] = []
+    /// The same as a set, once a search through many of them was needed.
+    private var seenIndex: Set<JSString>?
+    private var isFirst = true
 
     init(_ subject: JSValue, using interpreter: JSInterpreter) throws {
+        try start(subject, using: interpreter)
+    }
+
+    /// Begins to enumerate a value. Nothing is left of an earlier one that has come to its end.
+    func start(_ subject: JSValue, using interpreter: JSInterpreter) throws {
         guard !JSInterpreter.isNullish(subject) else { return }
-        holder = try interpreter.toObject(subject)
-        if let holder { keys = try interpreter.ownStringKeys(holder)[...] }
+        let object = try interpreter.toObject(subject)
+        holder = object
+        try list(object, using: interpreter)
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(holder) }
 
+    /// Forgets the value that has come to its end.
+    private func finish() {
+        keys = []
+        plainKeys = []
+        plainCount = 0
+        if !seen.isEmpty { seen = [] }
+        seenIndex = nil
+        isFirst = true
+    }
+
+    /// Lists the keys of a holder that the loop has reached.
+    private func list(_ object: JSObject, using interpreter: JSInterpreter) throws {
+        index = 0
+        let shape = object.shape
+        guard object.storesAllNames else {
+            keys = try interpreter.ownStringKeys(object)
+            return
+        }
+        if isFirst {
+            let flags = shape.flags
+            guard flags.contains(.allPlain), !flags.contains(.dictionary), !flags.contains(.mayHoldIndexKeys)
+            else {
+                keys = object.ownStringKeys()
+                return
+            }
+            keys = interpreter.enumerationCache.names(of: shape)
+            plainKeys = keys
+            plainShape = shape
+            return
+        }
+        guard interpreter.enumerationCache.hasNoEnumerableName(object) else {
+            keys = object.ownStringKeys()
+            return
+        }
+        // None of the names is visited. They only matter if there is a holder behind this one.
+        keys = []
+        guard object.prototypeRef != nil else { return }
+        shape.forEachProperty { key, _ in
+            if case .string(let name) = key { note(name) }
+        }
+    }
+
+    private func note(_ key: JSString) {
+        seen.append(key)
+        seenIndex?.insert(key)
+    }
+
+    private func hasSeen(_ key: JSString) -> Bool {
+        if plainKeys[..<plainCount].contains(key) { return true }
+        if seenIndex == nil, seen.count > 16 { seenIndex = Set(seen) }
+        return seenIndex?.contains(key) ?? seen.contains(key)
+    }
+
     func next(using interpreter: JSInterpreter) throws -> JSValue? {
         while let current = holder {
-            while let key = keys.popFirst() {
+            while index < keys.count {
+                let key = keys[index]
+                index += 1
                 try interpreter.step()
-                guard let property = try interpreter.getOwnProperty(current, .string(key)),
-                    visited.insert(key).inserted, property.enumerable
-                else { continue }
-                return .string(key)
+                if let plainShape {
+                    if current.shape === plainShape {
+                        plainCount += 1
+                        return .string(key)
+                    }
+                    self.plainShape = nil
+                }
+                guard let property = try interpreter.getOwnProperty(current, .string(key)) else { continue }
+                if isFirst {
+                    note(key)
+                    if property.enumerable { return .string(key) }
+                } else if !property.enumerable {
+                    note(key)
+                } else if !hasSeen(key) {
+                    note(key)
+                    return .string(key)
+                }
             }
             holder = try interpreter.getPrototypeOf(current)
-            if let holder { keys = try interpreter.ownStringKeys(holder)[...] }
+            isFirst = false
+            plainShape = nil
+            if let holder { try list(holder, using: interpreter) }
         }
+        finish()
         return nil
+    }
+}
+
+extension JSObject {
+    /// Whether the string keys of the object are the names in its shape: it has no elements, no
+    /// characters and no `length` of an array, and neither the host nor a proxy answers for it.
+    fileprivate var storesAllNames: Bool {
+        !isProxy && hostProperties == nil && elements.length == 0 && kind != .string && kind != .typedArray
+            && kind != .array && !shape.flags.contains(.hasLazy)
     }
 }
 
@@ -112,8 +265,10 @@ struct JSIterationBinding {
         guard case .lexical = mode else { return parent }
         let scope = interpreter.makeScope(parent: parent)
         interpreter.setStaticLayout(scope, layout)
-        for name in names {
-            scope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false, lexical: true)
+        layout.declareNames(in: scope) {
+            for name in names {
+                scope.bindings[name] = JSScope.Binding(value: .undefined, initialized: false, lexical: true)
+            }
         }
         return scope
     }
@@ -285,7 +440,7 @@ extension JSInterpreter {
         case .labeled(let label, let body):
             let completion = try execute(body, in: scope, labels: labels + [label])
             if case .breakTo(let target, let value) = completion, target == label {
-                return .normal(value ?? .undefined)
+                return .normal(value)
             }
             return completion
         case .with(let object, let body):
@@ -351,23 +506,50 @@ extension JSInterpreter {
         guard !declarations.isEmpty else { return scope }
         let inner = makeScope(parent: scope)
         setStaticLayout(inner, declarations.layout)
-        instantiate(declarations, in: inner)
+        declarations.layout.declareNames(in: inner) { instantiate(declarations, in: inner) }
         return inner
     }
 
     private func blockScope(_ block: JSBlockNode, parent scope: JSScope) throws -> JSScope {
         let inner = lexicalScope(block.declarations, in: scope)
         for node in block.declarations.functions where node.hoistsToVarScope {
-            // Annex B.3.3: the function also becomes the value of the enclosing `var`.
-            guard let name = node.name, let value = inner.bindings[name]?.value else { continue }
-            let variables = varScope(of: scope)
-            if let object = variables.object {
-                _ = try set(object, name, value, receiver: .object(object))
-            } else {
-                variables.declare(name, value)
-            }
+            try hoist(node, from: inner, parent: scope)
         }
         return inner
+    }
+
+    /// Annex B.3.3: a function of a block also becomes the value of the enclosing `var`.
+    private func hoist(_ node: JSFunctionNode, from inner: JSScope, parent scope: JSScope) throws {
+        guard let name = node.name, let value = inner.bindings[name]?.value else { return }
+        let variables = varScope(of: scope)
+        if let object = variables.object {
+            _ = try set(object, name, value, receiver: .object(object))
+        } else {
+            variables.declare(name, value)
+        }
+    }
+
+    /// Runs the statements of a clause of a `switch` in which a function declares a variable too. The
+    /// variable gets the function when its declaration is reached.
+    private func executeHoisting(_ statements: [JSStatement], in inner: JSScope, parent scope: JSScope) throws
+        -> JSCompletion
+    {
+        var value: JSValue?
+        for statement in statements {
+            var declaration = statement
+            while case .located(_, let body) = declaration { declaration = body }
+            if case .function(let node) = declaration, node.hoistsToVarScope {
+                try hoist(node, from: inner, parent: scope)
+                continue
+            }
+            switch try execute(statement, in: inner) {
+            case .normal(let result): value = result ?? value
+            case .breakTo(let label, let result): return .breakTo(label, result ?? value)
+            case .continueTo(let label, let result): return .continueTo(label, result ?? value)
+            case .returned(let result): return .returned(result)
+            }
+        }
+        return .normal(value)
     }
 
     @inline(__always)
@@ -496,8 +678,7 @@ extension JSInterpreter {
                     case .target(.identifier(let identifier)) = properties[index].element.pattern
                 else { preconditionFailure() }
                 let packed = name.packedASCII
-                let site = UnsafeRawPointer(Unmanaged.passUnretained(identifier).toOpaque())
-                var propertyValue = try getNamed(value, name, packed: packed, site: site)
+                var propertyValue = try getNamed(value, name, packed: packed)
                 if isLexical {
                     scope.bindLexical(
                         packed: identifier.packed,
@@ -546,16 +727,18 @@ extension JSInterpreter {
     func pristineArray(_ value: JSValue, reading count: Int) -> JSObject? {
         guard case .object(let array) = value,
             array.kind == .array,
-            array.proxy == nil,
+            !array.isProxy,
             array.prototype === arrayPrototype,
-            array.symbolStorage.isEmpty,
+            !array.hasStoredSymbols,
             let arrayValues,
-            let initialArrayIteratorNext,
-            case .data(.object(let iteratorMethod))? = arrayPrototype.symbolStorage[symbols.iterator]?.slot,
+            case .object(let iteratorMethod)? = data(
+                of: arrayPrototype,
+                .symbol(symbols.iterator),
+                &executionState.pointee.arrayIterator
+            ),
             iteratorMethod === arrayValues,
-            case .data(.object(let nextMethod))? = arrayIteratorPrototypeObject.ownProperty("next")?.slot,
-            nextMethod === initialArrayIteratorNext,
-            count <= array.elements.count || array.elements.count == array.arrayLength
+            originalArrayIteratorNext != nil,
+            count <= array.elements.count || array.elements.isComplete
         else { return nil }
         return array
     }
@@ -574,20 +757,20 @@ extension JSInterpreter {
         let ownsLoopScope = !perIteration.isEmpty
         if ownsLoopScope {
             loopScope = makeScope(parent: scope)
-            if let first = perIteration.first {
-                setStaticLayout(loopScope, first.layout)
-            }
-            for index in 0..<perIteration.count {
-                let lexical = perIteration[index]
-                loopScope.setBinding(
-                    named: lexical.name,
-                    JSScope.Binding(
-                        value: .undefined,
-                        initialized: false,
-                        mutable: !lexical.isConstant,
-                        lexical: true
+            let layout = perIteration[0].layout
+            setStaticLayout(loopScope, layout)
+            layout.declareNames(in: loopScope) {
+                for lexical in perIteration {
+                    loopScope.setBinding(
+                        named: lexical.name,
+                        JSScope.Binding(
+                            value: .undefined,
+                            initialized: false,
+                            mutable: !lexical.isConstant,
+                            lexical: true
+                        )
                     )
-                )
+                }
             }
         }
         defer {
@@ -686,14 +869,10 @@ extension JSInterpreter {
         var value: JSValue = .undefined
         while true {
             guard bindingEpoch == epoch,
-                let current = holder.withCachedBinding(
+                case .number(let current)? = holder.cachedBindingValue(
                     slot: counterSlot,
-                    identifier: loopId,
-                    {
-                        if case .number(let number) = $0.pointee.value { return number }
-                        return Double?.none
-                    }
-                ) ?? nil
+                    identifier: loopId
+                )
             else {
                 return try continueForLoop(
                     value: value,
@@ -899,8 +1078,13 @@ extension JSInterpreter {
         }
         guard let start else { return .normal(.undefined) }
         var value: JSValue = .undefined
+        let hoists = declarations.functions.contains(where: \.hoistsToVarScope)
         for clause in cases[start...] {
-            switch try executeStatements(clause.body, in: inner) {
+            let completion =
+                hoists
+                ? try executeHoisting(clause.body, in: inner, parent: scope)
+                : try executeStatements(clause.body, in: inner)
+            switch completion {
             case .normal(let result): value = result ?? value
             case .breakTo(let label, let result):
                 return label == nil ? .normal(result ?? value) : .breakTo(label, result ?? value)
@@ -916,24 +1100,16 @@ extension JSInterpreter {
     private func withCachedIdentifierValue<T>(
         _ identifier: JSIdentifier,
         in scope: JSScope,
-        _ body: (UnsafePointer<JSScope.Binding>) -> T
+        _ body: (UnsafeMutablePointer<JSScope.Binding>) -> T
     ) -> T? {
         if scope.objectRaw == nil, !scope.hasWith, identifier.packed != nil,
             identifier.cachedScopeRaw == Unmanaged.passUnretained(scope).toOpaque()
         {
-            return scope.withCachedBinding(
-                slot: identifier.cachedSlot,
-                identifier: identifier,
-                body
-            )
+            return scope.cachedBinding(slot: identifier.cachedSlot, identifier: identifier).map(body)
         }
         if let resolved = fastCachedStaticResolution(identifier, in: scope), resolved.slot >= 0 {
             let target = Unmanaged<JSScope>.fromOpaque(resolved.raw).takeUnretainedValue()
-            return target.withCachedBinding(
-                slot: resolved.slot,
-                identifier: identifier,
-                body
-            )
+            return target.cachedBinding(slot: resolved.slot, identifier: identifier).map(body)
         }
         return nil
     }
@@ -1147,7 +1323,7 @@ extension JSInterpreter {
             })
         {
             let object = makeObject()
-            object.storage.reserveCapacity(properties.count)
+            object.reserveSlots(properties.count)
             for property in properties {
                 guard case .fixed(let name) = property.key else { preconditionFailure() }
                 let value = try evaluate(property.value, in: scope)
@@ -1167,7 +1343,7 @@ extension JSInterpreter {
             }
         }
         let array = makeArray()
-        array.elements.reserveCapacity(elements.count)
+        array.reserveElements(elements.count)
         var dense = true
         for element in elements {
             guard let element else {
@@ -1177,8 +1353,7 @@ extension JSInterpreter {
             }
             let value = try evaluate(element, in: scope)
             if dense {
-                array.elements.append(value)
-                array.arrayLength += 1
+                array.appendElement(value)
             } else {
                 array.defineOwn(String(array.arrayLength), JSProperty(slot: .data(value)))
             }
@@ -1197,7 +1372,7 @@ extension JSInterpreter {
             let reference = try superReference(key, in: scope)
             return try getSuper(reference, try toPropertyKey(reference.key))
         case .superCall(let arguments): return try callSuper(arguments, in: scope)
-        case .newTarget: return functionScope(of: scope)?.newTarget.map(JSValue.object) ?? .undefined
+        case .newTarget: return newTarget(in: scope)
         case .regExp(let pattern): return .object(makeRegExp(pattern))
         default: preconditionFailure("expression classification changed")
         }
@@ -1212,7 +1387,8 @@ extension JSInterpreter {
             if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
             return try privateGet(base, try privateName(name, in: scope))
         case .privateIn(let name, let object):
-            return try hasPrivate(name, in: evaluate(object, in: scope), scope: scope)
+            let value = try evaluate(object, in: scope)
+            return try hasPrivate(privateName(name, in: scope), in: value)
         default: preconditionFailure("expression classification changed")
         }
     }
@@ -1229,7 +1405,7 @@ extension JSInterpreter {
     }
 
     func appendSubstitution(_ value: JSValue, suffix: JSString, to result: inout JSString) throws {
-        result = result + (try toJSString(value)) + suffix
+        result = result.appending(try toJSString(value), suffix)
         guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
             throw JSError.range("invalid string length")
         }
@@ -1250,8 +1426,7 @@ extension JSInterpreter {
 
     func dynamicImport(
         _ specifier: JSValue,
-        options: JSValue?,
-        in scope: JSScope
+        options: JSValue?
     ) throws -> JSValue {
         let capability = newPromiseCapability()
         do {
@@ -1265,7 +1440,7 @@ extension JSInterpreter {
             try resolvePromise(
                 capability.promise,
                 with: handler(
-                    JSDynamicImportRequest(specifier: requested, referrer: dynamicImportReferrer(in: scope))
+                    JSDynamicImportRequest(specifier: requested, referrer: activeReferrer ?? .script(nil))
                 )
             )
         } catch {
@@ -1286,7 +1461,7 @@ extension JSInterpreter {
                     guard case .object(let baseObject) = pointer.pointee.value,
                         let index = self.numericElementIndexBorrowed(key, in: scope)
                     else { return nil }
-                    if baseObject.kind == .array, baseObject.proxy == nil,
+                    if baseObject.kind == .array, !baseObject.isProxy,
                         index < baseObject.elements.count
                     {
                         return baseObject.elements[index]
@@ -1305,8 +1480,7 @@ extension JSInterpreter {
             }
             let base = try evaluate(object, in: scope)
             if case .literal(.string(let name)) = key, !JSInterpreter.isNullish(base) {
-                let site = packed.flatMap { memberSite(for: object, packed: $0) }
-                return try getNamed(base, name, packed: packed, site: site)
+                return try getNamed(base, name, packed: packed)
             }
             let keyValue = try evaluate(key, in: scope)
             if let value = try fastGetElement(base, keyValue) { return value }
@@ -1337,14 +1511,13 @@ extension JSInterpreter {
         {
             let borrowed: JSObject?? = withCachedIdentifierValue(identifier, in: scope) {
                 pointer -> JSObject? in
-                guard case .object(let baseObject) = pointer.pointee.value, baseObject.proxy == nil,
+                guard case .object(let baseObject) = pointer.pointee.value, !baseObject.isProxy,
                     baseObject.kind == .array,
                     let index = self.numericElementIndexBorrowed(keyExpr, in: scope),
                     index < baseObject.elements.count,
                     case .object(let fnObj) = baseObject.elements[index],
-                    let nodeRaw = fnObj.userNodeRaw
+                    let node = fnObj.scriptFunction?.node.takeUnretainedValue()
                 else { return nil }
-                let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw).takeUnretainedValue()
                 guard node.isDirectCallable, node.isReceiverIndependent else { return nil }
                 return fnObj
             }
@@ -1365,22 +1538,15 @@ extension JSInterpreter {
         let arguments = operands.expressions
         if operands.canPassDirectly,
             case .object(let object) = function,
-            let nodeRaw = object.userNodeRaw, let closureRaw = object.userClosureRaw
+            let target = object.scriptFunction
         {
-            let node = Unmanaged<JSFunctionNode>.fromOpaque(nodeRaw).takeUnretainedValue()
+            let node = target.node.takeUnretainedValue()
             if node.isDirectCallable, !(object === evalFunction && isEvalCallee(callee)) {
-                let closure = Unmanaged<JSScope>.fromOpaque(closureRaw).takeUnretainedValue()
-                if !closure.hasWith, let code = compiledCode(for: node) {
-                    return try callCompiled(
-                        code,
-                        node: node,
-                        closure: closure,
-                        function: object,
-                        this: receiver,
-                        arguments,
-                        in: scope
-                    )
+                let closure = target.closure.takeUnretainedValue()
+                if !closure.hasWith, let code = try compiledCode(for: node) {
+                    return try callCompiled(code, function: object, this: receiver, arguments, in: scope)
                 }
+                try requireTree(of: node)
                 let calleeScope = try prepareDirectCallScope(
                     arguments,
                     node: node,
@@ -1399,33 +1565,21 @@ extension JSInterpreter {
         return try invoke(callee, function: function, this: receiver, arguments: values, in: scope)
     }
 
-    /// Evaluates arguments into the registers of the compiled function they are for.
+    /// Evaluates arguments into the registers of the function they are for.
     @inline(never)
     private func callCompiled(
-        _ code: JSCompiledFunction,
-        node: JSFunctionNode,
-        closure: JSScope,
+        _ code: JSBytecode,
         function: JSObject,
         this: JSValue,
         _ arguments: [JSExpression],
         in scope: JSScope
     ) throws -> JSValue {
-        let registers = executionState.pointee.registerStack.reserve(code.registerCount)
-        defer { executionState.pointee.registerStack.release(registers, count: code.registerCount) }
-        for index in 0..<arguments.count {
-            let value = try evaluate(arguments[index], in: scope)
-            if index < code.parameterCount { registers[index] = value }
+        try run(code, function, count: arguments.count) { registers in
+            for index in 0..<arguments.count {
+                (registers + index).initialize(to: try evaluate(arguments[index], in: scope))
+            }
+            return this
         }
-        return try enter(
-            code,
-            node: node,
-            registers: registers,
-            closure: closure,
-            function: function,
-            this: this,
-            arguments: nil,
-            newTarget: nil
-        )
     }
 
     /// Evaluates up to 4 direct arguments in its own frame so the argument locals
@@ -1481,8 +1635,7 @@ extension JSInterpreter {
         case .dynamicImport(let specifier, let options):
             return try dynamicImport(
                 try evaluate(specifier, in: scope),
-                options: try options.map { try evaluate($0, in: scope) },
-                in: scope
+                options: try options.map { try evaluate($0, in: scope) }
             )
         default: preconditionFailure("expression classification changed")
         }
@@ -1544,7 +1697,7 @@ extension JSInterpreter {
         }
         // A resolved intrinsic already carries its entry point. Direct eval
         // above and the proxy, bound and user call paths stay distinct.
-        if case .object(let object) = function, case .builtin(let body, _, _) = object.callable {
+        if case .object(let object) = function, let body = object.builtinBody {
             try checkStack()
             return try body(self, receiver, values, nil)
         }
@@ -1555,18 +1708,14 @@ extension JSInterpreter {
     }
 
     /// `GetTemplateObject`: the frozen strings array of a tagged template, created once per site.
-    private func templateObject(for site: JSTemplateSite) -> JSObject {
+    func templateObject(for site: JSTemplateSite) -> JSObject {
         if let object = site.object { return object }
         let strings = makeArray(site.cooked.map { $0.map(JSValue.string) ?? .undefined })
         let raw = makeArray(site.raw.map(JSValue.string))
         for array in [raw, strings] {
             array.sparsify(from: 0)
-            for key in array.storage.keys {
-                array.storage[key]?.writable = false
-                array.storage[key]?.configurable = false
-            }
+            array.restrictStored(.freeze)
             array.lengthWritable = false
-            array.extensible = false
         }
         strings.defineOwn("raw", .constant(.object(raw)))
         site.object = strings
@@ -1594,7 +1743,8 @@ extension JSInterpreter {
     /// Converts a member key after checking that the base can have properties.
     func propertyKey(_ key: JSValue, of base: JSValue) throws -> JSPropertyKey {
         if JSInterpreter.isNullish(base) {
-            let name = (try? toPropertyKey(key))?.description ?? "?"
+            // The key of an object is not converted, which could run a function of a script.
+            let name = if case .object = key { "?" } else { (try? toPropertyKey(key))?.description ?? "?" }
             throw JSError.type("cannot read property '\(name)' of \(base.description)")
         }
         return try toPropertyKey(key)
@@ -1607,8 +1757,7 @@ extension JSInterpreter {
             try step()
             let base = try evaluate(object, in: scope)
             if case .literal(.string(let name)) = key, !JSInterpreter.isNullish(base) {
-                let site = packed.flatMap { memberSite(for: object, packed: $0) }
-                return (try getNamed(base, name, packed: packed, site: site), base)
+                return (try getNamed(base, name, packed: packed), base)
             }
             let keyValue = try evaluate(key, in: scope)
             if let value = try fastGetElement(base, keyValue) { return (value, base) }
@@ -1707,22 +1856,34 @@ extension JSInterpreter {
             let base = try evaluate(object, in: scope)
             let keyValue = try evaluate(key, in: scope)
             return try deleteMember(base, keyValue)
+        case .optionalChain(let chain):
+            // Without an object there is nothing to delete, which counts as done.
+            do { return try evaluateDelete(chain, in: scope) } catch is JSOptionalChainExit { return true }
+        case .optionalMember(let object, let key):
+            let base = try evaluate(object, in: scope)
+            if JSInterpreter.isNullish(base) { throw JSOptionalChainExit() }
+            return try deleteMember(base, try evaluate(key, in: scope))
         case .superMember(let key):
             _ = try thisValue(in: scope)
             _ = try evaluate(key, in: scope)
             throw JSError.reference("a 'super' property cannot be deleted")
         case .identifier(let identifier):
-            guard let holder = try lookup(identifier, in: scope) else { return true }
-            guard let object = holder.object else {
-                guard holder.bindings[identifier.name]?.deletable == true else { return false }
-                holder.bindings[identifier.name] = nil
-                return true
-            }
-            return try deleteProperty(object, identifier.name)
+            return try deleteIdentifier(identifier, in: scope)
         default:
             _ = try evaluate(operand, in: scope)
             return true
         }
+    }
+
+    /// `delete name`. Returns false for a name that a declaration has made.
+    func deleteIdentifier(_ identifier: JSIdentifier, in scope: JSScope) throws -> Bool {
+        guard let holder = try lookup(identifier, in: scope) else { return true }
+        guard let object = holder.object else {
+            guard holder.bindings[identifier.name]?.flags.contains(.deletable) == true else { return false }
+            holder.bindings[identifier.name] = nil
+            return true
+        }
+        return try deleteProperty(object, identifier.name)
     }
 
     func assignmentReference(_ target: JSExpression, in scope: JSScope) throws -> JSReference {
@@ -1837,10 +1998,9 @@ extension JSInterpreter {
                             let index = self.numericElementIndexBorrowed(keyExpression, in: scope),
                             let value = self.evaluatePureValue(expression, in: scope)
                         else { return nil }
-                        if baseObject.kind == .array, baseObject.proxy == nil,
-                            index < baseObject.elements.count
+                        if baseObject.kind == .array, !baseObject.isProxy,
+                            baseObject.replaceElement(at: index, with: value)
                         {
-                            baseObject.elements[index] = value
                             return value
                         }
                         if baseObject.kind == .typedArray, let view = baseObject.typedArray,
@@ -1875,7 +2035,7 @@ extension JSInterpreter {
                 let keyValue = try evaluate(keyExpression, in: scope)
                 let value = try evaluate(expression, in: scope)
                 if try fastPutElement(base, keyValue, value) != nil { return value }
-                try put(base, try propertyKey(keyValue, of: base), value)
+                try put(base, try propertyKey(keyValue, of: base), value, origin: .data)
                 return value
             }
         } else {
@@ -1899,8 +2059,7 @@ extension JSInterpreter {
                 let base = try evaluate(objectExpression, in: scope)
                 if case .literal(.string(let name)) = keyExpression, !JSInterpreter.isNullish(base) {
                     try step()
-                    let site = packed.flatMap { memberSite(for: objectExpression, packed: $0) }
-                    let existing = try getNamed(base, name, packed: packed, site: site)
+                    let existing = try getNamed(base, name, packed: packed)
                     guard
                         let value = try combineAssignment(
                             operation,
@@ -1934,9 +2093,9 @@ extension JSInterpreter {
                     )
                 else { return existing }
                 if let resolvedKey {
-                    try put(base, resolvedKey, value)
+                    try put(base, resolvedKey, value, origin: .data)
                 } else if try fastPutElement(base, keyValue, value) == nil {
-                    try put(base, try propertyKey(keyValue, of: base), value)
+                    try put(base, try propertyKey(keyValue, of: base), value, origin: .data)
                 }
                 return value
             }
@@ -2020,7 +2179,7 @@ extension JSInterpreter {
                 }
                 return try update(old) { newValue in
                     if try fastPutElement(base, keyValue, newValue) == nil {
-                        try put(base, try propertyKey(keyValue, of: base), newValue)
+                        try put(base, try propertyKey(keyValue, of: base), newValue, origin: .data)
                     }
                 }
             }

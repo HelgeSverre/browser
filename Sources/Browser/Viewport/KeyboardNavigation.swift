@@ -68,9 +68,4 @@ enum KeyboardNavigation {
         default: return nil
         }
     }
-
-    /// CSSOM View nearest-edge alignment leaves a target spanning the viewport in place.
-    static func revealOffset(for target: FocusTarget, in viewport: CGRect) -> Double {
-        target.bounds.verticalRevealOffset(in: viewport)
-    }
 }

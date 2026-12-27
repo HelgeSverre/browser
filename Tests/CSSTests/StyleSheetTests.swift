@@ -1,4 +1,6 @@
+import CoreGraphics
 import DOM
+import Foundation
 import Testing
 
 @testable import CSS
@@ -197,6 +199,114 @@ struct StyleSheetTests {
         #expect(!StyleSheet.supports("box-decoration-break: none"))
     }
 
+    @Test(arguments: [
+        ("overflow-wrap", "ANYWHERE", "anywhere"), ("overflow-wrap", "break-all", ""),
+        ("word-wrap", "break-word", "break-word"), ("word-break", "Keep-All", "keep-all"),
+        ("word-break", "anywhere", ""), ("line-break", "loose", "loose"), ("line-break", "none", ""),
+        ("hyphens", "none", "none"), ("hyphens", "normal", ""), ("hyphenate-character", "AUTO", "auto"),
+        ("hyphenate-character", "'='", "\"=\""), ("hyphenate-character", "=", ""),
+        ("hyphenate-character", "'a' 'b'", ""),
+        ("hyphenate-limit-chars", "AUTO", "auto"),
+        ("hyphenate-limit-chars", "6", "6"),
+        ("hyphenate-limit-chars", "6 3", "6 3"),
+        ("hyphenate-limit-chars", "6 3 4", "6 3 4"),
+        ("hyphenate-limit-chars", "6 3 3", "6 3"),
+        ("hyphenate-limit-chars", "6 auto", "6"),
+        ("hyphenate-limit-chars", "auto auto", "auto"),
+        ("hyphenate-limit-chars", "auto 3 4", "auto 3 4"),
+        ("hyphenate-limit-chars", "auto 3 auto", "auto 3 auto"),
+        ("hyphenate-limit-chars", "+6 +3", "6 3"),
+        ("hyphenate-limit-chars", "0", ""),
+        ("hyphenate-limit-chars", "-2", ""),
+        ("hyphenate-limit-chars", "6 0", ""),
+        ("hyphenate-limit-chars", "6.5", ""),
+        ("hyphenate-limit-chars", "6 3 4 5", ""),
+        ("hyphenate-limit-chars", "none", ""),
+        ("text-align", "Justify", "justify"), ("text-align", "middle", ""),
+        ("text-align", "match-parent", "left"), ("text-align", "-webkit-center", "-webkit-center"),
+        ("text-align-last", "AUTO", "auto"), ("text-align-last", "match-parent", ""),
+        ("text-justify", "inter-word", "inter-word"), ("text-justify", "justify", ""),
+        ("text-justify", "Distribute", "inter-character"),
+        ("text-transform", "Capitalize", "capitalize"), ("text-transform", "title-case", ""),
+        ("text-indent", "0", "0px"), ("text-indent", "-3EM", "-3em"), ("text-indent", "hanging", ""),
+        ("text-indent", "Each-Line 5% hanging", "5% hanging each-line"),
+        ("text-indent", "hanging 1px hanging", ""), ("text-indent", "calc(1px + 5%)", "calc(1px + 5%)"),
+    ])
+    func linePropertiesInheritValidValues(property: String, value: String, expected: String) {
+        let sheet = StyleSheet("p { \(property): \(value) }", viewportWidth: 100)
+        let parent = Node(tag: "p")
+        let child = Node(tag: "span")
+        let style = sheet.style(for: child, inheriting: sheet.style(for: parent))
+        #expect(style[property == "word-wrap" ? "overflow-wrap" : property] ?? "" == expected)
+        #expect(StyleSheet.supports("\(property): \(value)") == !expected.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("-webkit-line-clamp", "3", "3"), ("-webkit-line-clamp", "NONE", "none"),
+        ("-webkit-line-clamp", "0", nil), ("-webkit-line-clamp", "1.5", nil),
+        ("-webkit-box-orient", "Vertical", "vertical"), ("-webkit-box-orient", "column", nil),
+        ("-webkit-box-pack", "justify", "justify"), ("-webkit-box-pack", "stretch", nil),
+        ("-webkit-box-align", "baseline", "baseline"), ("-webkit-box-align", "flex-end", nil),
+        ("-webkit-box-flex", "1.5", "1.5"), ("-webkit-box-flex", "-1", nil),
+        ("-webkit-box-ordinal-group", "2", "2"), ("-webkit-box-ordinal-group", "0", nil),
+    ])
+    func legacyBoxPropertiesAcceptValidValues(property: String, value: String, expected: String?) {
+        let style = StyleSheet("p { \(property): \(value) }", viewportWidth: 100).style(for: Node(tag: "p"))
+        #expect(style[property] == expected)
+        #expect(StyleSheet.supports("\(property): \(value)") == (expected != nil))
+    }
+
+    /// One em is 20px, and one percent of the viewport is 2px.
+    @Test(arguments: [
+        ("text-indent", "2em", "40px"), ("text-indent", "calc(1em + 4px) hanging", "24px hanging"),
+        ("text-indent", "max(1em, 2vw)", "20px"), ("text-indent", "10%", "10%"),
+        ("text-indent", "calc(1.5em + 10%) each-line", "calc(30px + 10%) each-line"),
+        ("text-indent", "min(1e1vw, 5%)", "min(20px, 5%)"), ("text-indent", "5cqw", "5cqw"),
+        ("border-spacing", "2em", "40px"), ("border-spacing", "3px calc(1em + 1vw)", "3px 22px"),
+    ])
+    func inheritedLengthsAreAbsolute(property: String, value: String, expected: String) {
+        var style: ComputedStyle = ["font-size": "20px", property: value]
+        absolutizeInheritedLengths(
+            in: &style,
+            parentFontSize: "10px",
+            rootFontSize: "10px",
+            viewport: CGSize(width: 200, height: 100)
+        )
+        #expect(style[property] == expected)
+    }
+
+    /// CSS Text Decoration 4 §2.6: the components come in any order, and an omitted one resets.
+    @Test(arguments: [
+        ("underline wavy red 2px", ["underline", "wavy", "red", "2px"]),
+        ("10% DOTTED Line-Through UNDERLINE", ["underline line-through", "dotted", nil, "10%"]),
+        ("rgb(1 2 3) from-font overline", ["overline", nil, "rgb(1 2 3)", "from-font"]),
+        ("none", ["none", nil, nil, nil]), ("dashed", ["none", "dashed", nil, nil]),
+        ("var(--line) double", ["overline", "double", nil, nil]),
+        ("initial", [nil, nil, nil, nil]),
+        // Invalid declarations leave the earlier one in place.
+        ("underline none", ["blink", "wavy", "blue", "9px"]),
+        ("underline underline", ["blink", "wavy", "blue", "9px"]),
+        ("underline solid dotted", ["blink", "wavy", "blue", "9px"]),
+        ("underline sample", ["blink", "wavy", "blue", "9px"]),
+    ])
+    func textDecorationExpandsIntoItsLonghands(value: String, expected: [String?]) {
+        let sheet = StyleSheet(
+            "p { --line: overline; text-decoration: blink wavy blue 9px; text-decoration: \(value) }",
+            viewportWidth: 100
+        )
+        let style = sheet.style(for: Node(tag: "p"))
+        #expect(["line", "style", "color", "thickness"].map { style["text-decoration-\($0)"] } == expected)
+        #expect(style["text-decoration"] == nil)
+        // Decorations propagate through boxes instead of inheriting.
+        #expect(sheet.style(for: Node(tag: "b"), inheriting: style)["text-decoration-line"] == nil)
+
+        let later = StyleSheet(
+            "p { text-decoration: underline; text-decoration-line: line-through }",
+            viewportWidth: 100
+        )
+        #expect(later.style(for: Node(tag: "p"))["text-decoration-line"] == "line-through")
+    }
+
     @Test func insetClipPathRejectsUnsupportedAndMalformedValues() {
         let sheet = StyleSheet(
             """
@@ -206,7 +316,7 @@ struct StyleSheetTests {
                 clip-path: inset(2 1px);
                 clip-path: inset(calc(2px + 1));
                 clip-path: inset(0) margin-box padding-box;
-                clip-path: circle(20px);
+                clip-path: circle(-20px);
             }
             """,
             viewportWidth: 80
@@ -230,6 +340,87 @@ struct StyleSheetTests {
         #expect(!StyleSheet.supports("clip-path: inset(0 round 1px 2px 3px 4px 5px)"))
         #expect(!StyleSheet.supports("clip-path: inset(0 round 4)"))
         #expect(!StyleSheet.supports("clip-path: inset(0 round 4px round 2px)"))
+    }
+
+    @Test(
+        "Basic shapes keep their specified form and compute to absolute lengths",
+        arguments: [
+            (
+                "CIRCLE(1em at right 10px top 5px)", "circle(1em at right 10px top 5px)",
+                "circle(10px at calc(100% - 10px) 5px)"
+            ),
+            ("circle(5px at top left) border-box", "circle(5px at left top)", "circle(5px at 0% 0%)"),
+            (
+                "margin-box ellipse(closest-side 20%)", "ellipse(closest-side 20%) margin-box",
+                "ellipse(closest-side 20%) margin-box"
+            ),
+            (
+                "polygon(evenodd,0 0,100% 0,50% 1em)", "polygon(evenodd, 0px 0px, 100% 0px, 50% 1em)",
+                "polygon(evenodd, 0px 0px, 100% 0px, 50% 10px)"
+            ),
+            (
+                "path(evenodd,'m1 1h9v9z')", "path(evenodd, \"m 1 1 h 9 v 9 Z\")",
+                "path(evenodd, \"M 1 1 H 10 V 10 Z\")"
+            ),
+            ("rect(1px 90% auto 1em)", "rect(1px 90% auto 1em)", "inset(1px 10% 0% 10px)"),
+            (
+                "xywh(1px 2px 50% 20px round 3px / 2px)", "xywh(1px 2px 50% 20px round 3px / 2px)",
+                "inset(2px calc(50% - 1px) calc(100% - 22px) 1px round 3px / 2px)"
+            ),
+            (
+                "shape(from 0 0,line to right 2em,vline to center,arc by 5px 5px of 3px 4px rotate 20deg cw large,close)",
+                "shape(from 0px 0px, line to right 2em, vline to center, "
+                    + "arc by 5px 5px of 3px 4px cw large rotate 20deg, close)",
+                "shape(from 0px 0px, line to 100% 20px, vline to 50%, "
+                    + "arc by 5px 5px of 3px 4px cw large rotate 20deg, close)"
+            ),
+            (
+                "shape(from 0 0, curve by 9px 9px with 1px 2px from start / 3px 4px from end)",
+                "shape(from 0px 0px, curve by 9px 9px with 1px 2px / 3px 4px from end)",
+                "shape(from 0px 0px, curve by 9px 9px with 1px 2px / 3px 4px from end)"
+            ),
+        ]
+    )
+    func basicShapes(source: String, specified: String, computed: String) {
+        let sheet = StyleSheet("div { font-size: 10px; clip-path: \(source) }", viewportWidth: 80)
+        let style = sheet.style(for: Node(tag: "div"))
+        #expect(CSSClipPath(source)?.text == specified)
+        let resolved = CSSResolvedStyle(
+            style: style,
+            viewport: CGSize(width: 80, height: 80),
+            rootFontSize: { 16 },
+            box: nil
+        )
+        #expect(resolved.value(for: "clip-path") == computed)
+    }
+
+    @Test(
+        "Invalid basic shapes and blend modes are not supported",
+        arguments: [
+            "clip-path: circle(closest-corner)", "clip-path: ellipse(1em)", "clip-path: polygon()",
+            "clip-path: polygon(0 0,)", "clip-path: polygon(0 0 0)", "clip-path: path('')",
+            "clip-path: path('M0 0x')", "clip-path: path('L1 1')", "clip-path: path()",
+            "clip-path: rect(1px 2px 3px)", "clip-path: xywh(1px 2px -3px 4px)",
+            "clip-path: shape(from 0 0)", "clip-path: shape(line to 0 0)",
+            "clip-path: shape(from 0 0, arc to 1px 1px of 5px small cw small)",
+            "clip-path: circle(5px) circle(5px)", "mix-blend-mode: dodge", "isolation: none",
+            "mask-image: 1px",
+        ]
+    )
+    func invalidCompositingValues(declaration: String) { #expect(!StyleSheet.supports(declaration)) }
+
+    @Test("The mask shorthand sets each layer")
+    func maskLayers() {
+        let style = StyleSheet(
+            "p { mask: linear-gradient(red, blue) 1px 2px / 3px no-repeat, none content-box }",
+            viewportWidth: 80
+        ).style(for: Node(tag: "p"))
+        #expect(style["mask-image"] == "linear-gradient(red, blue), none")
+        #expect(style["-webkit-mask-position-x"] == "1px, 0%")
+        #expect(style["-webkit-mask-position-y"] == "2px, 0%")
+        #expect(style["mask-size"] == "3px, auto")
+        #expect(style["mask-repeat"] == "no-repeat, repeat")
+        #expect(style["mask-clip"] == "border-box, content-box")
     }
 
     @Test func filterSupportsBlurAndDropShadowAndRejectsInvalidSyntax() {
@@ -347,6 +538,34 @@ struct StyleSheetTests {
         #expect(style["text-wrap-mode"] == "wrap")
         #expect(style["white-space-collapse"] == "preserve")
         #expect(style["text-wrap-style"] == "pretty")
+        let resetColor = stylesheet.style(
+            for: Node(tag: "a", attributes: ["style": "color: initial"]),
+            inheriting: inherited
+        )
+        #expect(resetColor["color"] == "black")
+        #expect(
+            CSSResolvedStyle(
+                style: resetColor,
+                viewport: CGSize(width: 900, height: 600),
+                rootFontSize: { 16 },
+                box: nil
+            ).value(for: "color") == "rgb(0, 0, 0)"
+        )
+        let inheritedColor = stylesheet.style(
+            for: Node(tag: "a", attributes: ["style": "color: inherit"]),
+            inheriting: inherited
+        )
+        #expect(inheritedColor["color"] == "purple")
+        let unsetColor = stylesheet.style(
+            for: Node(tag: "a", attributes: ["style": "color: unset"]),
+            inheriting: inherited
+        )
+        #expect(unsetColor["color"] == "purple")
+        let substitutedInitial = stylesheet.style(
+            for: Node(tag: "a", attributes: ["style": "color: var(--absent, initial)"]),
+            inheriting: inherited
+        )
+        #expect(substitutedInitial["color"] == "black")
     }
 
     @Test func allResetsEligiblePropertiesAtItsCascadePosition() {
@@ -378,8 +597,10 @@ struct StyleSheetTests {
 
     @Test func inlineAllUsesParentValuesAndRejectsInvalidKeywords() {
         let sheet = StyleSheet("i { color: red !important; display: block }", viewportWidth: 320)
-        let parent = ["color": "purple", "display": "flex", "width": "12px", "letter-spacing": "2px"]
-        func style(_ value: String) -> [String: String] {
+        let parent: ComputedStyle = [
+            "color": "purple", "display": "flex", "width": "12px", "letter-spacing": "2px",
+        ]
+        func style(_ value: String) -> ComputedStyle {
             sheet.style(for: Node(tag: "i", attributes: ["style": "all: " + value]), inheriting: parent)
         }
         let inherited = style("inherit")
@@ -389,6 +610,8 @@ struct StyleSheetTests {
         let reset = style("initial !important; color: green !important")
         #expect(reset["color"] == "green")
         #expect(reset["letter-spacing"] == nil)
+        #expect(style("initial !important")["color"] == "black")
+        #expect(style("var(--absent, initial) !important")["color"] == "black")
         #expect(style("unset !important")["color"] == "purple")
         #expect(style("var(--absent, inherit)")["width"] == "12px")
         #expect(style("var(--absent, auto)")["display"] == nil)
@@ -407,7 +630,7 @@ struct StyleSheetTests {
             userAgent: "a { color: purple; padding: 4px }",
             viewportWidth: 320
         )
-        func style(_ inline: String) -> [String: String] {
+        func style(_ inline: String) -> ComputedStyle {
             sheet.style(for: Node(tag: "a", attributes: ["style": inline]))
         }
         #expect(style("")["color"] == "green")
@@ -429,7 +652,7 @@ struct StyleSheetTests {
             ("549.75", "100", "700"), ("550", "400", "900"), ("749.75", "400", "900"),
             ("750", "700", "900"), ("926.5", "700", "926.5"),
         ] {
-            let parent = ["font-weight": weight]
+            let parent: ComputedStyle = ["font-weight": weight]
             #expect(sheet.style(for: Node(tag: "i"), inheriting: parent)["font-weight"] == lighter)
             #expect(sheet.style(for: Node(tag: "span"), inheriting: parent)["font-weight"] == bolder)
         }
@@ -580,15 +803,46 @@ struct StyleSheetTests {
         let childStyle = sheet.style(for: child, inheriting: parentStyle)
         let invalidStyle = sheet.style(for: invalid, inheriting: parentStyle)
         #expect(parentStyle["width"] == "calc(1px + 4px)")
-        #expect(childStyle["box-shadow"] == "inset 0 0 0 calc(1px + 0px) red")
-        #expect(childStyle["color"] == "red")
+        #expect(childStyle["box-shadow"] == "inset 0 0 0 calc(1px + 0px) rgb(255, 0, 0)")
+        #expect(childStyle["color"] == "rgb(255, 0, 0)")
         #expect(childStyle["opacity"] == "100%")
         #expect(childStyle["left"] == "25%")
         #expect(childStyle["width"] == "auto")
         #expect(childStyle["--angle-out"] == "0deg")
         #expect(invalidStyle["width"] == "calc(2px + 0px)")
         #expect(invalidStyle["left"] == "25%")
-        #expect(invalidStyle["color"] == "red")
+        #expect(invalidStyle["color"] == "rgb(255, 0, 0)")
+    }
+
+    @Test("registered properties compute calculations and hand on the color of the declaring element")
+    func registeredCalculations() {
+        let sheet = StyleSheet(
+            """
+            @property --turn { syntax: "<angle>"; inherits: true; initial-value: calc(1turn / 4); }
+            @property --wait { syntax: "<time>"; inherits: true; initial-value: 0s; }
+            @property --count { syntax: "<integer>"; inherits: true; initial-value: 0; }
+            @property --share { syntax: "<percentage>+"; inherits: true; initial-value: 0%; }
+            @property --tone { syntax: "<color>"; inherits: true; initial-value: black; }
+            @property --raw { syntax: "*"; inherits: true; }
+            section { --wait: calc(1s * 2 + 500ms); --count: calc(5 / 2); --share: calc(5% * 2) 1%;
+                --ink: light-dark(red, lime); --tone: var(--ink); --raw: light-dark(red, lime);
+                rotate: var(--turn) }
+            div { color-scheme: dark; background-color: var(--tone); color: var(--raw) }
+            p { --wait: calc(1px * 2); --tone: light-dark(red, lime); color-scheme: dark }
+            """,
+            viewportWidth: 320
+        )
+        let section = sheet.style(for: Node(tag: "section"))
+        #expect(section["rotate"] == "90deg")
+        #expect(section["--wait"] == "2.5s")
+        #expect(section["--count"] == "3")
+        #expect(section["--share"] == "10% 1%")
+        let div = sheet.style(for: Node(tag: "div"), inheriting: section)
+        #expect(div["background-color"] == "rgb(255, 0, 0)")
+        #expect(div["color"] == "lime")
+        let p = sheet.style(for: Node(tag: "p"), inheriting: section)
+        #expect(p["--wait"] == "2.5s")
+        #expect(p["--tone"] == "rgb(0, 255, 0)")
     }
 
     @Test("invalid and initial-less registrations leave normal variables usable")
@@ -691,6 +945,105 @@ struct StyleSheetTests {
         #expect(!StyleSheet.supports("(display: grid) and (color: red) or (float: left)"))
     }
 
+    @Test("supports font-format(), font-tech(), and at-rule() evaluate honestly")
+    func supportsLevel5Functions() {
+        for format in ["truetype", "opentype", "collection", "woff", "woff2", "WOFF2", "/*c*/ woff2"] {
+            #expect(StyleSheet.supports("font-format(\(format))"), "\(format)")
+        }
+        for format in [
+            "embedded-opentype", "svg", "woff2-variations", "unknown", "'woff2'", "\"opentype\"",
+            "woff2, opentype", "woff2 extra", "wo/*c*/ff2", "",
+        ] {
+            #expect(!StyleSheet.supports("font-format(\(format))"), "\(format)")
+        }
+
+        for tech in [
+            "features-opentype", "features-aat", "variations", "color-colrv0", "color-COLRv0",
+            "color-sbix", "color-svg",
+        ] {
+            #expect(StyleSheet.supports("font-tech(\(tech))"), "\(tech)")
+        }
+        for tech in [
+            "color-colrv1", "features-graphite", "palettes", "incremental", "unknown",
+            "'variations'", "variations, features-opentype", "",
+        ] {
+            #expect(!StyleSheet.supports("font-tech(\(tech))"), "\(tech)")
+        }
+
+        for rule in [
+            "@import", "@namespace", "@layer", "@media", "@MEDIA", "@container", "@supports",
+            "@scope", "@starting-style", "@font-face", "@keyframes", "@-webkit-keyframes", "@property",
+            "@position-try",
+        ] {
+            #expect(StyleSheet.supports("at-rule(\(rule))"), "\(rule)")
+        }
+        for rule in [
+            "@charset", "@page", "@unknown",
+            "media", "@ media", "@media; foo: bar", "@", "\"@media\"", "",
+        ] {
+            #expect(!StyleSheet.supports("at-rule(\(rule))"), "\(rule)")
+        }
+
+        #expect(StyleSheet.supports("font-format(woff2) and font-tech(variations) and at-rule(@layer)"))
+        #expect(StyleSheet.supports("font-format(svg) or at-rule(@container)"))
+        #expect(StyleSheet.supports("not (font-format('woff2'))"))
+        #expect(StyleSheet.supports("not at-rule(@page)"))
+        #expect(!StyleSheet.supports("font-format(woff2) and at-rule(@page)"))
+
+        let sheet = StyleSheet(
+            """
+            p { color: red; background-color: white; border-top-style: none; }
+            @supports font-format(woff2) and font-tech(variations) { p { color: green; } }
+            @supports at-rule(@container) and (not font-tech(palettes)) { p { background-color: blue; } }
+            @supports at-rule(@position-try) or font-format(embedded-opentype) {
+                p { border-top-style: solid; }
+            }
+            """,
+            viewportWidth: 640
+        )
+        let style = sheet.style(for: Node(tag: "p"))
+        #expect(style["color"] == "green")
+        #expect(style["background-color"] == "blue")
+        #expect(style["border-top-style"] == "solid")
+    }
+
+    @Test("@position-try keeps only valid descriptors and the last rule of a name per viewport")
+    func positionTryRules() {
+        let sheet = StyleSheet(
+            """
+            @position-try --a { top: 1px; inset-inline-start: 2px; block-size: 3px; position-area: top;
+                color: red; width: 5px !important; position-area: nonsense; margin: 4px; }
+            @position-try --a { left: 9px; justify-self: anchor-center; }
+            @position-try --wide { top: 7px }
+            @media (min-width: 800px) { @position-try --wide { top: 8px } }
+            @position-try nodash { top: 1px }
+            @position-try --b { bogus: 1; }
+            """,
+            viewportWidth: 640
+        )
+        #expect(
+            sheet.positionTryRules["--a"]?.declarations == ["left": "9px", "justify-self": "anchor-center"]
+        )
+        #expect(sheet.positionTryRules["--wide"]?.declarations == ["top": "7px"])
+        #expect(sheet.positionTryRules["nodash"] == nil)
+        #expect(sheet.positionTryRules["--b"]?.declarations == [:])
+        #expect(sheet.resized(to: 900).positionTryRules["--wide"]?.declarations == ["top": "8px"])
+
+        let single = StyleSheet(
+            """
+            @position-try --x { top: 1px; inset-inline-start: 2px; block-size: 3px; margin: 4px;
+                color: red; width: 5px !important; position-area: nonsense; position-area: top; }
+            """,
+            viewportWidth: 640
+        )
+        #expect(
+            single.positionTryRules["--x"]?.declarations == [
+                "top": "1px", "left": "2px", "height": "3px", "margin-top": "4px",
+                "margin-right": "4px", "margin-bottom": "4px", "margin-left": "4px", "position-area": "top",
+            ]
+        )
+    }
+
     @Test("grid placement shorthands cascade as line longhands")
     func gridPlacementShorthands() {
         let sheet = StyleSheet(
@@ -722,6 +1075,82 @@ struct StyleSheetTests {
         let secondGap = gaps.style(for: Node(tag: "b", attributes: ["class": "b"]))
         #expect(firstGap["row-gap"] == "4px" && firstGap["column-gap"] == "8px")
         #expect(secondGap["row-gap"] == "10px" && secondGap["column-gap"] == "12px")
+    }
+
+    @Test(
+        "Alignment shorthands set a value for each axis",
+        arguments: [
+            ("content", "center", "center", "center"),
+            ("content", "SPACE-between Right", "space-between", "right"),
+            ("content", "safe center unsafe end", "safe center", "unsafe end"),
+            ("content", "first baseline", "baseline", "start"),
+            ("content", "auto", nil, nil),
+            ("content", "left", nil, nil),
+            ("content", "center baseline", nil, nil),
+            ("content", "center end start", nil, nil),
+            ("items", "stretch", "stretch", "stretch"),
+            ("items", "last baseline center", "last baseline", "center"),
+            ("items", "center left legacy", "center", "legacy left"),
+            ("items", "auto", nil, nil),
+            ("self", "auto end", "auto", "end"),
+            ("self", "center legacy", nil, nil),
+            ("self", "center inherit", nil, nil),
+        ] as [(String, String, String?, String?)]
+    )
+    func alignmentShorthands(name: String, value: String, align: String?, justify: String?) {
+        let sheet = StyleSheet("b { place-\(name): \(value) }", viewportWidth: 320)
+        let style = sheet.style(for: Node(tag: "b"))
+        #expect([style["align-\(name)"], style["justify-\(name)"]] == [align, justify])
+        #expect(StyleSheet.supports("(place-\(name): \(value))") == (align != nil))
+    }
+
+    /// The expected values are rows, columns, areas and, for `grid`, flow, automatic rows and columns.
+    @Test(
+        "grid and grid-template set tracks, areas and automatic placement",
+        arguments: [
+            ("grid-template: none", ["none", "none", "none"]),
+            (
+                "grid-template: [a] 10px / repeat(2, [b] 1FR) [c]",
+                ["[a] 10px", "repeat(2, [b] 1fr) [c]", "none"]
+            ),
+            (
+                "grid-template: [w] 'a a' 10px [x] [y] 'b ...' [z] / 1fr minmax(0,2fr)",
+                ["[w] 10px [x y] auto [z]", "1fr minmax(0, 2fr)", "\"a a\" \"b .\""]
+            ),
+            ("grid-template: 'a'20px'b'", ["20px auto", "none", "\"a\" \"b\""]),
+            ("grid: 10px / 20%", ["10px", "20%", "none", "row", "auto", "auto"]),
+            ("grid: auto-flow / 1fr 1fr", ["none", "1fr 1fr", "none", "row", "auto", "auto"]),
+            ("grid: dense auto-flow 5px 6px / none", ["none", "none", "none", "dense", "5px 6px", "auto"]),
+            ("grid: 10px / auto-flow dense 5px", ["10px", "none", "none", "column dense", "auto", "5px"]),
+            ("--t: auto-flow; grid: var(--t) / 1fr", ["none", "1fr", "none", "row", "auto", "auto"]),
+            ("grid: inherit", ["none", "none", "none", "row", "auto", "auto"]),
+        ]
+    )
+    func gridShorthands(css: String, expected: [String]) {
+        let names = [
+            "grid-template-rows", "grid-template-columns", "grid-template-areas", "grid-auto-flow",
+            "grid-auto-rows", "grid-auto-columns",
+        ]
+        let sheet = StyleSheet("b { grid-auto-rows: 9px; \(css) }", viewportWidth: 320)
+        let style = sheet.style(for: Node(tag: "b"))
+        let initial = ["none", "none", "none", "row", "auto", "auto"]
+        let values = zip(names, initial).map { style[$0] ?? $1 }
+        #expect(Array(values.prefix(expected.count)) == expected)
+        if expected.count == 3 { #expect(values[4] == "9px") }
+    }
+
+    @Test(
+        "Invalid grid shorthands are dropped",
+        arguments: [
+            "10px", "10px / 20px / 30px", "-1px / 1fr", "minmax(1fr, 2px) / 1fr", "repeat(0, 1px) / 1fr",
+            "[a] / 1fr", "[a] [b] 1px / 1fr", "repeat(auto-fill, 1fr) / 1px",
+            "repeat(auto-fit, 1px) 1fr / 1px",
+            "'a b' 'c'", "'a b' 'b a'", "'a' / repeat(2, 1px)", "''", "auto-flow", "dense / 1px",
+            "auto-flow / auto-flow", "auto-flow [a] 1px / 1px", "[span] 1px / 1px", "none none",
+        ]
+    )
+    func invalidGridShorthands(value: String) {
+        #expect(!StyleSheet.supports("(grid: \(value))"))
     }
 
     @Test("Unlayered declarations take precedence and expand box shorthands")
@@ -848,8 +1277,7 @@ struct StyleSheetTests {
 
     @Test("Imported rules take the layer, conditions and position of their import")
     func importedRulesFollowTheirImport() throws {
-        func style(_ css: String, _ sheets: [String: String], width: Double = 320) throws -> [String: String]
-        {
+        func style(_ css: String, _ sheets: [String: String], width: Double = 320) throws -> ComputedStyle {
             try importing(css, sheets, width: width).style(for: Node(tag: "p"))
         }
         let red = "p { color: red }"
@@ -916,6 +1344,112 @@ struct StyleSheetTests {
                 "@import 'c' layer; @import 'a' layer;",
                 important.merging(["c": "@import 'a'; @import 'b'; @import 'a';"]) { $1 }
             ) == "red"
+        )
+        // A middle anonymous layer wins when an important revert-layer rolls back later layers.
+        #expect(
+            try color(
+                "@import 'a' layer; @import 'b' layer; @import 'a' layer; @import 'c' layer; @import 'a' layer;",
+                [
+                    "a": "p { color: red }",
+                    "b": "p { color: blue }",
+                    "c": "p { color: revert-layer !important }",
+                ]
+            ) == "red"
+        )
+        // Multiple important revert-layer sheets preserve each preceding middle occurrence.
+        #expect(
+            try color(
+                "@import 'a' layer; @import 'b' layer; @import 'a' layer; @import 'c' layer; @import 'a' layer; @import 'd' layer; @import 'a' layer;",
+                [
+                    "a": "p { color: red }",
+                    "b": "p { color: blue }",
+                    "c": "p { color: var(--missing, revert-layer) !important }",
+                    "d": "p { top: 1px }",
+                ]
+            ) == "red"
+        )
+        // Mixing anonymous and named layers at each of 30 levels allows 2^30 distinct layer paths.
+        var mixedChain = Dictionary(
+            uniqueKeysWithValues: (0..<30).map {
+                (
+                    "\($0)",
+                    "@import '\($0 + 1)' layer; @import '\($0 + 1)' layer(x); p { top: \($0)px !important; left: \($0)px }"
+                )
+            }
+        )
+        mixedChain["30"] = "p { top: 30px !important; left: 30px }"
+        let mixedStyle = try importing(mixedChain["0"]!, mixedChain).style(for: Node(tag: "p"))
+        #expect(mixedStyle["top"] == "30px")
+        #expect(mixedStyle["left"] == "0px")
+        // Same 30-level mixed chain remains bounded even when every sheet contains revert-layer !important.
+        var revertChain = Dictionary(
+            uniqueKeysWithValues: (0..<30).map {
+                (
+                    "\($0)",
+                    "@import '\($0 + 1)' layer; @import '\($0 + 1)' layer(x); p { color: revert-layer !important }"
+                )
+            }
+        )
+        revertChain["30"] = "p { color: red }"
+        #expect(try color(revertChain["0"]!, revertChain) == "red")
+        // Isolated layers opened in only one pass still keep their opposite-pass descendants.
+        #expect(
+            try color(
+                "@import 'a' layer; @import 'b' layer; @import 'a' layer;",
+                [
+                    "a": "@import 'x'; @import 'y'; @import 'x';",
+                    "b": "p { color: green !important }",
+                    "x": "p { color: red !important }",
+                    "y": "p { color: blue !important }",
+                ]
+            ) == "red"
+        )
+        #expect(
+            try color(
+                "@import 'a' layer; @import 'b' layer; @import 'a' layer;",
+                [
+                    "a": "@import 'x'; @import 'y'; @import 'x';",
+                    "b": "p { color: blue }",
+                    "x": "@import 'r' layer(one);",
+                    "y": "@import 'g' layer(two);",
+                    "r": "p { color: red }",
+                    "g": "p { color: green }",
+                ]
+            ) == "green"
+        )
+        // Named layers shared with @layer statements or unlayered imports are not isolated.
+        #expect(
+            try color(
+                "@layer x; @import 'b' layer(y); @import 'a' layer; @import 'a' layer(x); @import 'a' layer;",
+                [
+                    "a": "p { color: red !important }",
+                    "b": "p { color: blue !important }",
+                ]
+            ) == "red"
+        )
+        #expect(
+            try color(
+                "@import 'b'; @import 'a' layer; @import 'a' layer(x); @import 'a' layer;",
+                [
+                    "b": "@import 'c' layer(x);",
+                    "c": "p { color: blue !important }",
+                    "a": "p { color: red !important }",
+                ]
+            ) == "red"
+        )
+        // A reopened named layer merges sublayer declarations across distinct sheets.
+        #expect(
+            try color(
+                "@import '1' layer(a); @import '2' layer(b); @import '3' layer(a);",
+                [
+                    "1": "@import 'z' layer(m); @import 'r' layer(n); @import 'y' layer(n);",
+                    "2": "@import 'y' layer(z);",
+                    "3": "@import 'y' layer(m);",
+                    "z": "",
+                    "r": "p { color: red !important }",
+                    "y": "p { color: blue !important }",
+                ]
+            ) == "blue"
         )
         // Two anonymous layers at each of 30 levels allow 2^30 distinct layers.
         var chain = Dictionary(
@@ -1039,7 +1573,8 @@ struct StyleSheetTests {
         )
         .style(for: Node(tag: "div", attributes: ["class": "surface"]))
         #expect(layered["background-image"] == "url(a.svg), linear-gradient(red, blue)")
-        #expect(layered["background-position"] == "left top, center")
+        #expect(layered["background-position-x"] == "left, center")
+        #expect(layered["background-position-y"] == "top, center")
         #expect(layered["background-size"] == "20px 30px, cover")
         #expect(layered["background-repeat"] == "no-repeat, repeat-y")
         #expect(layered["background-attachment"] == "fixed, local")
@@ -1086,6 +1621,94 @@ struct StyleSheetTests {
         #expect(style["border-top-color"] == "blue")
         #expect(style["border-bottom-width"] == "0")
         #expect(style["border-bottom-style"] == "none")
+
+        let twoSide = StyleSheet(
+            """
+            .sides {
+                --b: 3px solid red;
+                --w: 2px 6px;
+                border-inline: var(--b);
+                border-inline-width: var(--w);
+                border-inline-style: solid dashed;
+                border-inline-color: navy teal;
+                border-block-width: 4px 8px;
+                border-block-style: dotted;
+                border-block-color: orange purple;
+                border-block-start: var(--b);
+                border-inline-width: 1px 2px 3px;
+                border-block-color: 10px;
+                border-inline-style: auto;
+                border-inline: bogus;
+            }
+            """,
+            viewportWidth: 900
+        ).style(for: Node(tag: "div", attributes: ["class": "sides"]))
+        #expect(twoSide["border-left-width"] == "2px")
+        #expect(twoSide["border-right-width"] == "6px")
+        #expect(twoSide["border-left-style"] == "solid")
+        #expect(twoSide["border-right-style"] == "dashed")
+        #expect(twoSide["border-left-color"] == "navy")
+        #expect(twoSide["border-right-color"] == "teal")
+        #expect(twoSide["border-top-width"] == "3px")
+        #expect(twoSide["border-top-style"] == "solid")
+        #expect(twoSide["border-top-color"] == "red")
+        #expect(twoSide["border-bottom-width"] == "8px")
+        #expect(twoSide["border-bottom-style"] == "dotted")
+        #expect(twoSide["border-bottom-color"] == "purple")
+
+        let parent: ComputedStyle = [
+            "border-left-width": "5px", "border-right-width": "7px",
+            "border-top-style": "solid", "border-bottom-style": "dashed",
+            "border-top-color": "green", "border-bottom-color": "blue",
+        ]
+        let keywords = StyleSheet(
+            """
+            .kw {
+                border-inline: 2px solid red;
+                border-inline: initial;
+                border-inline-width: inherit;
+                border-block-style: unset;
+                border-block-color: inherit;
+                border-block-end: 9px solid black;
+                border-block-end: revert;
+            }
+            """,
+            viewportWidth: 900
+        )
+        let kwStyle = keywords.style(
+            for: Node(tag: "div", attributes: ["class": "kw"]),
+            inheriting: parent
+        )
+        #expect(kwStyle["border-left-width"] == "5px")
+        #expect(kwStyle["border-right-width"] == "7px")
+        #expect(kwStyle["border-left-style"] == nil)
+        #expect(kwStyle["border-left-color"] == nil)
+        #expect(kwStyle["border-top-style"] == nil)
+        #expect(kwStyle["border-top-color"] == "green")
+        #expect(kwStyle["border-bottom-style"] == nil)
+        #expect(kwStyle["border-bottom-color"] == nil)
+        #expect(kwStyle["border-bottom-width"] == nil)
+        let blockColorInherit = keywords.style(
+            for: Node(
+                tag: "div",
+                attributes: ["style": "border-block-color: inherit"]
+            ),
+            inheriting: parent
+        )
+        #expect(blockColorInherit["border-top-color"] == "green")
+        #expect(blockColorInherit["border-bottom-color"] == "blue")
+
+        #expect(StyleSheet.supports("border-inline: 3px solid red"))
+        #expect(StyleSheet.supports("border-inline: var(--b)"))
+        #expect(StyleSheet.supports("border-inline: initial"))
+        #expect(StyleSheet.supports("border-inline-width: 2px 4px"))
+        #expect(StyleSheet.supports("border-block-style: solid dashed"))
+        #expect(StyleSheet.supports("border-block-color: red blue"))
+        #expect(!StyleSheet.supports("border-inline: bogus"))
+        #expect(!StyleSheet.supports("border-inline-width: 1px 2px 3px"))
+        #expect(!StyleSheet.supports("border-inline-width: 50%"))
+        #expect(!StyleSheet.supports("border-inline-style: auto"))
+        #expect(!StyleSheet.supports("border-block-color: 10px"))
     }
 
     @Test("function-heavy compact shorthands retain each value")
@@ -1322,7 +1945,7 @@ struct StyleSheetTests {
         "a CSS-wide keyword produced by substitution acts as if it were declared",
         arguments: [
             ("inherit", "teal", "8px", "outer"),
-            ("initial", nil, nil, nil),
+            ("initial", "black", nil, nil),
             ("unset", "teal", nil, "outer"),
             ("revert", "navy", "1px", "outer"),
             ("revert-layer", "olive", "2px", "low"),
@@ -1330,7 +1953,7 @@ struct StyleSheetTests {
         ] as [(String, String?, String?, String?)]
     )
     func substitutedWideKeywords(keyword: String, color: String?, padding: String?, custom: String?) {
-        let parent = ["color": "teal", "padding-top": "8px", "--text": "outer"]
+        let parent: ComputedStyle = ["color": "teal", "padding-top": "8px", "--text": "outer"]
         // Use a var() fallback, an env() fallback and a custom property chain.
         for value in [
             "var(--none, \(keyword))", "env(none, \(keyword) )", "var(--none, var(--none, \(keyword)))",
@@ -1377,6 +2000,9 @@ struct StyleSheetTests {
             @container card (min-width: 400px) {
                 .body { padding-top: 12px; }
             }
+            @container panel {
+                .body { margin-left: 6px; }
+            }
             @layer high, low;
             @layer low { .body { color: blue; } }
             @supports (color: red) { @layer high { .body { color: red; } } }
@@ -1385,7 +2011,7 @@ struct StyleSheetTests {
         let rules = StyleSheet.cssRules(in: source, viewportWidth: 800)
         #expect(
             rules.map(\.kind) == [
-                .style, .style, .container, .layerStatement, .layerBlock, .supports, .supports,
+                .style, .style, .container, .container, .layerStatement, .layerBlock, .supports, .supports,
             ]
         )
         #expect(rules[0].selectorText == "::slotted(:is([closed], [closed=\"true\"]))")
@@ -1394,6 +2020,11 @@ struct StyleSheetTests {
         #expect(rules[2].containerName == "card")
         #expect(rules[2].containerQuery == "(min-width: 400px)")
         #expect(rules[2].children.count == 1)
+        #expect(rules[3].kind == .container)
+        #expect(rules[3].containerName == "panel")
+        #expect(rules[3].containerQuery == "")
+        #expect(rules[3].selectorText == "panel")
+        #expect(rules[3].cssText == "@container panel {\n  .body { margin-left: 6px; }\n}")
 
         // Reserializing (as CSSStyleSheet.replaceSync() does) preserves every rule for the cascade.
         let roundTripped = rules.map(\.cssText).joined(separator: "\n")
@@ -1401,8 +2032,11 @@ struct StyleSheetTests {
         let body = Node(tag: "div", attributes: ["class": "body"])
         let wideCard = [ContainerSnapshot(names: ["card"], width: 500, height: nil)]
         let narrowCard = [ContainerSnapshot(names: ["card"], width: 300, height: nil)]
+        let namedPanel = [ContainerSnapshot(names: ["panel"], width: nil, height: nil)]
         #expect(reparsed.style(for: body, containers: wideCard)["padding-top"] == "12px")
         #expect(reparsed.style(for: body, containers: narrowCard)["padding-top"] == nil)
+        #expect(reparsed.style(for: body, containers: namedPanel)["margin-left"] == "6px")
+        #expect(reparsed.style(for: body, containers: wideCard)["margin-left"] == nil)
         #expect(reparsed.style(for: body)["color"] == "blue")
     }
 
@@ -1438,6 +2072,746 @@ struct StyleSheetTests {
         #expect(inlineStyle["color"] == "green")
         #expect(inlineStyle["background-color"] == nil)
         #expect(inlineStyle["margin-top"] == nil)
+
+        // Name-only queries match normal containers, and unknown/missing axes obey Kleene logic.
+        #expect(ContainerQuery("none") == nil)
+        #expect(ContainerQuery("not") == nil)
+        #expect(ContainerQuery("initial") == nil)
+        let kleeneSheet = StyleSheet(
+            """
+            @container panel { .item { border-top-width: 2px; } }
+            @container (min-width: 400px) or (min-height: 900px) { .item { border-right-width: 3px; } }
+            @container (min-width: 900px) or (min-height: 900px) { .item { border-bottom-width: 4px; } }
+            @container (min-width: 400px) and (unknown-feature) { .item { border-left-width: 5px; } }
+            @container not (unknown-feature) { .item { outline-width: 6px; } }
+            @container not ((max-width: 200px) and (min-height: 900px)) { .item { margin-left: 7px; } }
+            @container (unknown-feature) or (min-width: 400px) { .item { margin-right: 8px; } }
+            """,
+            viewportWidth: 800
+        )
+        let normalPanel = ContainerSnapshot(names: ["panel"], width: nil, height: nil)
+        let normalStyle = kleeneSheet.style(for: item, containers: [normalPanel])
+        #expect(normalStyle["border-top-width"] == "2px")
+        #expect(normalStyle["border-right-width"] == nil)
+        #expect(normalStyle["margin-right"] == nil)
+
+        let inlineKleene = kleeneSheet.style(for: item, containers: [inlineOnly])
+        #expect(inlineKleene["border-top-width"] == nil)
+        #expect(inlineKleene["border-right-width"] == "3px")
+        #expect(inlineKleene["border-bottom-width"] == nil)
+        #expect(inlineKleene["border-left-width"] == nil)
+        #expect(inlineKleene["outline-width"] == nil)
+        #expect(inlineKleene["margin-left"] == "7px")
+        #expect(inlineKleene["margin-right"] == "8px")
+        #expect(!StyleSheet.supports("(unknown-feature: 1)"))
+        #expect(StyleSheet.supports("not (unknown-fn(1))"))
+    }
+
+    @Test("@container queries evaluate math functions, font-relative units, and negative lengths")
+    func containerQueriesEvaluateMathAndNegativeLengths() {
+        let sheet = StyleSheet(
+            """
+            @container (min-width: calc(100px + 10em)) { .a { color: green; } }
+            @container (max-width: min(350px, 20rem)) { .b { color: blue; } }
+            @container (calc(5em + 5rem) <= inline-size <= clamp(200px, 15em, 400px)) { .c { color: teal; } }
+            @container (min-width: -10px) { .d { color: lime; } }
+            @container (max-width: -1px) { .e { color: red; } }
+            @container not (max-width: -1px) { .f { color: navy; } }
+            @container (min-width: calc(10px + 50%)) { .g { color: red; } }
+            @container not (min-width: calc(10px + 50%)) { .h { color: red; } }
+            """,
+            viewportWidth: 800
+        )
+        let match = ContainerSnapshot(names: [], width: 300, height: nil, fontSize: 20)
+        // container fontSize = 20, rootFontSize = 16:
+        // calc(100px + 10em) = 300px; min(350px, 20rem) = 320px;
+        // calc(5em + 5rem) = 180px; clamp(200px, 15em, 400px) = 300px.
+        func color(_ cls: String) -> String? {
+            sheet.style(for: Node(tag: "div", attributes: ["class": cls]), containers: [match])["color"]
+        }
+        #expect(color("a") == "green")
+        #expect(color("b") == "blue")
+        #expect(color("c") == "teal")
+        #expect(color("d") == "lime")
+        #expect(color("e") == nil)
+        #expect(color("f") == "navy")
+        #expect(color("g") == nil)
+        #expect(color("h") == nil)
+    }
+
+    @Test("@container style() queries check custom property existence, value, casing, booleans, and names")
+    func containerStyleQueriesEvaluateCustomProperties() {
+        let sheet = StyleSheet(
+            """
+            @container style(--theme: dark) { .eq { color: white; } }
+            @container style(--theme:   dark  ) { .ws { background-color: black; } }
+            @container style(--empty: ) { .empty-eq { padding-top: 2px; } }
+            @container style(--flag) { .exists { display: block; } }
+            @container style(--empty) { .empty-exists { margin-top: 3px; } }
+            @container style(--missing) { .missing { color: red; } }
+            @container style(--Theme: Dark) { .case-match { border-top-width: 1px; } }
+            @container style(--theme: Dark) { .case-val-miss { border-right-width: 2px; } }
+            @container style(--Theme: dark) { .case-name-miss { border-bottom-width: 3px; } }
+            @container not style(--theme: light) { .neg-outer { outline-width: 4px; } }
+            @container style(not (--theme: light)) { .neg-inner { margin-left: 5px; } }
+            @container style((--theme: dark) and (--flag)) { .and-inner { margin-right: 6px; } }
+            @container style((--theme: light) or (--flag)) { .or-inner { padding-left: 7px; } }
+            @container style(--theme: dark) and style(--flag) { .and-outer { padding-right: 8px; } }
+            @container style(--theme: light) or style(--flag) { .or-outer { padding-bottom: 9px; } }
+            @container STYLE(--Theme: Dark) AND (MIN-WIDTH: 400PX) { .mixed-upper { border-left-width: 10px; } }
+            @container style(--phrase: black and white) { .value-and { z-index: 11; } }
+            @container style(--ratio: 16:9) { .value-colon { z-index: 12; } }
+            @container card style(--theme: light) { .named { color: teal; } }
+            @container style(--theme: dark) and (min-width: 400px) { .mixed { color: green; } }
+            @container style(--theme: dark) and style(color: red) { .unknown-and { color: red; } }
+            @container style(--theme: dark) or style(color: red) { .unknown-or { color: lime; } }
+            @container not style(color: red) { .unknown-not { color: red; } }
+            """,
+            viewportWidth: 800
+        )
+
+        let inner = ContainerSnapshot(
+            names: [],
+            width: nil,
+            height: nil,
+            customProperties: [
+                "--theme": "dark",
+                "--flag": "1",
+                "--empty": "",
+                "--Theme": "Dark",
+                "--phrase": "black and white",
+                "--ratio": "16:9",
+            ]
+        )
+        let card = ContainerSnapshot(
+            names: ["card"],
+            width: 500,
+            height: nil,
+            customProperties: ["--theme": "light"]
+        )
+        let wideDark = ContainerSnapshot(
+            names: [],
+            width: 500,
+            height: nil,
+            customProperties: ["--theme": "dark", "--Theme": "Dark"]
+        )
+
+        func prop(_ cls: String, _ name: String, in containers: [ContainerSnapshot]) -> String? {
+            sheet.style(for: Node(tag: "div", attributes: ["class": cls]), containers: containers)[name]
+        }
+
+        // Direct unnamed style container (width: nil, height: nil) satisfies pure style() queries.
+        #expect(prop("eq", "color", in: [inner, card]) == "white")
+        #expect(prop("ws", "background-color", in: [inner, card]) == "black")
+        #expect(prop("empty-eq", "padding-top", in: [inner, card]) == "2px")
+        #expect(prop("exists", "display", in: [inner, card]) == "block")
+        #expect(prop("empty-exists", "margin-top", in: [inner, card]) == "3px")
+        #expect(prop("missing", "color", in: [inner, card]) == nil)
+
+        // Custom property names and values are case-sensitive.
+        #expect(prop("case-match", "border-top-width", in: [inner]) == "1px")
+        #expect(prop("case-val-miss", "border-right-width", in: [inner]) == nil)
+        #expect(prop("case-name-miss", "border-bottom-width", in: [inner]) == nil)
+
+        // Boolean not/and/or both inside style(...) and across outer terms.
+        #expect(prop("neg-outer", "outline-width", in: [inner]) == "4px")
+        #expect(prop("neg-inner", "margin-left", in: [inner]) == "5px")
+        #expect(prop("and-inner", "margin-right", in: [inner]) == "6px")
+        #expect(prop("or-inner", "padding-left", in: [inner]) == "7px")
+        #expect(prop("and-outer", "padding-right", in: [inner]) == "8px")
+        #expect(prop("or-outer", "padding-bottom", in: [inner]) == "9px")
+
+        // Values containing `and` or `:` remain single feature values.
+        #expect(prop("value-and", "z-index", in: [inner]) == "11")
+        #expect(prop("value-colon", "z-index", in: [inner]) == "12")
+
+        // Named style query skips unnamed nearer container and matches `card`.
+        #expect(prop("named", "color", in: [inner, card]) == "teal")
+
+        // Mixed style + size skips unnamed width:nil snapshot and matches nearest size container.
+        #expect(prop("mixed", "color", in: [inner, card]) == nil)
+        #expect(prop("mixed", "color", in: [inner, wideDark]) == "green")
+        #expect(prop("mixed-upper", "border-left-width", in: [inner, wideDark]) == "10px")
+
+        // Unsupported style features evaluate to unknown under Kleene logic.
+        #expect(prop("unknown-and", "color", in: [inner]) == nil)
+        #expect(prop("unknown-or", "color", in: [inner]) == "lime")
+        #expect(prop("unknown-not", "color", in: [inner]) == nil)
+
+        // Round-tripping preserves original custom property casing.
+        let rules = StyleSheet.cssRules(
+            in: "@container card STYLE(--Theme: Dark) { .x { color: blue; } }",
+            viewportWidth: 800
+        )
+        #expect(rules.count == 1)
+        #expect(rules[0].containerName == "card")
+        #expect(rules[0].containerQuery == "STYLE(--Theme: Dark)")
+    }
+
+    @Test func topLevelAndPseudoElementNestedAmpersandRules() {
+        let document = Node(tag: "#document")
+        let root = Node(tag: "html")
+        let paragraph = Node(tag: "p")
+        let block = Node(tag: "div")
+        document.append(root)
+        root.append(paragraph)
+        root.append(block)
+
+        let css = """
+            & { color: green; }
+            p::before { & { background-color: red; } }
+            p::before, div { & { border-top-width: 3px; } }
+            """
+        let sheet = StyleSheet(css, viewportWidth: 800)
+        #expect(sheet.style(for: root)["color"] == "green")
+        #expect(sheet.style(for: paragraph)["color"] == nil)
+        #expect(sheet.style(for: paragraph)["background-color"] == nil)
+        #expect(sheet.style(for: paragraph)["border-top-width"] == nil)
+        #expect(sheet.style(for: block)["border-top-width"] == "3px")
+
+        let rules = StyleSheet.cssRules(in: css, viewportWidth: 800)
+        #expect(rules.first?.selectorText == "&")
+    }
+
+    /// The bound is far from both sides: copying the values to each element takes about 100 times longer.
+    @Test func inheritedCustomPropertiesCostTheSameInAnyNumber() {
+        let sheet = StyleSheet(":root { color: teal } p { margin-top: 1px }", viewportWidth: 320)
+        let child = Node(tag: "p")
+        func cost(count: Int) -> Duration {
+            var css = ":root { color: teal;"
+            for index in 0..<count { css += "--size-\(index): \(index)px;" }
+            let root = Node(tag: "html")
+            let document = Node(tag: "#document")
+            document.append(root)
+            let parent = StyleSheet(css + "}", viewportWidth: 320).style(for: root)
+            #expect(sheet.style(for: child, inheriting: parent)["--size-1"] == "1px")
+            return (0..<5).map { _ in
+                ContinuousClock().measure { _ = sheet.style(for: child, inheriting: parent) }
+            }.min()!
+        }
+        #expect(cost(count: 5000) < cost(count: 5) * 10)
+    }
+
+    @Test func namespaceSelectorsRespectDefaultPrefixesAndAttributes() {
+        let htmlLink = Node(tag: "a", namespace: .html, attributes: ["data-k": "1"])
+        let svgLink = Node(tag: "a", namespace: .svg, attributes: ["data-k": "1"])
+        let nullLink = Node(tag: "a", namespace: .other(nil), attributes: ["data-k": "1"])
+        let sheet = StyleSheet(
+            """
+            @namespace "http://www.w3.org/2000/svg";
+            @namespace html "http://www.w3.org/1999/xhtml";
+            a { color: green }
+            html|a { color: blue }
+            |a { color: purple }
+            *|a[data-k="1"] { margin-top: 7px }
+            unknown|a { color: red }
+            """,
+            viewportWidth: 320
+        )
+        #expect(sheet.style(for: svgLink)["color"] == "green")
+        #expect(sheet.style(for: htmlLink)["color"] == "blue")
+        #expect(sheet.style(for: nullLink)["color"] == "purple")
+        #expect(sheet.style(for: svgLink)["margin-top"] == "7px")
+        #expect(sheet.style(for: htmlLink)["margin-top"] == "7px")
+        #expect(sheet.style(for: nullLink)["margin-top"] == "7px")
+    }
+
+    @Test func scopeProximityAndDonutLimitsControlCascade() {
+        let outer = Node(tag: "div", attributes: ["class": "outer"])
+        let inner = Node(tag: "div", attributes: ["class": "inner"])
+        let hole = Node(tag: "div", attributes: ["class": "hole"])
+        let deep = Node(tag: "p")
+        let excluded = Node(tag: "p")
+        outer.append(inner)
+        inner.append(deep)
+        inner.append(hole)
+        hole.append(excluded)
+
+        // `.inner` is declared before `.outer` and before unscoped `p`, yet closer proximity wins.
+        let sheet = StyleSheet(
+            """
+            @scope (.inner) to (.hole) {
+              :scope { padding-top: 2px }
+              p { color: green }
+            }
+            @scope (.outer) { p { color: red } }
+            p { color: gray }
+            """,
+            viewportWidth: 320
+        )
+        #expect(sheet.style(for: inner)["padding-top"] == "2px")
+        #expect(sheet.style(for: deep)["color"] == "green")
+        // Inside `.hole`, the `.inner` donut excludes `excluded`, so `.outer` wins over unscoped `p`.
+        #expect(sheet.style(for: excluded)["color"] == "red")
+    }
+
+    @Test func scriptPropertyRegistrationsOverrideAtPropertyAndSurviveResize() throws {
+        let base = StyleSheet(
+            """
+            @property --gap { syntax: "<length>"; inherits: true; initial-value: 4px; }
+            .parent { --gap: 12px; }
+            """,
+            viewportWidth: 400
+        )
+        let parent = Node(tag: "div", attributes: ["class": "parent"])
+        let child = Node(tag: "div")
+        let parentStyle = base.style(for: parent)
+        #expect(base.style(for: child, inheriting: parentStyle)["--gap"] == "12px")
+
+        let override = try #require(
+            PropertyRegistration(unquotedSyntax: "<length>", inherits: false, initialValue: "8px")
+        )
+        let updated = base.registering(["--gap": override]).resized(to: 800)
+        let updatedParent = updated.style(for: parent)
+        #expect(updatedParent["--gap"] == "12px")
+        #expect(updated.style(for: child, inheriting: updatedParent)["--gap"] == "8px")
+    }
+
+    @Test("registered custom properties compute absolute values on the declaring element")
+    func registeredCustomPropertiesComputeValues() {
+        let sheet = StyleSheet(
+            """
+            @property --space { syntax: "<length>"; inherits: true; initial-value: 0px; }
+            @property --root-space { syntax: "<length>"; inherits: true; initial-value: 0px; }
+            @property --mixed { syntax: "<length-percentage>"; inherits: true; initial-value: 0px; }
+            @property --neg-mixed { syntax: "<length-percentage>"; inherits: true; initial-value: 0px; }
+            @property --angle { syntax: "<angle>"; inherits: true; initial-value: 0deg; }
+            @property --delay { syntax: "<time>"; inherits: true; initial-value: 0s; }
+            @property --ink { syntax: "<color>"; inherits: true; initial-value: black; }
+            @property --scheme-init { syntax: "<color>"; inherits: true; initial-value: light-dark(red, blue); }
+            @property --raw { syntax: "*"; inherits: true; initial-value: 1em; }
+            .root { font-size: 20px; }
+            .parent {
+                font-size: 10px;
+                color: rgb(10, 20, 200);
+                color-scheme: dark;
+                --space: 2em;
+                --root-space: calc(1rem + 4px);
+                --mixed: calc(2em + 10%);
+                --neg-mixed: calc(-2em + 10%);
+                --angle: 0.5turn;
+                --delay: 250ms;
+                --ink: currentColor;
+                --raw: 2em;
+            }
+            .child {
+                font-size: 30px;
+                color: red;
+            }
+            """,
+            viewportWidth: 800
+        )
+        let rootStyle = sheet.style(for: Node(tag: "html", attributes: ["class": "root"]))
+        let parentStyle = sheet.style(
+            for: Node(tag: "div", attributes: ["class": "parent"]),
+            inheriting: rootStyle,
+            containers: [],
+            rootFontSize: 20
+        )
+        let childStyle = sheet.style(
+            for: Node(tag: "div", attributes: ["class": "child"]),
+            inheriting: parentStyle,
+            containers: [],
+            rootFontSize: 20
+        )
+        #expect(parentStyle["--space"] == "20px")
+        #expect(childStyle["--space"] == "20px")
+        #expect(parentStyle["--root-space"] == "24px")
+        #expect(childStyle["--root-space"] == "24px")
+        #expect(parentStyle["--mixed"] == "calc(20px + 10%)")
+        #expect(childStyle["--mixed"] == "calc(20px + 10%)")
+        #expect(parentStyle["--neg-mixed"] == "calc(-20px + 10%)")
+        #expect(childStyle["--neg-mixed"] == "calc(-20px + 10%)")
+        #expect(parentStyle["--angle"] == "180deg")
+        #expect(childStyle["--angle"] == "180deg")
+        #expect(parentStyle["--delay"] == "0.25s")
+        #expect(childStyle["--delay"] == "0.25s")
+        #expect(parentStyle["--ink"] == "rgb(10, 20, 200)")
+        #expect(childStyle["--ink"] == "rgb(10, 20, 200)")
+        // `light-dark(...)` initial-value resolves per element rather than freezing to light mode at registration.
+        #expect(rootStyle["--scheme-init"] == "rgb(255, 0, 0)")
+        #expect(
+            sheet.style(for: Node(tag: "div", attributes: ["class": "parent"]))["--scheme-init"]
+                == "rgb(0, 0, 255)"
+        )
+        // Universal `"*"` stays uncomputed.
+        #expect(parentStyle["--raw"] == "2em")
+        #expect(childStyle["--raw"] == "2em")
+    }
+
+    @Test func counterStyleRulesAndSystems() {
+        let css = """
+            @counter-style cyc { system: cyclic; symbols: "ab" "cd"; }
+            @counter-style fix { system: fixed 3; symbols: "X" "Y"; prefix: "["; suffix: "] "; fallback: decimal; }
+            @counter-style sym { system: symbolic; symbols: "*" "+"; }
+            @counter-style alpha { system: alphabetic; symbols: "aa" "bb"; range: -5 5; negative: "(" ")"; }
+            @counter-style num { system: numeric; symbols: "0" "1"; pad: 3 "0"; }
+            @counter-style add { system: additive; additive-symbols: 5 "V", 1 "I", 0 "N"; }
+            @counter-style ext { system: extends ext-base; prefix: "<"; }
+            @counter-style ext-base { system: fixed; symbols: "p" "q"; suffix: "> "; }
+            @counter-style pad-neg { system: numeric; symbols: "0" "1" "2" "3" "4" "5" "6" "7" "8" "9"; pad: 4 "0"; negative: "(" ")"; }
+            @counter-style multi-range { system: fixed; symbols: "A" "B" "C" "D"; range: 1 1, 3 infinite; fallback: decimal; }
+            @counter-style loop-a { system: fixed; symbols: "a"; fallback: loop-b; }
+            @counter-style loop-b { system: fixed; symbols: "b"; fallback: loop-a; }
+            @counter-style ext-a { system: extends ext-b; }
+            @counter-style ext-b { system: extends ext-a; }
+            @counter-style none { system: cyclic; symbols: "!"; }
+            @counter-style bad-alpha { system: alphabetic; symbols: "only-one"; }
+            @counter-style bad-ext { system: extends ext-base; symbols: "x"; }
+            @counter-style bad-add { system: additive; additive-symbols: 1 "I", 5 "V"; }
+            @counter-style CaseTest { system: cyclic; symbols: "U"; }
+            @counter-style casetest { system: cyclic; symbols: "L"; }
+            @counter-style over { system: cyclic; symbols: "1"; }
+            @counter-style over { system: cyclic; symbols: "2"; }
+            @counter-style extreme-fix { system: fixed -9223372036854775808; symbols: "Z"; }
+            @media (min-width: 500px) { @counter-style wide-only { system: cyclic; symbols: "W"; } }
+            """
+        let sheet = StyleSheet(css, viewportWidth: 400)
+        let custom = sheet.counterStyles
+
+        // All 7 systems + multi-codepoint symbols.
+        #expect(CounterStyle.text(for: 1, in: "cyc", custom: custom) == "ab")
+        #expect(CounterStyle.text(for: 3, in: "cyc", custom: custom) == "ab")
+        #expect(CounterStyle.text(for: 0, in: "cyc", custom: custom) == "cd")
+        #expect(CounterStyle.text(for: 2, in: "fix", custom: custom) == "2")
+        #expect(CounterStyle.text(for: 3, in: "fix", custom: custom) == "X")
+        #expect(CounterStyle.text(for: 4, in: "fix", custom: custom) == "Y")
+        #expect(CounterStyle.text(for: 5, in: "fix", custom: custom) == "5")
+        #expect(CounterStyle.affixes(for: "fix", custom: custom) == ("[", "] "))
+        #expect(CounterStyle.text(for: 1, in: "sym", custom: custom) == "*")
+        #expect(CounterStyle.text(for: 2, in: "sym", custom: custom) == "+")
+        #expect(CounterStyle.text(for: 3, in: "sym", custom: custom) == "**")
+        #expect(CounterStyle.text(for: 4, in: "sym", custom: custom) == "++")
+        #expect(CounterStyle.text(for: 1, in: "alpha", custom: custom) == "aa")
+        #expect(CounterStyle.text(for: 3, in: "alpha", custom: custom) == "aaaa")
+        #expect(CounterStyle.text(for: -2, in: "alpha", custom: custom) == "(bb)")
+        #expect(CounterStyle.text(for: 6, in: "alpha", custom: custom) == "6")
+        #expect(CounterStyle.text(for: 0, in: "num", custom: custom) == "000")
+        #expect(CounterStyle.text(for: 5, in: "num", custom: custom) == "101")
+        #expect(CounterStyle.text(for: 0, in: "add", custom: custom) == "N")
+        #expect(CounterStyle.text(for: 6, in: "add", custom: custom) == "VI")
+        #expect(CounterStyle.text(for: 1, in: "ext", custom: custom) == "p")
+        #expect(CounterStyle.text(for: 2, in: "ext", custom: custom) == "q")
+        #expect(CounterStyle.affixes(for: "ext", custom: custom) == ("<", "> "))
+        #expect(CounterStyle.text(for: -1, in: "pad-neg", custom: custom) == "(01)")
+        #expect(CounterStyle.text(for: 1, in: "multi-range", custom: custom) == "A")
+        #expect(CounterStyle.text(for: 2, in: "multi-range", custom: custom) == "2")
+        #expect(CounterStyle.text(for: 3, in: "multi-range", custom: custom) == "C")
+
+        // Fallback and extends cycles terminate safely in decimal; extreme fixed offset does not trap.
+        #expect(CounterStyle.text(for: 5, in: "loop-a", custom: custom) == "5")
+        #expect(CounterStyle.text(for: 1, in: "ext-a", custom: custom) == "1")
+        #expect(CounterStyle.text(for: 1, in: "extreme-fix", custom: custom) == "1")
+
+        // Invalid rules rejected; case sensitivity, override order, media gating, and @supports.
+        #expect(custom["none"] == nil)
+        #expect(custom["bad-alpha"] == nil)
+        #expect(custom["bad-ext"] == nil)
+        #expect(custom["bad-add"] == nil)
+        #expect(CounterStyle.text(for: 1, in: "CaseTest", custom: custom) == "U")
+        #expect(CounterStyle.text(for: 1, in: "casetest", custom: custom) == "L")
+        #expect(CounterStyle.text(for: 1, in: "over", custom: custom) == "2")
+        #expect(custom["wide-only"] == nil)
+        #expect(sheet.resized(to: CGSize(width: 600, height: 400)).counterStyles["wide-only"] != nil)
+        #expect(StyleSheet.supportsCondition("at-rule(@counter-style)") == true)
+
+        // CSSOM rule emission for valid @counter-style rules.
+        let cssomRules = StyleSheet.cssRules(in: css, viewportWidth: 400).compactMap(\.counterStyleRule)
+        #expect(cssomRules.contains { $0.name == "CaseTest" && $0.system == "cyclic" })
+        #expect(!cssomRules.contains { $0.name == "none" })
+        #expect(!cssomRules.contains { $0.name == "bad-alpha" })
+    }
+
+    @Test func nestedLayersInsideStyleRulesAndMediaOrder() {
+        let card = Node(tag: "div", attributes: ["class": "card active"])
+        let title = Node(tag: "span", attributes: ["class": "title"])
+        card.append(title)
+
+        // Named nested layers preserve parent selectors, reopen existing layers,
+        // nest inside outer layers, and compose with & and @scope/@media.
+        let nestedSheet = StyleSheet(
+            """
+            @layer base, theme;
+            .card {
+              background-color: white;
+              @layer theme {
+                color: blue;
+                &.active { border-top-color: green; }
+                .title { font-weight: 700; }
+                @media (min-width: 200px) {
+                  margin-top: 8px;
+                }
+                @scope (.card) {
+                  .title { padding-left: 4px; }
+                }
+              }
+              @layer base {
+                color: red;
+                background-color: black;
+              }
+            }
+            @layer outer {
+              .card {
+                @layer inner { opacity: 0.5; }
+              }
+            }
+            @layer outer.inner {
+              .card { opacity: 0.8; }
+            }
+            """,
+            viewportWidth: 320
+        )
+        let cardStyle = nestedSheet.style(for: card)
+        let titleStyle = nestedSheet.style(for: title, inheriting: cardStyle)
+        #expect(cardStyle["background-color"] == "white")
+        #expect(cardStyle["color"] == "blue")
+        #expect(cardStyle["border-top-color"] == "green")
+        #expect(cardStyle["margin-top"] == "8px")
+        #expect(cardStyle["opacity"] == "0.8")
+        #expect(titleStyle["font-weight"] == "700")
+        #expect(titleStyle["padding-left"] == "4px")
+
+        // Anonymous @layer blocks inside style rules get distinct IDs.
+        let anonNode = Node(tag: "div", attributes: ["class": "box"])
+        let anonSheet = StyleSheet(
+            """
+            .box {
+              @layer { color: green; }
+              @layer { color: red; color: revert-layer; }
+            }
+            """,
+            viewportWidth: 320
+        )
+        #expect(anonSheet.style(for: anonNode)["color"] == "green")
+
+        // @layer statements are invalid inside style rules (ignored),
+        // while valid @layer block rules still apply in declaration order.
+        let stmtSheet = StyleSheet(
+            """
+            .box {
+              @layer high, low;
+              @layer low { color: blue; }
+              @layer high { color: red; }
+            }
+            """,
+            viewportWidth: 320
+        )
+        #expect(stmtSheet.style(for: anonNode)["color"] == "red")
+
+        // Per CSS Cascade 5 §6.4.3, layer declarations inside a non-matching @media block
+        // do NOT establish layer order; resizing to match @media flips layer order.
+        let mediaSource = """
+            @media (min-width: 9999px) {
+              @layer high, low;
+              @layer high { .box { color: yellow; } }
+            }
+            @layer low { .box { color: blue; } }
+            @layer high { .box { color: red; } }
+            """
+        let directMedia = StyleSheet(mediaSource, viewportWidth: 320)
+        #expect(directMedia.style(for: anonNode)["color"] == "red")
+        #expect(directMedia.mediaChanges(at: 10000))
+        let directWide = directMedia.resized(to: 10000)
+        #expect(directWide.style(for: anonNode)["color"] == "blue")
+
+        let parsed = StyleSheet.parseAuthorSheet(mediaSource, viewportWidth: 320)
+        let resolvedMedia = StyleSheet(
+            authorSheets: [parsed],
+            userAgent: "",
+            viewportWidth: 320
+        )
+        #expect(resolvedMedia.style(for: anonNode)["color"] == "red")
+        #expect(resolvedMedia.mediaChanges(at: 10000))
+        let resolvedWide = resolvedMedia.resized(to: 10000)
+        #expect(resolvedWide.style(for: anonNode)["color"] == "blue")
+
+        // Nested @media inside a style rule containing @layer also defers layer ordering.
+        let nestedMediaSheet = StyleSheet(
+            """
+            .box {
+              @media (min-width: 9999px) {
+                @layer first { color: yellow; }
+              }
+              @layer second { color: blue; }
+              @layer first { color: red; }
+            }
+            """,
+            viewportWidth: 320
+        )
+        #expect(nestedMediaSheet.style(for: anonNode)["color"] == "red")
+        #expect(nestedMediaSheet.mediaChanges(at: 10000))
+        #expect(nestedMediaSheet.resized(to: 10000).style(for: anonNode)["color"] == "blue")
+    }
+
+    @Test func startingStyleParsesTopLevelAndNestedWithoutAffectingNormalCascade() {
+        let css = """
+            .box { opacity: 1; background-color: blue; }
+            @starting-style { .box { opacity: 0; } }
+            .nested {
+              opacity: 1;
+              @starting-style {
+                opacity: 0.2;
+                margin-left: 10px;
+              }
+            }
+            .media-box { opacity: 1; }
+            @starting-style {
+              @media (min-width: 500px) {
+                .media-box { opacity: 0.3; }
+              }
+            }
+            """
+        let sheet = StyleSheet(css, viewportWidth: 800)
+        #expect(sheet.hasStartingStyle)
+        #expect(StyleSheet.supports("at-rule(@starting-style)"))
+
+        let box = Node(tag: "div", attributes: ["class": "box"])
+        #expect(sheet.style(for: box)["opacity"] == "1")
+        #expect(sheet.startingStyle(for: box)["opacity"] == "0")
+        #expect(sheet.startingStyle(for: box)["background-color"] == "blue")
+
+        let nested = Node(tag: "div", attributes: ["class": "nested"])
+        #expect(sheet.style(for: nested)["opacity"] == "1")
+        #expect(sheet.style(for: nested)["margin-left"] == nil)
+        #expect(sheet.startingStyle(for: nested)["opacity"] == "0.2")
+        #expect(sheet.startingStyle(for: nested)["margin-left"] == "10px")
+
+        // Nested @media inside @starting-style respects viewport width.
+        let mediaBox = Node(tag: "div", attributes: ["class": "media-box"])
+        #expect(sheet.startingStyle(for: mediaBox)["opacity"] == "0.3")
+        let narrow = StyleSheet(css, viewportWidth: 400)
+        #expect(narrow.startingStyle(for: mediaBox)["opacity"] == "1")
+
+        // CSSOM preserves @starting-style rule kind and serializes cleanly.
+        let rules = StyleSheet.cssRules(in: "@starting-style { .box { opacity: 0; } }", viewportWidth: 800)
+        #expect(rules.count == 1)
+        #expect(rules[0].kind == .startingStyle)
+        #expect(rules[0].cssText.hasPrefix("@starting-style {"))
+        #expect(rules[0].children.count == 1)
+    }
+
+    @Test func positionTryCSSOMParsesFiltersDescriptorsAndRejectsInvalidPreludes() {
+        let css = """
+            @position-try --flip {
+              top: 10px;
+              color: red;
+              left: 20px !important;
+              margin: 4px 8px;
+              position-area: bottom span-right;
+              position-anchor: --card;
+              --custom: 1px;
+            }
+            @position-try invalid-name { top: 5px; }
+            @position-try { top: 5px; }
+            @position-try --a --b { top: 5px; }
+            @position-try --empty { }
+            """
+        let rules = StyleSheet.cssRules(in: css, viewportWidth: 800)
+        #expect(rules.count == 2)
+        #expect(rules[0].kind == .positionTry)
+        #expect(rules[0].kind.type == 0)
+        #expect(rules[0].selectorText == "--flip")
+        #expect(rules[0].style?.value(for: "top") == "10px")
+        #expect(rules[0].style?.value(for: "color") == "")
+        #expect(rules[0].style?.value(for: "left") == "")
+        #expect(rules[0].style?.value(for: "margin") == "4px 8px")
+        #expect(rules[0].style?.value(for: "position-area") == "bottom span-right")
+        #expect(rules[0].style?.value(for: "position-anchor") == "--card")
+        #expect(rules[0].style?.value(for: "--custom") == "")
+        #expect(rules[1].kind == .positionTry)
+        #expect(rules[1].selectorText == "--empty")
+        #expect(rules[1].cssText == "@position-try --empty { }")
+
+        #expect(StyleSheet.propertyValue("12px", for: "top", in: .positionTry) == "12px")
+        #expect(StyleSheet.propertyValue("12px", for: "inline-size", in: .positionTry) == "12px")
+        #expect(StyleSheet.propertyValue("red", for: "color", in: .positionTry) == nil)
+        #expect(StyleSheet.propertyValue("1px", for: "--custom", in: .positionTry) == nil)
+        #expect(StyleSheet.propertyValue("12px !important", for: "top", in: .positionTry) == nil)
+        #expect(
+            StyleSheet.cssRule("@position-try --nested { top: 1px; }", viewportWidth: 800, nestingDepth: 1)
+                == nil
+        )
+        #expect(StyleSheet.cssRule("@position-try bad { top: 1px; }", viewportWidth: 800) == nil)
+    }
+
+    @Test func pseudoElementContentIndexSkipsResetRulesAndTracksAll() {
+        let css = """
+            *, ::before, ::after { box-sizing: border-box; border-width: 0; }
+            .badge::before { content: "!"; color: green; }
+            .reset::after { all: inherit; }
+            @media (min-width: 900px) { .wide::before { content: "W"; } }
+            """
+        let narrow = StyleSheet(css, viewportWidth: 400)
+        #expect(narrow.pseudoElementsWithContent == Set(["before", "after"]))
+
+        let plain = Node(tag: "div")
+        let badge = Node(tag: "div", attributes: ["class": "badge"])
+        let reset = Node(tag: "div", attributes: ["class": "reset"])
+        let wide = Node(tag: "div", attributes: ["class": "wide"])
+
+        // No content-setting rule matches `plain`, so box generation skips it,
+        // while full pseudo-element matching for CSSOM still sees reset rules.
+        #expect(narrow.matchGeneratedContent(plain, pseudoElement: "before") == nil)
+        #expect(narrow.matchGeneratedContent(plain, pseudoElement: "after") == nil)
+        #expect(narrow.matchGeneratedContent(plain, pseudoElement: "marker") == nil)
+        #expect(
+            narrow.style(for: narrow.match(plain, pseudoElement: "before"), inheriting: [:])["box-sizing"]
+                == "border-box"
+        )
+
+        // A matching `content` rule returns the full matched rule set including resets.
+        let badgeBefore = narrow.matchGeneratedContent(badge, pseudoElement: "before")
+        #expect(badgeBefore != nil)
+        if let badgeBefore {
+            let computed = narrow.style(for: badgeBefore, inheriting: [:])
+            #expect(computed["content"] == "\"!\"")
+            #expect(computed["box-sizing"] == "border-box")
+        }
+
+        // `all: inherit` can set `content`, so it stays indexed as content-capable.
+        #expect(narrow.matchGeneratedContent(reset, pseudoElement: "after") != nil)
+
+        // Media-gated content rule activates across resize without reparsing.
+        #expect(narrow.matchGeneratedContent(wide, pseudoElement: "before") == nil)
+        let expanded = narrow.resized(to: 1000)
+        #expect(expanded.matchGeneratedContent(wide, pseudoElement: "before") != nil)
+    }
+
+    @Test func incrementalRuleInsertAndDeleteUpdateBucketsAndContentIndex() throws {
+        var sheet = StyleSheet("p { color: black; }", viewportWidth: 400)
+        let paragraph = Node(tag: "p")
+        let plain = Node(tag: "div")
+        let tag = Node(tag: "div", attributes: ["class": "tag"])
+
+        #expect(sheet.style(for: paragraph)["color"] == "black")
+        #expect(!sheet.pseudoElementsWithContent.contains("before"))
+
+        let maybeRedID = sheet.appendAuthorRule("p { color: red; }")
+        let redID = try #require(maybeRedID)
+        #expect(sheet.style(for: paragraph)["color"] == "red")
+
+        let maybeBeforeID = sheet.appendAuthorRule(".tag::before { content: 'ok'; }")
+        let beforeID = try #require(maybeBeforeID)
+        #expect(sheet.pseudoElementsWithContent.contains("before"))
+        #expect(sheet.matchGeneratedContent(plain, pseudoElement: "before") == nil)
+        #expect(sheet.matchGeneratedContent(tag, pseudoElement: "before") != nil)
+
+        let deletedBefore = sheet.deleteAuthorRule(id: beforeID)
+        #expect(deletedBefore)
+        #expect(!sheet.pseudoElementsWithContent.contains("before"))
+        #expect(sheet.matchGeneratedContent(tag, pseudoElement: "before") == nil)
+        let deletedBeforeAgain = sheet.deleteAuthorRule(id: beforeID)
+        #expect(!deletedBeforeAgain)
+
+        let deletedRed = sheet.deleteAuthorRule(id: redID)
+        #expect(deletedRed)
+        #expect(sheet.style(for: paragraph)["color"] == "black")
+
+        // Rules with media or layers fall back to full rebuild.
+        let mediaRuleID = sheet.appendAuthorRule("@media (min-width: 500px) { p { color: blue; } }")
+        #expect(mediaRuleID == nil)
+        let layerRuleID = sheet.appendAuthorRule("@layer base { p { color: blue; } }")
+        #expect(layerRuleID == nil)
     }
 }
 
@@ -1450,4 +2824,82 @@ struct StyleSheetTests {
     let sheet = StyleSheet(".inner{padding:24px}.page :where(h2,p){padding:0}", viewportWidth: 1280)
     #expect(sheet.style(for: body)["padding-top"] == "24px")
     #expect(sheet.style(for: title)["padding-top"] == "0")
+}
+
+@Test func typedComputedStyleSharesInheritedRecordsAndRoundTripsValues() {
+    let sheet = StyleSheet(
+        """
+        section { color: #336699; font-size: 14px; font-weight: 600; line-height: 1.5; --accent: teal; }
+        div { display: block; margin: 8px 0; padding: 4px 12px; background-color: rgb(240, 244, 248); border: 1px solid #ccc; }
+        span { display: inline; }
+        """,
+        viewportWidth: 800
+    )
+    let parent = sheet.style(for: Node(tag: "section"))
+    let childA = sheet.style(for: Node(tag: "div"), inheriting: parent)
+    let childB = sheet.style(for: Node(tag: "div"), inheriting: parent)
+    let plainBlockA = StyleSheet("div { display: block }", viewportWidth: 800).style(for: Node(tag: "div"))
+    let plainBlockB = StyleSheet("div { display: block }", viewportWidth: 800).style(for: Node(tag: "div"))
+
+    // Non-inherited declarations keep parent inherited storage and custom properties shared by pointer.
+    #expect(childA.sharesInheritedStorage(with: parent))
+    #expect(childB.sharesInheritedStorage(with: parent))
+    #expect(plainBlockA.sharesNonInheritedStorage(with: plainBlockB))
+
+    // StylePool deduplicates identical non-inherited records across unrelated elements.
+    var pooledA = childA
+    var pooledB = childB
+    let pool = StylePool()
+    pooledA.intern(in: pool)
+    pooledB.intern(in: pool)
+    #expect(pooledA.sharesNonInheritedStorage(with: pooledB))
+    #expect(pooledA == pooledB)
+
+    // Copy-on-write mutation isolates mutated child from parent and sibling.
+    var mutated = pooledA
+    mutated["color"] = "crimson"
+    mutated["margin-top"] = "16px"
+    #expect(!mutated.sharesInheritedStorage(with: parent))
+    #expect(!mutated.sharesNonInheritedStorage(with: pooledB))
+    #expect(parent["color"] == "#336699")
+    #expect(pooledB["margin-top"] == "8px")
+    #expect(mutated.changedNames(from: pooledA) == ["color", "margin-top"])
+
+    // Exact CSS text round-trip for canonical typed values and non-canonical / complex fallbacks.
+    var probe: ComputedStyle = [
+        "display": "flex",
+        "margin-top": "0",
+        "margin-bottom": "0px",
+        "padding-left": "13.333333333333329px",
+        "padding-right": "10.0px",
+        "width": "calc(100% - 12px)",
+        "color": "currentColor",
+        "background-color": "#fff",
+        "border-top-color": "rgb(10, 20, 30)",
+        "border-bottom-color": "rgba(10, 20, 30, 0.5)",
+        "opacity": "0.5",
+        "z-index": "-3",
+        "order": "2",
+        "background-clip": "border-box, content-box",
+    ]
+    #expect(probe["display"] == "flex")
+    #expect(probe["margin-top"] == "0")
+    #expect(probe["margin-bottom"] == "0px")
+    #expect(probe["padding-left"] == "13.333333333333329px")
+    #expect(probe["padding-right"] == "10.0px")
+    #expect(probe["width"] == "calc(100% - 12px)")
+    #expect(probe["color"] == "currentColor")
+    #expect(probe["background-color"] == "#fff")
+    #expect(probe["border-top-color"] == "rgb(10, 20, 30)")
+    #expect(probe["border-bottom-color"] == "rgba(10, 20, 30, 0.5)")
+    #expect(probe["opacity"] == "0.5")
+    #expect(probe["z-index"] == "-3")
+    #expect(probe["order"] == "2")
+    #expect(probe["background-clip"] == "border-box, content-box")
+    probe.setFontSizePixels(13.333333333333329)
+    let serializedFontSize = probe["font-size"]
+    var roundTripped = ComputedStyle()
+    roundTripped["font-size"] = serializedFontSize
+    #expect(roundTripped["font-size"] == "13.333333333333329px")
+    #expect(roundTripped.fontSizeDimension == probe.fontSizeDimension)
 }

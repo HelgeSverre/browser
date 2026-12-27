@@ -56,6 +56,21 @@ import Testing
         _ = try await page.runDueTask(session: session, input: input)
     }
 
+    @Test func hiddenPopoversStayHiddenWhenShown() async throws {
+        let page = try await page(
+            """
+            <dialog id=a popover=manual hidden></dialog><div id=b popover=manual hidden></div>
+            <dialog id=c popover=manual></dialog>
+            <script>
+            const all = [a, b, c]
+            all.forEach(e => e.showPopover())
+            document.title = all.map(e => getComputedStyle(e).display).join()
+            </script>
+            """
+        )
+        #expect(page.title == "none,none,block")
+    }
+
     @Test func buttonsControlPopoversWithoutScript() async throws {
         let page = try await page(
             """
@@ -278,7 +293,8 @@ import Testing
         let page = try await page(
             """
             <style>body { margin: 0 } #over { position: fixed; inset: 0; z-index: 9 }
-            #p { box-sizing: border-box; width: 200px; height: 100px }</style>
+            #p { box-sizing: border-box; width: 200px; height: 100px }
+            #p::backdrop { pointer-events: auto !important }</style>
             <div id="over"></div><div id="p" popover></div>
             """
         )
@@ -287,8 +303,12 @@ import Testing
         let size = CGSize(width: 400, height: 300)
         #expect(page.layout(viewport: size).frames[ObjectIdentifier(popover)] == nil)
         try popover.showPopover()
-        let frame = page.layout(viewport: size).frames[ObjectIdentifier(popover)]
-        #expect(frame == CGRect(x: 100, y: 100, width: 200, height: 100))
+        let shown = page.layout(viewport: size)
+        #expect(shown.frames[ObjectIdentifier(popover)] == CGRect(x: 100, y: 100, width: 200, height: 100))
+        // HTML §15.3.3. The important user-agent rule lets input through a popover's backdrop.
+        let outside = CGPoint(x: 10, y: 10)
+        let over = ObjectIdentifier(try element("over", in: page))
+        #expect(shown.hitRegions.last { $0.contains(outside) }?.nodeID == over)
         #expect(page.document.topLayerElements.map(ObjectIdentifier.init) == [ObjectIdentifier(popover)])
     }
 

@@ -99,7 +99,7 @@ struct JSLocaleTag {
 }
 
 /// ECMA-402 §10.
-struct JSCollator {
+final class JSCollator {
     let locale: String
     let usage: String
     let sensitivity: String
@@ -108,6 +108,11 @@ struct JSCollator {
     let numeric: Bool
     let caseFirst: String
     private let collator: UnicodeObject
+    private let ascii = LazyTable()
+    private let compareUnits:
+        @convention(c) (
+            UnicodeLibrary.Handle?, UnicodeLibrary.ConstantUnits?, Int32, UnicodeLibrary.ConstantUnits?, Int32
+        ) -> Int32 = UnicodeLibrary.function("ucol_strcoll")
 
     init(
         locale: String,
@@ -157,16 +162,14 @@ struct JSCollator {
         self.ignorePunctuation = ignores
     }
 
+    /// Texts that are equal and most ASCII texts do not need the library.
     func compare(_ first: JSString, _ second: JSString) -> Double {
-        let compare:
-            @convention(c) (
-                UnicodeLibrary.Handle?, UnicodeLibrary.ConstantUnits?, Int32,
-                UnicodeLibrary.ConstantUnits?, Int32
-            ) -> Int32 = UnicodeLibrary.function("ucol_strcoll")
+        if first == second { return 0 }
+        if let order = first.withViews(second, { ascii.table(for: self)?.compare($0, $1) }) { return order }
         return first.utf16.withUnsafeBufferPointer { first in
             second.utf16.withUnsafeBufferPointer { second in
                 Double(
-                    compare(
+                    compareUnits(
                         collator.handle,
                         first.baseAddress,
                         Int32(first.count),
@@ -175,6 +178,24 @@ struct JSCollator {
                     )
                 )
             }
+        }
+    }
+
+    /// Makes the table for ASCII characters after many comparisons, because it takes as long as thousands
+    /// of them.
+    private final class LazyTable {
+        private var comparisons = 0
+        private var table: JSCollationTable?
+
+        @inline(__always)
+        func table(for collator: JSCollator) -> JSCollationTable? {
+            if let table { return table }
+            comparisons += 1
+            // Numbers in a text and characters that some levels ignore have an order of their own.
+            if comparisons == 1000, !collator.numeric, !collator.ignorePunctuation {
+                table = JSCollationTable(collator.collator.handle)
+            }
+            return table
         }
     }
 }
@@ -225,7 +246,7 @@ struct JSDisplayNames {
                 ) -> Int32 = UnicodeLibrary.function("uldn_keyValueDisplayName")
             let legacy: @convention(c) (UnicodeLibrary.Name, UnicodeLibrary.Name) -> UnicodeLibrary.Name? =
                 UnicodeLibrary.function("uloc_toLegacyType")
-            let value = legacy("calendar", code).map { String(cString: $0) } ?? code
+            let value = code.withCString { legacy("calendar", $0).map { String(cString: $0) } } ?? code
             let name = UnicodeLibrary.text { lookup(names.handle, "calendar", value, $0, $1, $2) }
             return name?.text == value ? nil : name
         }
@@ -249,18 +270,21 @@ struct JSDisplayNames {
         var isChoice: Int8 = 0
         var length: Int32 = 0
         let kind: Int32 = style == "long" ? 1 : style == "narrow" ? 2 : 0
-        guard
-            let name = lookup(
-                Array(code.utf16) + [0],
-                UnicodeLibrary.localeID(locale),
-                kind,
-                &isChoice,
-                &length,
-                &status
-            ), status <= 0
-        else { return nil }
-        let result = JSString(utf16: UnsafeBufferPointer(start: name, count: Int(length)))
-        return result.text == code ? nil : result
+        let units = Array(code.utf16) + [0]
+        return units.withUnsafeBufferPointer { buffer in
+            guard
+                let name = lookup(
+                    buffer.baseAddress!,
+                    UnicodeLibrary.localeID(locale),
+                    kind,
+                    &isChoice,
+                    &length,
+                    &status
+                ), status <= 0
+            else { return nil }
+            let result = JSString(utf16: UnsafeBufferPointer(start: name, count: Int(length)))
+            return result.text == code ? nil : result
+        }
     }
 
     private func fieldName(_ code: String) -> JSString? {
@@ -646,7 +670,13 @@ enum JSIntlValues {
     private static func types(_ key: String, _ names: [String]) -> [String] {
         let convert: @convention(c) (UnicodeLibrary.Name, UnicodeLibrary.Name) -> UnicodeLibrary.Name? =
             UnicodeLibrary.function("uloc_toUnicodeLocaleType")
-        return Set(names.compactMap { convert(key, $0).map { String(cString: $0) } }).sorted()
+        return Set(
+            key.withCString { key in
+                names.compactMap { name in
+                    name.withCString { convert(key, $0).map { String(cString: $0) } }
+                }
+            }
+        ).sorted()
     }
 
     static let calendars: [String] = {

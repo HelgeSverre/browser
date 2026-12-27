@@ -93,4 +93,361 @@ struct DOMRectTests {
         #expect(await worker.run("result") == .value("true,true,true,false,true,1,7,-2,true,2"))
         #expect(try sender.evaluate("rect.y").description == "9")
     }
+
+    @Test(arguments: [
+        ("link.href = '/next'", true),
+        ("link.style.width = '9px'", true),
+        ("link.classList.add('wide')", true),
+        ("link.className = 'wide'", true),
+        ("link.dataset.wide = ''", true),
+        ("link.firstChild.data = 'longer text'", true),
+        ("link.textContent = 'longer text'", true),
+        ("link.append(document.createElement('b'), 'more')", true),
+        ("link.innerHTML = '<b>more</b>'", true),
+        ("link.firstChild.remove()", true),
+        ("parsed.body.className = 'wide'", true),
+        ("shadow.firstChild.className = 'wide'", false),
+        ("box.className = 'wide'", false),
+        ("box.textContent = 'longer text'", false),
+        ("link.append(box)", false),
+        ("box.append(link)", false),
+    ])
+    func onlyChangesInTheDocumentDiscardItsMeasurements(change: String, keepsLayout: Bool) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: "<style>.wide, [data-wide] { width: 23px }</style><div id=box>text</div><p id=host></p>",
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 100, height: 100)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        _ = try context.evaluate(
+            """
+            const box = document.querySelector('#box'), link = document.createElement('a');
+            link.textContent = 'text';
+            const shadow = document.querySelector('#host').attachShadow({mode: 'open'});
+            shadow.innerHTML = '<div></div>';
+            const parsed = new DOMParser().parseFromString('<body>', 'text/html');
+            box.offsetWidth;
+            """
+        )
+        let geometry = try #require(page.clientGeometry)
+        #expect(geometry.hasCurrentLayout)
+        _ = try context.evaluate(change)
+        #expect(geometry.hasCurrentLayout == keepsLayout)
+        #expect(
+            try context.evaluate(
+                "link.className = 'wide'; link.style = 'display: block'; document.body.append(link); link.offsetWidth"
+            ).description == "23"
+        )
+    }
+
+    @Test func forcedLayoutTraceCountsRebuildsAndSkipsCacheHitsAndDetachedWrites() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: "<div id=box style='width:10px;height:10px'>hello</div>",
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 200, height: 100)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        // Consecutive reads without intervening invalidation trigger only the initial rebuild.
+        _ = try context.evaluate(
+            """
+            const box = document.querySelector('#box');
+            box.offsetWidth + box.offsetHeight + box.clientWidth;
+            """
+        )
+        #expect(trace.count == 1)
+        #expect(trace.entries[0].reader == "box")
+        #expect(!trace.entries[0].inPlaceTextReflow)
+
+        // Detached mutations do not invalidate layout or record forced layouts.
+        _ = try context.evaluate(
+            """
+            const detached = document.createElement('div');
+            detached.style.width = '50px';
+            detached.textContent = 'ignored';
+            box.offsetWidth;
+            """
+        )
+        #expect(trace.count == 1)
+
+        // Alternating layout-affecting style writes and full geometry reads record one forced layout per cycle.
+        _ = try context.evaluate(
+            """
+            for (let i = 1; i <= 5; i++) {
+              box.style.width = (10 + i) + 'px';
+              box.getBoundingClientRect();
+            }
+            """
+        )
+        #expect(trace.count == 6)
+        let styleEntries = trace.entries.dropFirst()
+        #expect(styleEntries.allSatisfy { $0.triggers == ["style-attribute"] && $0.reader == "box" })
+        #expect(styleEntries.allSatisfy { !$0.inPlaceTextReflow })
+
+        // In-place text reflow records a text-reflow entry rather than a full rebuild.
+        let boxNode = try #require(page.document.descendants.first { $0["id"] == "box" })
+        let previousChildren = boxNode.children
+        boxNode.domTextContent = "updated"
+        page.clientGeometry?.invalidate(
+            changingChildrenOf: boxNode,
+            previous: previousChildren,
+            reason: "child-list"
+        )
+        _ = try context.evaluate("box.getBoundingClientRect();")
+        #expect(trace.count == 7)
+        #expect(trace.entries[6].inPlaceTextReflow)
+        #expect(trace.entries[6].triggers == ["child-list"])
+        let summary = trace.summary()
+        #expect(summary.contains("Forced layouts: 7 (6 full, 1 text-reflow"))
+        #expect(summary.contains("5x"))
+        #expect(summary.contains("style-attribute -> box"))
+        #expect(summary.contains("child-list -> box [text-reflow]"))
+        #expect(ForcedLayoutTrace().summary() == "Forced layouts: 0 (0.00 ms)")
+    }
+
+    @Test func paintOnlyStyleWritesSkipForcedLayoutAndFallbackOnSelectorDamage() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #card { width: 120px; height: 40px; padding: 5px; border: 2px solid #000; }
+                  #card[data-tone="alt"] { color: rgb(10, 20, 30); background-color: rgb(240, 240, 240); }
+                  #card[data-wide="1"] + #sibling { width: 90px; }
+                  #sibling { width: 30px; height: 20px; }
+                </style>
+                <div id=card>sample text</div>
+                <div id=sibling></div>
+                <table><tr><td>cell</td></tr></table>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 300, height: 200)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        let initial = try context.evaluate(
+            """
+            const card = document.querySelector('#card');
+            const sibling = document.querySelector('#sibling');
+            const r0 = card.getBoundingClientRect();
+            [r0.left, r0.top, r0.width, r0.height, card.offsetWidth, card.clientWidth].join(',');
+            """
+        ).description
+        #expect(initial == "0,0,134,54,134,130")
+        #expect(trace.count == 1)
+
+        // Interleaving paint-only style/data writes with geometry reads triggers zero forced layouts.
+        let afterPaintLoop = try context.evaluate(
+            """
+            let last = '';
+            for (let i = 0; i < 10; i++) {
+              card.style.color = i % 2 === 0 ? 'red' : 'blue';
+              card.style.backgroundColor = i % 2 === 0 ? '#eee' : '#fff';
+              card.style.opacity = i % 2 === 0 ? '0.8' : '1';
+              card.style.borderTopColor = i % 2 === 0 ? 'green' : 'black';
+              card.dataset.tone = i % 2 === 0 ? 'alt' : '';
+              const r = card.getBoundingClientRect();
+              last = [r.left, r.top, r.width, r.height, card.offsetWidth, card.clientWidth].join(',');
+            }
+            last;
+            """
+        ).description
+        #expect(afterPaintLoop == initial)
+        #expect(trace.count == 1)
+
+        // A data attribute that changes a sibling's width via selector must rebuild.
+        let afterSelectorLayout = try context.evaluate(
+            """
+            card.dataset.wide = '1';
+            sibling.getBoundingClientRect().width;
+            """
+        ).description
+        #expect(afterSelectorLayout == "90")
+        #expect(trace.count == 2)
+    }
+
+    @Test func outOfFlowInsetWritesRepositionInPlaceWhenOverflowInvariant() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #stage { position: relative; width: 300px; height: 200px; overflow: auto; }
+                  #abs { position: absolute; left: 10px; top: 15px; width: 50px; height: 30px; }
+                  #stretch { position: absolute; left: 10px; right: 20px; top: 10px; height: 20px; }
+                  #fixed { position: fixed; left: 20px; top: 30px; width: 60px; height: 40px; }
+                </style>
+                <div id=stage><div id=abs></div><div id=stretch></div></div>
+                <div id=fixed></div>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 400, height: 300)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        let initial = try context.evaluate(
+            """
+            const stage = document.querySelector('#stage');
+            const abs = document.querySelector('#abs');
+            const stretch = document.querySelector('#stretch');
+            const fixed = document.querySelector('#fixed');
+            (() => {
+              const a = abs.getBoundingClientRect();
+              const f = fixed.getBoundingClientRect();
+              return [a.left, a.top, a.width, a.height, f.left, f.top, f.width, f.height].join(',');
+            })();
+            """
+        ).description
+        #expect(initial == "10,15,50,30,20,30,60,40")
+        #expect(trace.count == 1)
+
+        // Moving definite-size fixed and contained abspos boxes repositions in place with zero full layouts.
+        let moved = try context.evaluate(
+            """
+            fixed.style.left = '90px';
+            fixed.style.top = '75px';
+            abs.style.left = '45px';
+            abs.style.top = '65px';
+            (() => {
+              const a = abs.getBoundingClientRect();
+              const f = fixed.getBoundingClientRect();
+              return [a.left, a.top, a.width, a.height, f.left, f.top, f.width, f.height].join(',');
+            })();
+            """
+        ).description
+        #expect(moved == "45,65,50,30,90,75,60,40")
+        #expect(trace.count == 1)
+
+        // Crossing out of the containing scroll box changes overflow and must fall back to full layout.
+        let overflowed = try context.evaluate(
+            """
+            abs.style.left = '280px';
+            [abs.getBoundingClientRect().left, stage.scrollWidth].join(',');
+            """
+        ).description
+        #expect(overflowed == "280,330")
+        #expect(trace.count == 2)
+
+        // Changing insets on an auto-width stretched abspos box alters its size and must fall back.
+        let stretched = try context.evaluate(
+            """
+            stretch.style.right = '50px';
+            stretch.getBoundingClientRect().width;
+            """
+        ).description
+        #expect(stretched == "240")
+        #expect(trace.count == 3)
+    }
+
+    @Test func definiteExtentFastPathAvoidsFullLayoutAndMatchesFullLayout() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #contentBox { width: 100px; height: 50px; padding: 6px 8px; border: 2px solid #000; }
+                  #borderBox { box-sizing: border-box; width: 100px; height: 50px; padding: 6px 8px; border: 2px solid #000; }
+                  #fixedInset { position: fixed; left: 20px; right: 30px; top: 10px; bottom: 40px; border: 3px solid #000; }
+                  #hiddenParent { display: none; }
+                  #insideHidden { width: 80px; height: 40px; }
+                  #flexRow { display: flex; width: 200px; height: 60px; }
+                  #flexChild { width: 120px; height: 30px; flex-shrink: 1; }
+                  #flexPeer { width: 120px; height: 30px; flex-shrink: 1; }
+                  #pctBox { width: 50%; height: 40px; }
+                </style>
+                <div id=contentBox>text</div>
+                <div id=borderBox>text</div>
+                <div id=fixedInset></div>
+                <div id=hiddenParent><div id=insideHidden></div></div>
+                <div id=flexRow><div id=flexChild></div><div id=flexPeer></div></div>
+                <div id=pctBox></div>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 300, height: 200)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        // Initial layout.
+        _ = try context.evaluate("document.querySelector('#contentBox').getBoundingClientRect();")
+        #expect(trace.count == 1)
+
+        // Mutate definite boxes and read offset/client extents: zero full forced layouts!
+        let fastValues = try context.evaluate(
+            """
+            const cb = document.querySelector('#contentBox');
+            const bb = document.querySelector('#borderBox');
+            const fi = document.querySelector('#fixedInset');
+            const ih = document.querySelector('#insideHidden');
+            cb.style.width = '140px';
+            cb.style.height = '70px';
+            bb.style.width = '110px';
+            bb.style.minWidth = '130px';
+            fi.style.right = '50px';
+            [
+              cb.offsetWidth, cb.offsetHeight, cb.clientWidth, cb.clientHeight,
+              bb.offsetWidth, bb.offsetHeight, bb.clientWidth, bb.clientHeight,
+              fi.offsetWidth, fi.offsetHeight, fi.clientWidth, fi.clientHeight,
+              ih.offsetWidth, ih.clientHeight
+            ].join(',');
+            """
+        ).description
+        #expect(trace.count == 1)
+        // cb: 140 + 16 + 4 = 160, 70 + 12 + 4 = 86; client: 156, 82
+        // bb: clamped by min-width 130, height 50; client: 126, 46
+        // fi: 300 - 20 - 50 = 230, 200 - 10 - 40 = 150; client: 224, 144
+        // ih: inside display:none -> 0, 0
+        #expect(fastValues == "160,86,156,82,130,50,126,46,230,150,224,144,0,0")
+
+        // Force a full layout and verify exact parity with every fast-pathed number.
+        let fullValues = try context.evaluate(
+            """
+            cb.getBoundingClientRect();
+            [
+              cb.offsetWidth, cb.offsetHeight, cb.clientWidth, cb.clientHeight,
+              bb.offsetWidth, bb.offsetHeight, bb.clientWidth, bb.clientHeight,
+              fi.offsetWidth, fi.offsetHeight, fi.clientWidth, fi.clientHeight,
+              ih.offsetWidth, ih.clientHeight
+            ].join(',');
+            """
+        ).description
+        #expect(trace.count == 2)
+        #expect(fullValues == fastValues)
+
+        // Unsafe cases (flex-shrunk child, percentage width) must fall back to full layout.
+        let flexWidth = try context.evaluate(
+            """
+            const fc = document.querySelector('#flexChild');
+            fc.style.width = '150px';
+            fc.offsetWidth;
+            """
+        ).description
+        #expect(trace.count == 3)
+        // 200px flex row with 150px + 120px items shrinks 150px to 200 * 150 / 270 ≈ 111px.
+        #expect(flexWidth == "111")
+
+        let pctWidth = try context.evaluate(
+            """
+            const pb = document.querySelector('#pctBox');
+            pb.style.width = '40%';
+            pb.offsetWidth;
+            """
+        ).description
+        #expect(trace.count == 4)
+        #expect(pctWidth == "120")
+    }
 }

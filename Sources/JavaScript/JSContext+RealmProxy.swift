@@ -38,7 +38,7 @@ extension JSContext {
         }
 
         let target: JSObject
-        if viewed.callable != nil {
+        if viewed.isCallable {
             target = interpreter.makeBuiltin("", 0, constructs: JSInterpreter.isConstructor(viewed)) {
                 _,
                 receiver,

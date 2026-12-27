@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Folder view in the browser window</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+input::placeholder{color:inherit;opacity:1}
+</style>
+</helmet>
+<div style="width: 100%; height: 100vh; min-height: 600px; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; position: relative; background: {{t.window}}; color: {{t.text}}; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.3">
+
+<div style="height: 40px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px 0 14px">
+<div aria-hidden="true" style="display: flex; gap: 8px; margin-right: 12px; flex: none">
+<span style="width: 12px; height: 12px; border-radius: 50%; background: #FF5F57"></span>
+<span style="width: 12px; height: 12px; border-radius: 50%; background: #FEBC2E"></span>
+<span style="width: 12px; height: 12px; border-radius: 50%; background: #28C840"></span>
+</div>
+<sc-for list="{{tabs}}" as="tab" hint-placeholder-count="3">
+<div style="flex: 0 1 184px; min-width: 0; height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 4px; padding: 0 6px 0 8px; border-radius: 7px; background: {{tab.bg}}; color: {{tab.fg}}; box-shadow: {{tab.ring}}">
+<button style="all: unset; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer">
+<sc-if value="{{tab.d}}" hint-placeholder-val="{{false}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="{{tab.d}}"></path></svg></sc-if>
+<sc-if value="{{tab.letter}}" hint-placeholder-val="{{true}}"><span aria-hidden="true" style="flex: none; width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font-size: 10px; font-weight: 700; color: #FFFFFF; background: {{tab.fav}}">{{tab.letter}}</span></sc-if>
+<span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{tab.title}}</span>
+</button>
+<sc-if value="{{tab.active}}" hint-placeholder-val="{{false}}">
+<button aria-label="Close tab" style="all: unset; flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+</sc-if>
+</div>
+</sc-for>
+<button aria-label="New tab" style="all: unset; flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{t.text2}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+</div>
+
+<div style="height: 44px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px">
+<sc-for list="{{nav}}" as="b" hint-placeholder-count="3">
+<button aria-label="{{b.label}}" style="all: unset; flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{b.fg}}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{b.d}}"></path></svg></button>
+</sc-for>
+<div style="flex: 1; min-width: 0; height: 32px; box-sizing: border-box; margin: 0 6px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px; border-radius: 9px; background: {{t.field}}; box-shadow: inset 0 0 0 1px {{t.border}}; color: {{t.text3}}">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="{{addrIcon}}"></path></svg>
+<span style="flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: {{t.text}}">{{addr}}</span>
+<button aria-label="Bookmark this folder" style="all: unset; flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; cursor: pointer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l2.5 5.2 5.7.8-4.1 4 1 5.6L12 17l-5.1 2.6 1-5.6-4.1-4 5.7-.8z"></path></svg></button>
+</div>
+<sc-for list="{{actions}}" as="b" hint-placeholder-count="3">
+<button aria-label="{{b.label}}" style="all: unset; flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; background: {{b.bg}}; color: {{b.fg}}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{{b.sw}}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{b.d}}"></path></svg></button>
+</sc-for>
+</div>
+
+<main aria-label="{{folderName}}" style="flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid {{t.border}}; background: {{t.page}}">
+
+<header style="flex: none; height: 48px; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 0 12px 0 14px">
+<nav aria-label="Folder path" style="display: flex; align-items: center; min-width: 0; gap: 1px">
+<sc-for list="{{crumbs}}" as="c" hint-placeholder-count="4">
+<sc-if value="{{c.sep}}" hint-placeholder-val="{{true}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; color: {{t.text3}}"><path d="M9 6l6 6-6 6"></path></svg></sc-if>
+<button style="all: unset; box-sizing: border-box; flex: 0 1 auto; min-width: 0; height: 28px; display: flex; align-items: center; gap: 7px; padding: 0 7px; border-radius: 6px; cursor: pointer; white-space: nowrap; font-weight: {{c.weight}}; color: {{c.fg}}; background: {{c.bg}}">
+<sc-if value="{{c.d}}" hint-placeholder-val="{{false}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="{{c.d}}"></path></svg></sc-if>
+<span style="overflow: hidden; text-overflow: ellipsis">{{c.label}}</span>
+</button>
+</sc-for>
+</nav>
+<sc-for list="{{chips}}" as="c" hint-placeholder-count="1">
+<span style="flex: none; height: 22px; display: flex; align-items: center; gap: 5px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600; background: {{c.bg}}; color: {{c.fg}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{c.d}}"></path></svg>{{c.label}}</span>
+</sc-for>
+<div style="flex: 1"></div>
+<sc-if value="{{scopes}}" hint-placeholder-val="{{false}}">
+<div role="group" aria-label="Where to search" style="flex: none; display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: {{t.tile}}">
+<sc-for list="{{scopes}}" as="s" hint-placeholder-count="2">
+<button aria-pressed="{{s.on}}" style="all: unset; box-sizing: border-box; height: 24px; padding: 0 10px; display: flex; align-items: center; border-radius: 6px; font-size: 12px; cursor: pointer; background: {{s.bg}}; color: {{s.fg}}; box-shadow: {{s.ring}}">{{s.label}}</button>
+</sc-for>
+</div>
+</sc-if>
+<label style="flex: 0 1 240px; min-width: 120px; height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 7px; padding: 0 8px; border-radius: 8px; background: {{t.field}}; box-shadow: {{searchRing}}; color: {{t.text3}}">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true" style="flex: none"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"></path></svg>
+<input aria-label="Search this folder" placeholder="Search this folder" value="{{q}}" onChange="{{onQuery}}" style="all: unset; flex: 1; min-width: 0; font-size: 12.5px; color: {{searchInk}}">
+</label>
+<button aria-label="Folder menu" aria-expanded="{{folderMenuOpen}}" onClick="{{toggleFolderMenu}}" style="all: unset; flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; background: {{folderMenuBg}}; color: {{t.text2}}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"></path></svg></button>
+</header>
+
+<sc-if value="{{banner}}" hint-placeholder-val="{{false}}">
+<div role="status" style="flex: none; display: flex; align-items: center; gap: 10px; margin: 0 14px 10px; padding: 8px 8px 8px 12px; border-radius: 10px; background: {{t.warnBg}}; box-shadow: inset 0 0 0 1px {{t.warnRing}}">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; color: {{t.warn}}"><path d="M12 4l9 16H3l9-16zM12 10v4M12 17v.5"></path></svg>
+<span style="flex: 1; min-width: 0"><b style="font-weight: 600">{{banner.title}}</b> <span style="color: {{t.text2}}">{{banner.text}}</span></span>
+<button style="all: unset; box-sizing: border-box; flex: none; height: 28px; display: flex; align-items: center; padding: 0 12px; border-radius: 7px; font-weight: 500; cursor: pointer; background: {{t.surface}}; box-shadow: inset 0 0 0 1px {{t.border}}">{{banner.action}}</button>
+</div>
+</sc-if>
+
+<div style="flex: 1; min-height: 0; display: flex; position: relative">
+<sc-if value="{{showTable}}" hint-placeholder-val="{{true}}">
+<div style="flex: 1; min-width: 0; overflow: auto; padding: 0 8px 8px; opacity: {{listOpacity}}">
+<table aria-label="{{folderName}}" style="width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: 12.5px">
+<thead><tr>
+<sc-for list="{{cols}}" as="h" hint-placeholder-count="4">
+<th scope="col" aria-sort="{{h.sort}}" style="width: {{h.w}}; height: 28px; padding: 0 10px; box-sizing: border-box; text-align: {{h.align}}; font-size: 11.5px; font-weight: 600; color: {{t.text3}}; border-bottom: 1px solid {{t.border}}">
+<button onClick="{{h.pick}}" style="all: unset; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: {{h.fg}}">{{h.label}}<sc-if value="{{h.arrow}}" hint-placeholder-val="{{false}}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{h.arrow}}"></path></svg></sc-if></button>
+</th>
+</sc-for>
+</tr></thead>
+<tbody>
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="12">
+<tr aria-selected="{{r.selected}}" onClick="{{r.pick}}" style="cursor: default">
+<td style="height: 28px; padding: 0 10px; border-radius: 6px 0 0 6px; background: {{r.bg}}; box-shadow: {{r.ringL}}">
+<button style="all: unset; width: 100%; display: flex; align-items: center; gap: 9px; color: {{r.fg}}">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; color: {{r.iconFg}}"><path d="{{r.d}}"></path></svg>
+<sc-if value="{{r.editing}}" hint-placeholder-val="{{false}}"><span style="flex: 0 1 280px; height: 22px; display: flex; align-items: center; padding: 0 6px; margin-left: -6px; border-radius: 5px; background: {{t.field}}; box-shadow: 0 0 0 2px {{t.accent}}"><span style="background: {{t.sel}}">{{r.stem}}</span>{{r.ext}}</span></sc-if>
+<sc-if value="{{r.plain}}" hint-placeholder-val="{{true}}"><span style="min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{r.name}}</span></sc-if>
+<sc-if value="{{r.target}}" hint-placeholder-val="{{false}}"><span style="min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: {{t.text3}}">→ {{r.target}}</span></sc-if>
+</button>
+</td>
+<td style="padding: 0 10px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; background: {{r.bg}}; color: {{r.sub}}">{{r.size}}</td>
+<td style="padding: 0 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: {{r.bg}}; color: {{r.sub}}">
+<sc-if value="{{r.progress}}" hint-placeholder-val="{{false}}"><span role="progressbar" aria-label="Upload" aria-valuenow="{{r.pct}}" style="display: block; height: 4px; border-radius: 2px; background: {{t.border}}"><span style="display: block; width: {{r.progress}}; height: 4px; border-radius: 2px; background: {{t.accent}}"></span></span></sc-if>
+{{r.c3}}</td>
+<td style="padding: 0 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border-radius: 0 6px 6px 0; background: {{r.bg}}; color: {{r.c4fg}}; font-family: {{r.c4font}}; font-size: {{r.c4size}}">{{r.c4}}</td>
+</tr>
+</sc-for>
+</tbody>
+</table>
+<sc-if value="{{noMatch}}" hint-placeholder-val="{{false}}"><p style="margin: 0; padding: 40px 0; text-align: center; color: {{t.text2}}">Nothing in this folder matches. Press Return to search the folders below.</p></sc-if>
+</div>
+</sc-if>
+
+<sc-if value="{{message}}" hint-placeholder-val="{{false}}">
+<section style="flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; text-align: center">
+<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: {{t.text3}}"><path d="{{message.d}}"></path></svg>
+<h1 style="margin: 8px 0 0; font-size: 15px; font-weight: 600">{{message.title}}</h1>
+<p style="margin: 0; max-width: 400px; color: {{t.text2}}">{{message.text}}</p>
+<sc-if value="{{message.quote}}" hint-placeholder-val="{{false}}"><code style="margin-top: 4px; padding: 6px 10px; border-radius: 6px; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 11.5px; background: {{t.tile}}; color: {{t.text2}}">{{message.quote}}</code></sc-if>
+<div style="display: flex; gap: 8px; margin-top: 12px">
+<sc-for list="{{message.actions}}" as="b" hint-placeholder-count="2">
+<button style="all: unset; box-sizing: border-box; height: 32px; display: flex; align-items: center; padding: 0 14px; border-radius: 8px; font-weight: 500; cursor: pointer; background: {{b.bg}}; color: {{b.fg}}; box-shadow: {{b.ring}}">{{b.label}}</button>
+</sc-for>
+</div>
+</section>
+</sc-if>
+
+<sc-if value="{{info}}" hint-placeholder-val="{{false}}">
+<aside aria-label="Details" style="flex: none; width: 300px; box-sizing: border-box; overflow: auto; display: flex; flex-direction: column; gap: 16px; padding: 4px 16px 16px; border-left: 1px solid {{t.border}}">
+<div style="flex: none; height: 148px; display: grid; place-items: center; border-radius: 12px; background: {{t.tile}}">
+<sc-if value="{{info.sheet}}" hint-placeholder-val="{{false}}"><div role="img" aria-label="Preview of the image" style="display: grid; grid-template-columns: repeat(4, 40px); gap: 6px"><sc-for list="{{info.sheet}}" as="p" hint-placeholder-count="12"><span style="height: 32px; border-radius: 3px; background: {{p.bg}}"></span></sc-for></div></sc-if>
+<sc-if value="{{info.d}}" hint-placeholder-val="{{true}}"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: {{t.text2}}"><path d="{{info.d}}"></path></svg></sc-if>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h2 style="margin: 0; font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere">{{info.name}}</h2>
+<span style="font-size: 12px; color: {{t.text2}}">{{info.kind}}</span>
+</div>
+<dl style="margin: 0; display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 7px 10px; font-size: 12px">
+<sc-for list="{{info.facts}}" as="f" hint-placeholder-count="5">
+<dt style="color: {{t.text3}}">{{f.k}}</dt><dd style="margin: 0; overflow-wrap: anywhere">{{f.v}}</dd>
+</sc-for>
+</dl>
+<sc-if value="{{info.can}}" hint-placeholder-val="{{false}}">
+<section style="display: flex; flex-direction: column; gap: 8px; padding-top: 14px; border-top: 1px solid {{t.border}}">
+<h3 style="margin: 0; font-size: 12px; font-weight: 600">{{info.canTitle}}</h3>
+<ul style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; font-size: 12px">
+<sc-for list="{{info.can}}" as="c" hint-placeholder-count="6">
+<li style="display: flex; align-items: center; gap: 8px; color: {{c.fg}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="{{c.alt}}" style="flex: none; color: {{c.mark}}"><path d="{{c.d}}"></path></svg><span style="flex: 1">{{c.label}}</span><span style="color: {{t.text3}}">{{c.note}}</span></li>
+</sc-for>
+</ul>
+<p style="margin: 2px 0 0; font-size: 11.5px; color: {{t.text3}}">{{info.source}}</p>
+</section>
+</sc-if>
+</aside>
+</sc-if>
+
+<sc-if value="{{drop}}" hint-placeholder-val="{{false}}">
+<div style="position: absolute; inset: 0 8px 8px; border-radius: 12px; background: {{t.dropBg}}; box-shadow: inset 0 0 0 2px {{t.accent}}; display: grid; place-items: center">
+<div style="display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 18px; border-radius: 12px; font-size: 14px; font-weight: 600; background: {{t.raised}}; box-shadow: {{t.pop}}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: {{t.accent}}"><path d="M12 16V5M7 9l5-5 5 5M5 20h14"></path></svg>{{drop}}</div>
+</div>
+</sc-if>
+</div>
+
+<footer style="flex: none; height: 44px; box-sizing: border-box; display: flex; align-items: center; gap: 4px; padding: 0 12px 0 18px; border-top: 1px solid {{t.border}}; font-size: 12px; color: {{t.text2}}">
+<span role="status" style="white-space: nowrap; margin-right: 10px; color: {{footInk}}; font-weight: {{footWeight}}">{{foot}}</span>
+<sc-for list="{{bar}}" as="b" hint-placeholder-count="0">
+<button onClick="{{b.run}}" style="all: unset; box-sizing: border-box; flex: none; height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 7px; font-size: 12.5px; font-weight: 500; cursor: pointer; background: {{b.bg}}; color: {{b.fg}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{b.d}}"></path></svg>{{b.label}}</button>
+</sc-for>
+<div style="flex: 1"></div>
+<span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 6px">{{footEnd}}</span>
+</footer>
+</main>
+
+<sc-if value="{{menu}}" hint-placeholder-val="{{false}}">
+<div role="menu" aria-label="{{menu.label}}" style="position: absolute; z-index: 2; left: {{menu.x}}; right: {{menu.r}}; top: {{menu.y}}; width: {{menu.w}}; box-sizing: border-box; display: flex; flex-direction: column; padding: 6px; border-radius: 10px; background: {{t.raised}}; box-shadow: {{t.pop}}">
+<sc-for list="{{menu.items}}" as="m" hint-placeholder-count="10">
+<sc-if value="{{m.sep}}" hint-placeholder-val="{{false}}"><div style="height: 1px; margin: 4px 10px; background: {{t.border}}"></div></sc-if>
+<sc-if value="{{m.label}}" hint-placeholder-val="{{true}}">
+<button role="menuitem" aria-disabled="{{m.off}}" style="all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; min-height: 28px; padding: 0 10px; border-radius: 6px; cursor: default; background: {{m.bg}}; color: {{m.fg}}">
+<span style="flex: 1; white-space: nowrap">{{m.label}}</span><span style="font-size: 12px; color: {{t.text3}}; white-space: nowrap">{{m.end}}</span>
+<sc-if value="{{m.sub}}" hint-placeholder-val="{{false}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></sc-if>
+</button>
+</sc-if>
+</sc-for>
+</div>
+</sc-if>
+
+<sc-if value="{{transfers}}" hint-placeholder-val="{{false}}">
+<div role="dialog" aria-label="Downloads" style="position: absolute; z-index: 2; right: 10px; top: 80px; width: 400px; box-sizing: border-box; display: flex; flex-direction: column; padding: 6px; border-radius: 10px; background: {{t.raised}}; box-shadow: {{t.pop}}">
+<sc-for list="{{transfers}}" as="f" hint-placeholder-count="4">
+<div style="display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 3px 10px; align-items: center; padding: 7px 10px; border-radius: 6px">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="{{f.alt}}" style="color: {{f.ink}}"><path d="{{f.d}}"></path></svg>
+<span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{f.name}}</span>
+<button style="all: unset; font-size: 12px; font-weight: 500; cursor: pointer; color: {{t.text2}}">{{f.act}}</button>
+<span></span><span style="font-size: 11.5px; color: {{t.text3}}; font-variant-numeric: tabular-nums">{{f.note}}</span><span></span>
+<sc-if value="{{f.pct}}" hint-placeholder-val="{{false}}"><span style="grid-column: 2 / 4; height: 4px; margin-top: 3px; border-radius: 2px; background: {{t.border}}"><span style="display: block; width: {{f.pct}}; height: 4px; border-radius: 2px; background: {{t.accent}}"></span></span></sc-if>
+</div>
+</sc-for>
+</div>
+</sc-if>
+
+<sc-if value="{{mover}}" hint-placeholder-val="{{false}}">
+<div role="dialog" aria-label="Move 3 items" style="position: absolute; z-index: 2; left: 260px; bottom: 50px; width: 340px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 12px; background: {{t.raised}}; box-shadow: {{t.pop}}">
+<h2 style="margin: 0; font-size: 13px; font-weight: 600">Move 3 items to</h2>
+<label style="height: 30px; box-sizing: border-box; display: flex; align-items: center; gap: 7px; padding: 0 9px; border-radius: 8px; background: {{t.field}}; box-shadow: 0 0 0 2px {{t.accent}}; color: {{t.text3}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"></path></svg><input aria-label="Folder name or path" placeholder="Folder name or path" style="all: unset; flex: 1; font-size: 12.5px"></label>
+<div role="listbox" aria-label="Folders" style="display: flex; flex-direction: column">
+<sc-for list="{{mover}}" as="m" hint-placeholder-count="7">
+<button role="option" aria-selected="{{m.on}}" style="all: unset; box-sizing: border-box; height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 {{m.pad}}; border-radius: 6px; font-size: 12.5px; cursor: pointer; background: {{m.bg}}; color: {{m.fg}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"></path></svg><span style="flex: 1">{{m.label}}</span><span style="font-size: 11.5px; color: {{t.text3}}">{{m.note}}</span></button>
+</sc-for>
+</div>
+<div style="display: flex; align-items: center; gap: 8px; padding-top: 4px">
+<button style="all: unset; font-size: 12.5px; cursor: pointer; color: {{t.text2}}">New folder…</button><div style="flex: 1"></div>
+<button style="all: unset; box-sizing: border-box; height: 30px; display: flex; align-items: center; padding: 0 12px; border-radius: 8px; font-weight: 500; cursor: pointer; background: {{t.tile}}">Cancel</button>
+<button style="all: unset; box-sizing: border-box; height: 30px; display: flex; align-items: center; padding: 0 14px; border-radius: 8px; font-weight: 500; cursor: pointer; background: {{t.accent}}; color: {{t.onAccent}}">Move</button>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ask}}" hint-placeholder-val="{{false}}">
+<div style="position: absolute; z-index: 3; inset: 0; display: grid; place-items: center; background: {{t.scrim}}">
+<div role="alertdialog" aria-label="{{ask.title}}" style="width: 440px; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; padding: 20px; border-radius: 14px; background: {{t.raised}}; box-shadow: {{t.pop}}">
+<h2 style="margin: 0; font-size: 15px; font-weight: 600">{{ask.title}}</h2>
+<p style="margin: 0; color: {{t.text2}}">{{ask.text}}</p>
+<sc-if value="{{ask.pair}}" hint-placeholder-val="{{false}}">
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+<sc-for list="{{ask.pair}}" as="p" hint-placeholder-count="2">
+<div style="display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 10px; box-shadow: inset 0 0 0 1px {{t.border}}; font-size: 12px"><span style="color: {{t.text3}}">{{p.head}}</span><span style="font-size: 13px; font-weight: 500">{{p.size}}</span><span style="color: {{t.text2}}">{{p.date}}</span></div>
+</sc-for>
+</div>
+</sc-if>
+<sc-if value="{{ask.list}}" hint-placeholder-val="{{false}}">
+<ul style="list-style: none; margin: 0; padding: 4px 12px; border-radius: 10px; box-shadow: inset 0 0 0 1px {{t.border}}; font-size: 12.5px">
+<sc-for list="{{ask.list}}" as="p" hint-placeholder-count="3">
+<li style="display: flex; gap: 10px; padding: 6px 0"><span style="flex: 1">{{p.name}}</span><span style="color: {{t.text3}}">{{p.note}}</span></li>
+</sc-for>
+</ul>
+</sc-if>
+<sc-if value="{{ask.check}}" hint-placeholder-val="{{false}}"><label style="display: flex; align-items: center; gap: 8px; font-size: 12.5px"><input type="checkbox" style="margin: 0; accent-color: {{t.accent}}">{{ask.check}}</label></sc-if>
+<div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px">
+<sc-for list="{{ask.actions}}" as="b" hint-placeholder-count="2">
+<button style="all: unset; box-sizing: border-box; height: 32px; display: flex; align-items: center; padding: 0 14px; border-radius: 8px; font-weight: 500; cursor: pointer; background: {{b.bg}}; color: {{b.fg}}; box-shadow: {{b.ring}}">{{b.label}}</button>
+</sc-for>
+</div>
+</div>
+</div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"view":{"editor":"enum","options":["local","selected","details","menu","folder-menu","rename","move","conflict","search","sftp","account","account-menu","readonly","drop","upload","delete","search-server","empty","private","refused","lost"],"default":"local"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  tokens(light) {
+    return light
+      ? { window: '#E8E9EC', surface: '#FFFFFF', field: '#FBFBFC', border: '#CFD2D8', text: '#1B1C1F', text2: '#4E5259', text3: '#5F636B', accent: '#3457D5', onAccent: '#FFFFFF', page: '#FFFFFF', tile: '#F3F4F6', hover: '#DCDEE3', raised: '#FFFFFF', lit: '#E9EBF0', danger: '#B3261E', onDanger: '#FFFFFF', warn: '#B4530A', warnInk: '#6E3104', warnBg: '#FBF1E8', warnRing: '#E9CDB4', green: '#1F7A46', folder: '#2F5FD0', sel: '#DCE4FB', dropBg: 'rgba(52, 87, 213, 0.10)', scrim: 'rgba(20, 22, 28, 0.28)', pop: '0 0 0 1px #CFD2D8, 0 12px 32px rgba(20, 22, 28, 0.16)' }
+      : { window: '#18191C', surface: '#2B2D33', field: '#0F1012', border: '#34373E', text: '#ECEDEF', text2: '#B1B5BD', text3: '#8E939D', accent: '#7C9CFF', onAccent: '#0E1220', page: '#111214', tile: '#1C1D21', hover: '#26282D', raised: '#2B2D33', lit: '#3D4049', danger: '#FF8A80', onDanger: '#2A0D0A', warn: '#F2A65A', warnInk: '#F5BB80', warnBg: '#231D17', warnRing: '#4A3826', green: '#7DD3A0', folder: '#8AB4FF', sel: '#26304F', dropBg: 'rgba(124, 156, 255, 0.10)', scrim: 'rgba(0, 0, 0, 0.5)', pop: '0 0 0 1px #3D4048, 0 12px 32px rgba(0, 0, 0, 0.45)' };
+  }
+  icons() {
+    return {
+      folder: 'M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
+      file: 'M6 3h8l4 4v14H6zM14 3v4h4', text: 'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6',
+      image: 'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15 9h.01', archive: 'M4 4h16v5H4zM5 9v11h14V9M10 13h4',
+      code: 'M9 8l-4 4 4 4M15 8l4 4-4 4', web: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 3c5 5 5 13 0 18-5-5-5-13 0-18zM3 12h18',
+      table: 'M4 5h16v14H4zM4 10h16M10 5v14', link: 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1',
+      server: 'M4 4h16v7H4zM4 13h16v7H4zM8 7.5h.01M8 16.5h.01', mac: 'M4 5h16v11H4zM2 20h20', lock: 'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3',
+      open: 'M3 12h.01', down: 'M12 4v11M7 11l5 5 5-5M5 20h14', up: 'M12 16V5M7 9l5-5 5 5M5 20h14', move: 'M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM9 13h6M12.5 10.5L15 13l-2.5 2.5',
+      pencil: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3', trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13', info: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v6M12 7.5v.5',
+      check: 'M5 12l5 5 9-10', no: 'M6 6l12 12M18 6L6 18', ask: 'M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2M12 18v.5', undo: 'M9 7L4 12l5 5M4 12h10a5 5 0 0 1 0 10h-2',
+      eye: 'M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', stop: 'M7 7h10v10H7z', bang: 'M12 4l9 16H3l9-16zM12 10v4M12 17v.5', off: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM6.5 6.5l11 11',
+    };
+  }
+  localFiles() {
+    return [
+      ['captures', 'folder', 0, 'Folder', 'Today, 13:52', 9], ['fonts', 'folder', 0, 'Folder', '18 Dec 2026, 09:14', 5], ['reports', 'folder', 0, 'Folder', 'Yesterday, 16:40', 7], ['traces', 'folder', 0, 'Folder', '21 Dec 2026, 11:03', 6],
+      ['baseline.json', 'code', 212, 'JSON', 'Yesterday, 16:38', 7], ['build.log', 'text', 4100, 'Log file', 'Today, 14:02', 11], ['compare.html', 'web', 36, 'HTML page', 'Yesterday, 16:40', 7], ['contact-sheet.png', 'image', 6800, 'PNG image', 'Today, 13:55', 10],
+      ['frames.zip', 'archive', 148000, 'ZIP archive', '20 Dec 2026, 18:27', 5], ['latest', 'link', 0, 'Link to folder', 'Today, 13:52', 9, 'captures/2026-12-26'], ['notes.md', 'text', 9, 'Markdown', '19 Dec 2026, 10:21', 4], ['run-0412.trace', 'file', 22400, 'Trace', '21 Dec 2026, 11:03', 6], ['timings.csv', 'table', 84, 'CSV table', 'Today, 14:01', 10],
+    ];
+  }
+  sftpFiles() {
+    return [
+      ['2.3', 'folder', 0, '12 Nov 2026, 08:30', 'rwxr-xr-x  deploy', 2], ['2.4', 'folder', 0, '18 Dec 2026, 15:12', 'rwxr-xr-x  deploy', 6], ['nightly', 'folder', 0, 'Today, 03:00', 'rwxrwxr-x  ci', 9], ['signing', 'folder', 0, '4 Sep 2026, 12:00', 'rwx------  root', 1],
+      ['CHANGELOG.md', 'text', 48, '18 Dec 2026, 15:12', 'rw-r--r--  deploy', 6], ['SHA256SUMS', 'text', 2, '18 Dec 2026, 15:14', 'rw-r--r--  deploy', 7], ['current', 'link', 0, '18 Dec 2026, 15:14', 'rwxrwxrwx  deploy', 7, '2.4'], ['index.html', 'web', 11, '18 Dec 2026, 15:15', 'rw-r--r--  deploy', 8], ['release-2.4.0.zip', 'archive', 41200, '18 Dec 2026, 15:10', 'rw-r--r--  deploy', 5],
+    ];
+  }
+  ftpFiles() {
+    return [
+      ['archive', 'folder', 0, '2 Jun 2026, 10:00', 'Open only', 2], ['drafts', 'folder', 0, 'Today, 09:41', 'Open and add', 9], ['private', 'folder', 0, '14 Jan 2026, 08:00', 'No access', 1],
+      ['brief.pdf', 'text', 820, '15 Dec 2026, 12:20', 'Read only', 5], ['cover.png', 'image', 3400, 'Today, 09:38', 'Read, replace, rename', 8], ['layout.html', 'web', 24, 'Yesterday, 17:05', 'Read, replace, rename', 7], ['rates.csv', 'table', 16, '1 Dec 2026, 09:00', 'Read only', 4],
+    ];
+  }
+  pubFiles() {
+    return [
+      ['docs', 'folder', 0, '3 Mar 2024, 00:00', 'Open only', 3], ['incoming', 'folder', 0, '1 Jan 2025, 00:00', 'Add only', 4], ['mirrors', 'folder', 0, '24 Dec 2026, 06:10', 'Open only', 8],
+      ['README', 'text', 3, '3 Mar 2024, 00:00', 'Read only', 3], ['ls-lR.gz', 'archive', 9200, '26 Dec 2026, 04:00', 'Read only', 9], ['welcome.msg', 'text', 1, '9 Aug 2021, 00:00', 'Read only', 1],
+    ];
+  }
+  size(kb) {
+    if (!kb) return '';
+    if (kb < 1000) return kb + ' KB';
+    const mb = kb / 1000;
+    return (mb < 10 ? mb.toFixed(1) : Math.round(mb)) + ' MB';
+  }
+  preset(view) {
+    const P = {
+      selected: { sel: ['build.log', 'frames.zip', 'run-0412.trace'] }, move: { sel: ['build.log', 'frames.zip', 'run-0412.trace'] },
+      details: { sel: ['contact-sheet.png'], panel: true }, menu: { sel: ['contact-sheet.png'] }, rename: { sel: ['notes.md'] },
+      account: { sel: ['cover.png'], panel: true }, 'account-menu': { sel: ['brief.pdf'] }, readonly: { sel: ['README'] }, delete: { sel: ['2.3', 'release-2.4.0.zip'] },
+    };
+    return P[view] || {};
+  }
+  constructor(props) {
+    super(props);
+    const p = this.preset(props.view ?? 'local');
+    this.state = { sel: p.sel || [], panel: !!p.panel, sort: 'name', dir: 1, q: '', gone: [], fm: props.view === 'folder-menu' };
+  }
+  renderVals() {
+    const view = this.props.view ?? 'local', light = this.props.theme === 'light';
+    const t = this.tokens(light), I = this.icons(), S = this.state;
+    const sftp = ['sftp', 'drop', 'upload', 'delete', 'search-server', 'lost'].includes(view);
+    const acct = ['account', 'account-menu', 'refused'].includes(view), pub = view === 'readonly';
+    const server = sftp || acct || pub, searching = view === 'search' || view === 'search-server';
+    const messages = {
+      empty: { d: I.folder, title: 'This folder is empty', text: 'Drop files here to copy them in.', actions: [['New folder']] },
+      private: { d: I.lock, title: 'macOS keeps Documents private', text: 'Allow Browser under Files & Folders in System Settings to see what is in this folder.', actions: [['Try again'], ['Open System Settings', 'accent']] },
+      refused: { d: I.lock, title: 'studio may not open “private”', text: 'The server refused. Another account may have access.', quote: '550 private: Permission denied', actions: [['Back to clients'], ['Log in as someone else', 'accent']] },
+    };
+    const btn = (label, kind) => ({
+      label, bg: kind === 'accent' ? t.accent : kind === 'danger' ? t.danger : light ? t.surface : '#3A3D45',
+      fg: kind === 'accent' ? t.onAccent : kind === 'danger' ? t.onDanger : t.text, ring: kind ? 'none' : 'inset 0 0 0 1px ' + (light ? t.border : '#4A4E57'),
+    });
+    const msg = messages[view];
+    const message = msg ? Object.assign({}, msg, { quote: msg.quote || '', actions: msg.actions.map((a) => btn(a[0], a[1])) }) : null;
+
+    let raw = pub ? this.pubFiles() : acct ? this.ftpFiles() : sftp ? this.sftpFiles() : this.localFiles();
+    // name, icon, KB, third column, fourth column, order in time, link target
+    if (server) raw = raw.map((f) => [f[0], f[1], f[2], f[3], f[4], f[5], f[6]]);
+    if (view === 'search') raw = [['traces', 'folder', 0, 'output', '21 Dec 2026, 11:03', 6], ['run-0412.trace', 'file', 22400, 'output', '21 Dec 2026, 11:03', 6], ['grid-trace.har', 'code', 8100, 'output / traces', '21 Dec 2026, 10:47', 5], ['paint-trace.json', 'code', 5400, 'output / traces', '21 Dec 2026, 10:51', 5], ['trace-summary.html', 'web', 62, 'output / reports', 'Yesterday, 16:40', 7], ['trace-viewer.png', 'image', 940, 'output / captures', 'Today, 13:52', 9]];
+    if (view === 'search-server') raw = [['SHA256SUMS', 'text', 2, 'releases', '18 Dec 2026, 15:14', 7], ['SHA256SUMS', 'text', 2, 'releases / 2.3', '12 Nov 2026, 08:31', 3], ['SHA256SUMS', 'text', 2, 'releases / 2.4', '18 Dec 2026, 15:12', 6], ['SHA256SUMS.sig', 'file', 1, 'releases / 2.4', '18 Dec 2026, 15:12', 6]];
+    if (view === 'upload') raw = raw.concat([['release-2.4.1.zip', 'archive', 42600, '', 'Uploading, 18 of 43 MB', 11, '', 43], ['release-2.4.1.zip.sig', 'file', 1, '', 'Waiting', 11, '', 1]]);
+    const key = { name: (f) => f[0].toLowerCase(), size: (f) => f[2], three: (f) => (server && !searching ? f[5] : f[3]), four: (f) => (server && !searching ? f[4] : f[5]) }[S.sort];
+    const q = S.q.toLowerCase();
+    const list = raw.filter((f) => !S.gone.includes(f[0]) && f[0].toLowerCase().includes(q)).sort((a, b) => {
+      if (!searching && (a[1] === 'folder') !== (b[1] === 'folder')) return a[1] === 'folder' ? -1 : 1;
+      const x = key(a), y = key(b);
+      return (typeof x === 'string' ? x.localeCompare(y, 'en', { numeric: true }) : x - y) * S.dir;
+    });
+    const rows = list.map((f) => {
+      const id = searching ? f[0] + ' in ' + f[3] : f[0], on = S.sel.includes(id) && !message, barred = f[4] === 'No access' || /root$/.test(f[4]), prog = f[7];
+      const dot = f[0].lastIndexOf('.'), editing = view === 'rename' && f[0] === 'notes.md' && on;
+      const mono = sftp && !searching && !prog;
+      return {
+        name: f[0], target: f[6] || '', d: I[f[1]], size: this.size(f[2]), c3: prog ? '' : f[3], c4: f[4],
+        selected: on ? 'true' : 'false', editing, plain: !editing, stem: f[0].slice(0, dot), ext: f[0].slice(dot),
+        progress: prog > 1 ? prog + '%' : '', pct: String(prog || 0),
+        bg: on ? t.sel : 'transparent', ringL: 'none', fg: barred || prog ? t.text2 : t.text, sub: on ? t.text : t.text2,
+        iconFg: f[1] === 'folder' ? t.folder : t.text2, c4fg: on ? t.text : t.text2,
+        c4font: mono ? "ui-monospace, 'SF Mono', Menlo, monospace" : 'inherit', c4size: mono ? '11.5px' : '12.5px',
+        pick: (e) => {
+          const add = e.metaKey || e.ctrlKey || e.shiftKey;
+          this.setState((s) => ({ sel: add ? (s.sel.includes(id) ? s.sel.filter((n) => n !== id) : s.sel.concat(id)) : [id] }));
+        },
+      };
+    });
+    const heads = searching ? [['name', 'Name', '44%'], ['size', 'Size', '12%'], ['three', 'Folder', '24%'], ['four', 'Changed', '20%']]
+      : server ? [['name', 'Name', '46%'], ['size', 'Size', '12%'], ['three', 'Changed', '20%'], ['four', sftp ? 'Permissions and owner' : 'Your access', '22%']]
+      : [['name', 'Name', '50%'], ['size', 'Size', '12%'], ['three', 'Kind', '18%'], ['four', 'Changed', '20%']];
+    const cols = heads.map((h) => ({
+      label: h[1], w: h[2], align: h[0] === 'size' ? 'right' : 'left', fg: S.sort === h[0] ? t.text : t.text3,
+      arrow: S.sort === h[0] ? (S.dir > 0 ? 'M7 14l5-5 5 5' : 'M7 10l5 5 5-5') : '', sort: S.sort === h[0] ? (S.dir > 0 ? 'ascending' : 'descending') : 'none',
+      pick: () => this.setState((s) => ({ sort: h[0], dir: s.sort === h[0] ? -s.dir : 1 })),
+    }));
+
+    const picked = raw.filter((f) => S.sel.includes(searching ? f[0] + ' in ' + f[3] : f[0]) && !S.gone.includes(f[0]));
+    const kb = picked.reduce((n, f) => n + f[2], 0);
+    const only = picked.length === 1 ? picked[0] : null;
+    const act = (label, d, run, danger) => ({ label, d, run: run || (() => {}), bg: 'transparent', fg: danger ? t.danger : t.text });
+    const details = act('Details', I.info, () => this.setState((s) => ({ panel: !s.panel })));
+    if (S.panel) details.bg = t.hover;
+    let bar = [];
+    if (picked.length && !message) {
+      const write = acct ? only && /replace/.test(only[4]) : !pub;
+      bar = [
+        server && act('Download', I.down), only && write && act('Rename', I.pencil), write && act('Move to…', I.move),
+        !server && act('Move to Trash', I.trash, () => this.setState((s) => ({ gone: s.gone.concat(s.sel), sel: [], panel: false }))),
+        sftp && act('Delete…', I.trash, null, true), only && details,
+      ].filter(Boolean);
+      if (view === 'move') bar = bar.map((b) => (b.label === 'Move to…' ? Object.assign(b, { bg: t.hover }) : b));
+    } else if (S.gone.length) bar = [act('Undo', I.undo, () => this.setState({ gone: [] }))];
+    else if (view === 'search-server') bar = [act('Stop', I.stop)];
+    const n = raw.length - S.gone.length;
+    const foot = message ? (view === 'empty' ? 'No items' : '') : picked.length ? picked.length + ' selected' + (kb && !picked.some((f) => f[1] === 'folder') ? ', ' + this.size(kb) : '')
+      : S.gone.length ? S.gone.length + (S.gone.length === 1 ? ' item' : ' items') + ' moved to Trash'
+      : view === 'search' ? '6 results' : view === 'search-server' ? '4 found, 37 folders read' : q ? rows.length + ' of ' + n + ' items' : n + ' items';
+    const footEnd = pub ? 'Anonymous on ftp.example.net' : acct ? 'studio on ftp.example.com, FTP with TLS' : view === 'lost' ? 'Not connected' : sftp ? 'deploy on files.example.org, SFTP, 212 GB free' : view === 'private' ? '' : '318 GB free';
+
+    const paths = pub ? ['ftp.example.net', 'pub'] : acct ? ['ftp.example.com', 'clients'].concat(view === 'refused' ? ['private'] : []) : sftp ? ['files.example.org', 'srv', 'www', 'releases'] : view === 'private' ? ['Mac', 'Users', 'ada', 'Documents'] : view === 'empty' ? ['Mac', 'Users', 'ada', 'Projects', 'atlas', 'output', 'fonts'] : ['Mac', 'Users', 'ada', 'Projects', 'atlas', 'output'];
+    const folderName = paths[paths.length - 1];
+    const chip = (label, d, warn) => ({ label, d, bg: warn ? t.warnBg : t.tile, fg: warn ? t.warnInk : t.text2 });
+    const addr = pub ? 'ftp://ftp.example.net/pub/' : acct ? 'ftpes://ftp.example.com/' + paths.slice(1).join('/') + '/' : sftp ? 'sftp://files.example.org/srv/www/releases/' : 'file:///' + paths.slice(1).join('/') + '/';
+    const active = { title: folderName, d: server ? I.server : I.folder, letter: '', active: true, bg: t.surface, fg: t.text, ring: 'inset 0 0 0 1px ' + t.border };
+    const other = (title, fav) => ({ title, letter: title[0], fav, d: '', active: false, bg: 'transparent', fg: t.text2, ring: 'none' });
+
+    const item = (label, end, o) => Object.assign({ label, end: end || '', sep: false, off: 'false', sub: false, bg: 'transparent', fg: t.text }, o || {});
+    const no = (label, why) => item(label, why, { off: 'true', fg: t.text3 });
+    const sep = () => ({ sep: true, label: '' });
+    let menu = null;
+    if (view === 'menu') menu = { label: 'contact-sheet.png', x: '330px', r: 'auto', y: '412px', w: '270px', items: [
+      item('Open', '↩', { bg: t.lit }), item('Open in new tab', '⌘↩'), item('Open with', '', { sub: true }), item('Quick Look', 'Space'), sep(),
+      item('Rename', ''), item('Move to…', ''), item('Duplicate', ''), item('Copy', '⌘C'), item('Copy path', '⌥⌘C'), sep(), item('Show in Finder', ''), item('Move to Trash', '⌘⌫')] };
+    if (view === 'account-menu') menu = { label: 'brief.pdf', x: '330px', r: 'auto', y: '268px', w: '300px', items: [
+      item('Open', '↩', { bg: t.lit }), item('Open in new tab', '⌘↩'), item('Download', '⌥⌘↓'), sep(), no('Replace…', 'Not allowed'), no('Rename', 'Not allowed'), no('Move to…', 'Not allowed'), no('Delete…', 'Not allowed'), sep(), item('Copy address', '⌥⌘C'), item('Details', '⌘I')] };
+    if (S.fm) menu = { label: 'Folder', x: 'auto', r: '12px', y: '128px', w: '260px', items: server
+      ? [item('New folder', '⇧⌘N'), item('Upload files…', '⌘U'), sep(), item('Show hidden files', '⇧⌘.'), item('Copy address', '⌥⌘C'), sep(), item('Log in as someone else…', ''), item('Disconnect', '')]
+      : [item('New folder', '⇧⌘N'), item('Paste', '⌘V'), sep(), item('Show hidden files', '⇧⌘.'), item('Copy path', '⌥⌘C'), sep(), item('Show in Finder', ''), item('Open in Terminal', '')] };
+
+    let info = null;
+    if (S.panel && only) {
+      const can = (label, s, note) => ({ label, note: note || '', d: s === 1 ? I.check : s === 0 ? I.no : I.ask, alt: s === 1 ? 'Allowed' : s === 0 ? 'Not allowed' : 'Unknown', mark: s === 1 ? t.green : t.text3, fg: s === 0 ? t.text3 : t.text });
+      const isSheet = only[0] === 'contact-sheet.png';
+      const edits = /replace/.test(only[4]), reads = /^(Read|Open)/.test(only[4]);
+      const tints = ['#5B7BD6', '#7FA58F', '#C98B5A', '#8D7BC4'];
+      info = {
+        name: only[0], d: isSheet ? '' : I[only[1]], sheet: isSheet ? Array.from({ length: 12 }, (_, i) => ({ bg: tints[(i * 3 + (i >> 2)) % 4] })) : null,
+        kind: (server ? { image: 'PNG image', text: 'Document', web: 'HTML page', folder: 'Folder', table: 'CSV table', archive: 'Archive', link: 'Link', file: 'File' }[only[1]] : only[3]) + (only[2] ? ', ' + this.size(only[2]) : ''),
+        facts: server
+          ? [['Changed', only[3]], ['Server', paths[0]], ['Account', pub ? 'anonymous' : acct ? 'studio' : 'deploy']].concat(sftp ? [['Mode', only[4].replace('  ', ', owner ')]] : [['Mode', '0644, group clients']]).map((f) => ({ k: f[0], v: f[1] }))
+          : [['Changed', only[4]], ['Created', only[4]], isSheet ? ['Dimensions', '2560 × 1640'] : ['Opens in', 'Browser'], ['Permissions', 'You can read and write'], ['Where', paths.slice(3).join(' / ')]].map((f) => ({ k: f[0], v: f[1] })),
+        canTitle: 'What ' + (pub ? 'guests' : acct ? 'studio' : 'deploy') + ' can do here',
+        can: !server ? null : sftp ? [can('Open and download', 1), can('Replace', 2, 'Try'), can('Rename and move', 2, 'Try'), can('Delete', 2, 'Try')]
+          : [can(only[1] === 'folder' ? 'Open' : 'Open and download', reads ? 1 : 0), can('Replace', edits ? 1 : 0), can('Rename', edits ? 1 : 0), can('Delete', 0), can('Upload to this folder', pub ? 0 : 1), can('Create folders here', 0)],
+        source: sftp ? 'SFTP does not say what an account may do. The server decides when you try.' : 'As reported by the server. It may still refuse.',
+      };
+    }
+
+    const asks = {
+      delete: { title: 'Delete 2 items from files.example.org?', text: 'The server has no Trash, so this cannot be undone.', list: [{ name: '2.3', note: 'Folder with 14 files, 126 MB' }, { name: 'release-2.4.0.zip', note: '41 MB' }], actions: [btn('Cancel'), btn('Delete 2 items', 'danger')] },
+      conflict: { title: '“notes.md” is already in reports', text: 'Moving it there would replace the file with the same name.', pair: [{ head: 'Moving', size: '9 KB', date: '19 Dec 2026, 10:21' }, { head: 'Already there, newer', size: '14 KB', date: 'Yesterday, 16:39' }], check: 'Do the same for 2 more', actions: [btn('Skip'), btn('Replace'), btn('Keep both', 'accent')] },
+    };
+    const ask = asks[view] ? Object.assign({ pair: null, list: null, check: '' }, asks[view]) : null;
+    const transfers = view !== 'upload' ? null : [
+      { name: 'release-2.4.1.zip', d: I.up, alt: 'Uploading', ink: t.text2, note: '18 of 43 MB to files.example.org, 12 seconds left', pct: '43%', act: 'Cancel' },
+      { name: 'release-2.4.1.zip.sig', d: I.up, alt: 'Waiting', ink: t.text2, note: 'Waiting for files.example.org', pct: '', act: 'Cancel' },
+      { name: 'CHANGELOG.md', d: I.bang, alt: 'Failed', ink: t.warn, note: 'The server refused: Permission denied', pct: '', act: 'Try again' },
+      { name: 'frames.zip', d: I.check, alt: 'Finished', ink: t.green, note: 'Downloaded, 148 MB', pct: '', act: 'Show in Finder' },
+    ];
+    const mv = (label, depth, note, on) => ({ label, note: note || '', on: on ? 'true' : 'false', pad: 8 + depth * 18 + 'px', bg: on ? t.sel : 'transparent', fg: note === 'Here now' ? t.text3 : t.text });
+    return {
+      t, tabs: [other('Release notes', '#7445C7'), active, other('Grid layout draft', '#2F5FD0')],
+      nav: [{ label: 'Back', d: 'M15 5l-7 7 7 7', fg: t.text2 }, { label: 'Forward', d: 'M9 5l7 7-7 7', fg: t.border }, { label: 'Reload', d: 'M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5', fg: t.text2 }],
+      actions: [
+        { label: 'Downloads', d: I.down, sw: 1.75, bg: transfers ? t.hover : 'transparent', fg: transfers ? t.text : t.text2 },
+        { label: 'Bookmarks panel', d: 'M4 5h16v14H4zM9 5v14', sw: 1.75, bg: 'transparent', fg: t.text2 }, { label: 'Menu', d: 'M5 12h.01M12 12h.01M19 12h.01', sw: 3, bg: 'transparent', fg: t.text2 },
+      ],
+      addr, addrIcon: server ? I.server : I.folder, folderName,
+      crumbs: paths.map((label, i) => ({ label, sep: i > 0, d: i ? '' : server ? I.server : I.mac, weight: i === paths.length - 1 ? 600 : 400, fg: i === paths.length - 1 ? t.text : t.text2, bg: 'transparent' })),
+      chips: pub ? [chip('Read only', I.lock), chip('Not encrypted', I.bang, true)] : [],
+      scopes: searching ? ['This folder', 'Folders below too'].map((label, i) => ({ label, on: i ? 'true' : 'false', bg: i ? t.surface : 'transparent', fg: i ? t.text : t.text2, ring: i ? 'inset 0 0 0 1px ' + t.border : 'none' })) : null,
+      q: view === 'search' ? 'trace' : view === 'search-server' ? 'sha256' : S.q, onQuery: (e) => this.setState({ q: e.target.value }),
+      searchRing: searching || S.q ? '0 0 0 2px ' + t.accent : 'inset 0 0 0 1px ' + t.border, searchInk: searching || S.q ? t.text : t.text3,
+      folderMenuOpen: S.fm ? 'true' : 'false', folderMenuBg: S.fm ? t.hover : 'transparent', toggleFolderMenu: () => this.setState((s) => ({ fm: !s.fm })),
+      banner: view === 'lost' ? { title: 'files.example.org stopped answering.', text: 'This list is from 14:02 and may be out of date.', action: 'Reconnect' } : null,
+      listOpacity: view === 'lost' ? 0.55 : 1, showTable: !message, noMatch: !rows.length && !message, message, cols, rows, info,
+      drop: view === 'drop' ? 'Upload 3 items to releases' : '', bar, foot, footEnd, footInk: picked.length ? t.text : t.text2, footWeight: picked.length ? 600 : 400,
+      menu, transfers, ask,
+      mover: view === 'move' ? [mv('atlas', 0), mv('output', 1, 'Here now'), mv('captures', 2), mv('fonts', 2), mv('reports', 2, 'Used last', true), mv('traces', 2), mv('website', 1)] : null,
+    };
+  }
+}
+</script>
+</body>
+</html>

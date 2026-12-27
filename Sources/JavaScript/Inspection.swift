@@ -36,7 +36,7 @@ private struct ValueInspector {
         if let pattern = object.regExp {
             return "/\(JSInterpreter.escapedSource(pattern.source))/\(pattern.program.flags.text)"
         }
-        if let time = object.dateValue { return time.isFinite ? JSTime.isoString(time) : "Invalid Date" }
+        if let time = object.dateValue { return time.isFinite ? JSTime.isoString(time).text : "Invalid Date" }
         if let promise = object.promise {
             switch promise.state {
             case .pending: return "Promise { <pending> }"
@@ -53,7 +53,7 @@ private struct ValueInspector {
             guard let message = object.dataString("message"), !message.isEmpty else { return name }
             return "\(name): \(message)"
         }
-        if object.callable != nil {
+        if object.isCallable {
             guard let name = object.dataString("name"), !name.isEmpty else { return "[Function]" }
             return "[Function: \(name)]"
         }
@@ -62,13 +62,19 @@ private struct ValueInspector {
         if object.kind == .array {
             // Sparse arrays can cover the entire array-index range. Show each run
             // of holes once, and visit only the slots the array actually stores.
-            for value in object.elements { fields.append(render(value)) }
+            for value in object.elements.buffer { fields.append(render(value)) }
             var next = object.elements.count
             func appendHoles(before index: Int) {
                 let count = index - next
                 if count > 0 { fields.append(count == 1 ? "<empty>" : "<\(count) empty>") }
             }
-            for index in object.storage.keys.compactMap(JSObject.arrayIndex).sorted() {
+            var indexes: [Int] = []
+            object.forEachStored { key, _ in
+                if case .string(let name) = key, let index = JSObject.arrayIndex(name) {
+                    indexes.append(index)
+                }
+            }
+            for index in indexes.sorted() {
                 appendHoles(before: index)
                 if let property = object.ownProperty(String(index)) { fields.append(render(property.slot)) }
                 next = index + 1
@@ -94,7 +100,7 @@ private struct ValueInspector {
 
 extension JSObject {
     func dataString(_ name: String) -> String? {
-        guard case .data(.string(let text)) = storage[name]?.slot else { return nil }
+        guard case .data(.string(let text)) = storedProperty(.string(name))?.slot else { return nil }
         return text.text
     }
 }

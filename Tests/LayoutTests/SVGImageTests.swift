@@ -182,7 +182,8 @@ struct SVGImageTests {
 
     @Test func preservesWideImagesAndLongPaths() throws {
         let svg = Node(tag: "svg", namespace: .svg, attributes: ["width": "8000", "height": "2"])
-        #expect(SVGImage.intrinsicSize(svg) == CGSize(width: 8000, height: 2))
+        let natural = SVGNaturalSize(svg, lengths: CSSLength(fontSize: 16, viewport: .zero))
+        #expect(natural.size == CGSize(width: 8000, height: 2))
         let path = String(repeating: "M 0 0 ", count: 9_000) + "M0 0H2V2H0Z"
         let transform = String(repeating: "translate(1) ", count: 70)
         svg.append(Node(tag: "path", namespace: .svg, attributes: ["d": path, "transform": transform]))

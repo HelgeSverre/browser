@@ -204,6 +204,72 @@ struct WebAssemblyInstructionTests {
         }
     }
 
+    @Test("exception handling validates throw, throw_ref, and try_table clauses against enclosing labels")
+    func exceptionHandlingValidation() throws {
+        // type 0: () -> i32, type 1: (i32) -> (), tag 0: type 1
+        let tagSection = section(13, [1, 0, 1])
+        let validCatch: [UInt8] = [
+            0x02, 0x7f,  // block (result i32)
+            0x1f, 0x40, 1, 0x00, 0, 0,  // try_table () (catch 0 0)
+            0x41, 7, 0x08, 0,  // i32.const 7; throw 0
+            0x0b,  // end try_table
+            0x41, 9,  // i32.const 9
+            0x0b,  // end block
+            0x0b,  // end func
+        ]
+        _ = try makeModule(
+            validCatch,
+            results: [0x7f],
+            sections: tagSection,
+            extraType: [0x60, 1, 0x7f, 0]
+        ).validate()
+
+        // catch_all targeting () block and throw_ref with exnref
+        let validCatchAllAndRef: [UInt8] = [
+            0x02, 0x40,  // block ()
+            0x1f, 0x40, 1, 0x02, 0,  // try_table () (catch_all 0)
+            0xd0, 0x69, 0x0a,  // ref.null exn; throw_ref
+            0x0b, 0x0b, 0x0b,
+        ]
+        _ = try makeModule(validCatchAllAndRef, sections: tagSection, extraType: [0x60, 1, 0x7f, 0])
+            .validate()
+
+        // Invalid tag index
+        #expect(throws: Failure.invalidTag(0)) {
+            try check([0x08, 0, 0x0b])
+        }
+        // Catch label type mismatch (tag carries i32, outer block expects ())
+        #expect(throws: Failure.typeMismatch) {
+            try makeModule(
+                [0x02, 0x40, 0x1f, 0x40, 1, 0x00, 0, 0, 0x0b, 0x0b, 0x0b],
+                sections: tagSection,
+                extraType: [0x60, 1, 0x7f, 0]
+            ).validate()
+        }
+        // Catch label index resolved outside try_table: depth 1 is invalid when only function frame encloses it
+        #expect(throws: Failure.invalidLabel(1)) {
+            try makeModule(
+                [0x1f, 0x40, 1, 0x02, 1, 0x0b, 0x0b],
+                sections: tagSection,
+                extraType: [0x60, 1, 0x7f, 0]
+            ).validate()
+        }
+        // throw_ref rejects non-exnref operands
+        #expect(throws: Failure.typeMismatch) {
+            try check([0x41, 1, 0x0a, 0x0b])
+        }
+        // Tag type must have empty results (type 0 is () -> i32); rejected during section decoding.
+        #expect(throws: WebAssemblyBinaryError.invalidTypeIndex(0)) {
+            try makeModule([0x08, 0, 0x0b], results: [0x7f], sections: section(13, [1, 0, 0])).validate()
+        }
+        // catch_all_ref pushes non-nullable (ref exn) — compatible with exnref label
+        _ = try makeModule(
+            [0x02, 0x69, 0x1f, 0x40, 1, 0x03, 0, 0x0b, 0xd0, 0x69, 0x0b, 0x0a, 0x0b],
+            sections: tagSection,
+            extraType: [0x60, 1, 0x7f, 0]
+        ).validate()
+    }
+
     private func check(
         _ expression: [UInt8],
         results: [UInt8] = []

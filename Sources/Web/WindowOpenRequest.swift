@@ -12,6 +12,7 @@ struct WindowOpenRequest: Sendable {
     let initialURL: URL
     let url: URL?
     let source: URL
+    let targetName: String
     let noopener: Bool
     let noreferrer: Bool
     let referrerPolicy: ReferrerPolicy
@@ -20,23 +21,26 @@ struct WindowOpenRequest: Sendable {
     init?(url: String, target: String, features: String, from bridge: ScriptBridge) throws {
         // HTML window open steps parse a nonempty URL before choosing a navigable.
         let record = url.isEmpty ? nil : try Self.parse(url, from: bridge)
-        guard target.isEmpty || target.asciiLowercased == "_blank" else { return nil }
+        let isBlankTarget = target.isEmpty || target.asciiLowercased == "_blank"
+        // HTML §7.1.5: valid navigable target names are non-empty and do not start with "_".
+        guard isBlankTarget || !target.hasPrefix("_") else { return nil }
         let options = Features(features)
+        let name = isBlankTarget || options.noopener || options.noreferrer ? "" : target
         // An explicit about:blank updates the initial entry's query and
         // fragment without scheduling a network request. A hierarchical URL
         // with an authority cannot have the opaque path "blank".
         if let record, record.get(.protocol) == "about:", record.get(.pathname) == "blank" {
-            self.init(nil, initialHref: record.href, features: options, from: bridge)
+            self.init(nil, initialHref: record.href, targetName: name, features: options, from: bridge)
         } else if let record {
             guard let destination = URL(string: record.href) else { return nil }
-            self.init(destination, features: options, from: bridge)
+            self.init(destination, targetName: name, features: options, from: bridge)
         } else {
-            self.init(nil, features: options, from: bridge)
+            self.init(nil, targetName: name, features: options, from: bridge)
         }
     }
 
     init?(navigatingTo url: URL, from bridge: ScriptBridge) {
-        self.init(url, features: Features(""), from: bridge)
+        self.init(url, targetName: "", features: Features(""), from: bridge)
     }
 
     static func resolve(_ value: String, from bridge: ScriptBridge) throws -> URL? {
@@ -53,6 +57,7 @@ struct WindowOpenRequest: Sendable {
     private init?(
         _ destination: URL?,
         initialHref: String = "about:blank",
+        targetName: String,
         features: Features,
         from bridge: ScriptBridge
     ) {
@@ -61,6 +66,7 @@ struct WindowOpenRequest: Sendable {
         self.initialHref = initialHref
         self.initialURL = initialURL
         source = bridge.location.url
+        self.targetName = targetName
         noreferrer = features.noreferrer
         noopener = noreferrer || features.noopener
         referrerPolicy = noreferrer ? .noReferrer : bridge.policy.referrerPolicy

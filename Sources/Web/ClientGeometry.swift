@@ -1,8 +1,119 @@
 import CSS
+import CoreGraphics
 import DOM
 import Foundation
 import Graphics
 import Layout
+import Synchronization
+
+/// Opt-in trace of synchronous forced layouts triggered by script geometry reads.
+/// Zero-cost when absent (`ClientGeometry.trace == nil`).
+package final class ForcedLayoutTrace: Sendable {
+    package struct Entry: Sendable, Equatable {
+        package let duration: Duration
+        package let triggers: [String]
+        package let reader: String
+        package let inPlaceTextReflow: Bool
+
+        package init(
+            duration: Duration,
+            triggers: [String],
+            reader: String,
+            inPlaceTextReflow: Bool = false
+        ) {
+            self.duration = duration
+            self.triggers = triggers
+            self.reader = reader
+            self.inPlaceTextReflow = inPlaceTextReflow
+        }
+    }
+
+    private let storage = Mutex<[Entry]>([])
+
+    package init() {}
+
+    package func record(_ entry: Entry) {
+        storage.withLock { $0.append(entry) }
+    }
+
+    package var entries: [Entry] {
+        storage.withLock { $0 }
+    }
+
+    package var count: Int {
+        storage.withLock(\.count)
+    }
+
+    package var totalDuration: Duration {
+        storage.withLock { $0.reduce(.zero) { $0 + $1.duration } }
+    }
+
+    /// Formats total forced-layout count, total milliseconds, and trigger -> reader breakdown.
+    package func summary() -> String {
+        let recorded = entries
+        guard !recorded.isEmpty else {
+            return "Forced layouts: 0 (0.00 ms)"
+        }
+        func milliseconds(_ duration: Duration) -> Double {
+            let parts = duration.components
+            return Double(parts.seconds) * 1e3 + Double(parts.attoseconds) / 1e15
+        }
+        let totalMS = milliseconds(recorded.reduce(.zero) { $0 + $1.duration })
+        let fullCount = recorded.filter { !$0.inPlaceTextReflow }.count
+        let reflowCount = recorded.count - fullCount
+        var lines: [String] = []
+        if reflowCount > 0 {
+            lines.append(
+                String(
+                    format: "Forced layouts: %d (%d full, %d text-reflow, %.2f ms total)",
+                    recorded.count,
+                    fullCount,
+                    reflowCount,
+                    totalMS
+                )
+            )
+        } else {
+            lines.append(
+                String(format: "Forced layouts: %d (%.2f ms total)", recorded.count, totalMS)
+            )
+        }
+        struct Key: Hashable {
+            let triggers: String
+            let reader: String
+            let inPlaceTextReflow: Bool
+        }
+        var grouped: [Key: (count: Int, duration: Duration)] = [:]
+        for entry in recorded {
+            let triggerLabel = entry.triggers.isEmpty ? "initial" : entry.triggers.joined(separator: "+")
+            let key = Key(
+                triggers: triggerLabel,
+                reader: entry.reader,
+                inPlaceTextReflow: entry.inPlaceTextReflow
+            )
+            let current = grouped[key] ?? (0, .zero)
+            grouped[key] = (current.count + 1, current.duration + entry.duration)
+        }
+        let sorted = grouped.sorted { lhs, rhs in
+            if lhs.value.duration != rhs.value.duration { return lhs.value.duration > rhs.value.duration }
+            if lhs.value.count != rhs.value.count { return lhs.value.count > rhs.value.count }
+            return (lhs.key.triggers, lhs.key.reader) < (rhs.key.triggers, rhs.key.reader)
+        }
+        for (key, stats) in sorted {
+            let kind = key.inPlaceTextReflow ? " [text-reflow]" : ""
+            lines.append(
+                String(
+                    format: "  %dx  %.2f ms  %@ -> %@%@",
+                    stats.count,
+                    milliseconds(stats.duration),
+                    key.triggers,
+                    key.reader,
+                    kind
+                )
+            )
+        }
+        return lines.joined(separator: "\n")
+    }
+}
 
 /// Keep the viewport, but don't prolong the lifetime of a paint tree. A document
 /// that never reads geometry never indexes boxes or triggers a reflow here.
@@ -12,14 +123,20 @@ final class ClientGeometry {
     var hasCurrentLayout: Bool { layout != nil || measurement != nil }
     /// The document changed since the last frame it presented.
     private(set) var awaitsPresentation = true
+    var trace: ForcedLayoutTrace?
+    private var pendingTriggers: [String] = []
 
     func ensureLayout() {
-        _ = currentLayout()
+        _ = currentLayout(reader: "ensureLayout")
     }
     func usesStyleAttribute(_ name: String) -> Bool {
-        (layout ?? measurement)?.usesStyleAttribute(name) ?? true
+        (layout ?? measurement ?? presentedCandidate ?? measurementCandidate)?.usesStyleAttribute(name)
+            ?? true
     }
     private var measurement: LayoutEngine?
+    private weak var presentedCandidate: LayoutEngine?
+    private var measurementCandidate: LayoutEngine?
+    private var retainedBoxes: [ObjectIdentifier: ClientBox]?
     private var textChange: (parent: Node, previous: [Node])?
     private(set) var viewport: LayoutViewport?
     /// A script can measure a frame before the embedding page first paints it.
@@ -30,9 +147,128 @@ final class ClientGeometry {
     private var svgText: (element: Node, layout: SVGTextLayout)?
     private var cachedHitRegions: [HitRegion]?
     var didScroll: ((Node?) -> Void)?
+    var now: () -> ContinuousClock.Instant = { ContinuousClock.now }
     private var requestedScroll: Double?
+    private var viewportSmoothScroll: SmoothScroll?
+    private var elementSmoothScrolls: [ObjectIdentifier: SmoothScroll] = [:]
+    private var isSteppingSmoothScroll = false
     weak var resizeObservers: ResizeObservers?
     private let rebuild: (LayoutViewport) -> LayoutEngine?
+
+    enum ScrollBehavior: String {
+        case auto, instant, smooth
+    }
+
+    private struct SmoothScroll {
+        weak var node: Node?
+        let start: CGPoint
+        let target: CGPoint
+        let startTime: ContinuousClock.Instant
+        let duration: Duration
+        var nextStep: ContinuousClock.Instant
+    }
+
+    private static let smoothScrollStep: Duration = .milliseconds(16)
+
+    private static func smoothScrollDuration(from start: CGPoint, to target: CGPoint) -> Duration {
+        let distance = hypot(target.x - start.x, target.y - start.y)
+        let ms = min(600.0, max(150.0, 150.0 + sqrt(distance) * 8.0))
+        return .milliseconds(Int64(ms.rounded()))
+    }
+
+    private static func durationSeconds(_ duration: Duration) -> Double {
+        let c = duration.components
+        return Double(c.seconds) + Double(c.attoseconds) * 1e-18
+    }
+
+    private static func easeInOutCubic(_ t: Double) -> Double {
+        t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
+    }
+
+    private static func isSmooth(behavior: ScrollBehavior, cssSmooth: Bool) -> Bool {
+        switch behavior {
+        case .smooth: return true
+        case .instant: return false
+        case .auto: return cssSmooth
+        }
+    }
+
+    var nextSmoothScrollDeadline: ContinuousClock.Instant? {
+        var earliest = viewportSmoothScroll?.nextStep
+        for scroll in elementSmoothScrolls.values {
+            earliest = min(earliest ?? scroll.nextStep, scroll.nextStep)
+        }
+        return earliest
+    }
+
+    @discardableResult
+    func advanceSmoothScrolls(at time: ContinuousClock.Instant) -> Bool {
+        guard viewportSmoothScroll != nil || !elementSmoothScrolls.isEmpty else { return false }
+        isSteppingSmoothScroll = true
+        defer { isSteppingSmoothScroll = false }
+        var changed = false
+
+        if var smooth = viewportSmoothScroll {
+            let end = smooth.startTime + smooth.duration
+            if time >= end {
+                viewportSmoothScroll = nil
+                if let viewport, smooth.target.y != viewport.scroll {
+                    requestedScroll = smooth.target.y
+                    setViewportScroll(smooth.target.y)
+                    didScroll?(nil)
+                    changed = true
+                }
+            } else if time >= smooth.nextStep {
+                let elapsed = Self.durationSeconds(smooth.startTime.duration(to: time))
+                let total = max(1e-6, Self.durationSeconds(smooth.duration))
+                let eased = Self.easeInOutCubic(min(1, max(0, elapsed / total)))
+                let offset = smooth.start.y + (smooth.target.y - smooth.start.y) * eased
+                smooth.nextStep = min(end, time + Self.smoothScrollStep)
+                viewportSmoothScroll = smooth
+                if let viewport, offset != viewport.scroll {
+                    requestedScroll = offset
+                    setViewportScroll(offset)
+                    didScroll?(nil)
+                    changed = true
+                }
+            }
+        }
+
+        if !elementSmoothScrolls.isEmpty, let layout = currentLayout(reader: "smoothScroll") {
+            for id in Array(elementSmoothScrolls.keys) {
+                guard var smooth = elementSmoothScrolls[id] else { continue }
+                guard let node = smooth.node, let box = box(for: node) else {
+                    elementSmoothScrolls.removeValue(forKey: id)
+                    continue
+                }
+                let end = smooth.startTime + smooth.duration
+                let nextPoint: CGPoint
+                if time >= end {
+                    nextPoint = smooth.target
+                    elementSmoothScrolls.removeValue(forKey: id)
+                } else if time >= smooth.nextStep {
+                    let elapsed = Self.durationSeconds(smooth.startTime.duration(to: time))
+                    let total = max(1e-6, Self.durationSeconds(smooth.duration))
+                    let eased = Self.easeInOutCubic(min(1, max(0, elapsed / total)))
+                    nextPoint = CGPoint(
+                        x: smooth.start.x + (smooth.target.x - smooth.start.x) * eased,
+                        y: smooth.start.y + (smooth.target.y - smooth.start.y) * eased
+                    )
+                    smooth.nextStep = min(end, time + Self.smoothScrollStep)
+                    elementSmoothScrolls[id] = smooth
+                } else {
+                    continue
+                }
+                if layout.scroll(box, to: nextPoint) {
+                    boxes = nil
+                    cachedHitRegions = nil
+                    changed = true
+                }
+            }
+        }
+
+        return changed
+    }
 
     init(viewport: LayoutViewport?, rebuild: @escaping (LayoutViewport) -> LayoutEngine?) {
         self.viewport = viewport
@@ -49,28 +285,64 @@ final class ClientGeometry {
         )
         guard viewport != next else { return }
         viewport = next
-        invalidate()
+        invalidate(reason: "resize")
     }
 
     func didPresent(_ layout: LayoutEngine, viewport: LayoutViewport) {
         let previous = self.viewport?.scroll
         measurement = nil
+        presentedCandidate = nil
+        measurementCandidate = nil
+        retainedBoxes = nil
         textChange = nil
         self.layout = layout
         awaitsPresentation = false
         self.viewport = viewport
         boxes = nil
         cachedHitRegions = nil
-        if let previous, previous != viewport.scroll { didScroll?(nil) }
+        if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
+        if let previous, previous != viewport.scroll {
+            viewportSmoothScroll = nil
+            didScroll?(nil)
+        }
         resizeObservers?.presented(layout)
     }
 
-    func invalidate(changingChildrenOf parent: Node? = nil, previous: [Node]? = nil) {
+    func invalidate(
+        changingChildrenOf parent: Node? = nil,
+        previous: [Node]? = nil,
+        reason: String = "dom"
+    ) {
+        let currentPresented = layout
+        let currentMeasurement = measurement
+        let currentBoxes = boxes
         layout = nil
         awaitsPresentation = true
         boxes = nil
         cachedHitRegions = nil
         resizeObservers?.invalidated = true
+        if trace != nil, !pendingTriggers.contains(reason) {
+            pendingTriggers.append(reason)
+        }
+        // Isolated style/attribute mutations can reuse the prior box tree when
+        // damage classification proves the change is paint-only or out-of-flow
+        // repositioning.
+        if reason == "style-attribute", parent == nil, textChange == nil {
+            if let currentPresented {
+                presentedCandidate = currentPresented
+                measurementCandidate = nil
+                retainedBoxes = currentBoxes
+            } else if let currentMeasurement {
+                presentedCandidate = nil
+                measurementCandidate = currentMeasurement
+                retainedBoxes = currentBoxes
+            }
+            measurement = nil
+            return
+        }
+        presentedCandidate = nil
+        measurementCandidate = nil
+        retainedBoxes = nil
         // Only a provisional layout can be reflowed in place. Remember the
         // original children across textContent writes and detached insertions.
         if let parent, measurement != nil {
@@ -112,17 +384,25 @@ final class ClientGeometry {
     }
 
     func resizeBoxes(for targets: Set<ObjectIdentifier>) -> [ObjectIdentifier: ResizeBox] {
-        currentLayout()?.resizeBoxes(for: targets) ?? [:]
+        currentLayout(reader: "resizeBoxes")?.resizeBoxes(for: targets) ?? [:]
+    }
+
+    func containerSnapshots(for node: Node, pseudoElement: String? = nil) -> [ContainerSnapshot] {
+        currentLayout(reader: "containerSnapshots")?.containerSnapshots(
+            for: node,
+            pseudoElement: pseudoElement
+        ) ?? []
     }
 
     /// The used values of an element's box, or of its generated box.
     func usedBox(for node: Node, pseudoElement: String?) -> CSSUsedBox? {
         if let pseudoElement {
-            return currentLayout()?.generatedBox(for: node, pseudoElement: pseudoElement)
+            return currentLayout(reader: "usedBox")?.generatedBox(for: node, pseudoElement: pseudoElement)
         }
-        guard let client = box(for: node), var used = client.used else { return nil }
+        guard let client = box(for: node, reader: "usedBox"), var used = client.used else { return nil }
         if client.isAbsolutelyPositioned,
-            let container = client.offsetParent.flatMap({ box(for: $0)?.size }) ?? viewport?.size
+            let container = client.offsetParent.flatMap({ box(for: $0, reader: "usedBox")?.size })
+                ?? viewport?.size
         {
             let (left, top) = (client.offset.x - used.margin.left, client.offset.y - used.margin.top)
             used.inset = (
@@ -136,26 +416,37 @@ final class ClientGeometry {
     }
 
     func svgBoundingBox(of node: Node) -> CGRect? {
-        currentLayout()?.svgBoundingBox(of: node)
+        currentLayout(reader: "svgBoundingBox")?.svgBoundingBox(of: node)
+    }
+
+    func svgPath(of node: Node) -> CGPath? {
+        currentLayout(reader: "svgPath")?.svgPath(of: node)
     }
 
     func svgLengths(of node: Node) -> SVGLengthContext? {
-        currentLayout()?.svgLengths(of: node)
+        currentLayout(reader: "svgLengths")?.svgLengths(of: node)
     }
 
     /// Maps an element's coordinates to its nearest viewport, or to viewport coordinates.
     func svgTransform(of node: Node, toScreen: Bool) -> CGAffineTransform? {
-        guard let transform = currentLayout()?.svgTransform(of: node, toOutermost: toScreen) else {
+        guard
+            let transform = currentLayout(reader: "svgTransform")?.svgTransform(
+                of: node,
+                toOutermost: toScreen
+            )
+        else {
             return nil
         }
         guard toScreen else { return transform }
         let outermost = node.elementAncestors.prefix { $0.namespace == .svg }.last { $0.tag == "svg" }
-        return outermost.flatMap { box(for: $0)?.svgTransform }.map(transform.concatenating)
+        return outermost.flatMap { box(for: $0, reader: "svgTransform")?.svgTransform }.map(
+            transform.concatenating
+        )
     }
 
     /// Scripts measure one text element repeatedly, so keep its characters until layout changes.
     func svgTextLayout(of text: Node) -> SVGTextLayout? {
-        guard let layout = currentLayout() else { return nil }
+        guard let layout = currentLayout(reader: "svgTextLayout") else { return nil }
         if let svgText, svgText.element === text { return svgText.layout }
         guard let characters = layout.svgTextLayout(of: text) else { return nil }
         svgText = (text, characters)
@@ -163,7 +454,7 @@ final class ClientGeometry {
     }
 
     func frameViewports() -> [ObjectIdentifier: LayoutViewport] {
-        currentLayout()?.embeddedViewports() ?? [:]
+        currentLayout(reader: "frameViewports")?.embeddedViewports() ?? [:]
     }
 
     func resolveViewport() -> LayoutViewport? {
@@ -175,7 +466,7 @@ final class ClientGeometry {
         return viewport
     }
 
-    private func currentLayout() -> LayoutEngine? {
+    private func currentLayout(reader: String) -> LayoutEngine? {
         if let layout { return layout }
         if let measurement {
             guard let change = textChange else { return measurement }
@@ -188,55 +479,248 @@ final class ClientGeometry {
                     current === old || (current.tag == "#text" && old.tag == "#text")
                 })
             {
-                measurement.reflowText(in: change.parent)
+                if let trace {
+                    let start = ContinuousClock.now
+                    measurement.reflowText(in: change.parent)
+                    let duration = start.duration(to: .now)
+                    let triggers = pendingTriggers
+                    pendingTriggers.removeAll(keepingCapacity: true)
+                    trace.record(
+                        ForcedLayoutTrace.Entry(
+                            duration: duration,
+                            triggers: triggers,
+                            reader: reader,
+                            inPlaceTextReflow: true
+                        )
+                    )
+                } else {
+                    measurement.reflowText(in: change.parent)
+                }
                 return measurement
             }
             self.measurement = nil
         }
+        if let candidate = presentedCandidate ?? measurementCandidate {
+            let wasPresented = candidate === presentedCandidate
+            let savedBoxes = retainedBoxes
+            presentedCandidate = nil
+            measurementCandidate = nil
+            retainedBoxes = nil
+            switch candidate.updateForGeometry() {
+            case .unchanged, .paintOnly:
+                if wasPresented { layout = candidate } else { measurement = candidate }
+                boxes = savedBoxes
+                if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
+                return candidate
+            case .repositionedOutOfFlow:
+                if wasPresented { layout = candidate } else { measurement = candidate }
+                boxes = nil
+                cachedHitRegions = nil
+                if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
+                return candidate
+            case .rebuild:
+                break
+            }
+        }
         guard let viewport = resolveViewport() else { return nil }
         // Consecutive script reads and writes can share a synchronous measurement
         // until a style change, resize or real paint replaces it.
-        measurement = rebuild(viewport)
+        if let trace {
+            let start = ContinuousClock.now
+            let rebuilt = rebuild(viewport)
+            let duration = start.duration(to: .now)
+            measurement = rebuilt
+            if rebuilt != nil {
+                let triggers = pendingTriggers
+                pendingTriggers.removeAll(keepingCapacity: true)
+                trace.record(
+                    ForcedLayoutTrace.Entry(
+                        duration: duration,
+                        triggers: triggers,
+                        reader: reader,
+                        inPlaceTextReflow: false
+                    )
+                )
+            }
+        } else {
+            measurement = rebuild(viewport)
+        }
         boxes = nil
         cachedHitRegions = nil
         return measurement
     }
 
     func measureText<Result>(_ measure: (LayoutEngine, Double) -> Result?) -> Result? {
-        guard let viewport, let current = layout ?? rebuild(viewport) else { return nil }
+        guard let viewport else { return nil }
+        let current: LayoutEngine?
+        if let layout {
+            current = layout
+        } else if let trace {
+            let start = ContinuousClock.now
+            let rebuilt = rebuild(viewport)
+            let duration = start.duration(to: .now)
+            current = rebuilt
+            if rebuilt != nil {
+                let triggers = pendingTriggers
+                pendingTriggers.removeAll(keepingCapacity: true)
+                trace.record(
+                    ForcedLayoutTrace.Entry(
+                        duration: duration,
+                        triggers: triggers,
+                        reader: "measureText",
+                        inPlaceTextReflow: false
+                    )
+                )
+            }
+        } else {
+            current = rebuild(viewport)
+        }
+        guard let current else { return nil }
         return measure(current, viewport.scroll)
     }
 
     func box(for node: Node) -> ClientBox? {
-        guard let viewport = resolveViewport(), let layout = currentLayout() else { return nil }
+        box(for: node, reader: "box")
+    }
+
+    /// Fast-path definite-extent reads (`offsetWidth`, `offsetHeight`,
+    /// `clientWidth`, `clientHeight`) when layout is invalidated by style or
+    /// text edits and the target's dimensions are provably independent of the
+    /// rest of the document. Returns `nil` when a clean layout already exists
+    /// or when full layout is required.
+    func definiteDimension(for node: Node, isClient: Bool, isHorizontal: Bool) -> Double? {
+        if layout != nil || (measurement != nil && textChange == nil) { return nil }
+        guard let candidate = presentedCandidate ?? measurementCandidate ?? measurement else {
+            return nil
+        }
+        return candidate.definiteDimension(for: node, isClient: isClient, isHorizontal: isHorizontal)
+    }
+
+    private func box(for node: Node, reader: String) -> ClientBox? {
+        guard let viewport = resolveViewport(), let layout = currentLayout(reader: reader) else { return nil }
         if boxes == nil {
             boxes = layout.clientBoxes(scroll: viewport.scroll)
         }
         return boxes?[ObjectIdentifier(node)]
     }
 
+    func svgRects(for node: Node) -> [CGRect] {
+        guard node.namespace == .svg,
+            let outermost = node.elementAncestors.prefix(while: { $0.namespace == .svg })
+                .last(where: { $0.tag == "svg" }),
+            outermost !== node,
+            let layout = currentLayout(reader: "svgRects"),
+            let svgBox = box(for: outermost, reader: "svgRects"),
+            let svgTransform = svgBox.svgTransform
+        else { return [] }
+        return layout.svgClientRects(of: node, contentTransform: svgTransform)
+    }
+
     func elementDidScroll(_ node: Node) {
+        if !isSteppingSmoothScroll {
+            elementSmoothScrolls.removeValue(forKey: ObjectIdentifier(node))
+        }
         boxes = nil
         cachedHitRegions = nil
         didScroll?(node)
     }
 
-    func scroll(_ node: Node, axis: WritableKeyPath<CGPoint, CGFloat>, to value: Double) -> Bool {
-        guard let box = box(for: node), let layout = currentLayout() else { return false }
+    func scroll(
+        _ node: Node,
+        axis: WritableKeyPath<CGPoint, CGFloat>,
+        to value: Double,
+        behavior: ScrollBehavior = .auto
+    ) -> Bool {
+        if axis == \.x { return scroll(node, toLeft: value, top: nil, behavior: behavior) }
+        return scroll(node, toLeft: nil, top: value, behavior: behavior)
+    }
+
+    @discardableResult
+    func scroll(
+        _ node: Node,
+        toLeft left: Double?,
+        top: Double?,
+        relative: Bool = false,
+        behavior: ScrollBehavior = .instant
+    ) -> Bool {
+        scrollWithDelta(node, toLeft: left, top: top, relative: relative, behavior: behavior).changed
+    }
+
+    private func scrollWithDelta(
+        _ node: Node,
+        toLeft left: Double?,
+        top: Double?,
+        relative: Bool = false,
+        behavior: ScrollBehavior = .instant
+    ) -> (changed: Bool, delta: CGVector) {
+        guard left != nil || top != nil,
+            let box = box(for: node, reader: "scroll"),
+            let layout = currentLayout(reader: "scroll")
+        else { return (false, .zero) }
         var point = box.scrollOffset
-        point[keyPath: axis] = value
-        if box.scrollsViewport { return scrollViewport(to: point.y) }
-        if !value.isFinite { point[keyPath: axis] = 0 }
-        let changed = layout.scroll(box, to: point)
+        if let left {
+            let value = left.isFinite ? left : 0
+            point.x = relative ? point.x + value : value
+        }
+        if let top {
+            let value = top.isFinite ? top : 0
+            point.y = relative ? point.y + value : value
+        }
+        if box.scrollsViewport {
+            guard top != nil else { return (false, .zero) }
+            let changed = scrollViewport(to: point.y, behavior: behavior)
+            return (changed, .zero)
+        }
+        let maxOffset = CGPoint(
+            x: max(0, box.scrollSize.width - box.size.width),
+            y: max(0, box.scrollSize.height - box.size.height)
+        )
+        let clamped = layout.clampedScrollOffset(for: box, to: point)
+        let target = layout.snappedScrollOffset(
+            for: node,
+            from: box.scrollOffset,
+            proposed: clamped,
+            maxOffset: maxOffset,
+            portSize: box.size
+        )
+        let id = ObjectIdentifier(node)
+        let delta = CGVector(dx: target.x - box.scrollOffset.x, dy: target.y - box.scrollOffset.y)
+        if Self.isSmooth(behavior: behavior, cssSmooth: layout.isSmoothScroll(for: node)) {
+            guard target != box.scrollOffset else {
+                elementSmoothScrolls.removeValue(forKey: id)
+                return (false, .zero)
+            }
+            let startTime = now()
+            let duration = Self.smoothScrollDuration(from: box.scrollOffset, to: target)
+            elementSmoothScrolls[id] = SmoothScroll(
+                node: node,
+                start: box.scrollOffset,
+                target: target,
+                startTime: startTime,
+                duration: duration,
+                nextStep: min(startTime + duration, startTime + Self.smoothScrollStep)
+            )
+            return (true, delta)
+        }
+        elementSmoothScrolls.removeValue(forKey: id)
+        let changed = layout.scroll(box, to: target)
         if changed {
             boxes = nil
             cachedHitRegions = nil
         }
-        return changed
+        return (changed, changed ? delta : .zero)
     }
 
     func interactionLayout() -> LayoutResult? {
-        guard let viewport, let layout = currentLayout() else { return nil }
+        guard let viewport, var layout = currentLayout(reader: "interactionLayout") else { return nil }
+        if layout.requiresPaintRebuild {
+            self.layout = nil
+            measurement = nil
+            boxes = nil
+            cachedHitRegions = nil
+            guard let rebuilt = currentLayout(reader: "interactionLayout") else { return nil }
+            layout = rebuilt
+        }
         let savedPresent = layout.didPresent
         let savedObserver = layout.paintObserver
         layout.didPresent = nil
@@ -273,6 +757,17 @@ final class ClientGeometry {
         var seen = Set<ObjectIdentifier>()
         for region in regions.reversed() where region.contains(point) {
             guard let node = nodesByID[region.nodeID] else { continue }
+            if node.namespace == .svg, node.tag == "svg",
+                let svgTransform = box(for: node, reader: "elementFromPoint")?.svgTransform,
+                let layout = currentLayout(reader: "elementFromPoint")
+            {
+                for hit in layout.svgHitTargets(at: point, outermost: node, contentTransform: svgTransform) {
+                    let target = hit.retargeted(against: scope)
+                    if seen.insert(ObjectIdentifier(target)).inserted {
+                        result.append(target)
+                    }
+                }
+            }
             let target = node.retargeted(against: scope)
             if seen.insert(ObjectIdentifier(target)).inserted {
                 result.append(target)
@@ -290,6 +785,24 @@ final class ClientGeometry {
         elements(at: point, in: document, retargetTo: scope).first
     }
 
+    /// CSSOM View §5 `document.caretPositionFromPoint(x, y)`.
+    func caretPosition(at point: CGPoint, in document: Node) -> (node: Node, offset: Int, rect: CGRect?)? {
+        guard let viewport,
+            point.x.isFinite, point.y.isFinite,
+            point.x >= 0, point.y >= 0,
+            point.x < viewport.size.width, point.y < viewport.size.height
+        else { return nil }
+        if let hit = currentLayout(reader: "caretPosition")?.caretPosition(
+            at: point,
+            scroll: viewport.scroll
+        ) {
+            return (hit.node, hit.offset, hit.rect)
+        }
+        guard let target = element(at: point, in: document, retargetTo: document) else { return nil }
+        let frame = box(for: target)?.rects.first
+        return (target, 0, frame.map { CGRect(x: $0.minX, y: $0.minY, width: 0, height: $0.height) })
+    }
+
     enum ScrollLogicalPosition: String {
         case start, center, end, nearest
     }
@@ -300,83 +813,70 @@ final class ClientGeometry {
         _ node: Node,
         block: ScrollLogicalPosition,
         inline: ScrollLogicalPosition,
-        computedStyle: (Node, String?) -> [String: String]
+        behavior: ScrollBehavior = .auto
     ) -> Bool {
-        guard let viewport, let targetBox = box(for: node) else { return false }
-        let nonEmpty = targetBox.rects.reduce(CGRect.null) { $1.isEmpty ? $0 : $0.union($1) }
-        guard let initialRect = nonEmpty.isNull ? targetBox.rects.first : nonEmpty else { return false }
-
-        var targetRect = initialRect
+        guard let viewport, let targetBox = box(for: node, reader: "scrollIntoView"),
+            let layout = currentLayout(reader: "scrollIntoView"),
+            var target = layout.revealedElement(node, client: targetBox)
+        else { return false }
         var scrolled = false
-        var stoppedByFixed = computedStyle(node, nil)["position"] == "fixed"
+        var stoppedByFixed = targetBox.isFixedToViewport
 
         var ancestor = node.flatTreeParent
         while !stoppedByFixed, let current = ancestor {
             if current.isElement, let ancestorBox = box(for: current) {
-                if !ancestorBox.scrollsViewport,
-                    let outerRect = ancestorBox.rects.first
-                {
-                    let canScrollX = ancestorBox.scrollSize.width > ancestorBox.size.width
-                    let canScrollY = ancestorBox.scrollSize.height > ancestorBox.size.height
-                    let insetX =
-                        ancestorBox.size.width > 0 && ancestorBox.size.width <= outerRect.width
-                        ? (outerRect.width - ancestorBox.size.width) * 0.5 : 0
-                    let insetY =
-                        ancestorBox.size.height > 0 && ancestorBox.size.height <= outerRect.height
-                        ? (outerRect.height - ancestorBox.size.height) * 0.5 : 0
-                    let containerRect = outerRect.insetBy(dx: insetX, dy: insetY)
-
-                    let prevOffset = ancestorBox.scrollOffset
-                    var appliedX: CGFloat = 0
-                    var appliedY: CGFloat = 0
-                    if canScrollX {
-                        let dx = Self.scrollAxisDelta(
-                            targetStart: targetRect.minX,
-                            targetEnd: targetRect.maxX,
-                            containerStart: containerRect.minX,
-                            containerEnd: containerRect.maxX,
+                if !ancestorBox.scrollsViewport, let port = ancestorBox.scrollArea {
+                    let area = target.area(in: ancestorBox)
+                    let previous = ancestorBox.scrollOffset
+                    var dx: CGFloat = 0
+                    var dy: CGFloat = 0
+                    if ancestorBox.scrollSize.width > ancestorBox.size.width {
+                        dx = Self.scrollAxisDelta(
+                            targetStart: area.minX,
+                            targetEnd: area.maxX,
+                            containerStart: port.minX,
+                            containerEnd: port.maxX,
                             alignment: inline
                         )
-                        if dx != 0, scroll(current, axis: \.x, to: prevOffset.x + dx) {
-                            scrolled = true
-                            let nextOffset = box(for: current)?.scrollOffset.x ?? prevOffset.x
-                            appliedX = nextOffset - prevOffset.x
-                        }
                     }
-                    if canScrollY {
-                        let dy = Self.scrollAxisDelta(
-                            targetStart: targetRect.minY,
-                            targetEnd: targetRect.maxY,
-                            containerStart: containerRect.minY,
-                            containerEnd: containerRect.maxY,
+                    if ancestorBox.scrollSize.height > ancestorBox.size.height {
+                        dy = Self.scrollAxisDelta(
+                            targetStart: area.minY,
+                            targetEnd: area.maxY,
+                            containerStart: port.minY,
+                            containerEnd: port.maxY,
                             alignment: block
                         )
-                        if dy != 0, scroll(current, axis: \.y, to: prevOffset.y + dy) {
+                    }
+                    if dx != 0 || dy != 0 {
+                        let step = scrollWithDelta(
+                            current,
+                            toLeft: dx != 0 ? previous.x + dx : nil,
+                            top: dy != 0 ? previous.y + dy : nil,
+                            behavior: behavior
+                        )
+                        if step.changed {
                             scrolled = true
-                            let nextOffset = box(for: current)?.scrollOffset.y ?? prevOffset.y
-                            appliedY = nextOffset - prevOffset.y
+                            target.scroll(by: step.delta)
                         }
                     }
-                    if appliedX != 0 || appliedY != 0 {
-                        targetRect = targetRect.offsetBy(dx: -appliedX, dy: -appliedY)
-                    }
                 }
-                if computedStyle(current, nil)["position"] == "fixed" {
-                    stoppedByFixed = true
-                }
+                if ancestorBox.isFixedToViewport { stoppedByFixed = true }
             }
             ancestor = current.flatTreeParent
         }
 
         if !stoppedByFixed {
+            let area = target.area(in: nil)
+            let port = layout.scrollArea(of: viewport.size)
             let dy = Self.scrollAxisDelta(
-                targetStart: targetRect.minY,
-                targetEnd: targetRect.maxY,
-                containerStart: 0,
-                containerEnd: viewport.size.height,
+                targetStart: area.minY,
+                targetEnd: area.maxY,
+                containerStart: port.minY,
+                containerEnd: port.maxY,
                 alignment: block
             )
-            if dy != 0, scrollViewport(to: viewport.scroll + dy) {
+            if dy != 0, scrollViewport(to: viewport.scroll + dy, behavior: behavior) {
                 scrolled = true
             }
         }
@@ -419,13 +919,36 @@ final class ClientGeometry {
         }
     }
 
-    func scrollViewport(to value: Double) -> Bool {
-        guard let viewport, let layout = currentLayout() else { return false }
-        let offset = min(
+    func scrollViewport(to value: Double, behavior: ScrollBehavior = .instant) -> Bool {
+        guard let viewport, let layout = currentLayout(reader: "scrollViewport") else { return false }
+        let clamped = min(
             max(0, value.isFinite ? value : 0),
             max(0, layout.contentHeight - viewport.size.height)
         )
-        guard offset != viewport.scroll else { return false }
+        let offset = layout.snappedViewportScrollOffset(
+            from: viewport.scroll,
+            proposed: clamped,
+            viewportSize: viewport.size
+        )
+        guard offset != viewport.scroll else {
+            viewportSmoothScroll = nil
+            return false
+        }
+        if Self.isSmooth(behavior: behavior, cssSmooth: layout.isSmoothScroll) {
+            let start = CGPoint(x: 0, y: viewport.scroll)
+            let target = CGPoint(x: 0, y: offset)
+            let startTime = now()
+            let duration = Self.smoothScrollDuration(from: start, to: target)
+            viewportSmoothScroll = SmoothScroll(
+                start: start,
+                target: target,
+                startTime: startTime,
+                duration: duration,
+                nextStep: min(startTime + duration, startTime + Self.smoothScrollStep)
+            )
+            return true
+        }
+        viewportSmoothScroll = nil
         requestedScroll = offset
         setViewportScroll(offset)
         didScroll?(nil)

@@ -196,9 +196,11 @@ import UniformTypeIdentifiers
         )
         defer { page.close() }
         let session = BrowserSession()
+        let now = ContinuousClock.now
         try await page.prepare(
             session: session,
-            viewport: LayoutViewport(size: CGSize(width: 300, height: 200))
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 200)),
+            now: { now }
         )
         let button = try #require(page.document.descendants.first { $0["id"] == "run" })
         try await clickElement(button, on: page, session: session)
@@ -264,9 +266,11 @@ import UniformTypeIdentifiers
         )
         defer { page.close() }
         let session = BrowserSession()
+        let now = ContinuousClock.now
         try await page.prepare(
             session: session,
-            viewport: LayoutViewport(size: CGSize(width: 300, height: 200))
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 200)),
+            now: { now }
         )
         let button = try #require(page.document.descendants.first { $0["id"] == "run" })
         try await clickElement(button, on: page, session: session)
@@ -305,9 +309,11 @@ import UniformTypeIdentifiers
             ])
         ])
         let session = BrowserSession()
+        let now = ContinuousClock.now
         try await page.prepare(
             session: session,
-            viewport: LayoutViewport(size: CGSize(width: 300, height: 200))
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 200)),
+            now: { now }
         )
         let button = try #require(page.document.descendants.first { $0["id"] == "run" })
         try await clickElement(button, on: page, session: session)
@@ -499,9 +505,11 @@ import UniformTypeIdentifiers
         )
         defer { page.close() }
         let session = BrowserSession()
+        let now = ContinuousClock.now
         try await page.prepare(
             session: session,
-            viewport: LayoutViewport(size: CGSize(width: 300, height: 200))
+            viewport: LayoutViewport(size: CGSize(width: 300, height: 200)),
+            now: { now }
         )
         var pngWithTrailer = try Self.makeMinimalPNG()
         pngWithTrailer.append(Data("TRAILER".utf8))

@@ -83,7 +83,13 @@ private struct Generator {
 
     /// Names absent from the pinned extract that browsers expose as properties of
     /// their own, neither defined by a specification nor aliases of another name.
-    private static let supplementalProperties = ["-webkit-box-decoration-break"]
+    private static let supplementalProperties = [
+        "-webkit-box-decoration-break",
+        "-webkit-font-smoothing",
+        "-webkit-mask-position-x",
+        "-webkit-mask-position-y",
+        "-webkit-tap-highlight-color",
+    ]
 
     init(repositoryRoot: URL) throws {
         self.repositoryRoot = repositoryRoot

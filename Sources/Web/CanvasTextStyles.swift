@@ -51,43 +51,35 @@ struct CanvasFont {
     static var `default`: CanvasFont {
         CanvasFont(
             css: "10px sans-serif",
-            request: Request(family: "sans-serif", size: 10, weight: CSSFontWeight.normal)
+            request: FontRequest(family: "sans-serif", size: 10)
         )
     }
 
-    private struct Request {
-        var family: String
-        var size: Double
-        var weight: Double
-        var width = CSSFontWidth.normal
-        var italic = false
-    }
-
     let css: String
-    let coreText: CTFont
     /// The `fontStretch` attribute once a script has set it. Until then the font's own width applies.
     let stretch: String?
     let caps: String
-    /// Draws letters that `coreText` has no small capitals for.
-    fileprivate let synthesis: CanvasCapsSynthesis?
-    private let request: Request
+    private let request: FontRequest
+    fileprivate let cascade: FontCascade
 
+    /// The font whose metrics place the text.
+    var coreText: CTFont { cascade.primary }
     var size: CGFloat { CGFloat(request.size) }
     var weight: Double { request.weight }
 
-    private init(css: String, request: Request, stretch: String? = nil, caps: String = "normal") {
+    private init(css: String, request: FontRequest, stretch: String? = nil, caps: String = "normal") {
         self.css = css
         self.request = request
         self.stretch = stretch
         self.caps = caps
-        let font = resolvedSystemFont(
-            family: request.family,
-            size: request.size,
-            weight: request.weight,
-            width: stretch.flatMap { CSSFontWidth.keywords[$0] } ?? request.width,
-            italic: request.italic
-        )
-        (coreText, synthesis) = CanvasCapsSynthesis.resolve(caps, for: font)
+        var used = request
+        if let width = stretch.flatMap({ CSSFontWidth.keywords[$0] }) { used.width = width }
+        if caps != "normal" {
+            var details = request.details ?? FontDetails()
+            details.capitals = caps
+            used.details = details
+        }
+        cascade = systemFontCascade(for: used)
     }
 
     static func parse(_ css: String, inheriting current: CanvasFont) -> CanvasFont? {
@@ -99,14 +91,20 @@ struct CanvasFont {
                 inheritedWeight: current.weight
             )
         else { return nil }
+        var details: FontDetails?
+        if parsed.caps != "normal" {
+            details = FontDetails()
+            details?.capitals = parsed.caps
+        }
         return CanvasFont(
             css: source,
-            request: Request(
+            request: FontRequest(
                 family: parsed.family,
                 size: parsed.size,
                 weight: parsed.weight,
                 width: parsed.width,
-                italic: parsed.italic
+                style: parsed.style,
+                details: details
             ),
             stretch: current.stretch,
             caps: current.caps
@@ -118,126 +116,6 @@ struct CanvasFont {
     }
 }
 
-/// Capitals from a reduced font, for fonts without the glyphs that `font-variant-caps` selects.
-struct CanvasCapsSynthesis {
-    /// CSS Fonts leaves the size to the browser. This is the ratio other engines use.
-    private static let scale: CGFloat = 0.7
-
-    private let font: CTFont
-    private let replacesLowercase: Bool
-    private let replacesUppercase: Bool
-
-    /// An OpenType feature and the Apple Advanced Typography settings that mean the same.
-    private struct Feature {
-        let tag: String
-        let settings: [(type: Int, selector: Int)]
-
-        static let smallCaps = Feature(
-            tag: "smcp",
-            settings: [(kLowerCaseType, kLowerCaseSmallCapsSelector), (kLetterCaseType, kSmallCapsSelector)]
-        )
-        static let capsToSmallCaps = Feature(
-            tag: "c2sc",
-            settings: [(kUpperCaseType, kUpperCaseSmallCapsSelector)]
-        )
-        static let petiteCaps = Feature(
-            tag: "pcap",
-            settings: [(kLowerCaseType, kLowerCasePetiteCapsSelector)]
-        )
-        static let capsToPetiteCaps = Feature(
-            tag: "c2pc",
-            settings: [(kUpperCaseType, kUpperCasePetiteCapsSelector)]
-        )
-        static let unicase = Feature(tag: "unic", settings: [])
-        static let titlingCaps = Feature(
-            tag: "titl",
-            settings: [(kStyleOptionsType, kTitlingCapsSelector)]
-        )
-
-        /// The setting that selects this feature, or nil when the font lacks it.
-        func setting(in font: CTFont) -> [CFString: Any]? {
-            for type in CTFontCopyFeatures(font) as? [[CFString: Any]] ?? [] {
-                let identifier = type[kCTFontFeatureTypeIdentifierKey] as? Int
-                for selector in type[kCTFontFeatureTypeSelectorsKey] as? [[CFString: Any]] ?? [] {
-                    if selector[kCTFontOpenTypeFeatureTag] as? String == tag,
-                        selector[kCTFontOpenTypeFeatureValue] as? Int == 1
-                    {
-                        return [kCTFontOpenTypeFeatureTag: tag, kCTFontOpenTypeFeatureValue: 1]
-                    }
-                    let value = selector[kCTFontFeatureSelectorIdentifierKey] as? Int
-                    if let match = settings.first(where: { $0.type == identifier && $0.selector == value }) {
-                        return [
-                            kCTFontFeatureTypeIdentifierKey: match.type,
-                            kCTFontFeatureSelectorIdentifierKey: match.selector,
-                        ]
-                    }
-                }
-            }
-            return nil
-        }
-    }
-
-    /// CSS Fonts 4 §7.6: petite capitals fall back to small ones, and those are synthesized.
-    fileprivate static func resolve(_ caps: String, for font: CTFont) -> (CTFont, CanvasCapsSynthesis?) {
-        func variant(with features: [Feature]) -> CTFont? {
-            let settings = features.compactMap { $0.setting(in: font) }
-            guard settings.count == features.count else { return nil }
-            let descriptor = CTFontDescriptorCreateWithAttributes(
-                [kCTFontFeatureSettingsAttribute: settings] as CFDictionary
-            )
-            return CTFontCreateCopyWithAttributes(font, 0, nil, descriptor)
-        }
-        func synthesis(lowercase: Bool, uppercase: Bool) -> CanvasCapsSynthesis {
-            CanvasCapsSynthesis(
-                font: CTFontCreateCopyWithAttributes(font, CTFontGetSize(font) * scale, nil, nil),
-                replacesLowercase: lowercase,
-                replacesUppercase: uppercase
-            )
-        }
-        let selected: CTFont?
-        let fallback: CanvasCapsSynthesis?
-        switch caps {
-        case "small-caps", "petite-caps":
-            selected =
-                (caps == "petite-caps" ? variant(with: [.petiteCaps]) : nil) ?? variant(with: [.smallCaps])
-            fallback = selected == nil ? synthesis(lowercase: true, uppercase: false) : nil
-        case "all-small-caps", "all-petite-caps":
-            selected =
-                (caps == "all-petite-caps" ? variant(with: [.petiteCaps, .capsToPetiteCaps]) : nil)
-                ?? variant(with: [.smallCaps, .capsToSmallCaps])
-            fallback = selected == nil ? synthesis(lowercase: true, uppercase: true) : nil
-        case "unicase":
-            selected = variant(with: [.unicase])
-            fallback = selected == nil ? synthesis(lowercase: false, uppercase: true) : nil
-        case "titling-caps":
-            selected = variant(with: [.titlingCaps])
-            fallback = nil
-        default:
-            selected = nil
-            fallback = nil
-        }
-        return (selected ?? font, fallback)
-    }
-
-    /// Splits text into runs of the original font and of capitals in the reduced font.
-    fileprivate func runs(of text: String, in original: CTFont) -> [(text: String, font: CTFont)] {
-        var runs: [(text: String, isReduced: Bool)] = []
-        for character in text {
-            let letter = String(character)
-            let isLowercase = letter.uppercased() != letter
-            let isReduced =
-                isLowercase ? replacesLowercase : replacesUppercase && letter.lowercased() != letter
-            let output = isReduced ? letter.uppercased() : letter
-            if let last = runs.last, last.isReduced == isReduced {
-                runs[runs.count - 1].text += output
-            } else {
-                runs.append((output, isReduced))
-            }
-        }
-        return runs.map { ($0.text, $0.isReduced ? font : original) }
-    }
-}
-
 /// Canvas text is one line. Measuring and drawing shape it with the same attributes.
 func canvasTextLine(_ text: String, state: CanvasTextState) -> CTLine {
     let normalized = String(
@@ -245,10 +123,9 @@ func canvasTextLine(_ text: String, state: CanvasTextState) -> CTLine {
             "\t\n\r\u{C}".unicodeScalars.contains($0) ? " " : Character($0)
         }
     )
-    let font = state.font.coreText
     let line = NSMutableAttributedString()
-    for run in state.font.synthesis?.runs(of: normalized, in: font) ?? [(normalized, font)] {
-        line.append(attributedText(run.text, font: run.font, spacing: state.spacing))
+    state.font.cascade.forEachRun(in: normalized) { text, font in
+        line.append(attributedText(text, font: font, spacing: state.spacing))
     }
     let range = NSRange(location: 0, length: line.length)
     if !state.usesKerning {

@@ -30,7 +30,8 @@ struct DisplayCaptureTests {
         page.mediaCapture = provider
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
         #expect(page.title == "InvalidStateError")
         #expect(provider.requests == 0)
 
@@ -79,7 +80,8 @@ struct DisplayCaptureTests {
         page.mediaCapture = provider
         defer { page.close() }
         let session = BrowserSession()
-        try await page.prepare(session: session)
+        let now = ContinuousClock.now
+        try await page.prepare(session: session, now: { now })
 
         try await clickShare(in: page, session: session)
         while page.nextTaskDeadline != nil { _ = try await page.runDueTask(session: session) }

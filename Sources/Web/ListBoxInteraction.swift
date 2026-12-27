@@ -153,6 +153,6 @@ final class ListBoxInteraction {
             }
         }
         selection = selected(in: select)
-        if before != selection { try select.dispatchInputAndChange() }
+        if before != selection { try select.dispatchUserInputAndChange() }
     }
 }

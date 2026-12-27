@@ -6,6 +6,7 @@ public final class WebAssemblyInstance {
     private let execution: WebAssemblyExecutionContext
     private var tags: [WebAssemblyTag] = []
     private var importedFunctions: [WebAssemblyFunction] = []
+    var importedFunctionCount: Int { importedFunctions.count }
     private(set) var globals: [WebAssemblyGlobalInstance] = []
     private(set) var directCallTable: UnsafeMutablePointer<DirectCallEntry>?
     private(set) var directCallCount = 0
@@ -40,7 +41,12 @@ public final class WebAssemblyInstance {
             limits.maximumMemoryPages >= 0, limits.maximumTableElements >= 0, (limits.fuel ?? 0) >= 0
         else { throw WebAssemblyLinkError.resourceLimit }
 
-        try execution.withBudget { try instantiate(imports: imports, budget: $0) }
+        let isOutermost = execution.isOutermost
+        do {
+            try execution.withBudget { try instantiate(imports: imports, budget: $0) }
+        } catch is WebAssemblyThrownException where isOutermost && !execution.propagatesExceptions {
+            throw WebAssemblyTrap.unhandledException
+        }
     }
 
     private func instantiate(
@@ -198,6 +204,8 @@ public final class WebAssemblyInstance {
         return try invoke(target, arguments: arguments)
     }
 
+    func tag(_ index: UInt32) -> WebAssemblyTag { tags[Int(index)] }
+
     func invoke(
         _ function: WebAssemblyFunction,
         arguments: [WebAssemblyValue]
@@ -205,9 +213,14 @@ public final class WebAssemblyInstance {
         guard arguments.elementsEqual(function.type.parameters, by: function.accepts(_:as:)) else {
             throw WebAssemblyTrap.typeMismatch
         }
-        return try execution.withBudget { budget in
-            var interpreter = WebAssemblyInterpreter(limits: limits, budget: budget)
-            return try interpreter.run(function, arguments: arguments)
+        let isOutermost = execution.isOutermost
+        do {
+            return try execution.withBudget { budget in
+                var interpreter = WebAssemblyInterpreter(limits: limits, budget: budget)
+                return try interpreter.run(function, arguments: arguments)
+            }
+        } catch is WebAssemblyThrownException where isOutermost && !execution.propagatesExceptions {
+            throw WebAssemblyTrap.unhandledException
         }
     }
 

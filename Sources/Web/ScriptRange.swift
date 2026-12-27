@@ -75,6 +75,21 @@ final class RangeInterfaces {
     let staticRange: JSObject
     let range: JSObject
 
+    static func requireAbstractRange(_ value: JSValue?) throws -> JSObject {
+        guard case .object(let object) = value, object.hostState is RangeBox else {
+            throw JSError.type("Expected an AbstractRange")
+        }
+        return object
+    }
+
+    static func endpoints(
+        of object: JSObject
+    ) -> (startContainer: Node, startOffset: Int, endContainer: Node, endOffset: Int)? {
+        guard let box = object.hostState as? RangeBox else { return nil }
+        let state = box.state
+        return (state.startContainer, state.startOffset, state.endContainer, state.endOffset)
+    }
+
     init(_ bridge: ScriptBridge) {
         let context = bridge.context
 
@@ -289,7 +304,10 @@ final class RangeInterfaces {
             let range = try requireLive(receiver)
             let wasCollapsed = range.collapsed
             range.deleteContents()
-            if !wasCollapsed { bridge?.needsLayout = true }
+            if !wasCollapsed {
+                bridge?.authorSheets.invalidate()
+                bridge?.needsLayout = true
+            }
             return .undefined
         }
 
@@ -300,7 +318,10 @@ final class RangeInterfaces {
             let fragment = try translateRangeError {
                 try range.extractContents(step: bridge.context.hostIterationStep)
             }
-            if !wasCollapsed { bridge.needsLayout = true }
+            if !wasCollapsed {
+                bridge.authorSheets.invalidate()
+                bridge.needsLayout = true
+            }
             return bridge.wrapNewNode(fragment)
         }
 
@@ -448,6 +469,12 @@ final class RangeInterfaces {
     func wrap(_ range: DOMRange, in context: JSContext) -> JSValue {
         let object = context.makeHostObject(prototype: self.range)
         object.hostState = RangeBox(range)
+        return .object(object)
+    }
+
+    func wrap(_ staticRange: DOMStaticRange, in context: JSContext) -> JSValue {
+        let object = context.makeHostObject(prototype: self.staticRange)
+        object.hostState = RangeBox(staticRange)
         return .object(object)
     }
 

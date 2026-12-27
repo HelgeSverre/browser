@@ -13,13 +13,15 @@ import Testing
     private func open(
         _ html: String,
         options: PageAutomationOptions = PageAutomationOptions(),
-        viewport: CGSize? = nil
+        viewport: CGSize? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) async throws -> Page {
         let page = Page(html: html, url: URL(string: "https://example.org/")!)
         page.applyAutomationOptions(options)
         try await page.prepare(
             session: session,
-            viewport: viewport.map { LayoutViewport(size: $0, scale: 1) }
+            viewport: viewport.map { LayoutViewport(size: $0, scale: 1) },
+            now: now
         )
         #expect(page.diagnostics.isEmpty)
         return page
@@ -32,7 +34,7 @@ import Testing
             awaitPromise: true,
             returnByValue: true,
             session: session,
-            timeout: .seconds(5)
+            timeout: eventWaitLimit
         )
         guard case .string(let text) = outcome.result.value else { return nil }
         return text
@@ -45,7 +47,8 @@ import Testing
             <body onpageshow="log.push('attribute')"><script>
               var log = [];
               const note = event => log.push([event.type, event.target === document, event.persisted,
-                event.bubbles, event.cancelable, document.visibilityState].join());
+                event instanceof PageTransitionEvent, event.bubbles, event.cancelable,
+                document.visibilityState].join());
               addEventListener("load", note);
               addEventListener("pageshow", note);
               onpagehide = note;
@@ -58,14 +61,14 @@ import Testing
         defer { page.close() }
         #expect(
             try await value("log.splice(0).join(' ')", in: page)
-                == "load,true,,false,false,visible attribute pageshow,true,false,true,true,visible"
+                == "load,true,,false,false,false,visible attribute pageshow,true,false,true,true,true,visible"
         )
         page.unload(session: session)
         let last = try await value("log.join(' ')", in: page)
         #expect(
             last
-                == "inner pagehide,true,false,true,true,visible "
-                + "visibilitychange,true,,true,false,hidden unload,true,,false,false,hidden"
+                == "inner pagehide,true,false,true,true,true,visible "
+                + "visibilitychange,true,,false,true,false,hidden unload,true,,false,false,false,hidden"
         )
     }
 
@@ -171,8 +174,18 @@ import Testing
               try { new BeforeUnloadEvent("beforeunload"); check("constructor"); } catch (error) {
                 check("constructor", error instanceof TypeError);
               }
-              check("transition", new PageTransitionEvent("x", { persisted: 1 }).persisted === true &&
-                new PageTransitionEvent("x").persisted === false);
+              const transition = new PageTransitionEvent("x", { persisted: 1 });
+              check("transition", transition.persisted === true &&
+                new PageTransitionEvent("x").persisted === false &&
+                Object.getPrototypeOf(PageTransitionEvent.prototype) === Event.prototype &&
+                Object.hasOwn(PageTransitionEvent.prototype, "persisted") &&
+                !Object.hasOwn(transition, "persisted"));
+              check("beforeUnloadProto",
+                Object.getPrototypeOf(BeforeUnloadEvent.prototype) === Event.prototype &&
+                Object.hasOwn(BeforeUnloadEvent.prototype, "returnValue") &&
+                !Object.hasOwn(before, "returnValue"));
+              check("onLineProto",
+                Object.hasOwn(Navigator.prototype, "onLine") && !Object.hasOwn(navigator, "onLine"));
               const violation = new SecurityPolicyViolationEvent("x",
                 { blockedURI: "inline", statusCode: 65537, lineNumber: 4, disposition: "report" });
               check("violation", violation.blockedURI === "inline" && violation.statusCode === 1 &&
@@ -204,16 +217,25 @@ import Testing
               body.onpagehide = handler;
               const set = window.onpagehide === handler;
               body.onpagehide = null;
-              document.title += [parsed, set, window.onpagehide, "onoffline" in document.querySelector("p"),
+              const handlers = ["onbeforeunload", "onpageshow", "onpagehide", "ononline", "onoffline"];
+              const placed = handlers.every(name =>
+                Object.hasOwn(window, name) &&
+                Object.hasOwn(HTMLBodyElement.prototype, name) &&
+                Object.hasOwn(HTMLFrameSetElement.prototype, name) &&
+                !(name in HTMLElement.prototype) &&
+                !(name in Document.prototype));
+              document.title += [parsed, set, window.onpagehide, placed,
+                "onoffline" in document.querySelector("p"),
                 "onreadystatechange" in document, "onscrollend" in body, "ontouchstart" in window].join();
             </script>
             """
         )
         defer { page.close() }
-        #expect(page.title == "offlinetrue,true,,false,true,true,false")
+        #expect(page.title == "offlinetrue,true,,true,false,true,true,false")
     }
 
     @Test func overridesOfTheNavigatorNotifyTheWindow() async throws {
+        let now = ContinuousClock.now
         let page = try await open(
             """
             <script>
@@ -221,22 +243,25 @@ import Testing
               for (const type of ["online", "offline"])
                 window["on" + type] = () => log.push(type + navigator.onLine);
               onlanguagechange = () => log.push(navigator.language);
-              const settled = () => new Promise(resolve => setTimeout(resolve, 20));
             </script>
-            """
+            """,
+            now: { now }
         )
         defer { page.close() }
         page.automationSetOffline(true)
         page.automationSetOffline(true)
-        #expect(try await value("settled().then(() => log.splice(0))", in: page) == "offlinefalse")
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(try await value("log.splice(0)", in: page) == "offlinefalse")
         page.automationSetOffline(false)
         page.automationSetUserAgent(nil, acceptLanguage: "nb-NO,en;q=0.8")
         page.automationSetUserAgent(nil, acceptLanguage: "nb-NO,en;q=0.8")
+        while try await page.runDueTask(session: session) != nil {}
         let expected = NetworkStatus.shared.isOnline ? "onlinetrue,nb-NO" : "nb-NO"
-        #expect(try await value("settled().then(() => log)", in: page) == expected)
+        #expect(try await value("log", in: page) == expected)
     }
 
     @Test func scrollingEndsOnceItsPositionSettles() async throws {
+        let clock = Mutex(ContinuousClock.now)
         let page = try await open(
             """
             <style>body { height: 4000px } #box { height: 50px; overflow: auto } p { height: 500px }</style>
@@ -250,18 +275,40 @@ import Testing
                 scrollTo(0, 40);
                 scrollTo(0, 90);
                 box.scrollTop = 30;
-                return new Promise(resolve => setTimeout(resolve, 400)).then(() => log.sort());
+                return "moved";
               }
             </script>
             """,
-            viewport: CGSize(width: 300, height: 200)
+            viewport: CGSize(width: 300, height: 200),
+            now: { clock.withLock { $0 } }
         )
         defer { page.close() }
-        #expect(try await value("move()", in: page) == "boxfalse,documenttrue")
+        #expect(try await value("move()", in: page) == "moved")
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(try await value("log.join(',')", in: page) == "")
+        clock.withLock { $0 += .milliseconds(100) }
+        while try await page.runDueTask(session: session) != nil {}
+        #expect(try await value("log.sort()", in: page) == "boxfalse,documenttrue")
+    }
+
+    @Test func aLineBreakSplitOverTwoWritesCountsOnce() async throws {
+        let page = try await open(
+            """
+            <body><script>
+              document.write("<p>a\\r");
+              document.write("\\nb\\r");
+              document.write("\\r\\nc</p>");
+              document.title = JSON.stringify(document.querySelector("p").textContent);
+            </script>
+            """
+        )
+        defer { page.close() }
+        #expect(page.title == #""a\nb\n\nc""#)
     }
 
     /// CSP §5.5 reports to the element, or to its document when the element has left it.
     @Test func blockedContentReportsItsPolicy() async throws {
+        let now = ContinuousClock.now
         let page = Page(
             html: """
                 <meta http-equiv="Content-Security-Policy"
@@ -272,7 +319,6 @@ import Testing
                     event.effectiveDirective, event.violatedDirective, event.blockedURI, event.sample,
                     event.disposition, event.bubbles && event.composed,
                     event instanceof SecurityPolicyViolationEvent].join());
-                  const settled = () => new Promise(resolve => setTimeout(resolve, 20)).then(() => log.join(" "));
                 </script>
                 <p onclick="first()"></p>
                 <script>second()</script>
@@ -281,8 +327,9 @@ import Testing
             url: URL(string: "https://example.org/")!
         )
         defer { page.close() }
-        try await page.prepare(session: session)
-        let reported = try await value("settled()", in: page)
+        try await page.prepare(session: session, now: { now })
+        while try await page.runDueTask(session: session) != nil {}
+        let reported = try await value("log.join(' ')", in: page)
         #expect(
             reported == "P,script-src-attr,script-src-attr,inline,first(),enforce,true,true "
                 + "SCRIPT,script-src-elem,script-src-elem,inline,second(),enforce,true,true "
@@ -365,6 +412,125 @@ import Testing
             })
             """
         #expect(try await value(script, in: page) == "true,true,true,0,60,,5,,true")
+    }
+
+    @Test func windowActionsPrintFocusGeometryAndCrossOriginProxy() async throws {
+        let page = try await open(
+            """
+            <body onbeforeprint="log.push('attr-before')" onafterprint="log.push('attr-after')">
+            <iframe sandbox="allow-scripts" srcdoc="<script>0</script>"></iframe>
+            <script>
+              const log = [];
+              addEventListener("beforeprint", e => log.push("before:" + e.bubbles + ":" + e.cancelable));
+              addEventListener("afterprint", e => log.push("after:" + e.bubbles + ":" + e.cancelable));
+              const printRet = print();
+              const focusRet = focus();
+              const blurRet = blur();
+              frames[0].focus();
+              frames[0].blur();
+
+              const coerced = [];
+              const num = label => ({ valueOf() { coerced.push(label); return 12; } });
+              let missing = 0;
+              let threw = false;
+              const sentinel = {};
+              for (const name of ["moveTo", "moveBy", "resizeTo", "resizeBy"]) {
+                if (window[name].length !== 2) log.push("len:" + name);
+                try { window[name](1); } catch (e) { if (e instanceof TypeError) missing++; }
+                if (window[name](num(name + "0"), num(name + "1")) !== undefined) log.push("ret:" + name);
+              }
+              try { moveTo({ valueOf() { throw sentinel; } }, 1); }
+              catch (e) { threw = e === sentinel; }
+              document.title = [
+                print.length, focus.length, blur.length, stop.length,
+                printRet === undefined && focusRet === undefined && blurRet === undefined,
+                missing, threw, coerced.length, log.join(",")
+              ].join("|");
+            </script>
+            """
+        )
+        defer { page.close() }
+        #expect(
+            page.title
+                == "0|0|0|0|true|4|true|8|attr-before,before:false:false,attr-after,after:false:false"
+        )
+    }
+
+    @Test func reportErrorDispatchesCancelableErrorEventAndLogsOnlyWhenUncanceled() async throws {
+        let page = Page(
+            html: """
+                <script>
+                  const log = [];
+                  let missing = false;
+                  try { reportError(); } catch (e) { missing = e instanceof TypeError; }
+                  const first = new TypeError("logged");
+                  const second = new RangeError("handled");
+                  let nested = false;
+                  addEventListener("error", event => {
+                    log.push([event instanceof ErrorEvent, event.cancelable,
+                      event.error === first, event.error === second, event.message].join());
+                    if (event.error === first && !nested) {
+                      nested = true;
+                      reportError("reentrant");
+                    }
+                    if (event.error === second) event.preventDefault();
+                  });
+                  reportError(first);
+                  reportError(second);
+                  document.title = [reportError.length, missing, log.length, log[0], log[1]].join("|");
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        #expect(
+            page.title
+                == "1|true|2|true,true,true,false,TypeError: logged|true,true,false,true,RangeError: handled"
+        )
+        let errors = page.console.snapshot.filter { $0.level == .error }
+        #expect(errors.contains { $0.text.contains("TypeError") })
+        #expect(!errors.contains { $0.text.contains("RangeError") })
+
+        let suppressed = try await open(
+            """
+            <script>
+              addEventListener("error", event => event.preventDefault());
+              reportError(new RangeError("quiet"));
+              document.title = "suppressed";
+            </script>
+            """
+        )
+        defer { suppressed.close() }
+        #expect(suppressed.title == "suppressed")
+        #expect(suppressed.console.snapshot.isEmpty)
+    }
+
+    @Test func windowStopCancelsPendingNavigationWithoutClosingTheRealm() async throws {
+        let navigating = try await open(
+            """
+            <script>
+              location.href = "https://example.org/next";
+            </script>
+            """
+        )
+        defer { navigating.close() }
+        #expect(navigating.navigation == .navigate(URL(string: "https://example.org/next")!))
+
+        let page = try await open(
+            """
+            <script>
+              location.href = "https://example.org/next";
+              window.stop();
+              document.title = "alive";
+            </script>
+            """
+        )
+        defer { page.close() }
+        #expect(page.navigation == nil)
+        #expect(page.location.pending == nil)
+        #expect(page.title == "alive")
+        #expect(try await value("1 + 2", in: page) == "3")
     }
 }
 

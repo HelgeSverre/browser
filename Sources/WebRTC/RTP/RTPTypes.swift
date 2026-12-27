@@ -32,6 +32,7 @@ public struct RTPCodec: Sendable, Hashable {
         payloadType: 111
     )
     public static let pcmu = RTPCodec(mimeType: "audio/PCMU", clockRate: 8_000, channels: 1, payloadType: 0)
+    public static let pcma = RTPCodec(mimeType: "audio/PCMA", clockRate: 8_000, channels: 1, payloadType: 8)
     public static let h264 = RTPCodec(
         mimeType: "video/H264",
         clockRate: 90_000,
@@ -43,7 +44,7 @@ public struct RTPCodec: Sendable, Hashable {
 
     package static func supported(for kind: RTCSDPMediaKind) -> [Self] {
         switch kind {
-        case .audio: [.opus, .pcmu]
+        case .audio: [.opus, .pcmu, .pcma]
         case .video: [.h264, .vp8]
         case .application, .unknown: []
         }

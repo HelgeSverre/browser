@@ -36,7 +36,7 @@ final class NetworkHints: Sendable {
     }
 
     func headers(for url: URL) -> [ClientHint: String] {
-        guard url.scheme?.lowercased() == "https" else { return [:] }
+        guard url.hasScheme(.https) else { return [:] }
         observePath()
         return estimates.withLock { $0.headers(for: url, at: Date()) }
     }

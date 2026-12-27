@@ -296,7 +296,9 @@ extension ScriptWebAudioTests {
               moved.map(c => round(c[128])),
               await place({ positionX: 2 }), await place({ positionX: -2, distanceModel: 'exponential' }),
               await place({ positionX: 2 }, listener => listener.setOrientation(1, 0, 0, 0, 1, 0)),
-              await place({ positionX: 2, panningModel: 'HRTF' }),
+              await offline(2, 128, context =>
+                constant(context).connect(new PannerNode(context, { positionX: 2, panningModel: 'HRTF' }))
+              ).then(([l, r]) => [l[0] === 0 && r[0] > 0 && l[127] > 0 && r[127] > l[127]].join()),
               await place({ positionX: 5 }, listener => { listener.positionX.value = 7; }),
               await place({ positionX: 4, distanceModel: 'linear', maxDistance: 7 }),
               await place({ ...cone, orientationX: 0, orientationZ: 1 }),
@@ -315,14 +317,75 @@ extension ScriptWebAudioTests {
             "0.7071,0.7071", "0.0000,1.0000", "2.0000,0.0000", "0.7071,0.7071", "0.0000,1.0000",
             // Two units away, a source sounds half as loud under both models.
             "0.0000,0.5000", "0.5000,0.0000", "0.3536,0.3536",
-            // Head-related panning falls back to equal power.
-            "0.0000,0.5000", "0.5000,0.0000", "0.0000,0.5000",
+            // Head-related panning delays the far ear and attenuates it without zeroing it out.
+            "true", "0.5000,0.0000", "0.0000,0.5000",
             // Towards the listener, away from it, and halfway between both cones.
             "0.7071,0.7071", "0.1768,0.1768", "0.4419,0.4419",
             "1,equalpower,inverse,10000", "HRTF,equalpower,HRTF,TypeError", "true,-1",
             "RangeError,InvalidStateError,RangeError,NotSupportedError",
         ]
         #expect(title == expected.joined(separator: "|"))
+    }
+
+    @Test func hrtfPannersApplyInterauralDelayHeadShadowAndSymmetry() async throws {
+        let title = try await render(
+            """
+            const analyze = async (options, startFrame = 0) => {
+              const [left, right] = await offline(2, 512, context => {
+                const source = context.createBufferSource();
+                source.buffer = context.createBuffer(1, 1, rate);
+                source.buffer.getChannelData(0)[0] = 1;
+                source.start(startFrame / rate);
+                return source.connect(new PannerNode(context, { panningModel: 'HRTF', ...options }));
+              });
+              const stats = samples => {
+                let peakIndex = 0, peak = 0, energy = 0;
+                for (let i = 0; i < samples.length; i++) {
+                  const a = Math.abs(samples[i]);
+                  energy += samples[i] * samples[i];
+                  if (a > peak) { peak = a; peakIndex = i; }
+                }
+                return { peakIndex, peak, energy };
+              };
+              return {
+                left: stats(left),
+                right: stats(right),
+                finite: left.every(Number.isFinite) && right.every(Number.isFinite),
+              };
+            };
+
+            const onLeft = await analyze({ positionX: -2 });
+            const onRight = await analyze({ positionX: 2 });
+            const inFront = await analyze({ positionZ: -2 });
+            const behind = await analyze({ positionZ: 2 });
+            const above = await analyze({ positionY: 2, positionZ: -2 });
+            // Impulse near a quantum boundary (frame 120) must ring the delayed far ear into quantum 1.
+            const crossQuantum = await analyze({ positionX: -2 }, 120);
+            // Moving source stays finite without NaN/Inf.
+            const [movedL, movedR] = await offline(2, 512, context => {
+              const panner = new PannerNode(context, { panningModel: 'HRTF', positionX: -2 });
+              panner.positionX.linearRampToValueAtTime(2, 512 / rate);
+              return constant(context).connect(panner);
+            });
+
+            const delta = onLeft.right.peakIndex - onLeft.left.peakIndex;
+            document.title = [
+              onLeft.finite && onRight.finite && inFront.finite && behind.finite && above.finite,
+              onLeft.left.peakIndex < onLeft.right.peakIndex && delta >= 20 && delta <= 40,
+              onLeft.left.energy > onLeft.right.energy && onLeft.right.energy > 0,
+              onRight.right.peakIndex === onLeft.left.peakIndex && onRight.left.peakIndex === onLeft.right.peakIndex,
+              Math.abs(onRight.right.energy - onLeft.left.energy) < 1e-6 &&
+                Math.abs(onRight.left.energy - onLeft.right.energy) < 1e-6,
+              inFront.left.peakIndex === inFront.right.peakIndex &&
+                Math.abs(inFront.left.energy - inFront.right.energy) < 1e-6,
+              Math.abs(inFront.left.energy - behind.left.energy) > 1e-4,
+              Math.abs(inFront.left.energy - above.left.energy) > 1e-4,
+              crossQuantum.right.peakIndex > 128 && crossQuantum.right.energy > 0,
+              movedL.every(Number.isFinite) && movedR.every(Number.isFinite),
+            ].join('|');
+            """
+        )
+        #expect(title == "true|true|true|true|true|true|true|true|true|true")
     }
 
     @Test func splitterSeparatesChannels() async throws {
@@ -431,5 +494,53 @@ extension ScriptWebAudioTests {
         }
         #expect(try scripts.context.evaluate("read()").description == "0.5")
         #expect(page.diagnostics.isEmpty)
+    }
+
+    @Test func offlineOscillatorThroughCompressorSatisfiesStandardInvariants() async throws {
+        let title = try await render(
+            """
+            let comp;
+            const [rendered] = await offline(1, 12000, context => {
+              const osc = context.createOscillator();
+              osc.type = 'triangle';
+              osc.frequency.value = 440;
+              comp = new DynamicsCompressorNode(context, {
+                threshold: -24, knee: 30, ratio: 12, attack: 0.003, release: 0.25
+              });
+              osc.start(0);
+              return osc.connect(comp);
+            });
+            // Instant attack/release/hard-knee edge case must remain finite (no NaN/Inf).
+            const [instant] = await offline(1, 2048, context => {
+              const osc = context.createOscillator();
+              osc.type = 'sine';
+              osc.frequency.value = 1000;
+              const hard = new DynamicsCompressorNode(context, {
+                threshold: -12, knee: 0, ratio: 4, attack: 0, release: 0
+              });
+              osc.start(0);
+              return osc.connect(hard);
+            });
+            const preDelaySilent = rendered.slice(0, 288).every(sample => sample === 0);
+            const hasSignal = rendered.slice(288).some(sample => Math.abs(sample) > 0.01);
+            const allFinite = rendered.every(Number.isFinite) && instant.every(Number.isFinite);
+            // Count positive zero-crossings in steady state [4000..8800] (0.1 s -> ~44 cycles at 440 Hz).
+            let crossings = 0;
+            let steadyPeak = 0;
+            for (let i = 4000; i < 8800; i++) {
+              steadyPeak = Math.max(steadyPeak, Math.abs(rendered[i]));
+              if (rendered[i - 1] <= 0 && rendered[i] > 0) crossings++;
+            }
+            document.title = [
+              preDelaySilent,
+              hasSignal,
+              allFinite,
+              comp.reduction < -1,
+              steadyPeak > 0.1 && steadyPeak < 1.0,
+              crossings >= 43 && crossings <= 45,
+            ].join('|');
+            """
+        )
+        #expect(title == "true|true|true|true|true|true")
     }
 }

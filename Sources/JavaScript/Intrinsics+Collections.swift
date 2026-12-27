@@ -2,112 +2,27 @@ import Foundation
 
 extension JSInterpreter {
     /// The property key of an array index, which may exceed the range of array lengths.
-    func arrayKey(_ index: Double) -> String {
-        index < 1e15 ? String(Int(index)) : JSNumber.string(from: index)
-    }
+    func arrayKey(_ index: Double) -> JSPropertyKey { .string(JSNumber.text(from: index)) }
 
     /// `Set(O, P, V, true)`.
-    func setOrThrow(_ object: JSObject, _ key: String, _ value: JSValue) throws {
+    func setOrThrow(_ object: JSObject, _ key: JSPropertyKey, _ value: JSValue) throws {
         guard try set(object, key, value, receiver: .object(object)) else {
             throw JSError.type("cannot assign to read-only property '\(key)'")
         }
     }
 
-    func deleteOrThrow(_ object: JSObject, _ key: String) throws {
+    func deleteOrThrow(_ object: JSObject, _ key: JSPropertyKey) throws {
         guard try deleteProperty(object, key) else { throw JSError.type("cannot delete property '\(key)'") }
     }
 
+    /// `Set(O, "length", length, true)`. Storing the length that an array already has changes nothing.
     func setLength(_ object: JSObject, _ length: Double) throws {
+        if object.kind == .array, !object.isProxy, object.lengthWritable,
+            Double(object.arrayLength) == length
+        {
+            return
+        }
         try setOrThrow(object, "length", .number(length))
-    }
-
-    /// Whether no setter or read-only property of a prototype can intercept `count` new
-    /// elements at the end of `array`. Otherwise `OrdinarySet` has to decide.
-    private func appendsPlainly(_ count: Int, to array: JSObject) -> Bool {
-        guard array.isPlainArray, array.extensible, array.arrayLength + count <= Int(UInt32.max),
-            array.prototype === arrayPrototype, arrayPrototype.prototype === objectPrototype,
-            arrayPrototype.elements.isEmpty, objectPrototype.storesEveryNamedProperty,
-            objectPrototype.prototype == nil
-        else { return false }
-        let versions = IndexFreeStorage(
-            array: arrayPrototype.storage.structureVersion,
-            object: objectPrototype.storage.structureVersion
-        )
-        if indexFreeStorage != versions {
-            for prototype in [arrayPrototype, objectPrototype] {
-                if prototype.storage.keys.contains(where: { JSObject.arrayIndex($0) != nil }) { return false }
-            }
-            indexFreeStorage = versions
-        }
-        return true
-    }
-
-    /// Returns false without side effects when the elements cannot simply be stored.
-    fileprivate func appendElements(_ values: [JSValue], to array: JSObject) -> Bool {
-        guard appendsPlainly(values.count, to: array) else { return false }
-        for value in values { array.elements.append(value) }
-        array.arrayLength += values.count
-        return true
-    }
-
-    /// `array.push(value)` without an argument list.
-    func appendElement(_ value: JSValue, to array: JSObject) -> Bool {
-        guard appendsPlainly(1, to: array) else { return false }
-        array.elements.append(value)
-        array.arrayLength += 1
-        return true
-    }
-
-    /// Stable merge sort with a comparison that may run script and throw.
-    private func sorted(_ values: [JSValue], by precedes: (JSValue, JSValue) throws -> Bool) throws
-        -> [JSValue]
-    {
-        guard values.count > 1 else { return values }
-        let middle = values.count / 2
-        let left = try sorted(Array(values[..<middle]), by: precedes)
-        let right = try sorted(Array(values[middle...]), by: precedes)
-        var result: [JSValue] = []
-        result.reserveCapacity(values.count)
-        var (i, j) = (0, 0)
-        while i < left.count, j < right.count {
-            try step()
-            if try precedes(right[j], left[i]) {
-                result.append(right[j])
-                j += 1
-            } else {
-                result.append(left[i])
-                i += 1
-            }
-        }
-        result.append(contentsOf: left[i...])
-        result.append(contentsOf: right[j...])
-        return result
-    }
-
-    /// `SortIndexedProperties` for a list: `undefined` values sort last, others by the comparator or by
-    /// their string values.
-    func sortedValues(_ all: [JSValue], comparator: JSValue) throws -> [JSValue] {
-        let values = all.filter { if case .undefined = $0 { false } else { true } }
-        let ordered = try sortedDefined(values, comparator: comparator)
-        return ordered + Array(repeating: JSValue.undefined, count: all.count - values.count)
-    }
-
-    private func sortedDefined(_ values: [JSValue], comparator: JSValue) throws -> [JSValue] {
-        if case .undefined = comparator {
-            let keyed = try values.map { ($0, try toString($0)) }
-            let order = try sorted(keyed.indices.map { JSValue.number(Double($0)) }) { a, b in
-                guard case .number(let x) = a, case .number(let y) = b else { return false }
-                return JSText.precedes(keyed[Int(x)].1, keyed[Int(y)].1)
-            }
-            return order.compactMap {
-                if case .number(let position) = $0 { return keyed[Int(position)].0 }
-                return nil
-            }
-        } else {
-            return try sorted(values) { a, b in
-                try toNumber(try call(comparator, this: .undefined, [a, b])) < 0
-            }
-        }
     }
 
     // MARK: Array
@@ -127,8 +42,7 @@ extension JSInterpreter {
                 }
                 result.arrayLength = Int(length)
             } else {
-                result.elements = arguments
-                result.arrayLength = arguments.count
+                result.appendElements(arguments)
             }
             return .object(result)
         }
@@ -156,10 +70,7 @@ extension JSInterpreter {
         if case .data(.object(let push))? = arrayPrototype.ownProperty("push")?.slot { arrayPush = push }
         method(arrayPrototype, "pop", 0) { interpreter, this, _, _ in
             let object = try interpreter.toObject(this)
-            if object.isPlainArray, let last = object.elements.popLast() {
-                object.arrayLength -= 1
-                return last
-            }
+            if object.isPlainArray, let last = object.popElement() { return last }
             let length = try interpreter.lengthOfArrayLike(object)
             guard length > 0 else {
                 try interpreter.setLength(object, 0)
@@ -173,6 +84,10 @@ extension JSInterpreter {
         }
         method(arrayPrototype, "shift", 0) { interpreter, this, _, _ in
             let object = try interpreter.toObject(this)
+            if object.isPlainArray, object.arrayLength > 0 {
+                try interpreter.step(count: object.arrayLength - 1)
+                return object.removeFirstElement()
+            }
             let length = try interpreter.lengthOfArrayLike(object)
             guard length > 0 else {
                 try interpreter.setLength(object, 0)
@@ -188,25 +103,40 @@ extension JSInterpreter {
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             let inserted = Double(arguments.count)
+            if inserted > 0,
+                try interpreter.replaceElements(
+                    of: object,
+                    length: length,
+                    from: 0,
+                    count: 0,
+                    with: arguments
+                )
+            {
+                return .number(length + inserted)
+            }
             if inserted > 0 {
                 guard length + inserted <= JSInterpreter.maximumSafeInteger else {
                     throw JSError.type("the array is too long")
                 }
                 try interpreter.move(object, from: 0, to: inserted, count: length)
                 for (index, value) in arguments.enumerated() {
-                    try interpreter.setOrThrow(object, String(index), value)
+                    try interpreter.setOrThrow(object, interpreter.arrayKey(Double(index)), value)
                 }
             }
             try interpreter.setLength(object, length + inserted)
             return .number(length + inserted)
         }
-        method(arrayPrototype, "slice", 2) { interpreter, this, arguments, _ in
+        method(arrayPrototype, "slice", 2, direct: JSArrayDirect.slice) { interpreter, this, arguments, _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             var index = try interpreter.relativeIndex(arguments.at(0), length: length, fallback: 0)
             let end = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: length)
             let result = try interpreter.arraySpeciesCreate(object, max(end - index, 0))
             var position = 0.0
+            if try interpreter.copyElements(of: object, from: index, count: end - index, to: result, at: 0) {
+                position = end - index
+                index = end
+            }
             while index < end {
                 try interpreter.step()
                 let name = interpreter.arrayKey(index)
@@ -223,7 +153,7 @@ extension JSInterpreter {
             try interpreter.setLength(result, position)
             return .object(result)
         }
-        method(arrayPrototype, "splice", 2) { interpreter, this, arguments, _ in
+        method(arrayPrototype, "splice", 2, direct: JSArrayDirect.splice) { interpreter, this, arguments, _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             let start = try interpreter.relativeIndex(arguments.at(0), length: length, fallback: 0)
@@ -240,6 +170,9 @@ extension JSInterpreter {
             }
             let removed = try interpreter.arraySpeciesCreate(object, deleteCount)
             var offset = 0.0
+            if try interpreter.copyElements(of: object, from: start, count: deleteCount, to: removed, at: 0) {
+                offset = deleteCount
+            }
             while offset < deleteCount {
                 try interpreter.step()
                 let name = interpreter.arrayKey(start + offset)
@@ -253,6 +186,15 @@ extension JSInterpreter {
                 offset += 1
             }
             try interpreter.setLength(removed, deleteCount)
+            if try interpreter.replaceElements(
+                of: object,
+                length: length,
+                from: start,
+                count: deleteCount,
+                with: items
+            ) {
+                return .object(removed)
+            }
             let tail = length - start - deleteCount
             if inserted != deleteCount {
                 try interpreter.move(object, from: start + deleteCount, to: start + inserted, count: tail)
@@ -269,7 +211,7 @@ extension JSInterpreter {
             try interpreter.setLength(object, length - deleteCount + inserted)
             return .object(removed)
         }
-        method(arrayPrototype, "concat", 1) { interpreter, this, arguments, _ in
+        method(arrayPrototype, "concat", 1, direct: JSArrayDirect.concat) { interpreter, this, arguments, _ in
             let object = try interpreter.toObject(this)
             let result = try interpreter.arraySpeciesCreate(object, 0)
             var position = 0.0
@@ -278,13 +220,22 @@ extension JSInterpreter {
                     guard position < JSInterpreter.maximumSafeInteger else {
                         throw JSError.type("the array is too long")
                     }
-                    try interpreter.createDataProperty(result, interpreter.arrayKey(position), item)
+                    if result.acceptsDenseElements(1, at: position) {
+                        result.appendElement(item)
+                    } else {
+                        try interpreter.createDataProperty(result, interpreter.arrayKey(position), item)
+                    }
                     position += 1
                     continue
                 }
                 let length = try interpreter.lengthOfArrayLike(source)
                 guard position + length <= JSInterpreter.maximumSafeInteger else {
                     throw JSError.type("the array is too long")
+                }
+                if try interpreter.copyElements(of: source, from: 0, count: length, to: result, at: position)
+                {
+                    position += length
+                    continue
                 }
                 var index = 0.0
                 while index < length {
@@ -304,7 +255,21 @@ extension JSInterpreter {
             try interpreter.setLength(result, position)
             return .object(result)
         }
-        method(arrayPrototype, "join", 1) { interpreter, this, arguments, _ in
+        let join: JSDirectBody = { arguments, count, result, _ in
+            let values = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let array) = (values - 1).pointee, array.isPlainArray else { return false }
+            var separator: JSString = ","
+            if count > 0 {
+                switch values.pointee {
+                case .string(let text): separator = text
+                case .undefined: break
+                default: return false
+                }
+            }
+            guard let text = array.elements.joined(by: separator) else { return false }
+            return JSDirect.store(.string(text), in: result)
+        }
+        method(arrayPrototype, "join", 1, direct: join) { interpreter, this, arguments, _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             var separator: JSString = ","
@@ -312,21 +277,22 @@ extension JSInterpreter {
             } else {
                 separator = try interpreter.toJSString(arguments.at(0))
             }
-            var result = JSString.Builder()
-            var index = 0.0
-            while index < length {
-                try interpreter.step()
-                if index > 0 { result.append(contentsOf: separator) }
-                let element = try interpreter.get(object, interpreter.arrayKey(index))
-                if !JSInterpreter.isNullish(element) {
-                    result.append(contentsOf: try interpreter.toJSString(element))
+            return try JSTextBuffer.build { result in
+                var index = 0.0
+                while index < length {
+                    try interpreter.step()
+                    if index > 0 { result.append(contentsOf: separator) }
+                    let element = try interpreter.element(of: object, at: index)
+                    if !JSInterpreter.isNullish(element) {
+                        result.append(contentsOf: try interpreter.toJSString(element))
+                    }
+                    guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
+                        throw JSError.range("invalid string length")
+                    }
+                    index += 1
                 }
-                guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
-                    throw JSError.range("invalid string length")
-                }
-                index += 1
+                return .string(result.string)
             }
-            return .string(result.string)
         }
         method(arrayPrototype, "toString", 0) { interpreter, this, _, _ in
             let object = try interpreter.toObject(this)
@@ -334,9 +300,10 @@ extension JSInterpreter {
             guard JSInterpreter.isCallable(join) else { return .string(try interpreter.objectTag(of: this)) }
             return try interpreter.call(join, this: .object(object), [])
         }
-        method(arrayPrototype, "reverse", 0) { interpreter, this, _, _ in
+        method(arrayPrototype, "reverse", 0, direct: JSArrayDirect.reverse) { interpreter, this, _, _ in
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
+            if try interpreter.reverseElements(of: object) { return .object(object) }
             var lower = 0.0
             while lower < (length / 2).rounded(.down) {
                 try interpreter.step()
@@ -360,16 +327,32 @@ extension JSInterpreter {
             }
             return .object(object)
         }
-        method(arrayPrototype, "indexOf", 1) { interpreter, this, arguments, _ in
+        method(arrayPrototype, "indexOf", 1, direct: JSArrayDirect.indexOf) {
+            interpreter,
+            this,
+            arguments,
+            _ in
+            let target = arguments.at(0)
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             guard length > 0 else { return .number(-1) }
             var index = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: 0)
+            if object.hasDenseElements(upTo: length) {
+                try interpreter.step(count: Int(length - index))
+                let found = withUnsafePointer(to: target) {
+                    JSValueSearch.first(
+                        $0,
+                        in: object.elements.storage(at: 0),
+                        from: Int(index),
+                        to: Int(length)
+                    )
+                }
+                return .number(Double(found ?? -1))
+            }
             while index < length {
                 try interpreter.step()
-                let name = interpreter.arrayKey(index)
-                if try interpreter.hasProperty(object, name),
-                    JSInterpreter.isStrictlyEqual(try interpreter.get(object, name), arguments.at(0))
+                if let element = try interpreter.elementIfPresent(of: object, at: index),
+                    JSInterpreter.isStrictlyEqual(element, target)
                 {
                     return .number(index)
                 }
@@ -377,7 +360,12 @@ extension JSInterpreter {
             }
             return .number(-1)
         }
-        method(arrayPrototype, "lastIndexOf", 1) { interpreter, this, arguments, _ in
+        method(arrayPrototype, "lastIndexOf", 1, direct: JSArrayDirect.lastIndexOf) {
+            interpreter,
+            this,
+            arguments,
+            _ in
+            let target = arguments.at(0)
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             guard length > 0 else { return .number(-1) }
@@ -388,9 +376,8 @@ extension JSInterpreter {
             }
             while index >= 0 {
                 try interpreter.step()
-                let name = interpreter.arrayKey(index)
-                if try interpreter.hasProperty(object, name),
-                    JSInterpreter.isStrictlyEqual(try interpreter.get(object, name), arguments.at(0))
+                if let element = try interpreter.elementIfPresent(of: object, at: index),
+                    JSInterpreter.isStrictlyEqual(element, target)
                 {
                     return .number(index)
                 }
@@ -398,16 +385,33 @@ extension JSInterpreter {
             }
             return .number(-1)
         }
-        method(arrayPrototype, "includes", 1) { interpreter, this, arguments, _ in
+        method(arrayPrototype, "includes", 1, direct: JSArrayDirect.includes) {
+            interpreter,
+            this,
+            arguments,
+            _ in
+            let target = arguments.at(0)
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             guard length > 0 else { return .boolean(false) }
             var index = try interpreter.relativeIndex(arguments.at(1), length: length, fallback: 0)
+            if object.hasDenseElements(upTo: length) {
+                try interpreter.step(count: Int(length - index))
+                let isFound = withUnsafePointer(to: target) {
+                    JSValueSearch.contains(
+                        $0,
+                        in: object.elements.storage(at: 0),
+                        from: Int(index),
+                        to: Int(length)
+                    )
+                }
+                return .boolean(isFound)
+            }
             while index < length {
                 try interpreter.step()
                 if JSInterpreter.sameValueZero(
-                    try interpreter.get(object, interpreter.arrayKey(index)),
-                    arguments.at(0)
+                    try interpreter.element(of: object, at: index),
+                    target
                 ) {
                     return .boolean(true)
                 }
@@ -425,23 +429,28 @@ extension JSInterpreter {
             let object = try interpreter.toObject(this)
             let length = try interpreter.lengthOfArrayLike(object)
             var values: [JSValue] = []
-            var undefinedCount = 0
-            var index = 0.0
-            while index < length {
-                try interpreter.step()
-                let name = interpreter.arrayKey(index)
-                if try interpreter.hasProperty(object, name) {
-                    let value = try interpreter.get(object, name)
-                    if case .undefined = value { undefinedCount += 1 } else { values.append(value) }
+            if object.hasDenseElements(upTo: length) {
+                try interpreter.step(count: Int(length))
+                values = object.elements.values
+            } else {
+                var index = 0.0
+                while index < length {
+                    try interpreter.step()
+                    if let value = try interpreter.elementIfPresent(of: object, at: index) {
+                        values.append(value)
+                    }
+                    index += 1
                 }
-                index += 1
             }
-            let ordered = try interpreter.sortedValues(values, comparator: comparator)
-            let result = ordered + Array(repeating: JSValue.undefined, count: undefinedCount)
-            for (position, value) in result.enumerated() {
-                try interpreter.setOrThrow(object, String(position), value)
+            try interpreter.sort(&values, comparator: comparator)
+            if object.hasDenseElements(upTo: Double(values.count)) {
+                object.exchangeElements(&values)
+            } else {
+                for (position, value) in values.enumerated() {
+                    try interpreter.setOrThrow(object, interpreter.arrayKey(Double(position)), value)
+                }
             }
-            var position = Double(result.count)
+            var position = Double(values.count)
             while position < length {
                 try interpreter.step()
                 try interpreter.deleteOrThrow(object, interpreter.arrayKey(position))
@@ -491,22 +500,29 @@ extension JSInterpreter {
                 var index = 0.0
                 while index < length {
                     try interpreter.step()
-                    let key = interpreter.arrayKey(index)
                     defer { index += 1 }
-                    guard try visitsHoles || interpreter.hasProperty(object, key) else { continue }
-                    let value = try interpreter.get(object, key)
-                    let result = try interpreter.call(
+                    let value: JSValue
+                    if object.hasDenseElements(upTo: index + 1) {
+                        value = object.elements[Int(index)]
+                    } else {
+                        let key = interpreter.arrayKey(index)
+                        guard try visitsHoles || interpreter.hasProperty(object, key) else { continue }
+                        value = try interpreter.get(object, key)
+                    }
+                    let result = try interpreter.callBack(
                         callback,
                         this: arguments.at(1),
-                        [value, .number(index), .object(object)]
+                        value,
+                        index,
+                        object
                     )
                     let accepted = JSInterpreter.toBoolean(result)
                     switch kind {
                     case .forEach: break
-                    case .map: try interpreter.createDataProperty(output, key, result)
+                    case .map: try interpreter.createElement(index, of: output, result)
                     case .filter:
                         if accepted {
-                            try interpreter.createDataProperty(output, interpreter.arrayKey(kept), value)
+                            try interpreter.createElement(kept, of: output, value)
                             kept += 1
                         }
                     case .some: if accepted { return .boolean(true) }
@@ -535,15 +551,23 @@ extension JSInterpreter {
                     try interpreter.step()
                     let index = fromRight ? length - 1 - offset : offset
                     offset += 1
-                    let key = interpreter.arrayKey(index)
-                    guard try interpreter.hasProperty(object, key) else { continue }
-                    let value = try interpreter.get(object, key)
+                    let value: JSValue
+                    if object.hasDenseElements(upTo: index + 1) {
+                        value = object.elements[Int(index)]
+                    } else {
+                        let key = interpreter.arrayKey(index)
+                        guard try interpreter.hasProperty(object, key) else { continue }
+                        value = try interpreter.get(object, key)
+                    }
                     if let current = accumulator {
-                        accumulator = try interpreter.call(
-                            callback,
-                            this: .undefined,
-                            [current, value, .number(index), .object(object)]
-                        )
+                        accumulator = try interpreter.callBack(callback, this: .undefined, count: 4) {
+                            switch $0 {
+                            case 0: current
+                            case 1: value
+                            case 2: .number(index)
+                            default: .object(object)
+                            }
+                        }
                     } else {
                         accumulator = value
                     }
@@ -556,197 +580,9 @@ extension JSInterpreter {
         }
     }
 
-    // MARK: String
-
-    func thisString(_ value: JSValue, _ operation: String) throws -> JSString {
-        if JSInterpreter.isNullish(value) {
-            throw JSError.type("\(operation) called on \(value.description)")
-        }
-        return try toJSString(value)
-    }
-
-    static func text(_ units: some Sequence<UInt16>) -> JSValue {
-        .string(JSString(utf16: Array(units)))
-    }
-
-    static func firstIndex(of needle: [UInt16], in units: [UInt16], from start: Int) -> Int? {
-        guard start >= 0, start + needle.count <= units.count else { return nil }
-        if needle.isEmpty { return start }
-        var index = start
-        while index + needle.count <= units.count {
-            if units[index] == needle[0], units[index..<(index + needle.count)].elementsEqual(needle) {
-                return index
-            }
-            index += 1
-        }
-        return nil
-    }
-
-    func installString() {
-        let stringPrototype = stringPrototype
-        let string = constructor("String", 1, prototype: stringPrototype) {
-            interpreter,
-            _,
-            arguments,
-            newTarget in
-            if newTarget == nil, case .symbol(let symbol) = arguments.at(0) {
-                return .string(symbol.description)
-            }
-            let value = JSValue.string(
-                arguments.isEmpty ? JSString("") : try interpreter.toJSString(arguments[0])
-            )
-            guard let newTarget else { return value }
-            let prototype = try interpreter.prototype(forNew: newTarget, default: stringPrototype)
-            return .object(interpreter.makeWrapper(value, prototype: prototype, kind: .string))
-        }
-        method(string, "fromCharCode", 1) { interpreter, _, arguments, _ in
-            let units = try arguments.map { UInt16(truncatingIfNeeded: try interpreter.toUint32($0)) }
-            return JSInterpreter.text(units)
-        }
-
-        for name in ["toString", "valueOf"] {
-            method(stringPrototype, name, 0) { _, this, _, _ in
-                if case .string = this { return this }
-                if case .object(let object) = this, object.kind == .string, let value = object.primitive {
-                    return value
-                }
-                throw JSError.type("String.prototype.\(name) requires a string")
-            }
-        }
-        method(stringPrototype, "charAt", 1) { interpreter, this, arguments, _ in
-            let text = try interpreter.thisString(this, "String.prototype.charAt")
-            let position = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard let index = Int(exactly: position),
-                let character = text.character(at: index, cache: &interpreter.codeUnits)
-            else { return .string("") }
-            return .string(character)
-        }
-        method(stringPrototype, "charCodeAt", 1) { interpreter, this, arguments, _ in
-            let text = try interpreter.thisString(this, "String.prototype.charCodeAt")
-            let position = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard let index = Int(exactly: position),
-                let unit = text.codeUnit(at: index, cache: &interpreter.codeUnits)
-            else { return .number(.nan) }
-            return .number(Double(unit))
-        }
-        method(stringPrototype, "indexOf", 1) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.indexOf").utf16
-            let needle = try interpreter.toJSString(arguments.at(0)).utf16
-            let start = min(max(try interpreter.toIntegerOrInfinity(arguments.at(1)), 0), Double(units.count))
-            return .number(Double(JSInterpreter.firstIndex(of: needle, in: units, from: Int(start)) ?? -1))
-        }
-        method(stringPrototype, "lastIndexOf", 1) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.lastIndexOf").utf16
-            let needle = try interpreter.toJSString(arguments.at(0)).utf16
-            let number = try interpreter.toNumber(arguments.at(1))
-            let limit = number.isNaN ? Double.infinity : JSNumber.toIntegerOrInfinity(number)
-            var index = Int(min(max(limit, 0), Double(units.count - needle.count)))
-            while index >= 0 {
-                if units[index..<(index + needle.count)].elementsEqual(needle) {
-                    return .number(Double(index))
-                }
-                index -= 1
-            }
-            return .number(-1)
-        }
-        method(stringPrototype, "includes", 1) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.includes").utf16
-            guard try !interpreter.isRegExp(arguments.at(0)) else {
-                throw JSError.type("String.prototype.includes does not accept a regular expression")
-            }
-            let needle = try interpreter.toJSString(arguments.at(0)).utf16
-            let start = min(max(try interpreter.toIntegerOrInfinity(arguments.at(1)), 0), Double(units.count))
-            return .boolean(JSInterpreter.firstIndex(of: needle, in: units, from: Int(start)) != nil)
-        }
-        method(stringPrototype, "startsWith", 1) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.startsWith").utf16
-            guard try !interpreter.isRegExp(arguments.at(0)) else {
-                throw JSError.type("String.prototype.startsWith does not accept a regular expression")
-            }
-            let needle = try interpreter.toJSString(arguments.at(0)).utf16
-            let start = Int(
-                min(max(try interpreter.toIntegerOrInfinity(arguments.at(1)), 0), Double(units.count))
-            )
-            return .boolean(units[start...].starts(with: needle))
-        }
-        method(stringPrototype, "endsWith", 1) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.endsWith").utf16
-            guard try !interpreter.isRegExp(arguments.at(0)) else {
-                throw JSError.type("String.prototype.endsWith does not accept a regular expression")
-            }
-            let needle = try interpreter.toJSString(arguments.at(0)).utf16
-            let count = Double(units.count)
-            let end = Int(try interpreter.relativeEnd(arguments.at(1), count: count))
-            return .boolean(end >= needle.count && units[(end - needle.count)..<end].elementsEqual(needle))
-        }
-        method(stringPrototype, "slice", 2) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.slice").utf16
-            let count = Double(units.count)
-            let start = Int(try interpreter.relativeIndex(arguments.at(0), length: count, fallback: 0))
-            let end = Int(try interpreter.relativeIndex(arguments.at(1), length: count, fallback: count))
-            return start < end ? JSInterpreter.text(units[start..<end]) : .string("")
-        }
-        method(stringPrototype, "substring", 2) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.substring").utf16
-            let count = Double(units.count)
-            let start = Int(min(max(try interpreter.toIntegerOrInfinity(arguments.at(0)), 0), count))
-            let end = Int(try interpreter.relativeEnd(arguments.at(1), count: count))
-            return JSInterpreter.text(units[min(start, end)..<max(start, end)])
-        }
-        method(stringPrototype, "substr", 2) { interpreter, this, arguments, _ in
-            let units = try interpreter.thisString(this, "String.prototype.substr").utf16
-            let count = Double(units.count)
-            let start = try interpreter.relativeIndex(arguments.at(0), length: count, fallback: 0)
-            var length = count - start
-            if case .undefined = arguments.at(1) {
-            } else {
-                length = min(max(try interpreter.toIntegerOrInfinity(arguments.at(1)), 0), count - start)
-            }
-            return length > 0 ? JSInterpreter.text(units[Int(start)..<Int(start + length)]) : .string("")
-        }
-        let trims: [(String, Bool, Bool)] = [
-            ("trim", true, true), ("trimStart", true, false), ("trimEnd", false, true),
-        ]
-        for (name, leading, trailing) in trims {
-            method(stringPrototype, name, 0) { interpreter, this, _, _ in
-                let value = try interpreter.thisString(this, "String.prototype.\(name)")
-                var units = value.utf16[...]
-                while leading, let first = units.first, let scalar = Unicode.Scalar(first),
-                    JSNumber.isWhitespaceOrLineTerminator(scalar)
-                { units = units.dropFirst() }
-                while trailing, let last = units.last, let scalar = Unicode.Scalar(last),
-                    JSNumber.isWhitespaceOrLineTerminator(scalar)
-                { units = units.dropLast() }
-                return units.count == value.length ? .string(value) : JSInterpreter.text(units)
-            }
-        }
-        method(stringPrototype, "concat", 1) { interpreter, this, arguments, _ in
-            var result = JSValue.string(try interpreter.thisString(this, "String.prototype.concat"))
-            for argument in arguments {
-                guard case .string(let text) = result else { break }
-                result = try interpreter.concatenate(text, try interpreter.toJSString(argument))
-            }
-            return result
-        }
-        method(stringPrototype, "repeat", 1) { interpreter, this, arguments, _ in
-            let text = try interpreter.thisString(this, "String.prototype.repeat")
-            let count = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard count >= 0, count.isFinite else { throw JSError.range("invalid repeat count") }
-            guard !text.isEmpty, count > 0 else { return .string("") }
-            guard let count = Int(exactly: count),
-                count <= JSInterpreter.maximumMaterializedBytes / text.byteCount
-            else {
-                throw JSError.range("invalid string length")
-            }
-            if text.isWellFormed { return .string(String(repeating: text.text, count: count)) }
-            return JSInterpreter.text(repeatElement(text.utf16, count: count).joined())
-        }
-        installStringText(string)
-    }
-
-    /// Clamps an optional end position argument to `0...count`. `undefined` means `count`.
-    private func relativeEnd(_ value: JSValue, count: Double) throws -> Double {
-        if case .undefined = value { return count }
-        return min(max(try toIntegerOrInfinity(value), 0), count)
+    /// `CreateDataProperty` for an index.
+    func createElement(_ index: Double, of object: JSObject, _ value: JSValue) throws {
+        if object.acceptsDenseElements(1, at: index) { return object.appendElement(value) }
+        try createDataProperty(object, arrayKey(index), value)
     }
 }

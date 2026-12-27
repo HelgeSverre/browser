@@ -23,15 +23,21 @@ package final class PreparedLayout {
         canvasProvider: LayoutEngine.CanvasProvider? = nil,
         videoControlsProvider: LayoutEngine.VideoControlsProvider? = nil
     ) {
+        let resizedSheet = sheet.resized(to: viewport)
         engine = Engine(
             viewport: viewport,
-            sheet: sheet.resized(to: viewport),
+            sheet: resizedSheet,
             images: images,
-            fonts: FontBook(sources: fontSources, viewport: viewport),
+            fonts: FontBook(
+                sources: fontSources,
+                viewport: viewport,
+                featureValues: resizedSheet.fontFeatureValues
+            ),
             scale: scale,
             scrollOffsets: scrollOffsets
         )
         engine.scrollbarStyle = scrollbarStyle
+        scrollOffsets.scrollbarStyle = scrollbarStyle
         engine.visitedLink = visitedLink
         engine.imageProvider = imageProvider
         engine.canvasProvider = canvasProvider
@@ -42,15 +48,43 @@ package final class PreparedLayout {
     /// The initial load runs before line breaking. Consult the same cluster
     /// matcher used for shaping on transformed text, including pseudo boxes.
     package func requestedFonts() -> Set<String> {
-        root.visitStyleTree { box in
-            guard box.fontCascade.hasPendingFaces else { return }
+        let hasPendingFaces = engine.fonts.hasPendingFaces
+        var stack = [root]
+        while let box = stack.popLast() {
+            if !box.skipsContents {
+                stack.append(contentsOf: box.styleChildren)
+            }
+            if hasPendingFaces, box.node.tag == "svg", box.node.namespace == .svg {
+                SVGBounds(box, in: nil, engine: engine).requestFonts()
+                continue
+            }
             let text: String
-            if box.node.tag == "#text", !box.isCollapsibleWhitespace {
-                text = textTransform(box.node.data, style: box["text-transform"])
-            } else if box.usesTextControl {
-                text = box.textControlContent.text
+            if box.usesTextControl {
+                let content = box.textControlContent
+                if content.placeholder {
+                    let placeholder = TextControlPlaceholderStyle(
+                        box: box,
+                        sheet: engine.sheet,
+                        viewport: engine.viewport,
+                        fonts: engine.fonts,
+                        scale: engine.scale
+                    )
+                    if placeholder.fontCascade.hasPendingFaces {
+                        placeholder.fontCascade.requestFonts(
+                            in: placeholder.textTransform.apply(to: content.text)
+                        )
+                    }
+                    continue
+                }
+                guard box.fontCascade.hasPendingFaces else { continue }
+                text = content.text
             } else {
-                return
+                guard box.fontCascade.hasPendingFaces else { continue }
+                if box.node.tag == "#text", !box.isCollapsibleWhitespace {
+                    text = box.textTransform.apply(to: box.node.data)
+                } else {
+                    continue
+                }
             }
             box.fontCascade.requestFonts(in: text)
         }
@@ -60,13 +94,17 @@ package final class PreparedLayout {
     /// A download can narrow the advertised range or fail to decode. Refresh
     /// affected cascades before looking for the next candidate.
     package func updateFonts(_ sources: [FontSource]) {
-        engine.fonts = FontBook(sources: sources, viewport: engine.viewport)
+        engine.fonts = FontBook(
+            sources: sources,
+            viewport: engine.viewport,
+            featureValues: engine.sheet.fontFeatureValues
+        )
         var selects: [Box] = []
         root.visitStyleTree { box in
             if box.fontCascade.hasPendingFaces { box.refreshFonts(using: engine.fonts) }
             if box.select != nil { selects.append(box) }
         }
-        engine.textMeasurements.removeAll(keepingCapacity: true)
+        engine.clearTextMeasurements()
         for box in selects { box.select = SelectControl(box, engine: engine) }
     }
 
@@ -93,6 +131,10 @@ extension Engine {
         discardOtherContainerContents()
         var update = ImageUpdate.paint
         root.visitStyleTree { box in
+            if box.dependsOnSVGImages { box.image = nil }
+            if box.isListItem, box["list-style-image"].contains("("), !markerMatches(box) {
+                update = .rebuild
+            }
             let resolved =
                 box.node.tag == "img" || box.node.tag == "video"
                 ? provider(box.node, viewport).image : nil

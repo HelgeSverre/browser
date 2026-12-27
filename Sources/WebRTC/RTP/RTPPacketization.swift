@@ -140,7 +140,7 @@ public struct RTPPacketizer: Sendable {
             return [nextPacket(payload: Data(), timestamp: frame.timestamp, marker: frame.marker)]
         }
         guard maxPayload > 0 else { throw RTPError.mtuTooSmall }
-        guard codec.mimeType == "audio/pcmu" else {
+        guard codec.mimeType == "audio/pcmu" || codec.mimeType == "audio/pcma" else {
             guard frame.payload.count <= maxPayload else { throw RTPError.frameTooLarge }
             return [nextPacket(payload: frame.payload, timestamp: frame.timestamp, marker: frame.marker)]
         }

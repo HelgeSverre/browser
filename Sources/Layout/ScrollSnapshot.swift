@@ -1,3 +1,4 @@
+import CSS
 import CoreGraphics
 import CoreText
 import DOM
@@ -171,7 +172,7 @@ package struct ScrollSnapshot: Sendable {
     private static func verticalRange(of command: DrawCommand) -> (minY: CGFloat, maxY: CGFloat)? {
         switch command {
         case .fill(let rect, _, _), .stroke(let rect, _, _, _), .image(_, let rect, _),
-            .tile(_, let rect, _), .gradient(_, let rect):
+            .tile(_, let rect, _, _), .gradient(_, let rect):
             guard !rect.isNull, !rect.minY.isNaN, !rect.maxY.isNaN else { return nil }
             return (rect.minY, rect.maxY)
         case .shadow(let shadow):
@@ -186,6 +187,12 @@ package struct ScrollSnapshot: Sendable {
             return (bounds.minY, bounds.maxY)
         case .text(_, let font, _, let point, _):
             let outset = CTFontGetSize(font) * 2
+            let minY = point.y - outset
+            let maxY = point.y + outset
+            guard !minY.isNaN, !maxY.isNaN else { return nil }
+            return (minY, maxY)
+        case .strokedText(_, let font, _, let point, _, let stroke):
+            let outset = CTFontGetSize(font) * 2 + stroke.width
             let minY = point.y - outset
             let maxY = point.y + outset
             guard !minY.isNaN, !maxY.isNaN else { return nil }
@@ -360,7 +367,9 @@ package struct ScrollSnapshot: Sendable {
         /// Recording should only retain existing resources. Vector rasterization
         /// and expansion of patterned borders must stay viewport-limited.
         func accepts(_ box: Box, rect: CGRect) -> Bool {
-            if box.style["background-attachment"]?.lowercased().contains("fixed") == true
+            if box.style["background-attachment"].map({
+                splitTopLevel($0, separator: ",").contains { BackgroundAttachment($0) == .fixed }
+            }) == true
                 || (box.embedsDocument && !rect.isEmpty)
             {
                 supported = false
@@ -391,8 +400,21 @@ package struct ScrollSnapshot: Sendable {
             }
         }
 
+        /// The commands at the end of the list move in front of the one at `start`.
+        func moveCommands(from tail: Range<Int>, to start: Int) {
+            guard !tail.isEmpty, start < tail.lowerBound, let last = anchored.last, last >= start else {
+                return
+            }
+            var moved = IndexSet()
+            for index in anchored.intersection(IndexSet(integersIn: start..<tail.upperBound)) {
+                moved.insert(index < tail.lowerBound ? index + tail.count : index - tail.lowerBound + start)
+            }
+            anchored.remove(integersIn: start..<tail.upperBound)
+            anchored.formUnion(moved)
+        }
+
         func record(_ box: Box, commands: Range<Int>, isolated: Bool) {
-            if box.positioning == .fixed || box.isTopLayer {
+            if box.isViewportFixed || box.isTopLayer {
                 anchored.insert(integersIn: commands)
                 fixed.insert(ObjectIdentifier(box.node))
                 fixed.formUnion(box.node.flatTreeDescendants.map(ObjectIdentifier.init))

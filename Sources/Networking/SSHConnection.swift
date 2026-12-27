@@ -41,6 +41,8 @@ final class SSHConnection {
 
     deinit { stream.close() }
 
+    func close() { stream.close() }
+
     static func open(_ stream: any ByteStream) async throws -> SSHConnection {
         let connection = SSHConnection(stream)
         try await connection.exchangeVersions()

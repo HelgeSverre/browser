@@ -68,21 +68,45 @@ final class ScriptCacheStorage: JSReferenceHolder {
     private struct Entry: Sendable {
         let request: ScriptRequest.Snapshot
         let response: ScriptResponse.Snapshot
+        var byteSize: Int {
+            request.url.utf8.count + request.method.utf8.count
+                + response.url.utf8.count + response.statusText.utf8.count
+                + (response.body?.count ?? 0)
+        }
     }
 
     private final class Bucket: Sendable {
-        private let entries = Mutex<[Entry]>([])
+        private let entries = Mutex<(list: [Entry], bytes: Int)>(([], 0))
 
-        func put(request: ScriptRequest.Snapshot, response: ScriptResponse.Snapshot) {
-            entries.withLock { list in
-                Self.insert(Entry(request: request, response: response), into: &list)
+        var byteCount: Int { entries.withLock { $0.bytes } }
+
+        func put(
+            request: ScriptRequest.Snapshot,
+            response: ScriptResponse.Snapshot,
+            otherUsage: Int,
+            quota: Int
+        ) throws {
+            let candidate = Entry(request: request, response: response)
+            try entries.withLock { state in
+                let replaced = state.list.reduce(0) { sum, existing in
+                    Self.matches(query: candidate.request, entry: existing, options: .default)
+                        ? sum + existing.byteSize : sum
+                }
+                let delta = candidate.byteSize - replaced
+                if delta > 0 && delta > quota - otherUsage - state.bytes {
+                    throw JSHostException("QuotaExceededError", "The storage quota was exceeded")
+                }
+                Self.insert(candidate, into: &state)
             }
         }
 
-        func putBatch(_ items: [(request: ScriptRequest.Snapshot, response: ScriptResponse.Snapshot)]) throws
-        {
+        func putBatch(
+            _ items: [(request: ScriptRequest.Snapshot, response: ScriptResponse.Snapshot)],
+            otherUsage: Int,
+            quota: Int
+        ) throws {
             let batch = items.map { Entry(request: $0.request, response: $0.response) }
-            try entries.withLock { list in
+            try entries.withLock { state in
                 var seen: [Entry] = []
                 seen.reserveCapacity(batch.count)
                 for candidate in batch {
@@ -98,26 +122,43 @@ final class ScriptCacheStorage: JSReferenceHolder {
                     }
                     seen.append(candidate)
                 }
+                var simulatedBytes = state.bytes
+                var replaced: [Int] = []
+                for candidate in batch {
+                    let removed = state.list.enumerated().reduce(0) { sum, pair in
+                        guard !replaced.contains(pair.offset),
+                            Self.matches(query: candidate.request, entry: pair.element, options: .default)
+                        else { return sum }
+                        replaced.append(pair.offset)
+                        return sum + pair.element.byteSize
+                    }
+                    simulatedBytes += candidate.byteSize - removed
+                }
+                if simulatedBytes - state.bytes > 0
+                    && simulatedBytes - state.bytes > quota - otherUsage - state.bytes
+                {
+                    throw JSHostException("QuotaExceededError", "The storage quota was exceeded")
+                }
                 for entry in batch {
-                    Self.insert(entry, into: &list)
+                    Self.insert(entry, into: &state)
                 }
             }
         }
 
         func match(query: ScriptRequest.Snapshot, options: QueryOptions) -> ScriptResponse.Snapshot? {
             if !options.ignoreMethod && query.method != "GET" { return nil }
-            return entries.withLock { list in
-                list.first { Self.matches(query: query, entry: $0, options: options) }?.response
+            return entries.withLock { state in
+                state.list.first { Self.matches(query: query, entry: $0, options: options) }?.response
             }
         }
 
         func matchAll(query: ScriptRequest.Snapshot?, options: QueryOptions) -> [ScriptResponse.Snapshot] {
             guard let query else {
-                return entries.withLock { list in list.map(\.response) }
+                return entries.withLock { state in state.list.map(\.response) }
             }
             if !options.ignoreMethod && query.method != "GET" { return [] }
-            return entries.withLock { list in
-                list.compactMap {
+            return entries.withLock { state in
+                state.list.compactMap {
                     Self.matches(query: query, entry: $0, options: options) ? $0.response : nil
                 }
             }
@@ -125,26 +166,37 @@ final class ScriptCacheStorage: JSReferenceHolder {
 
         func delete(query: ScriptRequest.Snapshot, options: QueryOptions) -> Bool {
             if !options.ignoreMethod && query.method != "GET" { return false }
-            return entries.withLock { list in
-                let before = list.count
-                list.removeAll { Self.matches(query: query, entry: $0, options: options) }
-                return list.count < before
+            return entries.withLock { state in
+                let before = state.list.count
+                state.list.removeAll { entry in
+                    guard Self.matches(query: query, entry: entry, options: options) else { return false }
+                    state.bytes -= entry.byteSize
+                    return true
+                }
+                return state.list.count < before
             }
         }
 
         func keys(query: ScriptRequest.Snapshot?, options: QueryOptions) -> [ScriptRequest.Snapshot] {
             guard let query else {
-                return entries.withLock { list in list.map(\.request) }
+                return entries.withLock { state in state.list.map(\.request) }
             }
             if !options.ignoreMethod && query.method != "GET" { return [] }
-            return entries.withLock { list in
-                list.compactMap { Self.matches(query: query, entry: $0, options: options) ? $0.request : nil }
+            return entries.withLock { state in
+                state.list.compactMap {
+                    Self.matches(query: query, entry: $0, options: options) ? $0.request : nil
+                }
             }
         }
 
-        private static func insert(_ entry: Entry, into list: inout [Entry]) {
-            list.removeAll { matches(query: entry.request, entry: $0, options: .default) }
-            list.append(entry)
+        private static func insert(_ entry: Entry, into state: inout (list: [Entry], bytes: Int)) {
+            state.list.removeAll { existing in
+                guard matches(query: entry.request, entry: existing, options: .default) else { return false }
+                state.bytes -= existing.byteSize
+                return true
+            }
+            state.list.append(entry)
+            state.bytes += entry.byteSize
         }
 
         private static func matches(
@@ -209,6 +261,13 @@ final class ScriptCacheStorage: JSReferenceHolder {
             state.withLock { $0.order.map(\.text) }
         }
 
+        func totalBytes(excluding target: Bucket? = nil) -> Int {
+            let buckets = state.withLock { Array($0.buckets.values) }
+            return buckets.reduce(0) { sum, bucket in
+                bucket === target ? sum : sum + bucket.byteCount
+            }
+        }
+
         func match(query: ScriptRequest.Snapshot, options: QueryOptions) -> ScriptResponse.Snapshot? {
             if !options.ignoreMethod && query.method != "GET" { return nil }
             let candidates: [Bucket] = state.withLock { state in
@@ -229,20 +288,26 @@ final class ScriptCacheStorage: JSReferenceHolder {
 
     private final class CacheHandle {
         let bucket: Bucket
-        init(_ bucket: Bucket) { self.bucket = bucket }
+        let key: LocalStorage.Key
+        let store: CacheMap
+        init(_ bucket: Bucket, key: LocalStorage.Key, store: CacheMap) {
+            self.bucket = bucket
+            self.key = key
+            self.store = store
+        }
     }
 
     private final class AddAllState: JSReferenceHolder {
         let promise: JSHostPromise
-        let bucket: Bucket
+        let handle: CacheHandle
         let total: Int
         var items: [(request: ScriptRequest.Snapshot, response: ScriptResponse.Snapshot)?]
         var remaining: Int
         var settled = false
 
-        init(promise: JSHostPromise, bucket: Bucket, total: Int) {
+        init(promise: JSHostPromise, handle: CacheHandle, total: Int) {
             self.promise = promise
-            self.bucket = bucket
+            self.handle = handle
             self.total = total
             self.items = Array(repeating: nil, count: total)
             self.remaining = total
@@ -251,6 +316,12 @@ final class ScriptCacheStorage: JSReferenceHolder {
         func visitReferences(_ graph: inout JSReferenceGraph) {
             graph.visit(promise)
         }
+    }
+
+    static func usage(for key: LocalStorage.Key) -> Int {
+        guard key.origin != "null" else { return 0 }
+        let store = stores.withLock { $0[key] }
+        return store?.totalBytes() ?? 0
     }
 
     private static let stores = Mutex<[LocalStorage.Key: CacheMap]>([:])
@@ -345,7 +416,7 @@ final class ScriptCacheStorage: JSReferenceHolder {
 
     private static func performAddAll(
         _ inputs: [JSValue],
-        into bucket: Bucket,
+        into handle: CacheHandle,
         promise: JSHostPromise,
         fetches: ScriptFetches,
         in context: JSContext
@@ -363,7 +434,7 @@ final class ScriptCacheStorage: JSReferenceHolder {
                 return
             }
 
-            let state = AddAllState(promise: promise, bucket: bucket, total: requests.count)
+            let state = AddAllState(promise: promise, handle: handle, total: requests.count)
             for (index, request) in requests.enumerated() {
                 let requestSnapshot = request.snapshot
                 let fetchPromise = try context.makePromise(handled: true)
@@ -388,7 +459,16 @@ final class ScriptCacheStorage: JSReferenceHolder {
                                 state.remaining -= 1
                                 if state.remaining == 0 {
                                     let resolved = state.items.compactMap { $0 }
-                                    try state.bucket.putBatch(resolved)
+                                    let other =
+                                        ScriptFileSystem.usage(for: state.handle.key)
+                                        + IDBStorageRegistry.shared.usage(for: state.handle.key)
+                                        + state.handle.store.totalBytes(excluding: state.handle.bucket)
+                                    let quota = ScriptStorageManager.quota(for: state.handle.key)
+                                    try state.handle.bucket.putBatch(
+                                        resolved,
+                                        otherUsage: other,
+                                        quota: quota
+                                    )
                                     state.settled = true
                                     try context.resolve(state.promise, with: .undefined)
                                 }
@@ -478,7 +558,7 @@ final class ScriptCacheStorage: JSReferenceHolder {
                     }
                     performAddAll(
                         [input],
-                        into: handle.bucket,
+                        into: handle,
                         promise: promise,
                         fetches: fetches,
                         in: context
@@ -501,7 +581,7 @@ final class ScriptCacheStorage: JSReferenceHolder {
                     let inputs = try context.iterate(list)
                     performAddAll(
                         inputs,
-                        into: handle.bucket,
+                        into: handle,
                         promise: promise,
                         fetches: fetches,
                         in: context
@@ -534,7 +614,17 @@ final class ScriptCacheStorage: JSReferenceHolder {
                         do {
                             let bytes = try result.get()
                             let responseSnapshot = responseState.snapshot(body: hasBody ? bytes : nil)
-                            handle.bucket.put(request: requestSnapshot, response: responseSnapshot)
+                            let other =
+                                ScriptFileSystem.usage(for: handle.key)
+                                + IDBStorageRegistry.shared.usage(for: handle.key)
+                                + handle.store.totalBytes(excluding: handle.bucket)
+                            let quota = ScriptStorageManager.quota(for: handle.key)
+                            try handle.bucket.put(
+                                request: requestSnapshot,
+                                response: responseSnapshot,
+                                otherUsage: other,
+                                quota: quota
+                            )
                             try context.resolve(promise, with: .undefined)
                         } catch {
                             try context.reject(promise, because: error)
@@ -614,7 +704,12 @@ final class ScriptCacheStorage: JSReferenceHolder {
                     let name = try context.string(nameArg)
                     guard let cachePrototype else { throw JSError.host("Context closed") }
                     let cacheObject = context.makeHostObject(prototype: cachePrototype)
-                    cacheObject.hostState = CacheHandle(store.open(name))
+                    guard let events = storage.events else { throw JSError.host("Context closed") }
+                    cacheObject.hostState = CacheHandle(
+                        store.open(name),
+                        key: events.ports.storageKey,
+                        store: store
+                    )
                     try context.resolve(promise, with: .object(cacheObject))
                 } catch {
                     try context.reject(promise, because: error)

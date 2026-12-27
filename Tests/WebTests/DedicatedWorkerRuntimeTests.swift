@@ -1,4 +1,5 @@
 import JavaScript
+import Synchronization
 import Testing
 
 @testable import Web
@@ -155,5 +156,46 @@ struct DedicatedWorkerRuntimeTests {
 
         #expect(await active.value == .terminated)
         #expect(await queued.value == .terminated)
+    }
+
+    @Test func workerReportErrorDispatchesErrorEventAndRespectsPreventDefault() async {
+        let emitted = Mutex<[ScriptErrorInfo]>([])
+        let worker = DedicatedWorkerRuntime(emit: { event in
+            if case .scriptError(let info) = event {
+                emitted.withLock { $0.append(info) }
+            }
+        })
+        defer { worker.terminate() }
+        let result = await worker.run(
+            """
+            const log = [];
+            let missing = false;
+            try { reportError(); } catch (e) { missing = e instanceof TypeError; }
+            const first = new TypeError("reported");
+            const second = new RangeError("suppressed");
+            let reentered = false;
+            addEventListener("error", event => {
+              log.push([event instanceof ErrorEvent, event.cancelable, event.error === first,
+                event.error === second, event.message].join());
+              if (event.error === first && !reentered) {
+                reentered = true;
+                reportError("nested");
+              }
+              if (event.error === second) event.preventDefault();
+            });
+            reportError(first);
+            reportError(second);
+            [reportError.length, missing, log.length, log[0], log[1]].join("|")
+            """
+        )
+        #expect(
+            result
+                == .value(
+                    "1|true|2|true,true,true,false,TypeError: reported|true,true,false,true,RangeError: suppressed"
+                )
+        )
+        let reported = emitted.withLock { $0 }
+        #expect(reported.count == 1)
+        #expect(reported.first?.message == "TypeError: reported")
     }
 }

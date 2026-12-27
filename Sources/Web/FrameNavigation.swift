@@ -45,7 +45,13 @@ struct InlineFrameContext: Sendable {
 final class FrameNavigation {
     enum Source: Sendable {
         case network(URL)
-        case inline(String, base: URL, policy: ScriptPolicy, navigation: NavigationContext)
+        case inline(
+            String,
+            base: URL,
+            policy: ScriptPolicy?,
+            navigation: NavigationContext,
+            isBlank: Bool = false
+        )
     }
 
     fileprivate final class Delivery: Sendable {
@@ -149,7 +155,16 @@ final class FrameNavigation {
                 baseURL: URL? = nil,
                 failure: PageDiagnostic? = nil
             ) async throws -> Prepared {
-                let isSrcdoc = if case .inline = source { true } else { false }
+                let isSrcdoc: Bool
+                let isBlank: Bool
+                switch source {
+                case .network:
+                    isSrcdoc = false
+                    isBlank = false
+                case .inline(_, _, _, _, let blank):
+                    isSrcdoc = !blank
+                    isBlank = blank
+                }
                 var childContext = context
                 childContext.delivery = delivery
                 let child = Page(
@@ -160,6 +175,7 @@ final class FrameNavigation {
                     inlineFrameContext: childContext,
                     visibility: visibility,
                     inheritedBaseURL: baseURL,
+                    initialBlank: isBlank,
                     isSrcdoc: isSrcdoc,
                     document: content.document
                 )
@@ -238,14 +254,14 @@ final class FrameNavigation {
                         return Prepared(transfer: .download(download))
                     }
                     guard
-                        policy.submission != nil || policy.followsLink
+                        policy.submission != nil || policy.followsLink || policy.isReload
                             || !context.ancestorURLs.contains(where: {
                                 $0.hasSameDocumentURL(as: response.url)
                             })
                     else { throw URLError(.cannotLoadFromNetwork) }
                     inheritedPolicy = nil
                     baseURL = nil
-                case .inline(let html, let base, let parentPolicy, let navigation):
+                case .inline(let html, let base, let parentPolicy, let navigation, _):
                     response = Response(
                         data: Data(html.utf8),
                         url: policy.embedderURL,
@@ -253,7 +269,7 @@ final class FrameNavigation {
                         mimeType: "text/html",
                         navigationContext: navigation
                     )
-                    inheritedPolicy = parentPolicy.inheritedByFrame(ancestors: context.ancestorURLs)
+                    inheritedPolicy = parentPolicy?.inheritedByFrame(ancestors: context.ancestorURLs)
                     baseURL = base
                 }
                 try Task.checkCancellation()
@@ -267,7 +283,7 @@ final class FrameNavigation {
                     }
                 }
                 let content: NavigatedDocument.Content
-                if case .inline(let html, _, _, _) = source {
+                if case .inline(let html, _, _, _, _) = source {
                     // srcdoc is already a string. A meta declaration cannot reinterpret its code points.
                     content = .init(html: html, document: nil, charset: nil)
                 } else {

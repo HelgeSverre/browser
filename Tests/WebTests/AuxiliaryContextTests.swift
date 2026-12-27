@@ -66,6 +66,14 @@ private final class LifecycleProtocol: WindowPageProtocol, @unchecked Sendable {
             </script>
             """
         case "/creator": "<script>open()</script>"
+        case "/start":
+            """
+            <script>
+            window.name = "kept";
+            open("", "panel");
+            open("", "detached", "noopener");
+            </script>
+            """
         case "/source":
             """
             <base href="/nested/"><script>
@@ -282,5 +290,71 @@ struct AuxiliaryContextTests {
         while try await page.runDueTask(session: session) != nil {}
         #expect(page.title != "stale")
         #expect(try script.evaluate("child.onload === listener").description == "false")
+    }
+
+    @Test func windowNameFollowsTargetNameAndCrossSiteNavigation() async throws {
+        let host = Host()
+        let root = AuxiliaryContext(allowWithoutActivation: true) { [weak host] command in
+            host?.commands.withLock { $0.append(command) }
+        }
+        defer { root.close() }
+        let first = try await Page.load(
+            URL(string: "https://a.example.test/start")!,
+            session: session,
+            options: Page.LoadOptions(history: NavigationHistory(), context: root)
+        )
+        defer { first.close() }
+        let opened = host.commands.withLock {
+            let batch = $0
+            $0.removeAll()
+            return batch
+        }
+        guard opened.count == 2, case .open(let namedContext) = opened[0],
+            case .open(let noopenerContext) = opened[1]
+        else {
+            Issue.record("Expected two opened auxiliary contexts")
+            return
+        }
+        defer {
+            namedContext.close()
+            noopenerContext.close()
+        }
+        let namedInitial = try #require(namedContext.takeInitialPage())
+        defer { namedInitial.close() }
+        #expect(namedInitial.windowDocument.window.name == "panel")
+        let noopenerInitial = try #require(noopenerContext.takeInitialPage())
+        defer { noopenerInitial.close() }
+        #expect(noopenerInitial.windowDocument.window.name == "")
+
+        // Cross-site navigation with an active opener preserves window.name.
+        let crossSitePeer = try await Page.load(
+            URL(string: "https://other.test/peer")!,
+            session: session,
+            options: Page.LoadOptions(
+                history: namedInitial.history,
+                context: namedContext,
+                replacing: namedInitial.history.current
+            )
+        )
+        defer { crossSitePeer.close() }
+        #expect(crossSitePeer.windowDocument.window.name == "panel")
+
+        // Close the auxiliary so the top-level window has no peers, then navigate same-site and cross-site.
+        namedContext.close()
+        let sameSite = try await Page.load(
+            URL(string: "https://b.example.test/next")!,
+            session: session,
+            options: Page.LoadOptions(history: first.history, context: root)
+        )
+        defer { sameSite.close() }
+        #expect(sameSite.windowDocument.window.name == "kept")
+
+        let crossSite = try await Page.load(
+            URL(string: "https://other.test/away")!,
+            session: session,
+            options: Page.LoadOptions(history: sameSite.history, context: root)
+        )
+        defer { crossSite.close() }
+        #expect(crossSite.windowDocument.window.name == "")
     }
 }

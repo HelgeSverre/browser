@@ -33,7 +33,7 @@ enum ScriptPermissions {
 
     private final class StatusState: ScriptEventTarget {
         let name: String
-        let state: String
+        var state: String
         let target = DOMEventTarget()
         let listeners: ScriptEventListeners
 
@@ -57,11 +57,87 @@ enum ScriptPermissions {
         }
     }
 
-    private final class PermissionsMarker {
-        var stateOverride: (String) -> String?
+    private final class WeakStatus {
+        weak var object: JSObject?
+        weak var state: StatusState?
 
-        init(stateOverride: @escaping (String) -> String?) {
+        init(_ object: JSObject, state: StatusState) {
+            self.object = object
+            self.state = state
+        }
+    }
+
+    private final class PermissionsMarker: JSReferenceHolder {
+        var stateOverride: (String) -> String?
+        private let policyAllows: (String) -> Bool
+        private var statuses: [WeakStatus] = []
+        /// Retains status objects with active `change` listeners so GC cannot
+        /// drop them while their permission state may still change.
+        private var observed: [ObjectIdentifier: JSObject] = [:]
+
+        init(
+            stateOverride: @escaping (String) -> String?,
+            policyAllows: @escaping (String) -> Bool
+        ) {
             self.stateOverride = stateOverride
+            self.policyAllows = policyAllows
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            for object in observed.values {
+                graph.visit(record: object)
+            }
+        }
+
+        func resolveState(for name: String, host: ScriptPermissionGate?) -> String? {
+            guard let defaultState = supportedStates[name] else { return nil }
+            if let override = stateOverride(name) {
+                return override
+            } else if name == "clipboard-write", !policyAllows(name) {
+                return "denied"
+            } else if hostAnswered.contains(name), let state = host?.state(for: name) {
+                return state.rawValue
+            } else {
+                return defaultState
+            }
+        }
+
+        func track(_ object: JSObject, state: StatusState) {
+            statuses.removeAll { $0.object == nil || $0.state == nil }
+            statuses.append(WeakStatus(object, state: state))
+            let id = ObjectIdentifier(object)
+            state.listeners.didChange = { [weak self, weak object, weak state] in
+                guard let self, let object, let state else { return }
+                if state.listeners.observes("change") {
+                    self.observed[id] = object
+                } else {
+                    self.observed.removeValue(forKey: id)
+                }
+            }
+        }
+
+        func refresh(host: ScriptPermissionGate?, events: EventInterfaces) {
+            statuses.removeAll { $0.object == nil || $0.state == nil }
+            let live = statuses.compactMap { entry -> (JSObject, StatusState)? in
+                guard let object = entry.object, let state = entry.state else { return nil }
+                return (object, state)
+            }
+            for (object, state) in live {
+                guard let next = resolveState(for: state.name, host: host), next != state.state else {
+                    continue
+                }
+                state.state = next
+                try? events.dispatch(DOMEvent(type: "change"), on: object)
+            }
+        }
+
+        func close() {
+            for entry in statuses {
+                entry.state?.listeners.didChange = nil
+                entry.state?.listeners.removeAll()
+            }
+            statuses.removeAll()
+            observed.removeAll()
         }
     }
 
@@ -87,7 +163,16 @@ enum ScriptPermissions {
         stateOverride: @escaping (String) -> String? = { _ in nil },
         host: ScriptPermissionGate? = nil
     ) -> JSObject {
-        let marker = PermissionsMarker(stateOverride: stateOverride)
+        let marker = PermissionsMarker(stateOverride: stateOverride, policyAllows: policyAllows)
+        host?.onStateChange(
+            { [weak marker, weak host, weak events] in
+                guard let marker, let events else { return }
+                marker.refresh(host: host, events: events)
+            },
+            onClose: { [weak marker] in
+                marker?.close()
+            }
+        )
         let statusPrototype = context.installHostInterface(
             "PermissionStatus",
             inheriting: events.targetPrototype
@@ -127,7 +212,7 @@ enum ScriptPermissions {
                             throw JSError.type("PermissionDescriptor.name is required")
                         }
                         let name = try context.string(rawName)
-                        guard let defaultState = supportedStates[name] else {
+                        guard supportedStates[name] != nil else {
                             throw JSError.type(
                                 "'\(name)' is not a valid value for enumeration PermissionName"
                             )
@@ -141,23 +226,20 @@ enum ScriptPermissions {
                             }
                         }
 
-                        let permissionState: String
-                        if let override = marker.stateOverride(name) {
-                            permissionState = override
-                        } else if name == "clipboard-write", !policyAllows(name) {
-                            permissionState = "denied"
-                        } else if hostAnswered.contains(name), let state = host?.state(for: name) {
-                            permissionState = state.rawValue
-                        } else {
-                            permissionState = defaultState
+                        guard let permissionState = marker.resolveState(for: name, host: host) else {
+                            throw JSError.type(
+                                "'\(name)' is not a valid value for enumeration PermissionName"
+                            )
                         }
 
                         let statusObject = context.makeHostObject(prototype: statusPrototype)
-                        statusObject.hostState = StatusState(
+                        let statusState = StatusState(
                             name: name,
                             state: permissionState,
                             events: events
                         )
+                        statusObject.hostState = statusState
+                        marker.track(statusObject, state: statusState)
                         try context.resolve(promise, with: .object(statusObject))
                     } catch {
                         if let thrown = take() {

@@ -30,11 +30,16 @@ extension BrowserWindow {
 
     private var canFindInPage: Bool {
         guard let tab = selectedTab else { return false }
+        if tab.folder != nil { return true }
         return tab.page == nil && tab.current != nil && tab.load != .loading
     }
 
     @objc func findInPage(_ sender: Any?) {
         guard canFindInPage, let tab = selectedTab, let chrome else { return }
+        if tab.folder != nil {
+            focusFolderSearch(for: tab)
+            return
+        }
         if chrome.findBar == nil {
             chrome.findBar = FindBar(viewport: tab.viewport) { [weak self] in
                 self?.dismissFindBar()

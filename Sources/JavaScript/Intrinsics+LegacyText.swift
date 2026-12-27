@@ -2,12 +2,29 @@
 
 /// What the last successful match leaves behind for `RegExp.$1` and its siblings.
 struct JSRegExpLegacyMatch {
-    var input: JSString = ""
-    var text: JSString = ""
+    /// What script has assigned to `RegExp.input` since the match.
+    private var assignedInput: JSString?
+    private(set) var text: JSString = ""
     /// UTF-16 offsets in `text`, two for each group. A group that took no part has -1.
-    var captures = [0, 0]
+    private(set) var captures = [0, 0]
     /// Cleared by a match of a subclass, whose results the constructor must not expose.
-    var isAvailable = true
+    private(set) var isAvailable = true
+
+    var input: JSString {
+        get { assignedInput ?? text }
+        set { assignedInput = newValue }
+    }
+
+    /// Remembers a match of `text` with `count` offsets.
+    mutating func record(_ text: JSString, _ offsets: UnsafePointer<Int>, count: Int, isAvailable: Bool) {
+        if !self.text.isCopy(of: text) { self.text = text }
+        if assignedInput != nil { assignedInput = nil }
+        self.isAvailable = isAvailable
+        if captures.count != count { captures = [Int](repeating: 0, count: count) }
+        captures.withUnsafeMutableBufferPointer { captures in
+            for index in 0..<count { captures[index] = offsets[index] }
+        }
+    }
 
     func group(_ index: Int) -> JSString {
         guard index * 2 + 1 < captures.count, captures[index * 2] >= 0, captures[index * 2 + 1] >= 0 else {
@@ -17,8 +34,7 @@ struct JSRegExpLegacyMatch {
     }
 
     func slice(_ start: Int, _ end: Int) -> JSString {
-        let units = text.utf16
-        return JSString(utf16: units[min(start, units.count)..<min(end, units.count)])
+        text.substring(min(start, text.length), min(end, text.length))
     }
 }
 

@@ -451,6 +451,8 @@ import Web
                   };
                   const defaults = [ctx.font, ctx.textAlign, ctx.textBaseline].join("|");
                   ctx.save();
+                  const width = font => { ctx.font = font; return ctx.measureText("Wide").width; };
+                  const keyword = width("x-large serif") === width("24px serif");
                   ctx.font = "bold italic 16px/20px serif, sans-serif";
                   const font = ctx.font;
                   ctx.textAlign = "right";
@@ -470,7 +472,7 @@ import Web
                   ctx.strokeText("A", 62, 0, -1);
                   const zeroMaximumWidth = alpha();
                   ctx.restore();
-                  document.title = [defaults, accepted, aligned, stroked > filled,
+                  document.title = [defaults, accepted, keyword, aligned, stroked > filled,
                     zeroMaximumWidth === stroked, ctx.textAlign, ctx.textBaseline].join("|");
                 </script>
                 """,
@@ -480,7 +482,7 @@ import Web
         #expect(page.diagnostics.isEmpty)
         #expect(
             page.title
-                == "10px sans-serif|start|alphabetic|true|right|top|true|true|true|start|alphabetic"
+                == "10px sans-serif|start|alphabetic|true|right|top|true|true|true|true|start|alphabetic"
         )
     }
 
@@ -519,6 +521,14 @@ import Web
                   document.querySelector("canvas").style.direction = "ltr";
                   ctx.textBaseline = "top";
                   const top = ctx.measureText("M");
+                  ctx.textBaseline = "hanging";
+                  const hanging = ctx.measureText("M");
+                  ctx.textBaseline = "middle";
+                  const middle = ctx.measureText("M");
+                  ctx.textBaseline = "ideographic";
+                  const ideographic = ctx.measureText("M");
+                  ctx.textBaseline = "bottom";
+                  const bottom = ctx.measureText("M");
                   ctx.textBaseline = "alphabetic";
                   var receiver = false;
                   try { Object.getPrototypeOf(ctx).measureText.call({}, "M"); }
@@ -530,7 +540,17 @@ import Web
                   for (const name of names) check("metric." + name, Number.isFinite(single[name]));
                   check("width.grows", wide.width > single.width);
                   check("width.empty", empty.width === 0);
-                  check("em.height", Math.abs(single.emHeightAscent + single.emHeightDescent - 10) < 0.001);
+                  for (const [label, m] of [["alpha", single], ["top", top], ["hanging", hanging],
+                      ["middle", middle], ["ideo", ideographic], ["bottom", bottom]]) {
+                    check("em.height." + label, Math.abs(m.emHeightAscent + m.emHeightDescent - 10) < 0.001);
+                  }
+                  check("em.top", Math.abs(top.emHeightAscent) < 0.001 && Math.abs(top.emHeightDescent - 10) < 0.001);
+                  check("em.bottom", Math.abs(bottom.emHeightDescent) < 0.001 && Math.abs(bottom.emHeightAscent - 10) < 0.001);
+                  check("em.middle", Math.abs(middle.emHeightAscent - 5) < 0.001 && Math.abs(middle.emHeightDescent - 5) < 0.001);
+                  check("baseline.zeros",
+                    Math.abs(single.alphabeticBaseline) < 0.001 &&
+                    Math.abs(hanging.hangingBaseline) < 0.001 &&
+                    Math.abs(ideographic.ideographicBaseline) < 0.001);
                   check("font.baseline", single.fontBoundingBoxDescent === -single.ideographicBaseline);
                   check("controls.normalize", controls.width === spaces.width);
                   check("transform.independent", transformed.width === single.width);

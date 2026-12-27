@@ -3,7 +3,8 @@ import Foundation
 /// Descriptors stay associated with their resource, even when another download fails.
 package struct FontFaceRule: Sendable {
     package let family: String
-    package internal(set) var source: String
+    /// The usable entries of `src`, in order. A font that a script supplies has none.
+    package internal(set) var sources: [FontFaceSource]
     package internal(set) var media: MediaQuery?
     /// The number of the imported sheet that declares the font.
     package internal(set) var importedSheet: Int?
@@ -13,14 +14,17 @@ package struct FontFaceRule: Sendable {
     package private(set) var weight: ClosedRange<Double>?
     package private(set) var width: ClosedRange<Double>?
     package var matchingWidth: ClosedRange<Double> { width ?? CSSFontWidth.normal...CSSFontWidth.normal }
-    package private(set) var italic = false
+    package private(set) var style = CSSFontFaceStyle.normal
+    /// CSS Fonts 4 §7.2. Defaults that the properties of an element override.
+    package private(set) var features: [CSSFontSetting] = []
+    package private(set) var variations: [CSSFontSetting] = []
     package private(set) var metrics = FontMetricOverrides()
     /// CSS Fonts 5 §5.2. The percentage by which the font's glyphs and metrics are scaled.
     package private(set) var sizeAdjust = 100.0
 
     init?(body: String, media: MediaQuery?) {
         var family: String?
-        var source: String?
+        var sources: [FontFaceSource] = []
         let descriptors = cssDescriptors(in: body)
         for (name, value) in descriptors {
             switch name {
@@ -28,13 +32,15 @@ package struct FontFaceRule: Sendable {
                 let names = cssFontFamilies(value)
                 if names.count == 1 { family = names[0] }
             case "src":
-                if let url = cssResourceURLs(in: value).first { source = url.value }
+                // An earlier declaration stays in effect if this one has nothing to offer.
+                let usable = FontFaceSource.parse(value)
+                if !usable.isEmpty { sources = usable }
             default: continue
             }
         }
-        guard let family, let source else { return nil }
+        guard let family, !sources.isEmpty else { return nil }
         self.family = family
-        self.source = source
+        self.sources = sources
         self.media = media
         apply(descriptors)
     }
@@ -42,7 +48,7 @@ package struct FontFaceRule: Sendable {
     /// The rule for a font that a script supplies. Invalid descriptors have no effect.
     package init(family: String, descriptors: [(name: String, value: String)]) {
         self.family = family
-        source = ""
+        sources = []
         apply(descriptors)
     }
 
@@ -67,11 +73,9 @@ package struct FontFaceRule: Sendable {
                 }
                 if isWidth { width = range } else { weight = range }
             case "font-style":
-                switch value.lowercased() {
-                case "italic", "oblique": italic = true
-                case "normal": italic = false
-                default: break
-                }
+                if let parsed = CSSFontFaceStyle(value) { style = parsed }
+            case "font-feature-settings": features = CSSFontSetting.parse(value, as: .feature)
+            case "font-variation-settings": variations = CSSFontSetting.parse(value, as: .variation)
             case "ascent-override", "descent-override", "line-gap-override":
                 guard let text = Self.descriptor(value, named: name) else { continue }
                 let override = Self.percentage(text)
@@ -103,8 +107,10 @@ package struct FontFaceRule: Sendable {
             let widths = tokens.compactMap(CSSFontWidth.specified)
             guard (1...2).contains(tokens.count), widths.count == tokens.count else { return nil }
             return widths.joined(separator: " ")
-        case "font-family", "src", "font-style", "font-weight", "font-display",
-            "font-feature-settings", "font-variation-settings", "font-named-instance":
+        case "font-style": return CSSFontFaceStyle.normalized(value)
+        case "font-feature-settings": return CSSFontSetting.normalized(value, as: .feature)
+        case "font-variation-settings": return CSSFontSetting.normalized(value, as: .variation)
+        case "font-family", "src", "font-weight", "font-display", "font-named-instance":
             return value.isEmpty ? nil : value
         case "ascent-override", "descent-override", "line-gap-override", "size-adjust":
             let text = value.trimmingCSSWhitespace()

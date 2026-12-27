@@ -17,10 +17,11 @@ extension SVGImage {
         // HTML recovery can synthesize a document around fragments or leave
         // elements open at EOF. Only accept one complete, standalone SVG root.
         let markup = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard markup.hasPrefix("<svg"), markup.hasSuffix("</svg>") else { return nil }
+        let closesItself = markup.hasSuffix("/>")
+        guard markup.hasPrefix("<svg"), closesItself || markup.hasSuffix("</svg>") else { return nil }
         let fragment = HTMLParser.parseInert(markup, fragmentContext: Node(tag: "div"))
         guard fragment.children.count == 1, let svg = fragment.children.first, svg.tag == "svg",
-            svg.namespace == .svg
+            svg.namespace == .svg, !closesItself || svg.children.isEmpty
         else { return nil }
         if let namespace = svg.attribute(qualified: "xmlns"), namespace.value != NodeNamespace.svg.uri {
             return nil

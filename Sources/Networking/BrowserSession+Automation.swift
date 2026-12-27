@@ -120,7 +120,7 @@ extension Cookie {
 
     fileprivate func matchesURL(_ url: URL) -> Bool {
         guard let host = url.host?.lowercased(), !host.isEmpty else { return false }
-        let isHTTPS = url.scheme?.lowercased() == "https"
+        let isHTTPS = url.hasScheme(.https)
         let requestPath = url.path.isEmpty ? "/" : url.path
         return domainMatches(host, domain)
             && (!hostOnly || host == domain)
@@ -196,7 +196,7 @@ extension CookieStore {
         }
 
         let secure =
-            cookie.secure || (url?.scheme?.lowercased() == "https" && cookie.sameSite.lowercased() == "none")
+            cookie.secure || (url?.hasScheme(.https) == true && cookie.sameSite.lowercased() == "none")
         entries.append(
             Cookie(
                 name: trimmedName,

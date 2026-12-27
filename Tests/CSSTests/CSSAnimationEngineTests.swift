@@ -48,7 +48,7 @@ struct CSSAnimationEngineTests {
             viewportWidth: 800
         )
         let node = Node(tag: "div", attributes: ["class": "box"])
-        let parentStyle = ["color": "rgb(10, 20, 30)"]
+        let parentStyle: ComputedStyle = ["color": "rgb(10, 20, 30)"]
         let style = sheet.style(for: node, inheriting: parentStyle)
         let (rules, important) = sheet.cssAnimations(for: node, style: style, parentStyle: parentStyle)
 
@@ -592,6 +592,33 @@ struct CSSAnimationEngineTests {
         #expect(elliptical == "inset(5px round 15px / 30px)")
         #expect(StyleSheet.supports("clip-path: \(elliptical)"))
 
+        // CSS Shapes 1 §3.4. Shapes of the same kind with matching parts mix their coordinates.
+        for (from, to, middle) in [
+            ("circle(10px)", "circle(20px)", "circle(15px)"),
+            ("circle(10px)", "circle(20px at 0 0)", "circle(15px at 25% 25%)"),
+            (
+                "polygon(0 0, 10px 0, 0 100%)", "polygon(10px 0, 20px 0, 0 50%)",
+                "polygon(5px 0px, 15px 0px, 0px 75%)"
+            ),
+            ("path('M0 0h10')", "path('M0 0H20')", "path(\"M 0 0 H 15\")"),
+            ("rect(0 100% 100% 0)", "inset(10px)", "inset(5px)"),
+            (
+                "shape(from 0 0, line to 10px 0)", "shape(from 0 10px, line to 20px 0)",
+                "shape(from 0px 5px, line to 15px 0px)"
+            ),
+        ] {
+            let value = CSSInterpolation.interpolate(property: "clip-path", from: from, to: to, progress: 0.5)
+            #expect(value == middle)
+        }
+        // Different numbers of points and different fill rules have no common form.
+        for to in ["polygon(0 0, 1px 1px)", "polygon(evenodd, 0 0, 1px 1px, 2px 2px)", "circle(1px)"] {
+            let from = "polygon(0 0, 0 0, 0 0)"
+            #expect(!CSSInterpolation.canSmoothlyInterpolate(property: "clip-path", from: from, to: to))
+            #expect(
+                CSSInterpolation.interpolate(property: "clip-path", from: from, to: to, progress: 0.6) == to
+            )
+        }
+
         let filterMid = CSSInterpolation.interpolate(
             property: "filter",
             from: "blur(0px) drop-shadow(0px 0px 0px rgba(0, 0, 255, 0))",
@@ -932,5 +959,1538 @@ struct CSSAnimationEngineTests {
         )
         #expect(roundTrip.count == 1)
         #expect(roundTrip.first?.keyframesRule?.name == "my anim")
+    }
+
+    @Test func animationCompositionValidationCyclingAndValues() throws {
+        #expect(StyleSheet.supports("animation-composition: replace"))
+        #expect(StyleSheet.supports("animation-composition: add"))
+        #expect(StyleSheet.supports("animation-composition: accumulate"))
+        #expect(StyleSheet.supports("animation-composition: REPLACE, Add, accumulate"))
+        #expect(!StyleSheet.supports("animation-composition: multiply"))
+        #expect(!StyleSheet.supports("animation-composition: add replace"))
+        #expect(!StyleSheet.supports("animation-composition: add,"))
+        #expect(
+            CSSParser.normalizedValue("ADD, Accumulate", for: "animation-composition") == "add, accumulate"
+        )
+
+        // animation-composition cycles across animation-name and is ignored inside @keyframes.
+        let sheet = StyleSheet(
+            """
+            @keyframes a {
+                from { opacity: 0.2; animation-composition: add; }
+                to { opacity: 0.2; }
+            }
+            @keyframes b { from { opacity: 0.3; } to { opacity: 0.3; } }
+            @keyframes c { from { opacity: 0.1; } to { opacity: 0.1; } }
+            .box {
+                animation-composition: add, accumulate;
+                animation: a 1s linear, b 1s linear, c 1s linear;
+            }
+            """,
+            viewportWidth: 800
+        )
+        let node = Node(tag: "div", attributes: ["class": "box"])
+        let style = sheet.style(for: node)
+        #expect(style["animation-composition"] == "add, accumulate")
+        let (rules, _) = sheet.cssAnimations(for: node, style: style)
+        #expect(rules.map(\.composition) == [.add, .accumulate, .add])
+
+        // Numbers, lengths/percentages, and colors.
+        #expect(
+            CSSInterpolation.composite(
+                property: "opacity",
+                underlying: "0.4",
+                effect: "0.5",
+                operation: .add
+            ) == "0.9"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "opacity",
+                underlying: "0.7",
+                effect: "0.6",
+                operation: .accumulate
+            ) == "1"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "z-index",
+                underlying: "2",
+                effect: "3",
+                operation: .add
+            ) == "5"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "margin-left",
+                underlying: "10px",
+                effect: "20px",
+                operation: .add
+            ) == "30px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "margin-left",
+                underlying: "10%",
+                effect: "15px",
+                operation: .accumulate
+            ) == "calc(10% + 15px)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "color",
+                underlying: "rgb(100, 0, 0)",
+                effect: "rgb(50, 120, 0)",
+                operation: .add
+            ) == "rgb(150, 120, 0)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "color",
+                underlying: "rgba(255, 0, 0, 0.5)",
+                effect: "rgba(0, 0, 255, 0.5)",
+                operation: .add
+            ) == "rgb(128, 0, 128)"
+        )
+
+        // Transforms: add concatenates; accumulate merges matching functions pairwise.
+        #expect(
+            CSSInterpolation.composite(
+                property: "transform",
+                underlying: "translateX(10px)",
+                effect: "rotate(45deg)",
+                operation: .add
+            ) == "translate(10px, 0px) rotate(45deg)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "transform",
+                underlying: "translateX(10px) rotate(10deg)",
+                effect: "translateX(20px) rotate(20deg)",
+                operation: .accumulate
+            ) == "translate(30px, 0px) rotate(30deg)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "transform",
+                underlying: "scale(2)",
+                effect: "scale(3)",
+                operation: .add
+            ) == "scale(2, 2) scale(3, 3)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "transform",
+                underlying: "scale(2)",
+                effect: "scale(3)",
+                operation: .accumulate
+            ) == "scale(4, 4)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "transform",
+                underlying: "translateX(10px)",
+                effect: "rotate(30deg)",
+                operation: .accumulate
+            ) == "translate(10px, 0px) rotate(30deg)"
+        )
+
+        // Individual transform properties.
+        #expect(
+            CSSInterpolation.composite(
+                property: "scale",
+                underlying: "2",
+                effect: "3",
+                operation: .add
+            ) == "6"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "scale",
+                underlying: "2",
+                effect: "3",
+                operation: .accumulate
+            ) == "4"
+        )
+
+        // Shadows and filters.
+        #expect(
+            CSSInterpolation.composite(
+                property: "box-shadow",
+                underlying: "rgb(255, 0, 0) 2px 4px 0px 0px",
+                effect: "rgb(0, 0, 255) 1px 2px 3px 0px",
+                operation: .accumulate
+            ) == "rgb(255, 0, 255) 3px 6px 3px 0px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "box-shadow",
+                underlying: "rgb(255, 0, 0) 2px 4px 0px 0px",
+                effect: "rgb(0, 0, 255) 1px 2px 3px 0px inset",
+                operation: .accumulate
+            ) == "rgb(255, 0, 0) 2px 4px 0px 0px, rgb(0, 0, 255) 1px 2px 3px 0px inset"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "filter",
+                underlying: "brightness(1.5) blur(2px)",
+                effect: "brightness(1.2) blur(3px)",
+                operation: .accumulate
+            ) == "brightness(1.7) blur(5px)"
+        )
+
+        // Discrete properties fall back to replace.
+        #expect(
+            CSSInterpolation.composite(
+                property: "visibility",
+                underlying: "visible",
+                effect: "hidden",
+                operation: .add
+            ) == "hidden"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "text-align",
+                underlying: "left",
+                effect: "right",
+                operation: .accumulate
+            ) == "right"
+        )
+    }
+
+    // MARK: - Grid Track List Interpolation (CSS Grid 2 §7.2)
+
+    @Test func gridTemplateTracksInterpolateCompatibleListsAndClampNegativeOvershoot() {
+        let context = CSSInterpolationContext(fontSize: 16, rootFontSize: 16)
+        for property in ["grid-template-rows", "grid-template-columns"] {
+            #expect(CSSInterpolation.kind(for: property) == .continuous)
+            #expect(CSSInterpolation.initialValue(for: property) == "none")
+        }
+
+        // fr accordion interpolation (0fr -> 1fr) and multi-track lists.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-rows",
+                from: "0fr",
+                to: "1fr",
+                progress: 0.5,
+                context: context
+            ) == "0.5fr"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "0fr 100px",
+                to: "1fr 200px",
+                progress: 0.25,
+                context: context
+            ) == "0.25fr 125px"
+        )
+
+        // Length, percentage, and calc() interpolation.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "100px",
+                to: "50%",
+                progress: 0.5,
+                context: context
+            ) == "calc(25% + 50px)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "calc(10% + 20px)",
+                to: "calc(50% + 60px)",
+                progress: 0.5,
+                context: context
+            ) == "calc(30% + 40px)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "1em 20%",
+                to: "48px 60%",
+                progress: 0.5,
+                context: context
+            ) == "32px 40%"
+        )
+
+        // minmax() with matching keywords and flexible max.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "minmax(100px, 1fr) minmax(min-content, 1fr)",
+                to: "minmax(200px, 3fr) minmax(min-content, 2fr)",
+                progress: 0.5,
+                context: context
+            ) == "minmax(150px, 2fr) minmax(min-content, 1.5fr)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "fit-content(100px)",
+                to: "fit-content(300px)",
+                progress: 0.5,
+                context: context
+            ) == "fit-content(200px)"
+        )
+
+        // Fixed integer repeat() expansion and adjacent line-name merging.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "repeat(2, [a] 100px [b])",
+                to: "200px 300px",
+                progress: 0.25,
+                context: context
+            ) == "[a] 125px [b a] 150px [b]"
+        )
+
+        // Named grid lines preserved when identical, flipped at 50% when differing.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "[start] 100px [mid] 1fr [end]",
+                to: "[start] 200px [mid] 2fr [end]",
+                progress: 0.5,
+                context: context
+            ) == "[start] 150px [mid] 1.5fr [end]"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "[a] 100px [b]",
+                to: "[x] 200px [y]",
+                progress: 0.49,
+                context: context
+            ) == "[a] 149px [b]"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "[a] 100px [b]",
+                to: "[x] 200px [y]",
+                progress: 0.5,
+                context: context
+            ) == "[x] 150px [y]"
+        )
+
+        // Negative overshoot clamps track lengths, percentages, and fr to 0.
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-rows",
+                from: "0fr 10px 0%",
+                to: "1fr 50px 100%",
+                progress: -0.5,
+                context: context
+            ) == "0fr 0px 0%"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "grid-template-columns",
+                from: "minmax(10px, 1fr)",
+                to: "minmax(50px, 3fr)",
+                progress: -0.5,
+                context: context
+            ) == "minmax(0px, 0fr)"
+        )
+    }
+
+    @Test func gridTemplateTracksFallBackDiscretelyAndCompareSemantically() {
+        let context = CSSInterpolationContext(fontSize: 16, rootFontSize: 16)
+        let discretePairs: [(String, String)] = [
+            ("none", "100px 1fr"),
+            ("subgrid", "100px 1fr"),
+            ("100px", "100px 200px"),
+            ("1fr", "100px"),
+            ("auto", "100px"),
+            ("fit-content(100px)", "100px"),
+            ("minmax(min-content, 1fr)", "minmax(max-content, 1fr)"),
+            ("minmax(100px, 200px)", "minmax(100px, 1fr)"),
+            ("repeat(auto-fill, 100px)", "repeat(auto-fill, 200px)"),
+            ("-50%", "50%"),
+            ("fit-content(-50%)", "fit-content(50%)"),
+            ("repeat(1000000, 10px)", "repeat(1000000, 20px)"),
+        ]
+        for (from, to) in discretePairs {
+            #expect(
+                !CSSInterpolation.canSmoothlyInterpolate(
+                    property: "grid-template-columns",
+                    from: from,
+                    to: to,
+                    context: context
+                )
+            )
+            #expect(
+                CSSInterpolation.interpolate(
+                    property: "grid-template-columns",
+                    from: from,
+                    to: to,
+                    progress: 0.49,
+                    context: context
+                ) == from
+            )
+            #expect(
+                CSSInterpolation.interpolate(
+                    property: "grid-template-columns",
+                    from: from,
+                    to: to,
+                    progress: 0.5,
+                    context: context
+                ) == to
+            )
+        }
+
+        // Semantic equality.
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "grid-template-columns",
+                "1em 1.0fr",
+                "16px 1fr",
+                context: context
+            )
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "grid-template-columns",
+                "repeat(2, 100px)",
+                "100px 100px",
+                context: context
+            )
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "grid-template-columns",
+                "minmax(0px, 1fr)",
+                "minmax(0, 1.0fr)",
+                context: context
+            )
+        )
+        #expect(
+            !CSSInterpolation.valuesEqual(
+                property: "grid-template-columns",
+                "[a] 100px",
+                "100px",
+                context: context
+            )
+        )
+        #expect(
+            !CSSInterpolation.valuesEqual(
+                property: "grid-template-columns",
+                "100px",
+                "1fr",
+                context: context
+            )
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "grid-template-rows",
+                "NONE",
+                "none",
+                context: context
+            )
+        )
+
+        // Composition falls back to replace for track lists.
+        #expect(
+            CSSInterpolation.composite(
+                property: "grid-template-rows",
+                underlying: "1fr",
+                effect: "2fr",
+                operation: .add,
+                context: context
+            ) == "2fr"
+        )
+    }
+
+    @Test("scroll-timeline, animation-timeline, and animation-range parse and validate")
+    func scrollDrivenAnimationProperties() throws {
+        // Valid declarations.
+        #expect(CSSPropertyValue.normalized("scroll()", for: "animation-timeline") == "scroll()")
+        #expect(
+            CSSPropertyValue.normalized("scroll(root block)", for: "animation-timeline") == "scroll(root)"
+        )
+        #expect(
+            CSSPropertyValue.normalized("scroll(y self)", for: "animation-timeline") == "scroll(self y)"
+        )
+        #expect(CSSPropertyValue.normalized("--scroller", for: "animation-timeline") == "--scroller")
+        #expect(CSSPropertyValue.normalized("none", for: "animation-timeline") == "none")
+        #expect(CSSPropertyValue.normalized("auto", for: "animation-timeline") == "auto")
+        #expect(CSSPropertyValue.normalized("20% 80%", for: "animation-range") == "20% 80%")
+        #expect(CSSPropertyValue.normalized("normal", for: "animation-range") == "normal")
+        #expect(CSSPropertyValue.normalized("--bar y", for: "scroll-timeline") == "--bar y")
+        #expect(CSSPropertyValue.normalized("--bar block", for: "scroll-timeline") == "--bar")
+
+        // Invalid declarations rejected.
+        #expect(CSSPropertyValue.normalized("scroll(bogus)", for: "animation-timeline") == nil)
+        #expect(CSSPropertyValue.normalized("scroll(root self)", for: "animation-timeline") == nil)
+        #expect(CSSPropertyValue.normalized("not-dashed", for: "animation-timeline") == nil)
+        #expect(CSSPropertyValue.normalized("not-dashed", for: "scroll-timeline-name") == nil)
+        #expect(CSSPropertyValue.normalized("diagonal", for: "scroll-timeline-axis") == nil)
+        #expect(CSSPropertyValue.normalized("10% 20% 30%", for: "animation-range") == nil)
+
+        // Shorthand expansion and CSSAnimationEffect population.
+        let sheet = StyleSheet(
+            """
+            @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+            .scroller { scroll-timeline: --deck y; }
+            .card {
+                animation: fade 1s linear;
+                animation-timeline: --deck;
+                animation-range: 25% 75%;
+            }
+            """,
+            viewportWidth: 400
+        )
+        let scroller = Node(tag: "div", attributes: ["class": "scroller"])
+        let scrollerStyle = sheet.style(for: scroller)
+        #expect(scrollerStyle["scroll-timeline-name"] == "--deck")
+        #expect(scrollerStyle["scroll-timeline-axis"] == "y")
+
+        let card = Node(tag: "div", attributes: ["class": "card"])
+        let cardStyle = sheet.style(for: card)
+        #expect(cardStyle["animation-timeline"] == "--deck")
+        #expect(cardStyle["animation-range-start"] == "25%")
+        #expect(cardStyle["animation-range-end"] == "75%")
+
+        let (effects, _) = sheet.cssAnimations(for: card, style: cardStyle, parentStyle: [:])
+        let effect = try #require(effects.first)
+        #expect(effect.timeline == .named("--deck"))
+        #expect(effect.range == AnimationRange(start: .percentage(0.25), end: .percentage(0.75)))
+        #expect(effect.range.progress(scrollOffset: 25, maxScroll: 100) == 0)
+        #expect(effect.range.progress(scrollOffset: 50, maxScroll: 100) == 0.5)
+        #expect(effect.range.progress(scrollOffset: 75, maxScroll: 100) == 1)
+    }
+
+    @Test("view-timeline, view(), and named view ranges parse, validate, and evaluate")
+    func viewTimelinePropertiesAndRanges() throws {
+        // view() function normalization.
+        #expect(CSSPropertyValue.normalized("view()", for: "animation-timeline") == "view()")
+        #expect(CSSPropertyValue.normalized("view(block)", for: "animation-timeline") == "view()")
+        #expect(CSSPropertyValue.normalized("view(inline)", for: "animation-timeline") == "view(inline)")
+        #expect(CSSPropertyValue.normalized("view(x 20px)", for: "animation-timeline") == "view(x 20px)")
+        #expect(
+            CSSPropertyValue.normalized("view(10% 20% y)", for: "animation-timeline") == "view(y 10% 20%)"
+        )
+        #expect(CSSPropertyValue.normalized("view(20px 20px)", for: "animation-timeline") == "view(20px)")
+        #expect(CSSPropertyValue.normalized("view(bogus)", for: "animation-timeline") == nil)
+        #expect(CSSPropertyValue.normalized("view(20px x 40px)", for: "animation-timeline") == nil)
+        #expect(CSSPropertyValue.normalized("view(x y)", for: "animation-timeline") == nil)
+
+        // view-timeline shorthand and longhands.
+        #expect(CSSPropertyValue.normalized("--reveal", for: "view-timeline") == "--reveal")
+        #expect(
+            CSSPropertyValue.normalized("--reveal y 10% 20%", for: "view-timeline")
+                == "--reveal y 10% 20%"
+        )
+        #expect(
+            CSSPropertyValue.normalized("--reveal block auto", for: "view-timeline") == "--reveal"
+        )
+        #expect(CSSPropertyValue.normalized("not-dashed", for: "view-timeline-name") == nil)
+        #expect(CSSPropertyValue.normalized("diagonal", for: "view-timeline-axis") == nil)
+        #expect(CSSPropertyValue.normalized("10px 20px 30px", for: "view-timeline-inset") == nil)
+        #expect(CSSPropertyValue.normalized("10px 10px", for: "view-timeline-inset") == "10px")
+
+        // Named animation-range expansion and validation.
+        #expect(CSSPropertyValue.normalized("entry", for: "animation-range") == "entry 0% entry 100%")
+        #expect(
+            CSSPropertyValue.normalized("entry exit", for: "animation-range") == "entry 0% exit 100%"
+        )
+        #expect(
+            CSSPropertyValue.normalized("entry 25% exit 75%", for: "animation-range")
+                == "entry 25% exit 75%"
+        )
+        #expect(
+            CSSPropertyValue.normalized("contain", for: "animation-range") == "contain 0% contain 100%"
+        )
+        #expect(
+            CSSPropertyValue.normalized("entry-crossing 0% exit-crossing 100%", for: "animation-range")
+                == "entry-crossing 0% exit-crossing 100%"
+        )
+        #expect(CSSPropertyValue.normalized("bogus 0%", for: "animation-range") == nil)
+
+        // Shorthand expansion + named range math (V=200, S=100, S_0=500, no inset):
+        // cover=[300,600], contain=[400,500], entry=[300,400], exit=[500,600].
+        let sheet = StyleSheet(
+            """
+            @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+            .subject { view-timeline: --card y 20px 40px; }
+            .anon {
+                animation: fade 1s linear;
+                animation-timeline: view(y 10px);
+                animation-range: entry exit;
+            }
+            """,
+            viewportWidth: 400
+        )
+        let subject = Node(tag: "div", attributes: ["class": "subject"])
+        let subjectStyle = sheet.style(for: subject)
+        #expect(subjectStyle["view-timeline-name"] == "--card")
+        #expect(subjectStyle["view-timeline-axis"] == "y")
+        #expect(subjectStyle["view-timeline-inset"] == "20px 40px")
+
+        let anon = Node(tag: "div", attributes: ["class": "anon"])
+        let anonStyle = sheet.style(for: anon)
+        #expect(anonStyle["animation-timeline"] == "view(y 10px)")
+        #expect(anonStyle["animation-range-start"] == "entry 0%")
+        #expect(anonStyle["animation-range-end"] == "exit 100%")
+
+        let (effects, _) = sheet.cssAnimations(for: anon, style: anonStyle, parentStyle: [:])
+        let effect = try #require(effects.first)
+        #expect(
+            effect.timeline
+                == .view(
+                    axis: .y,
+                    inset: ViewTimelineInset(start: .length(10, "px"), end: .length(10, "px"))
+                )
+        )
+
+        let metrics = ViewTimelineMetrics(subjectStart: 500, subjectSize: 100, scrollportSize: 200)
+        #expect(
+            AnimationRange.normal.viewProgress(
+                metrics: ViewTimelineMetrics(
+                    subjectStart: 500,
+                    subjectSize: 100,
+                    scrollportSize: 200,
+                    scrollOffset: 300
+                )
+            ) == 0
+        )
+        #expect(
+            AnimationRange.normal.viewProgress(
+                metrics: ViewTimelineMetrics(
+                    subjectStart: 500,
+                    subjectSize: 100,
+                    scrollportSize: 200,
+                    scrollOffset: 450
+                )
+            ) == 0.5
+        )
+        #expect(
+            AnimationRange.normal.viewProgress(
+                metrics: ViewTimelineMetrics(
+                    subjectStart: 500,
+                    subjectSize: 100,
+                    scrollportSize: 200,
+                    scrollOffset: 600
+                )
+            ) == 1
+        )
+
+        let contain = AnimationRange(
+            start: .named(.contain, offset: .percentage(0)),
+            end: .named(.contain, offset: .percentage(1))
+        )
+        #expect(
+            contain.viewProgress(
+                metrics: ViewTimelineMetrics(
+                    subjectStart: 500,
+                    subjectSize: 100,
+                    scrollportSize: 200,
+                    scrollOffset: 400
+                )
+            ) == 0
+        )
+        #expect(
+            contain.viewProgress(
+                metrics: ViewTimelineMetrics(
+                    subjectStart: 500,
+                    subjectSize: 100,
+                    scrollportSize: 200,
+                    scrollOffset: 450
+                )
+            ) == 0.5
+        )
+        #expect(
+            contain.viewProgress(
+                metrics: ViewTimelineMetrics(
+                    subjectStart: 500,
+                    subjectSize: 100,
+                    scrollportSize: 200,
+                    scrollOffset: 500
+                )
+            ) == 1
+        )
+
+        // Subject taller than scrollport (S=300 > V=200): contain=[500,600], entry=[300,500], exit=[600,800].
+        let tallEntry = metrics.bounds(for: .entry)
+        #expect(tallEntry.start == 300 && tallEntry.end == 400)
+        let tallMetrics = ViewTimelineMetrics(subjectStart: 500, subjectSize: 300, scrollportSize: 200)
+        #expect(tallMetrics.bounds(for: .contain) == (500, 600))
+        #expect(tallMetrics.bounds(for: .entry) == (300, 500))
+        #expect(tallMetrics.bounds(for: .exit) == (600, 800))
+
+        // Degenerate zero-span range never produces NaN.
+        let degenerate = ViewTimelineMetrics(
+            subjectStart: 100,
+            subjectSize: 0,
+            scrollportSize: 0,
+            scrollOffset: 100
+        )
+        #expect(contain.viewProgress(metrics: degenerate) == 1)
+
+        // Asymmetric inset: first value insets entry/start edge (bottom), second insets exit/end edge (top).
+        let asymmetric = ViewTimelineMetrics(
+            subjectStart: 240,
+            subjectSize: 80,
+            scrollportSize: 160,
+            insetStart: 40,
+            insetEnd: 10
+        )
+        #expect(asymmetric.cover == (120, 310))
+        #expect(asymmetric.bounds(for: .entry) == (120, 200))
+        #expect(asymmetric.bounds(for: .exit) == (230, 310))
+
+        // Named range edge resolved against maxScroll does not double-add maxScroll.
+        let lengths = CSSLength(fontSize: 16, viewport: .zero)
+        #expect(
+            AnimationRangeEdge.named(.cover, offset: .percentage(1))
+                .resolve(maxScroll: 100, lengths: lengths, isEnd: true) == 100
+        )
+    }
+
+    @Test func motionPathAndStrokeDashoffsetInterpolateContinuouslyWithDiscreteFallbacks() {
+        // offset-distance: lengths, percentages, and negative values.
+        #expect(CSSInterpolation.kind(for: "offset-distance") == .continuous)
+        #expect(
+            CSSInterpolation.interpolate(property: "offset-distance", from: "0%", to: "100%", progress: 0.5)
+                == "50%"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-distance",
+                from: "-20px",
+                to: "60px",
+                progress: 0.25
+            )
+                == "0px"
+        )
+        #expect(CSSInterpolation.initialValue(for: "offset-distance") == "0px")
+
+        // offset-rotate: matching auto/reverse or fixed angles interpolate; mismatched forms fall back discretely.
+        #expect(CSSInterpolation.kind(for: "offset-rotate") == .continuous)
+        #expect(
+            CSSInterpolation.canSmoothlyInterpolate(
+                property: "offset-rotate",
+                from: "auto",
+                to: "reverse"
+            )
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-rotate",
+                from: "auto",
+                to: "reverse",
+                progress: 0.5
+            )
+                == "auto 90deg"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-rotate",
+                from: "auto 30deg",
+                to: "reverse 30deg",
+                progress: 0.5
+            ) == "auto 120deg"
+        )
+        #expect(
+            CSSInterpolation.interpolate(property: "offset-rotate", from: "0deg", to: "180deg", progress: 0.5)
+                == "90deg"
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(property: "offset-rotate", from: "auto", to: "90deg")
+        )
+        #expect(
+            CSSInterpolation.interpolate(property: "offset-rotate", from: "auto", to: "90deg", progress: 0.25)
+                == "auto"
+        )
+        #expect(
+            CSSInterpolation.interpolate(property: "offset-rotate", from: "auto", to: "90deg", progress: 0.75)
+                == "90deg"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "offset-rotate", "reverse", "auto 180deg"))
+
+        // offset-anchor & offset-position: position pairs interpolate; auto/normal fall back discretely.
+        #expect(CSSInterpolation.kind(for: "offset-anchor") == .continuous)
+        #expect(CSSInterpolation.kind(for: "offset-position") == .continuous)
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-anchor",
+                from: "left top",
+                to: "right bottom",
+                progress: 0.5
+            ) == "50% 50%"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-position",
+                from: "10px 20%",
+                to: "50px 60%",
+                progress: 0.5
+            ) == "30px 40%"
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(property: "offset-anchor", from: "auto", to: "50% 50%")
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "offset-position",
+                from: "normal",
+                to: "50% 50%"
+            )
+        )
+
+        // stroke-dashoffset: supports unitless numbers, lengths, and percentages.
+        #expect(CSSInterpolation.kind(for: "stroke-dashoffset") == .continuous)
+        #expect(
+            CSSInterpolation.interpolate(property: "stroke-dashoffset", from: "10", to: "30", progress: 0.5)
+                == "20px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dashoffset",
+                from: "10",
+                to: "30px",
+                progress: 0.25
+            )
+                == "15px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dashoffset",
+                from: "0%",
+                to: "100%",
+                progress: 0.5
+            ) == "50%"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "stroke-dashoffset", "12", "12px"))
+    }
+
+    @Test("stroke-dasharray, border-spacing, text-emphasis-color, and SVG geometry properties interpolate")
+    func strokeDasharrayBorderSpacingTextEmphasisAndSVGGeometry() {
+        // stroke-dasharray: repeatable-list LCM interpolation; `none` and empty fall back discretely.
+        #expect(CSSInterpolation.kind(for: "stroke-dasharray") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "stroke-dasharray") == "none")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dasharray",
+                from: "10 20",
+                to: "30px, 60px",
+                progress: 0.5
+            ) == "20px, 40px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dasharray",
+                from: "0 5",
+                to: "15 20 25",
+                progress: 0.2
+            ) == "3px, 8px, 5px, 7px, 4px, 9px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dasharray",
+                from: "0%",
+                to: "100% 50%",
+                progress: 0.5
+            ) == "50%, 25%"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dasharray",
+                from: "10px",
+                to: "20px",
+                progress: -2.0
+            ) == "0px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "stroke-dasharray",
+                underlying: "10px",
+                effect: "5px 15px",
+                operation: .add
+            ) == "15px, 25px"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "stroke-dasharray", "10 20", "10px, 20px"))
+        #expect(CSSInterpolation.valuesEqual(property: "stroke-dasharray", "10", "10px, 10px"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "stroke-dasharray",
+                from: "none",
+                to: "10px 20px"
+            )
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dasharray",
+                from: "none",
+                to: "10px 20px",
+                progress: 0.25
+            ) == "none"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "stroke-dasharray",
+                from: "none",
+                to: "10px 20px",
+                progress: 0.75
+            ) == "10px 20px"
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(property: "stroke-dasharray", from: "", to: "10px")
+        )
+
+        // border-spacing: 1-or-2 non-negative lengths (percentages rejected).
+        #expect(CSSInterpolation.kind(for: "border-spacing") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "border-spacing") == "0px")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-spacing",
+                from: "4px",
+                to: "12px 20px",
+                progress: 0.5
+            ) == "8px 12px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-spacing",
+                from: "4px 4px",
+                to: "12px",
+                progress: 0.5
+            ) == "8px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "border-spacing",
+                underlying: "4px 6px",
+                effect: "2px",
+                operation: .add
+            ) == "6px 8px"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "border-spacing", "10px", "10px 10px"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(property: "border-spacing", from: "10%", to: "20%")
+        )
+
+        // text-emphasis-color: continuous color interpolation with initial `currentcolor`.
+        #expect(CSSInterpolation.kind(for: "text-emphasis-color") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "text-emphasis-color") == "currentcolor")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "text-emphasis-color",
+                from: "rgb(0, 0, 0)",
+                to: "rgb(200, 100, 50)",
+                progress: 0.5
+            ) == "rgb(100, 50, 25)"
+        )
+
+        // SVG geometry properties: cx/cy/x/y signed <length-percentage>; r/rx/ry non-negative (`auto` discrete).
+        for signedProp in ["cx", "cy", "x", "y"] {
+            #expect(CSSInterpolation.kind(for: signedProp) == .continuous)
+            #expect(CSSInterpolation.initialValue(for: signedProp) == "0px")
+            #expect(
+                CSSInterpolation.interpolate(property: signedProp, from: "-10px", to: "30px", progress: 0.5)
+                    == "10px"
+            )
+            #expect(
+                CSSInterpolation.interpolate(property: signedProp, from: "0%", to: "50%", progress: 0.5)
+                    == "25%"
+            )
+            #expect(CSSInterpolation.valuesEqual(property: signedProp, "12", "12px"))
+        }
+        for radiusProp in ["r", "rx", "ry"] {
+            #expect(CSSInterpolation.kind(for: radiusProp) == .continuous)
+            #expect(
+                CSSInterpolation.interpolate(property: radiusProp, from: "10px", to: "50px", progress: 0.25)
+                    == "20px"
+            )
+            #expect(
+                CSSInterpolation.interpolate(property: radiusProp, from: "10px", to: "20px", progress: -2.0)
+                    == "0px"
+            )
+        }
+        #expect(CSSInterpolation.initialValue(for: "r") == "0px")
+        #expect(CSSInterpolation.initialValue(for: "rx") == "auto")
+        #expect(CSSInterpolation.initialValue(for: "ry") == "auto")
+        #expect(!CSSInterpolation.canSmoothlyInterpolate(property: "rx", from: "auto", to: "10px"))
+        #expect(
+            CSSInterpolation.interpolate(property: "rx", from: "auto", to: "10px", progress: 0.25) == "auto"
+        )
+        #expect(
+            CSSInterpolation.interpolate(property: "rx", from: "auto", to: "10px", progress: 0.75) == "10px"
+        )
+    }
+
+    @Test("interpolates offset-path, object-view-box, overflow-clip-margin, and border-image properties")
+    func offsetPathViewBoxClipMarginAndBorderImageInterpolation() {
+        // 1. offset-path: ray() + basic shapes / path() / shape().
+        #expect(CSSInterpolation.kind(for: "offset-path") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "offset-path") == "none")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-path",
+                from: "ray(0deg)",
+                to: "ray(90deg)",
+                progress: 0.5
+            ) == "ray(45deg)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-path",
+                from: "ray(0deg farthest-side contain at 0% 20%)",
+                to: "ray(180deg farthest-side contain at 100% 80%)",
+                progress: 0.5
+            ) == "ray(90deg farthest-side contain at 50% 50%)"
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "offset-path",
+                "ray(90deg closest-side)",
+                "ray(0.25turn)"
+            )
+        )
+        // Mismatched ray() size, contain, or position presence falls back to discrete.
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "offset-path",
+                from: "ray(0deg closest-side)",
+                to: "ray(90deg farthest-side)"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "offset-path",
+                from: "ray(0deg contain)",
+                to: "ray(90deg)"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "offset-path",
+                from: "ray(0deg)",
+                to: "ray(90deg at 50% 50%)"
+            )
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-path",
+                from: "circle(20px at 0% 50%)",
+                to: "circle(60px at 100% 50%)",
+                progress: 0.5
+            ) == "circle(40px at 50% 50%)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-path",
+                from: #"path("M 0 0 L 100 0")"#,
+                to: #"path("M 0 0 L 200 100")"#,
+                progress: 0.5
+            ) == #"path("M 0 0 L 150 50")"#
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "offset-path",
+                from: "shape(from 0px 0px, line to 100px 0px)",
+                to: "shape(from 0px 0px, line to 200px 100px)",
+                progress: 0.5
+            ) == "shape(from 0px 0px, line to 150px 50px)"
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "offset-path",
+                from: "none",
+                to: "ray(90deg)"
+            )
+        )
+
+        // 2. object-view-box: inset() / rect() / xywh() without round.
+        #expect(CSSInterpolation.kind(for: "object-view-box") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "object-view-box") == "none")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "object-view-box",
+                from: "inset(10px 20px)",
+                to: "inset(30px 60px)",
+                progress: 0.5
+            ) == "inset(20px 40px)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "object-view-box",
+                from: "xywh(10px 20px 60px 40px)",
+                to: "xywh(30px 40px 80px 60px)",
+                progress: 0.5
+            ) == "inset(30px calc(100% - 90px) calc(100% - 80px) 20px)"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "object-view-box",
+                from: "rect(0px 100px 100px 0px)",
+                to: "inset(20px 20px 20px 20px)",
+                progress: 0.5
+            ) == "inset(10px calc(50% - 40px) calc(50% - 40px) 10px)"
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "object-view-box",
+                "inset(10px)",
+                "inset(10px 10px 10px 10px)"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "object-view-box",
+                from: "none",
+                to: "inset(10px)"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "object-view-box",
+                from: "inset(10px round 5px)",
+                to: "inset(20px round 10px)"
+            )
+        )
+
+        // 3. overflow-clip-margin: matching <visual-box> + non-negative <length>.
+        #expect(CSSInterpolation.kind(for: "overflow-clip-margin") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "overflow-clip-margin") == "0px")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "overflow-clip-margin",
+                from: "10px",
+                to: "padding-box 30px",
+                progress: 0.5
+            ) == "20px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "overflow-clip-margin",
+                from: "content-box 10px",
+                to: "content-box 50px",
+                progress: 0.25
+            ) == "content-box 20px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "overflow-clip-margin",
+                from: "border-box 10px",
+                to: "border-box 20px",
+                progress: -2.0
+            ) == "border-box 0px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "overflow-clip-margin",
+                underlying: "content-box 10px",
+                effect: "content-box 5px",
+                operation: .add
+            ) == "content-box 15px"
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "overflow-clip-margin",
+                "0px",
+                "padding-box"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "overflow-clip-margin",
+                from: "content-box 10px",
+                to: "border-box 20px"
+            )
+        )
+
+        // 4. border-image-slice: 4-side <number> | <percentage> with matching fill.
+        #expect(CSSInterpolation.kind(for: "border-image-slice") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "border-image-slice") == "100%")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-image-slice",
+                from: "10 20",
+                to: "30 60 50 100",
+                progress: 0.5
+            ) == "20 40 30 60"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-image-slice",
+                from: "10% fill",
+                to: "50% fill",
+                progress: 0.5
+            ) == "30% fill"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "border-image-slice",
+                underlying: "10 20",
+                effect: "5",
+                operation: .add
+            ) == "15 25"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "border-image-slice", "20", "20 20 20 20"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "border-image-slice",
+                from: "10 fill",
+                to: "20"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "border-image-slice",
+                from: "10",
+                to: "20%"
+            )
+        )
+
+        // 5. border-image-width: 4-side <length-percentage> | <number> | auto.
+        #expect(CSSInterpolation.kind(for: "border-image-width") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "border-image-width") == "1")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-image-width",
+                from: "10px auto 2 20%",
+                to: "30px auto 4 40px",
+                progress: 0.5
+            ) == "20px auto 3 calc(10% + 20px)"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "border-image-width",
+                underlying: "1 auto",
+                effect: "2 auto",
+                operation: .add
+            ) == "3 auto"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "border-image-width", "1", "1 1 1 1"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "border-image-width",
+                from: "auto",
+                to: "10px"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "border-image-width",
+                from: "1",
+                to: "10px"
+            )
+        )
+
+        // 6. border-image-outset: 4-side <length> | <number>.
+        #expect(CSSInterpolation.kind(for: "border-image-outset") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "border-image-outset") == "0")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-image-outset",
+                from: "0 10px",
+                to: "2 30px",
+                progress: 0.5
+            ) == "1 20px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "border-image-outset",
+                from: "10px",
+                to: "20px",
+                progress: -2.0
+            ) == "0px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "border-image-outset",
+                underlying: "1 4px",
+                effect: "2 6px",
+                operation: .add
+            ) == "3 10px"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "border-image-outset", "0", "0 0 0 0"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "border-image-outset",
+                from: "1",
+                to: "10px"
+            )
+        )
+    }
+
+    @Test(
+        "Interpolation supports aspect-ratio, zoom, -webkit-text-stroke-width, font-size-adjust, and background-image"
+    )
+    func aspectRatioZoomStrokeWidthFontSizeAdjustAndBackgroundImage() {
+        let context = CSSInterpolationContext(fontSize: 16, rootFontSize: 16)
+
+        // 1. aspect-ratio: log-ratio interpolation for matching <ratio> / auto <ratio>.
+        #expect(CSSInterpolation.kind(for: "aspect-ratio") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "aspect-ratio") == "auto")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "aspect-ratio",
+                from: "1 / 1",
+                to: "4 / 1",
+                progress: 0.5
+            ) == "2 / 1"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "aspect-ratio",
+                from: "1 / 2",
+                to: "2 / 1",
+                progress: 0.5
+            ) == "1 / 1"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "aspect-ratio",
+                from: "auto 1 / 1",
+                to: "4 / 1 auto",
+                progress: 0.5
+            ) == "auto 2 / 1"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "aspect-ratio",
+                underlying: "2 / 1",
+                effect: "3 / 1",
+                operation: .add
+            ) == "6 / 1"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "aspect-ratio", "16 / 9", "32 / 18"))
+        #expect(CSSInterpolation.valuesEqual(property: "aspect-ratio", "auto 2 / 1", "2 auto"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "aspect-ratio",
+                from: "auto",
+                to: "16 / 9"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "aspect-ratio",
+                from: "auto 16 / 9",
+                to: "16 / 9"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "aspect-ratio",
+                from: "0 / 1",
+                to: "2 / 1"
+            )
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "aspect-ratio",
+                from: "auto",
+                to: "2 / 1",
+                progress: 0.25
+            ) == "auto"
+        )
+
+        // 2. zoom: non-negative number or percentage.
+        #expect(CSSInterpolation.kind(for: "zoom") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "zoom") == "1")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "zoom",
+                from: "100%",
+                to: "2",
+                progress: 0.5
+            ) == "1.5"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "zoom",
+                from: "1",
+                to: "2",
+                progress: -2.0
+            ) == "0"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "zoom",
+                underlying: "120%",
+                effect: "0.3",
+                operation: .add
+            ) == "1.5"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "zoom", "150%", "1.5"))
+        #expect(!CSSInterpolation.canSmoothlyInterpolate(property: "zoom", from: "-1", to: "2"))
+
+        // 3. -webkit-text-stroke-width: <line-width>.
+        #expect(CSSInterpolation.kind(for: "-webkit-text-stroke-width") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "-webkit-text-stroke-width") == "0px")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "-webkit-text-stroke-width",
+                from: "thin",
+                to: "thick",
+                progress: 0.5,
+                context: context
+            ) == "3px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "-webkit-text-stroke-width",
+                from: "0px",
+                to: "1em",
+                progress: 0.25,
+                context: context
+            ) == "4px"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "-webkit-text-stroke-width",
+                from: "2px",
+                to: "6px",
+                progress: -1.0,
+                context: context
+            ) == "0px"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "-webkit-text-stroke-width",
+                underlying: "thin",
+                effect: "2px",
+                operation: .add,
+                context: context
+            ) == "3px"
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "-webkit-text-stroke-width",
+                "medium",
+                "3px",
+                context: context
+            )
+        )
+
+        // 4. font-size-adjust: matching metric basis + non-negative number.
+        #expect(CSSInterpolation.kind(for: "font-size-adjust") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "font-size-adjust") == "none")
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "font-size-adjust",
+                from: "0.4",
+                to: "ex-height 0.8",
+                progress: 0.5
+            ) == "0.6"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "font-size-adjust",
+                from: "cap-height 0.5",
+                to: "cap-height 0.9",
+                progress: 0.25
+            ) == "cap-height 0.6"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "font-size-adjust",
+                from: "0.2",
+                to: "0.6",
+                progress: -1.0
+            ) == "0"
+        )
+        #expect(
+            CSSInterpolation.composite(
+                property: "font-size-adjust",
+                underlying: "ch-width 0.3",
+                effect: "ch-width 0.2",
+                operation: .add
+            ) == "ch-width 0.5"
+        )
+        #expect(CSSInterpolation.valuesEqual(property: "font-size-adjust", "0.5", "ex-height 0.5"))
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "font-size-adjust",
+                from: "cap-height 0.5",
+                to: "ex-height 0.8"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "font-size-adjust",
+                from: "none",
+                to: "0.5"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "font-size-adjust",
+                from: "from-font",
+                to: "0.5"
+            )
+        )
+
+        // 5. background-image: per-layer cross-fade() when neither layer is none.
+        #expect(CSSInterpolation.kind(for: "background-image") == .continuous)
+        #expect(CSSInterpolation.initialValue(for: "background-image") == "none")
+        let faded = CSSInterpolation.interpolate(
+            property: "background-image",
+            from: "url(a.png)",
+            to: "url(b.png)",
+            progress: 0.25
+        )
+        #expect(faded == "cross-fade(75% url(\"a.png\"), 25% url(\"b.png\"))")
+        #expect(CSSCrossFade.parse(faded) != nil)
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-image",
+                from: "url(a.png)",
+                to: "url(b.png)",
+                progress: 0
+            ) == "url(\"a.png\")"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-image",
+                from: "url(a.png)",
+                to: "url(b.png)",
+                progress: 1
+            ) == "url(\"b.png\")"
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-image",
+                from: "linear-gradient(red, blue), url(a.png)",
+                to: "linear-gradient(green, yellow)",
+                progress: 0.5
+            )
+                == "cross-fade(50% linear-gradient(red, blue), 50% linear-gradient(green, yellow)), cross-fade(50% url(\"a.png\"), 50% linear-gradient(green, yellow))"
+        )
+        #expect(
+            CSSInterpolation.valuesEqual(
+                property: "background-image",
+                "url(a.png)",
+                "url(\"a.png\"), url(\"a.png\")"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "background-image",
+                from: "none",
+                to: "url(a.png)"
+            )
+        )
+        #expect(
+            !CSSInterpolation.canSmoothlyInterpolate(
+                property: "background-image",
+                from: "url(a.png), none",
+                to: "url(b.png), url(c.png)"
+            )
+        )
+        #expect(
+            CSSInterpolation.interpolate(
+                property: "background-image",
+                from: "none",
+                to: "url(a.png)",
+                progress: 0.75
+            ) == "url(a.png)"
+        )
     }
 }

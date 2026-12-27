@@ -102,9 +102,14 @@ struct SVGInterfaceTests {
               <line x1="10" y1="50" x2="50" y2="50" stroke-width="6"/>
               <line id="cap" x1="10" y1="50" x2="50" y2="50" stroke-width="6" stroke-linecap="square"/>
               <circle cx="50%" cy="50%" r="10%"/>
+              <path id="dashed" d="M10 80H50" stroke-width="6" stroke-dasharray="5" stroke-dashoffset="-5"/>
+              <rect id="styled" style="x: 60px; y: 70px; width: 10px; height: 10px" width="1" height="1"/>
             </svg>
             """,
             """
+            same("dashes", [12, 17, 22].map(x => find("#dashed").isPointInStroke({ x, y: 80 })), "false,true,false");
+            const styled = find("#styled");
+            same("styled", [styled.isPointInFill({ x: 65, y: 75 }), styled.getTotalLength()], "true,40");
             const ring = find("#ring"), solid = find("#solid"), line = find("line"), circle = find("circle");
             const point = find("svg").createSVGPoint();
             point.x = 5; point.y = 5;
@@ -157,6 +162,8 @@ struct SVGInterfaceTests {
             """
             <svg width="300" height="200">
               <text id="plain" x="10" y="20" font-size="10">a <tspan>bc</tspan></text>
+              <text y="20" font-size="10"><tspan id="raised" baseline-shift="4">a</tspan>
+                <tspan id="lowered" baseline-shift="-50%">a</tspan></text>
               <text id="spaced" x="10" y="20" font-size="10" letter-spacing="5">a bc</text>
               <text id="placed" x="10 50" y="20" dy="0 4" rotate="0 90" font-size="10">abc</text>
               <text id="middle" x="100" y="20" text-anchor="middle" font-size="10">abc</text>
@@ -179,6 +186,8 @@ struct SVGInterfaceTests {
             near("child index", xy(tspan.getStartPositionOfChar(0)), xy(plain.getStartPositionOfChar(2)));
             const extent = plain.getExtentOfChar(0);
             near("extent", [extent.x, extent.width], [10, plain.getSubStringLength(0, 1)]);
+            const [raised, lowered] = [find("#raised"), find("#lowered")].map(node => node.getStartPositionOfChar(0).y);
+            near("baseline shift", [raised, lowered], [16, 25]);
             check("extent spans the baseline", extent.y < 20 && extent.y + extent.height > 20);
             same("hit", [plain.getCharNumAtPosition({ x: 10 + length - 1, y: 18 }),
               tspan.getCharNumAtPosition({ x: 10 + length - 1, y: 18 }),
@@ -208,6 +217,45 @@ struct SVGInterfaceTests {
             throws("detached position", "InvalidStateError", () => detached.getStartPositionOfChar(0));
             plain.selectSubString(1, 2);
             same("selection", getSelection().toString(), " b");
+            """
+        )
+        #expect(result == "passed")
+    }
+
+    @Test func paintPropertiesParseAndSerialize() async throws {
+        let result = try await failures(
+            """
+            <svg><rect id="a" stroke-width="2" stroke-dasharray="1 2,3" stroke-dashoffset="-4"
+              paint-order="stroke" fill="url(#g) red" stroke="url(#g)" vector-effect="non-scaling-stroke"/>
+              <circle r="calc(2px + 4px)" stroke-width="-1"/></svg>
+            """,
+            """
+            const style = getComputedStyle(find("#a"));
+            same("dashes", style.strokeDasharray, "1px, 2px, 3px");
+            same("lengths", [style.strokeDashoffset, style.strokeWidth], "-4px,2px");
+            same("order", [style.paintOrder, style.vectorEffect], "stroke,non-scaling-stroke");
+            same("fill", style.fill, 'url("#g") rgb(255, 0, 0)');
+            const circle = getComputedStyle(find("circle"));
+            same("circle", [circle.r, circle.strokeWidth, circle.strokeDasharray, circle.paintOrder], "6px,1px,none,normal");
+            const supports = list => list.map(text => CSS.supports(text));
+            same("valid", supports(["r: 5", "stroke-width: 2", "stroke-dasharray: 1 2%", "rx: auto",
+              "fill: url(#a) none", "paint-order: markers"]), Array(6).fill(true));
+            same("invalid", supports(["stroke-width: -1", "stroke-dasharray: 1,,2", "r: -5px", "fill: none none",
+              "paint-order: stroke stroke", "vector-effect: other"]), Array(6).fill(false));
+            """
+        )
+        #expect(result == "passed")
+    }
+
+    @Test func referencesToTheURLOfTheDocumentFindItsElements() async throws {
+        let result = try await failures(
+            """
+            <svg><rect id="r" width="30" height="10"/><use href="#r"/><use href="/#r"/>
+              <use href="https://example.com/#r"/><use href="/other#r"/><use href="/"/></svg>
+            """,
+            """
+            const widths = [...document.querySelectorAll("use")].map(use => use.getBBox().width);
+            same("widths", widths, "30,30,30,0,0");
             """
         )
         #expect(result == "passed")
@@ -386,6 +434,67 @@ struct SVGInterfaceTests {
             group.systemLanguage.appendItem("en");
             group.systemLanguage.insertItemBefore("no", 0);
             same("strings", [group.getAttribute("systemLanguage"), group.systemLanguage[1]], "no,en,en");
+            """
+        )
+        #expect(result == "passed")
+    }
+
+    @Test func clientRectsAndPointerHitTestingWorkForInlineSVGElements() async throws {
+        let result = try await failures(
+            """
+            <style>
+              body { margin: 0; }
+              #cssMoved { transform: translate(15px, 5px); }
+            </style>
+            <svg id="s" width="100" height="100" viewBox="0 0 50 50" style="margin-left: 20px; margin-top: 10px;">
+              <defs>
+                <rect id="defRect" x="0" y="0" width="10" height="10"/>
+                <symbol id="sym" viewBox="0 0 10 10">
+                  <rect width="10" height="10" fill="teal"/>
+                </symbol>
+              </defs>
+              <rect id="plain" x="5" y="5" width="10" height="10" fill="red"/>
+              <g id="grp" transform="translate(10, 0)">
+                <circle id="circ" cx="20" cy="10" r="5" fill="blue"/>
+              </g>
+              <rect id="cssMoved" x="0" y="20" width="10" height="10" fill="green"/>
+              <rect id="ghost" x="5" y="5" width="10" height="10" fill="purple" pointer-events="none"/>
+              <rect id="hidden" x="0" y="0" width="10" height="10" style="display: none;"/>
+              <use id="used" href="#defRect" x="30" y="30" fill="orange"/>
+              <use id="usedSym" href="#sym" x="35" y="0" width="10" height="10"/>
+            </svg>
+            """,
+            """
+            const box = sel => {
+              const r = find(sel).getBoundingClientRect();
+              return [r.x, r.y, r.width, r.height];
+            };
+            // viewBox 0 0 50 50 in 100x100 scales by 2, offset by (20, 10).
+            near("plain", box("#plain"), [30, 20, 20, 20]);
+            same("plain clientRects length", find("#plain").getClientRects().length, 1);
+            // circle at (20,10) r=5 inside translate(10,0) -> (25..35, 5..15) * 2 + (20,10) = (70, 20, 20, 20).
+            near("circle", box("#circ"), [70, 20, 20, 20]);
+            near("group", box("#grp"), [70, 20, 20, 20]);
+            // cssMoved: (0,20,10,10) + translate(15,5) -> (15,25,10,10) * 2 + (20,10) = (50, 60, 20, 20).
+            near("cssMoved", box("#cssMoved"), [50, 60, 20, 20]);
+            // <use> referencing #defRect at (30,30) -> (30,30,10,10) * 2 + (20,10) = (80, 70, 20, 20).
+            near("use", box("#used"), [80, 70, 20, 20]);
+            // Unrendered <defs> child and display: none return empty rects.
+            same("defRect count", find("#defRect").getClientRects().length, 0);
+            near("defRect", box("#defRect"), [0, 0, 0, 0]);
+            same("hidden count", find("#hidden").getClientRects().length, 0);
+            near("hidden", box("#hidden"), [0, 0, 0, 0]);
+
+            // Hit-testing skips #ghost (pointer-events: none) and hits #plain underneath.
+            same("hit plain", document.elementFromPoint(40, 30)?.id, "plain");
+            const stack = document.elementsFromPoint(40, 30).map(e => e.id);
+            check("stack has plain", stack.includes("plain"));
+            check("stack skips ghost", !stack.includes("ghost"));
+            check("stack has svg", stack.includes("s"));
+            same("hit circle", document.elementFromPoint(80, 30)?.id, "circ");
+            same("hit cssMoved", document.elementFromPoint(60, 70)?.id, "cssMoved");
+            same("hit use", document.elementFromPoint(90, 80)?.id, "used");
+            same("hit symbol use", document.elementFromPoint(100, 20)?.id, "usedSym");
             """
         )
         #expect(result == "passed")

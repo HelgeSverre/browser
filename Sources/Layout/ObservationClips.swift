@@ -7,6 +7,7 @@ package struct ObservationClips {
         let parent: ObjectIdentifier?
         let position: Box.Positioning
         let establishesFixed: Bool
+        let escapesTableClip: Bool
     }
 
     private struct Clip {
@@ -26,7 +27,8 @@ package struct ObservationClips {
         entries[id] = Entry(
             parent: parent,
             position: box.positioning,
-            establishesFixed: box.establishesFixedContainingBlock
+            establishesFixed: box.establishesFixedContainingBlock,
+            escapesTableClip: box.escapesTableClip
         )
         if let path { paths[id] = path }
     }
@@ -55,6 +57,7 @@ package struct ObservationClips {
         var bounds = CGRect.infinite
         var position = entry.position
         while let id = entry.parent, let parent = entries[id] {
+            let escapes = entry.escapesTableClip
             entry = parent
             // Positioned descendants can bypass intervening overflow, but a
             // clip-path still applies to the entire painted subtree.
@@ -66,7 +69,7 @@ package struct ObservationClips {
                 bounds = bounds.intersection(path.offsetBy(dx: 0, dy: offsetY))
             }
             if bypass { continue }
-            if let clip = overflow[id] {
+            if !escapes, let clip = overflow[id] {
                 let rect = clip.bounds.offsetBy(dx: 0, dy: offsetY)
                 bounds = bounds.intersection(clip.scrollable ? scrollPort(rect) : rect)
             }

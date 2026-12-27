@@ -355,7 +355,11 @@ final class SVGValues {
     }
 
     func path(of node: Node) -> CGPath? {
-        SVGImage.measurablePath(for: node, lengths: lengths(of: node))
+        // Style sheets set the geometry of basic shapes, so their outline needs a layout.
+        if node.tag != "path", let geometry = geometry(of: node), let path = geometry.svgPath(of: node) {
+            return path
+        }
+        return SVGImage.measurablePath(for: node, lengths: lengths(of: node))
     }
 
     func measure(of node: Node) -> SVGPathMeasure? {

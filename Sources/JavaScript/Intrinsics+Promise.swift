@@ -11,12 +11,10 @@ package enum JSPromiseRejectionEvent {
 /// A weak identity lets the promise die even if the host still needs to
 /// report its rejection. The payload is chosen by the host.
 package struct JSPendingRejections<Payload> {
-    private struct Candidate {
-        weak var promise: JSObject?
-        let payload: Payload
-    }
-
-    private var candidates: [Candidate] = []
+    /// The promises, each with its payload at the same place of the other list. Finding one in a list of
+    /// its own needs no type at run time that depends on `Payload`.
+    private var candidates = JSRejectedPromises()
+    private var payloads: [Payload] = []
     private let limit: Int
     package private(set) var overflowed = false
 
@@ -25,23 +23,49 @@ package struct JSPendingRejections<Payload> {
     package mutating func track(_ event: JSPromiseRejectionEvent, snapshot: (JSValue) -> Payload) {
         switch event {
         case .rejected(let promise, let reason):
-            guard candidates.count < limit else {
+            guard payloads.count < limit else {
                 overflowed = true
                 return
             }
-            candidates.append(Candidate(promise: promise, payload: snapshot(reason)))
+            candidates.append(promise)
+            payloads.append(snapshot(reason))
         case .handled(let promise):
-            candidates.removeAll { $0.promise === promise }
+            if let index = candidates.remove(promise) { payloads.remove(at: index) }
         }
     }
 
     package mutating func drain() -> [Payload] {
         defer {
-            candidates.removeAll(keepingCapacity: true)
+            candidates.removeAll()
+            payloads.removeAll(keepingCapacity: true)
             overflowed = false
         }
-        return candidates.map(\.payload)
+        return payloads
     }
+}
+
+/// A promise is rejected once, so it is here at most once.
+private struct JSRejectedPromises {
+    private struct Entry { weak var promise: JSObject? }
+
+    private var entries: [Entry] = []
+
+    mutating func append(_ promise: JSObject) { entries.append(Entry(promise: promise)) }
+
+    /// Removes a promise and returns the place that it had. Most promises are handled right after they
+    /// have been rejected, so the search starts with the last one.
+    mutating func remove(_ promise: JSObject) -> Int? {
+        var index = entries.count
+        while index > 0 {
+            index -= 1
+            guard entries[index].promise === promise else { continue }
+            entries.remove(at: index)
+            return index
+        }
+        return nil
+    }
+
+    mutating func removeAll() { entries.removeAll(keepingCapacity: true) }
 }
 
 /// The internal slots and reactions retained by a Promise object.
@@ -76,6 +100,40 @@ final class JSPromiseCapability {
     }
 }
 
+/// What a promise does when it settles, apart from settling the promise of a capability.
+enum JSReactionHandler {
+    /// The result passes on to the capability.
+    case none
+    case function(JSValue)
+    /// An async function goes on. One reaction serves both ways to settle.
+    case resume(JSCoroutine)
+    /// The value of a synchronous iterator becomes that of an asynchronous one, with one reaction too.
+    case unwrap(JSUnwrappedStep)
+
+    /// The handler that a script gives to `then`, which can be any value.
+    init(_ value: JSValue) { self = JSInterpreter.isCallable(value) ? .function(value) : .none }
+}
+
+/// A result of a synchronous iterator whose value has to settle.
+final class JSUnwrappedStep: JSReferenceHolder {
+    /// The promise for the result.
+    let promise: JSObject
+    let isDone: Bool
+    /// The iterator to close if the value rejects.
+    let iterator: JSIteratorRecord?
+
+    init(promise: JSObject, isDone: Bool, iterator: JSIteratorRecord?) {
+        self.promise = promise
+        self.isDone = isDone
+        self.iterator = iterator
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(promise)
+        graph.visit(record: iterator)
+    }
+}
+
 final class JSPromiseReaction {
     enum Kind {
         case fulfill
@@ -83,13 +141,21 @@ final class JSPromiseReaction {
     }
 
     let kind: Kind
-    let handler: JSValue?
+    let handler: JSReactionHandler
     let capability: JSPromiseCapability?
+    /// HTML's HostMakeJobCallback keeps the active script for a built-in handler such as `eval`.
+    let referrer: JSDynamicImportReferrer?
 
-    init(kind: Kind, handler: JSValue?, capability: JSPromiseCapability?) {
+    init(
+        kind: Kind,
+        handler: JSReactionHandler,
+        capability: JSPromiseCapability?,
+        referrer: JSDynamicImportReferrer?
+    ) {
         self.kind = kind
         self.handler = handler
         self.capability = capability
+        self.referrer = referrer
     }
 }
 
@@ -189,7 +255,11 @@ enum JSJob {
     case callback(JSObject, JSValue, [JSValue])
     case hostMicrotask(() throws -> Void)
     case promiseReaction(JSPromiseReaction, JSValue)
-    case promiseResolveThenable(JSObject, JSObject, JSObject)
+    /// An async function goes on behind an `await`, or throws the value there.
+    case resume(JSCoroutine, JSIteratorOperation, JSValue)
+    /// The value of a synchronous iterator has settled, or has rejected with the value.
+    case unwrap(JSUnwrappedStep, JSIteratorOperation, JSValue)
+    case promiseResolveThenable(JSObject, JSObject, JSObject, JSDynamicImportReferrer?)
 }
 
 extension JSInterpreter {
@@ -201,7 +271,18 @@ extension JSInterpreter {
             try operation()
         case .promiseReaction(let reaction, let argument):
             try runPromiseReaction(reaction, argument: argument)
-        case .promiseResolveThenable(let promise, let thenable, let then):
+        case .resume(let coroutine, let operation, let value):
+            try settle(coroutine, operation, value)
+        case .unwrap(let step, let operation, let value):
+            if operation == .throw {
+                if let iterator = step.iterator { try iteratorClose(iterator, afterThrow: true) }
+                try rejectPromise(step.promise, reason: value)
+            } else {
+                try resolvePromise(step.promise, with: iteratorResult(value, done: step.isDone))
+            }
+        case .promiseResolveThenable(let promise, let thenable, let then, let referrer):
+            let saved = beginCode(strict: strict, referrer: referrer)
+            defer { endCode(saved) }
             try runPromiseResolveThenableJob(promise, thenable: thenable, then: then)
         }
     }
@@ -238,8 +319,8 @@ extension JSInterpreter {
             guard functions.resolve == nil, functions.reject == nil else {
                 throw JSError.type("Promise capability executor called more than once")
             }
-            guard case .object(let resolved) = arguments.at(0), resolved.callable != nil,
-                case .object(let rejected) = arguments.at(1), rejected.callable != nil
+            guard case .object(let resolved) = arguments.at(0), resolved.isCallable,
+                case .object(let rejected) = arguments.at(1), rejected.isCallable
             else {
                 throw JSError.type("Promise capability executor requires callable resolving functions")
             }
@@ -294,7 +375,7 @@ extension JSInterpreter {
             try rejectPromise(promise, reason: reason)
             return
         }
-        guard case .object(let callable) = then, callable.callable != nil else {
+        guard case .object(let callable) = then, callable.isCallable else {
             try fulfillPromise(promise, value: resolution)
             return
         }
@@ -319,7 +400,13 @@ extension JSInterpreter {
         if state == .rejected && !slots.isHandled {
             promiseRejectionTracker?(.rejected(promise, reason: result))
         }
-        for reaction in reactions { try enqueuePromiseReaction(reaction, argument: result) }
+        for reaction in reactions {
+            switch reaction.handler {
+            case .resume, .unwrap:
+                try enqueue(reaction.handler, state == .fulfilled ? .next : .throw, result)
+            default: try enqueuePromiseReaction(reaction, argument: result)
+            }
+        }
     }
 
     func performPromiseThen(_ promise: JSObject, onFulfilled: JSValue, onRejected: JSValue) throws -> JSObject
@@ -345,15 +432,18 @@ extension JSInterpreter {
         if slots.state == .pending, slots.fulfillReactions.count >= limits.maximumQueuedJobs {
             throw JSError.budgetExceeded("maximumQueuedJobs reached")
         }
+        let referrer = activeReferrer
         let fulfillReaction = JSPromiseReaction(
             kind: .fulfill,
-            handler: JSInterpreter.isCallable(onFulfilled) ? onFulfilled : nil,
-            capability: capability
+            handler: JSReactionHandler(onFulfilled),
+            capability: capability,
+            referrer: referrer
         )
         let rejectReaction = JSPromiseReaction(
             kind: .reject,
-            handler: JSInterpreter.isCallable(onRejected) ? onRejected : nil,
-            capability: capability
+            handler: JSReactionHandler(onRejected),
+            capability: capability,
+            referrer: referrer
         )
         switch slots.state {
         case .pending:
@@ -368,9 +458,41 @@ extension JSInterpreter {
         slots.isHandled = true
     }
 
+    /// Makes an async function go on when `value` has settled. That takes one job, unless `value` is an
+    /// object with a `then` of its own.
+    func resume(_ coroutine: JSCoroutine, when value: JSValue) throws {
+        try react(to: value, .resume(coroutine))
+    }
+
+    /// Runs a handler that one reaction carries out for both ways in which `value` can settle.
+    func react(to value: JSValue, _ handler: JSReactionHandler) throws {
+        guard case .object = value else { return try enqueue(handler, .next, value) }
+        let promise = try promiseResolve(value)
+        let slots = try requirePromise(.object(promise), "await").slots
+        switch slots.state {
+        case .pending:
+            guard slots.fulfillReactions.count < limits.maximumQueuedJobs else {
+                throw JSError.budgetExceeded("maximumQueuedJobs reached")
+            }
+            let reaction = JSPromiseReaction(
+                kind: .fulfill,
+                handler: handler,
+                capability: nil,
+                referrer: nil
+            )
+            slots.fulfillReactions.append(reaction)
+            slots.rejectReactions.append(reaction)
+        case .fulfilled: try enqueue(handler, .next, slots.result)
+        case .rejected:
+            try enqueue(handler, .throw, slots.result)
+            if !slots.isHandled { promiseRejectionTracker?(.handled(promise)) }
+        }
+        slots.isHandled = true
+    }
+
     private func runPromiseReaction(_ reaction: JSPromiseReaction, argument: JSValue) throws {
         let target = reaction.capability?.promise
-        guard let handler = reaction.handler else {
+        guard case .function(let handler) = reaction.handler else {
             guard let target else { return }
             switch reaction.kind {
             case .fulfill: try resolvePromise(target, with: argument)
@@ -378,6 +500,8 @@ extension JSInterpreter {
             }
             return
         }
+        let saved = beginCode(strict: strict, referrer: reaction.referrer)
+        defer { endCode(saved) }
         do {
             let value = try call(handler, this: .undefined, [argument])
             if let target { try resolvePromise(target, with: value) }
@@ -709,15 +833,53 @@ extension JSInterpreter {
         return capability.promise
     }
 
+    private func constructor(of promise: JSObject) throws -> JSValue {
+        // Most promises inherit it from the intrinsic prototype.
+        if promise.shape.isEmptyRoot, promise.prototype === promisePrototype,
+            let constructor = data(
+                of: promisePrototype,
+                .string("constructor"),
+                &executionState.pointee.promiseConstructor
+            )
+        {
+            return constructor
+        }
+        return try get(promise, "constructor")
+    }
+
     func promiseResolve(_ value: JSValue) throws -> JSObject {
         if case .object(let promise) = value, promise.kind == .promise,
-            case .object(let constructor) = try get(promise, "constructor"),
+            promise.realm === realm,
+            case .object(let constructor) = try constructor(of: promise),
             constructor === promiseConstructor
         {
             return promise
         }
-        let capability = newPromiseCapability()
-        try resolvePromise(capability.promise, with: value)
-        return capability.promise
+        let promise = makePromise()
+        try resolvePromise(promise, with: value)
+        return promise
+    }
+
+    /// Calls `resume` when `value` has settled.
+    func awaitValue<Owner: JSReferenceHolder>(
+        _ value: JSValue,
+        capturing owner: Owner,
+        resume: @escaping (Owner, JSInterpreter, Result<JSValue, Error>) throws -> Void
+    ) throws {
+        let promise = try promiseResolve(value)
+        let fulfill = makeBuiltin("", 1, capturing: owner) { owner, interpreter, arguments in
+            try resume(owner, interpreter, .success(arguments.at(0)))
+            return .undefined
+        }
+        let reject = makeBuiltin("", 1, capturing: owner) { owner, interpreter, arguments in
+            try resume(owner, interpreter, .failure(JSThrow(value: arguments.at(0))))
+            return .undefined
+        }
+        try performPromiseThen(
+            promise,
+            onFulfilled: .object(fulfill),
+            onRejected: .object(reject),
+            capability: nil
+        )
     }
 }

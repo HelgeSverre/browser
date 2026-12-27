@@ -74,6 +74,102 @@ struct LanguageSemanticsTests {
     }
 
     @Test(
+        "regular expression matching backtracks, resets captures and ends loops that consume nothing",
+        arguments: [
+            (#"/(z)((a+)?(b+)?(c))*/.exec("zaacbbbcac")"#, #"["zaacbbbcac","z","ac","a",null,"c"]"#),
+            (#"/^(?:a|ab)(?:c|bcd)(d*)$/.exec("abcd")"#, #"["abcd",""]"#),
+            (
+                #"[/a*ab/.exec("aaab")[0], /[ab]*?c$/.test("abab"), /^(?:a|[b-d]|é)+?c$/i.exec("ABÉdC")[0]]"#,
+                #"["aaab",false,"ABÉdC"]"#
+            ),
+            (#"/(?=(a+))a*b\1/.exec("baaabac")"#, #"["aba","a"]"#),
+            (#"/(?<=(\d+)(\d+))$/.exec("1053")"#, #"["","1","053"]"#),
+            (#"/(?:a?){3}(?:){99999999999}b?/.exec("aab")"#, #"["aab"]"#),
+            (#"/(?:(a)|b)*/.exec("ab")"#, #"["ab",null]"#),
+            (
+                #"[/[^\P{L}\p{Lu}]/iv.test("k"), /[\p{L}--\q{a|b}]+/v.exec("abcd")[0], /\u{212a}/iu.test("k")]"#,
+                #"[false,"cd",true]"#
+            ),
+        ]
+    )
+    func regularExpressionMatching(source: String, expected: String) throws {
+        #expect(try JSContext().evaluate("JSON.stringify(\(source))").description == expected)
+    }
+
+    @Test("a Unicode search starts at the character that lastIndex lies in")
+    func searchInsideOfCharacter() throws {
+        let source = """
+            const [unicode, units] = ["gu", "g"].map(flags => new RegExp(".", flags));
+            unicode.lastIndex = units.lastIndex = 2;
+            [unicode, units].map(re => [re.exec("a😀").index, re.lastIndex].join("-")).join();
+            """
+        #expect(try JSContext().evaluate(source).description == "1-3,2-3")
+    }
+
+    @Test("a replacer may search and change its pattern")
+    func replacerUsesPattern() throws {
+        let source = """
+            const re = /[é-ü]/g;
+            const replaced = "aéböcü".replace(re, (match, index, text) => {
+                const inner = "xéyöz".replace(/[éö]/g, c => c.toUpperCase());
+                re.compile("nothing", "g");
+                re.lastIndex = 7;
+                return inner[1] + index + text.length;
+            });
+            const joined = ["\\ud83d", "\\ude00"].join("");
+            [replaced, re.lastIndex, joined === "😀"].join();
+            """
+        #expect(try JSContext().evaluate(source).description == "aÉ16bÉ36cÉ56,7,true")
+    }
+
+    @Test("built-in pattern methods observe species and replaced iterator steps")
+    func patternMethodOverrides() throws {
+        let source = """
+            const log = [];
+            const run = () => ["a1b".split(/\\d/).join("-"), [..."a1".matchAll(/./g)].join("-")];
+            log.push(...run());
+            const iterator = Object.getPrototypeOf("".matchAll(/a/g));
+            const next = iterator.next;
+            iterator.next = function() { log.push("next"); return next.call(this); };
+            run();
+            iterator.next = next;
+            Object.defineProperty(RegExp, Symbol.species, { get() { log.push("species"); return undefined; } });
+            log.push(...run());
+            log.join();
+            """
+        #expect(
+            try JSContext().evaluate(source).description
+                == "a-b,a-1,next,next,next,species,species,a-b,a-1"
+        )
+        let largeLastIndex = """
+            const r = /a/g; r.lastIndex = 5000000000;
+            const it = r[Symbol.matchAll]("a");
+            let seen = -1;
+            const saved = RegExp.prototype.exec;
+            RegExp.prototype.exec = function () { seen = this.lastIndex; return null; };
+            try { it.next(); } finally { RegExp.prototype.exec = saved; }
+            seen === 5000000000;
+            """
+        #expect(try JSContext().evaluate(largeLastIndex).description == "true")
+    }
+
+    @Test("results keep their elements while others are dropped")
+    func resultsAreIndependent() throws {
+        let source = """
+            function find(text) { return /(.)(.)?/.exec(text); }
+            const kept = [];
+            for (const text of ["ab", "cd", "e", "fg"]) { find("xy"); kept.push(find(text)); find(text).push(1, 2, 3); }
+            kept[0][1] = kept[3];
+            kept.pop();
+            JSON.stringify(kept);
+            """
+        #expect(
+            try JSContext().evaluate(source).description
+                == #"[["ab",["fg","f","g"],"b"],["cd","c","d"],["e","e",null]]"#
+        )
+    }
+
+    @Test(
         "constructors returning objects still observe this, new.target and prototype access",
         arguments: [false, true]
     )
@@ -438,6 +534,44 @@ struct LanguageSemanticsTests {
         #expect(try context.evaluate("count").description == "2")
     }
 
+    @Test("an import reads the present value of its module, which lives and dies with the importer")
+    func importsAcrossCyclePasses() throws {
+        let context = JSContext()
+        weak var tracked: JSObject?
+        do {
+            let object = JSObject(prototype: nil)
+            tracked = object
+            context.setGlobal("payload", value: .object(object))
+            let source = try context.parseModule(
+                "export let count = 1, held = payload; export const add = () => { count++; }; payload = null;",
+                sourceName: "source.js",
+                importMeta: JSObject()
+            )
+            let entry = try context.parseModule(
+                """
+                import { count, count as again, held as aNameOfMoreThanSixteenBytes, add } from 'source';
+                globalThis.read = () => { add(); return [count, again, typeof aNameOfMoreThanSixteenBytes]; };
+                globalThis.assign = () => { count = 5; };
+                """,
+                sourceName: "entry.js",
+                importMeta: JSObject()
+            )
+            let graph = try context.makeModuleGraph(records: ["source": source, "entry": entry]) { $1 }
+            _ = try graph.evaluate("entry")
+        }
+        for count in 2...3 {
+            context.collectCycles()
+            #expect(try context.evaluate("read().join()").description == "\(count),\(count),object")
+        }
+        #expect(
+            try context.evaluate("try { assign(); } catch (error) { error.name }").description == "TypeError"
+        )
+        #expect(tracked != nil)
+        _ = try context.evaluate("read = assign = null")
+        context.collectCycles()
+        #expect(tracked == nil)
+    }
+
     @Test(
         "default exports infer names before class static initialization",
         arguments: [
@@ -771,6 +905,84 @@ struct LanguageSemanticsTests {
                 .module("module.js"),
             ]
         )
+
+        // Scripts with one name keep their own host data, also around a nested script.
+        context.setHostFunction("nest") { [weak context] _ in
+            _ = try context?.evaluate("import('inner')", sourceName: "same.js", hostDefined: 2)
+            return .undefined
+        }
+        try context.evaluate(
+            """
+            nest(); import('outer');
+            var later = () => import('later');
+            var evaluated = () => eval("import('evaluated')");
+            """,
+            sourceName: "same.js",
+            hostDefined: 1
+        )
+        try context.evaluate("later(); evaluated()", sourceName: "same.js", hostDefined: 3)
+        #expect(
+            requests.suffix(4).map(\.referrer) == [
+                .script("same.js", hostDefined: 2),
+                .script("same.js", hostDefined: 1),
+                .script("same.js", hostDefined: 1),
+                .script("same.js", hostDefined: 1),
+            ]
+        )
+
+        // ECMA-262 §9.4.1. Code from a string belongs to the running function, not to the last script.
+        requests = []
+        context.setHostFunction("reenter") { [weak context] _ in
+            try context?.evaluate("0", sourceName: "same.js", hostDefined: 4) ?? .undefined
+        }
+        try context.evaluate(
+            """
+            var indirect = [
+                () => (0, eval)("import('direct call')"),
+                () => ["import('from a built-in')"].map(eval),
+                () => { reenter(); (0, eval)("import('after a nested script')"); },
+                () => { eval('0'); (0, eval)("import('from an evaluated function')"); },
+                () => new class { field = (0, eval)("import('field')"); },
+                () => { const steps = generator(); steps.next(); steps.next(); },
+                () => (0, eval)("() => import('returned')")(),
+                () => new Function("return import('constructed')")(),
+                async () => { await 0; (0, eval)("import('resumed')"); },
+                () => Promise.resolve("import('reaction')").then(eval),
+                () => Promise.resolve({ then: eval.bind(null, "import('thenable')") }),
+            ];
+            function* generator() { yield; (0, eval)("import('generator')"); }
+            """,
+            sourceName: "same.js",
+            hostDefined: 1
+        )
+        try context.evaluate(
+            "for (const run of indirect) run(); import('caller')",
+            sourceName: "same.js",
+            hostDefined: 3
+        )
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(requests.count == 12)
+        for request in requests {
+            let owner = request.specifier == "caller" ? 3 : 1
+            #expect(request.referrer == .script("same.js", hostDefined: owner), "\(request.specifier)")
+        }
+
+        // Without a script on the stack there is none to report. An event handler has none of its own.
+        requests = []
+        let evaluate = try context.callback(from: context.evaluate("eval", sourceName: "same.js"))
+        try context.invoke(evaluate, arguments: [.string("import('host')")])
+        let handler = try context.compileFunction(
+            name: "handler",
+            parameters: "",
+            body: "import('handler')",
+            objectEnvironments: []
+        )
+        try context.invoke(context.callback(from: handler))
+        context.globalObject["handler"] = handler
+        try context.evaluate("handler()", sourceName: "same.js", hostDefined: 3)
+        #expect(
+            requests.map(\.referrer) == [.script(nil), .script(nil), .script("same.js", hostDefined: 3)]
+        )
     }
 
     @Test("Sloppy block functions retain the Annex B declaration extension")
@@ -845,6 +1057,27 @@ struct LanguageSemanticsTests {
         #expect(muted.description == "Error: quiet")
     }
 
+    @Test("a stack that is read late describes the creation of the error, and scripts can change it before")
+    func errorStackReadLate() throws {
+        let context = JSContext()
+        context.enableSourceTracking()
+        let result = try context.evaluate(
+            """
+            function create() { return new RangeError("first"); }
+            const late = create(), replaced = create(), deleted = create(), frozen = Object.freeze(create());
+            late.message = "second";
+            replaced.stack = 1;
+            const keys = Object.getOwnPropertyNames(late).join("+");
+            const {writable, configurable} = Object.getOwnPropertyDescriptor(frozen, "stack");
+            [late.stack.startsWith("RangeError: first\\n    at create (example.js:1:"), late.stack === late.stack,
+             keys, replaced.stack, delete deleted.stack, "stack" in deleted, frozen.stack.includes("at create"),
+             writable, configurable].join();
+            """,
+            sourceName: "example.js"
+        )
+        #expect(result.description == "true,true,message+stack,1,true,false,true,false,false")
+    }
+
     @Test("a suspended finally reports the throw that rejected the async function")
     func asyncFinallyRejectionFrames() throws {
         let context = JSContext()
@@ -878,6 +1111,11 @@ struct LanguageSemanticsTests {
                 "/z/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')"
             )
         }
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try JSContext(limits: .init(maximumSteps: 10_000)).evaluate(
+                "/^(?:(a+)+|c)$/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab')"
+            )
+        }
         let limited = JSContext(limits: .init(maximumSourceLength: 32))
         limited.setGlobal("pattern", value: .string(String(repeating: "a", count: 64)))
         #expect(
@@ -904,6 +1142,12 @@ struct LanguageSemanticsTests {
         }
         #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
             try limited.evaluate("new Array(4294967295).join()")
+        }
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try limited.evaluate("new Array(4294967295).fill(0)")
+        }
+        #expect(throws: JSError.budgetExceeded("maximumSteps reached")) {
+            try limited.evaluate("const queue = new Array(300).fill(0); queue.shift(); queue.shift()")
         }
         #expect(
             try limited.evaluate(

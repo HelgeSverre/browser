@@ -51,6 +51,6 @@ struct SelectSession {
         else { return }
         select.selectedIndex = index
         guard index != picker.selectedIndex else { return }
-        try select.dispatchInputAndChange()
+        try select.dispatchUserInputAndChange()
     }
 }

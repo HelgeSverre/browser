@@ -33,6 +33,7 @@ struct Frame: Sendable {
     private let storedLinks: [LinkRegion]
     private let storedFocusTargets: [FocusTarget]
     private let storedProgrammaticFocusTargets: [FocusTarget]
+    private let storedResizeHandles: [ResizeHandleTarget]
     var previewScrollOffset: Double = 0
     let focusDocuments: [ObjectIdentifier: ObjectIdentifier]
     let overridesNativeFocus: Set<ObjectIdentifier>
@@ -76,12 +77,14 @@ struct Frame: Sendable {
         height: Double,
         request: FrameRequest,
         searchResults: PageSearch.Results,
-        listBoxes: [ListBoxSnapshot] = []
+        listBoxes: [ListBoxSnapshot] = [],
+        resizeHandles: [ResizeHandleTarget] = []
     ) {
         self.image = image
         storedLinks = links
         storedFocusTargets = focusTargets
         storedProgrammaticFocusTargets = programmaticFocusTargets
+        storedResizeHandles = resizeHandles
         self.focusDocuments = focusDocuments
         self.overridesNativeFocus = overridesNativeFocus
         self.inputRegions = inputRegions
@@ -125,6 +128,14 @@ struct Frame: Sendable {
         let shift = CGPoint(x: 0, y: previewScrollOffset)
         return storedProgrammaticFocusTargets.map { target in
             fixed?.contains(target.id) == true ? target : target.offset(by: shift)
+        }
+    }
+
+    var resizeHandles: [ResizeHandleTarget] {
+        guard previewScrollOffset != 0 else { return storedResizeHandles }
+        let shift = CGPoint(x: 0, y: previewScrollOffset)
+        return storedResizeHandles.map { handle in
+            handle.isFixed ? handle : handle.offset(by: shift)
         }
     }
 
@@ -285,6 +296,7 @@ actor Content {
         if traversing, let target, let page, history.current == page.history.current,
             page.traverse(to: target)
         {
+            page.restyleTarget(in: layout)
             textSelection.endDrag()
             return Navigation(page)
         }
@@ -294,6 +306,7 @@ actor Content {
         {
             textSelection.endDrag()
             page.updateFragment(to: url, replace: target != nil)
+            page.restyleTarget(in: layout)
             return Navigation(page)
         }
         let source: NavigationSource =
@@ -354,6 +367,34 @@ actor Content {
     func invalidateLayout() {
         layout = nil
         paintedLayout = nil
+    }
+
+    func applyResize(
+        nodeID: ObjectIdentifier,
+        documentID: ObjectIdentifier,
+        width: Double?,
+        height: Double?
+    ) -> Bool {
+        guard let page, ObjectIdentifier(page.document) == documentID else { return false }
+        guard
+            let element = (layout ?? paintedLayout)?.node(for: nodeID)
+                ?? Self.findElement(withID: nodeID, in: page.document)
+        else { return false }
+        let updated = ResizeHandle.updatingInlineStyle(element["style"], width: width, height: height)
+        guard element["style"] != updated else { return false }
+        guard element.setAttribute("style", value: updated) else { return false }
+        invalidateLayout()
+        return true
+    }
+
+    private static func findElement(withID id: ObjectIdentifier, in root: Node) -> Node? {
+        var stack = [root]
+        while let current = stack.popLast() {
+            if ObjectIdentifier(current) == id { return current }
+            if let shadow = current.shadowRoot { stack.append(shadow) }
+            for child in current.children.reversed() { stack.append(child) }
+        }
+        return nil
     }
 
     func close() {
@@ -487,10 +528,18 @@ actor Content {
     func scroll(at hit: DocumentHitRegion, by delta: CGVector) -> CGVector {
         page?.scroll(
             in: hit.documentID,
-            at: hit.nodeID,
+            at: hit.wheelTarget,
             by: delta,
             layout: paintedLayout
         ) ?? delta
+    }
+
+    func snappedViewportScroll(from: Double, proposed: Double, viewportSize: CGSize) -> Double {
+        paintedLayout?.snappedViewportScrollOffset(
+            from: from,
+            proposed: proposed,
+            viewportSize: viewportSize
+        ) ?? proposed
     }
 
     func wheel(
@@ -550,7 +599,7 @@ actor Content {
         try Task.checkCancellation()
         let range = ScrollRange(viewportHeight: size.height, contentHeight: layout.contentHeight)
         let desired = page.takeRequestedScroll(in: layout) ?? scrolling?.latest ?? request.scroll
-        let matches = request.search.results(in: layout)
+        var matches = request.search.results(in: layout, scroll: desired)
         var offset =
             request.revealSearch
             ? range.revealing(matches.current, from: desired) : range.clamped(desired)
@@ -559,13 +608,13 @@ actor Content {
         }
         var result = paint()
         if let id = request.revealTarget,
-            let rect = page.reveal(id, in: result, layout: layout)
+            let target = page.reveal(id, in: result, layout: layout)
         {
-            offset = range.clamped(
-                offset + rect.verticalRevealOffset(in: CGRect(origin: .zero, size: size))
-            )
+            offset = range.clamped(offset + target.scrollDistance(in: layout.scrollArea(of: size)))
             result = paint()
         }
+        // Matches in sticky boxes move with the scroll position.
+        matches = request.search.results(in: layout, scroll: offset)
         result.highlight(matches, scroll: offset)
         let focusTargets = page.compositedFocusTargets(in: result)
         if let settled = request.presentedFullscreen {
@@ -596,7 +645,8 @@ actor Content {
             height: result.contentHeight,
             request: completed,
             searchResults: matches,
-            listBoxes: page.compositedListBoxes(in: result)
+            listBoxes: page.compositedListBoxes(in: result),
+            resizeHandles: layout.resizeHandles(in: size, scroll: offset)
         )
         if let scrolling, !frame.hasTextSelection, request.search.query.isEmpty,
             !request.revealSearch, request.revealTarget == nil, frame.documentViewports.isEmpty

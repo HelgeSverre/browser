@@ -734,6 +734,10 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
 
     @Test func originPrivateFileAccessSharesWorkerWritesWithTheWindow() async throws {
         let origin = uniqueOrigin(prefix: "origin-private-worker")
+        let originString = String(origin.absoluteString.dropLast())
+        // Free disk space can grow between the estimate and the oversized writes.
+        ScriptStorageManager.setQuotaOverride(4096, forOrigin: originString)
+        defer { ScriptStorageManager.setQuotaOverride(nil, forOrigin: originString) }
         let session = CoordinationStubProtocol.makeSession()
         CoordinationStubProtocol.register(
             "\(origin)opfs-worker.js",
@@ -856,6 +860,73 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
             first.terminate();
             assertEq(await ask(second, true), "open", "lock of a stopped worker");
             second.terminate();
+            """,
+            url: origin,
+            session: session
+        )
+        #expect(result == "ok", Comment(rawValue: result))
+    }
+
+    @Test func originPrivateFileHandleCreateWritableStagesCommitsAbortsAndLocks() async throws {
+        let origin = uniqueOrigin(prefix: "origin-private-writable")
+        let session = CoordinationStubProtocol.makeSession()
+        CoordinationStubProtocol.register(
+            "\(origin)writable-worker.js",
+            headers: ["Content-Type": "application/javascript"],
+            body: """
+                (async () => {
+                  const root = await navigator.storage.getDirectory();
+                  const file = await root.getFileHandle("doc.bin", { create: true });
+                  const w = await file.createWritable({ keepExistingData: true });
+                  let syncLocked = "none";
+                  try { await file.createSyncAccessHandle(); } catch (e) { syncLocked = e.name; }
+                  await w.write({ type: "seek", position: 5 });
+                  await w.write("!");
+                  await w.close();
+                  postMessage({ syncLocked });
+                })().catch(error => postMessage({ error: error.name + ":" + error.message }));
+                """
+        )
+        let result = try await runPage(
+            """
+            const root = await navigator.storage.getDirectory();
+            const file = await root.getFileHandle("doc.bin", { create: true });
+
+            // Atomic staging: getFile() does not observe uncommitted writes, and abort() discards them.
+            const aborted = await file.createWritable();
+            assert(aborted instanceof FileSystemWritableFileStream, "writable instance");
+            await aborted.write("discard");
+            assertEq(await (await file.getFile()).text(), "", "uncommitted write invisible");
+            await aborted.abort();
+            assertEq(await (await file.getFile()).text(), "", "aborted write discarded");
+
+            // Write string, BufferSource, Blob, seek, zero-pad, and WriteParams, then commit on close().
+            const stream = await file.createWritable();
+            await stream.write("ab");
+            await stream.write(new Uint8Array([99]));
+            await stream.write(new Blob(["d"]));
+            await stream.write({ type: "write", position: 6, data: "g" });
+            await stream.write({ type: "truncate", size: 5 });
+            await stream.seek(4);
+            await stream.write("e");
+            await stream.close();
+            assertEq(await (await file.getFile()).text(), "abcde", "committed bytes");
+
+            // keepExistingData: false (default) starts from empty buffer; true preserves existing bytes.
+            const kept = await file.createWritable({ keepExistingData: true });
+            await kept.write({ type: "write", position: 1, data: "B" });
+            await kept.close();
+            assertEq(await (await file.getFile()).text(), "aBcde", "keepExistingData preserved");
+
+            // Worker createWritable locks against createSyncAccessHandle and commits across realms.
+            const workerResult = await new Promise((resolve, reject) => {
+              const worker = new Worker("/writable-worker.js");
+              worker.onmessage = event => { worker.terminate(); resolve(event.data); };
+              worker.onerror = event => reject(new Error(event.message || "worker error"));
+            });
+            assert(!workerResult.error, "worker error: " + workerResult.error);
+            assertEq(workerResult.syncLocked, "NoModificationAllowedError", "writable locks sync handle");
+            assertEq(await (await file.getFile()).text(), "aBcde!", "worker writable visible to window");
             """,
             url: origin,
             session: session
@@ -1087,5 +1158,395 @@ private final class CoordinationStubProtocol: URLProtocol, @unchecked Sendable {
         gate.deliver(before: .now + .seconds(1))
         #expect(decided == 0)
         #expect(provider.requests.count == 1)
+    }
+
+    @Test func originPrivateFilesPersistPerOriginAndClearOnRemove() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "opfs-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func makePersistentSession(storageDirectory: URL?) -> BrowserSession {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [CoordinationStubProtocol.self]
+            return BrowserSession(configuration: configuration, storageDirectory: storageDirectory)
+        }
+
+        let originA = uniqueOrigin(prefix: "opfs-persist-a")
+        let originB = uniqueOrigin(prefix: "opfs-persist-b")
+        let originAString = String(originA.absoluteString.dropLast())
+
+        CoordinationStubProtocol.register(
+            "\(originA)write.js",
+            headers: ["Content-Type": "application/javascript"],
+            body: """
+                (async () => {
+                  const root = await navigator.storage.getDirectory();
+                  const file = await root.getFileHandle("note.txt", { create: true });
+                  const handle = await file.createSyncAccessHandle();
+                  handle.write(new TextEncoder().encode("hello-opfs"));
+                  handle.flush();
+                  handle.close();
+                  postMessage("wrote");
+                })().catch(e => postMessage("err:" + e.name));
+                """
+        )
+        let writeWorkerScript = """
+            const reply = await new Promise((resolve, reject) => {
+              const w = new Worker("/write.js");
+              w.onmessage = e => { w.terminate(); resolve(e.data); };
+              w.onerror = e => reject(new Error(e.message || "worker error"));
+            });
+            assertEq(reply, "wrote", "worker write");
+            """
+
+        // Session 1 (persistent): write on origin A, verify origin B cannot see it.
+        let session1 = makePersistentSession(storageDirectory: dir)
+        #expect(try await runPage(writeWorkerScript, url: originA, session: session1) == "ok")
+        let isolated = try await runPage(
+            """
+            const root = await navigator.storage.getDirectory();
+            let err = "";
+            try { await root.getFileHandle("note.txt"); } catch (e) { err = e.name; }
+            assertEq(err, "NotFoundError", "origin B isolation");
+            """,
+            url: originB,
+            session: session1
+        )
+        #expect(isolated == "ok", Comment(rawValue: isolated))
+
+        // Session 2 (new session on same profile directory): file survives restart!
+        let session2 = makePersistentSession(storageDirectory: dir)
+        let reloaded = try await runPage(
+            """
+            const root = await navigator.storage.getDirectory();
+            const file = await root.getFileHandle("note.txt");
+            const text = await (await file.getFile()).text();
+            assertEq(text, "hello-opfs", "survives restart");
+            assertEq((await navigator.storage.estimate()).usage, 10, "persisted usage");
+            """,
+            url: originA,
+            session: session2
+        )
+        #expect(reloaded == "ok", Comment(rawValue: reloaded))
+
+        // Clearing site data for origin A removes the files from disk and live sessions.
+        try ScriptFileSystem.removeOrigin(storageDirectory: dir, origin: originAString)
+        let session3 = makePersistentSession(storageDirectory: dir)
+        let cleared = try await runPage(
+            """
+            const root = await navigator.storage.getDirectory();
+            let err = "";
+            try { await root.getFileHandle("note.txt"); } catch (e) { err = e.name; }
+            assertEq(err, "NotFoundError", "removed after clear");
+            assertEq((await navigator.storage.estimate()).usage, 0, "zero usage after clear");
+            """,
+            url: originA,
+            session: session3
+        )
+        #expect(cleared == "ok", Comment(rawValue: cleared))
+
+        // Private window (storageDirectory == nil): keeps files only for its own session.
+        let private1 = makePersistentSession(storageDirectory: nil)
+        #expect(try await runPage(writeWorkerScript, url: originA, session: private1) == "ok")
+        let private2 = makePersistentSession(storageDirectory: nil)
+        let privateIsolated = try await runPage(
+            """
+            const root = await navigator.storage.getDirectory();
+            let err = "";
+            try { await root.getFileHandle("note.txt"); } catch (e) { err = e.name; }
+            assertEq(err, "NotFoundError", "private session not persisted");
+            """,
+            url: originA,
+            session: private2
+        )
+        #expect(privateIsolated == "ok", Comment(rawValue: privateIsolated))
+    }
+
+    @Test func storageQuotaFollowsDiskAndSharedUsageEnforcesAcrossBackends() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "quota-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [CoordinationStubProtocol.self]
+        let session = BrowserSession(configuration: configuration, storageDirectory: dir)
+        let origin = uniqueOrigin(prefix: "quota-shared")
+        let originString = String(origin.absoluteString.dropLast())
+        defer { ScriptStorageManager.setQuotaOverride(nil, forOrigin: originString) }
+
+        // 1. Default quota derives from disk space (> 5 MiB) on a real volume.
+        let realistic = try await runPage(
+            """
+            const { quota, usage } = await navigator.storage.estimate();
+            assert(quota > 5 * 1024 * 1024, "expected quota > 5 MiB, got " + quota);
+            assertEq(usage, 0, "initial usage");
+            """,
+            url: origin,
+            session: session
+        )
+        #expect(realistic == "ok", Comment(rawValue: realistic))
+
+        // 2. Unified estimate().usage sums OPFS + IndexedDB + Cache Storage.
+        CoordinationStubProtocol.register(
+            "\(origin)quota-worker.js",
+            headers: ["Content-Type": "application/javascript"],
+            body: """
+                onmessage = async ({ data }) => {
+                  try {
+                    const root = await navigator.storage.getDirectory();
+                    const file = await root.getFileHandle("f", { create: true });
+                    const h = await file.createSyncAccessHandle();
+                    h.write(new Uint8Array(data.count));
+                    h.flush();
+                    h.close();
+                    postMessage("ok");
+                  } catch (e) { postMessage(e.name); }
+                };
+                """
+        )
+        CoordinationStubProtocol.register(
+            "\(origin)truncate-worker.js",
+            headers: ["Content-Type": "application/javascript"],
+            body: """
+                onmessage = async ({ data }) => {
+                  try {
+                    const root = await navigator.storage.getDirectory();
+                    const file = await root.getFileHandle("f", { create: true });
+                    const h = await file.createSyncAccessHandle();
+                    h.truncate(data.size);
+                    h.flush();
+                    const size = h.getSize();
+                    h.close();
+                    postMessage("ok:" + size);
+                  } catch (e) { postMessage(e.name); }
+                };
+                """
+        )
+        let summed = try await runPage(
+            """
+            const writeOpfs = count => new Promise(resolve => {
+              const w = new Worker("/quota-worker.js");
+              w.onmessage = e => { w.terminate(); resolve(e.data); };
+              w.postMessage({ count });
+            });
+            assertEq(await writeOpfs(10), "ok", "opfs 10");
+            const afterOpfs = (await navigator.storage.estimate()).usage;
+            assertEq(afterOpfs, 10, "usage after opfs");
+
+            const db = await new Promise((resolve, reject) => {
+              const req = indexedDB.open("qdb", 1);
+              req.onupgradeneeded = () => req.result.createObjectStore("s");
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => reject(req.error);
+            });
+            await new Promise((resolve, reject) => {
+              const tx = db.transaction("s", "readwrite");
+              tx.objectStore("s").put("hello-idb", "k1");
+              tx.oncomplete = resolve;
+              tx.onerror = () => reject(tx.error);
+              tx.onabort = () => reject(tx.error);
+            });
+            const afterIdb = (await navigator.storage.estimate()).usage;
+            assert(afterIdb > afterOpfs, "idb adds to usage: " + afterIdb);
+
+            const cache = await caches.open("c1");
+            await cache.put("https://example.test/item", new Response("0123456789"));
+            const afterCache = (await navigator.storage.estimate()).usage;
+            assert(afterCache > afterIdb, "cache adds to usage: " + afterCache);
+            db.close();
+            """,
+            url: origin,
+            session: session
+        )
+        #expect(summed == "ok", Comment(rawValue: summed))
+
+        // 3. Shared quota enforces QuotaExceededError across OPFS, IDB, and Cache Storage,
+        // while localStorage keeps its own independent 5 MiB limit.
+        ScriptStorageManager.setQuotaOverride(256, forOrigin: originString)
+        let enforced = try await runPage(
+            """
+            const writeOpfs = count => new Promise(resolve => {
+              const w = new Worker("/quota-worker.js");
+              w.onmessage = e => { w.terminate(); resolve(e.data); };
+              w.postMessage({ count });
+            });
+            assertEq(await writeOpfs(512), "QuotaExceededError", "opfs quota");
+
+            const db = await new Promise((resolve, reject) => {
+              const req = indexedDB.open("qdb", 1);
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => reject(req.error);
+            });
+            const idbErr = await new Promise(resolve => {
+              const tx = db.transaction("s", "readwrite");
+              tx.objectStore("s").put("x".repeat(512), "big");
+              tx.oncomplete = () => resolve("ok");
+              tx.onerror = () => resolve(tx.error?.name || "err");
+              tx.onabort = () => resolve(tx.error?.name || "abort");
+            });
+            assertEq(idbErr, "QuotaExceededError", "idb quota");
+            db.close();
+
+            const cache = await caches.open("c1");
+            let cacheErr = "ok";
+            try {
+              await cache.put("https://example.test/big", new Response("y".repeat(512)));
+            } catch (e) { cacheErr = e.name; }
+            assertEq(cacheErr, "QuotaExceededError", "cache quota");
+
+            localStorage.setItem("independent", "z".repeat(1000));
+            assertEq(localStorage.getItem("independent").length, 1000, "localStorage keeps own limit");
+            """,
+            url: origin,
+            session: session
+        )
+        #expect(enforced == "ok", Comment(rawValue: enforced))
+
+        // 4. Shrinking an OPFS file must still succeed when the origin is already over quota.
+        ScriptStorageManager.setQuotaOverride(5, forOrigin: originString)
+        let shrunk = try await runPage(
+            """
+            const truncateOpfs = size => new Promise(resolve => {
+              const w = new Worker("/truncate-worker.js");
+              w.onmessage = e => { w.terminate(); resolve(e.data); };
+              w.postMessage({ size });
+            });
+            assertEq(await truncateOpfs(4), "ok:4", "shrink while over quota");
+            assertEq(await truncateOpfs(0), "ok:0", "truncate to 0 while over quota");
+            """,
+            url: origin,
+            session: session
+        )
+        #expect(shrunk == "ok", Comment(rawValue: shrunk))
+    }
+
+    @Test func permissionStatusUpdatesStateAndFiresChangeEvents() async throws {
+        final class ObservableProvider: ScriptPermissionProvider, @unchecked Sendable {
+            private let lock = NSLock()
+            private var states: [String: ScriptPermissionState]
+            private var observers: [UUID: @Sendable () -> Void] = [:]
+            private(set) var removedTokens = 0
+
+            init(_ states: [String: ScriptPermissionState]) {
+                self.states = states
+            }
+
+            func permissionState(for name: String, site: String) -> ScriptPermissionState? {
+                lock.withLock { states[name] }
+            }
+
+            func requestPermission(
+                _ request: ScriptPermissionRequest,
+                completion: @escaping @Sendable (ScriptPermissionState) -> Void
+            ) {
+                completion(lock.withLock { states[request.name] ?? .prompt })
+            }
+
+            func addPermissionObserver(_ handler: @escaping @Sendable () -> Void) -> UUID {
+                let token = UUID()
+                lock.withLock { observers[token] = handler }
+                return token
+            }
+
+            func removePermissionObserver(_ token: UUID) {
+                lock.withLock {
+                    if observers.removeValue(forKey: token) != nil { removedTokens += 1 }
+                }
+            }
+
+            func setState(_ state: ScriptPermissionState, for name: String) {
+                let handlers = lock.withLock { () -> [@Sendable () -> Void] in
+                    states[name] = state
+                    return Array(observers.values)
+                }
+                for handler in handlers { handler() }
+            }
+
+            func notifyOnly() {
+                let handlers = lock.withLock { Array(observers.values) }
+                for handler in handlers { handler() }
+            }
+        }
+
+        let first = ObservableProvider(["geolocation": .prompt])
+        let second = ObservableProvider(["geolocation": .granted])
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                window.events = [];
+                window.ready = navigator.permissions.query({ name: "geolocation" }).then(status => {
+                  window.statusObj = status;
+                  status.onchange = e => window.events.push("on:" + e.type + ":" + status.state);
+                  status.addEventListener("change", e => window.events.push("add:" + e.type + ":" + status.state));
+                  return status.state;
+                });
+                </script>
+                """,
+            url: uniqueOrigin(prefix: "perm-change")
+        )
+        page.permissions = first
+        try await page.prepare(session: session)
+        let initial = try await page.automationEvaluate(
+            expression: "window.ready",
+            awaitPromise: true,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(initial.result.value == .string("prompt"))
+
+        // Notification with unchanged state does not fire change.
+        first.notifyOnly()
+        _ = try await page.runDueTask(session: session, input: nil)
+        let unchanged = try await page.automationEvaluate(
+            expression: "window.events.join(',') + '|' + window.statusObj.state",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(unchanged.result.value == .string("|prompt"))
+
+        // State change fires both onchange and addEventListener.
+        first.setState(.granted, for: "geolocation")
+        _ = try await page.runDueTask(session: session, input: nil)
+        let granted = try await page.automationEvaluate(
+            expression: "window.events.join(',') + '|' + window.statusObj.state",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(granted.result.value == .string("on:change:granted,add:change:granted|granted"))
+
+        // Swapping to a new provider with a different state fires change and detaches the old observer.
+        first.setState(.denied, for: "geolocation")
+        _ = try await page.runDueTask(session: session, input: nil)
+        page.updateProviders(mediaCapture: nil, permissions: second)
+        _ = try await page.runDueTask(session: session, input: nil)
+        #expect(first.removedTokens == 1)
+
+        // Mutating the old provider no longer affects the page.
+        first.setState(.denied, for: "geolocation")
+        _ = try await page.runDueTask(session: session, input: nil)
+        let afterSwap = try await page.automationEvaluate(
+            expression: "window.events.join(',') + '|' + window.statusObj.state",
+            awaitPromise: false,
+            returnByValue: true,
+            session: session,
+            timeout: .seconds(5)
+        )
+        #expect(
+            afterSwap.result.value
+                == .string(
+                    "on:change:granted,add:change:granted,on:change:denied,add:change:denied,on:change:granted,add:change:granted|granted"
+                )
+        )
+
+        page.close()
+        #expect(second.removedTokens == 1)
     }
 }

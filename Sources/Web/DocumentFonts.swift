@@ -13,6 +13,7 @@ final class DocumentFonts {
     var policy: ScriptPolicy?
     private let now: @Sendable () -> ContinuousClock.Instant
     private var files: [String: FontFile] = [:]
+    private var localFiles: [String: FontFile?] = [:]
     private var failed = Set<String>()
     private var pending = Set<String>()
     private var active = Set<String>()
@@ -37,18 +38,40 @@ final class DocumentFonts {
         Resources.resolve(source, relativeTo: resources.base)?.absoluteString ?? source
     }
 
+    /// CSS Fonts 4 §4.3. A face uses its first source that loads. The next one is only requested once it
+    /// is known that the ones before cannot be used.
     func sources(for rules: [FontFaceRule]) -> [FontSource] {
         rules.compactMap { rule in
-            let id = key(rule.source)
-            guard !failed.contains(id) else { return nil }
-            return FontSource(rule: rule, file: files[id])
+            for source in rule.sources {
+                switch source {
+                case .local(let name):
+                    if let file = localFile(name) { return FontSource(rule: rule, file: file) }
+                case .url(let url):
+                    let id = key(url)
+                    if failed.contains(id) { continue }
+                    guard let file = files[id] else { return FontSource(rule: rule, pending: url) }
+                    if file.isValid { return FontSource(rule: rule, file: file) }
+                }
+            }
+            return nil
         }
+    }
+
+    private func localFile(_ name: String) -> FontFile? {
+        if let known = localFiles[name] { return known }
+        let file = FontFile(localName: name)
+        localFiles[name] = .some(file)
+        return file
     }
 
     func loaded(for rules: [FontFaceRule]) -> [String: [Data]] {
         var result: [String: [Data]] = [:]
         for rule in rules {
-            if let file = files[key(rule.source)] {
+            let loaded = rule.sources.compactMap { source -> FontFile? in
+                guard case .url(let url) = source else { return nil }
+                return files[key(url)]
+            }
+            if let file = loaded.first(where: \.isValid) ?? loaded.first {
                 result[rule.family, default: []].append(file.data)
             }
         }

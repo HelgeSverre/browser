@@ -7,6 +7,7 @@ import Metal
 import Networking
 import Rendering
 import Synchronization
+import UniformTypeIdentifiers
 import Web
 
 /// Keep the last rendered bitmap at its natural point size until reflow finishes.
@@ -209,6 +210,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var pressedDocumentID: ObjectIdentifier?
     private var pressedViewportOrigin = CGPoint.zero
     private var pressedRange = false
+    private var resizeDrag: ResizeDrag?
     private var retargetedPointer = false
     private var hasPage = false
     var search = PageSearch(query: "") {
@@ -253,6 +255,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         scroller.target = self
         scroller.action = #selector(scrollFromControl)
         addSubview(scroller)
+        registerForDraggedTypes([.fileURL])
         addTrackingArea(
             NSTrackingArea(
                 rect: .zero,
@@ -296,6 +299,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         linkHover = nil
         pressedDocumentID = nil
         pressedViewportOrigin = .zero
+        resizeDrag = nil
         if pointer != nil, window?.isKeyWindow == true { NSCursor.arrow.set() }
         pointer = nil
         retargetedPointer = false
@@ -440,6 +444,17 @@ final class Viewport: NSView, NSMenuItemValidation {
                         }
                     case .document(let documentInput, let pointerSelection):
                         (input, selection) = (documentInput, pointerSelection)
+                    case .resize(let nodeID, let documentID, let width, let height):
+                        if await content.applyResize(
+                            nodeID: nodeID,
+                            documentID: documentID,
+                            width: width,
+                            height: height
+                        ) {
+                            revision &+= 1
+                            requestFrame()
+                        }
+                        continue
                     case nil:
                         (input, selection) = (nil, nil)
                     }
@@ -692,6 +707,22 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     var currentScrollOffset: Double { scroll }
 
+    private func settleViewportSnap(for documentID: ObjectIdentifier, from previous: Double) {
+        let proposed = scroll
+        let size = cssSize
+        Task { [weak self, content] in
+            let snapped = await content.snappedViewportScroll(
+                from: previous,
+                proposed: proposed,
+                viewportSize: size
+            )
+            guard let self, frameData?.documentID == documentID, abs(snapped - self.scroll) > 0.5 else {
+                return
+            }
+            scroll(to: snapped)
+        }
+    }
+
     func scroll(by delta: Double) {
         scroll(to: scroll + delta)
     }
@@ -745,11 +776,18 @@ final class Viewport: NSView, NSMenuItemValidation {
             return
         }
         let hit = frame.hit(at: point)
+        let gestureEnded =
+            event.map {
+                $0.phase == .ended || $0.momentumPhase == .ended
+                    || ($0.phase == [] && $0.momentumPhase == [] && !$0.hasPreciseScrollingDeltas)
+            } ?? false
         if let event, hasPage {
             let scrollHit =
                 hit.flatMap { $0.documentID != frame.documentID || $0.hasWheelTarget ? $0 : nil }
             if !frame.hasNonPassiveWheelListeners && scrollHit == nil {
+                let previous = scroll
                 scroll(by: delta.dy)
+                if gestureEnded { settleViewportSnap(for: frame.documentID, from: previous) }
                 if frame.hasWheelListeners {
                     let cssPoint = scale.cssPoint(for: point)
                     var mouse = mouseDetails(of: event, at: cssPoint)
@@ -783,13 +821,20 @@ final class Viewport: NSView, NSMenuItemValidation {
                 }
                 if containerMoved { revision &+= 1 }
                 let previous = scroll
-                if !canceled { scroll(by: outcome.remaining.dy) }
+                if !canceled {
+                    scroll(by: outcome.remaining.dy)
+                    if gestureEnded {
+                        settleViewportSnap(for: documentID, from: previous)
+                    }
+                }
                 if containerMoved, scroll == previous { requestFrame() }
             }
             return
         }
         guard let hit, hit.documentID != frame.documentID || hit.hasWheelTarget else {
+            let previous = scroll
             scroll(by: delta.dy)
+            if gestureEnded { settleViewportSnap(for: frame.documentID, from: previous) }
             return
         }
         let documentID = frame.documentID
@@ -800,6 +845,9 @@ final class Viewport: NSView, NSMenuItemValidation {
             if changed { revision &+= 1 }
             let previous = scroll
             scroll(by: remaining.dy)
+            if gestureEnded {
+                settleViewportSnap(for: documentID, from: previous)
+            }
             if changed, scroll == previous { requestFrame() }
         }
     }
@@ -814,6 +862,8 @@ final class Viewport: NSView, NSMenuItemValidation {
         var input = DocumentInput(documentID: documentID ?? frame.documentID, action: action)
         if case .pointer = action, input.documentID == frame.documentID {
             input.presentedScroll = frame.request.scroll
+        } else if case .externalDrag = action, input.documentID == frame.documentID {
+            input.presentedScroll = frame.request.scroll
         }
         enqueue(ViewportInput(action: .document(input, selection), disposition: disposition))
     }
@@ -827,6 +877,8 @@ final class Viewport: NSView, NSMenuItemValidation {
             defaultIndex = index + 1
         } else if event.isMove, inputs.last?.isMove == true {
             inputs[inputs.count - 1] = event.replacing(inputs[inputs.count - 1])
+        } else if event.isResize, let last = inputs.last, event.canReplaceResize(last) {
+            inputs[inputs.count - 1] = event
         } else {
             inputs.append(event)
         }
@@ -837,6 +889,70 @@ final class Viewport: NSView, NSMenuItemValidation {
     override func mouseEntered(with event: NSEvent) { track(event, phase: .boundary) }
     override func mouseMoved(with event: NSEvent) { track(event, phase: .move) }
     override func mouseDragged(with event: NSEvent) { track(event, phase: .move) }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let urls = dragFileURLs(from: sender)
+        guard !urls.isEmpty else { return [] }
+        let items = urls.map { url in
+            let type =
+                UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            return DataTransfer.FileItem(name: url.lastPathComponent, type: type, data: Data())
+        }
+        return enqueueExternalDrag(.enter, info: sender, files: items) ? .copy : []
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard !dragFileURLs(from: sender).isEmpty else { return [] }
+        return enqueueExternalDrag(.over, info: sender, files: []) ? .copy : []
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        guard frameData != nil else { return }
+        enqueue(.externalDrag(.leave, target: nil, mouse: MouseEventDetails(), files: []))
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let urls = dragFileURLs(from: sender)
+        guard !urls.isEmpty else { return false }
+        let files: [DataTransfer.FileItem] = urls.compactMap { url in
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey]),
+                values.isRegularFile == true,
+                let data = try? Data(contentsOf: url)
+            else { return nil }
+            let type =
+                UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            return DataTransfer.FileItem(name: url.lastPathComponent, type: type, data: data)
+        }
+        guard !files.isEmpty else { return false }
+        return enqueueExternalDrag(.drop, info: sender, files: files)
+    }
+
+    private func dragFileURLs(from info: any NSDraggingInfo) -> [URL] {
+        (info.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL]) ?? []
+    }
+
+    private func enqueueExternalDrag(
+        _ phase: DocumentInput.DragPhase,
+        info: any NSDraggingInfo,
+        files: [DataTransfer.FileItem]
+    ) -> Bool {
+        guard let frame = frameData else { return false }
+        let point = convert(info.draggingLocation, from: nil)
+        let hit = pointerHit(at: point, in: frame)
+        let cssPoint = frame.request.zoom.cssPoint(for: point)
+        var mouse = MouseEventDetails()
+        mouse.clientX = cssPoint.x
+        mouse.clientY = cssPoint.y
+        let routedMouse = hit.map { $0.mouse(mouse) } ?? mouse
+        enqueue(
+            .externalDrag(phase, target: hit?.nodeID, mouse: routedMouse, files: files),
+            documentID: hit?.documentID ?? frame.documentID
+        )
+        return true
+    }
 
     func windowDidResignKey() {
         content.visibility.focused = false
@@ -862,6 +978,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         )
         pressedDocumentID = nil
         pressedViewportOrigin = .zero
+        resizeDrag = nil
     }
 
     func windowDidBecomeKey() {
@@ -896,7 +1013,15 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     override func cursorUpdate(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        NSCursor.forCSS(pointerHit(at: point, in: frameData)?.cursor).set()
+        if let drag = resizeDrag {
+            NSCursor.forCSS(drag.handle.cursor).set()
+            return
+        }
+        let inside = bounds.contains(point)
+        let overScroller = scroller.trackEdge(at: inside ? point : nil)
+        let hit = inside && !overScroller ? frameData?.hit(at: point) : nil
+        NSCursor.forCSS(cursor(at: point, in: frameData, hit: hit, overScroller: !inside || overScroller))
+            .set()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -949,9 +1074,63 @@ final class Viewport: NSView, NSMenuItemValidation {
         let rawMouse = mouseDetails(of: event, at: point)
         pointer = bounds.contains(point) ? rawMouse : nil
         retargetedPointer = false
-        let hit = pointerHit(at: point, in: frameData)
-        NSCursor.forCSS(hit?.cursor).set()
-        guard let frame = frameData else { return }
+        if let drag = resizeDrag {
+            guard let frame = frameData else {
+                if phase == .up || phase == .cancel || (phase == .move && event.type == .mouseMoved) {
+                    resizeDrag = nil
+                }
+                return
+            }
+            if phase == .move, event.type == .leftMouseDragged {
+                let cssPoint = frame.request.zoom.cssPoint(for: point)
+                let delta = CGSize(
+                    width: cssPoint.x - drag.startPointer.x,
+                    height: cssPoint.y - drag.startPointer.y
+                )
+                let nextBorder = drag.handle.resizedBorderSize(from: drag.handle.borderSize, delta: delta)
+                let size = drag.handle.inlineStyleSize(for: nextBorder)
+                NSCursor.forCSS(drag.handle.cursor).set()
+                enqueue(
+                    ViewportInput(
+                        action: .resize(
+                            nodeID: drag.handle.nodeID,
+                            documentID: drag.documentID,
+                            width: size.width,
+                            height: size.height
+                        )
+                    )
+                )
+                return
+            }
+            if phase == .up && event.type == .leftMouseUp || phase == .cancel
+                || (phase == .move && event.type == .mouseMoved)
+            {
+                resizeDrag = nil
+                let inside = bounds.contains(point)
+                let overScroller = scroller.trackEdge(at: inside ? point : nil)
+                let hit = inside && !overScroller ? frame.hit(at: point) : nil
+                NSCursor.forCSS(cursor(at: point, in: frame, hit: hit, overScroller: !inside || overScroller))
+                    .set()
+                return
+            }
+            return
+        }
+        let inside = bounds.contains(point)
+        let overScroller = scroller.trackEdge(at: inside ? point : nil)
+        let hit = inside && !overScroller ? frameData?.hit(at: point) : nil
+        guard let frame = frameData else {
+            NSCursor.forCSS(hit?.cursor).set()
+            return
+        }
+        if phase == .down, event.type == .leftMouseDown, inside, !overScroller,
+            let handle = frame.resizeHandle(at: point)
+        {
+            let cssPoint = frame.request.zoom.cssPoint(for: point)
+            resizeDrag = ResizeDrag(documentID: frame.documentID, handle: handle, startPointer: cssPoint)
+            NSCursor.forCSS(handle.cursor).set()
+            return
+        }
+        NSCursor.forCSS(cursor(at: point, in: frame, hit: hit, overScroller: !inside || overScroller)).set()
         linkHover = LinkHover(over: hit, at: point)
         let mouse = frame.cssMouse(rawMouse)
         let cssPoint = CGPoint(x: mouse.clientX, y: mouse.clientY)
@@ -1011,12 +1190,31 @@ final class Viewport: NSView, NSMenuItemValidation {
         return inside && !overScroller ? frame?.hit(at: point) : nil
     }
 
+    private func cursor(
+        at point: CGPoint,
+        in frame: Frame?,
+        hit: DocumentHitRegion?,
+        overScroller: Bool
+    ) -> String? {
+        if !overScroller, let handle = frame?.resizeHandle(at: point) {
+            return handle.cursor
+        }
+        return hit?.cursor
+    }
+
     private func updatePointer(in frame: Frame, previous: FrameRequest?) {
         guard let pointer else { return }
         let point = CGPoint(x: pointer.clientX, y: pointer.clientY)
-        let hit = pointerHit(at: point, in: frame)
+        let inside = bounds.contains(point)
+        let overScroller = scroller.trackEdge(at: inside ? point : nil)
+        let hit = inside && !overScroller ? frame.hit(at: point) : nil
         linkHover = LinkHover(over: hit, at: point)
-        if window?.isKeyWindow == true { NSCursor.forCSS(hit?.cursor).set() }
+        if window?.isKeyWindow == true {
+            NSCursor.forCSS(
+                resizeDrag?.handle.cursor
+                    ?? cursor(at: point, in: frame, hit: hit, overScroller: !inside || overScroller)
+            ).set()
+        }
         if previous?.scroll != frame.request.scroll || previous?.size != frame.request.size
             || previous?.zoom != frame.request.zoom
         {
@@ -1618,9 +1816,14 @@ final class Viewport: NSView, NSMenuItemValidation {
         updateAnimationLink()
         if wasMarked && !hasMarkedText() { inputContext?.discardMarkedText() }
         if let change = frame.focus, frame.request.revision == revision { applyFocus(change) }
-        if pending == nil { scroll = frame.request.scroll }
+        let reveals = active?.revealTarget != nil
+        // A later request without a scroll of its own follows the element that this one revealed.
+        if reveals, pending?.scroll == active?.scroll { pending?.scroll = frame.request.scroll }
+        let isScrolled = reveals && scroll != frame.request.scroll
+        if pending == nil || pending?.scroll == frame.request.scroll { scroll = frame.request.scroll }
         presentSurface(frame.image, for: frame.request, on: drawable, focus: frame)
         scroller.synchronize(in: bounds, range: scrollRange, offset: scroll)
+        if isScrolled { scroller.reveal() }
         updatePointer(in: frame, previous: previous)
         if focusedTextControl != nil { inputContext?.invalidateCharacterCoordinates() }
         if frame.request.search == search { onSearchResults?(frame.searchResults) }
@@ -1648,6 +1851,8 @@ final class Viewport: NSView, NSMenuItemValidation {
     }
 
     private func scroll(to offset: Double) {
+        // A later scroll wins over an element that has yet to scroll into view.
+        pending?.revealTarget = nil
         let offset = scrollRange.clamped(offset)
         guard offset != scroll else { return }
         scroll = offset
@@ -1704,15 +1909,13 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
         if revealFocus && isCurrent(frame) {
             revealFocus = false
+            // The document knows whether scrolling moves the target, its scroll margins and the scroll
+            // padding of the viewport.
+            requestFrame(revealing: id)
             if let clip = target.scrollClip, clip.isNull || target.bounds.revealOffset(in: clip) != .zero {
                 focusOverlay.isHidden = true
-                requestFrame(revealing: id)
                 return
             }
-            let visible = CGRect(origin: .zero, size: frame.request.cssSize)
-            let delta = KeyboardNavigation.revealOffset(for: target, in: visible)
-            // Use the scroll position that produced the target's rectangles.
-            scroll(to: frame.request.scroll + delta)
         }
         guard focusVisible, !focusSuspended, window?.isKeyWindow == true,
             !frame.overridesNativeFocus.contains(id)

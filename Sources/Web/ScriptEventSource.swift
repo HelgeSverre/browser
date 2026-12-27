@@ -274,6 +274,7 @@ final class ScriptEventSource: ScriptEventTarget {
     {
         guard state != .closed, generation == current, let events else { return }
         switch update {
+        case .sent: break
         case .headers(let head):
             guard head.status == 200, head.mimeType == "text/event-stream" else {
                 try failConnection(on: object, events: events)

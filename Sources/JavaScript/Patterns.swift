@@ -83,7 +83,7 @@ enum JSReference {
         case .binding(let name, let holder): try interpreter.writeBinding(name, value, in: holder)
         case .property(let base, let key):
             if try interpreter.fastPutElement(base, key, value) != nil { return }
-            try interpreter.put(base, interpreter.propertyKey(key, of: base), value)
+            try interpreter.put(base, interpreter.propertyKey(key, of: base), value, origin: .data)
         case .privateProperty(let base, let name): try interpreter.privateSet(base, name, value)
         case .superProperty(let reference):
             try interpreter.putSuper(reference, interpreter.toPropertyKey(reference.key), value)
@@ -95,6 +95,9 @@ extension JSInterpreter {
     // MARK: Iteration protocol
 
     func getIterator(_ value: JSValue) throws -> JSIteratorRecord {
+        if case .object(let generator) = value, let next = plainNext(of: generator) {
+            return JSIteratorRecord(iterator: generator, next: next)
+        }
         if JSInterpreter.isNullish(value) { throw JSError.type("\(value.description) is not iterable") }
         let method = try getValue(value, .symbol(symbols.iterator))
         return try getIterator(value, method: method)
@@ -106,6 +109,23 @@ extension JSInterpreter {
             throw JSError.type("an iterator must be an object")
         }
         return JSIteratorRecord(iterator: iterator, next: try get(iterator, "next"))
+    }
+
+    /// The iterator of a value and its `next` method, without a record for them.
+    func openIterator(_ value: JSValue) throws -> (iterator: JSObject, next: JSValue) {
+        if case .object(let generator) = value, let next = plainNext(of: generator) {
+            return (generator, next)
+        }
+        if JSInterpreter.isNullish(value) { throw JSError.type("\(value.description) is not iterable") }
+        return try openIterator(value, method: try getValue(value, .symbol(symbols.iterator)))
+    }
+
+    func openIterator(_ value: JSValue, method: JSValue) throws -> (iterator: JSObject, next: JSValue) {
+        guard JSInterpreter.isCallable(method) else { throw JSError.type("value is not iterable") }
+        guard case .object(let iterator) = try call(method, this: value, []) else {
+            throw JSError.type("an iterator must be an object")
+        }
+        return (iterator, try get(iterator, "next"))
     }
 
     /// The next method is cached. Abrupt resumptions look up their methods on each call.
@@ -158,69 +178,86 @@ extension JSInterpreter {
         return createAsyncFromSyncIterator(try getIterator(value))
     }
 
+    /// The same without a record. For a synchronous source the object has the iterator behind it, and
+    /// there is no `next` method.
+    func openAsyncIterator(_ value: JSValue) throws -> (iterator: JSObject, next: JSValue) {
+        if let method = try getMethod(value, .symbol(symbols.asyncIterator)) {
+            let record = try getIterator(value, method: method)
+            return (record.iterator, record.next)
+        }
+        let source = makeObject(prototype: nil)
+        source.synchronousIterator = try getIterator(value)
+        return (source, .undefined)
+    }
+
     /// AsyncFromSyncIteratorContinuation awaits the value even for a final result.
     /// Only a failed non-final yield closes the underlying synchronous iterator.
-    private func asyncFromSync(
+    func asyncFromSync(
         _ record: JSIteratorRecord,
         operation: JSIteratorOperation,
         arguments: [JSValue]
     ) throws -> JSValue {
-        let capability = newPromiseCapability()
+        let promise = makePromise()
         do {
             guard let result = try invokeIterator(record, operation: operation, arguments: arguments) else {
                 if operation == .throw {
                     try iteratorClose(record)
                     throw JSError.type("delegate has no throw method")
                 }
-                try resolvePromise(capability.promise, with: iteratorResult(arguments.at(0), done: true))
-                return .object(capability.promise)
+                try resolvePromise(promise, with: iteratorResult(arguments.at(0), done: true))
+                return .object(promise)
             }
             guard case .object(let object) = result else {
                 throw JSError.type("an iterator result must be an object")
             }
             let done = JSInterpreter.toBoolean(try get(object, "done"))
             let value = try get(object, "value")
-            let unwrap = makeBuiltin("", 1) { interpreter, _, arguments, _ in
-                interpreter.iteratorResult(arguments.at(0), done: done)
-            }
-            let wrapper: JSObject
-            var onRejected: JSValue = .undefined
-            if !done && operation != .return {
-                wrapper = try closingOnThrow(record) { try promiseResolve(value) }
-                let close = makeBuiltin("", 1, capturing: record) { record, interpreter, arguments in
-                    try interpreter.iteratorClose(record, afterThrow: true)
-                    throw JSThrow(value: arguments.at(0))
-                }
-                onRejected = .object(close)
+            let closes = !done && operation != .return
+            let step = JSUnwrappedStep(promise: promise, isDone: done, iterator: closes ? record : nil)
+            if closes {
+                try closingOnThrow(record) { try react(to: value, .unwrap(step)) }
             } else {
-                wrapper = try promiseResolve(value)
+                try react(to: value, .unwrap(step))
             }
-            try performPromiseThen(
-                wrapper,
-                onFulfilled: .object(unwrap),
-                onRejected: onRejected,
-                capability: capability
-            )
         } catch {
             guard let reason = catchValue(for: error) else { throw error }
-            try rejectPromise(capability.promise, reason: reason)
+            try rejectPromise(promise, reason: reason)
         }
-        return .object(capability.promise)
+        return .object(promise)
     }
 
     func iteratorStepValue(_ result: JSValue) throws -> JSValue? {
         guard case .object(let object) = result else {
             throw JSError.type("an iterator result must be an object")
         }
-        if JSInterpreter.toBoolean(try get(object, "done")) { return nil }
-        return try get(object, "value")
+        // The results of one iterator usually have one shape, with both properties as data of their own.
+        let state = executionState
+        let done = try data(of: object, .string("done"), &state.pointee.iteratorDone) ?? get(object, "done")
+        if JSInterpreter.toBoolean(done) { return nil }
+        return try data(of: object, .string("value"), &state.pointee.iteratorValue) ?? get(object, "value")
     }
 
     /// `IteratorStepValue`. Returns nil once the iterator is exhausted.
     func iteratorStep(_ record: JSIteratorRecord) throws -> JSValue? {
         do {
             try step()
-            let value = try iteratorStepValue(call(record.next, this: .object(record.iterator), []))
+            let value: JSValue?
+            if case .object(let next) = record.next, let coroutine = resumable(record.iterator, next) {
+                let (yielded, outcome) = try resume(coroutine, .next, .undefined)
+                if outcome == .value {
+                    value = yielded
+                } else if outcome == .result {
+                    value = try iteratorStepValue(yielded)
+                } else {
+                    value = nil
+                }
+            } else if case .iteration(let state) = record.iterator.builtinSlots,
+                isOriginalNext(record.next, of: state)
+            {
+                value = try nextValue(of: state)
+            } else {
+                value = try iteratorStepValue(call(record.next, this: .object(record.iterator), []))
+            }
             if value == nil { record.done = true }
             return value
         } catch {
@@ -258,9 +295,20 @@ extension JSInterpreter {
 
     /// Collects every remaining value of an iterable.
     func iterate(_ value: JSValue) throws -> [JSValue] {
-        let record = try getIterator(value)
+        if let array = pristineArray(value, reading: .max) {
+            try step(count: array.elements.count)
+            return array.elements.values
+        }
+        if case .string(let text) = value, stringIteration.isIntact {
+            try step(count: text.length)
+            var index = 0
+            var characters: [JSValue] = []
+            characters.reserveCapacity(text.length)
+            while let character = text.character(startingAt: &index) { characters.append(.string(character)) }
+            return characters
+        }
         var values: [JSValue] = []
-        while let next = try iteratorStep(record) { values.append(next) }
+        try forEachValue(of: value) { values.append($0) }
         return values
     }
 
@@ -274,10 +322,13 @@ extension JSInterpreter {
     {
         if JSInterpreter.isNullish(value) { return }
         let source = try toObject(value)
+        if excluded.isEmpty, target.shareStored(of: source) {
+            return try step(count: target.shape.propertyCount)
+        }
         for key in try ownPropertyKeys(source) where !excluded.contains(key) {
             try step()
             guard try getOwnProperty(source, key)?.enumerable == true else { continue }
-            target.defineOwn(key, JSProperty(slot: .data(try get(source, key))))
+            target.defineOwn(key, JSProperty(slot: .data(try get(source, key))), origin: .data)
         }
     }
 

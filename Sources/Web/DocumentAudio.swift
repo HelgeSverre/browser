@@ -6,15 +6,35 @@ import Networking
 /// Element state lives with the JS wrapper, even after its player is released.
 final class AudioElement {
     let node: Node
-    var muted: Bool
+    var muted: Bool { didSet { if muted != oldValue { syncPseudoState() } } }
     /// Shell-only route identifier. It is never reflected as a DOM attribute.
     var outputRoutingID: String?
-    var ended = false
-    var paused = true
+    var ended = false { didSet { if ended != oldValue { syncPseudoState() } } }
+    var paused = true { didSet { if paused != oldValue { syncPseudoState() } } }
+    var buffering = false { didSet { if buffering != oldValue { syncPseudoState() } } }
+    var stalled = false { didSet { if stalled != oldValue { syncPseudoState() } } }
+    var volumeLocked = false { didSet { if volumeLocked != oldValue { syncPseudoState() } } }
+    var errorCode: Int?
+    var errorMessage = ""
 
     init(_ node: Node) {
         self.node = node
         muted = node["muted"] != nil
+        syncPseudoState()
+    }
+
+    func syncPseudoState() {
+        var state: MediaPlaybackPseudoState = []
+        if !paused && !ended {
+            state.insert(.playing)
+            if buffering { state.insert(.buffering) }
+        } else {
+            state.insert(.paused)
+        }
+        if stalled { state.insert(.stalled) }
+        if muted { state.insert(.muted) }
+        if volumeLocked { state.insert(.volumeLocked) }
+        node.mediaPlaybackState = state
     }
 
     var source: String {
@@ -233,6 +253,9 @@ final class DocumentAudio {
         }
         element.paused = false
         element.ended = false
+        element.buffering = track.player == nil
+        element.errorCode = nil
+        element.errorMessage = ""
         track.promises.append(promise)
         inbox.post((track.id, .play), at: bridge.timers.now())
         return promise.value
@@ -241,6 +264,7 @@ final class DocumentAudio {
     func pause(_ element: AudioElement, in bridge: ScriptBridge) throws {
         guard !element.paused, let track = track(for: element) else { return }
         element.paused = true
+        element.buffering = false
         track.player?.pause()
         updatePlaying()
         try reject(track, in: bridge.context)
@@ -261,6 +285,7 @@ final class DocumentAudio {
             track.stop()
             track.element.paused = true
             track.element.ended = false
+            track.element.buffering = false
             try reject(track, in: context)
         }
         updatePlaying()
@@ -297,6 +322,7 @@ final class DocumentAudio {
             }
         case .loaded(let data):
             track.load = nil
+            element.buffering = false
             guard !element.paused else { return }
             if let data {
                 track.player = try? makeOutput(data) { [inbox] success in
@@ -332,11 +358,16 @@ final class DocumentAudio {
         let element = track.element
         element.paused = true
         element.ended = success
+        element.buffering = false
         updatePlaying()
         if success {
+            element.errorCode = nil
+            element.errorMessage = ""
             try element.node.dispatchEvent(DOMEvent(type: "pause"))
             try element.node.dispatchEvent(DOMEvent(type: "ended"))
         } else {
+            element.errorCode = 4
+            element.errorMessage = "Audio unavailable"
             try element.node.dispatchEvent(DOMEvent(type: "error"))
             for promise in track.promises {
                 try context.reject(

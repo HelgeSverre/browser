@@ -1395,6 +1395,22 @@ final class BrowserSessionTests: XCTestCase {
         try cache.validate(refresh, for: check("x-new"), now: now + .seconds(6))
         XCTAssertFalse(cache.allows(check("x-other"), now: now + .seconds(6)))
         XCTAssertTrue(cache.allows(check("x-first"), now: now + .seconds(6)))
+
+        // An observed upload also needs a grant for its safelisted method. A server that lists
+        // other methods lets the request through but does not grant one.
+        let forced = CORSPreflight(
+            key: key,
+            method: "POST",
+            headers: [],
+            includeCredentials: false,
+            isForced: true
+        )
+        for (fields, isCached) in [(["access-control-allow-methods": ["PUT"]], false), ([:], true)] {
+            var cache = CORSPreflightCache()
+            let response = Response(data: Data(), url: url, status: 204, mimeType: nil, headers: fields)
+            try cache.validate(response, for: forced, now: now)
+            XCTAssertEqual(cache.allows(forced, now: now), isCached)
+        }
     }
 
     func testRedirectPreflightsUseTheCurrentURLAndTaintedOrigin() async throws {
@@ -1927,6 +1943,34 @@ final class BrowserSessionTests: XCTestCase {
         XCTAssertEqual(result.headerValues(for: "set-cookie2"), [])
         let stored = await session.documentCookie(for: target)
         XCTAssertEqual(stored, "strict=1")
+    }
+
+    func testResponseStatusTextFollowsHTTPVersion() async throws {
+        XCTAssertEqual(Response.reasonPhrase(for: 200, networkProtocol: "http/1.1"), "OK")
+        XCTAssertEqual(Response.reasonPhrase(for: 200, networkProtocol: "HTTP/1.0"), "OK")
+        XCTAssertEqual(Response.reasonPhrase(for: 201, networkProtocol: "http/1.1"), "Created")
+        XCTAssertEqual(Response.reasonPhrase(for: 404, networkProtocol: "http/1.1"), "Not Found")
+        XCTAssertEqual(Response.reasonPhrase(for: 500, networkProtocol: "http/1.1"), "Internal Server Error")
+        XCTAssertEqual(Response.reasonPhrase(for: 200, networkProtocol: "h2"), "")
+        XCTAssertEqual(Response.reasonPhrase(for: 404, networkProtocol: "h2"), "")
+        XCTAssertEqual(Response.reasonPhrase(for: 200, networkProtocol: "h3"), "")
+        XCTAssertEqual(Response.reasonPhrase(for: 200, networkProtocol: nil), "")
+        XCTAssertEqual(Response.reasonPhrase(for: 200, networkProtocol: "unknown"), "")
+
+        try await withLoopbackServer { line, _, _ in
+            if line.hasPrefix("GET /missing ") {
+                return ("404 Not Found\r\nContent-Type: text/plain", "missing")
+            }
+            return ("200 OK\r\nContent-Type: text/plain", "ok")
+        } run: { base in
+            let session = BrowserSession()
+            let ok = try await session.fetchForScript(base.appendingPathComponent("ok"), from: base)
+            XCTAssertEqual(ok.status, 200)
+            XCTAssertEqual(ok.statusText, "OK")
+            let missing = try await session.fetchForScript(base.appendingPathComponent("missing"), from: base)
+            XCTAssertEqual(missing.status, 404)
+            XCTAssertEqual(missing.statusText, "Not Found")
+        }
     }
 
     private func configuration() -> URLSessionConfiguration {

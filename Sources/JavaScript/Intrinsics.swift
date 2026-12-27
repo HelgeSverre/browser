@@ -7,11 +7,35 @@ extension JSInterpreter {
         _ name: String,
         _ length: Int,
         constructs: Bool = false,
+        capturing captures: (any JSReferenceHolder)? = nil,
         _ body: @escaping JSBuiltinBody
-    ) -> JSObject {
-        let function = makeObject(prototype: functionPrototype, kind: .function)
-        function.callable = .builtin(body, constructs: constructs, initialName: name)
-        function.configureLazyBuiltinProperties(length: length)
+    ) -> JSFunction {
+        let function = JSNativeFunction(
+            .builtin(constructs: constructs, initialName: name),
+            body: body,
+            captures: captures,
+            length: length,
+            prototype: functionPrototype,
+            shapes: realm.shapes
+        )
+        realm.add(function)
+        return function
+    }
+
+    /// A native function without properties.
+    func makeFunction(
+        _ callee: JSNativeFunction.Callee,
+        boundArguments: [JSValue] = [],
+        prototype: JSObject?
+    ) -> JSFunction {
+        let function = JSNativeFunction(
+            callee,
+            boundArguments: boundArguments,
+            length: nil,
+            prototype: prototype,
+            shapes: realm.shapes
+        )
+        realm.add(function)
         return function
     }
 
@@ -24,21 +48,27 @@ extension JSInterpreter {
         _ length: Int,
         capturing captures: Captures,
         _ body: @escaping (Captures, JSInterpreter, [JSValue]) throws -> JSValue
-    ) -> JSObject {
-        let function = makeBuiltin(name, length) { [weak captures] interpreter, _, arguments, _ in
+    ) -> JSFunction {
+        makeBuiltin(name, length, capturing: captures as any JSReferenceHolder) {
+            [weak captures] interpreter, _, arguments, _ in
             // The record is gone only once the function itself has been released.
             guard let captures else { return .undefined }
             return try body(captures, interpreter, arguments)
         }
-        function.captures = captures
-        return function
     }
 
+    /// `direct` carries out the calls that it can without a list of arguments, with the same result as
+    /// `body`.
     @discardableResult
-    func method(_ object: JSObject, _ name: String, _ length: Int, _ body: @escaping JSBuiltinBody)
-        -> JSObject
-    {
+    func method(
+        _ object: JSObject,
+        _ name: String,
+        _ length: Int,
+        direct: JSDirectBody? = nil,
+        _ body: @escaping JSBuiltinBody
+    ) -> JSFunction {
         let function = makeBuiltin(name, length, body)
+        function.native?.direct = direct
         object.defineOwn(name, .hidden(.object(function)))
         return function
     }
@@ -63,6 +93,9 @@ extension JSInterpreter {
         _ body: @escaping JSBuiltinBody
     ) -> JSObject {
         let function = makeBuiltin(name, length, constructs: true, body)
+        // Both gain many keys, and no other object has the same ones.
+        function.useDictionaryProperties()
+        prototype.useDictionaryProperties()
         function.defineOwn("prototype", .constant(.object(prototype)))
         prototype.defineOwn("constructor", .hidden(.object(function)))
         return function
@@ -87,8 +120,11 @@ extension JSInterpreter {
         return object
     }
 
-    func requireCallable(_ value: JSValue, _ operation: String) throws -> JSValue {
-        guard JSInterpreter.isCallable(value) else { throw JSError.type("\(operation) requires a function") }
+    @inline(__always)
+    func requireCallable(_ value: JSValue, _ operation: @autoclosure () -> String) throws -> JSValue {
+        guard JSInterpreter.isCallable(value) else {
+            throw JSError.type("\(operation()) requires a function")
+        }
         return value
     }
 
@@ -150,8 +186,8 @@ extension JSInterpreter {
     /// `CreateListFromArrayLike`.
     func list(fromArrayLike value: JSValue) throws -> [JSValue] {
         let object = try requireObject(value, "an argument list")
-        if object.kind == .array, object.storage.isEmpty, object.elements.count == object.arrayLength {
-            return object.elements
+        if object.kind == .array, !object.hasStoredNames, object.elements.isComplete {
+            return object.elements.values
         }
         let length = try lengthOfArrayLike(object)
         var result: [JSValue] = []
@@ -173,20 +209,11 @@ extension JSInterpreter {
     // MARK: Installation
 
     func installIntrinsics() {
-        functionPrototype.callable = .builtin(
-            { _, _, _, _ in .undefined },
-            constructs: false,
-            initialName: ""
-        )
-        functionPrototype.configureLazyBuiltinProperties(length: 0)
-
         // `%ThrowTypeError%` and the restricted function properties that share it.
         let thrower = makeBuiltin("", 0) { _, _, _, _ in
             throw JSError.type("'caller', 'callee' and 'arguments' are restricted function properties")
         }
-        thrower.materializeLazyFunctionProperties()
-        for name in ["length", "name"] { thrower.storage[name]?.configurable = false }
-        thrower.extensible = false
+        thrower.restrictStored(.seal)
         throwTypeError = thrower
         for name in ["caller", "arguments"] {
             functionPrototype.defineOwn(
@@ -243,10 +270,10 @@ extension JSInterpreter {
             .boolean(try interpreter.toNumber(arguments.at(0)).isFinite)
         }
         method(globalObject, "parseFloat", 1) { interpreter, _, arguments, _ in
-            .number(JSInterpreter.parseFloat(try interpreter.toString(arguments.at(0))))
+            .number(JSInterpreter.parseFloat(try interpreter.toJSString(arguments.at(0))))
         }
         method(globalObject, "parseInt", 2) { interpreter, _, arguments, _ in
-            let text = try interpreter.toString(arguments.at(0))
+            let text = try interpreter.toJSString(arguments.at(0))
             return .number(JSInterpreter.parseInt(text, radix: try interpreter.toInt32(arguments.at(1))))
         }
         let eval = makeBuiltin("eval", 1) { interpreter, _, arguments, _ in
@@ -256,42 +283,27 @@ extension JSInterpreter {
         globalObject.defineOwn("eval", .hidden(.object(eval)))
     }
 
-    static func parseFloat(_ text: String) -> Double {
-        var scalars = Substring(text).unicodeScalars
-        while let first = scalars.first, JSNumber.isWhitespaceOrLineTerminator(first) {
-            scalars.removeFirst()
-        }
-        return JSNumber.decimalPrefix(Array(scalars), requireWhole: false) ?? .nan
+    static func parseFloat(_ text: JSString) -> Double {
+        text.withUTF8 { JSNumber.decimalPrefix(JSNumber.trim($0), requireWhole: false) } ?? .nan
     }
 
-    static func parseInt(_ text: String, radix requested: Int32) -> Double {
-        var scalars = Array(JSNumber.trim(text))
-        var negative = false
-        if let first = scalars.first, first == "+" || first == "-" {
-            negative = first == "-"
-            scalars.removeFirst()
+    static func parseInt(_ text: JSString, radix requested: Int32) -> Double {
+        text.withUTF8 { text in
+            var bytes = JSNumber.trim(text)[...]
+            let negative = bytes.first == UInt8(ascii: "-")
+            if negative || bytes.first == UInt8(ascii: "+") { bytes = bytes.dropFirst() }
+            var radix = requested == 0 ? 10 : Int(requested)
+            guard 2...36 ~= radix else { return .nan }
+            if requested == 0 || radix == 16, bytes.first == UInt8(ascii: "0"),
+                let marker = bytes.dropFirst().first, marker | 0x20 == UInt8(ascii: "x")
+            {
+                bytes = bytes.dropFirst(2)
+                radix = 16
+            }
+            let (value, count) = JSNumber.digits(bytes, radix: radix)
+            guard count > 0 else { return .nan }
+            return negative ? -value : value
         }
-        var radix = Int(requested)
-        var stripPrefix = true
-        if radix != 0 {
-            guard radix >= 2, radix <= 36 else { return .nan }
-            stripPrefix = radix == 16
-        } else {
-            radix = 10
-        }
-        if stripPrefix, scalars.count >= 2, scalars[0] == "0", scalars[1] == "x" || scalars[1] == "X" {
-            scalars.removeFirst(2)
-            radix = 16
-        }
-        var value = 0.0
-        var digits = 0
-        for scalar in scalars {
-            guard let digit = JSNumber.digitValue(scalar), digit < radix else { break }
-            value = value * Double(radix) + Double(digit)
-            digits += 1
-        }
-        guard digits > 0 else { return .nan }
-        return negative ? -value : value
     }
 
     // MARK: Object
@@ -302,7 +314,7 @@ extension JSInterpreter {
             _,
             arguments,
             newTarget in
-            if let newTarget, newTarget.callable != nil,
+            if let newTarget, newTarget.isCallable,
                 case .object(let prototype) = try interpreter.get(newTarget, "prototype"),
                 prototype !== interpreter.objectPrototype
             {
@@ -343,7 +355,7 @@ extension JSInterpreter {
             let target = try interpreter.requireObject(arguments.at(0), "Object.defineProperty")
             let key = try interpreter.toPropertyKey(arguments.at(1))
             let descriptor = try interpreter.toPropertyDescriptor(arguments.at(2))
-            guard try interpreter.defineOwnProperty(target, key, descriptor) else {
+            guard try interpreter.defineOwnProperty(target, key, descriptor, origin: .data) else {
                 throw JSError.type("cannot redefine property '\(key)'")
             }
             return arguments.at(0)
@@ -423,7 +435,12 @@ extension JSInterpreter {
             for key in try interpreter.ownPropertyKeys(target) {
                 try interpreter.step()
                 guard let property = try interpreter.getOwnProperty(target, key) else { continue }
-                try interpreter.createDataProperty(result, key, interpreter.fromPropertyDescriptor(property))
+                try interpreter.createDataProperty(
+                    result,
+                    key,
+                    interpreter.fromPropertyDescriptor(property),
+                    origin: .data
+                )
             }
             return .object(result)
         }
@@ -440,7 +457,12 @@ extension JSInterpreter {
                     }
                     let key = try interpreter.get(pair, "0")
                     let value = try interpreter.get(pair, "1")
-                    try interpreter.createDataProperty(result, try interpreter.toPropertyKey(key), value)
+                    try interpreter.createDataProperty(
+                        result,
+                        try interpreter.toPropertyKey(key),
+                        value,
+                        origin: .data
+                    )
                 }
             }
             return .object(result)
@@ -522,7 +544,7 @@ extension JSInterpreter {
                     (descriptor.setter, descriptor.hasSetter) = (function, true)
                 }
                 let key = try interpreter.toPropertyKey(arguments.at(0))
-                guard try interpreter.defineOwnProperty(target, key, descriptor) else {
+                guard try interpreter.defineOwnProperty(target, key, descriptor, origin: .data) else {
                     throw JSError.type("cannot redefine property '\(key)'")
                 }
                 return .undefined
@@ -597,12 +619,11 @@ extension JSInterpreter {
         while let candidate = current {
             if candidate === target { return false }
             // The search for a cycle ends at a proxy, whose prototype is not a stored value.
-            if candidate.proxy != nil { break }
+            if candidate.isProxy { break }
             current = self.prototype(of: candidate)
         }
         target.usesIntrinsicPrototype = false
         target.prototype = replacement
-        invalidateMemberStructure()
         return true
     }
 
@@ -624,7 +645,7 @@ extension JSInterpreter {
             descriptors.append((key, try toPropertyDescriptor(try get(source, key))))
         }
         for (key, descriptor) in descriptors {
-            guard try defineOwnProperty(target, key, descriptor) else {
+            guard try defineOwnProperty(target, key, descriptor, origin: .data) else {
                 throw JSError.type("cannot redefine property '\(key)'")
             }
         }
@@ -635,7 +656,8 @@ extension JSInterpreter {
         guard try preventExtensions(object) else {
             throw JSError.type("cannot prevent extensions of this object")
         }
-        if object.proxy != nil {
+        // An element of an arguments object that becomes read-only keeps the value of its parameter.
+        if object.isProxy || object.mappedParameters.count > 0 {
             for key in try ownPropertyKeys(object) {
                 try step()
                 var descriptor = JSPropertyDescriptor(configurable: false)
@@ -649,23 +671,13 @@ extension JSInterpreter {
             }
             return
         }
-        object.materializeLazyFunctionProperties()
         object.materializeLazyProperties()
         object.sparsify(from: 0)
         if object.kind == .array, frozen { object.lengthWritable = false }
-        for key in object.storage.keys {
-            try step()
-            guard var property = object.storage[key] else { continue }
-            property.configurable = false
-            if frozen, case .data = property.slot { property.writable = false }
-            object.storage[key] = property
+        try object.shape.forEachProperty { key, _ in
+            if case .string = key { try step() }
         }
-        for symbol in object.symbolStorage.keys {
-            guard var property = object.symbolStorage[symbol] else { continue }
-            property.configurable = false
-            if frozen, case .data = property.slot { property.writable = false }
-            object.symbolStorage[symbol] = property
-        }
+        object.restrictStored(frozen ? .freeze : .seal)
     }
 
     func hasIntegrity(_ object: JSObject, frozen: Bool) throws -> Bool {
@@ -690,7 +702,7 @@ extension JSInterpreter {
         let isArray = try isArray(.object(object))
         if case .string(let tag) = try get(object, .symbol(symbols.toStringTag)) { return "[object \(tag)]" }
         if isArray { return "[object Array]" }
-        if object.callable != nil { return "[object Function]" }
+        if object.isCallable { return "[object Function]" }
         switch object.kind {
         case .array: return "[object Array]"
         case .error: return "[object Error]"
@@ -724,6 +736,7 @@ extension JSInterpreter {
                 body: body,
                 isAsync: isAsync,
                 isGenerator: isGenerator,
+                referrer: activeReferrer,
                 limits: limits
             )
             let function = makeFunction(node, scope: globalScope)
@@ -749,7 +762,10 @@ extension JSInterpreter {
             try js.createDynamicFunction(args, newTarget: target, isAsync: true)
         }
         asyncFunction.prototype = function
-        asyncFunctionPrototype.storage["constructor"]?.writable = false
+        asyncFunctionPrototype.defineOwn(
+            "constructor",
+            JSProperty(slot: .data(.object(asyncFunction)), writable: false, enumerable: false)
+        )
         defineTag(asyncFunctionPrototype, "AsyncFunction")
 
         let asyncGenerator = makeConstructor(
@@ -760,7 +776,10 @@ extension JSInterpreter {
             try js.createDynamicFunction(args, newTarget: target, isAsync: true, isGenerator: true)
         }
         asyncGenerator.prototype = function
-        asyncGeneratorFunctionPrototype.storage["constructor"]?.writable = false
+        asyncGeneratorFunctionPrototype.defineOwn(
+            "constructor",
+            JSProperty(slot: .data(.object(asyncGenerator)), writable: false, enumerable: false)
+        )
 
         method(functionPrototype, "call", 1) { interpreter, this, arguments, _ in
             try interpreter.call(
@@ -781,15 +800,15 @@ extension JSInterpreter {
             )
         }.forwarding = .apply
         method(functionPrototype, "bind", 1) { interpreter, this, arguments, _ in
-            guard case .object(let target) = this, target.callable != nil else {
+            guard case .object(let target) = this, target.isCallable else {
                 throw JSError.type("Function.prototype.bind requires a function")
             }
-            let bound = interpreter.makeObject(
-                prototype: try interpreter.getPrototypeOf(target),
-                kind: .function
-            )
             let boundArguments = Array(arguments.dropFirst())
-            bound.callable = .bound(target: target, thisValue: arguments.at(0), arguments: boundArguments)
+            let bound = interpreter.makeFunction(
+                .bound(target, this: arguments.at(0)),
+                boundArguments: boundArguments,
+                prototype: try interpreter.getPrototypeOf(target)
+            )
             var length = 0.0
             if try interpreter.getOwnProperty(target, "length") != nil,
                 case .number(let targetLength) = try interpreter.get(target, "length")
@@ -809,18 +828,12 @@ extension JSInterpreter {
             return .object(bound)
         }
         method(functionPrototype, "toString", 0) { _, this, _, _ in
-            guard case .object(let function) = this, let callable = function.callable else {
+            guard case .object(let object) = this, object.isCallable else {
                 throw JSError.type("Function.prototype.toString requires a function")
             }
-            if case .user(let node, _) = callable, let source = node.sourceText {
-                return .string(source)
-            }
+            if let source = object.asFunction?.node?.sourceText { return .string(source) }
             // Bound functions and proxies do not expose their targets or consult a name getter.
-            let name: String
-            switch callable {
-            case .builtin(_, _, let initialName), .host(let initialName): name = initialName
-            default: name = ""
-            }
+            let name = object.asFunction?.native?.callee.initialName ?? ""
             return .string("function \(Self.isNativeFunctionName(name) ? name : "")() { [native code] }")
         }
     }
@@ -1004,6 +1017,15 @@ extension JSInterpreter {
             let prototype = try interpreter.prototype(forNew: newTarget, default: numberPrototype)
             return .object(interpreter.makeWrapper(.number(value), prototype: prototype, kind: .number))
         }
+        number.asFunction?.native?.direct = { arguments, count, result, _ in
+            guard count > 0 else { return false }
+            switch arguments.assumingMemoryBound(to: JSValue.self).pointee {
+            case .number(let number): return JSDirect.store(.number(number), in: result)
+            case .bigInt(let integer): return JSDirect.store(.number(integer.number), in: result)
+            case .string(let text): return JSDirect.store(.number(text.withUTF8(JSNumber.parse)), in: result)
+            default: return false
+            }
+        }
         let constants: [(String, Double)] = [
             ("NaN", .nan), ("POSITIVE_INFINITY", .infinity), ("NEGATIVE_INFINITY", -.infinity),
             ("MAX_VALUE", .greatestFiniteMagnitude), ("MIN_VALUE", .leastNonzeroMagnitude),
@@ -1040,7 +1062,7 @@ extension JSInterpreter {
         method(numberPrototype, "toString", 1) { interpreter, this, arguments, _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toString")
             let radix = try interpreter.stringRadix(arguments.at(0))
-            return .string(JSNumber.string(from: value, radix: radix))
+            return .string(JSNumber.text(from: value, radix: radix))
         }
         method(numberPrototype, "toLocaleString", 0) { interpreter, this, arguments, _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toLocaleString")
@@ -1052,69 +1074,30 @@ extension JSInterpreter {
             guard digits >= 0, digits <= 100 else {
                 throw JSError.range("toFixed() digits must be between 0 and 100")
             }
-            guard value.isFinite, abs(value) < 1e21 else { return .string(JSNumber.string(from: value)) }
-            let (digitList, exponent) = JSNumber.rounded(
-                abs(value),
-                significantDigits: nil,
-                fraction: Int(digits)
-            )
-            var whole = exponent >= 0 ? String(decoding: digitList.prefix(exponent + 1), as: UTF8.self) : "0"
-            if exponent >= 0, digitList.count < exponent + 1 {
-                whole += String(repeating: "0", count: exponent + 1 - digitList.count)
-            }
-            var fraction = ""
-            if digits > 0 {
-                let leading = max(0, min(Int(digits), -exponent - 1))
-                fraction = String(repeating: "0", count: leading)
-                fraction += String(decoding: digitList.dropFirst(max(0, exponent + 1)), as: UTF8.self)
-                fraction += String(repeating: "0", count: max(0, Int(digits) - fraction.count))
-                fraction = "." + fraction.prefix(Int(digits))
-            }
-            return .string((value < 0 ? "-" : "") + whole + fraction)
-        }
-        func exponential(_ digitList: [UInt8], _ exponent: Int) -> String {
-            var text = String(decoding: digitList.prefix(1), as: UTF8.self)
-            if digitList.count > 1 { text += "." + String(decoding: digitList.dropFirst(), as: UTF8.self) }
-            return text + "e" + (exponent < 0 ? "-" : "+") + String(abs(exponent))
+            guard value.isFinite, abs(value) < 1e21 else { return .string(JSNumber.text(from: value)) }
+            return .string(JSNumber.fixed(value, fraction: Int(digits)))
         }
         method(numberPrototype, "toExponential", 1) { interpreter, this, arguments, _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toExponential")
             let digits = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard value.isFinite else { return .string(JSNumber.string(from: value)) }
+            guard value.isFinite else { return .string(JSNumber.text(from: value)) }
             guard digits >= 0, digits <= 100 else {
                 throw JSError.range("toExponential() digits must be between 0 and 100")
             }
-            let digitList: [UInt8]
-            let exponent: Int
             if case .undefined = arguments.at(0) {
-                (digitList, exponent) = JSNumber.shortestDigits(abs(value))
-            } else {
-                (digitList, exponent) = JSNumber.rounded(
-                    abs(value),
-                    significantDigits: Int(digits) + 1,
-                    fraction: nil
-                )
+                return .string(JSNumber.exponential(value, fraction: nil))
             }
-            return .string((value < 0 ? "-" : "") + exponential(digitList, exponent))
+            return .string(JSNumber.exponential(value, fraction: Int(digits)))
         }
         method(numberPrototype, "toPrecision", 1) { interpreter, this, arguments, _ in
             let value = try interpreter.thisNumber(this, "Number.prototype.toPrecision")
-            if case .undefined = arguments.at(0) { return .string(JSNumber.string(from: value)) }
+            if case .undefined = arguments.at(0) { return .string(JSNumber.text(from: value)) }
             let precision = try interpreter.toIntegerOrInfinity(arguments.at(0))
-            guard value.isFinite else { return .string(JSNumber.string(from: value)) }
+            guard value.isFinite else { return .string(JSNumber.text(from: value)) }
             guard precision >= 1, precision <= 100 else {
                 throw JSError.range("toPrecision() precision must be between 1 and 100")
             }
-            let count = Int(precision)
-            let (digitList, exponent) = JSNumber.rounded(abs(value), significantDigits: count, fraction: nil)
-            let sign = value < 0 ? "-" : ""
-            if exponent < -6 || exponent >= count { return .string(sign + exponential(digitList, exponent)) }
-            let text = String(decoding: digitList, as: UTF8.self)
-            if exponent == count - 1 { return .string(sign + text) }
-            if exponent >= 0 {
-                return .string(sign + text.prefix(exponent + 1) + "." + text.dropFirst(exponent + 1))
-            }
-            return .string(sign + "0." + String(repeating: "0", count: -(exponent + 1)) + text)
+            return .string(JSNumber.precision(value, digits: Int(precision)))
         }
 
         let booleanPrototype = booleanPrototype
@@ -1159,53 +1142,135 @@ extension JSInterpreter {
             ("f16round", JSBinary16.round),
             ("clz32", { Double(JSNumber.toUint32($0).leadingZeroBitCount) }),
             ("sign", { $0.isNaN || $0 == 0 ? $0 : ($0 < 0 ? -1 : 1) }),
-            (
-                "round",
-                {
-                    guard $0.isFinite, $0 != 0 else { return $0 }
-                    let lower = $0.rounded(.down)
-                    let rounded = $0 - lower >= 0.5 ? lower + 1 : lower
-                    return rounded == 0 && $0 < 0 ? -0.0 : rounded
+            ("round", JSNumber.roundHalfUp),
+        ]
+        // The functions that scripts call most have a body for a number in a register.
+        let direct: [String: JSDirectBody] = [
+            "abs": { arguments, count, result, _ in JSDirect.unary(arguments, count, result) { abs($0) } },
+            "floor": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) { $0.rounded(.down) }
+            },
+            "ceil": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) { $0.rounded(.up) }
+            },
+            "trunc": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) { $0.rounded(.towardZero) }
+            },
+            "sqrt": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) { $0.squareRoot() }
+            },
+            "round": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result, JSNumber.roundHalfUp)
+            },
+            "sin": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, sin) },
+            "cos": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, cos) },
+            "log": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, log) },
+            "exp": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, exp) },
+            "cbrt": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, cbrt) },
+            "tan": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, tan) },
+            "asin": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, asin) },
+            "acos": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, acos) },
+            "atan": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, atan) },
+            "log2": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, log2) },
+            "log10": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, log10) },
+            "expm1": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, expm1) },
+            "log1p": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, log1p) },
+            "sinh": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, sinh) },
+            "cosh": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, cosh) },
+            "tanh": { arguments, count, result, _ in JSDirect.unary(arguments, count, result, tanh) },
+            "fround": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) { Double(Float($0)) }
+            },
+            "clz32": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) {
+                    Double(JSNumber.toUint32($0).leadingZeroBitCount)
                 }
-            ),
+            },
+            "sign": { arguments, count, result, _ in
+                JSDirect.unary(arguments, count, result) {
+                    $0 > 0 ? 1 : $0 < 0 ? -1 : $0
+                }
+            },
         ]
         for (name, operation) in unary {
-            method(math, name, 1) { interpreter, _, arguments, _ in
+            method(math, name, 1, direct: direct[name]) { interpreter, _, arguments, _ in
                 .number(operation(try interpreter.toNumber(arguments.at(0))))
             }
         }
-        method(math, "pow", 2) { interpreter, _, arguments, _ in
+        let power: JSDirectBody = { arguments, count, result, _ in
+            JSDirect.binary(arguments, count, result, JSNumber.power)
+        }
+        method(math, "pow", 2, direct: power) { interpreter, _, arguments, _ in
             let base = try interpreter.toNumber(arguments.at(0))
             return .number(JSNumber.power(base, try interpreter.toNumber(arguments.at(1))))
         }
-        method(math, "atan2", 2) { interpreter, _, arguments, _ in
+        let angle: JSDirectBody = { arguments, count, result, _ in
+            JSDirect.binary(arguments, count, result, atan2)
+        }
+        method(math, "atan2", 2, direct: angle) { interpreter, _, arguments, _ in
             let y = try interpreter.toNumber(arguments.at(0))
             return .number(atan2(y, try interpreter.toNumber(arguments.at(1))))
         }
-        method(math, "imul", 2) { interpreter, _, arguments, _ in
+        let multiply: JSDirectBody = { arguments, count, result, _ in
+            JSDirect.binary(arguments, count, result) {
+                Double(Int32(bitPattern: JSNumber.toUint32($0) &* JSNumber.toUint32($1)))
+            }
+        }
+        method(math, "imul", 2, direct: multiply) { interpreter, _, arguments, _ in
             let left = try interpreter.toUint32(arguments.at(0))
             let right = try interpreter.toUint32(arguments.at(1))
             return .number(Double(Int32(bitPattern: left &* right)))
         }
         method(math, "random", 0) { _, _, _, _ in .number(Double.random(in: 0..<1)) }
-        method(math, "hypot", 2) { interpreter, _, arguments, _ in
-            let numbers = try arguments.map { try interpreter.toNumber($0) }
-            if numbers.contains(where: \.isInfinite) { return .number(.infinity) }
-            return .number(numbers.reduce(0) { $0 + $1 * $1 }.squareRoot())
+        let hypotenuse: JSDirectBody = { arguments, count, result, _ in
+            guard count == 2 else { return false }
+            return JSDirect.binary(arguments, count, result, hypot)
         }
-        func extreme(_ name: String, identity: Double, prefersFirst: @escaping (Double, Double) -> Bool) {
-            method(math, name, 2) { interpreter, _, arguments, _ in
-                let numbers = try arguments.map { try interpreter.toNumber($0) }
+        method(math, "hypot", 2, direct: hypotenuse) { interpreter, _, arguments, _ in
+            // Every argument is converted, also after an infinite one, which decides over NaN.
+            .number(try arguments.map { try interpreter.toNumber($0) }.reduce(0, hypot))
+        }
+        func extreme(
+            _ name: String,
+            identity: Double,
+            direct: JSDirectBody,
+            prefersFirst: @escaping (Double, Double) -> Bool
+        ) {
+            method(math, name, 2, direct: direct) { interpreter, _, arguments, _ in
+                // Every argument is converted, also after one that is not a number.
                 var result = identity
-                for number in numbers {
-                    if number.isNaN { return .number(.nan) }
-                    if prefersFirst(number, result) { result = number }
+                for argument in arguments {
+                    let number =
+                        if case .number(let number) = argument {
+                            number
+                        } else {
+                            try interpreter.toNumber(argument)
+                        }
+                    if number.isNaN {
+                        result = .nan
+                    } else if prefersFirst(number, result) {
+                        result = number
+                    }
                 }
                 return .number(result)
             }
         }
-        extreme("max", identity: -.infinity) { $0 > $1 || ($0 == 0 && $1 == 0 && $0.sign == .plus) }
-        extreme("min", identity: .infinity) { $0 < $1 || ($0 == 0 && $1 == 0 && $0.sign == .minus) }
+        let larger: JSDirectBody = { arguments, count, result, _ in
+            JSDirect.extreme(arguments, count, result) {
+                $0 > $1 || ($0 == 0 && $1 == 0 && $0.sign == .plus)
+            }
+        }
+        let smaller: JSDirectBody = { arguments, count, result, _ in
+            JSDirect.extreme(arguments, count, result) {
+                $0 < $1 || ($0 == 0 && $1 == 0 && $0.sign == .minus)
+            }
+        }
+        extreme("max", identity: -.infinity, direct: larger) {
+            $0 > $1 || ($0 == 0 && $1 == 0 && $0.sign == .plus)
+        }
+        extreme("min", identity: .infinity, direct: smaller) {
+            $0 < $1 || ($0 == 0 && $1 == 0 && $0.sign == .minus)
+        }
         method(math, "sumPrecise", 1) { interpreter, _, arguments, _ in
             let record = try interpreter.getIterator(arguments.at(0))
             enum State {

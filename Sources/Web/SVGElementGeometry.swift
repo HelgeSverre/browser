@@ -98,14 +98,10 @@ extension SVGValues {
                 return .boolean(false)
             }
             let style = try liveBridge().computedStyle(node, nil)
-            let width = style["stroke-width"].flatMap { self.lengths(of: node).value($0, .other) } ?? 1
-            guard width > 0 else { return .boolean(false) }
-            let outline = path.copy(
-                strokingWithWidth: width,
-                lineCap: ["round": .round, "square": .square][style["stroke-linecap"] ?? ""] ?? .butt,
-                lineJoin: ["round": .round, "bevel": .bevel][style["stroke-linejoin"] ?? ""] ?? .miter,
-                miterLimit: style["stroke-miterlimit"].flatMap(Double.init) ?? 4
-            )
+            guard let stroke = SVGStroke(style, lengths: self.lengths(of: node)) else {
+                return .boolean(false)
+            }
+            let outline = stroke.outline(of: path, node: node)
             return .boolean(outline.contains(point))
         }
     }

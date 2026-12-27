@@ -20,6 +20,10 @@ package enum AnimationFill: String, Sendable {
     case none, backwards, forwards, both
 }
 
+package enum AnimationComposition: String, Equatable, Sendable {
+    case replace, add, accumulate
+}
+
 package enum AnimationPhase: Sendable, Equatable {
     case before
     case active
@@ -28,13 +32,24 @@ package enum AnimationPhase: Sendable, Equatable {
 
 package struct CSSKeyframeStop: Equatable, Sendable {
     package let offset: Double
+    package let rangeName: ViewTimelineRangeName?
     package let value: String
     package var timing: TimingFunction?
+    /// Nil represents `composite: "auto"`, inheriting the effect's composition mode.
+    package var composite: AnimationComposition?
 
-    package init(offset: Double, value: String, timing: TimingFunction? = nil) {
+    package init(
+        offset: Double,
+        rangeName: ViewTimelineRangeName? = nil,
+        value: String,
+        timing: TimingFunction? = nil,
+        composite: AnimationComposition? = nil
+    ) {
         self.offset = offset
+        self.rangeName = rangeName
         self.value = value
         self.timing = timing
+        self.composite = composite
     }
 }
 
@@ -87,6 +102,10 @@ package struct CSSAnimationEffect: Equatable, Sendable {
     package var direction: AnimationDirection
     package var fill: AnimationFill
     package var paused: Bool
+    package var composition: AnimationComposition
+    package var timeline: AnimationTimeline
+    package var range: AnimationRange
+    package var viewKeyframeMapping: ViewTimelineKeyframeMapping?
 
     package init(
         name: String,
@@ -97,7 +116,11 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         iterations: Double = 1,
         direction: AnimationDirection = .normal,
         fill: AnimationFill = .none,
-        paused: Bool = false
+        paused: Bool = false,
+        composition: AnimationComposition = .replace,
+        timeline: AnimationTimeline = .auto,
+        range: AnimationRange = .normal,
+        viewKeyframeMapping: ViewTimelineKeyframeMapping? = nil
     ) {
         self.name = name
         self.properties = properties
@@ -108,6 +131,85 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         self.direction = direction
         self.fill = fill
         self.paused = paused
+        self.composition = composition
+        self.timeline = timeline
+        self.range = range
+        self.viewKeyframeMapping = viewKeyframeMapping
+    }
+
+    /// Resolves `<timeline-range-name> <percentage>` stops against the active view timeline
+    /// mapping, ignoring range-named stops on non-view timelines or when out of `[0, 1]`.
+    package func resolvedStops(for property: String) -> [CSSKeyframeStop] {
+        let canonical = canonicalCSSProperty(property)
+        guard let rawStops = properties[canonical], !rawStops.isEmpty else { return [] }
+        guard rawStops.contains(where: { $0.rangeName != nil }) else { return rawStops }
+        var resolved: [(order: Int, stop: CSSKeyframeStop)] = []
+        resolved.reserveCapacity(rawStops.count)
+        for (index, stop) in rawStops.enumerated() {
+            if let rangeName = stop.rangeName {
+                guard let mapping = viewKeyframeMapping,
+                    let offset = mapping.resolveOffset(rangeName: rangeName, ratio: stop.offset)
+                else { continue }
+                resolved.append(
+                    (
+                        index,
+                        CSSKeyframeStop(
+                            offset: offset,
+                            rangeName: nil,
+                            value: stop.value,
+                            timing: stop.timing,
+                            composite: stop.composite
+                        )
+                    )
+                )
+            } else {
+                resolved.append((index, stop))
+            }
+        }
+        resolved.sort { lhs, rhs in
+            if lhs.stop.offset != rhs.stop.offset {
+                return lhs.stop.offset < rhs.stop.offset
+            }
+            return lhs.order < rhs.order
+        }
+        return resolved.map(\.stop)
+    }
+
+    /// A normalized copy used when sampling a scroll-driven animation directly at progress `0...1`.
+    /// Preserves `timing`, `direction`, `composition`, and resolves named timeline-range keyframes.
+    package func normalizedForScrollSampling() -> CSSAnimationEffect {
+        let needsResolution = properties.values.contains { stops in
+            stops.contains { $0.rangeName != nil }
+        }
+        let resolvedProperties: [String: [CSSKeyframeStop]]
+        if needsResolution {
+            var mapped: [String: [CSSKeyframeStop]] = [:]
+            mapped.reserveCapacity(properties.count)
+            for key in properties.keys {
+                let stops = resolvedStops(for: key)
+                if !stops.isEmpty {
+                    mapped[key] = stops
+                }
+            }
+            resolvedProperties = mapped
+        } else {
+            resolvedProperties = properties
+        }
+        return CSSAnimationEffect(
+            name: name,
+            properties: resolvedProperties,
+            duration: 1,
+            delay: 0,
+            timing: timing,
+            iterations: iterations.isFinite && iterations > 0 ? iterations : 1,
+            direction: direction,
+            fill: .both,
+            paused: false,
+            composition: composition,
+            timeline: timeline,
+            range: range,
+            viewKeyframeMapping: viewKeyframeMapping
+        )
     }
 
     package var activeDuration: Double {
@@ -211,11 +313,13 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         _ property: String,
         elapsed: Double,
         underlying: String,
-        context: CSSInterpolationContext = .init()
+        context: CSSInterpolationContext = .init(),
+        preserveTransformList: Bool = false
     ) -> CSSPropertySample {
         let timingSample = self.timingSample(elapsed: elapsed)
         let canonical = canonicalCSSProperty(property)
-        guard let stops = properties[canonical], !stops.isEmpty, timingSample.isFilling else {
+        let stops = resolvedStops(for: canonical)
+        guard !stops.isEmpty, timingSample.isFilling else {
             return CSSPropertySample(value: nil, needsFrame: timingSample.needsFrame)
         }
         let interval = resolveInterval(
@@ -224,24 +328,98 @@ package struct CSSAnimationEffect: Equatable, Sendable {
             before: timingSample.beforeFlag,
             underlying: underlying
         )
-        let value = CSSInterpolation.interpolate(
-            property: canonical,
-            from: interval.from,
-            to: interval.to,
-            progress: interval.eased,
-            context: context
-        )
+        let isFontSize = canonical == "font-size"
+        let usesUnderlying =
+            interval.usesUnderlying || interval.fromComposite != .replace
+            || interval.toComposite != .replace
+        let value: String
+        if interval.fromComposite == interval.toComposite {
+            let operation = interval.fromComposite
+            let effect: String
+            if operation != .replace || preserveTransformList, canonical == "transform",
+                let preserved = TransformInterpolation.interpolateCSSText(
+                    from: interval.from,
+                    to: interval.to,
+                    progress: interval.eased,
+                    context: context
+                )
+            {
+                effect = preserved
+            } else {
+                effect = CSSInterpolation.interpolate(
+                    property: canonical,
+                    from: isFontSize ? context.computedFontSize(interval.from) : interval.from,
+                    to: isFontSize ? context.computedFontSize(interval.to) : interval.to,
+                    progress: interval.eased,
+                    context: context
+                )
+            }
+            value =
+                operation == .replace
+                ? effect
+                : CSSInterpolation.composite(
+                    property: canonical,
+                    underlying: underlying,
+                    effect: effect,
+                    operation: operation,
+                    context: context
+                )
+        } else {
+            // Web Animations 1 §5.3.4: when endpoints differ in composite mode,
+            // composite each endpoint against the underlying value before interpolating.
+            let fromRaw = isFontSize ? context.computedFontSize(interval.from) : interval.from
+            let toRaw = isFontSize ? context.computedFontSize(interval.to) : interval.to
+            let resolvedFrom =
+                interval.fromComposite == .replace
+                ? fromRaw
+                : CSSInterpolation.composite(
+                    property: canonical,
+                    underlying: underlying,
+                    effect: fromRaw,
+                    operation: interval.fromComposite,
+                    context: context
+                )
+            let resolvedTo =
+                interval.toComposite == .replace
+                ? toRaw
+                : CSSInterpolation.composite(
+                    property: canonical,
+                    underlying: underlying,
+                    effect: toRaw,
+                    operation: interval.toComposite,
+                    context: context
+                )
+            if preserveTransformList, canonical == "transform",
+                let preserved = TransformInterpolation.interpolateCSSText(
+                    from: resolvedFrom,
+                    to: resolvedTo,
+                    progress: interval.eased,
+                    context: context
+                )
+            {
+                value = preserved
+            } else {
+                value = CSSInterpolation.interpolate(
+                    property: canonical,
+                    from: resolvedFrom,
+                    to: resolvedTo,
+                    progress: interval.eased,
+                    context: context
+                )
+            }
+        }
         return CSSPropertySample(
             value: value,
             needsFrame: timingSample.needsFrame,
-            usesUnderlying: interval.usesUnderlying
+            usesUnderlying: usesUnderlying
         )
     }
 
     /// Fast numeric opacity path for composited rendering.
     package func sampleOpacity(elapsed: Double, underlying: Double) -> OpacitySample {
         let timingSample = self.timingSample(elapsed: elapsed)
-        guard let stops = properties["opacity"], !stops.isEmpty, timingSample.isFilling else {
+        let stops = resolvedStops(for: "opacity")
+        guard !stops.isEmpty, timingSample.isFilling else {
             return OpacitySample(opacity: nil, needsFrame: timingSample.needsFrame)
         }
         let underlyingText = CSSPropertyValue.serialize(underlying)
@@ -256,10 +434,25 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         else {
             return OpacitySample(opacity: nil, needsFrame: timingSample.needsFrame)
         }
+        let usesUnderlying =
+            interval.usesUnderlying || interval.fromComposite != .replace
+            || interval.toComposite != .replace
+        let opacity: Double
+        if interval.fromComposite == interval.toComposite {
+            let effect = interpolateOpacity(from: from, to: to, progress: interval.eased)
+            opacity = interval.fromComposite == .replace ? effect : underlying + effect
+        } else {
+            let resolvedFrom = interval.fromComposite == .replace ? from : underlying + from
+            let resolvedTo = interval.toComposite == .replace ? to : underlying + to
+            opacity =
+                interval.eased == 1
+                ? resolvedTo
+                : resolvedFrom + (resolvedTo - resolvedFrom) * interval.eased
+        }
         return OpacitySample(
-            opacity: interpolateOpacity(from: from, to: to, progress: interval.eased),
+            opacity: opacity,
             needsFrame: timingSample.needsFrame,
-            usesUnderlying: interval.usesUnderlying
+            usesUnderlying: usesUnderlying
         )
     }
 
@@ -268,10 +461,11 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         elapsed: Double,
         underlying: String,
         context: CSSInterpolationContext = .init()
-    ) -> (result: TransformInterpolation.Result?, needsFrame: Bool, usesUnderlying: Bool) {
+    ) -> (result: TransformInterpolation.Result?, text: String?, needsFrame: Bool, usesUnderlying: Bool) {
         let timingSample = self.timingSample(elapsed: elapsed)
-        guard let stops = properties["transform"], !stops.isEmpty, timingSample.isFilling else {
-            return (nil, timingSample.needsFrame, false)
+        let stops = resolvedStops(for: "transform")
+        guard !stops.isEmpty, timingSample.isFilling else {
+            return (nil, nil, timingSample.needsFrame, false)
         }
         let interval = resolveInterval(
             stops: stops,
@@ -279,13 +473,78 @@ package struct CSSAnimationEffect: Equatable, Sendable {
             before: timingSample.beforeFlag,
             underlying: underlying
         )
+        if interval.fromComposite == interval.toComposite {
+            let operation = interval.fromComposite
+            if operation == .replace {
+                let result = TransformInterpolation.interpolate(
+                    from: interval.from,
+                    to: interval.to,
+                    progress: interval.eased,
+                    context: context
+                )
+                let text =
+                    TransformInterpolation.interpolateCSSText(
+                        from: interval.from,
+                        to: interval.to,
+                        progress: interval.eased,
+                        context: context
+                    ) ?? result?.cssText ?? "none"
+                return (result, text, timingSample.needsFrame, interval.usesUnderlying)
+            }
+            let effectText =
+                TransformInterpolation.interpolateCSSText(
+                    from: interval.from,
+                    to: interval.to,
+                    progress: interval.eased,
+                    context: context
+                ) ?? "none"
+            let composedText =
+                TransformInterpolation.compositeCSSText(
+                    underlying: underlying,
+                    effect: effectText,
+                    operation: operation,
+                    context: context
+                ) ?? effectText
+            let result = TransformInterpolation.composite(
+                underlying: underlying,
+                effect: effectText,
+                operation: operation,
+                context: context
+            )
+            return (result, composedText, timingSample.needsFrame, true)
+        }
+        let resolvedFrom =
+            interval.fromComposite == .replace
+            ? interval.from
+            : (TransformInterpolation.compositeCSSText(
+                underlying: underlying,
+                effect: interval.from,
+                operation: interval.fromComposite,
+                context: context
+            ) ?? interval.from)
+        let resolvedTo =
+            interval.toComposite == .replace
+            ? interval.to
+            : (TransformInterpolation.compositeCSSText(
+                underlying: underlying,
+                effect: interval.to,
+                operation: interval.toComposite,
+                context: context
+            ) ?? interval.to)
         let result = TransformInterpolation.interpolate(
-            from: interval.from,
-            to: interval.to,
+            from: resolvedFrom,
+            to: resolvedTo,
             progress: interval.eased,
             context: context
         )
-        return (result, timingSample.needsFrame, interval.usesUnderlying)
+        let text =
+            TransformInterpolation.interpolateCSSText(
+                from: resolvedFrom,
+                to: resolvedTo,
+                progress: interval.eased,
+                context: context
+            ) ?? result?.cssText ?? "none"
+        return (result, text, timingSample.needsFrame, true)
     }
 
     private func resolveInterval(
@@ -293,16 +552,33 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         progress: Double,
         before: Bool,
         underlying: String
-    ) -> (from: String, to: String, eased: Double, usesUnderlying: Bool) {
+    ) -> (
+        from: String,
+        to: String,
+        fromComposite: AnimationComposition,
+        toComposite: AnimationComposition,
+        eased: Double,
+        usesUnderlying: Bool
+    ) {
+        if progress >= 1, !before, let last = stops.last, last.offset == 1,
+            stops.count >= 2, stops[stops.count - 2].offset == 1
+        {
+            let composite = last.composite ?? composition
+            return (last.value, last.value, composite, composite, 1, false)
+        }
         let next = timingIntervalEnd(stops) { $0.offset > progress || $0.offset == 1 }
         let from = next == 0 ? CSSKeyframeStop(offset: 0, value: underlying) : stops[next - 1]
         let to = next == stops.count ? CSSKeyframeStop(offset: 1, value: underlying) : stops[next]
+        // Implicit endpoints synthesized from the underlying value already equal it,
+        // so they must use `replace` rather than compositing underlying onto itself.
+        let fromComposite = next == 0 ? .replace : (from.composite ?? composition)
+        let toComposite = next == stops.count ? .replace : (to.composite ?? composition)
         let span = to.offset - from.offset
         let distance = span > 0 ? (progress - from.offset) / span : 1
         let eased = (from.timing ?? timing).value(at: distance, before: before)
         let implicitStart = next == 0 && eased != 1
         let implicitEnd = next == stops.count && eased != 0
-        return (from.value, to.value, eased, implicitStart || implicitEnd)
+        return (from.value, to.value, fromComposite, toComposite, eased, implicitStart || implicitEnd)
     }
 }
 

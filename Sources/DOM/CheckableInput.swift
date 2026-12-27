@@ -163,7 +163,7 @@ extension Node {
             }
         }
 
-        func finish(canceled: Bool) throws(DOMEventError) {
+        func finish(canceled: Bool, byUser: Bool) throws(DOMEventError) {
             guard let type = input.checkableType else { return }
             if canceled {
                 defer { input.formControlStateChanged(committed: false) }
@@ -187,6 +187,7 @@ extension Node {
                 input.root(composed: true).tag == "#document"
             else { return }
             input.formControlStateChanged()
+            if byUser { input.userActionState.insert(.interacted) }
             try input.dispatchInputAndChange()
         }
     }

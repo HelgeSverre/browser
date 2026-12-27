@@ -693,7 +693,15 @@ final class WebGLBindings {
             guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.blendEquation(try Self.uint32Arg(args, 0, in: realm.context))
+            let mode = try Self.uint32Arg(args, 0, in: realm.context)
+            if !gl.isWebGL2,
+                mode == WebGLConstants.min || mode == WebGLConstants.max,
+                !gl.extensions.isEnabled("EXT_blend_minmax")
+            {
+                gl.recordError(WebGLConstants.invalidEnum)
+                return .undefined
+            }
+            gl.backend.blendEquation(mode)
             return .undefined
         }
 
@@ -701,10 +709,17 @@ final class WebGLBindings {
             guard let realm else { return .undefined }
             let gl = try WebGLContext.from(receiver)
             guard !gl.isContextLost else { return .undefined }
-            gl.backend.blendEquationSeparate(
-                modeRGB: try Self.uint32Arg(args, 0, in: realm.context),
-                modeAlpha: try Self.uint32Arg(args, 1, in: realm.context)
-            )
+            let modeRGB = try Self.uint32Arg(args, 0, in: realm.context)
+            let modeAlpha = try Self.uint32Arg(args, 1, in: realm.context)
+            if !gl.isWebGL2,
+                modeRGB == WebGLConstants.min || modeRGB == WebGLConstants.max
+                    || modeAlpha == WebGLConstants.min || modeAlpha == WebGLConstants.max,
+                !gl.extensions.isEnabled("EXT_blend_minmax")
+            {
+                gl.recordError(WebGLConstants.invalidEnum)
+                return .undefined
+            }
+            gl.backend.blendEquationSeparate(modeRGB: modeRGB, modeAlpha: modeAlpha)
             return .undefined
         }
 
@@ -1433,6 +1448,12 @@ final class WebGLBindings {
                 return .boolean(gl.backend.getShaderParameter(shader.handle, pname: pname) != 0)
             case WebGLConstants.shaderType:
                 return .number(Double(shader.type))
+            case WebGLConstants.completionStatusKHR:
+                guard gl.extensions.isEnabled("KHR_parallel_shader_compile") else {
+                    gl.recordError(WebGLConstants.invalidEnum)
+                    return .null
+                }
+                return .boolean(true)
             default:
                 gl.recordError(WebGLConstants.invalidEnum)
                 return .null
@@ -1611,6 +1632,12 @@ final class WebGLBindings {
                 WebGLConstants.transformFeedbackVaryings where gl.isWebGL2,
                 WebGLConstants.transformFeedbackBufferMode where gl.isWebGL2:
                 return .number(Double(gl.backend.getProgramParameter(program.handle, pname: pname)))
+            case WebGLConstants.completionStatusKHR:
+                guard gl.extensions.isEnabled("KHR_parallel_shader_compile") else {
+                    gl.recordError(WebGLConstants.invalidEnum)
+                    return .null
+                }
+                return .boolean(true)
             default:
                 gl.recordError(WebGLConstants.invalidEnum)
                 return .null
@@ -3088,6 +3115,14 @@ final class WebGLBindings {
             let attachment = try Self.uint32Arg(args, 1, in: realm.context)
             let textarget = try Self.uint32Arg(args, 2, in: realm.context)
             let level = try Self.int32Arg(args, 4, in: realm.context)
+            guard level >= 0 else {
+                gl.recordError(WebGLConstants.invalidValue)
+                return .undefined
+            }
+            if !gl.isWebGL2, level != 0, !gl.extensions.isEnabled("OES_fbo_render_mipmap") {
+                gl.recordError(WebGLConstants.invalidValue)
+                return .undefined
+            }
             let texHandle: UInt32
             let texObj: JSObject?
             switch args[3] {

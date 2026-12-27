@@ -32,7 +32,7 @@ struct KeyboardNavigationTests {
             tabIndex: nil
         )
         func reveal(from y: CGFloat, height: CGFloat = 200) -> Double {
-            KeyboardNavigation.revealOffset(for: target, in: CGRect(x: 0, y: y, width: 300, height: height))
+            target.bounds.verticalRevealOffset(in: CGRect(x: 0, y: y, width: 300, height: height))
         }
         #expect(reveal(from: 0) == 50)
         #expect(reveal(from: 100) == 0)

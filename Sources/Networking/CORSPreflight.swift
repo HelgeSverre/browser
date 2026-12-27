@@ -16,6 +16,8 @@ struct CORSPreflight {
     let method: String
     let headers: [String]
     let includeCredentials: Bool
+    /// The request's use-CORS-preflight flag (Fetch §2.2.5), which covers safelisted methods too.
+    var isForced = false
 
     func request(referrer: String?) -> URLRequest {
         var request = URLRequest(url: key.url, cachePolicy: .reloadIgnoringLocalCacheData)
@@ -40,11 +42,12 @@ struct CORSPreflight {
         case header(String)
     }
 
+    func allowsMethod(by contains: (Permission) -> Bool) -> Bool {
+        contains(.method(method)) || (!includeCredentials && contains(.method("*")))
+    }
+
     func allowed(by contains: (Permission) -> Bool) -> Bool {
-        guard
-            ScriptRequest.isSafelisted(method) || contains(.method(method))
-                || (!includeCredentials && contains(.method("*")))
-        else { return false }
+        guard ScriptRequest.isSafelisted(method) || allowsMethod(by: contains) else { return false }
         return headers.allSatisfy { name in
             contains(.header(name))
                 || (!includeCredentials && name != "authorization" && contains(.header("*")))
@@ -65,7 +68,7 @@ struct CORSPreflightCache {
 
     func allows(_ preflight: CORSPreflight, now: ContinuousClock.Instant = .now) -> Bool {
         guard preflight.key.topLevelSite != nil, let grants = entries[preflight.key] else { return false }
-        return preflight.allowed { permission in
+        func contains(_ permission: CORSPreflight.Permission) -> Bool {
             func matches(_ credentials: Bool) -> Bool {
                 let grant = Grant(permission: permission, credentials: credentials)
                 guard let expiry = grants[grant] else { return false }
@@ -73,6 +76,8 @@ struct CORSPreflightCache {
             }
             return matches(true) || (!preflight.includeCredentials && matches(false))
         }
+        return preflight.allowed(by: contains)
+            && (!preflight.isForced || preflight.allowsMethod(by: contains))
     }
 
     mutating func remove(_ preflight: CORSPreflight) {
@@ -98,6 +103,10 @@ struct CORSPreflightCache {
         let methods = try tokens("access-control-allow-methods")
         let names = try tokens("access-control-allow-headers")
         var permissions = Set(methods.map(CORSPreflight.Permission.method))
+        // Without a method list, a forced preflight grants the request's own method so that it is cached.
+        if preflight.isForced, response.headerValues(for: "access-control-allow-methods").isEmpty {
+            permissions.insert(.method(preflight.method))
+        }
         for name in names { permissions.insert(.header(name.lowercased())) }
         guard preflight.allowed(by: permissions.contains) else { throw BrowserSessionError.corsRejected }
 

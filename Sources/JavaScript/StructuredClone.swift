@@ -416,7 +416,7 @@ final class JSStructuredCloneSerializer {
         guard records.count < limits.maximumNodes else {
             throw JSStructuredCloneError.maximumNodeCountExceeded
         }
-        guard object.proxy == nil, object.callable == nil, !(object.hostState is any JSHostTransferable)
+        guard !object.isProxy, !object.isCallable, !(object.hostState is any JSHostTransferable)
         else {
             throw JSStructuredCloneError.unsupportedValue
         }
@@ -661,7 +661,8 @@ struct JSStructuredCloneReconstructor {
                 for property in values {
                     objects[index].defineOwn(
                         .string(property.name),
-                        JSProperty(slot: .data(try value(property.value, objects: objects)))
+                        JSProperty(slot: .data(try value(property.value, objects: objects))),
+                        origin: .data
                     )
                 }
             case .map(let entries):

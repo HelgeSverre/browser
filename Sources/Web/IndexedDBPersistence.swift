@@ -274,20 +274,24 @@ enum IndexedDBPersistence {
 
     /// Loads all readable, version-compatible databases for `(storageDirectory, origin)`.
     /// Missing directories, symlinks, corrupt files, and files from newer formats are skipped gracefully.
-    static func loadOrigin(storageDirectory: URL, origin: String) -> [IDBExactName: IDBDatabaseSnapshot] {
+    static func loadOrigin(storageDirectory: URL, origin: String) -> (
+        databases: [IDBExactName: IDBDatabaseSnapshot],
+        sizes: [IDBExactName: Int]
+    ) {
         let root = rootDirectory(in: storageDirectory)
         let dir = originDirectory(in: storageDirectory, origin: origin)
-        guard isRegularDirectory(root), isRegularDirectory(dir) else { return [:] }
+        guard isRegularDirectory(root), isRegularDirectory(dir) else { return ([:], [:]) }
         guard
             let entries = try? FileManager.default.contentsOfDirectory(
                 at: dir,
                 includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
             )
-        else { return [:] }
+        else { return ([:], [:]) }
 
         let decoder = makeDecoder()
         var databases: [IDBExactName: IDBDatabaseSnapshot] = [:]
+        var sizes: [IDBExactName: Int] = [:]
         for file in entries where file.pathExtension == "json" {
             guard let data = try? PrivateFile.read(at: file),
                 let header = try? decoder.decode(IDBDatabaseEnvelopeHeader.self, from: data),
@@ -298,22 +302,14 @@ enum IndexedDBPersistence {
             else {
                 continue
             }
-            databases[IDBExactName(snapshot.name)] = snapshot
+            let exact = IDBExactName(snapshot.name)
+            databases[exact] = snapshot
+            sizes[exact] = data.count
         }
-        return databases
+        return (databases, sizes)
     }
 
-    /// Atomically persists a database snapshot to disk with `0o700` directories and `0o600` file mode.
-    static func save(
-        _ snapshot: IDBDatabaseSnapshot,
-        storageDirectory: URL,
-        origin: String
-    ) throws {
-        let root = rootDirectory(in: storageDirectory)
-        let dir = originDirectory(in: storageDirectory, origin: origin)
-        try ensurePrivateDirectory(root)
-        try ensurePrivateDirectory(dir)
-
+    static func encode(_ snapshot: IDBDatabaseSnapshot, origin: String) throws -> Data {
         let envelope = IDBDatabaseEnvelope(
             formatVersion: IDBDatabaseEnvelope.currentFormatVersion,
             origin: origin,
@@ -321,9 +317,31 @@ enum IndexedDBPersistence {
         )
         var data = try makeEncoder().encode(envelope)
         data.append(0x0A)
+        return data
+    }
 
-        let target = databaseFileURL(in: storageDirectory, origin: origin, databaseName: snapshot.name)
+    /// Atomically persists a database snapshot to disk with `0o700` directories and `0o600` file mode.
+    static func save(
+        _ data: Data,
+        databaseName: String,
+        storageDirectory: URL,
+        origin: String
+    ) throws {
+        let root = rootDirectory(in: storageDirectory)
+        let dir = originDirectory(in: storageDirectory, origin: origin)
+        try ensurePrivateDirectory(root)
+        try ensurePrivateDirectory(dir)
+        let target = databaseFileURL(in: storageDirectory, origin: origin, databaseName: databaseName)
         try PrivateFile.write(data, to: target)
+    }
+
+    static func save(
+        _ snapshot: IDBDatabaseSnapshot,
+        storageDirectory: URL,
+        origin: String
+    ) throws {
+        let data = try encode(snapshot, origin: origin)
+        try save(data, databaseName: snapshot.name, storageDirectory: storageDirectory, origin: origin)
     }
 
     /// Removes the persisted database file if present, ignoring `ENOENT`.

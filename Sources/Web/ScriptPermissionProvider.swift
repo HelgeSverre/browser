@@ -29,6 +29,15 @@ public protocol ScriptPermissionProvider: AnyObject, Sendable {
         _ request: ScriptPermissionRequest,
         completion: @escaping @Sendable (ScriptPermissionState) -> Void
     )
+    /// Registers an observer invoked on any thread whenever a permission answer
+    /// may have changed. Returns a token for ``removePermissionObserver(_:)``.
+    func addPermissionObserver(_ handler: @escaping @Sendable () -> Void) -> UUID
+    func removePermissionObserver(_ token: UUID)
+}
+
+extension ScriptPermissionProvider {
+    public func addPermissionObserver(_ handler: @escaping @Sendable () -> Void) -> UUID { UUID() }
+    public func removePermissionObserver(_ token: UUID) {}
 }
 
 /// One Window document's view of the host permission provider. The provider is
@@ -37,8 +46,22 @@ public protocol ScriptPermissionProvider: AnyObject, Sendable {
 /// Host replies wait in the gate's queue until `ScriptBridge.runNextTask`
 /// delivers them as document tasks; closing the document discards them.
 final class ScriptPermissionGate: ScriptMediaRequestQueue {
-    var provider: (any ScriptPermissionProvider)?
+    var provider: (any ScriptPermissionProvider)? {
+        didSet {
+            if let old = observedProvider, old === provider { return }
+            let hadProvider = observedProvider != nil || oldValue != nil
+            detachObserver()
+            guard let provider, changeHandler != nil else { return }
+            attachObserver(to: provider)
+            if hadProvider { changeInbox.post((), at: now()) }
+        }
+    }
     private let replies = ScriptMediaRequests<ScriptPermissionState>()
+    private let changeInbox = DocumentInbox<Void>()
+    private var changeHandler: (() -> Void)?
+    private var closeHandler: (() -> Void)?
+    private weak var observedProvider: (any ScriptPermissionProvider)?
+    private var observerToken: UUID?
     /// The continuations that share one host request.
     private final class Waiting {
         let hasActivation: Bool
@@ -70,13 +93,62 @@ final class ScriptPermissionGate: ScriptMediaRequestQueue {
         self.now = now
     }
 
-    var nextDeadline: ContinuousClock.Instant? { replies.nextDeadline }
-    func observe(_ wake: @escaping @Sendable () -> Void) { replies.observe(wake) }
-    func deliver(before deadline: ContinuousClock.Instant?) { replies.deliver(before: deadline) }
+    var nextDeadline: ContinuousClock.Instant? {
+        switch (replies.nextDeadline, changeInbox.nextDeadline) {
+        case (let a?, let b?): min(a, b)
+        case (let a?, nil): a
+        case (nil, let b?): b
+        case (nil, nil): nil
+        }
+    }
+
+    func observe(_ wake: @escaping @Sendable () -> Void) {
+        replies.observe(wake)
+        changeInbox.observe(wake)
+    }
+
+    func deliver(before deadline: ContinuousClock.Instant?) {
+        replies.deliver(before: deadline)
+        var changed = false
+        while changeInbox.take(before: deadline) != nil {
+            changed = true
+        }
+        if changed { changeHandler?() }
+    }
+
+    func onStateChange(_ handler: @escaping () -> Void, onClose: @escaping () -> Void = {}) {
+        changeHandler = handler
+        closeHandler = onClose
+        if let provider, observerToken == nil {
+            attachObserver(to: provider)
+        }
+    }
+
+    private func attachObserver(to provider: any ScriptPermissionProvider) {
+        let token = provider.addPermissionObserver { [changeInbox, now] in
+            changeInbox.post((), at: now())
+        }
+        observedProvider = provider
+        observerToken = token
+    }
+
+    private func detachObserver() {
+        if let observed = observedProvider, let token = observerToken {
+            observed.removePermissionObserver(token)
+        }
+        observedProvider = nil
+        observerToken = nil
+    }
 
     func cancelAll() {
+        detachObserver()
+        changeHandler = nil
+        let close = closeHandler
+        closeHandler = nil
+        close?()
         waiting.removeAll()
         replies.cancelAll()
+        changeInbox.removeAll { _ in true }
     }
 
     /// The current answer: denied when the document may not ask, and nil when the engine default applies.

@@ -16,16 +16,39 @@ public struct DecodedImage {
     public let bitmap: CGImage
     public package(set) var naturalSize: CGSize
     package let cropSource: CGImage?
+    /// Whether the source has a natural width or height. `naturalSize` holds default dimensions otherwise.
     package var hasIntrinsicDimensions = true
-    package var rasterize: ((CGSize) -> CGImage?)?
+    /// Whether `naturalSize` has the proportions of the source.
+    package var hasNaturalRatio = true
+    /// Draws a vector source at a size in CSS pixels and a number of bitmap pixels for each of them.
+    package var rasterize: ((CGSize, Double) -> CGImage?)?
     package var videoFrame: VideoFrameProvider?
+    /// Raw unoriented representation when EXIF orientation != 1, used when
+    /// CSS `image-orientation: none` overrides `from-image`.
+    package var unoriented: (bitmap: CGImage, naturalSize: CGSize, cropSource: CGImage?)?
+
+    /// Returns a view matching CSS `image-orientation` (`from-image` vs `none`).
+    package func oriented(ignoringEXIF: Bool) -> Self {
+        guard ignoringEXIF, let unoriented else { return self }
+        var copy = Self(
+            bitmap: unoriented.bitmap,
+            naturalSize: unoriented.naturalSize,
+            cropSource: unoriented.cropSource
+        )
+        copy.originClean = originClean
+        copy.hasIntrinsicDimensions = hasIntrinsicDimensions
+        copy.hasNaturalRatio = hasNaturalRatio
+        copy.rasterize = rasterize
+        copy.videoFrame = videoFrame
+        return copy
+    }
 
     /// Vector sources can draw directly on the destination backing grid.
     package func bitmap(for size: CGSize, scale: Double) -> CGImage {
         guard let rasterize else { return bitmap }
         let target = CGSize(width: ceil(size.width * scale), height: ceil(size.height * scale))
         if target.width == CGFloat(bitmap.width), target.height == CGFloat(bitmap.height) { return bitmap }
-        return rasterize(target) ?? bitmap
+        return rasterize(size, scale) ?? bitmap
     }
 
     public init(_ bitmap: CGImage) {

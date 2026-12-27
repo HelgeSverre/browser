@@ -1,0 +1,345 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-26T12:00:00Z"
+ },
+ "title": "Browser file views",
+ "launch": {
+  "view": "canvas",
+  "page": "files"
+ },
+ "pages": [
+  {
+   "id": "files",
+   "name": "File views"
+  },
+  {
+   "id": "model",
+   "name": "Actions and data model"
+  }
+ ],
+ "boards": {
+  "Files.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Folder · dark",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10,
+   "is_interactive": true
+  },
+  "Main.dc.html": {
+   "x": 1360,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Folder · light",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10,
+   "is_interactive": true
+  },
+  "FilesSelected.dc.html": {
+   "x": 2720,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Several selected",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesDetails.dc.html": {
+   "x": 4080,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "One selected · details",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesMenu.dc.html": {
+   "x": 5440,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Item menu",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesFolderMenu.dc.html": {
+   "x": 6800,
+   "y": 0,
+   "w": 1280,
+   "h": 800,
+   "title": "Folder menu",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesServer.dc.html": {
+   "x": 0,
+   "y": 1300,
+   "w": 1280,
+   "h": 800,
+   "title": "SFTP · permissions shown, access unknown",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesAccount.dc.html": {
+   "x": 1360,
+   "y": 1300,
+   "w": 1280,
+   "h": 800,
+   "title": "FTP with TLS · the server reports access",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesAccountMenu.dc.html": {
+   "x": 2720,
+   "y": 1300,
+   "w": 1280,
+   "h": 800,
+   "title": "FTP with TLS · refused actions",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesReadOnly.dc.html": {
+   "x": 4080,
+   "y": 1300,
+   "w": 1280,
+   "h": 800,
+   "title": "Anonymous FTP · read only",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesRename.dc.html": {
+   "x": 0,
+   "y": 2600,
+   "w": 1280,
+   "h": 800,
+   "title": "Rename in place",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesMove.dc.html": {
+   "x": 1360,
+   "y": 2600,
+   "w": 1280,
+   "h": 800,
+   "title": "Move to a folder",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesConflict.dc.html": {
+   "x": 2720,
+   "y": 2600,
+   "w": 1280,
+   "h": 800,
+   "title": "Same name in the target",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesDrop.dc.html": {
+   "x": 4080,
+   "y": 2600,
+   "w": 1280,
+   "h": 800,
+   "title": "Drag files onto a server",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesUpload.dc.html": {
+   "x": 5440,
+   "y": 2600,
+   "w": 1280,
+   "h": 800,
+   "title": "Upload running",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesDelete.dc.html": {
+   "x": 6800,
+   "y": 2600,
+   "w": 1280,
+   "h": 800,
+   "title": "Delete on a server",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesSearch.dc.html": {
+   "x": 0,
+   "y": 3900,
+   "w": 1280,
+   "h": 800,
+   "title": "Search on this Mac",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesSearchServer.dc.html": {
+   "x": 1360,
+   "y": 3900,
+   "w": 1280,
+   "h": 800,
+   "title": "Search on a server",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesEmpty.dc.html": {
+   "x": 2720,
+   "y": 3900,
+   "w": 1280,
+   "h": 800,
+   "title": "Empty folder",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesPrivate.dc.html": {
+   "x": 4080,
+   "y": 3900,
+   "w": 1280,
+   "h": 800,
+   "title": "macOS privacy",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesRefused.dc.html": {
+   "x": 5440,
+   "y": 3900,
+   "w": 1280,
+   "h": 800,
+   "title": "Server refuses",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesLost.dc.html": {
+   "x": 6800,
+   "y": 3900,
+   "w": 1280,
+   "h": 800,
+   "title": "Connection lost",
+   "page": "files",
+   "expand": "fill",
+   "radius": 10
+  },
+  "FilesActions.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1360,
+   "h": 1180,
+   "title": "Actions by place",
+   "page": "model"
+  },
+  "FilesModel.dc.html": {
+   "x": 1440,
+   "y": 0,
+   "w": 1360,
+   "h": 1180,
+   "title": "Data model",
+   "page": "model"
+  },
+  "FilesParts.dc.html": {
+   "x": 2880,
+   "y": 0,
+   "w": 1360,
+   "h": 980,
+   "title": "Icons, rows and menus",
+   "page": "model"
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "Files.dc.html",
+  "FilesSelected.dc.html",
+  "FilesDetails.dc.html",
+  "FilesMenu.dc.html",
+  "FilesFolderMenu.dc.html",
+  "FilesServer.dc.html",
+  "FilesAccount.dc.html",
+  "FilesAccountMenu.dc.html",
+  "FilesReadOnly.dc.html",
+  "FilesRename.dc.html",
+  "FilesMove.dc.html",
+  "FilesConflict.dc.html",
+  "FilesDrop.dc.html",
+  "FilesUpload.dc.html",
+  "FilesDelete.dc.html",
+  "FilesSearch.dc.html",
+  "FilesSearchServer.dc.html",
+  "FilesEmpty.dc.html",
+  "FilesPrivate.dc.html",
+  "FilesRefused.dc.html",
+  "FilesLost.dc.html",
+  "FilesActions.dc.html",
+  "FilesModel.dc.html",
+  "FilesParts.dc.html"
+ ],
+ "notes": {
+  "t-local": {
+   "kind": "title1",
+   "text": "A folder on this Mac",
+   "x": 0,
+   "y": -300,
+   "w": 240,
+   "maxW": 8080,
+   "page": "files"
+  },
+  "t-server": {
+   "kind": "title1",
+   "text": "A folder on a server: the view follows what the account may do",
+   "x": 0,
+   "y": 1000,
+   "w": 240,
+   "maxW": 5360,
+   "page": "files"
+  },
+  "t-change": {
+   "kind": "title1",
+   "text": "Changing things: rename, move, upload, delete",
+   "x": 0,
+   "y": 2300,
+   "w": 240,
+   "maxW": 8080,
+   "page": "files"
+  },
+  "t-states": {
+   "kind": "title1",
+   "text": "Searching, and when a folder cannot be shown",
+   "x": 0,
+   "y": 3600,
+   "w": 240,
+   "maxW": 8080,
+   "page": "files"
+  },
+  "t-spec": {
+   "kind": "title1",
+   "text": "What each place can do, and the model behind the view",
+   "x": 0,
+   "y": -300,
+   "w": 240,
+   "maxW": 4160,
+   "page": "model"
+  }
+ },
+ "designSystems": []
+}

@@ -107,7 +107,7 @@ extension JSInterpreter {
             guard object.hostOperations == nil else { return false }
             // `IsTypedArrayFixedLength`: a later resize could add elements.
             if object.typedArray?.isResizable == true { return false }
-            object.extensible = false
+            object.restrictStored(.preventExtensions)
             return true
         }
         return try withTrap(proxy, "preventExtensions") { trap in
@@ -195,7 +195,9 @@ extension JSInterpreter {
         -> Bool
     {
         try withTrap(proxy, "defineProperty") { trap in
-            guard trap.function != nil else { return try defineOwnProperty(trap.target, key, descriptor) }
+            guard trap.function != nil else {
+                return try defineOwnProperty(trap.target, key, descriptor, origin: .data)
+            }
             guard JSInterpreter.toBoolean(try trap.call(self, [key.value, descriptorObject(descriptor)]))
             else { return false }
             if proxy.isView { return true }
@@ -259,7 +261,9 @@ extension JSInterpreter {
     /// `[[Set]]` of a proxy.
     func set(proxy: JSProxy, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
         try withTrap(proxy, "set") { trap in
-            guard trap.function != nil else { return try set(trap.target, key, value, receiver: receiver) }
+            guard trap.function != nil else {
+                return try set(trap.target, key, value, receiver: receiver, origin: .data)
+            }
             guard JSInterpreter.toBoolean(try trap.call(self, [key.value, value, receiver])) else {
                 return false
             }
@@ -343,7 +347,7 @@ extension JSInterpreter {
 
     /// The own string keys of an object, in property order.
     func ownStringKeys(_ object: JSObject) throws -> [JSString] {
-        guard object.proxy != nil else { return object.ownStringKeys() }
+        guard object.isProxy else { return object.ownStringKeys() }
         return try ownPropertyKeys(object).compactMap {
             if case .string(let name) = $0 { return name }
             return nil
@@ -396,8 +400,8 @@ extension JSInterpreter {
         }
         let object = makeObject(prototype: nil)
         object.proxy = JSProxy(target: targetObject, handler: handlerObject, isView: isView)
-        if targetObject.callable != nil {
-            object.callable = .proxy(constructs: JSInterpreter.isConstructor(targetObject))
+        if targetObject.isCallable {
+            object.becomeCallableProxy(constructs: JSInterpreter.isConstructor(targetObject))
         }
         return object
     }

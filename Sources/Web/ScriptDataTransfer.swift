@@ -147,6 +147,20 @@ enum ScriptDataTransfer {
             }
             return .undefined
         }
+        interface.method("setDragImage", length: 3) { [weak context] receiver, arguments in
+            _ = try require(receiver)
+            guard let context, arguments.count >= 3 else {
+                throw JSError.type("DataTransfer.setDragImage requires 3 arguments")
+            }
+            guard case .object(let image) = arguments[0], let node = image.hostState as? Node,
+                node.isElement
+            else {
+                throw JSError.type("DataTransfer.setDragImage requires an Element")
+            }
+            _ = try context.int32(arguments[1])
+            _ = try context.int32(arguments[2])
+            return .undefined
+        }
         return interface.prototype
     }
 }

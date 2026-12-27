@@ -2,7 +2,9 @@ import Foundation
 
 /// The active script or module supplied to the host for a dynamic import request.
 package enum JSDynamicImportReferrer: Equatable {
-    case script(String?)
+    /// ECMA-262 §16.1.4. The host sets [[HostDefined]] to tell apart scripts with the same name.
+    /// The name is nil for a script without one, and when no script is active.
+    case script(String?, hostDefined: Int? = nil)
     case module(String?)
 }
 
@@ -54,10 +56,12 @@ enum JSExportEntry: Equatable {
 package final class JSModuleRecord: JSReferenceHolder {
     package var requestedModules: [JSModuleRequest] { program.moduleRequests }
     package var requestedSpecifiers: [String] { requestedModules.map(\.specifier.text) }
-    fileprivate let program: JSProgramNode
+    let program: JSProgramNode
     fileprivate let imports: [JSImportEntry]
     let exports: [JSExportEntry]
     fileprivate let importMeta: JSObject
+    /// Stands for the names of the environment once it has all of them.
+    fileprivate let layout = JSLayoutToken()
     fileprivate weak var context: JSContext?
     fileprivate var scope: JSScope?
     fileprivate var identity: String?
@@ -89,11 +93,23 @@ package final class JSModuleRecord: JSReferenceHolder {
         failure?.visitReferences(&graph)
     }
 
-    fileprivate func execute(in interpreter: JSInterpreter) throws -> JSValue {
+    /// Returns the value of the last statement with one, if the caller wants it and nothing waits.
+    fileprivate func execute(in interpreter: JSInterpreter, wantsValue: Bool = false) throws -> JSValue {
         guard let scope else { throw JSError.reference("module environment is unavailable") }
-        let savedStrict = interpreter.strict
-        interpreter.strict = true
-        defer { interpreter.strict = savedStrict }
+        let code = program.function(
+            JSProgramCode(
+                keepsValue: wantsValue && !hasTopLevelAwait,
+                lexicals: program.declarations.lexicals
+            )
+        )
+        if let value = try interpreter.run(code, in: scope) {
+            guard hasTopLevelAwait else { return value }
+            guard case .object(let promise) = value else { return .undefined }
+            try observe(promise, in: interpreter)
+            return .undefined
+        }
+        let saved = interpreter.beginCode(strict: true, referrer: program.dynamicImportReferrer)
+        defer { interpreter.endCode(saved) }
         if !hasTopLevelAwait {
             if case .normal(let value) = try interpreter.executeList(program.body, in: scope) {
                 return value ?? .undefined
@@ -103,6 +119,19 @@ package final class JSModuleRecord: JSReferenceHolder {
 
         // Install internal reactions before running any code, including a synchronous throw.
         let capability = interpreter.newPromiseCapability()
+        try observe(capability.promise, in: interpreter)
+        try JSAsyncExecution(
+            interpreter: interpreter,
+            statements: program.body,
+            scope: scope,
+            capability: capability,
+            strict: true
+        ).start()
+        return .undefined
+    }
+
+    /// Goes on with the modules that wait for this one when `promise` settles.
+    private func observe(_ promise: JSObject, in interpreter: JSInterpreter) throws {
         let fulfilled = interpreter.makeBuiltin("", 0, capturing: self) { module, interpreter, _ in
             try module.fulfilled(in: interpreter)
             return .undefined
@@ -112,19 +141,11 @@ package final class JSModuleRecord: JSReferenceHolder {
             return .undefined
         }
         try interpreter.performPromiseThen(
-            capability.promise,
+            promise,
             onFulfilled: .object(fulfilled),
             onRejected: .object(rejected),
             capability: nil
         )
-        try JSAsyncExecution(
-            interpreter: interpreter,
-            statements: program.body,
-            scope: scope,
-            capability: capability,
-            strict: true
-        ).start()
-        return .undefined
     }
 
     private func complete(in interpreter: JSInterpreter) throws {
@@ -214,15 +235,15 @@ package final class JSModuleGraph {
     /// its evaluation Promise, which resolves to undefined when the whole cycle finishes.
     @discardableResult package func evaluate(_ entry: String) throws -> JSValue {
         try context.performModuleOperation {
-            let (value, promise) = try start(entry)
+            let (value, promise) = try start(entry, wantsValue: true)
             return promise.map(JSValue.object) ?? value
         }
     }
 
     /// Document and worker scripts report uncaught failures through the host checkpoint.
-    @discardableResult package func evaluateScript(_ entry: String) throws -> JSValue {
+    package func evaluateScript(_ entry: String) throws {
         try context.performModuleOperation {
-            let (value, promise) = try start(entry)
+            let (_, promise) = try start(entry)
             if let promise {
                 let interpreter = context.interpreter
                 let rejected = interpreter.makeBuiltin("", 1) { _, _, arguments, _ in
@@ -235,7 +256,6 @@ package final class JSModuleGraph {
                     capability: nil
                 )
             }
-            return value
         }
     }
 
@@ -270,12 +290,12 @@ package final class JSModuleGraph {
         let name: JSString
     }
 
-    private func start(_ entry: String) throws -> (JSValue, JSObject?) {
+    private func start(_ entry: String, wantsValue: Bool = false) throws -> (JSValue, JSObject?) {
         let record = try linkRecord(entry)
         var stack: [JSModuleRecord] = []
         let value: JSValue
         do {
-            value = try run(record, stack: &stack)
+            value = try run(record, wantsValue: wantsValue, stack: &stack)
         } catch {
             for module in stack {
                 module.state = .failed
@@ -293,7 +313,11 @@ package final class JSModuleGraph {
     /// InnerModuleEvaluation. A back edge sees its ancestor before that ancestor
     /// has an async order, so no member waits for itself. Outside the component,
     /// all imports observe the evaluation of the cycle root.
-    private func run(_ record: JSModuleRecord, stack: inout [JSModuleRecord]) throws -> JSValue {
+    private func run(
+        _ record: JSModuleRecord,
+        wantsValue: Bool = false,
+        stack: inout [JSModuleRecord]
+    ) throws -> JSValue {
         try context.interpreter.checkStack()
         guard record.state == .linked else { return .undefined }
         guard let identity = record.identity else {
@@ -322,7 +346,9 @@ package final class JSModuleGraph {
             record.asyncOrder = interpreter.nextAsyncModuleOrder
             interpreter.nextAsyncModuleOrder += 1
         }
-        let value = record.pendingDependencies == 0 ? try record.execute(in: interpreter) : .undefined
+        let value =
+            record.pendingDependencies == 0
+            ? try record.execute(in: interpreter, wantsValue: wantsValue) : .undefined
         if record.ancestor == index {
             while let member = stack.popLast() {
                 member.state = member.asyncOrder == nil ? .evaluated : .pending
@@ -359,7 +385,6 @@ package final class JSModuleGraph {
         scope.isVarScope = true
         scope.thisValue = .undefined
         scope.importMeta = record.importMeta
-        scope.dynamicImportReferrer = .module(record.program.sourceName)
         context.interpreter.instantiateModuleDeclarations(of: record.program, in: scope)
         record.scope = scope
         for request in record.requestedModules {
@@ -387,11 +412,7 @@ package final class JSModuleGraph {
                 guard let target = try resolved(importedName, from: target) else {
                     throw JSError.syntax("module does not export '\(importedName)'")
                 }
-                scope.bindings[entry.localName] = JSScope.Binding(
-                    value: .undefined,
-                    mutable: false,
-                    imported: target
-                )
+                scope.declareImport(entry.localName, of: target)
             case .namespace:
                 scope.bindings[entry.localName] = JSScope.Binding(
                     value: .object(try namespace(for: target)),
@@ -399,14 +420,14 @@ package final class JSModuleGraph {
                 )
             }
         }
+        context.interpreter.setStaticLayout(scope, record.layout)
+        scope.fixLayout()
         record.state = .linked
         linked = true
         return record
     }
 
-    private func resolved(_ name: String, from record: JSModuleRecord) throws -> (
-        scope: JSScope, name: String
-    )? {
+    private func resolved(_ name: String, from record: JSModuleRecord) throws -> JSScope.ImportTarget? {
         var seen: Set<ExportResolutionKey> = []
         return try resolved(name, from: record, seen: &seen)
     }
@@ -415,7 +436,7 @@ package final class JSModuleGraph {
         _ name: String,
         from record: JSModuleRecord,
         seen: inout Set<ExportResolutionKey>
-    ) throws -> (scope: JSScope, name: String)? {
+    ) throws -> JSScope.ImportTarget? {
         try context.interpreter.checkStack()
         guard let identity = record.identity, let scope = record.scope else { return nil }
         guard
@@ -427,7 +448,7 @@ package final class JSModuleGraph {
             if case .local(let exportedName, let localName) = entry,
                 exportedName.utf16.elementsEqual(name.utf16)
             {
-                return (scope, localName)
+                return JSScope.ImportTarget(scope: scope, name: localName)
             }
             if case .indirect(let exportedName, let request, let importedName) = entry,
                 exportedName.utf16.elementsEqual(name.utf16),
@@ -447,11 +468,11 @@ package final class JSModuleGraph {
                         mutable: false
                     )
                 }
-                return (scope, binding)
+                return JSScope.ImportTarget(scope: scope, name: binding)
             }
         }
         guard name != "default", record.state != .linking else { return nil }
-        var candidate: (scope: JSScope, name: String)?
+        var candidate: JSScope.ImportTarget?
         for case .all(let request) in record.exports {
             let target = try link(request, from: identity)
             guard let found = try resolved(name, from: target, seen: &seen) else {
@@ -508,16 +529,35 @@ package final class JSModuleGraph {
         let names = try exportedNames(from: record, visited: &visited)
         for name in names.map(\.text).sorted(by: { $0.utf16.lexicographicallyPrecedes($1.utf16) }) {
             guard let target = try resolved(name, from: record) else { continue }
-            let getter = interpreter.getter(namespace, name) { interpreter, _, _, _ in
-                try interpreter.readBinding(target.name, in: target.scope)
+            let getter = interpreter.makeBuiltin(
+                "get \(name)",
+                0,
+                capturing: JSModuleNamespaceBinding(scope: target.scope, name: target.name)
+            ) { binding, interpreter, _ in
+                try interpreter.readBinding(binding.name, in: binding.scope)
             }
             namespace.defineOwn(
                 name,
                 JSProperty(slot: .accessor(getter: getter, setter: nil), configurable: false)
             )
         }
-        namespace.extensible = false
+        namespace.restrictStored(.preventExtensions)
         completed = true
         return namespace
+    }
+}
+
+/// Keeps a module namespace getter's target scope visible to cycle collection.
+private final class JSModuleNamespaceBinding: JSReferenceHolder {
+    let scope: JSScope
+    let name: String
+
+    init(scope: JSScope, name: String) {
+        self.scope = scope
+        self.name = name
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(scope)
     }
 }

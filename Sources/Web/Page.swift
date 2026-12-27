@@ -57,6 +57,15 @@ public final class Page {
 
     var linkBaseURL: URL { baseURL(href: baseHref) }
 
+    /// The fragment of a reference that resolves to the URL of the document.
+    private func sameDocumentFragment(_ reference: String) -> String? {
+        guard reference.contains("#"), let target = URLRecord.resolve(reference, relativeTo: linkBaseURL),
+            let fragment = target.fragment(percentEncoded: true)
+        else { return nil }
+        func address(_ url: URL) -> Substring { url.absoluteString.prefix { $0 != "#" } }
+        return address(target) == address(location.documentURL) ? fragment : nil
+    }
+
     private func baseURL(href: String?) -> URL {
         let fallback = inheritedBaseURL ?? url
         guard let href, let base = URLRecord.resolve(href, relativeTo: fallback),
@@ -116,18 +125,28 @@ public final class Page {
 
     private var parsedAuthorSheets: [ObjectIdentifier: ParsedAuthorSheetVariants] = [:]
     private var linkedSheetPreparation: LinkedSheetPreparation?
+    private var speculativeSource: String?
+    private var speculativePreloads: SpeculativePreloads?
     /// A scriptless document may get its first realm from a parent frame or the console.
     private var pendingResourceTimings: [PerformanceTimeline.ResourceTiming] = []
+    private var pendingSelectPicker: SelectPicker?
     private(set) var displayPreferences: ClientHintPreferences?
     private var mediaPreferences: MediaPreferences {
-        (displayPreferences?.mediaPreferences ?? .init())
-            .updated(fullscreen: fullscreenDisplayMode, scale: mediaScale, scripting: permitsScripting)
+        let deviceSize = screenMetrics.size == .zero ? nil : screenMetrics.size
+        return (displayPreferences?.mediaPreferences ?? .init())
+            .updated(
+                fullscreen: fullscreenDisplayMode,
+                scale: mediaScale,
+                scripting: permitsScripting,
+                deviceSize: deviceSize
+            )
     }
     package var isFullscreenDisplayMode: Bool { fullscreenDisplayMode }
     /// What the content blocker hides here. Known before the first paint, so that nothing moves later.
     private var userStyles: UserStyles?
     private var proceduralHiding: ProceduralHiding?
-    private var composedSheet: (inputs: [SheetCacheKey], sheet: StyleSheet)?
+    private var composedSheet:
+        (inputs: [SheetCacheKey], registered: [String: PropertyRegistration], sheet: StyleSheet)?
     private var shadowSheets: [[StyleSheetContent]: StyleSheet] = [:]
     package private(set) var authorSheetParseCount = 0
     private(set) var screenMetrics = ScreenMetrics(size: .zero)
@@ -137,6 +156,10 @@ public final class Page {
     var viewportWidth: Double = 0
     var viewportHeight: Double?
     package var automationOptions = PageAutomationOptions()
+    /// Optional forced-layout trace shared with `clientGeometry` and child frames.
+    package var forcedLayoutTrace: ForcedLayoutTrace? {
+        didSet { clientGeometry?.trace = forcedLayoutTrace }
+    }
     var untrackedDownloads: [FrameDownload] = []
     /// A remote control command that has not started to wait for a promise yet ends too.
     var endsAutomationWaits = false
@@ -145,9 +168,10 @@ public final class Page {
     private var computedStyleInputs: (selectors: UInt64, sheets: UInt64, width: Double, height: Double?) = (
         0, 0, 0, nil
     )
-    private var computedStyles: [DocumentTimeline.Target: [String: String]] = [:]
+    private var computedStyles: [DocumentTimeline.Target: ComputedStyle] = [:]
     private var hiddenStyleRoots = Set<ObjectIdentifier>()
     private let scrollOffsets = ElementScrollOffsets()
+    private var scrollAnchor: ScrollAnchor?
     package var workerScriptLoader: WorkerScriptLoader?
     private(set) var framePolicy: ScriptPolicy?
     private(set) var permitsScripting = false
@@ -204,7 +228,10 @@ public final class Page {
             scopes[id] = sheet
         }
         shadowSheets = active
-        return scopes.isEmpty ? main : main.withShadowSheets(scopes)
+        let registered = scripts?.registeredProperties ?? [:]
+        return (scopes.isEmpty ? main : main.withShadowSheets(scopes))
+            .registering(registered)
+            .preferring(dark: mediaPreferences.dark)
     }
 
     private func resizedToViewport(_ sheet: StyleSheet) -> StyleSheet {
@@ -277,7 +304,8 @@ public final class Page {
         linkedSheetPreparation = nil
         parsedAuthorSheets = parsedAuthorSheets.filter { active.contains($0.key) }
 
-        if let composedSheet, composedSheet.inputs == inputs {
+        let registered = scripts?.registeredProperties ?? [:]
+        if let composedSheet, composedSheet.inputs == inputs, composedSheet.registered == registered {
             return resizedToViewport(composedSheet.sheet)
         }
         documentFonts?.referrers.removeAll(keepingCapacity: true)
@@ -300,15 +328,15 @@ public final class Page {
             scriptingEnabled: scriptingEnabled,
             viewportWidth: viewportWidth,
             viewportHeight: viewportHeight
-        )
-        composedSheet = (inputs, sheet)
+        ).registering(registered)
+        composedSheet = (inputs, registered, sheet)
         return sheet
     }
 
     /// Resolves the element's author and user-agent cascade at the current
     /// viewport. Script-visible computed style reads the same cascade that
     /// layout will use for its next paint.
-    func computedStyle(for node: Node, pseudoElement: String? = nil) -> [String: String] {
+    func computedStyle(for node: Node, pseudoElement: String? = nil) -> ComputedStyle {
         // An iframe's media queries depend on its box size in the embedding document.
         if let frame = embeddingFrame, let parent = frame.parent,
             let box = parent.clientGeometry?.frameViewports()[ObjectIdentifier(frame.element)]?.size,
@@ -323,14 +351,46 @@ public final class Page {
             hiddenStyleRoots.removeAll(keepingCapacity: true)
             computedStyleInputs = inputs
         }
+        let sheet = styleSheet
+        let hasQueries = sheet.hasContainerQueries
         let id = DocumentTimeline.Target(node, pseudo: pseudoElement)
-        if let cached = computedStyles[id] {
+        if !hasQueries, let cached = computedStyles[id] {
             return timeline.computedStyle(for: node, pseudo: pseudoElement, base: cached)
         }
-        var inherited: [String: String] = [:]
-        var parentStyle: [String: String]?
-        let sheet = styleSheet
+        var usesContainers = hasQueries
+        var inherited: ComputedStyle = [:]
+        var parentStyle: ComputedStyle?
         var hiddenRoot: Node?
+        let viewportSize = clientGeometry?.viewport?.size ?? .zero
+        func resolveInheritedLengths(
+            for target: Node,
+            pseudo: String?,
+            parentFontSize: String?,
+            rootFontSize: String?,
+            containers existing: [ContainerSnapshot]?
+        ) {
+            let needsUnits = inherited.hasContainerRelativeValue
+            let containers: [ContainerSnapshot]
+            if let existing {
+                containers = existing
+            } else if needsUnits {
+                usesContainers = true
+                containers = clientGeometry?.containerSnapshots(for: target, pseudoElement: pseudo) ?? []
+            } else {
+                containers = []
+            }
+            let width = containers.first(where: { $0.width != nil })?.width
+            let height = containers.first(where: { $0.height != nil })?.height
+            absolutizeInheritedLengths(
+                in: &inherited,
+                parentFontSize: parentFontSize,
+                rootFontSize: rootFontSize,
+                viewport: viewportSize,
+                containerWidth: width,
+                containerHeight: height,
+                resolveContainerUnits: clientGeometry?.viewport != nil && (existing != nil || needsUnits)
+            )
+        }
         if let pseudoElement {
             let origin = computedStyle(for: node)
             parentStyle = origin
@@ -339,7 +399,27 @@ public final class Page {
                     hiddenStyleRoots.contains(ObjectIdentifier($0))
                 }
             }
-            inherited = sheet.style(for: sheet.match(node, pseudoElement: pseudoElement), inheriting: origin)
+            let root = node.flatTreeElementAncestors.last.map { computedStyle(for: $0) }
+            let rootPx =
+                root?["font-size"].flatMap {
+                    if case .length(let px)? = CSSLength.absoluteValue($0) { px } else { nil }
+                } ?? 16
+            let containers =
+                hasQueries
+                ? (clientGeometry?.containerSnapshots(for: node, pseudoElement: pseudoElement) ?? []) : []
+            inherited = sheet.style(
+                for: sheet.match(node, pseudoElement: pseudoElement),
+                inheriting: pseudoElement == "marker" ? styleInheritedByMarker(from: origin) : origin,
+                containers: containers,
+                rootFontSize: rootPx
+            )
+            resolveInheritedLengths(
+                for: node,
+                pseudo: pseudoElement,
+                parentFontSize: origin["font-size"],
+                rootFontSize: root?["font-size"],
+                containers: hasQueries ? containers : nil
+            )
             if pseudoElement == "before" || pseudoElement == "after" {
                 let parent = origin["display"] ?? "inline"
                 let position = inherited["position"] ?? "static"
@@ -361,16 +441,30 @@ public final class Page {
                 parentStyle = inherited
                 // Reuse the base cascade of connected ancestors already read
                 // under these inputs. Animation overlays belong to the target.
-                if let cached = computedStyles[.init(ancestor, pseudo: nil)] {
+                if !hasQueries, let cached = computedStyles[.init(ancestor, pseudo: nil)] {
                     inherited = cached
                 } else {
                     let parentFontSize = inherited["font-size"]
-                    inherited = sheet.style(for: ancestor, inheriting: inherited)
-                    absolutizeInheritedLengths(
-                        in: &inherited,
+                    let rootPx =
+                        rootFontSize.flatMap {
+                            if case .length(let px)? = CSSLength.absoluteValue($0) { px } else { nil }
+                        } ?? 16
+                    let containers =
+                        hasQueries
+                        ? (clientGeometry?.containerSnapshots(for: ancestor, pseudoElement: nil) ?? [])
+                        : []
+                    inherited = sheet.style(
+                        for: ancestor,
+                        inheriting: inherited,
+                        containers: containers,
+                        rootFontSize: rootPx
+                    )
+                    resolveInheritedLengths(
+                        for: ancestor,
+                        pseudo: nil,
                         parentFontSize: parentFontSize,
                         rootFontSize: rootFontSize,
-                        viewport: clientGeometry?.viewport?.size ?? .zero
+                        containers: hasQueries ? containers : nil
                     )
                 }
                 rootFontSize = rootFontSize ?? inherited["font-size"] ?? "16px"
@@ -381,7 +475,7 @@ public final class Page {
         }
         // Only the connected tree guarantees that removal invalidates the
         // identifier before another node can reuse it.
-        if node.root(composed: false) === document {
+        if !usesContainers, node.root(composed: false) === document {
             computedStyles[id] = inherited
         }
         guard node.root(composed: true) === document else { return inherited }
@@ -498,6 +592,7 @@ public final class Page {
     ) {
         self.visibility = visibility
         self.clipboard = clipboard
+        self.speculativeSource = committed == nil ? html : nil
         self.document = committed ?? HTMLParser.parse(html, scriptingEnabled: scripting, isSrcdoc: isSrcdoc)
         authorSheets = DocumentStyleSheets(document: document)
         interaction = DocumentInteraction(document: document)
@@ -515,20 +610,29 @@ public final class Page {
             )
         )
         location.windowDocument = windowDocument
+        location.document = document
         interaction.notifyActivation = { [weak self] input in
             guard let self else { return }
             windowDocument.notifyActivation(input, at: frameClock())
+            if input.triggersActivation {
+                scripts?.notifyCloseWatcherActivation()
+            }
         }
         interaction.requestCloseDialog = { [weak self] dialog in
             try self?.requestCloseDialog(dialog)
+        }
+        interaction.dialogContains = { [weak self] dialog, point in
+            guard let rects = self?.clientGeometry?.box(for: dialog)?.rects else { return true }
+            return rects.contains { $0.contains(point) }
         }
         document.performDialogCommand = { [weak self] dialog, command, button in
             self?.performDialogCommand(command, on: dialog, button: button)
         }
         document.installControlValidators()
+        document.sameDocumentFragment = { [weak self] in self?.sameDocumentFragment($0) }
         document.selectorStateDidChange = { [weak self] requiresLayout in
             self?.synchronizeFullscreenDisplayMode()
-            self?.clientGeometry?.invalidate()
+            self?.clientGeometry?.invalidate(reason: "selector-state")
             if requiresLayout { self?.formControlsChanged = true }
         }
         interaction.focus.isRendered = { [weak self] in self?.isRendered($0) == true }
@@ -573,7 +677,7 @@ public final class Page {
     /// A script may focus an element before first paint or immediately after
     /// a mutation. Only its ancestor chain needs up-to-date computed styles.
     private func isRendered(_ node: Node) -> Bool {
-        var style: [String: String] = [:]
+        var style: ComputedStyle = [:]
         let sheet = styleSheet
         for element in node.flatTreeElementAncestors.reversed() {
             style = sheet.style(for: element, inheriting: style)
@@ -661,6 +765,23 @@ public final class Page {
         windowRealm?.detach()
     }
 
+    /// HTML §7.2.2 `window.stop()`: cancel pending document loads and navigations without closing
+    /// the script realm or aborting independent `fetch()`/`XHR` transfers.
+    func stopDocumentLoading() {
+        linkedSheetPreparation = nil
+        documentIcons?.close()
+        documentIcons = nil
+        documentFonts?.close()
+        loader.cancelAll()
+        location.pending = nil
+        navigation = nil
+        plannedSubmissions.removeAll()
+        windowDocument.window.context?.cancelPendingNavigation()
+        for frame in inlineFrames.values {
+            frame.stopLoading()
+        }
+    }
+
     private func stop() {
         documentNetwork = nil
         document.submitForm = nil
@@ -690,6 +811,7 @@ public final class Page {
         pendingResourceTimings.removeAll()
         timeline.close()
         clientGeometry = nil
+        scrollAnchor = nil
         closeInlineFrames()
     }
 
@@ -714,8 +836,32 @@ public final class Page {
             }
             return observers.update
         }
+        layout.customHighlightsProvider = { [weak self, weak layout] in
+            guard let self, let layout, let entries = self.scripts?.customHighlightLayers?(),
+                !entries.isEmpty
+            else {
+                return []
+            }
+            var layers: [HighlightLayer] = []
+            layers.reserveCapacity(entries.count)
+            for entry in entries {
+                guard layout.hasHighlightStyle(named: entry.name) else { continue }
+                let ranges = entry.ranges.compactMap { range in
+                    layout.textSelection(
+                        startContainer: range.startContainer,
+                        startOffset: range.startOffset,
+                        endContainer: range.endContainer,
+                        endOffset: range.endOffset
+                    )
+                }
+                guard !ranges.isEmpty else { continue }
+                layers.append(HighlightLayer(name: entry.name, priority: entry.priority, ranges: ranges))
+            }
+            return layers
+        }
         layout.didPresent = { [weak self] layout, viewport, result in
             self?.location.history.scroll = viewport.scroll
+            self?.scrollAnchor = layout.scrollAnchor(in: viewport)
             self?.clientGeometry?.didPresent(layout, viewport: viewport)
             self?.scripts?.canvases.didPresentFrame()
             self?.scripts?.performance.didPresent(result) {
@@ -741,10 +887,18 @@ public final class Page {
                 scrollbarStyle: viewport.scrollbarStyle
             )
         }
+        geometry.trace = forcedLayoutTrace
+        geometry.now = frameClock
         clientGeometry = geometry
         interaction.focus.textEditing.geometry = geometry
         interaction.rangeInteraction.geometry = geometry
         interaction.focus.textEditing.scrollOffsets = scrollOffsets
+        interaction.focus.textEditing.onHostEdit = { [weak self] in
+            guard let self else { return }
+            self.scripts?.needsLayout = true
+            self.preparedLayout = nil
+            self.clientGeometry?.invalidate()
+        }
         scrollOffsets.didScroll = { [weak geometry] node in geometry?.elementDidScroll(node) }
     }
 
@@ -864,9 +1018,23 @@ public final class Page {
         scrollbarStyle: ScrollbarStyle = .overlay
     ) -> LayoutResult {
         let layout = makeLayout(viewport: viewport, scale: scale, scrollbarStyle: scrollbarStyle)
-        let offset =
-            takeRequestedScroll(in: layout, explicit: scroll)
-            ?? url.fragment(percentEncoded: true).map { layout.fragmentScrollOffset($0, from: 0) } ?? 0
+        let requested = takeRequestedScroll(in: layout, explicit: scroll)
+        let offset: Double
+        if let requested {
+            offset = requested
+        } else if let previousScroll = location.history.scroll, previousScroll > 0 {
+            if let anchor = scrollAnchor {
+                offset = layout.anchoredScrollOffset(
+                    for: anchor,
+                    from: previousScroll,
+                    viewportHeight: viewport.height
+                )
+            } else {
+                offset = max(0, min(max(0, layout.contentHeight - viewport.height), previousScroll))
+            }
+        } else {
+            offset = url.fragment(percentEncoded: true).map { layout.fragmentScrollOffset($0, from: 0) } ?? 0
+        }
         return layout.paint(scroll: offset)
     }
 
@@ -887,6 +1055,12 @@ public final class Page {
     /// A successful handoff leaves the previous document in place.
     public struct DownloadStarted: Error {
         public let download: Download
+    }
+
+    /// The response is a directory listing to present in the shell's native folder view.
+    package struct FolderLoaded: Error, Sendable {
+        package let url: URL
+        package let listing: FileListing
     }
 
     /// Interactive callers can present early. Capture tools can wait for the load event
@@ -945,6 +1119,7 @@ public final class Page {
         package var preview: LoadingPreview?
         package var completion: LoadCompletion
         package var automation: PageAutomationOptions?
+        package var forcedLayoutTrace: ForcedLayoutTrace?
 
         package init(
             scripting: Bool = true,
@@ -958,7 +1133,8 @@ public final class Page {
             observeIcons: Bool = false,
             preview: LoadingPreview? = nil,
             completion: LoadCompletion = .interactive,
-            automation: PageAutomationOptions? = nil
+            automation: PageAutomationOptions? = nil,
+            forcedLayoutTrace: ForcedLayoutTrace? = nil
         ) {
             self.scripting = scripting
             self.networkLog = networkLog
@@ -972,6 +1148,7 @@ public final class Page {
             self.preview = preview
             self.completion = completion
             self.automation = automation
+            self.forcedLayoutTrace = forcedLayoutTrace
         }
     }
 
@@ -1134,14 +1311,12 @@ public final class Page {
         let inspector = network.source(.document, from: initiator)
         let response: Response
         if url.isFileURL {
+            if case .initiatedBy(let origin) = source, !origin.isFileURL {
+                throw BrowserSessionError.policyRejected
+            }
             let hop = inspector.begin(url)
             do {
-                response = Response(
-                    data: try Data(contentsOf: url),
-                    url: url,
-                    status: 200,
-                    mimeType: "text/html"
-                )
+                response = try LocalFileListing.loadResponse(at: url)
                 hop.finish(response)
             } catch {
                 hop.fail(error)
@@ -1166,6 +1341,9 @@ public final class Page {
                 clientHints: hints
             )
             if let download = response.download { throw DownloadStarted(download: download) }
+        }
+        if response.mimeType == FileListing.mediaType, let listing = FileListing(body: response.data) {
+            throw FolderLoaded(url: response.url, listing: listing)
         }
         try Task.checkCancellation()
         network.timing = NavigationTiming(
@@ -1198,6 +1376,7 @@ public final class Page {
         page.location.history = provisional
         page.location.restoreScroll()
         if let automation = options.automation { page.applyAutomationOptions(automation) }
+        page.forcedLayoutTrace = options.forcedLayoutTrace
         await progress(.parsed)
         try await page.prepare(
             response: response,
@@ -1365,6 +1544,7 @@ public final class Page {
             installClientGeometry(viewport: viewport)
         }
         frameClock = now
+        clientGeometry?.now = now
         let resolvedOrigin = timeOrigin ?? now()
         self.timeOrigin = resolvedOrigin
         timeline = DocumentTimeline(now: now, origin: resolvedOrigin)
@@ -1425,6 +1605,7 @@ public final class Page {
         baseHref = nil
         var sheetOwners: [StyleSheetLoader.Owner] = []
         var sheetNodes: [(node: Node, text: String?)] = []
+        var scheduledSheetURLs: Set<URL> = []
         for node in elements {
             switch node.tag {
             case "base"
@@ -1458,6 +1639,7 @@ public final class Page {
                         document: resources.base,
                         policy: discoveryPolicy
                     )
+                    scheduledSheetURLs.insert(url)
                     sheetNodes.append((node, nil))
                     sheetOwners.append(.link(request, policy: sheetPolicies.count - 1))
                 }
@@ -1469,6 +1651,32 @@ public final class Page {
                 )
             default: break
             }
+        }
+        let scanSource = speculativeSource
+        speculativeSource = nil
+        let speculative = SpeculativePreloads()
+        speculativePreloads = speculative
+        defer {
+            speculative.cancelRemaining()
+            if speculativePreloads === speculative { speculativePreloads = nil }
+        }
+        if let scanSource, inlineFrameContext.ancestorURLs.isEmpty {
+            // Top-level navigations speculate ahead of stylesheets and blocking
+            // scripts. Child frames defer so inline message handlers register
+            // before a blocking script pauses the parser.
+            speculative.start(
+                html: scanSource,
+                baseURL: inheritedBaseURL ?? url,
+                scriptingEnabled: scripting,
+                permitsScripting: permitsScripting,
+                policy: policy,
+                network: network.snapshot(),
+                imageNetwork: discoveryPolicy.network,
+                resources: resources,
+                viewport: viewport,
+                mediaPreferences: mediaPreferences,
+                scheduledSheetURLs: scheduledSheetURLs
+            )
         }
         var sheetLoader = StyleSheetLoader(
             resources: resources,
@@ -1482,8 +1690,8 @@ public final class Page {
         var sheets: [ObjectIdentifier: StyleSheetLoader.Loaded] = [:]
         for ((node, text), loaded) in zip(sheetNodes, loadedSheets) {
             sheets[ObjectIdentifier(node)] = loaded
-            if let text, let imports = loaded.imports {
-                authorSheets.setImports(imports, graph: loaded.graph, of: node, source: text)
+            if let text {
+                authorSheets.setImports(loaded.imports, graph: loaded.graph, of: node, source: text)
             }
         }
         let bridge = needsScripts ? try installScripts(policy: policy, session: session) : nil
@@ -1521,7 +1729,9 @@ public final class Page {
             }
         }
         var pendingFrameScripts: [Node] = []
-        var deferred: [(Node, DocumentScript, ScriptPolicy)] = []
+        var deferred: [(Node, DocumentScript, ScriptPolicy, SpeculativePreloads.PolicyStamp)] = []
+        var activeMetaCSPs: [String] = []
+        var activeReferrer = policy.referrerPolicy
         var original = elements.makeIterator()
         var inserted: [Node] = []
         // The tree is complete before scripts run. A base element that the
@@ -1548,6 +1758,19 @@ public final class Page {
                 )
             case "meta" where node.root(composed: false) === document:
                 metadata[ObjectIdentifier(node)]?.apply(to: &network.clientHints)
+                if node["name"]?.lowercased() == "referrer", let content = node["content"],
+                    let referrer = ReferrerPolicy(
+                        rawValue: content.trimmingCharacters(in: .whitespaces).lowercased()
+                    )
+                {
+                    activeReferrer = referrer
+                }
+                if node.parent?.tag == "head",
+                    node["http-equiv"]?.lowercased() == "content-security-policy",
+                    let content = node["content"]
+                {
+                    activeMetaCSPs.append(content)
+                }
                 if let bridge {
                     bridge.policy.applyParserPolicy(node)
                 } else {
@@ -1596,16 +1819,21 @@ public final class Page {
                         )
                     }
                 }
+                let stamp = SpeculativePreloads.PolicyStamp(
+                    metaCSPs: activeMetaCSPs,
+                    referrer: activeReferrer
+                )
                 if script.deferred {
                     var atDiscovery = bridge.policy
                     if !metadata.isEmpty { atDiscovery.network = network.snapshot() }
-                    deferred.append((node, script, atDiscovery))
+                    deferred.append((node, script, atDiscovery, stamp))
                 } else {
                     let pending = try await executeParserScript(
                         script,
                         at: node,
                         using: bridge,
-                        resources: &resources
+                        resources: &resources,
+                        policyStamp: stamp
                     )
                     inserted.append(contentsOf: pending.reversed())
                 }
@@ -1616,6 +1844,7 @@ public final class Page {
             guard let self else { return }
             network.timing?.mark(.domInteractive, at: frameClock())
             bridge?.readyState = .interactive
+            location.indicateTarget()
             try document.dispatchEvent(DOMEvent(type: "readystatechange"))
         }
         if pendingFrameScripts.isEmpty { try await runTask(using: bridge, session: session, interactive) }
@@ -1636,7 +1865,7 @@ public final class Page {
         if let preview, case .interactive = completion, let viewport,
             viewport.size.width > 0, viewport.size.height > 0,
             location.pending == nil, navigation == nil,
-            deferred.contains(where: { node, script, _ in
+            deferred.contains(where: { node, script, _, _ in
                 guard case .external(let path) = script.source else { return false }
                 return !path.isEmpty && node.nodeDocument === document
             }),
@@ -1659,12 +1888,24 @@ public final class Page {
         if let bridge {
             resources.base = url
             var pendingClassic: [PendingDeferredScript] = []
-            for (index, (node, script, policy)) in deferred.enumerated() where node.nodeDocument === document
-            {
+            var preloadedDeferred: [Int: SpeculativePreloads.FetchTask] = [:]
+            for (index, (node, script, policy, stamp)) in deferred.enumerated()
+            where node.nodeDocument === document {
                 guard case .classic = script.kind, case .external(let path) = script.source else { continue }
-                pendingClassic.append(
-                    PendingDeferredScript(index: index, path: path, script: script, policy: policy)
-                )
+                if let target = URL(string: path),
+                    let task = speculative.takeScript(
+                        url: target,
+                        kind: script.kind,
+                        options: script.options,
+                        policy: stamp
+                    )
+                {
+                    preloadedDeferred[index] = task
+                } else {
+                    pendingClassic.append(
+                        PendingDeferredScript(index: index, path: path, script: script, policy: policy)
+                    )
+                }
             }
             let shouldPrefetch = pendingClassic.count > 1 || (!pendingClassic.isEmpty && deferred.count > 1)
             let prefetchResources = resources
@@ -1673,10 +1914,12 @@ public final class Page {
                 ? Self.prefetchDeferredScripts(pendingClassic, using: prefetchResources)
                 : [Int: Result<Response, Error>]()
             var prefetched: [Int: Result<Response, Error>]?
-            for (index, (node, script, policy)) in deferred.enumerated()
+            for (index, (node, script, policy, stamp)) in deferred.enumerated()
             where node.nodeDocument === document {
                 let reply: Result<Response, Error>?
-                if shouldPrefetch, case .classic = script.kind, case .external = script.source {
+                if let task = preloadedDeferred[index] {
+                    reply = await SpeculativePreloads.awaitValue(of: task)
+                } else if shouldPrefetch, case .classic = script.kind, case .external = script.source {
                     if prefetched == nil { prefetched = try await prefetchedClassic }
                     reply = prefetched?[index]
                 } else {
@@ -1688,7 +1931,8 @@ public final class Page {
                     using: bridge,
                     policy: policy,
                     resources: &resources,
-                    prefetched: reply
+                    prefetched: reply,
+                    policyStamp: stamp
                 )
             }
             if shouldPrefetch && prefetched == nil { _ = try await prefetchedClassic }
@@ -1799,7 +2043,7 @@ public final class Page {
 
     private func activateStyleSheet(_ node: Node, externalSheet: DocumentStyleSheets.Sheet? = nil) {
         authorSheets.activate(node, externalSheet: externalSheet)
-        clientGeometry?.invalidate()
+        clientGeometry?.invalidate(reason: "stylesheet")
     }
 
     /// Initial documents share the embedder's policy and clock. A scriptless
@@ -1857,11 +2101,18 @@ public final class Page {
         bridge.clearSelectedFiles = { [weak self] node in
             self?.selectedFiles.removeValue(forKey: ObjectIdentifier(node))
         }
+        bridge.openSelectPicker = { [weak self] select in
+            guard let self else { return }
+            self.pendingSelectPicker = self.interaction.openPicker(select)
+        }
         bridge.emulatedMediaType = { [weak self] in
             self?.automationOptions.emulatedMediaType
         }
         bridge.animations.syncAnimations = { [weak self] scope in
             self?.syncAnimations(for: scope)
+        }
+        bridge.registeredPropertiesDidChange = { [weak self] in
+            self?.invalidateRegisteredProperties()
         }
         requestedHidden = visibility.hidden
         bridge.documentHidden = requestedHidden
@@ -1876,6 +2127,7 @@ public final class Page {
         try console.install(in: bridge.context)
         bridge.reportHandlerDiagnostic = { [weak self] in self?.record($0) }
         bridge.reportFailure = { [weak self] in self?.recordRuntimeFailure($0, details: $1, origin: $2) }
+        bridge.onStop = { [weak self] in self?.stopDocumentLoading() }
         windowRealm = bridge
         for timing in pendingResourceTimings { bridge.performance.recordResource(timing) }
         pendingResourceTimings.removeAll()
@@ -1926,6 +2178,8 @@ public final class Page {
         var refreshedLayout: ObjectIdentifier?
         package let styleAttributesChanged: Bool
         package let userActions: UserActionState
+        /// Fields whose text, selection or marked range changed.
+        var editedTextControls: Set<ObjectIdentifier> = []
         package let focus: FocusChange?
         package let canceled: Bool
         package let handledKeyboardActivation: Bool
@@ -1951,6 +2205,7 @@ public final class Page {
             let repaint = needsPaint || history.map { $0.current?.url != sourceEntry?.url } == true
             guard let current = layout else {
                 return styleAttributesChanged || animatedStylesChanged || repaint
+                    || !editedTextControls.isEmpty
             }
             var dirty = repaint
             if styleAttributesChanged {
@@ -1967,6 +2222,10 @@ public final class Page {
                 case .unchanged: break
                 case .paint, .rebuild: dirty = true
                 }
+            }
+            if !editedTextControls.isEmpty {
+                current.reflowTextControls(editedTextControls)
+                dirty = true
             }
             return current.updateUserActions(userActions) || dirty
         }
@@ -2032,8 +2291,10 @@ public final class Page {
     /// A move to another display can leave every document's viewport unchanged.
     public func updateScreen(_ screen: ScreenMetrics) {
         guard screenMetrics != screen else { return }
+        let sizeChanged = screenMetrics.size != screen.size
         screenMetrics = screen
         scripts?.screen.update(to: screen)
+        if sizeChanged { invalidateMediaPreferences() }
         for child in inlineFrames.values { child.page.updateScreen(screen) }
     }
 
@@ -2139,6 +2400,15 @@ public final class Page {
         root.updateFullscreenDisplayMode(root.isFullscreen)
     }
 
+    private func invalidateRegisteredProperties() {
+        composedSheet = nil
+        shadowSheets.removeAll()
+        computedStyles.removeAll()
+        hiddenStyleRoots.removeAll()
+        preparedLayout = nil
+        clientGeometry?.invalidate(reason: "registerProperty")
+    }
+
     private func invalidateMediaPreferences(
         resizedFrom previous: CGSize? = nil,
         retainingParsedAuthorSheets: Bool = false
@@ -2150,7 +2420,7 @@ public final class Page {
         computedStyles.removeAll()
         hiddenStyleRoots.removeAll()
         preparedLayout = nil
-        clientGeometry?.invalidate()
+        clientGeometry?.invalidate(reason: "preferences")
         updateMediaLinks()
         mediaEnvironmentDidChange(resizedFrom: previous, preferencesChanged: true)
     }
@@ -2180,6 +2450,9 @@ public final class Page {
                 earliest = min(earliest ?? time, time)
             }
             if let time = timeline.nextStyleTick {
+                earliest = min(earliest ?? time, time)
+            }
+            if let time = clientGeometry?.nextSmoothScrollDeadline {
                 earliest = min(earliest ?? time, time)
             }
         }
@@ -2278,6 +2551,26 @@ public final class Page {
         return (nextTaskDeadline, fetching)
     }
 
+    package var pendingTaskSummary: String {
+        var items: [String] = []
+        if documentFonts?.isLoading == true { items.append("fonts") }
+        if loader.hasPending { items.append("loader") }
+        if let scripts {
+            if scripts.fetches.hasPending { items.append("fetches") }
+            if let workers = scripts.workers, workers.hasPending {
+                items.append("workers(events:\(workers.hasEvents),blocked:\(workers.hasBlockedWorker))")
+            }
+            if scripts.webAudio.hasPending { items.append("webAudio") }
+        }
+        let loadingFrames = inlineFrames.values.filter(\.isLoading).count
+        if loadingFrames > 0 { items.append("frames(\(loadingFrames))") }
+        for child in inlineFrames.values {
+            let summary = child.page.pendingTaskSummary
+            if summary != "none" { items.append("child[\(summary)]") }
+        }
+        return items.isEmpty ? "none" : items.joined(separator: ", ")
+    }
+
     private func observePendingWork(_ wake: AsyncStream<Void>.Continuation, waitForPaint: Bool) -> Bool {
         documentFonts?.observe(wake)
         loader.observe(wake)
@@ -2296,9 +2589,11 @@ public final class Page {
             scripts.canvases.observe { wake.yield() }
             let hasAudio = audio.observeTasks(wake)
             let hasVideo = scripts.video.observeTasks(wake)
+            let hasTracks = scripts.textTracks.observeTasks(wake)
             fetching =
                 fetching || scripts.fetches.hasPending
                 || scripts.workers?.hasPending == true || scripts.webAudio.hasPending || hasAudio || hasVideo
+                || hasTracks
             if waitForPaint {
                 scripts.scrollWake = wake
                 scripts.intersectionObservers.wake = wake
@@ -2377,7 +2672,7 @@ public final class Page {
                 guard let documentFonts else { return nil }
                 if !documentFonts.finish() { record(.resourceLoadFailure) }
                 preparedLayout = nil
-                clientGeometry?.invalidate()
+                clientGeometry?.invalidate(reason: "fonts")
                 return TaskUpdate(
                     needsLayout: true,
                     styleAttributesChanged: false,
@@ -2433,8 +2728,11 @@ public final class Page {
                 case .layout:
                     animatedStylesChanged = true
                     needsPaint = true
-                    clientGeometry?.invalidate()
+                    clientGeometry?.invalidate(reason: "animation")
                 }
+            }
+            if clientGeometry?.advanceSmoothScrolls(at: now) == true {
+                needsPaint = true
             }
         }
 
@@ -2509,7 +2807,7 @@ public final class Page {
         if bridge.location.rejected { record(.navigationPolicyRejected) }
         try await commit(writes, using: bridge, session: session)
         guard scripts === bridge else { return nil }
-        if bridge.needsLayout || !plannedSubmissions.isEmpty {
+        if bridge.needsLayout || bridge.scrollChanged || !plannedSubmissions.isEmpty {
             startFrameNavigations(using: session)
         }
         var changes = interaction.takePendingChanges()
@@ -2525,10 +2823,11 @@ public final class Page {
             animationTickImpact: tickImpact,
             styleAttributesChanged: styleAttributesChanged,
             userActions: changes,
+            editedTextControls: document.takeEditedTextControls(),
             focus: focus,
             canceled: false,
             handledKeyboardActivation: false,
-            selectPicker: nil,
+            selectPicker: takePendingSelectPicker(),
             clipboardText: nil,
             title: bridge.titleChanged ? title : nil,
             navigation: location.takeRequest(),
@@ -2546,6 +2845,15 @@ public final class Page {
             result = try clientGeometry.withPresentedScroll(scroll) { try interaction.handle(input) }
         } else {
             result = try interaction.handle(input)
+        }
+        if case .key(let key, true) = input.action,
+            key.key == "Escape", !key.isComposing, !key.isRepeat,
+            !key.modifiers.metaKey, !key.modifiers.ctrlKey, !key.modifiers.altKey,
+            !result.canceled, !result.handledKeyboardActivation,
+            let bridge = scripts,
+            try bridge.processCloseWatcherRequest()
+        {
+            result.handledKeyboardActivation = true
         }
         if let direction = input.tabTraversal, !result.canceled, !result.handledKeyboardActivation,
             let layout = clientGeometry?.interactionLayout()
@@ -2605,7 +2913,7 @@ public final class Page {
                 outcome = try handleInput(input)
             } else if let arrival {
                 preparedLayout = nil
-                clientGeometry?.invalidate()
+                clientGeometry?.invalidate(reason: "frame-navigation")
                 download = try arrival.finishNavigation(parent: self, session: session).map {
                     FrameDownload(transfer: $0, frame: ObjectIdentifier(arrival.element))
                 }
@@ -2629,18 +2937,22 @@ public final class Page {
                 } else if input != nil || arrival != nil || preload != nil {
                     try runDirectTask()
                 } else {
-                    try bridge.runNextTask(session: session) { node, result in
-                        if node.tag == "link" {
-                            try finishStyleSheet(node, result: result, using: bridge)
-                        } else if node.tag == "img" {
+                    try bridge.runNextTask(session: session) { node, delivery in
+                        guard case .resource(let result) = delivery else {
+                            try executeInsertedScript(node, delivery: delivery, using: bridge)
+                            return
+                        }
+                        if node.tag == "img" {
                             refreshedLayout = finishImage(
                                 node,
                                 result: result,
                                 needsLayout: &imagesNeedLayout
                             )
                         } else {
-                            try executeInsertedScript(node, result: result, using: bridge)
+                            try executeInsertedScript(node, delivery: delivery, using: bridge)
                         }
+                    } styleSheet: { node, result in
+                        try self.finishStyleSheet(node, result: result, using: bridge)
                     }
                 }
             }
@@ -2660,13 +2972,15 @@ public final class Page {
                 imageUpdate = nil
                 imagesNeedLayout = updateImages(resources: resources, policy: framePolicy)
             } else {
-                _ = try loader.deliver(before: nil, now: frameClock()) { node, result in
+                _ = try loader.deliver(before: nil, now: frameClock()) { node, delivery in
+                    guard case .resource(let result) = delivery else { return }
                     refreshedLayout = finishImage(node, result: result, needsLayout: &imagesNeedLayout)
                 }
             }
             loader.startPending(policy: framePolicy, now: frameClock)
         }
-        if scripts?.needsLayout == true || !plannedSubmissions.isEmpty {
+        let scrolled = scripts?.scrollChanged == true
+        if scripts?.needsLayout == true || scrolled || !plannedSubmissions.isEmpty {
             startFrameNavigations(using: session)
         }
         let followed = outcome.link.map { follow($0, from: input, session: session) }
@@ -2674,7 +2988,6 @@ public final class Page {
         if focus != nil { outcome.changes.formUnion([.focus, .focusVisible, .focusWithin]) }
         let styleAttributesChanged = scripts?.styleAttributesChanged == true
         scripts?.styleAttributesChanged = false
-        let scrolled = scripts?.scrollChanged == true
         // A write measured after a mutation may have updated only a provisional
         // layout. Reflow the retained tree from the shared offsets in that case.
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
@@ -2693,10 +3006,11 @@ public final class Page {
             refreshedLayout: refreshedLayout,
             styleAttributesChanged: styleAttributesChanged,
             userActions: outcome.changes,
+            editedTextControls: document.takeEditedTextControls(),
             focus: focus,
             canceled: outcome.canceled,
             handledKeyboardActivation: outcome.handledKeyboardActivation,
-            selectPicker: outcome.selectPicker,
+            selectPicker: outcome.selectPicker ?? takePendingSelectPicker(),
             clipboardText: outcome.clipboardText,
             title: scripts?.titleChanged == true ? title : nil,
             navigation: location.takeRequest(),
@@ -2750,6 +3064,11 @@ public final class Page {
         )
     }
 
+    private func takePendingSelectPicker() -> SelectPicker? {
+        defer { pendingSelectPicker = nil }
+        return pendingSelectPicker
+    }
+
     package func updateFragment(to destination: URL, replace: Bool = false) {
         guard destination.hasSameDocumentURL(as: url) else { return }
         location.updateFragment(destination, replace: replace)
@@ -2760,8 +3079,14 @@ public final class Page {
         let old = url
         location.history.commit(target.url, replacing: target, restoring: true)
         location.restoreScroll()
+        location.indicateTarget()
         scripts?.history.didTraverse(from: old)
         return true
+    }
+
+    /// The host can navigate within the document between tasks. Restyle a layout that it retains.
+    package func restyleTarget(in layout: LayoutEngine?) {
+        _ = layout?.updateUserActions(interaction.takePendingChanges())
     }
 
     private func loadAssets(using resources: Resources, viewport: LayoutViewport?, policy: ScriptPolicy)
@@ -2785,7 +3110,22 @@ public final class Page {
         )
         let initiators = elements + cssImages.sorted().map { (ImageResource($0), "css") }
         let sources = Set(initiators.map(\.source))
-        async let imageFiles = resources.fetchImages(sources, policy: policy)
+        var preloadedImageTasks: [(ImageResource<String>, SpeculativePreloads.FetchTask)] = []
+        var remainingSources: Set<ImageResource<String>> = []
+        if let speculative = speculativePreloads {
+            for source in sources {
+                if let target = Resources.resolve(source.address, relativeTo: resources.base),
+                    let task = speculative.takeImage(url: target, width: source.width)
+                {
+                    preloadedImageTasks.append((source, task))
+                } else {
+                    remainingSources.insert(source)
+                }
+            }
+        } else {
+            remainingSources = sources
+        }
+        async let imageFiles = resources.fetchImages(remainingSources, policy: policy)
         guard let fonts = documentFonts else { throw CancellationError() }
         fonts.policy = policy
         let target = viewport ?? LayoutViewport(size: .zero)
@@ -2816,7 +3156,22 @@ public final class Page {
         if let tree, !deferFontsForObjects {
             try await loadRequestedFonts(in: tree, fonts: fonts, sheet: sheet)
         }
-        let (files, blocked) = try await imageFiles
+        var (files, failedImages, blocked) = try await imageFiles
+        if !preloadedImageTasks.isEmpty {
+            for (source, task) in preloadedImageTasks {
+                switch await SpeculativePreloads.awaitValue(of: task) {
+                case .success(let response):
+                    files[source] = response
+                case .failure(let error as ContentBlocked):
+                    _ = error
+                    blocked.insert(source)
+                case .failure(let error as HTTPStatusError):
+                    failedImages[source] = error.response
+                case .failure:
+                    break
+                }
+            }
+        }
         guard documentFonts === fonts else { throw CancellationError() }
         cssImageRevision = CSSImageRevision(
             selectors: selectors,
@@ -2824,7 +3179,7 @@ public final class Page {
             preferences: mediaPreferences
         )
         attemptedCSSImages.formUnion(cssImages)
-        if !files.isEmpty { clientGeometry?.invalidate() }
+        if !files.isEmpty { clientGeometry?.invalidate(reason: "images") }
         if files.count != sources.count { record(.resourceLoadFailure) }
         // Preserve crop detail for replaced elements even when a background
         // references the same resolved image first.
@@ -2833,7 +3188,7 @@ public final class Page {
         // attributed to the first element that asked for it.
         var reported: Set<ImageResource<URL>> = []
         for (source, initiator) in initiators {
-            guard let file = files[source], let request = file.timingRequestURL,
+            guard let file = files[source] ?? failedImages[source], let request = file.timingRequestURL,
                 reported.insert(ImageResource(request, width: source.width)).inserted
             else { continue }
             recordElementTiming(file, initiator: initiator)
@@ -2869,7 +3224,7 @@ public final class Page {
             guard documentFonts === fonts else { throw CancellationError() }
             if !loaded { record(.resourceLoadFailure) }
             tree.updateFonts(fontSources(for: sheet))
-            clientGeometry?.invalidate()
+            clientGeometry?.invalidate(reason: "fonts")
             paths = tree.requestedFonts()
         }
     }
@@ -2899,13 +3254,13 @@ public final class Page {
         let clean =
             file.isCORS
             || !file.crossedOrigin
-                && (file.url.scheme?.lowercased() == "data" || matchesCSPOrigin(file.url, url))
+                && (file.url.hasScheme(.data) || matchesCSPOrigin(file.url, url))
         if let existing = decodedImages[key], existing.originClean == clean { return existing }
         var image: DecodedImage
         if file.mimeType == "image/svg+xml"
             || (file.mimeType == nil && file.url.pathExtension.lowercased() == "svg")
         {
-            guard let root = SVGImage.parse(file.data), let decoded = SVGImage.standalone(root) else {
+            guard let root = SVGImage.parse(file.data), let decoded = Self.vectorImage(root) else {
                 return nil
             }
             image = decoded
@@ -2944,7 +3299,7 @@ public final class Page {
         if changed {
             refreshResponsiveImages(loader.images)
             preparedLayout = nil
-            clientGeometry?.invalidate()
+            clientGeometry?.invalidate(reason: "images")
             scripts?.needsLayout = true
         }
         return changed
@@ -2972,7 +3327,7 @@ public final class Page {
                 continue
             }
             let blob =
-                url.scheme?.lowercased() == "blob"
+                url.hasScheme(.blob)
                 ? policy.blobURLs.resolve(url.absoluteString) : nil
             loader.enqueueCSSImage(source, url: url) { resources in
                 try await resources.image(url, policy: policy, blob: blob)
@@ -3006,7 +3361,7 @@ public final class Page {
             focus: nil,
             canceled: false,
             handledKeyboardActivation: false,
-            selectPicker: nil,
+            selectPicker: takePendingSelectPicker(),
             clipboardText: nil,
             title: nil,
             navigation: nil,
@@ -3021,8 +3376,17 @@ public final class Page {
         result: Result<Response, Error>,
         needsLayout: inout Bool
     ) -> ObjectIdentifier? {
-        let file = try? result.get()
-        if let file { recordElementTiming(file, initiator: "css") }
+        let file: Response?
+        switch result {
+        case .success(let response):
+            file = response
+            recordElementTiming(response, initiator: "css")
+        case .failure(let error as HTTPStatusError):
+            file = nil
+            recordElementTiming(error.response, initiator: "css")
+        case .failure:
+            file = nil
+        }
         guard let file, let image = decodedImage(file, width: nil, crop: false) else {
             record(.resourceLoadFailure)
             return nil
@@ -3046,7 +3410,7 @@ public final class Page {
         }
         guard element.hidingReasons != reasons else { return false }
         preparedLayout = nil
-        clientGeometry?.invalidate()
+        clientGeometry?.invalidate(reason: "content-blocker")
         return true
     }
 
@@ -3054,7 +3418,7 @@ public final class Page {
     private func runProceduralHiding() {
         guard proceduralHiding?.run(in: self) == true else { return }
         preparedLayout = nil
-        clientGeometry?.invalidate()
+        clientGeometry?.invalidate(reason: "content-blocker")
     }
 
     /// Removes an element for a rule, with the same effects as a removal by a script.
@@ -3067,7 +3431,14 @@ public final class Page {
         -> ObjectIdentifier?
     {
         var loaded = false
-        if case .success(let file) = result { recordElementTiming(file, initiator: node.tag) }
+        switch result {
+        case .success(let file):
+            recordElementTiming(file, initiator: node.tag)
+        case .failure(let error as HTTPStatusError):
+            recordElementTiming(error.response, initiator: node.tag)
+        case .failure:
+            break
+        }
         // A pending replacement can have a different width from the visible image.
         let width = loader.images.requestedWidth(for: node)
         lazy var image: DecodedImage? = {
@@ -3094,39 +3465,98 @@ public final class Page {
 
     private func finishStyleSheet(
         _ node: Node,
-        result: Result<Response, Error>,
+        result: Result<DocumentLoader.LoadedStyleSheet, Error>,
         using bridge: ScriptBridge
     ) throws {
-        guard scripts === bridge, authorSheets.hasCurrentRequest(for: node) else { return }
-        if case .success(let response) = result, response.isStyleSheet {
-            recordElementTiming(response, initiator: "link")
-            let external = ExternalStyleSheet(response, client: (url, sandboxedOrigin))
-            activateStyleSheet(node, externalSheet: .init(node: node, external: external))
+        guard scripts === bridge else { return }
+        switch result {
+        case .success(.link(let loaded)):
+            guard authorSheets.hasCurrentRequest(for: node) else { return }
+            for transfer in loaded.transfers {
+                recordElementTiming(transfer.response, initiator: transfer.isImport ? "css" : "link")
+            }
+            guard let external = loaded.sheet else {
+                record(.resourceLoadFailure)
+                try node.dispatchEvent(DOMEvent(type: "error"))
+                return
+            }
+            if loaded.failed { record(.resourceLoadFailure) }
+            activateStyleSheet(
+                node,
+                externalSheet: .init(
+                    node: node,
+                    external: external,
+                    imports: loaded.imports,
+                    graph: loaded.graph
+                )
+            )
             bridge.needsLayout = true
             try node.dispatchEvent(DOMEvent(type: "load"))
-            return
+        case .success(.style(let source, let loaded)):
+            guard authorSheets.hasCurrentStyleRequest(for: node, source: source) else { return }
+            for transfer in loaded.transfers {
+                recordElementTiming(transfer.response, initiator: "css")
+            }
+            if loaded.failed { record(.resourceLoadFailure) }
+            if let imports = loaded.imports {
+                authorSheets.setImports(imports, graph: loaded.graph, of: node, source: source)
+                authorSheets.invalidate()
+                if !authorSheets.hasRuleEdit(for: node) {
+                    bridge.styleSheetObjects[ObjectIdentifier(node)] = nil
+                }
+                bridge.needsLayout = true
+            }
+        case .failure(let error):
+            if node.tag == "link" {
+                guard authorSheets.hasCurrentRequest(for: node) else { return }
+                if let statusError = error as? HTTPStatusError {
+                    recordElementTiming(statusError.response, initiator: "link")
+                }
+                record(.resourceLoadFailure)
+                try node.dispatchEvent(DOMEvent(type: "error"))
+            }
         }
-        record(.resourceLoadFailure)
-        try node.dispatchEvent(DOMEvent(type: "error"))
     }
 
     private func executeInsertedScript(
         _ node: Node,
-        result: Result<Response, Error>,
+        delivery: DocumentLoader.Delivery,
         using bridge: ScriptBridge
     ) throws {
-        guard node.nodeDocument === document, scripts === bridge else { return }
-        switch result {
-        case .failure(let error):
+        guard let inserted = bridge.loader.takeInsertedScript(for: node),
+            node.nodeDocument === document, scripts === bridge
+        else { return }
+        let options = inserted.script.options
+        switch delivery {
+        case .module(let result):
+            try runModule(
+                result,
+                event: moduleEvent(after: result, isExternal: inserted.script.isExternal),
+                at: node,
+                using: bridge
+            )
+        case .resource(.failure(let error)):
+            if let statusError = error as? HTTPStatusError {
+                recordElementTiming(statusError.response, initiator: "script")
+            }
             recordScriptLoadFailure(error)
+            if let rejection = error as? ScriptRequestRejection {
+                bridge.reportScriptViolation(
+                    of: inserted.url ?? rejection.url,
+                    at: rejection.url,
+                    options: options,
+                    under: inserted.policy
+                )
+            }
             try node.dispatchEvent(DOMEvent(type: "error"))
-        case .success(let response):
+        case .resource(.success(let response)):
             bridge.runWithCheckpoint(at: node) {
                 performScriptOperation {
                     try bridge.evaluate(
                         String(decoding: response.data, as: UTF8.self),
                         sourceName: response.url.absoluteString,
-                        sourceStart: bridge.scriptStart(response)
+                        sourceStart: bridge.scriptStart(response),
+                        options: options
                     )
                 }
             }
@@ -3136,7 +3566,7 @@ public final class Page {
 
     private func recordScriptLoadFailure(_ error: Error) {
         switch error {
-        case BrowserSessionError.policyRejected, BrowserSessionError.corsRejected:
+        case BrowserSessionError.policyRejected, BrowserSessionError.corsRejected, is ScriptRequestRejection:
             record(.scriptPolicyRejected)
         default: record(.resourceLoadFailure)
         }
@@ -3146,7 +3576,8 @@ public final class Page {
         _ script: DocumentScript,
         at node: Node,
         using bridge: ScriptBridge,
-        resources: inout Resources
+        resources: inout Resources,
+        policyStamp: SpeculativePreloads.PolicyStamp? = nil
     ) async throws -> [Node] {
         var pending: [Node] = []
         var insertion: ParserInsertion?
@@ -3165,7 +3596,8 @@ public final class Page {
             using: bridge,
             policy: bridge.policy,
             resources: &resources,
-            insertion: insertion
+            insertion: insertion,
+            policyStamp: policyStamp
         )
         return pending
     }
@@ -3174,9 +3606,18 @@ public final class Page {
     /// Leave resource loads and module preparation to the async document loop.
     private func processWritten(_ node: Node, using bridge: ScriptBridge) -> Bool {
         switch node.tag {
+        case "base":
+            speculativePreloads?.cancelRemaining()
+            return false
         case "style":
             activateStyleSheet(node)
+            bridge.needsLayout = true
         case "meta":
+            if node["http-equiv"]?.lowercased() == "content-security-policy"
+                || node["name"]?.lowercased() == "referrer"
+            {
+                speculativePreloads?.cancelRemaining()
+            }
             bridge.policy.applyParserPolicy(node)
         case "script":
             guard node["src"] == nil else { return false }
@@ -3188,19 +3629,23 @@ public final class Page {
                 bridge.processImportMap(script)
                 return true
             }
-            guard bridge.policy.allowsInlineScript(nonce: script.nonce, source: source) else {
+            guard bridge.policy.allowsInlineScript(source, options: script.options) else {
                 record(.scriptPolicyRejected)
                 bridge.reportInlineViolation(
                     of: "script-src-elem",
                     source: source,
-                    nonce: script.nonce,
+                    options: script.options,
                     element: node
                 )
                 return true
             }
             bridge.runWithCheckpoint(at: node) {
                 performScriptOperation {
-                    try bridge.evaluate(source, sourceName: bridge.documentBaseURL?.href)
+                    try bridge.evaluate(
+                        source,
+                        sourceName: bridge.documentBaseURL?.href,
+                        options: script.options
+                    )
                 }
             }
         default:
@@ -3291,7 +3736,8 @@ public final class Page {
         policy: ScriptPolicy,
         resources: inout Resources,
         insertion: ParserInsertion? = nil,
-        prefetched: Result<Response, Error>? = nil
+        prefetched: Result<Response, Error>? = nil,
+        policyStamp: SpeculativePreloads.PolicyStamp? = nil
     ) async throws {
         resources.base = url
         if case .module(let credentials) = script.kind, let entry = script.moduleEntry {
@@ -3302,7 +3748,8 @@ public final class Page {
                 credentials: credentials,
                 using: bridge,
                 policy: policy,
-                resources: &resources
+                resources: &resources,
+                policyStamp: policyStamp
             )
             return
         }
@@ -3324,6 +3771,15 @@ public final class Page {
                         resources: resources,
                         bridge: bridge
                     )
+                } else if let target = URL(string: path),
+                    let preloaded = speculativePreloads?.takeScript(
+                        url: target,
+                        kind: script.kind,
+                        options: script.options,
+                        policy: policyStamp
+                    )
+                {
+                    response = try await SpeculativePreloads.awaitValue(of: preloaded).get()
                 } else {
                     response = try await resources.script(path, script: script, policy: policy)
                 }
@@ -3332,21 +3788,32 @@ public final class Page {
                 start = bridge.scriptStart(response)
             } catch {
                 try Task.checkCancellation()
+                if let statusError = error as? HTTPStatusError {
+                    recordElementTiming(statusError.response, initiator: "script")
+                }
                 recordScriptLoadFailure(error)
                 try await runTask(using: bridge, session: resources.session) {
                     try withInsertionPoint(insertion, of: bridge) {
+                        if let rejection = error as? ScriptRequestRejection {
+                            bridge.reportScriptViolation(
+                                of: URL(string: path) ?? rejection.url,
+                                at: rejection.url,
+                                options: script.options,
+                                under: policy
+                            )
+                        }
                         try node.dispatchEvent(DOMEvent(type: "error"))
                     }
                 }
                 return
             }
         case .inline(let text):
-            guard policy.allowsInlineScript(nonce: script.nonce, source: text) else {
+            guard policy.allowsInlineScript(text, options: script.options) else {
                 record(.scriptPolicyRejected)
                 bridge.reportInlineViolation(
                     of: "script-src-elem",
                     source: text,
-                    nonce: script.nonce,
+                    options: script.options,
                     element: node
                 )
                 return
@@ -3361,7 +3828,12 @@ public final class Page {
             try withInsertionPoint(insertion, of: bridge) {
                 bridge.runWithCheckpoint(at: node) {
                     performScriptOperation {
-                        try bridge.evaluate(source, sourceName: sourceName, sourceStart: start)
+                        try bridge.evaluate(
+                            source,
+                            sourceName: sourceName,
+                            sourceStart: start,
+                            options: script.options
+                        )
                     }
                 }
                 if script.isExternal { try node.dispatchEvent(DOMEvent(type: "load")) }
@@ -3390,40 +3862,73 @@ public final class Page {
         credentials: ScriptCredentials,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
-        resources: inout Resources
+        resources: inout Resources,
+        policyStamp: SpeculativePreloads.PolicyStamp? = nil
     ) async throws {
-        let moduleLoader = bridge.modules
-        var event = script.isExternal ? "load" : nil
-        var entry: String?
+        // Policy stops an inline module during preparation, which fires nothing.
+        if case .inline(let text) = script.source, !policy.allowsInlineScript(text, options: script.options) {
+            record(.scriptPolicyRejected)
+            bridge.reportInlineViolation(
+                of: "script-src-elem",
+                source: text,
+                options: script.options,
+                element: node
+            )
+            return
+        }
+        var result = prepared
         do {
             let identity = try prepared.get()
-            try await moduleLoader.prepareDependencies(
+            let speculative = speculativePreloads
+            try await bridge.modules.prepareDependencies(
                 of: identity,
-                integrity: script.integrity,
-                nonce: script.nonce,
+                for: script,
                 credentials: credentials,
                 policy: policy,
-                resources: &resources
+                resources: &resources,
+                preloaded: { requestURL in
+                    guard requestURL.absoluteString == identity else { return nil }
+                    return speculative?.takeModule(
+                        url: requestURL,
+                        credentials: credentials,
+                        options: script.options,
+                        policy: policyStamp
+                    )
+                }
             )
-            entry = identity
         } catch {
             if error is CancellationError { throw error }
             try Task.checkCancellation()
-            if !recordScriptSyntaxOrBudgetFailure(error) { recordScriptLoadFailure(error) }
-            // A module that cannot be parsed or resolved still counts as loaded. Policy
-            // stops an inline module during preparation, which fires nothing.
-            let isLoaded = error is JSSyntaxDiagnostic || error is JSError
-            if !isLoaded, script.isExternal || (try? prepared.get()) != nil { event = "error" }
+            result = .failure(error)
         }
-        guard entry != nil || event != nil else { return }
+        let event = moduleEvent(after: result, isExternal: script.isExternal)
+        if case .failure = result, event == nil { return }
         try await runTask(using: bridge, session: resources.session) {
-            if let entry {
-                bridge.runWithCheckpoint(at: nil) {
-                    performScriptOperation { try moduleLoader.evaluate(entry) }
-                }
-            }
-            if let event { try node.dispatchEvent(DOMEvent(type: event)) }
+            try runModule(result, event: event, at: node, using: bridge)
         }
+    }
+
+    /// The event that a module script fires. A module that cannot be parsed or resolved still counts as loaded.
+    private func moduleEvent(after result: Result<String, Error>, isExternal: Bool) -> String? {
+        if case .failure(let error) = result {
+            if !recordScriptSyntaxOrBudgetFailure(error) { recordScriptLoadFailure(error) }
+            if !(error is JSSyntaxDiagnostic || error is JSError) { return "error" }
+        }
+        return isExternal ? "load" : nil
+    }
+
+    private func runModule(
+        _ result: Result<String, Error>,
+        event: String?,
+        at node: Node,
+        using bridge: ScriptBridge
+    ) throws {
+        if case .success(let entry) = result {
+            bridge.runWithCheckpoint(at: nil) {
+                performScriptOperation { try bridge.modules.evaluate(entry) }
+            }
+        }
+        if let event { try node.dispatchEvent(DOMEvent(type: event)) }
     }
 
     func runTask(
@@ -3586,6 +4091,17 @@ public final class Page {
         documentIcons?.update(in: elements, url: url, base: linkBaseURL, width: viewportWidth)
     }
 
+    /// An SVG image can contain other images only as `data:` URLs.
+    static func vectorImage(_ root: Node) -> DecodedImage? {
+        SVGImage.standalone(root) { source in
+            guard let url = Resources.dataURL(source), let file = try? dataURLResponse(url) else {
+                return nil
+            }
+            guard file.mimeType == "image/svg+xml" else { return decode(file.data, keepCropSource: false) }
+            return SVGImage.parse(file.data).flatMap(vectorImage)
+        }
+    }
+
     private static func decode(_ data: Data, keepCropSource: Bool) -> DecodedImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -3595,28 +4111,67 @@ public final class Page {
         else { return nil }
         // Keep native samples for the renderer's destination-specific filter.
         // Only sources that cannot fit a texture need a mip at decode time.
+        let orientation = (metadata[kCGImagePropertyOrientation] as? Int) ?? 1
+        let swapsAxes = (5...8).contains(orientation)
+        let orientedSize =
+            swapsAxes ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
         let maximumSide = DecodedImage.maximumTextureDimension
-        let bitmap: CGImage?
+        if orientation == 1 {
+            let bitmap: CGImage?
+            if max(width, height) > maximumSide {
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maximumSide,
+                ]
+                if let decoded = sourceAlignedMip(
+                    source,
+                    width: width,
+                    height: height,
+                    depth: metadata[kCGImagePropertyDepth] as? Int,
+                    maximumSide: maximumSide,
+                    keepCropSource: keepCropSource
+                ) {
+                    return decoded
+                }
+                bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            } else {
+                bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            }
+            return bitmap.map { DecodedImage(bitmap: $0, naturalSize: orientedSize) }
+        }
+        let orientedOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(max(width, height), maximumSide),
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard
+            let orientedBitmap = CGImageSourceCreateThumbnailAtIndex(
+                source,
+                0,
+                orientedOptions as CFDictionary
+            )
+        else { return nil }
+        var decoded = DecodedImage(bitmap: orientedBitmap, naturalSize: orientedSize)
+        let rawBitmap: CGImage?
         if max(width, height) > maximumSide {
-            let options: [CFString: Any] = [
+            let rawOptions: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: maximumSide,
+                kCGImageSourceCreateThumbnailWithTransform: false,
             ]
-            if let decoded = sourceAlignedMip(
-                source,
-                width: width,
-                height: height,
-                depth: metadata[kCGImagePropertyDepth] as? Int,
-                maximumSide: maximumSide,
-                keepCropSource: keepCropSource
-            ) {
-                return decoded
-            }
-            bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            rawBitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, rawOptions as CFDictionary)
         } else {
-            bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            rawBitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
         }
-        return bitmap.map { DecodedImage(bitmap: $0, naturalSize: CGSize(width: width, height: height)) }
+        if let rawBitmap {
+            decoded.unoriented = (
+                bitmap: rawBitmap,
+                naturalSize: CGSize(width: width, height: height),
+                cropSource: nil
+            )
+        }
+        return decoded
     }
 
     private static func sourceAlignedMip(
@@ -3642,17 +4197,616 @@ public final class Page {
     static func rebaseStyleSheet(_ css: String, at base: URL) -> String {
         var result = ""
         var cursor = css.startIndex
-        for reference in cssResourceURLs(in: css) {
+        for reference in cssImageResourceURLs(in: css) {
             // An import keeps the URL that CSSOM exposes. Its loader knows the base.
             guard !reference.isImport, let target = Resources.resolve(reference.value, relativeTo: base),
                 target.absoluteString != reference.value
             else { continue }
             result += css[cursor..<reference.range.lowerBound]
-            result += "url(\"\(target.absoluteString)\")"
+            result +=
+                reference.isQuotedBareString
+                ? serializedCSSString(target.absoluteString)
+                : "url(\"\(target.absoluteString)\")"
             cursor = reference.range.upperBound
         }
         if cursor == css.startIndex { return css }
         result += css[cursor...]
         return result
+    }
+}
+
+/// Manages speculative subresource fetches discovered by `HTMLPreloadScanner`
+/// ahead of blocking scripts and deduplicates them against normal document loads.
+private final class SpeculativePreloads {
+    typealias FetchTask = Task<Result<Response, Error>, Never>
+
+    struct PolicyStamp: Hashable, Sendable {
+        let metaCSPs: [String]
+        let referrer: ReferrerPolicy
+    }
+
+    private enum ScriptKindKey: Hashable, Sendable {
+        case classicNoCORS
+        case classicCORS(ScriptCredentials)
+        case classicSameOriginOnly
+
+        init?(_ kind: ScriptKind) {
+            switch kind {
+            case .classic(.noCORS): self = .classicNoCORS
+            case .classic(.cors(let credentials)): self = .classicCORS(credentials)
+            case .classic(.sameOriginOnly): self = .classicSameOriginOnly
+            case .module, .importMap: return nil
+            }
+        }
+    }
+
+    private struct ScriptKey: Hashable, Sendable {
+        let url: URL
+        let kind: ScriptKindKey
+        let integrity: String
+        let nonce: String?
+        let policy: PolicyStamp
+    }
+
+    private struct ModuleKey: Hashable, Sendable {
+        let url: URL
+        let credentials: ScriptCredentials
+        let integrity: String
+        let nonce: String?
+        let policy: PolicyStamp
+    }
+
+    private struct ImageKey: Hashable, Sendable {
+        let url: URL
+        let width: Int?
+    }
+
+    private struct PlannedFetch {
+        enum Target {
+            case script(ScriptKey, DocumentScript, ScriptPolicy)
+            case module(ModuleKey, ModuleMap.Request, ScriptPolicy)
+            case image(ImageKey, ScriptPolicy)
+            case stylePreload(StyleSheetRequest, ScriptPolicy)
+        }
+        let target: Target
+    }
+
+    private var scripts: [ScriptKey: FetchTask] = [:]
+    private var modules: [ModuleKey: FetchTask] = [:]
+    private var images: [ImageKey: FetchTask] = [:]
+    private var stylePreloads: [URL: FetchTask] = [:]
+    private var allTasks: [FetchTask] = []
+    private var consumedScripts: Set<ScriptKey> = []
+    private var consumedModules: Set<ModuleKey> = []
+    private var consumedImages: Set<ImageKey> = []
+
+    /// Awaits a speculative fetch task while propagating structured cancellation to it.
+    static func awaitValue(of task: FetchTask) async -> Result<Response, Error> {
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// Deterministic FIFO slot gate so speculative fetches stay within
+    /// `session.requestConcurrency` (`httpMaximumConnectionsPerHost`) without races.
+    private final class SlotGate: Sendable {
+        private enum Entry {
+            case waiting(CheckedContinuation<Bool, Never>?)
+            case granted
+            case cancelled
+        }
+
+        private struct State {
+            var entries: [Entry]
+            var next: Int
+        }
+
+        private let state: Mutex<State>
+
+        init(limit: Int, count: Int) {
+            let initial = min(max(1, limit), count)
+            var entries = Array(repeating: Entry.waiting(nil), count: count)
+            for index in 0..<initial {
+                entries[index] = .granted
+            }
+            state = Mutex(State(entries: entries, next: initial))
+        }
+
+        func waitForTurn(_ id: Int) async -> Bool {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let immediate: Bool? = state.withLock { s in
+                        switch s.entries[id] {
+                        case .granted:
+                            return true
+                        case .cancelled:
+                            return false
+                        case .waiting:
+                            s.entries[id] = .waiting(continuation)
+                            return nil
+                        }
+                    }
+                    if let immediate {
+                        continuation.resume(returning: immediate)
+                    }
+                }
+            } onCancel: {
+                let pending: CheckedContinuation<Bool, Never>? = state.withLock { s in
+                    guard case .waiting(let continuation) = s.entries[id] else { return nil }
+                    s.entries[id] = .cancelled
+                    return continuation
+                }
+                pending?.resume(returning: false)
+            }
+        }
+
+        func release() {
+            let toResume: CheckedContinuation<Bool, Never>? = state.withLock { s in
+                while s.next < s.entries.count {
+                    let index = s.next
+                    s.next += 1
+                    switch s.entries[index] {
+                    case .waiting(let continuation):
+                        s.entries[index] = .granted
+                        return continuation
+                    case .cancelled, .granted:
+                        continue
+                    }
+                }
+                return nil
+            }
+            toResume?.resume(returning: true)
+        }
+    }
+
+    func start(
+        html: String,
+        baseURL: URL,
+        scriptingEnabled: Bool,
+        permitsScripting: Bool,
+        policy initialPolicy: ScriptPolicy,
+        network: DocumentNetwork,
+        imageNetwork: DocumentNetwork?,
+        resources: Resources,
+        viewport: LayoutViewport?,
+        mediaPreferences: MediaPreferences,
+        scheduledSheetURLs: Set<URL>
+    ) {
+        let entries = HTMLPreloadScanner.scan(html, scriptingEnabled: scriptingEnabled)
+        guard !entries.isEmpty else { return }
+
+        let imageResources = Resources(
+            base: resources.base,
+            session: resources.session,
+            network: imageNetwork
+        )
+        var scanBase = baseURL
+        var scanPolicy = initialPolicy
+        scanPolicy.network = network
+        var metaCSPs: [String] = []
+        var highPriority: [PlannedFetch] = []
+        var normalPriority: [PlannedFetch] = []
+        var lowPriority: [PlannedFetch] = []
+        var plannedScripts: Set<ScriptKey> = []
+        var plannedModules: Set<ModuleKey> = []
+        var plannedImages: Set<ImageKey> = []
+        var plannedStyles: Set<URL> = scheduledSheetURLs
+
+        let viewportWidth = Double(viewport?.size.width ?? 0)
+        let viewportHeight = viewport.map { Double($0.size.height) }
+
+        func mediaMatches(_ media: String?) -> Bool {
+            guard let media, !media.isEmpty else { return true }
+            return MediaQuery(media, preferences: mediaPreferences)
+                .matches(viewportWidth: viewportWidth, viewportHeight: viewportHeight)
+        }
+
+        func credentials(from value: String?) -> ScriptCredentials? {
+            value.map { $0.asciiLowercased == "use-credentials" ? .include : .sameOrigin }
+        }
+
+        func referrerPolicy(from value: String?) -> ReferrerPolicy? {
+            ReferrerPolicy(rawValue: value?.asciiLowercased ?? "")
+        }
+
+        func currentStamp() -> PolicyStamp {
+            PolicyStamp(metaCSPs: metaCSPs, referrer: scanPolicy.referrerPolicy)
+        }
+
+        func resolveWebURL(_ raw: String) -> URL? {
+            guard let resolved = URLRecord.resolve(raw, relativeTo: scanBase), resolved.isWebAddress else {
+                return nil
+            }
+            return resolved
+        }
+
+        func isSupportedImageMIME(_ type: String?) -> Bool {
+            guard let type, !type.isEmpty else { return true }
+            let essence = type.prefix { $0 != ";" }.trimmingCharacters(in: .whitespacesAndNewlines)
+                .asciiLowercased
+            return essence.hasPrefix("image/")
+        }
+
+        func selectResponsiveCandidate(
+            src: String?,
+            srcset: String?,
+            sizes: String?,
+            sources: [HTMLPreloadScanner.PictureSource]
+        ) -> (url: URL, width: Int?)? {
+            var imgAttrs = AttributeList()
+            if let src { imgAttrs["src"] = src }
+            if let srcset { imgAttrs["srcset"] = srcset }
+            if let sizes { imgAttrs["sizes"] = sizes }
+            let img = Node(tag: "img", namespace: .html, attributes: imgAttrs)
+            if !sources.isEmpty {
+                let picture = Node(tag: "picture", namespace: .html)
+                for source in sources {
+                    var attrs = AttributeList()
+                    attrs["srcset"] = source.srcset
+                    if let s = source.sizes { attrs["sizes"] = s }
+                    if let t = source.type { attrs["type"] = t }
+                    if let m = source.media { attrs["media"] = m }
+                    picture.append(Node(tag: "source", namespace: .html, attributes: attrs))
+                }
+                picture.append(img)
+            }
+            if let responsive = ResponsiveImage(img),
+                let candidate = responsive.select(
+                    for: viewport,
+                    preferences: mediaPreferences,
+                    autoWidth: nil
+                ),
+                !candidate.url.isEmpty,
+                let url = resolveWebURL(candidate.url)
+            {
+                let width = imageResources.negotiatedImageWidth(candidate.imageWidth, for: url)
+                return (url, width)
+            }
+            guard let src, !src.isEmpty, let url = resolveWebURL(src) else { return nil }
+            return (url, nil)
+        }
+
+        for entry in entries {
+            switch entry {
+            case .base(let href):
+                if let resolved = URLRecord.resolve(href, relativeTo: baseURL),
+                    resolved.scheme != "javascript", resolved.scheme != "data"
+                {
+                    scanBase = resolved
+                }
+
+            case .meta(let name, let httpEquiv, let content, let inHead):
+                if name?.lowercased() == "referrer", let content,
+                    let referrer = ReferrerPolicy(
+                        rawValue: content.trimmingCharacters(in: .whitespaces).lowercased()
+                    )
+                {
+                    scanPolicy.referrerPolicy = referrer
+                }
+                if inHead, httpEquiv?.lowercased() == "content-security-policy", let content {
+                    scanPolicy.enforce(meta: content)
+                    metaCSPs.append(content)
+                }
+
+            case .styleSheet:
+                // Stylesheets are already discovered in parser order and loaded
+                // concurrently by StyleSheetLoader immediately after this scan.
+                break
+
+            case .preload(let preload):
+                guard mediaMatches(preload.media) else { continue }
+                switch preload.destination {
+                case "font":
+                    // Font preloads are already started by DocumentFonts.preloads.discover.
+                    continue
+
+                case "style":
+                    guard let href = preload.href, let url = resolveWebURL(href) else { continue }
+                    if let type = preload.type, !type.isEmpty, type.asciiLowercased != "text/css" {
+                        continue
+                    }
+                    let creds = credentials(from: preload.crossorigin)
+                    let rules = scanPolicy.styleSheetPolicy(cors: creds != nil, nonce: preload.nonce)
+                    guard rules.allows(url), plannedStyles.insert(url).inserted else { continue }
+                    let request = StyleSheetRequest(
+                        url: url,
+                        credentials: creds,
+                        integrity: preload.integrity,
+                        nonce: preload.nonce,
+                        referrer: resources.base,
+                        referrerPolicy: referrerPolicy(from: preload.referrerPolicy)
+                            ?? scanPolicy.referrerPolicy
+                    )
+                    normalPriority.append(PlannedFetch(target: .stylePreload(request, scanPolicy)))
+
+                case "script":
+                    guard permitsScripting, let href = preload.href, let url = resolveWebURL(href) else {
+                        continue
+                    }
+                    if let type = preload.type, !type.isEmpty,
+                        ScriptKind.Language(typeAttribute: type) != .classic
+                    {
+                        continue
+                    }
+                    let creds = credentials(from: preload.crossorigin)
+                    let kind: ScriptKind =
+                        if let creds {
+                            .classic(.cors(creds))
+                        } else if !preload.integrity.isEmpty {
+                            .classic(.sameOriginOnly)
+                        } else {
+                            .classic(.noCORS)
+                        }
+                    guard let kindKey = ScriptKindKey(kind) else { continue }
+                    let options = ScriptFetchOptions(
+                        nonce: preload.nonce,
+                        integrity: preload.integrity,
+                        parserInserted: true
+                    )
+                    guard scanPolicy.externalScriptRequestPolicy(for: kind, options: options).allows(url)
+                    else { continue }
+                    let key = ScriptKey(
+                        url: url,
+                        kind: kindKey,
+                        integrity: preload.integrity,
+                        nonce: preload.nonce,
+                        policy: currentStamp()
+                    )
+                    guard plannedScripts.insert(key).inserted else { continue }
+                    let docScript = DocumentScript(
+                        url: url,
+                        kind: kind,
+                        options: options,
+                        referrerPolicy: referrerPolicy(from: preload.referrerPolicy)
+                    )
+                    normalPriority.append(PlannedFetch(target: .script(key, docScript, scanPolicy)))
+
+                case "image":
+                    guard isSupportedImageMIME(preload.type) else { continue }
+                    guard
+                        let selected = selectResponsiveCandidate(
+                            src: preload.href,
+                            srcset: preload.imageSrcSet,
+                            sizes: preload.imageSizes,
+                            sources: []
+                        )
+                    else { continue }
+                    guard scanPolicy.iconRequestPolicy.allows(selected.url) else { continue }
+                    let key = ImageKey(url: selected.url, width: selected.width)
+                    guard plannedImages.insert(key).inserted else { continue }
+                    var imagePolicy = scanPolicy
+                    if let imageNetwork { imagePolicy.network = imageNetwork }
+                    normalPriority.append(PlannedFetch(target: .image(key, imagePolicy)))
+
+                default:
+                    continue
+                }
+
+            case .classicScript(let script):
+                guard permitsScripting, let url = resolveWebURL(script.src) else { continue }
+                let creds = credentials(from: script.crossorigin)
+                let kind: ScriptKind =
+                    if let creds {
+                        .classic(.cors(creds))
+                    } else if !script.integrity.isEmpty {
+                        .classic(.sameOriginOnly)
+                    } else {
+                        .classic(.noCORS)
+                    }
+                guard let kindKey = ScriptKindKey(kind) else { continue }
+                let options = ScriptFetchOptions(
+                    nonce: script.nonce,
+                    integrity: script.integrity,
+                    parserInserted: true
+                )
+                guard scanPolicy.externalScriptRequestPolicy(for: kind, options: options).allows(url) else {
+                    continue
+                }
+                let key = ScriptKey(
+                    url: url,
+                    kind: kindKey,
+                    integrity: script.integrity,
+                    nonce: script.nonce,
+                    policy: currentStamp()
+                )
+                guard plannedScripts.insert(key).inserted else { continue }
+                let docScript = DocumentScript(
+                    url: url,
+                    kind: kind,
+                    options: options,
+                    referrerPolicy: referrerPolicy(from: script.referrerPolicy)
+                )
+                let planned = PlannedFetch(target: .script(key, docScript, scanPolicy))
+                if !script.isAsync && !script.isDeferred {
+                    highPriority.append(planned)
+                } else {
+                    normalPriority.append(planned)
+                }
+
+            case .moduleScript(let script):
+                guard permitsScripting, let url = resolveWebURL(script.src) else { continue }
+                let creds = credentials(from: script.crossorigin) ?? .sameOrigin
+                let kind = ScriptKind.module(creds)
+                let options = ScriptFetchOptions(
+                    nonce: script.nonce,
+                    integrity: script.integrity,
+                    parserInserted: true
+                )
+                guard scanPolicy.externalScriptRequestPolicy(for: kind, options: options).allows(url) else {
+                    continue
+                }
+                let key = ModuleKey(
+                    url: url,
+                    credentials: creds,
+                    integrity: script.integrity,
+                    nonce: script.nonce,
+                    policy: currentStamp()
+                )
+                guard plannedModules.insert(key).inserted else { continue }
+                let referrer = ModuleMap.Referrer(
+                    base: resources.base,
+                    credentials: creds,
+                    policy: referrerPolicy(from: script.referrerPolicy) ?? scanPolicy.referrerPolicy,
+                    options: options.descendant()
+                )
+                let request = ModuleMap.Request(
+                    url: url,
+                    referrer: referrer,
+                    integrity: script.integrity
+                )
+                normalPriority.append(PlannedFetch(target: .module(key, request, scanPolicy)))
+
+            case .image(let image):
+                guard !image.isLazy else { continue }
+                guard
+                    let selected = selectResponsiveCandidate(
+                        src: image.src,
+                        srcset: image.srcset,
+                        sizes: image.sizes,
+                        sources: image.sources
+                    )
+                else { continue }
+                guard scanPolicy.iconRequestPolicy.allows(selected.url) else { continue }
+                let key = ImageKey(url: selected.url, width: selected.width)
+                guard plannedImages.insert(key).inserted else { continue }
+                lowPriority.append(PlannedFetch(target: .image(key, scanPolicy)))
+            }
+        }
+
+        // Launch blocking classic scripts first so lower-priority images never
+        // crowd out the parser-blocking request under tight connection limits,
+        // and bound active fetches to `session.requestConcurrency`.
+        let planned = highPriority + normalPriority + lowPriority
+        let gate = SlotGate(limit: resources.session.requestConcurrency, count: planned.count)
+        for (id, item) in planned.enumerated() {
+            let task: FetchTask
+            switch item.target {
+            case .script(let key, let docScript, let taskPolicy):
+                task = Task { [resources] in
+                    guard await gate.waitForTurn(id) else {
+                        return .failure(CancellationError())
+                    }
+                    defer { gate.release() }
+                    do {
+                        try Task.checkCancellation()
+                        return .success(
+                            try await resources.script(
+                                key.url.absoluteString,
+                                script: docScript,
+                                policy: taskPolicy
+                            )
+                        )
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+                scripts[key] = task
+            case .module(let key, let request, let taskPolicy):
+                task = Task { [resources] in
+                    guard await gate.waitForTurn(id) else {
+                        return .failure(CancellationError())
+                    }
+                    defer { gate.release() }
+                    do {
+                        try Task.checkCancellation()
+                        return .success(try await resources.module(request, policy: taskPolicy))
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+                modules[key] = task
+            case .image(let key, var taskPolicy):
+                if let imageNetwork {
+                    taskPolicy.network = imageNetwork
+                }
+                task = Task { [imageResources] in
+                    guard await gate.waitForTurn(id) else {
+                        return .failure(CancellationError())
+                    }
+                    defer { gate.release() }
+                    do {
+                        try Task.checkCancellation()
+                        return .success(
+                            try await imageResources.image(
+                                key.url,
+                                policy: taskPolicy,
+                                imageWidth: key.width
+                            )
+                        )
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+                images[key] = task
+            case .stylePreload(let request, let taskPolicy):
+                task = Task { [resources] in
+                    guard await gate.waitForTurn(id) else {
+                        return .failure(CancellationError())
+                    }
+                    defer { gate.release() }
+                    do {
+                        try Task.checkCancellation()
+                        return .success(try await resources.styleSheet(request, policy: taskPolicy))
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+                stylePreloads[request.url] = task
+            }
+            allTasks.append(task)
+        }
+    }
+
+    func takeScript(
+        url: URL,
+        kind: ScriptKind,
+        options: ScriptFetchOptions,
+        policy: PolicyStamp?
+    ) -> FetchTask? {
+        guard let policy, let kindKey = ScriptKindKey(kind) else { return nil }
+        let key = ScriptKey(
+            url: url,
+            kind: kindKey,
+            integrity: options.integrity,
+            nonce: options.nonce,
+            policy: policy
+        )
+        guard consumedScripts.insert(key).inserted else { return nil }
+        return scripts.removeValue(forKey: key)
+    }
+
+    func takeModule(
+        url: URL,
+        credentials: ScriptCredentials,
+        options: ScriptFetchOptions,
+        policy: PolicyStamp?
+    ) -> FetchTask? {
+        guard let policy else { return nil }
+        let key = ModuleKey(
+            url: url,
+            credentials: credentials,
+            integrity: options.integrity,
+            nonce: options.nonce,
+            policy: policy
+        )
+        guard consumedModules.insert(key).inserted else { return nil }
+        return modules.removeValue(forKey: key)
+    }
+
+    func takeImage(url: URL, width: Int?) -> FetchTask? {
+        let key = ImageKey(url: url, width: width)
+        guard consumedImages.insert(key).inserted else { return nil }
+        return images.removeValue(forKey: key)
+    }
+
+    func cancelRemaining() {
+        for task in allTasks { task.cancel() }
+        allTasks.removeAll()
+        scripts.removeAll()
+        modules.removeAll()
+        images.removeAll()
+        stylePreloads.removeAll()
     }
 }

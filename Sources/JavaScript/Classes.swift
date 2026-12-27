@@ -18,6 +18,11 @@ extension JSInterpreter {
         return nil
     }
 
+    /// The `new.target` of the innermost non-arrow function around `scope`.
+    func newTarget(in scope: JSScope) -> JSValue {
+        functionScope(of: scope)?.newTarget.map(JSValue.object) ?? .undefined
+    }
+
     /// Evaluates `super[key]` up to the point where the key is converted: `this` is checked first,
     /// then the key expression runs, then the lookup base is captured.
     func superReference(_ key: JSExpression, in scope: JSScope) throws -> JSSuperReference {
@@ -26,14 +31,23 @@ extension JSInterpreter {
     }
 
     func superReference(receiver: JSValue, key: JSValue, in scope: JSScope) throws -> JSSuperReference {
-        guard let home = functionScope(of: scope)?.function?.homeObject else {
+        let base = try superBase(of: functionScope(of: scope)?.function)
+        return JSSuperReference(base: base, receiver: receiver, key: key)
+    }
+
+    /// Where `super` properties of a method are looked up first.
+    func superBase(of method: JSObject?) throws -> JSObject? {
+        guard let home = method?.homeObject else {
             throw JSError.syntax("'super' is only valid in a method")
         }
-        return JSSuperReference(base: prototype(of: home), receiver: receiver, key: key)
+        return prototype(of: home)
     }
 
     func getSuper(_ reference: JSSuperReference, _ key: JSPropertyKey) throws -> JSValue {
         guard let base = reference.base else { throw JSError.type("cannot read a 'super' property of null") }
+        if case .string(let name) = key, let packed = name.packedASCII {
+            return try getNamed(base, name, packed: packed, receiver: reference.receiver)
+        }
         return try get(base, key, receiver: reference.receiver)
     }
 
@@ -64,55 +78,80 @@ extension JSInterpreter {
 
     // MARK: Private names and fields
 
-    func privateName(_ name: String, in scope: JSScope) throws -> JSPrivateName {
+    func privateName(_ identifier: JSIdentifier, in scope: JSScope) throws -> JSPrivateName {
         var current: JSScope? = scope
         while let candidate = current {
-            if let found = candidate.privateNames?[name] { return found }
+            if let found = candidate.privateName(identifier) { return found }
             current = candidate.parent
         }
-        throw JSError.syntax("private name '#\(name)' is not defined")
+        throw JSError.syntax("a private name is not defined")
     }
 
-    func hasPrivate(_ name: String, in value: JSValue, scope: JSScope) throws -> JSValue {
+    func hasPrivate(_ name: JSPrivateName, in value: JSValue) throws -> JSValue {
         guard case .object(let target) = value else {
             throw JSError.type("the right-hand side of 'in' is not an object")
         }
-        return .boolean(target.privateElements[try privateName(name, in: scope)] != nil)
+        return .boolean(target.privateElement(name) != nil)
     }
 
     func privateGet(_ base: JSValue, _ name: JSPrivateName) throws -> JSValue {
-        guard case .object(let object) = base, let property = object.privateElements[name] else {
+        guard case .object(let object) = base, let element = object.privateElement(name) else {
+            // The prototype of a host exception reads the attributes of the exception by such a name.
+            if case .object(let object) = base, let value = object.hostSlot(name) { return value }
             throw JSError.type("cannot read private member '#\(name.name)' of a value that does not have it")
         }
-        switch property.slot {
-        case .data(let value): return value
-        case .accessor(let getter, _):
-            guard let getter else { throw JSError.type("private member '#\(name.name)' has no getter") }
-            return try call(.object(getter), this: base, [])
-        case .host(let accessor): return accessor.getter()
+        let value = object.cachedValue(at: element.slot)
+        guard element.attributes.contains(.accessor) else { return value }
+        guard case .object = value else {
+            throw JSError.type("private member '#\(name.name)' has no getter")
         }
+        return try call(value, this: base, [])
     }
 
     func privateSet(_ base: JSValue, _ name: JSPrivateName, _ value: JSValue) throws {
-        guard case .object(let object) = base, let property = object.privateElements[name] else {
+        guard case .object(let object) = base, let element = object.privateElement(name) else {
             throw JSError.type("cannot write private member '#\(name.name)' of a value that does not have it")
         }
-        switch property.slot {
-        case .data:
-            guard property.writable else {
-                throw JSError.type("private method '#\(name.name)' is not writable")
+        if element.attributes.contains(.accessor) {
+            let setter = object.cachedValue(at: element.slot + 1)
+            guard case .object = setter else {
+                throw JSError.type("private member '#\(name.name)' has no setter")
             }
-            object.privateElements[name]?.slot = .data(value)
-        case .accessor(_, let setter):
-            guard let setter else { throw JSError.type("private member '#\(name.name)' has no setter") }
-            _ = try call(.object(setter), this: base, [value])
-        case .host: break
+            _ = try call(setter, this: base, [value])
+            return
         }
+        guard element.attributes.contains(.writable) else {
+            throw JSError.type("private method '#\(name.name)' is not writable")
+        }
+        object.replacePrivateField(at: element.slot, value)
+    }
+
+    /// Gives an object a private field, method or accessor.
+    private func addPrivate(
+        _ name: JSPrivateName,
+        _ slot: JSProperty.Slot,
+        to object: JSObject,
+        isField: Bool = false
+    ) throws {
+        guard object.allowsPrivateElements else {
+            throw JSError.type("Object cannot have private elements")
+        }
+        guard object.privateElement(name) == nil else {
+            let kind = isField ? "field" : "method"
+            throw JSError.type("private \(kind) '#\(name.name)' has already been declared")
+        }
+        object.addPrivateElement(name, slot, isWritable: isField)
+    }
+
+    private func addPrivateMethod(_ method: JSClassElements.PrivateMethod, to object: JSObject) throws {
+        if object.allowsPrivateElements, object.addPrivateMethod(method, realm) { return }
+        try addPrivate(method.name, method.slot, to: object)
     }
 
     private func defineField(_ field: JSClassElements.Field, on object: JSObject) throws {
         let value =
-            try field.initializer.map { try call(.object($0), this: .object(object), []) } ?? .undefined
+            try field.initializer.map { try call(.object($0), this: .object(object), []) } ?? field.constant
+        if !field.namesFunction, object.allowsPrivateElements, object.addField(field, value, realm) { return }
         switch field.key {
         case .property(let key):
             if field.namesFunction, case .object(let function) = value,
@@ -124,62 +163,45 @@ extension JSInterpreter {
                 )
             }
             try createDataProperty(object, key, value)
-        case .private(let name):
-            guard object.allowsPrivateElements else {
-                throw JSError.type("Object cannot have private elements")
-            }
-            guard object.privateElements[name] == nil else {
-                throw JSError.type("private field '#\(name.name)' has already been declared")
-            }
-            object.privateElements[name] = JSProperty(slot: .data(value))
+        case .private(let name): try addPrivate(name, .data(value), to: object, isField: true)
         }
     }
 
     /// `InitializeInstanceElements`.
     func initializeInstance(_ object: JSObject, of constructor: JSObject) throws {
         guard let elements = constructor.classElements else { return }
-        for (name, property) in elements.privateMethods {
-            guard object.allowsPrivateElements else {
-                throw JSError.type("Object cannot have private elements")
-            }
-            guard object.privateElements[name] == nil else {
-                throw JSError.type("private method '#\(name.name)' has already been declared")
-            }
-            object.privateElements[name] = property
-        }
+        for method in elements.privateMethods { try addPrivateMethod(method, to: object) }
         for field in elements.fields { try defineField(field, on: object) }
     }
 
     /// `ClassDefinitionEvaluation`.
     func evaluateClass(_ node: JSClassNode, in scope: JSScope) throws -> JSValue {
+        try withStrictCode {
+            let classScope = classScope(node, in: scope)
+            let heritage = try node.heritage.map { try evaluate($0, in: classScope) }
+            let (constructor, prototype) = try beginClass(node, in: classScope, heritage: heritage)
+            var keys: [JSPropertyKey] = []
+            for member in node.members {
+                guard case .computed(let expression) = member.key else { continue }
+                keys.append(try classKey(evaluate(expression, in: classScope), isStatic: member.isStatic))
+            }
+            try finishClass(node, in: classScope, constructor: constructor, prototype: prototype, keys: keys)
+            return .object(constructor)
+        }
+    }
+
+    /// Runs `body` as strict code.
+    func withStrictCode<Result>(_ body: () throws -> Result) rethrows -> Result {
         let savedStrict = strict
         strict = true
         defer { strict = savedStrict }
-
-        let classScope = classScope(node, in: scope)
-        let heritage = try node.heritage.map { try evaluate($0, in: classScope) }
-        let (constructor, prototype) = try beginClass(node, in: classScope, heritage: heritage)
-        return try finishClass(node, in: classScope, constructor: constructor, prototype: prototype)
+        return try body()
     }
 
+    /// The record for the members of a class.
     func classScope(_ node: JSClassNode, in scope: JSScope) -> JSScope {
-        let classScope = makeScope(parent: scope)
-        setStaticLayout(classScope, node.layout)
+        let classScope = makeScope(node.environment, parent: scope)
         registerScope(classScope)
-        if !node.privateNames.isEmpty {
-            classScope.privateNames = Dictionary(
-                uniqueKeysWithValues: node.privateNames.map { (JSString($0), JSPrivateName($0)) }
-            )
-        }
-        if let name = node.name {
-            classScope.bindings[name] = JSScope.Binding(
-                value: .undefined,
-                initialized: false,
-                mutable: false,
-                lexical: true
-            )
-        }
-
         return classScope
     }
 
@@ -205,15 +227,7 @@ extension JSInterpreter {
         let prototype = makeObject(prototype: prototypeParent)
         let constructor = makeFunction(node.constructor, scope: classScope)
         constructor.prototype = constructorParent
-        constructor.homeObject = prototype
-        constructor.defineOwn(
-            "name",
-            JSProperty(
-                slot: .data(.string(node.name ?? node.inferredName ?? "")),
-                writable: false,
-                enumerable: false
-            )
-        )
+        if node.constructor.needsHomeObject { constructor.homeObject = prototype }
         constructor.defineOwn("prototype", .constant(.object(prototype)))
         prototype.defineOwn("constructor", .hidden(.object(constructor)))
 
@@ -228,24 +242,28 @@ extension JSInterpreter {
         return key
     }
 
+    /// Gives a class its members. `scope` is the record of `classScope`, or the one around the class if no
+    /// member uses a name of the class. `keys` has the computed keys in the order of the members.
     func finishClass(
         _ node: JSClassNode,
         in classScope: JSScope,
         constructor: JSObject,
         prototype: JSObject,
-        keys: [Int: JSPropertyKey] = [:]
-    ) throws -> JSValue {
+        keys: [JSPropertyKey]
+    ) throws {
         let elements = JSClassElements()
-        var staticPrivateMethods: [(JSPrivateName, JSProperty)] = []
+        var keys = keys[...]
+        var staticPrivateMethods: [JSClassElements.PrivateMethod] = []
         var staticFields: [JSClassElements.Field?] = []
         var staticBlocks: [Int: JSObject] = [:]
 
-        for (index, member) in node.members.enumerated() {
+        for member in node.members {
             let target = member.isStatic ? constructor : prototype
             var function: JSObject?
-            if let body = member.function {
+            let constant = member.fieldConstant
+            if constant == nil, let body = member.function {
                 let created = makeFunction(body, scope: classScope)
-                created.homeObject = target
+                if body.needsHomeObject { created.homeObject = target }
                 function = created
             }
             if member.kind == .staticBlock {
@@ -262,45 +280,26 @@ extension JSInterpreter {
                 }
             }
 
-            if let privateName = member.privateName, let name = classScope.privateNames?[privateName] {
+            if let privateName = member.privateName, let name = classScope.privateName(privateName) {
                 switch member.kind {
                 case .field:
                     let field = JSClassElements.Field(
                         key: .private(name),
                         initializer: function,
-                        namesFunction: false
+                        constant: constant ?? .undefined
                     )
                     if member.isStatic { staticFields.append(field) } else { elements.fields.append(field) }
                 case .method, .getter, .setter:
                     guard let function else { continue }
-                    let prefix = member.kind == .getter ? "get " : member.kind == .setter ? "set " : ""
-                    function.defineOwn(
-                        "name",
-                        JSProperty(
-                            slot: .data(.string(prefix + "#" + privateName)),
-                            writable: false,
-                            enumerable: false
-                        )
-                    )
-                    var property = JSProperty(slot: .data(.object(function)), writable: false)
-                    if member.kind != .method {
-                        property.slot =
-                            member.kind == .getter
-                            ? .accessor(getter: function, setter: nil)
-                            : .accessor(getter: nil, setter: function)
-                    }
-                    func merge(into list: inout [(JSPrivateName, JSProperty)]) {
-                        if let index = list.firstIndex(where: { $0.0 === name }),
-                            case .accessor(let getter, let setter) = list[index].1.slot,
-                            case .accessor(let newGetter, let newSetter) = property.slot
-                        {
-                            list[index].1.slot = .accessor(
-                                getter: newGetter ?? getter,
-                                setter: newSetter ?? setter
-                            )
-                        } else {
-                            list.append((name, property))
+                    let slot: JSProperty.Slot =
+                        switch member.kind {
+                        case .getter: .accessor(getter: function, setter: nil)
+                        case .setter: .accessor(getter: nil, setter: function)
+                        default: .data(.object(function))
                         }
+                    func merge(into list: inout [JSClassElements.PrivateMethod]) {
+                        if let other = list.first(where: { $0.name == name }), other.merge(slot) { return }
+                        list.append(JSClassElements.PrivateMethod(name, slot))
                     }
                     if member.isStatic {
                         merge(into: &staticPrivateMethods)
@@ -315,23 +314,23 @@ extension JSInterpreter {
             let key: JSPropertyKey
             switch member.key {
             case .fixed(let name): key = .string(name)
-            case .computed(let expression):
-                key =
-                    try keys[index]
-                    ?? classKey(evaluate(expression, in: classScope), isStatic: member.isStatic)
+            case .computed: key = keys.removeFirst()
             }
             if member.kind == .field {
                 let field = JSClassElements.Field(
                     key: .property(key),
                     initializer: function,
+                    constant: constant ?? .undefined,
                     namesFunction: namesFunction
                 )
                 if member.isStatic { staticFields.append(field) } else { elements.fields.append(field) }
                 continue
             }
             guard let function else { continue }
-            let prefix = member.kind == .getter ? "get " : member.kind == .setter ? "set " : ""
-            setFunctionName(function, key: key, prefix: prefix)
+            if member.function?.memberName == nil {
+                let prefix = member.kind == .getter ? "get " : member.kind == .setter ? "set " : ""
+                setFunctionName(function, key: key, prefix: prefix)
+            }
             switch member.kind {
             case .getter, .setter:
                 defineAccessor(
@@ -345,17 +344,16 @@ extension JSInterpreter {
             }
         }
 
-        if let name = node.name {
-            classScope.bindings[name] = JSScope.Binding(
-                value: .object(constructor),
-                mutable: false,
-                lexical: true
-            )
+        if let name = node.name, classScope.layoutID == Unmanaged.passUnretained(node.layout).toOpaque() {
+            _ = classScope.withBinding(packed: name.packedASCII, name: name) {
+                $0.value = .object(constructor)
+                $0.flags.insert(.initialized)
+            }
         }
         if !elements.fields.isEmpty || !elements.privateMethods.isEmpty {
             constructor.classElements = elements
         }
-        for (name, property) in staticPrivateMethods { constructor.privateElements[name] = property }
+        for method in staticPrivateMethods { try addPrivateMethod(method, to: constructor) }
         for (position, field) in staticFields.enumerated() {
             if let field {
                 try defineField(field, on: constructor)
@@ -363,6 +361,5 @@ extension JSInterpreter {
                 _ = try call(.object(block), this: .object(constructor), [])
             }
         }
-        return .object(constructor)
     }
 }

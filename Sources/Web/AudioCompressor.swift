@@ -38,8 +38,9 @@ struct AudioCompressor: AudioEffect {
         let curve = Curve(threshold: params[0], knee: params[1], ratio: params[2])
         // The two times are how long a change by 10 dB takes: the attack closes
         // the distance to its target by that much, the release raises the gain.
-        let attack = 1 - pow(decibels: -10 / (params[3] * block.sampleRate))
-        let release = pow(decibels: 10 / (params[4] * block.sampleRate))
+        let attack = params[3] <= 0 ? 1.0 : 1 - pow(decibels: -10 / (params[3] * block.sampleRate))
+        let instantRelease = params[4] <= 0
+        let release = instantRelease ? 1.0 : pow(decibels: 10 / (params[4] * block.sampleRate))
         let makeup = curve.makeupGain
         var gains = [Float](repeating: 0, count: AudioGraph.quantum)
         for frame in gains.indices {
@@ -55,7 +56,7 @@ struct AudioCompressor: AudioEffect {
             // The detector curve is constantly one, so the detector average that
             // the standard keeps always equals the latest attenuation.
             if attenuation > gain {
-                gain = min(gain * release, 1)
+                gain = instantRelease ? 1.0 : min(gain * release, 1)
             } else {
                 gain += (attenuation - gain) * attack
             }

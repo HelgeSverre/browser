@@ -1,3 +1,6 @@
+import Platform
+import Synchronization
+
 enum JSVariableKind {
     case `var`
     case `let`
@@ -10,7 +13,28 @@ enum JSVariableKind {
 }
 
 /// A stable identity for the lexical layout created at one source position.
-final class JSLayoutToken {}
+final class JSLayoutToken {
+    private var names = JSRepeatedNames()
+
+    /// Runs `body`, which declares the names of this layout in an empty scope.
+    func declareNames(in scope: JSScope, _ body: () -> Void) {
+        names.begin(scope)
+        body()
+        names.finish(scope)
+    }
+}
+
+/// The names that every scope of one origin declares. The first scope collects them, and the others
+/// start with the same list.
+struct JSRepeatedNames {
+    private var names: JSBindingNames?
+
+    /// Declares the names in an empty scope as variables without a value.
+    func begin(_ scope: JSScope) { if let names { scope.bindings.declare(names) } }
+
+    /// Remembers the names that a scope has got since `begin`.
+    mutating func finish(_ scope: JSScope) { if names == nil { names = scope.bindings.names } }
+}
 
 struct JSLexicalName {
     let name: String
@@ -40,11 +64,28 @@ struct JSDeclarations {
     var isEmpty: Bool { lexicals.isEmpty && functions.isEmpty }
 }
 
+/// Why the syntax-tree evaluator runs a function.
+enum JSEvaluatorReason {
+    /// Direct `eval` in the function or in one inside it can reach every name.
+    case directEval
+    case with
+}
+
+/// What sets the code of a script, of a module or of the source for `eval` apart from that of a function.
+struct JSProgramCode {
+    /// Whether the caller gets the value of the last statement that has one.
+    let keepsValue: Bool
+    /// The names of the code that a record from outside of it holds.
+    var lexicals: [JSLexicalName] = []
+    /// The functions that become properties of the global object when the code starts.
+    var functions: [JSFunctionNode] = []
+}
+
 final class JSFunctionNode {
-    /// A slice keeps the shared script scalars alive without retaining the token cache.
+    /// The functions of a script share its text.
     /// Dynamic functions parse the two wrapped strings independently.
     enum Source {
-        case script(ArraySlice<Unicode.Scalar>)
+        case script(JSSourceText, Range<Int>)
         case dynamic(head: String, block: String)
     }
 
@@ -52,7 +93,7 @@ final class JSFunctionNode {
 
     var sourceText: String? {
         switch source {
-        case .script(let scalars): return String(String.UnicodeScalarView(scalars))
+        case .script(let source, let range): return source.text(in: range)
         case .dynamic(let head, let block):
             let prefix = isAsync ? "async function" : "function"
             return "\(prefix)\(isGenerator ? "*" : "") \(name ?? "anonymous")\(head)\(block)"
@@ -67,6 +108,8 @@ final class JSFunctionNode {
     }
 
     var kind = Kind.normal
+    /// Nil for a function.
+    var program: JSProgramCode?
     /// The constructor of a class that declares none.
     var isDefaultConstructor = false
     var name: String?
@@ -74,6 +117,9 @@ final class JSFunctionNode {
     var declarationName: String { name ?? "*default*" }
     /// A name taken from the binding or property that an anonymous function is assigned to.
     var inferredName: String?
+    /// The name of a class method whose key is not computed, or what the constructor of a class without a
+    /// name takes from the place of the class. Traces do not mention it.
+    var memberName: String?
     /// A class field initializer or static block, where a direct `eval` may not mention `arguments`.
     var forbidsArguments = false
     /// The names bound by the parameter list, in source order.
@@ -81,6 +127,15 @@ final class JSFunctionNode {
     /// Packed identifiers matching `parameters` and `varNames`.
     var parameterIdentifiers: [JSIdentifier] = []
     var varIdentifiers: [JSIdentifier] = []
+    /// The parameter that each element of a non-strict arguments object stands for. A repeated name
+    /// belongs to its last parameter only.
+    private(set) lazy var mirroredParameters: [JSIdentifier?] = {
+        var seen: Set<JSString> = []
+        let names = parameters.reversed().map { name in
+            seen.insert(JSString(name)).inserted ? JSIdentifier(name) : nil
+        }
+        return names.reversed()
+    }()
     /// The parameter list when it has a default value, a pattern or a rest parameter.
     var formals: [JSParameter]?
     /// The value of the `length` property: the parameters before the first default or rest.
@@ -93,7 +148,9 @@ final class JSFunctionNode {
     /// The script or module that supplied this function's source text.
     var dynamicImportReferrer: JSDynamicImportReferrer?
     /// A named function expression binds its own name in a scope around its closure.
-    var bindsOwnName = false
+    var bindsOwnName = false { didSet { checksOwnName = bindsOwnName } }
+    /// Whether it is still open that code of the function can use the bound name.
+    private var checksOwnName = false
     /// Methods and accessors cannot be constructed and own no `prototype` property.
     var isMethod = false
     /// The body, or an arrow function inside it, refers to `arguments` or calls `eval`.
@@ -101,10 +158,12 @@ final class JSFunctionNode {
     /// The body, or an arrow function inside it, reads `this`.
     var usesThis = false
     /// The body, or an arrow function inside it, observes the function object
-    /// (`new.target`, `super`, direct `eval` or `arguments`).
+    /// (`new.target`, `super` or direct `eval`).
     var usesFunctionObject = false
+    /// Whether code in this function can look up a `super` property. The home object of any other
+    /// method would only form a cycle between the method and the object that has it.
+    var needsHomeObject: Bool { isMethod && usesFunctionObject }
     /// The body contains a dynamic `import()` expression.
-    var usesDynamicImport = false
     /// Annex B.3.3: a sloppy block-level declaration that also assigns the `var` of its function.
     var hoistsToVarScope = false
     var varNames: [String] = []
@@ -112,20 +171,30 @@ final class JSFunctionNode {
     /// One scope whose bindings layout matches this function and whose call has
     /// completed without escaping. Reusing it avoids rebuilding the table.
     var reusableScope: JSScope?
-    /// How the names of this function relate to the code around and inside it, once analyzed.
-    var names: JSFunctionNames?
-    var compiled: JSCompiledFunction? {
-        didSet {
-            compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() }
-            directCodeRaw = kind == .normal && compiled?.needsArguments == false ? compiledRaw : nil
-        }
+    /// The names of the scope of a call that the syntax-tree evaluator runs.
+    var scopeNames = JSRepeatedNames()
+    /// How the names of this function relate to the code around and inside it, once analyzed. Of a
+    /// function without a tree only the names that it uses from outside are known.
+    var names: JSFunctionNames? {
+        get { analyzedNames ?? unparsed?.names }
+        set { analyzedNames = newValue }
+    }
+    private var analyzedNames: JSFunctionNames?
+    /// Where to find the function in the source while it has no tree. Its parameters, variables,
+    /// declarations and body are empty until the first call parses them.
+    var unparsed: JSUnparsedFunction?
+    /// The bytecode of the function, once a call has compiled it.
+    var compiled: JSBytecode? {
+        didSet { compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() } }
     }
     /// Raw, non-owning pointer mirroring `compiled` so calls do not retain/release.
     private(set) var compiledRaw: UnsafeMutableRawPointer?
-    /// The compiled code when a call can evaluate its arguments into the registers of the function.
-    private(set) var directCodeRaw: UnsafeMutableRawPointer?
-    /// Cleared when the syntax-tree evaluator has to run this function.
-    var canCompile = true
+    /// Why the syntax-tree evaluator has to run this function, once a call has found that out.
+    var evaluatorReason: JSEvaluatorReason?
+    /// True once compiling this function exhausted the native stack even on a large worker thread.
+    var compileFailed = false
+    /// The slots that the last object of this constructor used, to make room for the next one at once.
+    private(set) var instanceSlots: UInt8 = 0
     /// Cached call-shape flags computed when parsing finishes.
     var isDirectCallable = false
     var isReceiverIndependent = false
@@ -161,6 +230,16 @@ final class JSFunctionNode {
         return token
     }
 
+    /// Decides for the first function of this node whether its code can reach its own name. Every
+    /// function of the node needs the same scopes around it, because its code remembers how far away
+    /// a name is.
+    func dropUnusedOwnName(stackLimit: NativeStackLimit) {
+        guard checksOwnName, let name else { return }
+        checksOwnName = false
+        guard let names = JSFunctionNames.names(of: self, stackLimit: stackLimit) else { return }
+        if !names.isOpen, !names.free.contains(JSString(name)) { bindsOwnName = false }
+    }
+
     func ownNameScopeLayout() -> JSLayoutToken {
         if let token = ownNameScopeLayoutStorage { return token }
         let token = JSLayoutToken()
@@ -169,6 +248,17 @@ final class JSFunctionNode {
     }
 
     var isOrdinaryConstructor: Bool { !isArrow && !isMethod && !isGenerator && !isAsync }
+    /// Whether its functions start with a property `prototype`.
+    var hasPrototypeProperty: Bool { isOrdinaryConstructor || isGenerator }
+
+    /// Learns from an object that `new` returns for this constructor, and takes back room that it did
+    /// not need. An object that is used like a map says nothing about the next.
+    func noteInstance(_ object: JSObject) {
+        object.trimSlots()
+        guard !object.shape.isDictionary else { return }
+        let count = UInt8(clamping: object.shape.slotCount)
+        if count != instanceSlots { instanceSlots = count }
+    }
 }
 
 struct JSClassMember {
@@ -182,22 +272,41 @@ struct JSClassMember {
 
     /// Unused when `privateName` is set and for a static block.
     let key: JSPropertyNode.Key
-    let privateName: String?
+    let privateName: JSIdentifier?
     let kind: Kind
     let isStatic: Bool
     /// The method, accessor or static block body, or the initializer of a field. Nil for a bare field.
     let function: JSFunctionNode?
+
+    /// The value that a field has at the start of every object, if its initializer is a literal.
+    var fieldConstant: JSValue? {
+        guard kind == .field else { return nil }
+        guard let function else { return .undefined }
+        guard case .return(.literal(let value)?)? = function.body.first else { return nil }
+        return value
+    }
 }
 
 final class JSClassNode {
     let layout = JSLayoutToken()
     var name: String?
-    var inferredName: String?
+    var inferredName: String? { didSet { constructor.memberName = inferredName } }
     var heritage: JSExpression?
     let constructor: JSFunctionNode
     var members: [JSClassMember] = []
     /// The private names the class body declares.
     var privateNames: [String] = []
+    /// Whether the name of the class is in a record although nothing says that a member uses it.
+    var keepsNameInRecord = false
+
+    /// The record around the members, which has the private names and the name of the class.
+    private(set) lazy var environment = JSBlockEnvironment(
+        names: JSEnvironmentLayout(
+            lexicals: name.map { [JSLexicalName(name: $0, isConstant: true)] } ?? [],
+            privateNames: privateNames
+        ),
+        layout: layout
+    )
 
     init(constructor: JSFunctionNode) { self.constructor = constructor }
 }
@@ -217,14 +326,31 @@ final class JSTemplateSite {
 
 final class JSProgramNode {
     var hasTopLevelAwait = false
+    /// The code outside of functions, or an arrow function there, calls `eval` directly.
+    var usesDirectEval = false
     var body: [JSStatement] = []
     var sourceName: String?
+    var dynamicImportReferrer: JSDynamicImportReferrer?
     var strict = false
     var varNames: [String] = []
     var declarations = JSDeclarations()
     var moduleImports: [JSImportEntry] = []
     var moduleExports: [JSExportEntry] = []
     var moduleRequests: [JSModuleRequest] = []
+
+    /// The statements as those of an arrow function, which has the `this` of the record around it. Other
+    /// code declares the names of a script and of a module in that record.
+    func function(_ code: JSProgramCode) -> JSFunctionNode {
+        let node = JSFunctionNode()
+        node.program = code
+        node.body = body
+        node.strict = strict
+        node.isArrow = true
+        node.isAsync = hasTopLevelAwait
+        node.usesDirectEval = usesDirectEval
+        node.dynamicImportReferrer = dynamicImportReferrer
+        return node
+    }
 }
 
 final class JSBlockNode {
@@ -346,12 +472,39 @@ final class JSIdentifier {
     var staticDelta: Int32 = 0
     var staticSlot: Int32 = -1
     var staticEpoch: UInt64 = 0
+    /// Where the object of that environment has the property.
+    var objectPlace = JSRememberedSlot()
 
-    init(_ name: String) {
+    convenience init(_ name: String) { self.init(name, packed: name.packedASCII) }
+
+    init(_ name: String, packed: PackedASCII?) {
         self.name = name
-        let packed = name.packedASCII
         self.packed = packed
         self.longKey = packed == nil ? JSString(name) : nil
+    }
+}
+
+extension JSIdentifier {
+    /// Starts the name of every binding that holds a private name. No identifier of a script has it.
+    static let privatePrefix = "#"
+
+    /// Numbers for the private names that are too long for a slot of their own.
+    private static let longPrivateNames = Mutex<[JSString: Int]>([:])
+
+    /// The identifier under which the record of a class body holds the private name `#privateName`. It is
+    /// always short, so that every private name has a slot.
+    convenience init(privateName: String) {
+        let name = Self.privatePrefix + privateName
+        guard name.packedASCII == nil else {
+            self.init(name)
+            return
+        }
+        let number = Self.longPrivateNames.withLock { numbers in
+            let number = numbers[JSString(privateName)] ?? numbers.count
+            numbers[JSString(privateName)] = number
+            return number
+        }
+        self.init("\(Self.privatePrefix):\(number)")
     }
 }
 
@@ -402,19 +555,6 @@ enum JSUnaryOperator: String, Sendable {
     case minus = "-"
     case bitwiseNot = "~"
     case logicalNot = "!"
-
-    init?(_ text: String) {
-        switch text {
-        case "delete": self = .delete
-        case "void": self = .void
-        case "typeof": self = .typeof
-        case "+": self = .plus
-        case "-": self = .minus
-        case "~": self = .bitwiseNot
-        case "!": self = .logicalNot
-        default: return nil
-        }
-    }
 }
 
 enum JSBinaryOperator: String, Sendable {
@@ -443,10 +583,6 @@ enum JSBinaryOperator: String, Sendable {
     case logicalAnd = "&&"
     case logicalOr = "||"
     case nullishCoalescing = "??"
-
-    init?(_ text: String) {
-        self.init(rawValue: text)
-    }
 }
 
 enum JSAssignmentOperator: String, Sendable {
@@ -466,10 +602,6 @@ enum JSAssignmentOperator: String, Sendable {
     case logicalAndAssign = "&&="
     case logicalOrAssign = "||="
     case nullishCoalescingAssign = "??="
-
-    init?(_ text: String) {
-        self.init(rawValue: text)
-    }
 
     /// The arithmetic or bitwise operation a compound assignment applies.
     var binary: JSBinaryOperator? {
@@ -564,10 +696,10 @@ indirect enum JSExpression {
     /// A regular expression literal: its pattern and the program compiled from it.
     case regExp(JSRegExpState)
     /// `object.#name`.
-    case privateMember(JSExpression, String)
-    case optionalPrivateMember(JSExpression, String)
+    case privateMember(JSExpression, JSIdentifier)
+    case optionalPrivateMember(JSExpression, JSIdentifier)
     /// `#name in object`.
-    case privateIn(String, JSExpression)
+    case privateIn(JSIdentifier, JSExpression)
     /// A destructuring assignment.
     case destructure(JSPattern, JSExpression)
 }

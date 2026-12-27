@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Foundation
 import Networking
@@ -167,9 +168,12 @@ import Web
             #expect(update?.handledKeyboardActivation == true)
             return try #require(update?.selectPicker)
         }
+        let isOpen = ElementSelector("select:open")
         for choice in [nil, 0, 1] {
             let picker = try await open()
+            #expect(isOpen.matches(select))
             _ = try await send(.select(picker.id, index: choice))
+            #expect(!isOpen.matches(select))
             _ = try await send(.select(picker.id, index: 2))
             #expect(select.selectedIndex == 0)
         }

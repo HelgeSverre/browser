@@ -1,3 +1,4 @@
+import CSS
 import DOM
 import Foundation
 import Graphics
@@ -22,6 +23,7 @@ package final class ElementScrollOffsets {
 
     package var didScroll: ((Node) -> Void)?
     package weak var caretToReveal: Node?
+    var scrollbarStyle: ScrollbarStyle = .overlay
     private let positions = NSMapTable<Node, NSValue>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .strongMemory
@@ -42,25 +44,44 @@ package final class ElementScrollOffsets {
     }
 }
 
+extension OverflowMode {
+    /// Parses an `overflow` keyword with an explicit fallback for empty or unrecognized values
+    /// (such as SVG's user-agent default of `.hidden`).
+    init(_ raw: String, default fallback: OverflowMode) {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "visible": self = .visible
+        case "hidden": self = .hidden
+        case "clip": self = .clip
+        case "scroll": self = .scroll
+        case "auto": self = .auto
+        default: self = fallback
+        }
+    }
+}
+
 struct Overflow {
+    let x: OverflowMode
+    let y: OverflowMode
     let clipsX: Bool
     let clipsY: Bool
     let scrollable: Bool
     let allowsWheelX: Bool
     let allowsWheelY: Bool
 
-    init(style: [String: String], node: Node) {
-        let x = style["overflow-x"] ?? "visible"
-        let y = style["overflow-y"] ?? "visible"
+    init(style: ComputedStyle, node: Node) {
+        let x = style.overflowXMode
+        let y = style.overflowYMode
+        self.x = x
+        self.y = y
         // The private editor clips and scrolls even with visible outer overflow.
         let editor = node.isTextEntryControl
         let multiline = editor && node.tag == "textarea"
-        clipsX = editor || x != "visible"
-        clipsY = editor || y != "visible"
-        allowsWheelX = x == "auto" || x == "scroll" || multiline && x == "visible"
-        allowsWheelY = y == "auto" || y == "scroll" || multiline && y == "visible"
+        clipsX = editor || x.clips
+        clipsY = editor || y.clips
+        allowsWheelX = x.scrolls || multiline && x == .visible
+        allowsWheelY = y.scrolls || multiline && y == .visible
         // The cascade computes both axes as scrollable when either one is.
-        scrollable = editor || allowsWheelX || allowsWheelY || x == "hidden" || y == "hidden"
+        scrollable = editor || allowsWheelX || allowsWheelY || x == .hidden || y == .hidden
     }
 
     func clip(_ padding: CGRect) -> CGRect {
@@ -74,8 +95,96 @@ struct Overflow {
     }
 }
 
+/// CSS Overflow 3 §3.3 `overflow-clip-margin`: `<visual-box> || <length [0,∞]>`.
+struct OverflowClipMargin: Sendable, Equatable {
+    enum VisualBox: Sendable, Equatable {
+        case contentBox
+        case paddingBox
+        case borderBox
+
+        init?(cssKeyword raw: String) {
+            switch raw.asciiLowercased {
+            case "content-box": self = .contentBox
+            case "padding-box": self = .paddingBox
+            case "border-box": self = .borderBox
+            default: return nil
+            }
+        }
+    }
+
+    let box: VisualBox
+    let margin: Double
+
+    static let initial = OverflowClipMargin(box: .paddingBox, margin: 0)
+
+    static func parse(_ raw: String, using lengths: CSSLength) -> OverflowClipMargin? {
+        let tokens = splitWhitespace(raw)
+        guard !tokens.isEmpty, tokens.count <= 2 else { return nil }
+        var box: VisualBox?
+        var margin: Double?
+        for token in tokens {
+            if let parsedBox = VisualBox(cssKeyword: token) {
+                guard box == nil else { return nil }
+                box = parsedBox
+            } else if !token.contains("%"), let resolved = lengths.resolve(token, basis: 0) {
+                guard margin == nil, resolved.isFinite, resolved >= 0 else { return nil }
+                margin = resolved
+            } else {
+                return nil
+            }
+        }
+        return OverflowClipMargin(box: box ?? .paddingBox, margin: margin ?? 0)
+    }
+}
+
+/// CSS Overflow 3 §2.2. A box extends the scrollable area of its containing block, not of the scroll
+/// containers in between. The parent of the outermost one, which is `scroller`, takes over.
+struct EscapedOverflow {
+    /// The far corner relative to the content of the box that reports it.
+    var corner: CGPoint
+    let scroller: Box
+}
+
 extension Box {
     var clipsContents: Bool { overflow.clipsX || overflow.clipsY }
+
+    /// Where overflow clips the contents of a box with this frame. A table clips its grid box, and
+    /// its captions stay outside that. Half of a collapsed table's outer borders belong to its
+    /// cells, so the table clips at the outer edge of the borders.
+    func overflowClip(in frame: CGRect) -> CGRect {
+        let grid = tableGridFrame(in: frame) ?? frame
+        let padding = hasCollapsedBorders ? grid : grid.inset(by: border)
+        let baseClip = padding.inset(by: scrollbarGutters)
+        // CSS Overflow 3 §3.3: `overflow-clip-margin` applies only to `overflow: clip`.
+        guard !hasCollapsedBorders,
+            overflow.x == .clip || overflow.y == .clip,
+            !overflow.scrollable,
+            let raw = style["overflow-clip-margin"]
+        else {
+            return overflow.clip(baseClip)
+        }
+        let lengths = CSSLength(fontSize: fontSize, viewport: viewport, rootFontSize: rootFontSize)
+        guard let clipMargin = OverflowClipMargin.parse(raw, using: lengths) else {
+            return overflow.clip(baseClip)
+        }
+        let margin = clipMargin.margin
+        let reference: CGRect =
+            switch clipMargin.box {
+            case .contentBox: padding.inset(by: self.padding)
+            case .paddingBox: padding
+            case .borderBox: grid
+            }
+        let expanded = reference.insetBy(dx: -margin, dy: -margin)
+        guard expanded.minX.isFinite, expanded.minY.isFinite,
+            expanded.width.isFinite, expanded.height.isFinite
+        else {
+            return overflow.clip(baseClip)
+        }
+        return overflow.clip(expanded)
+    }
+
+    /// Whether the overflow of the table around this box leaves it alone.
+    var escapesTableClip: Bool { isTableCaption && !outOfFlow }
     var isScrollContainer: Bool {
         overflow.scrollable && !propagatesOverflowToViewport && !isReplaced && !isGenerated
             && !isInlineContainer
@@ -96,13 +205,39 @@ extension Box {
         if offsets[source.node] != .zero { offsets[source.node] = .zero }
     }
 
-    func resolveOverflow(offsets: ElementScrollOffsets) {
+    /// Returns the overflow of the descendants that bypass this scroll container.
+    @discardableResult
+    func resolveOverflow(offsets: ElementScrollOffsets) -> [EscapedOverflow] {
+        var escaped: [EscapedOverflow] = []
         // Line advances and child frames start at the content edge. Comparing
         // with the content size preserves the trailing padding at the far edge.
         let used = contentBox(in: frame).size
+        var maxCornerX = 0.0
+        var maxCornerY = 0.0
+        func include(_ corner: CGPoint) {
+            maxCornerX = max(maxCornerX, corner.x)
+            maxCornerY = max(maxCornerY, corner.y)
+            overflowExtent.width = max(overflowExtent.width, corner.x - used.width)
+            overflowExtent.height = max(overflowExtent.height, corner.y - used.height)
+        }
+        /// Pass on what bypasses a child, in the coordinates of this box.
+        func include(_ inner: [EscapedOverflow], from child: Box) {
+            let local = child.positionedFrame(at: .zero, parentSize: frame.size)
+            let origin = child.formattingContent(in: local).origin
+            for var overflow in inner {
+                overflow.corner.x += origin.x
+                overflow.corner.y += origin.y
+                if overflow.scroller === child {
+                    include(overflow.corner)
+                } else {
+                    escaped.append(overflow)
+                }
+            }
+        }
         for child in children {
-            child.resolveOverflow(offsets: offsets)
-            if child.positioning == .fixed { continue }
+            let inner = child.resolveOverflow(offsets: offsets)
+            if child.isViewportFixed { continue }
+            if !inner.isEmpty { include(inner, from: child) }
             let right =
                 child.overflow.clipsX && !(child.propagatesOverflowToViewport && child.overflow.allowsWheelX)
                 ? 0 : max(0, child.overflowExtent.width - child.padding.right - child.border.right)
@@ -111,14 +246,63 @@ extension Box {
                     || ((node.tag == "#document" || child.propagatesOverflowToViewport)
                         && child.overflow.allowsWheelY)
                 ? child.overflowExtent.height : 0
-            overflowExtent.width = max(overflowExtent.width, child.frame.maxX + right - used.width)
-            overflowExtent.height = max(overflowExtent.height, child.frame.maxY + below - used.height)
+            let overhang = captionOverhang(of: child)
+            let corner = CGPoint(
+                x: child.frame.maxX + right - overhang.width,
+                y: child.frame.maxY + below - overhang.height
+            )
+            if let scroller = child.bypassedScrollers.first?.box {
+                escaped.append(EscapedOverflow(corner: corner, scroller: scroller))
+                continue
+            }
+            include(corner)
+            if child.startOverflow > 0, !child.overflow.clipsX {
+                let edge = child.frame.minX + child.border.left + child.padding.left
+                startOverflow = max(startOverflow, child.startOverflow - edge)
+            }
         }
-        guard isScrollContainer else { return }
+        guard isScrollContainer else {
+            setScrollbarGutters(Edges())
+            return escaped
+        }
         if usesTextControl {
             let field = TextControlGeometry(self, size: used)
             textGeometry = field
             overflowExtent = field.overflowExtent
+        }
+        let initialOverflowsX = overflowExtent.width > 0 || reachableStartOverflow > 0
+        let initialOverflowsY = overflowExtent.height > 0
+        let gutters = Scrollbar.reservedGutters(
+            for: self,
+            style: offsets.scrollbarStyle,
+            overflowsX: initialOverflowsX,
+            overflowsY: initialOverflowsY
+        )
+        setScrollbarGutters(gutters)
+        if gutters.top > 0 || gutters.right > 0 || gutters.bottom > 0 || gutters.left > 0 {
+            let innerUsed = CGSize(
+                width: max(0, used.width - gutters.left - gutters.right),
+                height: max(0, used.height - gutters.top - gutters.bottom)
+            )
+            if usesTextControl {
+                let field = TextControlGeometry(self, size: innerUsed)
+                textGeometry = field
+                overflowExtent = field.overflowExtent
+            } else {
+                // Only expand overflow along axes that already overflowed or unconditionally
+                // reserve a track, so width:auto children laid out before gutter reservation
+                // do not invent spurious cross-axis scrollbars.
+                if initialOverflowsX {
+                    overflowExtent.width += used.width - innerUsed.width
+                } else if overflow.x == .scroll {
+                    overflowExtent.width = max(overflowExtent.width, maxCornerX - innerUsed.width)
+                }
+                if initialOverflowsY {
+                    overflowExtent.height += used.height - innerUsed.height
+                } else if overflow.y == .scroll {
+                    overflowExtent.height = max(overflowExtent.height, maxCornerY - innerUsed.height)
+                }
+            }
         }
         let previous = offsets[node]
         var desired = previous
@@ -135,26 +319,45 @@ extension Box {
             setScrollOffset(CGPoint(x: scrollOffset.x + delta.dx, y: scrollOffset.y + delta.dy))
         }
         if scrollOffset != previous { offsets[node] = scrollOffset }
+        return escaped
+    }
+
+    /// Content past the left edge scrolls into view only where lines start at the right one.
+    /// The viewport takes its direction from the root element.
+    private var reachableStartOverflow: Double {
+        guard startOverflow > 0 else { return 0 }
+        let source = node.tag == "#document" ? children.first { $0.node.tag == "html" } : self
+        return source?.directionKind.isRTL == true ? startOverflow : 0
+    }
+
+    var scrollableExtent: CGSize {
+        CGSize(width: overflowExtent.width + reachableStartOverflow, height: overflowExtent.height)
     }
 
     // CSSOM offsets start at zero even when an axis starts at the far edge.
     // Keep them signed in the document store and translate only when positioning content.
-    private var scrollOrigin: CGPoint {
+    var scrollOrigin: CGPoint {
         guard overflowExtent != .zero, isScrollContainer else { return .zero }
-        let rtl = self["direction"].lowercased() == "rtl"
-        let mode = self["writing-mode"].lowercased()
-        let vertical = mode.hasPrefix("vertical-") || mode.hasPrefix("sideways-")
-        let fromRight = vertical ? mode.hasSuffix("-rl") : rtl
-        let fromBottom = vertical && (rtl != (mode == "sideways-lr"))
+        let rtl = directionKind.isRTL
+        let mode = writingModeKind
+        let vertical = mode.isVertical
+        let fromRight = vertical ? mode.isBlockRightToLeft : rtl
+        let fromBottom = vertical && (rtl != mode.isSidewaysLR)
         return CGPoint(x: fromRight ? overflowExtent.width : 0, y: fromBottom ? overflowExtent.height : 0)
     }
 
     /// The far edge of each signed scroll range. Fractional overflow may
     /// leave no movement at all after snapping to the backing pixel grid.
-    fileprivate var scrollLimit: CGPoint {
-        guard overflowExtent != .zero else { return .zero }
-        let origin = scrollOrigin
-        let port = frame.inset(by: border).size
+    var scrollLimit: CGPoint {
+        guard scrollableExtent != .zero else { return .zero }
+        var origin = scrollOrigin
+        origin.x += reachableStartOverflow
+        let gutters = scrollbarGutters
+        let rawPort = frame.inset(by: border).size
+        let port = CGSize(
+            width: max(0, rawPort.width - gutters.left - gutters.right),
+            height: max(0, rawPort.height - gutters.top - gutters.bottom)
+        )
         // Scrollable area and padding box snap independently to backing
         // pixels. On a reversed axis, keep the fractional layout origin
         // while restricting negative offsets to whole pixels inside it.
@@ -168,12 +371,21 @@ extension Box {
         )
     }
 
-    func setScrollOffset(_ point: CGPoint, wheel: Bool = false) {
+    private func clampedScrollPosition(for point: CGPoint) -> CGPoint {
         let limit = scrollLimit
         func clamp(_ value: CGFloat, to edge: CGFloat) -> CGFloat {
             edge < 0 ? min(0, max(edge, value)) : min(edge, max(0, value))
         }
-        let position = CGPoint(x: clamp(point.x, to: limit.x), y: clamp(point.y, to: limit.y))
+        return CGPoint(x: clamp(point.x, to: limit.x), y: clamp(point.y, to: limit.y))
+    }
+
+    func clampedScrollOffset(for point: CGPoint) -> CGPoint {
+        let position = clampedScrollPosition(for: point)
+        return CGPoint(x: position.x.snapped(to: scale), y: position.y.snapped(to: scale))
+    }
+
+    func setScrollOffset(_ point: CGPoint, wheel: Bool = false) {
+        let position = clampedScrollPosition(for: point)
         scrollOffset = CGPoint(x: position.x.snapped(to: scale), y: position.y.snapped(to: scale))
         wheelOffset = wheel ? position : scrollOffset
     }
@@ -182,12 +394,22 @@ extension Box {
         contentBox(in: frame).offsetBy(dx: 0, dy: flowOffsetY)
     }
 
+    /// The distance from the initial position of the contents to the current one.
+    var contentScroll: CGPoint {
+        let origin = scrollOrigin
+        return CGPoint(x: origin.x + scrollOffset.x, y: origin.y + scrollOffset.y)
+    }
+
     func scrolledContent(in frame: CGRect) -> CGRect {
         // The line formatter already positions descendants of flattened inlines
         // in the containing block, including any start padding and border.
         if isInlineContainer, frame.size == .zero { return frame }
-        let origin = scrollOrigin
-        return flowContent(in: frame).offsetBy(dx: -origin.x - scrollOffset.x, dy: -origin.y - scrollOffset.y)
+        let scroll = contentScroll
+        let gutters = scrollbarGutters
+        return flowContent(in: frame).offsetBy(
+            dx: gutters.left - scroll.x,
+            dy: gutters.top - scroll.y
+        )
     }
 }
 
@@ -199,6 +421,7 @@ final class ScrollPort {
     let clip: CGRect
     let hasScrollableOverflow: Bool
     let acceptsWheel: Bool
+    let containsOverscroll: (x: Bool, y: Bool)
 
     init(box: Box, bounds: CGRect, parent: ScrollPort?) {
         self.box = box
@@ -208,7 +431,10 @@ final class ScrollPort {
         hasScrollableOverflow =
             box.overflow.allowsWheelX && limit.x != 0
             || box.overflow.allowsWheelY && limit.y != 0
-        acceptsWheel = hasScrollableOverflow || parent?.acceptsWheel == true
+        containsOverscroll = box.containsOverscroll
+        acceptsWheel =
+            hasScrollableOverflow || containsOverscroll.x || containsOverscroll.y
+            || parent?.acceptsWheel == true
         clip = parent?.clip.intersection(bounds) ?? bounds
     }
 
@@ -218,6 +444,7 @@ final class ScrollPort {
 }
 
 extension CGRect {
+    /// CSSOM View nearest-edge alignment leaves a target spanning the viewport in place.
     package func verticalRevealOffset(in viewport: CGRect) -> Double {
         revealOffset(in: viewport).dy
     }

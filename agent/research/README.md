@@ -10,6 +10,9 @@ The [brief](brief.md) separates data extraction, browser behavior and visual ver
 | [W3C Webref](webref.md) | Curated CSS, element and IDL fragments | Link partial interfaces, preserve unknown names | 🟢 |
 | [HTML](html.md) | WHATWG entities | State transitions, insertion modes, tree recovery | 🟢 |
 | [ECMA-262](ecma.md) | Grammar references and Test262 pilot | Parse and evaluate with host-defined bindings | 🟢 |
+| [Script engine speed](js-engine-speed.md) | Cycles per benchmark section in eight engines | Object shapes, smaller objects, flat bytecode and full compile coverage, in that order | 🟢 measurements, 🟡 predicted gains |
+| [Script library speed](js-library-speed.md) | Cycles of regular expressions, strings, dates, JSON, BigInt, arrays and collections next to QuickJS | Flat bytecode, texts and values read where they are and one buffer per result; the rest is object allocation and reference counts | 🟢 measurements |
+| [JavaScript parser speed](js-parser-speed.md) | Page loads and parsing alone before and after | Numbered tokens and names; functions are checked first and get a syntax tree on their first call | 🟢 measurements |
 | [CSS values](values.md) | Unit and color grammar | Resolve per element and containing block | 🟢 |
 | [CSS Fonts](fonts.md), [Text](inline.md), [metrics](font-metrics.md), [coverage](text-coverage.md) and [individual glyphs](glyph-coverage.md) | Page font bytes, advances | Shape with CoreText and place lines in Swift | 🟡 raster parity |
 | [Grid](grid.md), [Flex](flex.md), [inline baselines](vertical-layout.md), [Tables](table.md) | Track, item and cell constraints | Separate sizing and placement per formatting context | 🟢 algorithms, 🟡 coverage |
@@ -18,7 +21,7 @@ The [brief](brief.md) separates data extraction, browser behavior and visual ver
 | [DOM events](dom-events.md), [callbacks](script-callbacks.md), [cookies](cookie-policy.md) and [network performance](network-performance.md) | Dispatch and navigation policies | Keep target state in DOM and cookie state in Networking | 🟡 host integration |
 | [Gopher](gopher.md) | Pinned RFC 1436, RFC 4266 and Gopher+ memo | Fetch over TCP, turn menus into documents, limit what a link can send | 🟢 protocol, 🟡 server practice |
 | [Gemini](gemini.md) | Pinned protocol and gemtext 0.24.1 | Share the Gopher transport, remember server certificates, hide sensitive answers | 🟢 protocol, 🟡 macOS transport |
-| [FTP and SFTP](file-servers.md) | RFC 959, 4217, 4251 to 4254 and the SFTP version 3 draft | Read only, share the URL loading of HTTP, keep credentials behind a replaceable backend | 🟢 protocol, 🟡 macOS transport |
+| [FTP and SFTP](file-servers.md) | RFC 959, 4217, 4251 to 4254 and the SFTP version 3 draft | Share the URL loading of HTTP, keep credentials behind a replaceable backend, show folders in a [native view](../design/file-views/README.md) | 🟢 protocol, 🟡 macOS transport |
 | [Content blocking](content-blocking.md), [filter lists](filter-list-syntax.md) and [existing engines](content-blocking-engines.md) | Public filter lists, downloaded at run time | Check requests in the session, hide elements from a user cascade origin, update lists in the profile | 🟢 syntax and list measurements, 🟡 Swift engine cost |
 | [WPT](wpt.md) | Upstream assertions and reftests | Track supported and skipped cases separately | 🟢 |
 | [Chrome](chrome.md) | Versioned captures | Fixed viewport and assets, then live smoke | 🟢 capture, 🟡 live reproducibility |

@@ -28,6 +28,32 @@ public final class WebAssemblyGCObject: Equatable {
         try checkRange(start, count: size, size: count, trap: .arrayOutOfBounds)
     }
 
+    package var arrayCount: Int { count }
+
+    package func readCharCodes(start: Int, end: Int) throws -> [UInt16] {
+        guard start >= 0, end >= start, end <= count else {
+            throw WebAssemblyTrap.arrayOutOfBounds
+        }
+        var units: [UInt16] = []
+        units.reserveCapacity(end - start)
+        for index in start..<end {
+            guard case .i32(let value) = self[index] else {
+                throw WebAssemblyTrap.typeMismatch
+            }
+            units.append(UInt16(truncatingIfNeeded: value))
+        }
+        return units
+    }
+
+    package func writeCharCodes(_ units: [UInt16], at start: Int) throws {
+        guard start >= 0, start <= count, units.count <= count - start else {
+            throw WebAssemblyTrap.arrayOutOfBounds
+        }
+        for (offset, unit) in units.enumerated() {
+            self[start + offset] = .i32(Int32(unit))
+        }
+    }
+
     private enum Slot {
         case plain(WebAssemblyValue)
         case edge(Node, external: Bool)
@@ -140,5 +166,33 @@ public final class WebAssemblyGCObject: Equatable {
                 item.writes = [:]
             }
         }
+    }
+}
+
+extension WebAssemblyValueType {
+    package static func nonNull(_ heap: WebAssemblyHeapType) -> Self {
+        .reference(.init(isNullable: false, heapType: heap))
+    }
+}
+
+extension WebAssemblyDeclarations {
+    package func isCanonicalFunctionType(_ index: UInt32) -> Bool {
+        let i = Int(index)
+        guard i < definitions.count else { return false }
+        let type = definitions[i]
+        return type.kind == .function && type.final && type.parent == nil && type.group.count == 1
+    }
+
+    package func isMutableI16ArrayType(_ index: UInt32) -> Bool {
+        let i = Int(index)
+        guard i < definitions.count else { return false }
+        let type = definitions[i]
+        return type.kind == .array
+            && type.final
+            && type.parent == nil
+            && type.group.count == 1
+            && type.fields.count == 1
+            && type.fields[0].packed == 2
+            && type.fields[0].mutable
     }
 }

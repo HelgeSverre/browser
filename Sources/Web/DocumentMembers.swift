@@ -3,7 +3,7 @@ import Foundation
 import JavaScript
 
 /// A document timeline as Web Animations §4.4 defines it. A document without a window has no time.
-private final class TimelineState {
+final class TimelineState {
     weak var bridge: ScriptBridge?
     let origin: Double
 
@@ -68,6 +68,24 @@ extension ScriptBridge {
             guard case .object(let view) = try view(of: state.framePage) else { return .null }
             return try context.property("customElements", of: .object(view))
         }
+        prototype.accessor(
+            "designMode",
+            get: { [weak self] receiver in
+                guard let self else { return .undefined }
+                let doc = try wrappedParent(receiver, as: .document)
+                return .string(doc.designMode ? "on" : "off")
+            },
+            set: { [weak self] receiver, value in
+                guard let self else { return }
+                let doc = try wrappedParent(receiver, as: .document)
+                let keyword = try context.string(value).asciiLowercased
+                guard keyword == "on" || keyword == "off" else { return }
+                let enabled = keyword == "on"
+                guard doc.designMode != enabled else { return }
+                doc.designMode = enabled
+                if doc === document { needsLayout = true }
+            }
+        )
         installTimeline(on: prototype)
         installAll(on: prototype)
     }
@@ -106,6 +124,13 @@ extension ScriptBridge {
             slot[owner] = .object(timeline)
             return .object(timeline)
         }
+    }
+
+    func defaultDocumentTimeline() -> JSObject? {
+        guard case .object(let doc) = window["document"],
+            case .object(let timeline) = try? context.property("timeline", of: .object(doc))
+        else { return nil }
+        return timeline
     }
 
     /// HTML §2.6.2.1. The collection behaves like `undefined` in conditions, so that scripts

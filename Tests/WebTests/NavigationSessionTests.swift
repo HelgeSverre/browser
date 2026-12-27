@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Layout
 import Networking
@@ -9,6 +10,26 @@ private let scriptSHA256 = "sha256-jMDGHIqnYPbQVUCBoN9NGXuHpWg7nfkbGhgISMO26bw="
 private let scriptSHA384 = "sha384-KgG0B7EFbhzrsMMepWsDlZeO8GrB+JTmQz9iodBEKW3IxSCSoMjqea8RKxK5MY1Z"
 private let scriptSHA512 =
     "sha512-/8GNvhJ4kkfKXZwjrRgV8gEs976064lu1dfAOwszkK+cS+B2En4ShkRptjhHweZd8/tOi6mHV8oDz5cpJAbazQ=="
+
+private let insertedScript = """
+    const s = document.createElement('script');
+    s.src = 'https://assets.example.test/allowed.js';
+    document.head.append(s);
+    """
+private let insertedText = """
+    const s = document.createElement('script');
+    s.text = 'document.title = "text"';
+    document.head.append(s);
+    """
+private let strictSelf = "'self' 'strict-dynamic'"
+private let eval = " 'unsafe-eval'"
+/// Runs what follows after a script with other fetch options has run.
+private let afterInsertedScript = """
+    const s = document.createElement('script');
+    s.src = 'data:text/javascript,0';
+    document.head.append(s);
+    s.onload = () =>
+    """ + " "
 
 @Suite("Page navigation session")
 struct NavigationSessionTests {
@@ -293,6 +314,11 @@ struct NavigationSessionTests {
         ("", "/script-hop", "'self'", false),
         ("", "/allowed.js", "'self' 'strict-dynamic'", false),
         ("nonce=AbC", "/raw.js", "", false),
+        ("integrity='\(scriptSHA256)'", "/site.js", "'\(scriptSHA256)' 'strict-dynamic'", true),
+        ("integrity='\(scriptSHA256)'", "/site.js", "'strict-dynamic'", false),
+        ("integrity='\(scriptSHA256) sha384-other'", "/site.js", "'\(scriptSHA256)'", false),
+        ("integrity=sha256-other", "/site.js", "'sha256-other'", false),
+        ("integrity=unknown-value", "/site.js", "'\(scriptSHA256)'", false),
     ])
     func scriptNoncesAndURLSourcesAreIndependentAlternatives(
         _ attributes: String,
@@ -311,6 +337,96 @@ struct NavigationSessionTests {
         )
         #expect((page.title != "initial") == allowed)
         #expect(page.diagnostics == (allowed ? [] : [.scriptPolicyRejected]))
+    }
+
+    /// CSP §8.2. The first script is trusted by a nonce, or by its hash alone.
+    @Test(arguments: [
+        ("nonce=good", insertedScript, "'strict-dynamic'", "", true),
+        ("nonce=good", insertedScript, "'Strict-Dynamic' 'none'", "", true),
+        ("", insertedScript, "'strict-dynamic'", "", true),
+        ("type=module nonce=good", insertedScript, "'strict-dynamic'", "", true),
+        ("nonce=good", insertedScript, "", "", false),
+        ("nonce=good", insertedScript, "'strict-dynamic'", "script-src 'nonce-good'", false),
+        ("nonce=good", insertedScript, "'strict-dynamic'", "script-src 'nonce-good' 'self'", false),
+        ("nonce=good", insertedScript, "'strict-dynamic'", "script-src * 'nonce-good'", true),
+        ("nonce=good", insertedText, "'strict-dynamic'", "", true),
+        ("nonce=good", insertedText, "'strict-dynamic'", "script-src * 'nonce-good'", false),
+        ("nonce=good", #"document.write("<script src='/allowed.js'><\/script>")"#, strictSelf, "", false),
+        ("nonce=good", #"document.write("<script>document.title = 1<\/script>")"#, strictSelf, "", false),
+        (
+            "nonce=good", #"document.write("<script nonce=good src='/allowed.js'><\/script>")"#, strictSelf,
+            "", true
+        ),
+        ("nonce=good", "import('/allowed.js')", strictSelf, "", true),
+        ("nonce=other", "import('/allowed.js')", strictSelf, "", false),
+        ("nonce=other", "import('/allowed.js')", "'self'", "", true),
+        ("type=module nonce=good", "import '/allowed.js'", strictSelf, "", true),
+        ("type=module", "import '/allowed.js'", strictSelf, "", false),
+        ("type=module", "import('/allowed.js')", strictSelf, "", false),
+        ("type=module", "import '/allowed.js'", "'self'", "", true),
+        (
+            "",
+            "const s = document.createElement('script'); s.text = `import('/allowed.js')`; document.head.append(s)",
+            strictSelf, "", true
+        ),
+        (
+            "",
+            "const s = document.createElement('script'); s.text = '0'; document.head.append(s); import('/allowed.js')",
+            strictSelf, "", false
+        ),
+        (
+            "",
+            """
+            const s = document.createElement('script');
+            s.src = "data:text/javascript,import('https://origin.example.test/allowed.js')";
+            document.head.append(s);
+            """,
+            strictSelf, "", true
+        ),
+        ("", afterInsertedScript + "(0, eval)(`import('/allowed.js')`)", strictSelf + eval, "", false),
+        ("", afterInsertedScript + "(0, eval)(`import('/allowed.js')`)", "'self' data:" + eval, "", true),
+        (
+            "",
+            """
+            const s = document.createElement('script');
+            s.text = "setTimeout(() => (0, eval)(`import('/allowed.js')`))";
+            document.head.append(s);
+            """,
+            strictSelf + eval, "", true
+        ),
+        ("", "new Function(`import('/allowed.js')`)()", strictSelf + eval, "", false),
+        ("", "new Function(`import('/allowed.js')`)()", "'self'" + eval, "", true),
+        (
+            "",
+            """
+            const s = document.createElement('script');
+            s.src = 'data:text/javascript,0';
+            s.setAttribute('onload', "import('/allowed.js')");
+            document.head.append(s);
+            """,
+            strictSelf + "; script-src-attr 'unsafe-inline'", "", true
+        ),
+    ])
+    func strictDynamicTrustsScriptsAddedByScriptsButNotByTheParser(
+        _ attributes: String,
+        _ source: String,
+        _ sources: String,
+        _ secondPolicy: String,
+        _ allowed: Bool
+    ) async throws {
+        let hash = Data(SHA256.hash(data: Data(source.utf8))).base64EncodedString()
+        let page = Page(
+            html: "<head><title>initial</title><script \(attributes)>\(source)</script></head>",
+            url: URL(string: "https://origin.example.test/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession(configuration: configuration())
+        try await page.prepare(
+            session: session,
+            policyHeaders: ["script-src 'nonce-good' 'sha256-\(hash)' \(sources)", secondPolicy]
+        )
+        try await drainImports(on: page, session: session)
+        #expect((page.title != "initial") == allowed)
     }
 
     @Test func inlineScriptNoncesRespectEveryPolicyAndLeaveHandlersBlocked() async throws {
@@ -988,6 +1104,166 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {}
+}
+
+extension NavigationSessionTests {
+    @Test func navigationAPIPrototypesInterceptCancelAndState() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <script>
+                  window.events = [];
+                  const err = fn => {
+                    try { fn(); return "ok"; }
+                    catch (e) { return e.name; }
+                  };
+                  const protosOk = [
+                    window.navigation instanceof Navigation,
+                    window.navigation instanceof EventTarget,
+                    navigation.currentEntry instanceof NavigationHistoryEntry,
+                    navigation.currentEntry instanceof EventTarget,
+                    Object.getPrototypeOf(NavigateEvent.prototype) === Event.prototype,
+                    Object.getPrototypeOf(NavigationCurrentEntryChangeEvent.prototype) === Event.prototype,
+                    err(() => Object.getOwnPropertyDescriptor(Navigation.prototype, "currentEntry").get.call({})) === "TypeError",
+                    err(() => Object.getOwnPropertyDescriptor(NavigationHistoryEntry.prototype, "key").get.call({})) === "TypeError",
+                    err(() => Object.getOwnPropertyDescriptor(NavigationDestination.prototype, "url").get.call({})) === "TypeError",
+                    err(() => NavigateEvent.prototype.intercept.call({})) === "TypeError",
+                    err(() => Object.getOwnPropertyDescriptor(NavigationCurrentEntryChangeEvent.prototype, "from").get.call({})) === "TypeError",
+                  ].every(Boolean);
+
+                  const startURL = location.href;
+                  let initialEntry = navigation.currentEntry;
+                  history.replaceState({ h: 1 }, "");
+                  navigation.updateCurrentEntry({ state: { n: 10 } });
+                  const stateIndependent = history.state.h === 1 && navigation.currentEntry.getState().n === 10
+                    && navigation.currentEntry.key === initialEntry.key
+                    && navigation.currentEntry.url === startURL;
+
+                  navigation.addEventListener("currententrychange", e => {
+                    window.events.push("change:" + e.navigationType + ":" + e.from.url + "->" + navigation.currentEntry.url);
+                  });
+                  navigation.addEventListener("navigatesuccess", () => window.events.push("success"));
+                  navigation.addEventListener("navigateerror", () => window.events.push("error"));
+
+                  (async () => {
+                    // 1. Intercepted same-origin navigation updates URL without loading a document.
+                    let interceptedEvent = null;
+                    const onNav1 = e => {
+                      interceptedEvent = e;
+                      window.events.push("nav:" + e.navigationType + ":" + e.canIntercept + ":" + (e.signal instanceof AbortSignal) + ":" + e.destination.url);
+                      e.intercept({
+                        handler: async () => {
+                          await Promise.resolve();
+                          window.events.push("handled");
+                        }
+                      });
+                    };
+                    navigation.addEventListener("navigate", onNav1);
+                    const r1 = navigation.navigate("/spa/page", { state: { page: 2 }, info: "go" });
+                    const committed1 = await r1.committed;
+                    const finished1 = await r1.finished;
+                    navigation.removeEventListener("navigate", onNav1);
+                    const afterIntercept = {
+                      href: location.href,
+                      entries: navigation.entries().length,
+                      canGoBack: navigation.canGoBack,
+                      canGoForward: navigation.canGoForward,
+                      state: committed1.getState().page,
+                      sameEntry: committed1.id === finished1.id && committed1.id === navigation.currentEntry.id,
+                      info: interceptedEvent.info,
+                      destOk: interceptedEvent.destination instanceof NavigationDestination,
+                    };
+
+                    // 2. preventDefault() without intercept() cancels and leaves URL unchanged.
+                    const onNavCancel = e => e.preventDefault();
+                    navigation.addEventListener("navigate", onNavCancel);
+                    const r2 = navigation.navigate("/blocked");
+                    r2.finished.catch(() => {});
+                    const cancelErr = await r2.committed.then(() => "ok", e => e.name);
+                    navigation.removeEventListener("navigate", onNavCancel);
+                    const urlAfterCancel = location.pathname;
+
+                    // 3. Rejected handler fires navigateerror, aborts signal, and rejects finished.
+                    let rejectedSignalAborted = false;
+                    const onNavReject = e => {
+                      e.signal.addEventListener("abort", () => { rejectedSignalAborted = true; });
+                      e.intercept({
+                        handler: () => Promise.reject(new Error("boom"))
+                      });
+                    };
+                    navigation.addEventListener("navigate", onNavReject);
+                    const r3 = navigation.navigate("/fail");
+                    await r3.committed;
+                    const rejectMsg = await r3.finished.then(() => "ok", e => e.message);
+                    navigation.removeEventListener("navigate", onNavReject);
+
+                    // 4. Cross-origin navigation has canIntercept === false and throws SecurityError on intercept().
+                    let crossOriginError = "";
+                    const onNavCross = e => {
+                      crossOriginError = e.canIntercept + ":" + err(() => e.intercept());
+                      e.preventDefault();
+                    };
+                    navigation.addEventListener("navigate", onNavCross);
+                    const r4 = navigation.navigate("https://other.example.test/x");
+                    r4.finished.catch(() => {});
+                    await r4.committed.catch(() => {});
+                    navigation.removeEventListener("navigate", onNavCross);
+
+                    document.title = JSON.stringify({
+                      protosOk,
+                      stateIndependent,
+                      afterIntercept,
+                      cancelErr,
+                      urlAfterCancel,
+                      rejectMsg,
+                      rejectedSignalAborted,
+                      crossOriginError,
+                      events: window.events,
+                    });
+                  })();
+                </script>
+                """,
+            url: URL(string: "https://origin.example.test/start")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while page.title.isEmpty && ContinuousClock.now < deadline {
+            if try await page.runDueTask(session: session) == nil {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        let json = try #require(
+            try JSONSerialization.jsonObject(with: Data(page.title.utf8)) as? [String: Any]
+        )
+        #expect(json["protosOk"] as? Bool == true)
+        #expect(json["stateIndependent"] as? Bool == true)
+        let after = try #require(json["afterIntercept"] as? [String: Any])
+        #expect(after["href"] as? String == "https://origin.example.test/spa/page")
+        #expect(after["entries"] as? Int == 2)
+        #expect(after["canGoBack"] as? Bool == true)
+        #expect(after["canGoForward"] as? Bool == false)
+        #expect(after["state"] as? Int == 2)
+        #expect(after["sameEntry"] as? Bool == true)
+        #expect(after["info"] as? String == "go")
+        #expect(after["destOk"] as? Bool == true)
+        #expect(json["cancelErr"] as? String == "AbortError")
+        #expect(json["urlAfterCancel"] as? String == "/spa/page")
+        #expect(json["rejectMsg"] as? String == "boom")
+        #expect(json["rejectedSignalAborted"] as? Bool == true)
+        #expect(json["crossOriginError"] as? String == "false:SecurityError")
+        let events = try #require(json["events"] as? [String])
+        #expect(events.contains("handled"))
+        #expect(events.contains("success"))
+        #expect(events.contains("error"))
+        #expect(
+            events.contains(
+                "change:push:https://origin.example.test/start->https://origin.example.test/spa/page"
+            )
+        )
+        #expect(page.url.path == "/fail")
+        #expect(page.diagnostics.isEmpty)
+    }
 }
 
 private func response(

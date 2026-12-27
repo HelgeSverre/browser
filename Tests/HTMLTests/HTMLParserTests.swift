@@ -105,6 +105,19 @@ struct HTMLParserTests {
         #expect(textarea.textContent == "<ok>")
     }
 
+    @Test(
+        "ignores a line break directly after a pre, listing or textarea start tag",
+        arguments: [
+            ("<textarea>\n</textarea>", ""), ("<textarea>\r\n\nx</textarea>", "\nx"),
+            ("<listing>&#10;x</listing>", "x"), ("<pre>\n<b>x</b>\n</pre>", "x\n"),
+            ("<pre><b></b>\nx</pre>", "\nx"), ("<div>\nx</div>", "\nx"), ("<xmp>\nx</xmp>", "\nx"),
+        ]
+    )
+    func ignoresLeadingLineBreak(markup: String, text: String) {
+        #expect(HTMLParser.parse("<body>" + markup).textContent == text)
+        #expect(HTMLParser.parseInert(markup, fragmentContext: Node(tag: "div")).textContent == text)
+    }
+
     @Test("matches raw-text end tags using ASCII case-insensitivity")
     func matchesRawTextEndTagsUsingASCIICaseInsensitivity() throws {
         let document = HTMLParser.parse("<script>one</sKript>two</script>")
@@ -216,6 +229,31 @@ struct HTMLParserTests {
         #expect(body.children.map(\.tag) == ["#text", "b", "table"])
         #expect(body.children[1].textContent == "c")
         #expect(body.textContent == "acd")
+    }
+
+    @Test(arguments: ["<col><col>", "<colgroup><col><col>", "<colgroup> <col><col></colgroup>"])
+    func otherTagsEndAColumnGroup(columns: String) throws {
+        let document = HTMLParser.parse("<!doctype html><table>\(columns)<tr><td>a</td></tr></table>")
+        let table = try #require(document.descendants.first { $0.tag == "table" })
+        #expect(table.children.map(\.tag) == ["colgroup", "tbody"])
+        #expect(table.children[0].children.filter { $0.tag == "col" }.count == 2)
+        #expect(table.children[1].textContent == "a")
+    }
+
+    @Test(arguments: ["<col>", "<colgroup></colgroup>", "<tbody>", "<tr>", "<td>"])
+    func tablePartsEndACaption(part: String) throws {
+        let document = HTMLParser.parse("<!doctype html><table><caption><i>a\(part)</table>")
+        let table = try #require(document.descendants.first { $0.tag == "table" })
+        #expect(table.children.count == 2)
+        #expect(table.children[0].tag == "caption")
+        #expect(table.children[0].textContent == "a")
+    }
+
+    @Test func textEndsAColumnGroupAndMovesOutOfTheTable() throws {
+        let document = HTMLParser.parse("<!doctype html><table><colgroup><col>a<col></table>")
+        let body = try #require(document.descendants.first { $0.tag == "body" })
+        #expect(body.children.map(\.tag) == ["#text", "table"])
+        #expect(body.children[1].children.map(\.tag) == ["colgroup", "colgroup"])
     }
 
     @Test func srcdocDocumentsNeverUseQuirksMode() {
@@ -423,6 +461,18 @@ struct HTMLParserTests {
     #expect(style.sourceStart?.column == 8)
 }
 
+@Test func lineBreaksInInputBecomeLineFeeds() throws {
+    let markup = "<p title='a\r\nb\rc'>x\r\n\ry&#13;z</p><!--1\r2-->"
+    let parsed = HTMLParser.parse("<body>" + markup)
+    let fragment = HTMLParser.parseInert(markup, fragmentContext: Node(tag: "div"))
+    for root in [parsed, fragment] {
+        let p = try #require(root.descendants.first { $0.tag == "p" })
+        #expect(p["title"] == "a\nb\nc")
+        #expect(p.textContent == "x\n\ny\rz")
+        #expect(root.descendants.first { $0.tag == "#comment" }?.data == "1\n2")
+    }
+}
+
 @Test func decodesWindows1252AndLiteralAmpersands() throws {
     let doc = HTMLParser.parse(
         "<p data-q='a&copy=1&copy;=2'>x & y &#128; &#x99; &#0; &#xD800; &#999999999999999999999; &amp; z</p>"
@@ -437,4 +487,75 @@ struct HTMLParserTests {
     let bold = try #require(doc.descendants.first { $0.tag == "b" })
     #expect(bold.parent?.tag == "body")
     #expect(bold.textContent == "outside")
+}
+
+@Test func framesetAfterHeadAndSiblingFrames() throws {
+    let doc = HTMLParser.parse(
+        "<head><title>T</title></head><frameset cols='50%,50%'><frame src='a.html'><frame src='b.html'></frameset>"
+    )
+    let html = try #require(doc.firstElementChild)
+    #expect(html.children.filter(\.isElement).map(\.tag) == ["head", "frameset"])
+    #expect(doc.descendants.first { $0.tag == "body" } == nil)
+    let frameset = try #require(html.children.first { $0.tag == "frameset" })
+    #expect(frameset["cols"] == "50%,50%")
+    let frames = frameset.children.filter(\.isElement)
+    #expect(frames.map(\.tag) == ["frame", "frame"])
+    #expect(frames.compactMap { $0["src"] } == ["a.html", "b.html"])
+}
+
+@Test func framesetReplacesEmptyBodyOnlyWhenFramesetOk() throws {
+    let replaced = HTMLParser.parse("<body>   <!-- c --><frameset><frame src='a.html'></frameset>")
+    let replacedHTML = try #require(replaced.firstElementChild)
+    #expect(replacedHTML.children.filter(\.isElement).map(\.tag) == ["head", "frameset"])
+
+    let afterElement = HTMLParser.parse("<body><p>hi</p><frameset><frame src='a.html'></frameset>")
+    let afterElementHTML = try #require(afterElement.firstElementChild)
+    #expect(afterElementHTML.children.filter(\.isElement).map(\.tag) == ["head", "body"])
+    #expect(afterElement.descendants.first { $0.tag == "frameset" } == nil)
+
+    let afterText = HTMLParser.parse("<body>text<frameset><frame src='a.html'></frameset>")
+    let afterTextHTML = try #require(afterText.firstElementChild)
+    #expect(afterTextHTML.children.filter(\.isElement).map(\.tag) == ["head", "body"])
+    #expect(afterText.descendants.first { $0.tag == "frameset" } == nil)
+}
+
+@Test func nestedFramesetNoframesRawtextAndIgnoredTokens() throws {
+    let doc = HTMLParser.parse(
+        """
+        <frameset rows='*,*'>
+          <div>ignored</div>stray
+          <frameset cols='*,*'>
+            <frame src='a.html'>
+            <frame src='b.html'>
+          </frameset>
+          <noframes><p>fallback</p></noframes>
+          <frame src='c.html'>
+        </frameset>
+        <noframes><b>after</b></noframes>
+        <p>ignored-after</p>
+        """
+    )
+    let html = try #require(doc.firstElementChild)
+    #expect(html.children.filter(\.isElement).map(\.tag) == ["head", "frameset", "noframes"])
+    let outer = try #require(html.children.first { $0.tag == "frameset" })
+    #expect(outer.children.filter(\.isElement).map(\.tag) == ["frameset", "noframes", "frame"])
+    let inner = try #require(outer.children.first { $0.tag == "frameset" })
+    #expect(inner.children.filter(\.isElement).map(\.tag) == ["frame", "frame"])
+    let innerNoframes = try #require(outer.children.first { $0.tag == "noframes" })
+    #expect(innerNoframes.children.count == 1)
+    #expect(innerNoframes.children[0].tag == "#text")
+    #expect(innerNoframes.textContent == "<p>fallback</p>")
+    let afterNoframes = try #require(html.children.first { $0.tag == "noframes" })
+    #expect(afterNoframes.textContent == "<b>after</b>")
+    #expect(doc.descendants.first { $0.tag == "div" } == nil)
+    #expect(doc.descendants.first { $0.tag == "p" } == nil)
+    #expect(!outer.textContent.contains("stray"))
+}
+
+@Test func framesetFragmentParsesSiblingFrames() throws {
+    let fragment = HTMLParser.parseInert(
+        "<frame src='a.html'><frame src='b.html'>",
+        fragmentContext: Node(tag: "frameset")
+    )
+    #expect(fragment.children.filter(\.isElement).map(\.tag) == ["frame", "frame"])
 }

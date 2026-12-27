@@ -41,16 +41,16 @@ extension JSContext {
         }
 
         var matches = Set<JSString>()
-        func collect(_ names: some Sequence<JSString>) {
-            for name in names where name.text.utf8.starts(with: last.utf8) {
-                matches.insert(name)
-            }
+        func collect(_ name: JSString) {
+            if name.text.utf8.starts(with: last.utf8) { matches.insert(name) }
         }
-        if path.isEmpty { collect(interpreter.globalScope.bindings.keys) }
+        if path.isEmpty { interpreter.globalScope.bindings.keys.forEach(collect) }
         var cursor: JSObject? = target
         var seen = Set<ObjectIdentifier>()
-        while let object = cursor, object.proxy == nil, seen.insert(ObjectIdentifier(object)).inserted {
-            collect(object.storage.keys)
+        while let object = cursor, !object.isProxy, seen.insert(ObjectIdentifier(object)).inserted {
+            object.forEachStored { key, _ in
+                if case .string(let name) = key { collect(name) }
+            }
             if object.kind == .array, "length".hasPrefix(last) { matches.insert(JSString("length")) }
             cursor = object.prototype
         }
@@ -58,13 +58,13 @@ extension JSContext {
         func kind(of name: String) -> Completion.Kind {
             if path.isEmpty, let binding = interpreter.globalScope.bindings[name] {
                 guard binding.initialized, case .object(let value) = binding.value,
-                    value.proxy == nil, value.kind == .function
+                    !value.isProxy, value.kind == .function
                 else { return .binding }
                 return .function
             }
             switch target.storedSlot(name) {
             case .accessor, .host: return .accessor
-            case .data(.object(let value)) where value.proxy == nil && value.kind == .function:
+            case .data(.object(let value)) where !value.isProxy && value.kind == .function:
                 return path.isEmpty ? .function : .method
             default: return .property
             }
@@ -118,8 +118,8 @@ extension JSObject {
     fileprivate func storedSlot(_ name: String) -> JSProperty.Slot? {
         var cursor: JSObject? = self
         var seen = Set<ObjectIdentifier>()
-        while let object = cursor, object.proxy == nil, seen.insert(ObjectIdentifier(object)).inserted {
-            if let slot = object.storage[name]?.slot { return slot }
+        while let object = cursor, !object.isProxy, seen.insert(ObjectIdentifier(object)).inserted {
+            if let slot = object.storedProperty(.string(name))?.slot { return slot }
             cursor = object.prototype
         }
         return nil
@@ -128,14 +128,14 @@ extension JSObject {
     /// An attribute of a host exception, such as DOMException, which its prototype reads through a
     /// getter.
     private func hostString(_ name: String) -> String? {
-        guard let attribute = privateElements.first(where: { $0.key.name == name }),
-            case .data(.string(let text)) = attribute.value.slot
-        else { return nil }
+        guard case .string(let text)? = extra?.hostSlots.first(where: { $0.key.name == name })?.value else {
+            return nil
+        }
         return text.text
     }
 
     fileprivate var inspection: JSValue.Inspection {
-        if proxy != nil { return .proxy }
+        if isProxy { return .proxy }
         switch kind {
         case .function: return .function(dataString("name") ?? "")
         case .array: return .array(arrayLength)
@@ -146,11 +146,11 @@ extension JSObject {
             )
         case .ordinary:
             if let collection { return .object(collection.isSet ? "Set" : "Map") }
-            if weakCollection != nil { return .object(weakCollectionIsSet ? "WeakSet" : "WeakMap") }
+            if let weakCollection { return .object(weakCollection.isSet ? "WeakSet" : "WeakMap") }
             if weakRef != nil { return .object("WeakRef") }
             if finalizationRegistry != nil { return .object("FinalizationRegistry") }
-            if case .data(.object(let constructor)) = prototype?.storage["constructor"]?.slot,
-                constructor.proxy == nil, let name = constructor.dataString("name"), !name.isEmpty
+            if case .data(.object(let constructor)) = prototype?.storedProperty("constructor")?.slot,
+                !constructor.isProxy, let name = constructor.dataString("name"), !name.isEmpty
             {
                 return .object(name)
             }
@@ -172,10 +172,10 @@ extension JSObject {
 
     /// A nil value marks an accessor. Apply the caller's limit in property order.
     package func inspectProperties(limit: Int = .max) -> [(name: String, value: JSValue?)] {
-        guard proxy == nil else { return [] }
+        guard !isProxy else { return [] }
         let count = max(0, limit)
         var result: [(String, JSValue?)] = []
-        for (i, value) in elements.prefix(count).enumerated() {
+        for (i, value) in elements.buffer.prefix(count).enumerated() {
             result.append((String(i), value))
         }
         if kind == .string, case .string(let text) = primitive {
@@ -201,7 +201,15 @@ extension JSObject {
                 result.append((name, nil))
             }
         }
-        let fields = storage.entries.sorted {
+        var fields: [(key: JSString, value: JSProperty)] = []
+        var symbols: [(key: JSSymbol, value: JSProperty)] = []
+        forEachStored { key, property in
+            switch key {
+            case .string(let name): fields.append((name, property))
+            case .symbol(let symbol): symbols.append((symbol, property))
+            }
+        }
+        fields.sort {
             let lhs = Self.arrayIndex($0.key.text) ?? Int.max
             let rhs = Self.arrayIndex($1.key.text) ?? Int.max
             return (lhs, $0.value.sequence) < (rhs, $1.value.sequence)
@@ -224,7 +232,7 @@ extension JSObject {
             if result.count == count { return result }
         }
         if needsLength { result.append(("length", .number(Double(arrayLength)))) }
-        let symbols = symbolStorage.sorted { $0.value.sequence < $1.value.sequence }
+        symbols.sort { $0.value.sequence < $1.value.sequence }
         for (symbol, property) in symbols.prefix(count - result.count) {
             append("Symbol(\(symbol.label ?? ""))", property)
         }

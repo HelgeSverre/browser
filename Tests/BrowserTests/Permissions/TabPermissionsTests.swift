@@ -263,4 +263,59 @@ private final class Answers: Sendable {
         #expect(permissions.standing(of: .microphone, origin: site) == .ask)
         #expect(profile.permissions.value.entries.isEmpty)
     }
+
+    @Test func permissionObserversFireOnPromptPanelSettingsAndVisitEndWithoutClobberingOnChange()
+        async throws
+    {
+        let permissions = service()
+        let uiChanges = Mutex(0)
+        let observerChanges = Mutex(0)
+        permissions.onChange = { uiChanges.withLock { $0 += 1 } }
+        let token = permissions.addPermissionObserver { observerChanges.withLock { $0 += 1 } }
+
+        func resetCounts() {
+            uiChanges.withLock { $0 = 0 }
+            observerChanges.withLock { $0 = 0 }
+        }
+
+        // Prompt answer
+        _ = await ask(permissions, [.location])
+        resetCounts()
+        permissions.answer(try #require(permissions.pending.first), allow: true, remember: false)
+        #expect(observerChanges.withLock { $0 } >= 1)
+        #expect(uiChanges.withLock { $0 } >= 1)
+
+        // Site panel edit
+        resetCounts()
+        permissions.set(.block, for: .clipboardRead, origin: site)
+        #expect(observerChanges.withLock { $0 } >= 1)
+        #expect(uiChanges.withLock { $0 } >= 1)
+
+        // Settings / ledger edit
+        resetCounts()
+        profile.permissions.remember(.allow, for: .notifications, site: site)
+        #expect(observerChanges.withLock { $0 } >= 1)
+        #expect(uiChanges.withLock { $0 } >= 1)
+
+        // Visit-scoped camera capture ending
+        _ = await ask(permissions, [.camera])
+        permissions.answer(try #require(permissions.pending.first), allow: true, remember: false)
+        permissions.began(.camera, origin: site)
+        resetCounts()
+        permissions.ended(.camera, origin: site)
+        #expect(observerChanges.withLock { $0 } == 1)
+
+        // Withdraw
+        permissions.withdraw([.location], origin: site)
+        #expect(observerChanges.withLock { $0 } == 2)
+
+        // Leaving origin ends visit-scoped answers
+        permissions.committed(origin: other)
+        #expect(observerChanges.withLock { $0 } == 3)
+
+        // Detaching stops further observer calls
+        permissions.removePermissionObserver(token)
+        permissions.set(nil, for: .clipboardRead, origin: site)
+        #expect(observerChanges.withLock { $0 } == 3)
+    }
 }

@@ -173,9 +173,9 @@ struct JavaScriptTests {
         let result = try context.evaluate(
             """
             function run(n) {
-                if (n > 0) { for (let i = 0; i < 1; i++) { try { return run(n - 1); } finally {} } }
+                for (let i = 0; i < 1; i++) { try { return run(n + 1); } finally {} }
             }
-            try { run(500); } catch (error) { error.name; }
+            try { run(0); } catch (error) { error.name; }
             """
         )
         #expect(result.description == "RangeError")
@@ -693,6 +693,7 @@ struct JavaScriptTests {
     @Test("nested calls and expressions fit on a small worker stack")
     func nestedEvaluationOnSmallStack() throws {
         let nested = String(repeating: "id(", count: 18) + "1" + String(repeating: ")", count: 18)
+        // Calls between functions that run as bytecode take no room on the native stack.
         let source = """
             function id(value) { return value; }
             function add(n, value) { return n ? value + add(n - 1, value) : 0; }
@@ -708,10 +709,10 @@ struct JavaScriptTests {
             let values = [1];
             for (let i = 0; i < 9; ++i) values = [values, 1];
             let error;
-            try { add(1000, 1); } catch (e) { error = e.name; }
-            [error, add(16, \(nested)), total(values)].join();
+            try { add(-1, 1); } catch (e) { error = e.name; }
+            [error, add(1000, 1), add(16, \(nested)), total(values)].join();
             """
-        #expect(try evaluate(source, stackSize: 512 * 1024) == "RangeError,16,10")
+        #expect(try evaluate(source, stackSize: 512 * 1024) == "RangeError,1000,16,10")
     }
 
     @Test("calls and constructors have independent statement nesting")
@@ -736,20 +737,63 @@ struct JavaScriptTests {
         #expect(try evaluate(source, stackSize: 2 * 1024 * 1024) == "7,42")
     }
 
-    private func evaluate(_ source: String, stackSize: Int) throws -> String {
-        let result = Mutex<Result<String, Error>?>(nil)
-        let done = DispatchSemaphore(value: 0)
-        let thread = Thread {
-            defer { done.signal() }
-            let context = JSContext()
-            context.enableSourceTracking()
-            let evaluation = Result { try context.evaluate(source, sourceName: "nested.js").description }
-            result.withLock { $0 = evaluation }
+    @Test("the length of a chain of logical operators does not add to the nesting")
+    func longLogicalChains() throws {
+        let source = """
+            ['b || ', 'a && ', 'c ?? ', 'b || a && '].map(link => {
+                const chain = link.repeat(2000) + '7';
+                return new Function('a', 'b', 'c', `if (!(${chain})) return 0; return ${chain};`)(1, 0);
+            }).join();
+            """
+        #expect(try evaluate(source, stackSize: 2 * 1024 * 1024) == "7,7,7,7")
+    }
+
+    @Test("a function runs on a small stack whatever nesting the parser has accepted")
+    func nestedExpressionsOnSmallStack() throws {
+        func nest(_ open: String, _ inner: String, _ close: String) -> String {
+            String(repeating: open, count: 250) + inner + String(repeating: close, count: 250)
         }
-        thread.stackSize = stackSize
-        thread.start()
-        try #require(done.wait(timeout: .now() + 5) == .success)
-        return try result.withLock { try #require($0).get() }
+        let definitions = """
+            const id = value => value, x = 2;
+            var results = [
+                () => { let n = 0; for (let l = \(nest("[", "x", "]")); Array.isArray(l); l = l[0]) n++; return n; },
+                () => \(nest("id(", "x", ")")),
+                () => \(nest("1 + x * (", "1", ")")) > 2 ** 250,
+                () => \(nest("x ? (", "9", ") : 0")),
+            ];
+            """
+        let calls = "results.map(result => result()).join()"
+        #expect(try evaluate(definitions, calls, stackSizes: 16 << 20, 512 << 10) == "250,2,true,9")
+    }
+
+    private func evaluate(_ source: String, stackSize: Int) throws -> String {
+        try evaluate(source, stackSizes: stackSize)
+    }
+
+    /// Evaluates each source on a thread with a stack of its own size, one after the other in one context.
+    private func evaluate(_ sources: String..., stackSizes: Int...) throws -> String {
+        nonisolated(unsafe) var context: JSContext?
+        var last = ""
+        for (source, stackSize) in zip(sources, stackSizes) {
+            let result = Mutex<Result<String, Error>?>(nil)
+            let done = DispatchSemaphore(value: 0)
+            let thread = Thread {
+                defer { done.signal() }
+                if context == nil {
+                    context = JSContext()
+                    context?.enableSourceTracking()
+                }
+                let evaluation = Result {
+                    try context?.evaluate(source, sourceName: "nested.js").description ?? ""
+                }
+                result.withLock { $0 = evaluation }
+            }
+            thread.stackSize = stackSize
+            thread.start()
+            try #require(done.wait(timeout: .now() + 5) == .success)
+            last = try result.withLock { try #require($0).get() }
+        }
+        return last
     }
 
     @Test("ordinary scripts and jobs have no implicit host quotas")
@@ -802,6 +846,48 @@ struct JavaScriptTests {
             Issue.record("Expected the exception's own name and message")
             return
         }
+    }
+
+    @Test("scripts read the attributes of a host exception through the getters of its prototype only")
+    func hostExceptionAttributes() throws {
+        let context = JSContext()
+        context.installHostException("HostError", attributes: [("code", { .string($0.name) })]) { _, _ in
+            (JSHostException("LimitError", "too long"), [:])
+        }
+        let result = try context.evaluate(
+            """
+            const error = new HostError(), names = Reflect.ownKeys(error);
+            let foreign;
+            try { Object.create(error).code; } catch (failure) { foreign = failure.name; }
+            [error.code, names.includes('code'), foreign].join();
+            """
+        )
+        #expect(result.description == "LimitError,false,TypeError")
+    }
+
+    @Test("a value that the host keeps for an object lives as long as the object, also in a cycle")
+    func hostSlotLifetime() throws {
+        let context = JSContext()
+        let slot = JSHostSlot("partner")
+        let other = JSHostSlot("partner")
+        weak var kept: JSObject?
+        do {
+            guard case .object(let owner) = try context.evaluate("globalThis.owner = { name: 'owner' }"),
+                case .object(let value) = try context.evaluate("({ owner })")
+            else {
+                Issue.record("expected objects")
+                return
+            }
+            slot[owner] = .object(value)
+            kept = value
+            #expect(other[owner] == nil)
+        }
+        context.collectCycles()
+        #expect(kept != nil)
+        #expect(try context.evaluate("Reflect.ownKeys(owner).join()").description == "name")
+        _ = try context.evaluate("owner = null")
+        context.collectCycles()
+        #expect(kept == nil)
     }
 
     @Test("source and token budgets apply when requested")
@@ -895,6 +981,112 @@ struct JavaScriptTests {
             from: context.evaluate("function fail() { throw new TypeError('listener'); } fail")
         )
         #expect(throws: JSError.type("listener")) { try context.invoke(throwing) }
+    }
+
+    @Test("an object that outlives its context belongs to no other one")
+    func objectsOfInvalidatedContext() throws {
+        weak var released: JSRealm?
+        do {
+            var survivors: [JSObject] = []
+            do {
+                let context = JSContext()
+                released = context.interpreter.realm
+                let host = JSObject()
+                context.setGlobal("host", value: .object(host))
+                survivors.append(host)
+                for source in [
+                    "({ a: 1 })", "[1, 2]", "(function () {})", "new Proxy({}, {})", "Array.prototype",
+                ] {
+                    guard case .object(let object) = try context.evaluate(source) else {
+                        Issue.record("expected an object")
+                        return
+                    }
+                    survivors.append(object)
+                }
+                context.invalidate()
+            }
+            #expect(released != nil)
+            // Many realms, because one of them could get the memory that another has given back.
+            for _ in 0..<8 {
+                let context = JSContext()
+                for object in survivors {
+                    #expect(object.realm === released)
+                    #expect(throws: JSError.self) { try context.makeArray([.object(object)]) }
+                    // What the embedding application still changes does not change that.
+                    object["a"] = .number(1)
+                    #expect(object["a"]?.description == "1")
+                    object.removeOwn("a")
+                    #expect(object["a"] == nil)
+                    object["late"] = .object(JSObject())
+                    #expect(throws: JSError.self) { try context.makeArray([.object(object)]) }
+                    context.setGlobal("survivor", value: .object(object))
+                    #expect(try context.evaluate("typeof survivor.late").description == "object")
+                    object.removeOwn("late")
+                }
+                context.invalidate()
+            }
+        }
+        #expect(released == nil)
+    }
+
+    @Test("a host object gets the realm and the shapes of the context it is first given to")
+    func hostObjectsEnterRealm() throws {
+        let context = JSContext()
+        let realm = context.interpreter.realm
+        let empty = JSObject()
+        let function = JSNativeFunction(hostFunction: "missing", length: 1) { _ in .undefined }
+        let filled = JSObject()
+        filled["a"] = .number(1)
+        for object in [empty, function, filled] {
+            #expect(object.realm == nil)
+            #expect(object.shapeID == 0)
+            context.setGlobal("host", value: .object(object))
+            #expect(object.realm === realm)
+        }
+        #expect(empty.shape === realm.shapes.root(.ordinary))
+        #expect(function.shape === realm.shapes.functionRoot)
+        #expect(filled.shape.isDictionary)
+        context.setGlobal("empty", value: .object(empty))
+        context.setGlobal("filled", value: .object(filled))
+        #expect(
+            try context.evaluate("empty.b = 2; filled.b = 3; [empty.b, filled.a, filled.b].join()")
+                .description
+                == "2,1,3"
+        )
+        #expect(empty.shape.realm === realm)
+    }
+
+    @Test(
+        "an array keeps its length and elements in step when both of its ends change",
+        arguments: [
+            ("q.shift(); q.push(6); return q", "2,3,4,5,6|5"),
+            ("q.shift(); q.shift(); q.pop(); return q", "3,4|2"),
+            ("q.shift(); q.length = 6; return q", "2,3,4,5,,|6"),
+            ("q.shift(); q.length = 6; q.push(7); return q", "2,3,4,5,,,7|7"),
+            ("q.shift(); q.length = 6; q[4] = 6; q[5] = 7; q.push(8); return q", "2,3,4,5,6,7,8|7"),
+            ("q.shift(); q.length = 2; q.push(9); return q", "2,3,9|3"),
+            ("q.shift(); q.length = 0; q.push(1); return q", "1|1"),
+            ("q.shift(); delete q[3]; return q", "2,3,4,|4"),
+            ("q.shift(); delete q[1]; q.shift(); return q", ",4,5|3"),
+            ("q.shift(); q[6] = 1; q.shift(); return q", "3,4,5,,,1|6"),
+            ("q.shift(); q.unshift(8, 9); return q", "8,9,2,3,4,5|6"),
+            ("q.shift(); q.shift(); q.splice(1, 1, 6, 7); return q", "3,6,7,5|4"),
+            ("q.shift(); q.splice(0, 3); q.shift(); q.push(1); return q", "1|1"),
+            ("q.shift(); q.reverse(); q.fill(0, 3); return q", "5,4,3,0|4"),
+            ("while (q.shift()); q[0] = 1; return q", "1|1"),
+            ("while (q.shift()); q.length = 2; q[0] = 1; return q", "1,|2"),
+            ("const h = [1, , 3]; h[1] = 2; h.push(4); h.shift(); return h", "2,3,4|3"),
+            ("const h = Array(3); h.fill(1); h.shift(); h.push(2); return h", "1,1,2|3"),
+            (
+                "for (let i = 6; i < 5000; i++) { q.push(i); q.shift() } return q",
+                "4995,4996,4997,4998,4999|5"
+            ),
+        ]
+    )
+    func arrayEnds(body: String, expected: String) throws {
+        let source =
+            "(() => { const q = [1, 2, 3, 4, 5]; const r = (() => { \(body) })(); return r + '|' + r.length })()"
+        #expect(try JSContext().evaluate(source).description == expected)
     }
 
     @Test("callbacks stay within their realm and invalidate with the context")
@@ -1326,9 +1518,22 @@ struct JavaScriptTests {
         arguments: [
             "const node = {}; node.self = node; return node",
             "const list = [1, 2]; list.push({ list }); return list",
+            "const list = [1, 2]; list[0] = list; return list",
+            "const owner = {}; Object.defineProperty(owner, 'set', { set() { return owner } }); return owner",
+            "const owner = {}; owner[Symbol()] = owner; return owner",
+            "const read = () => 1; read.self = read; return read",
+            "class Node { static self = this } return Node",
+            "const base = {}; base.instance = Object.create(base); return base",
+            "const base = {}; base.instance = Object.create(base); return base.instance",
+            "const key = {}, map = new WeakMap(); map.set(key, [key, map]); map.key = key; return key",
+            "const owner = { method() { return super.toString() } }; return owner",
+            "const owner = {}; (function (value) { owner.arguments = arguments; return () => value })(owner); return owner",
             "function counter() { return counter.calls++ } counter.calls = 0; return counter",
             "class Pair { #twin = this; index = new Map([[this, new Set([this])]]) } return new Pair",
             "const key = {}; key.cache = new WeakMap([[key, key]]); return key",
+            "const owner = {}; owner.map = new Map(new Map([[1, owner]])); return owner",
+            "const owner = {}; owner.map = new Map([[1, 2]]); owner.map.set(1, owner); return owner",
+            "const owner = {}; owner.set = new Set().union(new Set([owner])); return owner",
             "const target = {}; target.proxy = new Proxy(target, {}); return target",
             "const owner = {}; owner.values = [owner].values(); return owner",
             "const bytes = new Uint8Array(4); bytes.buffer.view = bytes; return bytes",
@@ -1344,6 +1549,7 @@ struct JavaScriptTests {
             "const owner = {}; owner.get = (function () { return owner }).bind(owner); return owner",
             "const owner = {}; (function () { owner.arguments = arguments })(owner); return owner",
             "const owner = {}; owner.get = (function () {}).bind(null, 1, owner); return owner",
+            "const owner = () => 1; owner.bound = owner.bind(); return owner",
             "const owner = {}; owner.pair = Proxy.revocable(owner, {}); return owner",
             "const owner = {}; new Promise(resolve => { owner.resolve = resolve }).owner = owner; return owner",
             "const owner = {}; owner.source = new Promise(() => {}); owner.source.finally(() => owner); return owner",
@@ -1352,6 +1558,8 @@ struct JavaScriptTests {
             "globalThis.registry ??= new WeakMap(); const key = {}; registry.set(key, { key }); return key",
             "globalThis.registry ??= new WeakMap(); const key = {}; const next = { key }; registry.set(key, { next }); registry.set(next, key); return key",
             "const node = {}; node.self = node; node.ref = new WeakRef(node); return node",
+            "const owner = {}; Object.defineProperty(owner, 'pair', { get() { return owner }, set() { owner.x = 1 } }); return owner",
+            "const owner = { a: 1 }; owner.self = owner; delete owner.a; return owner",
             "const reg = new FinalizationRegistry(() => reg); const target = {}; reg.register(target, { reg }, target); return reg",
             "globalThis.finalizers ??= new FinalizationRegistry(Function()); const target = {}; target.self = target; finalizers.register(target, 'held', target); return target",
         ]
@@ -1377,10 +1585,17 @@ struct JavaScriptTests {
         arguments: [
             "{ next: chain }",
             "[chain]",
+            "(link => (delete link.a, link))({ a: 1, next: chain })",
+            "(inner => ({ get next() { return inner; } }))(chain)",
             "Object.create(chain)",
             "new Map([[0, chain]])",
             "Promise.resolve(chain)",
             "(function (inner) { return function () { return inner; }; })(chain)",
+            "(() => 1).bind(null, chain)",
+            "Object.assign(() => 1, { next: chain })",
+            "Object.assign(Object.create(chain), { last: i })",
+            "new Proxy({}, { next: chain })",
+            "(inner => ({ __proto__: inner, method() { return super.value; } }))(chain)",
         ]
     )
     func releasingLongChainsStaysShallow(link: String) throws {
@@ -1389,6 +1604,102 @@ struct JavaScriptTests {
         try context.evaluate("var chain = null; for (let i = 0; i < 50000; i++) chain = \(link);")
         try context.evaluate("chain = null;")
         #expect(try context.evaluate("[1, 2, 3].map(value => value * 2).join()").description == "2,4,6")
+    }
+
+    @Test(
+        "a cycle pass during a call of a bound function leaves its receiver and arguments intact",
+        arguments: [
+            "bound(collect(), 'end')",
+            "bound.call(collect(), 'middle', 'end')",
+            "bound.apply(null, [collect(), 'end'])",
+            "Reflect.apply(bound, null, [collect(), 'end'])",
+            "bound(...[collect(), 'end'])",
+            "bound((bound = null, collect()), 'end')",
+            "bound.bind(null, 'middle')(collect())",
+        ]
+    )
+    func cyclePassDuringBoundCall(call: String) throws {
+        let context = JSContext()
+        let collect = JSNativeFunction(hostFunction: "collect", length: 0) { [unowned context] _ in
+            let interpreter = context.interpreter
+            interpreter.realm.collectCycles(in: interpreter, cache: nil)
+            return .string("middle")
+        }
+        context.setGlobal("collect", value: .object(collect))
+        let result = try context.evaluate(
+            """
+            (() => {
+                const make = (label) => { const made = { label }; made.self = made; return made; };
+                const target = function (first, middle) { return this.self.label + first.self.label + middle; };
+                let bound = target.bind(make('this'), make('first'));
+                return \(call);
+            })()
+            """
+        )
+        #expect(result.description == "thisfirstmiddle")
+    }
+
+    @Test("a bound function constructs what the end of its chain constructs")
+    func constructingBoundChains() throws {
+        let context = JSContext()
+        try context.evaluate(
+            """
+            function bindOften(target, links) {
+                for (let link = 0; link < links; link++) {
+                    target = target.bind(null);
+                    Object.defineProperty(target, 'name', { value: '' });
+                }
+                return target;
+            }
+            function attempt(action) { try { return action(); } catch (error) { return error.name; } }
+            function Pair(...values) { this.text = values.join(); this.target = new.target; }
+            """
+        )
+        let short = try context.evaluate(
+            """
+            const Bound = bindOften(Pair.bind(null, 1), 3).bind(null, 2), pair = new Bound(3);
+            [
+                pair.text, pair.target === Pair, pair instanceof Bound, Reflect.construct(Bound, [], Map).target === Map,
+                ...[() => 1, { method() {} }.method, async function () {}, Math.max].map((target) =>
+                    attempt(() => new (bindOften(target, 3))())),
+            ].join()
+            """
+        )
+        #expect(short.description == "1,2,3,true,true,true" + String(repeating: ",TypeError", count: 4))
+        // Far past what a thread stack holds when each link nests a native call.
+        let long = try context.evaluate(
+            """
+            const Long = bindOften(Pair, 50000);
+            [
+                typeof Reflect.construct(Pair, [], Long),
+                ['object', 'RangeError'].includes(attempt(() => typeof new Long())),
+                attempt(() => Reflect.construct(Pair, [], bindOften(() => 1, 50000))),
+            ].join()
+            """
+        )
+        #expect(long.description == "object,true,TypeError")
+    }
+
+    @Test("values of an invalidated context lose their properties and stay the kind of object they were")
+    func valuesOfInvalidatedContext() throws {
+        let closed = JSContext()
+        let values = try closed.evaluate(
+            "[[1, 2, , 4], [], /b+/gi, new Date(5), new RangeError('out')].map(value => (value.own = {}, value))"
+        )
+        let kept = try (0..<5).map { try closed.property(String($0), of: values) }
+        closed.invalidate()
+        let context = JSContext()
+        for (index, value) in kept.enumerated() { context.setGlobal("value\(index)", value: value) }
+        let result = try context.evaluate(
+            """
+            [
+                value0.length, 0 in value0, value1.length, RegExp.prototype.exec.call(value2, 'aBb')[0],
+                Date.prototype.getTime.call(value3), Error.isError(value4),
+                [value0, value1, value2, value3, value4].some(value => 'own' in value),
+            ].join()
+            """
+        )
+        #expect(result.description == "4,false,0,Bb,5,true,false")
     }
 
     @Test("live property callbacks release every link when their owning object goes away")
@@ -1468,6 +1779,7 @@ struct JavaScriptTests {
             "try { throw local } finally { await never }",
             "try { throw local } catch (error) { await error.never }",
             "await (async item => { await item.never })(local)",
+            "const own = local, block = new Promise(() => {}); await block; own",
         ]
     )
     func cyclePassFreesSuspendedAsyncBody(statement: String) throws {
@@ -1492,6 +1804,118 @@ struct JavaScriptTests {
         #expect(cyclic != nil)
         context.collectCycles()
         #expect(cyclic == nil)
+    }
+
+    @Test(
+        "a cycle pass frees a stopped generator with everything that it holds",
+        arguments: [
+            "yield", "local + (yield)", "local.call(local, yield)", "[local, yield]", "yield* [local, local]",
+            "yield* (function* () { const inner = local; yield; return inner; })()",
+            "for (const item of [local, local]) yield item", "try { throw local } finally { yield }",
+            "try { throw local } catch (error) { let own = () => error; yield own }",
+            "try { null.x } finally { local.pending = local; yield }", "class A { static [yield] = local }",
+        ]
+    )
+    func cyclePassFreesStoppedGenerator(statement: String) throws {
+        let context = JSContext()
+        for steps in ["", "local.generator.next();"] {
+            weak var cyclic: JSObject?
+            do {
+                let result = try context.evaluate(
+                    """
+                    (() => {
+                        const local = {};
+                        local.generator = (function* (parameter) { \(statement) })(local);
+                        \(steps)
+                        return local;
+                    })()
+                    """
+                )
+                guard case .object(let object) = result else {
+                    Issue.record("expected an object")
+                    return
+                }
+                cyclic = object
+            }
+            #expect(cyclic != nil)
+            context.collectCycles()
+            #expect(cyclic == nil)
+        }
+    }
+
+    @Test(
+        "a cycle pass frees a stopped async generator with its body and its requests",
+        arguments: [
+            "yield; await never",
+            "yield; yield* { [Symbol.asyncIterator]() { return this }, next: () => never }",
+            "yield; yield* [local, never]", "yield; for await (const item of [never, local]);",
+            "yield; await using held = { value: local, [Symbol.asyncDispose]: () => never };",
+            "yield; yield; yield", "try { yield; throw local } finally { await never }",
+            "yield; return never",
+        ]
+    )
+    func cyclePassFreesStoppedAsyncGenerator(statement: String) throws {
+        let context = JSContext()
+        weak var cyclic: JSObject?
+        do {
+            let result = try context.evaluate(
+                """
+                (() => {
+                    const never = new Promise(() => {}), local = { never };
+                    local.generator = (async function* (parameter) { \(statement) })(local);
+                    local.first = local.generator.next();
+                    local.second = local.generator.next({ local });
+                    local.third = local.generator.return({ local });
+                    return local;
+                })()
+                """
+            )
+            guard case .object(let object) = result else {
+                Issue.record("expected an object")
+                return
+            }
+            cyclic = object
+        }
+        try context.performMicrotaskCheckpoint()
+        #expect(cyclic != nil)
+        context.collectCycles()
+        #expect(cyclic == nil)
+    }
+
+    @Test("a cycle pass leaves what running and stopped generators hold")
+    func cyclePassKeepsNestedGenerators() throws {
+        let context = JSContext()
+        let collect = context.interpreter.makeBuiltin("collect", 0) { interpreter, _, _, _ in
+            _ = interpreter.realm.collectCycles(in: interpreter, cache: nil)
+            return .undefined
+        }
+        context.setGlobal("collect", value: .object(collect))
+        let result = try context.evaluate(
+            """
+            (() => {
+                const log = [];
+                function* inner(tag) {
+                    const own = { tag };
+                    own.self = own;
+                    try {
+                        collect();
+                        for (const item of [{ n: 1 }, { n: 2 }]) { collect(); yield own.self.tag + item.n; collect(); }
+                    } finally { collect(); log.push(own.self.tag); }
+                }
+                function* outer() {
+                    const kept = [{ tag: 'k' }];
+                    kept.push(kept);
+                    yield* inner('a');
+                    collect();
+                    for (const item of inner('b')) { collect(); yield item + kept[1][0].tag; }
+                }
+                const stream = outer();
+                for (const item of stream) { collect(); log.push(item); if (item === 'b1k') break; }
+                return log.join();
+            })()
+            """
+        )
+        #expect(result.description == "a1,a2,a,b1k,b")
     }
 
     @Test("a pending key keeps its source only until destructuring completes")
@@ -1561,6 +1985,38 @@ struct JavaScriptTests {
         #expect(
             try context.evaluate("log.join('|')").description
                 == "local,first,held gate 0|0 gate 1|local,second,held gate 2|0 gate 3|last gate 4|returned"
+        )
+    }
+
+    @Test("a stopped async generator keeps its queue of requests over each cycle pass")
+    func cyclePassKeepsAsyncGenerator() throws {
+        let context = JSContext()
+        let gates = try (0..<3).map { _ in try context.makePromise() }
+        context.setGlobal("gates", value: try context.makeArray(gates.map(\.value)))
+        try context.evaluate(
+            """
+            var log = [];
+            (() => {
+                const note = async request => { const { value, done } = await request; log.push(value.label + done); };
+                const stream = (async function* () {
+                    const local = { label: 'local' };
+                    try { yield await gates[0]; } finally { log.push((await gates[1]).label); yield local; }
+                })();
+                note(stream.next({}));
+                note(stream.return({ label: 'returned' }));
+                note(stream.next({}));
+                note(stream.return({ then: resolve => gates[2].then(resolve) }));
+            })();
+            """
+        )
+        for (index, gate) in gates.enumerated() {
+            context.collectCycles()
+            try context.resolve(gate, with: context.evaluate("({ label: 'gate \(index)' })"))
+            try context.performMicrotaskCheckpoint()
+        }
+        #expect(
+            try context.evaluate("log.join()").description
+                == "gate 0false,gate 1,localfalse,returnedtrue,gate 2true"
         )
     }
 
@@ -1696,6 +2152,159 @@ struct JavaScriptTests {
         #expect(try context.evaluate("log.join()").description == "job,reaction,settled,host promise")
     }
 
+    /// Keeps objects for a host, and the contexts that scripts refer to through a `Hold`.
+    private final class HostCache: JSHostObjectCache {
+        final class Hold: JSReferenceHolder {
+            func visitReferences(_ graph: inout JSReferenceGraph) {}
+        }
+
+        var objects: [JSObject] = []
+        var held: [JSHeldRealm] = []
+
+        func visitCachedObjects(_ graph: inout JSReferenceGraph) {
+            for object in objects { graph.visitCached(object) }
+        }
+        func removeCachedObject(_ object: JSObject) { objects.removeAll { $0 === object } }
+        func heldRealms() -> [JSHeldRealm] { held }
+    }
+
+    @Test("a host cache keeps an object without references only while scripts can reach it")
+    func cyclePassEvictsPlainCachedObjects() throws {
+        let context = JSContext()
+        let cache = HostCache()
+        context.hostObjectCache = cache
+        weak var cached: JSObject?
+        try autoreleasepool {
+            guard case .object(let object) = try context.evaluate("var plain = { a: 1 }; plain") else {
+                Issue.record("expected an object")
+                return
+            }
+            cached = object
+            cache.objects = [object]
+        }
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(cached != nil && cache.objects.count == 1)
+        try context.evaluate("plain = Object.create(plain); plain.b = 2")
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(cached != nil && cache.objects.count == 1)
+        #expect(try context.evaluate("plain.a + plain.b").description == "3")
+        try context.evaluate("plain = null")
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(cached == nil && cache.objects.isEmpty)
+    }
+
+    @Test("what the host holds in another realm is a root only while a script can reach that realm")
+    func cyclePassDependsOnHold() throws {
+        let context = JSContext()
+        let other = JSContext()
+        let caches = (HostCache(), HostCache())
+        context.hostObjectCache = caches.0
+        other.hostObjectCache = caches.1
+        var closed = false
+        weak var kept: JSObject?
+        try autoreleasepool {
+            let hold = HostCache.Hold()
+            let view = context.makeHostObject(prototype: context.interpreter.objectPrototype)
+            view.hostState = hold
+            view["self"] = .object(view)
+            context.setGlobal("view", value: .object(view))
+            caches.0.held = [JSHeldRealm(context: other, hold: hold) { closed = true }]
+            guard case .object(let base) = try context.evaluate("(() => { const o = {}; return o.o = o })()"),
+                case .object(let plain) = try other.evaluate("({ a: 1 })")
+            else {
+                Issue.record("expected objects")
+                return
+            }
+            // The object of the other realm holds nothing but its prototype.
+            plain.prototype = base
+            caches.1.objects = [plain]
+            kept = base
+        }
+        // Another reference of the host, besides the one that the cache reports.
+        let plain = try #require(caches.1.objects.first)
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(!closed)
+        #expect(kept?["o"] != nil)
+        try context.evaluate("view = null")
+        autoreleasepool { _ = context.collectCycles() }
+        #expect(closed)
+        #expect(kept?["o"] == nil)
+        // The host closes the realm, which stays whole until then.
+        #expect(plain["a"]?.description == "1")
+        #expect(caches.1.objects.count == 1)
+    }
+
+    /// What the host does when script lets go of one of its objects.
+    enum ReleaseAction: CaseIterable { case collect, invalidate, evaluate }
+
+    @Test(
+        "the host can enter or close a context while script values are released",
+        arguments: ReleaseAction.allCases,
+        [
+            // The host object is the last reference that a turn, a cycle or the context lets go of.
+            "make(10); host(); make(10)",
+            "make(10); const value = { host: host() }; value.self = value",
+            "make(10); kept.host = host()",
+        ]
+    )
+    func releaseEntersContext(action: ReleaseAction, body: String) throws {
+        final class Owner {
+            let release: () -> Void
+            init(_ release: @escaping () -> Void) { self.release = release }
+            deinit { release() }
+        }
+        weak var realm: JSRealm?
+        weak var survivor: JSObject?
+        var releases = 0
+        try autoreleasepool {
+            let context = JSContext()
+            realm = context.interpreter.realm
+            context.setHostFunction("host") { [unowned context] _ in
+                let object = JSObject()
+                object.hostState = Owner {
+                    releases += 1
+                    switch action {
+                    case .collect: context.collectCycles()
+                    case .invalidate: context.invalidate()
+                    case .evaluate: _ = try? context.evaluate("make(200)")
+                    }
+                }
+                return .object(object)
+            }
+            guard
+                case .object(let kept) = try context.evaluate(
+                    """
+                    var kept = { count: 0 };
+                    kept.self = kept;
+                    function make(count) {
+                        for (let i = 0; i < count; i++) {
+                            const value = { child: { i } };
+                            value.child.parent = value;
+                            kept[kept.count++] = value;
+                        }
+                    }
+                    kept
+                    """
+                )
+            else {
+                Issue.record("expected an object")
+                return
+            }
+            survivor = kept
+            try context.evaluate("(() => { \(body) })()")
+            context.collectCycles()
+            if action != .invalidate {
+                let intact = "Array.from(kept, (value, i) => value.child.parent === value).every(Boolean)"
+                try context.evaluate("kept.length = kept.count")
+                #expect(try context.evaluate(intact).description == "true")
+            }
+            context.invalidate()
+        }
+        #expect(releases == 1)
+        #expect(realm == nil)
+        #expect(survivor == nil)
+    }
+
     @Test("a long-lived context frees cycles by itself as allocations accumulate")
     func cyclesAreFreedWithoutHostRequest() throws {
         let context = JSContext()
@@ -1732,6 +2341,7 @@ struct JavaScriptTests {
             """
             function make(value) {
                 const read = () => value;
+                read.self = read;
                 return read;
             }
             function work() {
@@ -2236,7 +2846,7 @@ struct JavaScriptTests {
     func lazyBuiltinFunctionProperties() throws {
         let context = JSContext()
         let fresh = context.makeHostFunction("sample", length: 2) { _ in .undefined }
-        #expect(fresh.storage.isEmpty)
+        #expect(fresh.storedProperty("length") == nil && fresh.storedProperty("name") == nil)
         context.setGlobal("sample", value: .object(fresh))
         #expect(
             try context.evaluate(
@@ -2294,11 +2904,11 @@ struct JavaScriptTests {
         let secondProto = install(in: secondContext, tag: "b")
 
         // Untouched lazy accessors do not populate prototype storage.
-        #expect(firstProto.storage["alpha"] == nil)
-        #expect(firstProto.storage["beta"] == nil)
+        #expect(firstProto.storedProperty("alpha") == nil)
+        #expect(firstProto.storedProperty("beta") == nil)
         let probe = firstContext.makeHostObject(prototype: firstProto)
         #expect(probe.inheritsStoredProperty("alpha"))
-        #expect(firstProto.storage["alpha"] == nil)
+        #expect(firstProto.storedProperty("alpha") == nil)
 
         #expect(
             try firstContext.evaluate(
@@ -2344,6 +2954,22 @@ struct JavaScriptTests {
         }
         _ = firstContext.collectCycles()
         _ = secondContext.collectCycles()
+    }
+
+    @Test("the target of a WeakRef lives until the microtasks of its turn have run")
+    func weakRefTargetsOutliveMicrotasks() throws {
+        let context = JSContext()
+        try context.evaluate(
+            """
+            var log = [], refs = [new WeakRef({ x: 1 }), new WeakRef([]), new WeakRef(() => 1)];
+            const look = () => { log.push(refs.every(ref => ref.deref() !== undefined)); };
+            Promise.resolve().then(look).then(() => {}).then(look);
+            """
+        )
+        try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("log.join()").description == "true,true")
+        context.collectCycles()
+        #expect(try context.evaluate("refs.some(ref => ref.deref())").description == "false")
     }
 
     @Test(
@@ -2733,127 +3359,413 @@ struct JavaScriptTests {
         #expect(JSString("a\u{0}") != JSString("a"))
     }
 
-    @Test("FastStringMap preserves COW isolation and tracks structureVersion across mutations")
-    func fastStringMapCOWAndStructureVersion() {
-        var map = FastStringMap<JSString, JSProperty>()
-        let keyA = "alpha".packedASCII!
-        let keyB = "beta".packedASCII!
-        let keyC = "gamma".packedASCII!
-
-        let v0 = map.structureVersion
-        map.setPacked(keyA, JSProperty(slot: .data(.number(1))))
-        let v1 = map.structureVersion
-        #expect(v1 > v0)
-
-        map.setPacked(keyB, JSProperty(slot: .data(.number(2))))
-        let v2 = map.structureVersion
-        #expect(v2 > v1)
-
-        // In-place data update does not bump structureVersion.
-        let updatedA = map.setPackedDataValue(keyA, .number(10))
-        #expect(updatedA)
-        #expect(map.structureVersion == v2)
-        #expect(map.packedDataValue(keyA)?.description == "10")
-
-        // COW snapshot stays isolated across in-place and structural updates.
-        let snapshot = map
-        let updatedSharedA = map.setPackedDataValue(keyA, .number(99))
-        #expect(updatedSharedA)
-        #expect(map.packedDataValue(keyA)?.description == "99")
-        #expect(snapshot.packedDataValue(keyA)?.description == "10")
-
-        map.setPacked(keyC, JSProperty(slot: .data(.number(3))))
-        #expect(map.structureVersion > v2)
-        #expect(snapshot.lookupPacked(keyC) == nil)
-
-        // Slot-index reads/writes reject deleted, non-writable, and accessor entries.
-        let slotA = map.slotIndex(for: keyA)!
-        #expect(map.readDataValue(atSlot: slotA)?.description == "99")
-        let wroteSlotA = map.writeDataValue(atSlot: slotA, .number(42))
-        #expect(wroteSlotA)
-        #expect(map.readDataValue(atSlot: slotA)?.description == "42")
-
-        map.setPacked(keyB, JSProperty(slot: .data(.number(7)), writable: false))
-        let slotB = map.slotIndex(for: keyB)!
-        #expect(map.readDataValue(atSlot: slotB)?.description == "7")
-        let wroteReadOnlyB = map.writeDataValue(atSlot: slotB, .number(8))
-        #expect(!wroteReadOnlyB)
-        #expect(map.readDataValue(atSlot: slotB)?.description == "7")
-
-        map.setPacked(keyB, JSProperty(slot: .accessor(getter: nil, setter: nil)))
-        #expect(map.readDataValue(atSlot: slotB) == nil)
-        let wroteAccessorB = map.writeDataValue(atSlot: slotB, .number(8))
-        #expect(!wroteAccessorB)
-
-        let beforeDelete = map.structureVersion
-        map.setPacked(keyA, nil)
-        #expect(map.structureVersion > beforeDelete)
-        #expect(map.readDataValue(atSlot: slotA) == nil)
-        let wroteDeletedA = map.writeDataValue(atSlot: slotA, .number(1))
-        #expect(!wroteDeletedA)
+    @Test("copies of a string-keyed map change independently")
+    func fastStringMapCopies() {
+        let long = JSString("a name of more than sixteen bytes")
+        var map: FastStringMap<JSString, Int> = ["alpha": 1, "beta": 2, long: 3]
+        let copy = map
+        map["alpha"] = 10
+        map["beta"] = nil
+        map[long] = 30
+        map["gamma"] = 4
+        #expect([map["alpha"], map["beta"], map[long], map["gamma"]] == [10, nil, 30, 4])
+        #expect([copy["alpha"], copy["beta"], copy[long], copy["gamma"]] == [1, 2, 3, nil])
     }
 
-    @Test("JSObject shapeID, supportsPackedLookup, and slot helpers track state accurately")
-    func objectShapeAndSlotHelpers() throws {
+    @Test("scopes that start with the same names change independently", arguments: [2, 40])
+    func scopesShareNames(count: Int) {
+        let names = (0..<count).map { "n\($0)" } + ["aNameOfMoreThanSixteenBytes"]
+        let first = JSScope(parent: nil)
+        for (index, name) in names.enumerated() { first.declare(name, .number(Double(index))) }
+        let second = JSScope(parent: nil)
+        second.copyBindings(of: first)
+        func numbers(_ scope: JSScope) -> [Double?] {
+            (names + ["added"]).map { name in
+                guard case .number(let number)? = scope.binding(named: name)?.value else { return nil }
+                return number
+            }
+        }
+        let initial = names.indices.map { Double($0) as Double? } + [nil]
+        #expect(numbers(second) == initial)
+
+        // Names that come and go take the place of each other.
+        for _ in 0..<200 {
+            second.setBinding(named: "n1", nil)
+            second.declare("added", .number(-1))
+            #expect(second.binding(named: "n1") == nil)
+            second.setBinding(named: "added", nil)
+            second.declare("n1", .number(-2))
+        }
+        second.setBinding(named: names[count], nil)
+        second.declare("added", .number(-3))
+        first.declare("n0", .number(-4))
+        #expect(numbers(second) == [0, -2] + initial[2..<count] + [nil, -3])
+        #expect(numbers(first) == [-4] + initial[1...])
+        #expect(Set(second.bindings.keys.map(\.text)) == Set(names.dropLast() + ["added"]))
+    }
+
+    @Test("a cache can identify where an object has a property unless something else can supply it")
+    func objectShapeIdentity() throws {
         let context = JSContext()
-        let object = JSObject()
-        let keyX = "x".packedASCII!
-        let keyY = "y".packedASCII!
-
-        #expect(object.supportsPackedLookup)
-        let s0 = object.shapeID
-
-        object.defineOwn("x", JSProperty(slot: .data(.number(1))))
-        let s1 = object.shapeID
-        #expect(s1 > s0)
-
-        // In-place writable data overwrite preserves shapeID.
-        #expect(object.setPackedDataValue(keyX, .number(2)))
-        #expect(object.shapeID == s1)
-        #expect(object.packedDataValue(keyX)?.description == "2")
-
-        let slotX = try #require(object.slotIndex(for: keyX))
-        #expect(object.readPlainData(atSlot: slotX)?.description == "2")
-        #expect(object.writePlainData(atSlot: slotX, .number(5)))
-        #expect(object.shapeID == s1)
-        #expect(object.readPlainData(atSlot: slotX)?.description == "5")
-
-        // Adding a property bumps shapeID.
-        object.defineOwn("y", JSProperty(slot: .data(.number(10))))
-        let s2 = object.shapeID
-        #expect(s2 > s1)
-
-        // Reconfiguring to non-writable bumps shapeID and blocks writes.
-        object.defineOwn("y", JSProperty(slot: .data(.number(10)), writable: false))
-        let s3 = object.shapeID
-        #expect(s3 > s2)
-        #expect(!object.setPackedDataValue(keyY, .number(20)))
-        if let slotY = object.slotIndex(for: keyY) {
-            #expect(object.readPlainData(atSlot: slotY)?.description == "10")
-            #expect(!object.writePlainData(atSlot: slotY, .number(20)))
+        func object(_ source: String) throws -> JSObject {
+            guard case .object(let object) = try context.evaluate(source) else {
+                throw JSError.type("expected an object")
+            }
+            return object
         }
+        let first = try object("({ x: 1, y: 2 })")
+        let second = try object("({ x: 3, y: 4 })")
+        #expect(first.shapeID != 0 && first.shapeID == second.shapeID)
+        #expect(first.observedShapeID(absence: true) == first.shapeID)
 
-        // Host properties disable packed lookup and bump shapeID.
-        object.defineLiveProperties(keys: { ["dyn"] }, value: { $0 == "dyn" ? .number(7) : nil })
-        #expect(!object.supportsPackedLookup)
-        #expect(object.shapeID > s3)
-        #expect(object.packedDataValue(keyX) == nil)
-        #expect(!object.setPackedDataValue(keyX, .number(9)))
-        #expect(object.slotIndex(for: keyX) == nil)
-        #expect(object.readPlainData(atSlot: slotX) == nil)
-        #expect(!object.writePlainData(atSlot: slotX, .number(9)))
+        // Only a change of the keys or the attributes gives an object another identity.
+        let shared = first.shapeID
+        #expect(first.fastSetOwnData(JSIdentifier("x"), .number(5)))
+        #expect(first.shapeID == shared)
+        first.defineOwn("z", JSProperty(slot: .data(.null)))
+        #expect(first.shapeID != shared && first.shapeID != 0)
+        first.removeOwn("z")
+        #expect(first.shapeID == shared)
+        first.defineOwn("x", JSProperty(slot: .data(.number(5)), writable: false))
+        #expect(first.shapeID != shared && !first.fastSetOwnData(JSIdentifier("x"), .number(6)))
+        #expect(first.storedData(packed: "x".packedASCII!)?.description == "5")
 
-        // Non-ordinary objects report supportsPackedLookup == false.
-        guard case .object(let typed) = try context.evaluate("new Float32Array(4)") else {
-            Issue.record("expected Float32Array")
+        // An object with its own shape follows the identity which that shape gains and loses.
+        second.useDictionaryProperties()
+        #expect(second.shapeID == 0)
+        let own = try #require(second.observedShapeID(absence: true))
+        #expect(second.shapeID == own)
+        second.defineOwn("z", JSProperty(slot: .data(.null)))
+        #expect(second.shapeID == 0)
+
+        // A trap or the host can supply any property.
+        #expect(try object("new Proxy({}, {})").shapeID == 0)
+        let live = try object("({ x: 1 })")
+        live.defineLiveProperties(keys: { ["other"] }, value: { $0 == "other" ? .number(7) : nil })
+        #expect(live.shapeID == 0 && live.observedShapeID(absence: false) == nil)
+        #expect(live.fastContainsOwn("x") == true && live.fastContainsOwn("other") == nil)
+        #expect(!live.fastSetOwnData(JSIdentifier("x"), .number(9)))
+        #expect(live["x"]?.description == "1" && live["other"]?.description == "7")
+
+        // An object without a realm shares no shapes.
+        let detached = JSObject()
+        detached.defineOwn("x", JSProperty(slot: .data(.number(1))))
+        #expect(detached.shapeID == 0 && detached["x"]?.description == "1")
+    }
+
+    @Test("stored properties keep their order and attributes when a value or an attribute changes")
+    func storedPropertyAccess() throws {
+        let symbol = JSSymbol("tag")
+        let long = "a name of more than sixteen characters"
+        for key in [.string("short"), .string(long), .symbol(symbol)] as [JSPropertyKey] {
+            let object = JSObject()
+            object.useDictionaryProperties()
+            object.setStored(key, JSProperty(slot: .data(.number(1))))
+            #expect(object.storedProperty(key)?.isPlainData == true)
+            let reserved = object.shape.reserveSequences(1)
+            object.setStored("late", .hidden(.null))
+            object.setStored("reserved", .hidden(.null), sequence: reserved)
+
+            // A new value keeps the attributes, and new attributes keep the position.
+            object.setStored(key, JSProperty(slot: .data(.number(2)), enumerable: false))
+            object.setStored(key, JSProperty(slot: .data(.number(3)), enumerable: false))
+            let hidden = try #require(object.storedProperty(key))
+            #expect(!hidden.enumerable && hidden.configurable && hidden.sequence == 0)
+            #expect(object.storedProperty("reserved")?.sequence == 1)
+            #expect(object.storedProperty("late")?.sequence == 2)
+
+            object.restrictStored(.freeze)
+            #expect(!object.extensible)
+            let frozen = try #require(object.storedProperty(key))
+            #expect(!frozen.writable && !frozen.configurable && !frozen.enumerable)
+            guard case .data(.number(3)) = frozen.slot else {
+                Issue.record("a rejected write changed the value")
+                return
+            }
+
+            object.setStored(key, JSProperty(slot: .accessor(getter: nil, setter: nil)))
+            #expect(object.storedProperty(key)?.isAccessor == true)
+            var keys: [JSPropertyKey] = []
+            object.forEachStored { key, _ in keys.append(key) }
+            #expect(keys == [key, "reserved", "late"])
+
+            object.removeStored(key)
+            #expect(object.storedProperty(key) == nil)
+            #expect(object.hasStoredNames && !object.hasStoredSymbols && !object.mayHoldIndexKeys)
+            object.setStored("12", JSProperty(slot: .data(.null)))
+            #expect(object.mayHoldIndexKeys)
+        }
+    }
+
+    @Test("own keys keep their creation order across names, symbols, lazy names and deletions")
+    func ownKeyOrder() throws {
+        let context = JSContext()
+        let host = context.makeHostObject(prototype: context.interpreter.objectPrototype)
+        host.defineOwn("early", JSProperty(slot: .data(.number(1))))
+        host.defineLazyProperties(schema: JSLazyPropertySchema(["one", "two", "three"])) {
+            JSProperty(slot: .data(.number(Double($0))))
+        }
+        context.setGlobal("host", value: .object(host))
+        let result = try context.evaluate(
+            """
+            (() => {
+                const keys = (object) => Reflect.ownKeys(object).map(String).join();
+                const mark = Symbol('mark'), other = Symbol('other');
+                const out = [];
+                const object = { b: 1, [mark]: 1, 3: 1, a: 1, [other]: 1, 1: 1 };
+                delete object.b;
+                delete object[mark];
+                object.b = 1;
+                object[mark] = 1;
+                out.push(keys(object));
+                function sample() {}
+                sample.extra = 1;
+                delete sample.name;
+                Object.defineProperty(sample, 'name', { value: 'again' });
+                out.push(keys(sample));
+                host.late = 1;
+                host.three;
+                delete host.one;
+                host.one = 1;
+                out.push(keys(host));
+                host.two;
+                out.push(keys(host));
+                return out.join('|');
+            })()
+            """
+        )
+        #expect(
+            result.description
+                == "1,3,a,b,Symbol(other),Symbol(mark)|length,prototype,extra,name"
+                + "|early,two,three,late,one|early,two,three,late,one"
+        )
+    }
+
+    @Test("a property that changes between a value and an accessor keeps its place and its neighbors")
+    func dataAndAccessorReplaceEachOther() throws {
+        let result = try JSContext().evaluate(
+            """
+            (() => {
+                const out = [];
+                for (const removes of [false, true]) {
+                    const object = { gone: 0, a: 1, b: 2, c: 3 };
+                    if (removes) delete object.gone;
+                    const read = () => out.push([object.a, object.b, object.c, Object.keys(object).length].join());
+                    let last = 0;
+                    const pair = { get() { return last; }, set(value) { last = value * 2; } };
+                    for (let i = 1; i < 3; i++) {
+                        Object.defineProperty(object, 'b', pair);
+                        object.b = 10 * i;
+                        read();
+                        Object.defineProperty(object, 'b', { value: i, writable: true });
+                        object.b += 5;
+                        read();
+                    }
+                    out.push(Object.keys(object).slice(-3).join(''));
+                }
+                return out.join('|');
+            })()
+            """
+        )
+        #expect(
+            result.description
+                == "1,20,3,4|1,6,3,4|1,40,3,4|1,7,3,4|abc|1,20,3,3|1,6,3,3|1,40,3,3|1,7,3,3|abc"
+        )
+    }
+
+    @Test("a host accessor can be replaced, deleted and added again beside others")
+    func hostAccessorReplacement() {
+        let context = JSContext()
+        let object = context.makeHostObject(prototype: context.interpreter.objectPrototype)
+        weak var released: JSObject?
+        do {
+            let captured = JSObject()
+            released = captured
+            object.defineAccessor("a", getter: { .object(captured) })
+        }
+        object.defineAccessor("b", getter: { .number(2) })
+        #expect(released != nil)
+        object.defineAccessor("a", getter: { .number(1) })
+        #expect(released == nil)
+        #expect(object["a"]?.description == "1" && object["b"]?.description == "2")
+        object.removeOwn("a")
+        object.defineAccessor("c", getter: { .number(3) })
+        #expect(object["a"] == nil && object["b"]?.description == "2" && object["c"]?.description == "3")
+        object.defineLiveProperties(keys: { ["d"] }, value: { $0 == "d" ? .number(4) : nil })
+        #expect(object["b"]?.description == "2" && object["d"]?.description == "4")
+    }
+
+    @Test("releasing a host accessor can use the object it belonged to", arguments: [true, false])
+    func hostAccessorReleaseUsesObject(replaces: Bool) {
+        final class Observer {
+            let body: () -> Void
+            init(_ body: @escaping () -> Void) { self.body = body }
+            deinit { body() }
+        }
+        let context = JSContext()
+        let object = context.makeHostObject(prototype: context.interpreter.objectPrototype)
+        var seen: [String?] = []
+        do {
+            let observer = Observer { [unowned object] in
+                seen = ["a", "b"].map { object[$0]?.description }
+                object["c"] = .number(3)
+            }
+            object.defineAccessor("a", getter: { withExtendedLifetime(observer) { .null } })
+        }
+        object.defineAccessor("b", getter: { .number(2) })
+        #expect(seen.isEmpty)
+        if replaces { object.defineAccessor("a", getter: { .number(1) }) } else { object.removeOwn("a") }
+        #expect(seen == [replaces ? "1" : nil, "2"])
+        #expect(object.ownKeys() == (replaces ? ["a", "b", "c"] : ["b", "c"]))
+    }
+
+    @Test("a host accessor that a script locks cannot be redefined")
+    func lockedHostAccessor() throws {
+        let context = JSContext()
+        let host = context.makeHostObject(prototype: context.interpreter.objectPrototype)
+        var current = 1.0
+        for name in ["open", "locked", "frozen"] {
+            host.defineAccessor(name, getter: { .number(current) }, setter: { _ in current += 1 })
+        }
+        context.setGlobal("host", value: .object(host))
+        let result = try context.evaluate(
+            """
+            (() => {
+                const define = (name, descriptor) => Reflect.defineProperty(host, name, descriptor);
+                const out = [define('locked', { writable: false, configurable: false })];
+                out.push(define('locked', { value: 9 }), define('locked', { writable: true }));
+                out.push(define('locked', { value: 1 }), host.locked);
+                out.push(define('open', { value: 9 }), host.open);
+                Object.freeze(host);
+                host.frozen = 5;
+                out.push(host.frozen);
+                return out.join();
+            })()
+            """
+        )
+        #expect(result.description == "true,false,false,true,1,true,9,2")
+    }
+
+    @Test("values that the host stores do not hide a trap or the length of an array")
+    func hostWritesToExoticObjects() throws {
+        let context = JSContext()
+        guard
+            case .object(let proxy) = try context.evaluate(
+                "globalThis.proxy = new Proxy({ c: 'target' }, { get: (_, key) => 'trap ' + String(key) })"
+            ), case .object(let array) = try context.evaluate("globalThis.array = [1, 2, 3]")
+        else {
+            Issue.record("expected objects")
             return
         }
-        #expect(!typed.supportsPackedLookup)
-        guard case .object(let proxied) = try context.evaluate("new Proxy({}, {})") else {
-            Issue.record("expected Proxy")
-            return
-        }
-        #expect(!proxied.supportsPackedLookup)
+        proxy["c"] = .string("host")
+        array["length"] = .number(1)
+        array["name"] = .string("host")
+        let result = try context.evaluate(
+            """
+            (() => {
+                const out = [];
+                for (let i = 0; i < 3; i++) out.push(proxy.c, proxy['c'], array.length, array['length'], array.name);
+                with (Object.create(proxy)) out.push(typeof c);
+                return out.join();
+            })()
+            """
+        )
+        let round = "trap c,trap c,3,3,host"
+        #expect(result.description == "\(round),\(round),\(round),string")
+    }
+
+    @Test(
+        "names that a script computes do not each leave a shape",
+        arguments: [
+            "Object.defineProperty(object, name, { value: 1 })",
+            "Object.defineProperties(object, { [name]: { value: 1, enumerable: true } })",
+            "Reflect.defineProperty(object, name, { get() {} })",
+            "object.__defineGetter__(name, () => 1)",
+            "Reflect.set(object, name, 1)",
+            "new Proxy(object, {})[name] = 1",
+        ]
+    )
+    func computedNamesShareNoShapes(statement: String) throws {
+        let context = JSContext()
+        let shapes = context.interpreter.realm.shapes
+        let before = shapes.count
+        let result = try context.evaluate(
+            """
+            (() => {
+                globalThis.kept = [];
+                for (let i = 0; i < 100; i++) {
+                    const object = {};
+                    for (let j = 0; j < 40; j++) { const name = `n${i}_${j}`; \(statement); }
+                    kept.push(object);
+                }
+                return kept.every((object, i) =>
+                    Reflect.ownKeys(object).every((key, j) => key === `n${i}_${j}`) && `n${i}_39` in object);
+            })()
+            """
+        )
+        #expect(result.description == "true")
+        // At most 64 objects share the start of their keys, each with at most 32 of them.
+        #expect(shapes.count - before < 64 * 32 + 200)
+    }
+
+    @Test("an arguments object mirrors its parameters in both directions")
+    func argumentsMirrorParameters() throws {
+        let result = try JSContext().evaluate(
+            """
+            (() => {
+                const out = [];
+                function mapped(a, b) {
+                    const read = (object, key) => object[key];
+                    arguments.tag = 'tag';
+                    for (let i = 0; i < 3; i++) {
+                        a = i;
+                        out.push(arguments[0], arguments['0'], read(arguments, 0), read(arguments, '0'));
+                        arguments[0] = i + 10;
+                        out.push(a);
+                        arguments['1'] = i + 20;
+                        out.push(b, arguments.tag);
+                    }
+                    delete arguments[0];
+                    a = 99;
+                    out.push(arguments[0], arguments.length);
+                }
+                mapped(1, 2);
+                return out.join();
+            })()
+            """
+        )
+        #expect(
+            result.description
+                == "0,0,0,0,10,20,tag,1,1,1,1,11,21,tag,2,2,2,2,12,22,tag,,2"
+        )
+    }
+
+    @Test(
+        "push calls a setter that a prototype gained for the next index",
+        arguments: ["Array.prototype", "Object.prototype"]
+    )
+    func pushHonorsInheritedSetter(prototype: String) throws {
+        let result = try JSContext().evaluate(
+            """
+            (() => {
+                const list = [];
+                const calls = [];
+                const append = (value) => list.push(value);
+                append(1);
+                append(2);
+                Object.defineProperty(\(prototype), 2, {
+                    configurable: true,
+                    set(value) { calls.push(value); }
+                });
+                append(3);
+                const own = Object.hasOwn(list, 2);
+                delete \(prototype)[2];
+                append(4);
+                return [calls, own, list.length, Object.keys(list)].join('|');
+            })()
+            """
+        )
+        #expect(result.description == "3|false|4|0,1,3")
     }
 
     @Test("TypedArray fast paths preserve numeric edge cases and string-keyed lookups")

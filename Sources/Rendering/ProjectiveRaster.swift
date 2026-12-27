@@ -4,22 +4,30 @@ import Graphics
 import simd
 
 extension Raster {
-    /// Resample this layer through a projective map. `source` and `target` are
-    /// device-pixel rectangles; `transform` maps CSS pixels of the layer to CSS
-    /// pixels of the destination. Each target pixel center is mapped back into
-    /// the layer and sampled bilinearly, with transparent black outside it, so
-    /// the edges of the warped layer are antialiased.
-    func warped(from source: CGRect, through transform: Transform3D, into target: CGRect, scale: Double)
-        throws -> Raster
-    {
+    /// Resample this layer through a projective map. `source` is in
+    /// `sourceScale` device pixels and `target` is in `targetScale` device
+    /// pixels; `transform` maps CSS pixels of the layer to CSS pixels of the
+    /// destination. Each target pixel center is mapped back into the layer and
+    /// sampled bilinearly, with transparent black outside it, so the edges of
+    /// the warped layer are antialiased.
+    func warped(
+        from source: CGRect,
+        through transform: Transform3D,
+        into target: CGRect,
+        sourceScale: Double,
+        targetScale: Double
+    ) throws -> Raster {
         let width = Int(target.width)
         let height = Int(target.height)
         var output = Data(count: try checkedByteCount(width: width, height: height))
         let h = transform.homography
-        guard abs(h.determinant) > 1e-12 else { return Raster(width: width, height: height, pixels: output) }
+        guard abs(h.determinant) > 1e-12,
+            sourceScale.isFinite, sourceScale > 0,
+            targetScale.isFinite, targetScale > 0
+        else { return Raster(width: width, height: height, pixels: output) }
         // Work in device pixels on both sides: target device -> CSS -> layer CSS -> layer device.
-        let toCSS = simd_double3x3(diagonal: SIMD3(1 / scale, 1 / scale, 1))
-        var toLayer = simd_double3x3(diagonal: SIMD3(scale, scale, 1))
+        let toCSS = simd_double3x3(diagonal: SIMD3(1 / targetScale, 1 / targetScale, 1))
+        var toLayer = simd_double3x3(diagonal: SIMD3(sourceScale, sourceScale, 1))
         toLayer[2] = SIMD3(-source.minX - 0.5, -source.minY - 0.5, 1)
         let inverse = toLayer * h.inverse * toCSS
         let stepX = inverse[0]

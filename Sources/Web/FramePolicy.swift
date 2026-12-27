@@ -85,6 +85,8 @@ struct FramePolicy: Sendable {
     let submission: FormNavigation?
     /// A link may load an embedding page's address, and shows an error document when it fails.
     let followsLink: Bool
+    /// A reload re-requests the frame's active document, even when it matches an ancestor's address.
+    let isReload: Bool
     let allowsDownloads: Bool
     private let downloadFolder: URL?
     private let source: URL
@@ -101,10 +103,12 @@ struct FramePolicy: Sendable {
         referrerPolicy: ReferrerPolicy? = nil,
         submission: FormNavigation? = nil,
         initiator: Page? = nil,
-        link: FrameLink? = nil
+        link: FrameLink? = nil,
+        isReload: Bool = false
     ) {
         let initiator = link?.initiator ?? initiator
         followsLink = link != nil
+        self.isReload = isReload
         allowsDownloads = link?.initiator.allowedNavigation.contains(.downloads) ?? false
         downloadFolder = link?.downloadFolder
         self.embedderURL = embedderURL

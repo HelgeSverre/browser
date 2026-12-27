@@ -285,6 +285,7 @@ extension ScriptBridge {
                 flags("allowFullscreen")
                 strings("width", "height", "align")
                 reflectReferrerPolicy(on: prototype, kind: kind)
+                reflectKeywords("loading", ["lazy", "eager"], missing: "eager", on: prototype, kind: kind)
             }
         case .webHTMLEmbedElement:
             urls("src")

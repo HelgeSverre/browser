@@ -150,6 +150,13 @@ final class JSTypedArray {
         return tracksLength ? (buffer.byteLength - byteOffset) / elementKind.byteWidth : fixedLength
     }
 
+    /// The place of an element in the buffer, or nil if there is no element with this key.
+    @inline(__always)
+    func offset(of key: Double) -> Int? {
+        guard let index = Int(exactly: key), index >= 0, !isOutOfBounds, index < length else { return nil }
+        return byteOffset + index * elementKind.byteWidth
+    }
+
     var byteLength: Int { length * elementKind.byteWidth }
     var isDetached: Bool { buffer.isDetached }
 
@@ -542,6 +549,17 @@ extension JSInterpreter {
             input = source.buffer
             inputOffset = start
         }
+        if !source.elementKind.isBigInt, let from = input.ownedBase, let to = target.start {
+            // A write can change an element that is read later, so each one is copied by itself.
+            try step(count: range.count)
+            let (kind, targetKind) = (source.elementKind, target.elementKind)
+            let (width, targetWidth) = (kind.byteWidth, targetKind.byteWidth)
+            for index in 0..<min(range.count, target.length - offset) {
+                let number = kind.number(at: from + inputOffset + index * width)
+                targetKind.store(number, at: to + (offset + index) * targetWidth)
+            }
+            return
+        }
         for index in 0..<range.count {
             try step()
             let byteIndex = inputOffset + index * source.elementKind.byteWidth
@@ -575,7 +593,7 @@ extension JSInterpreter {
         }
         for index in 0..<length {
             try step()
-            let value = try target.elementKind.convert(get(object, String(index)), in: self)
+            let value = try target.elementKind.convert(element(of: object, at: Double(index)), in: self)
             try target.setElement(at: Int(offset) + index, to: value)
         }
     }
@@ -587,16 +605,10 @@ extension JSInterpreter {
         if JSInterpreter.isNullish(method) {
             let object = try toObject(source)
             let length = Int(try lengthOfArrayLike(object))
-            return (length, { index in try self.get(object, String(index)) })
+            return (length, { index in try self.element(of: object, at: Double(index)) })
         }
-        let iterator = try getIterator(source, method: method)
         var values: [JSValue] = []
-        while let next = try iteratorStep(iterator) {
-            guard values.count < JSArrayBuffer.maximumByteLength else {
-                throw JSError.range("typed array source is too large")
-            }
-            values.append(next)
-        }
+        try forEachValue(of: source, method: method) { values.append($0) }
         return (values.count, { values[$0] })
     }
 
@@ -682,8 +694,28 @@ extension JSInterpreter {
         let first = Int(try relativeIndex(arguments.at(0), length: length, fallback: 0))
         let end = Int(try relativeIndex(arguments.at(1), length: length, fallback: length))
         let count = max(end - first, 0)
-        guard let defaultConstructor = typedArrayIntrinsics[source.elementKind]?.constructor else {
+        guard let (prototype, defaultConstructor) = typedArrayIntrinsics[source.elementKind] else {
             throw JSError.type("missing typed array constructor")
+        }
+        if !source.isResizable, !source.isDetached, object.prototype === prototype, object.shape.isEmptyRoot,
+            arrayIntrinsics.speciesIsIntact(source.elementKind)
+        {
+            if copy {
+                let result = try allocateTypedArray(source.elementKind, length: count, prototype: prototype)
+                if count > 0, let target = result.typedArray {
+                    try copyElements(from: source, range: first..<end, to: target)
+                }
+                return .object(result)
+            }
+            return .object(
+                try makeTypedArray(
+                    source.elementKind,
+                    bufferObject: source.bufferObject,
+                    byteOffset: source.byteOffset + first * source.elementKind.byteWidth,
+                    length: count,
+                    prototype: prototype
+                )
+            )
         }
         let species = try speciesConstructor(object, default: defaultConstructor)
         let offset = source.byteOffset + first * source.elementKind.byteWidth
@@ -768,7 +800,8 @@ extension JSInterpreter {
             for write in [false, true] {
                 let name = (write ? "set" : "get") + suffix
                 let operation = "DataView.prototype." + name
-                method(prototype, name, write ? 2 : 1) { interpreter, this, arguments, _ in
+                let direct = write ? JSTypedDirect.setter(scalar) : JSTypedDirect.getter(scalar)
+                method(prototype, name, write ? 2 : 1, direct: direct) { interpreter, this, arguments, _ in
                     let view = try interpreter.dataView(of: this, operation: operation)
                     let relative = try interpreter.viewIndex(arguments.at(0), operation: operation)
                     // Both conversions can run user code, including detaching the backing store.
@@ -833,6 +866,7 @@ extension JSInterpreter {
             prototype.defineOwn("BYTES_PER_ELEMENT", width)
             typedArrayIntrinsics[kind] = (prototype, concrete)
         }
+        arrayIntrinsics.install(typed: typedArray, typedArrayIntrinsics)
 
         for (name, value) in [("buffer", 0), ("byteOffset", 1), ("byteLength", 2), ("length", 3)] {
             let getter = getter(typedArrayPrototype, name) { interpreter, this, _, _ in
@@ -845,6 +879,7 @@ extension JSInterpreter {
                 default: return .number(Double(view.length))
                 }
             }
+            if value == 3 { getter.asFunction?.native?.direct = JSTypedDirect.length }
             typedArrayPrototype.defineOwn(
                 name,
                 JSProperty(slot: .accessor(getter: getter, setter: nil), writable: false, enumerable: false)
