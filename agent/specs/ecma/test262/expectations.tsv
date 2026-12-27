@@ -66,7 +66,6 @@ language/comments/S7.4_A5.js	sloppy	limit
 language/comments/S7.4_A5.js	strict	limit
 language/comments/S7.4_A6.js	sloppy	limit
 language/comments/S7.4_A6.js	strict	limit
-language/destructuring/binding/keyed-destructuring-property-reference-target-evaluation-order-with-bindings.js	sloppy	assertion
 language/expressions/object/fn-name-class.js	sloppy	assertion
 language/expressions/object/fn-name-class.js	strict	assertion
 language/literals/regexp/S7.8.5_A1.1_T2.js	sloppy	limit

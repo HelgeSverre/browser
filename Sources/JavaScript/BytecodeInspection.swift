@@ -217,7 +217,7 @@ extension JSBytecode {
                 depths[target] = depth
             }
             switch instruction.opcode {
-            case .pushScope: depth += 1
+            case .pushScope, .pushWith: depth += 1
             case .popScope, .copyScope:
                 if depth == 0 { return "word \(word): \(instruction.opcode) has no record" }
                 if instruction.opcode == .popScope { depth -= 1 }

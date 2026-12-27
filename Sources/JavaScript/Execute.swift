@@ -209,6 +209,9 @@ extension JSInterpreter {
         case .getVariable:
             try getVariable(frame, pc)
             length = 3
+        case .getCallVariable:
+            try getCallVariable(frame, pc)
+            length = 4
         case .typeOfVariable:
             try typeOfVariable(frame, pc)
             length = 3
@@ -246,6 +249,9 @@ extension JSInterpreter {
         // MARK: Environment records
         case .pushScope:
             try pushScope(frame, pc)
+            length = 2
+        case .pushWith:
+            try pushWith(frame, pc)
             length = 2
         case .popScope:
             try popScope(frame)
@@ -1456,6 +1462,59 @@ private func runGetVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ 
 }
 
 @inline(__always)
+private func runGetCallVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let cache = pc.environmentCache(3, v)
+    let receiver = pc.register(2, r)
+    if let binding = cache.fixedBinding(from: frame(f)), binding.isReadable {
+        if receiver.isPlain {
+            receiver.setUndefined()
+            return copy(
+                UnsafePointer(binding.valueStorage),
+                to: pc.register(1, r),
+                s,
+                pc + 4,
+                r,
+                f,
+                k,
+                c,
+                v,
+                t
+            )
+        }
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    if let value = cache.globalStorage(from: frame(f), state(s)) {
+        if receiver.isPlain {
+            receiver.setUndefined()
+            return copy(value, to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
+        }
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    return runSlowly(s, pc, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runInstanceOf(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let left = pc.register(2, r)
+    let right = pc.register(3, r)
+    let target = pc.register(1, r)
+    guard left.isObject, right.isObject, target.isPlain else {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
+    let hit = interpreter._withUnsafeGuaranteedRef { vm in
+        left.knownObject._withUnsafeGuaranteedRef { leftObject in
+            right.knownObject._withUnsafeGuaranteedRef { rightObject in
+                vm.tryOrdinaryInstanceOf(leftObject, rightObject)
+            }
+        }
+    }
+    guard hit >= 0 else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    target.setBoolean(hit != 0)
+    next(s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
 private func runSetVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let cache = pc.environmentCache(1, v)
     guard let binding = cache.fixedBinding(from: frame(f)), binding.isWritable else {
@@ -2245,6 +2304,8 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .jumpIfNotNullish: runJumpIfNotNullish
     case .loop: runLoop
     case .getVariable: runGetVariable
+    case .getCallVariable: runGetCallVariable
+    case .instanceOf: runInstanceOf
     case .setVariable: runSetVariable
     case .resolveVariable: runResolveVariable
     case .resolveAndGetVariable: runResolveAndGetVariable
@@ -2315,11 +2376,12 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .endFinally: runEndFinally
     case .checkThis: runCheckThis
     case .bindThis: runBindThis
-    case .throwUninitialized, .throwConstantAssignment, .throwReferenceError, .power, .instanceOf, .isIn,
+    case .throwUninitialized, .throwConstantAssignment, .throwReferenceError, .power, .isIn,
         .typeOf, .looselyEqual,
         .looselyNotEqual, .typeOfVariable, .decrementVariable, .postDecrementVariable, .hoistFunction,
         .hoistGlobalFunction,
-        .deleteVariable, .getOuterThis, .getOuterNewTarget, .importMeta, .pushScope, .popScope, .copyScope,
+        .deleteVariable, .getOuterThis, .getOuterNewTarget, .importMeta, .pushScope, .pushWith, .popScope,
+        .copyScope,
         .beginClass, .classKey, .finishClass, .setStrict, .getSuperBase,
         .getSuperNamed, .getSuper, .setSuper, .deleteMember,
         .toPropertyKey, .newArray, .appendElements, .appendSpread, .appendHoles, .newObject,

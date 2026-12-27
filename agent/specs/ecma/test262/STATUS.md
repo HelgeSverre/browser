@@ -477,7 +477,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/computed-property-names/object/method` | 5 | 10 | 0 | 0 |
 | `language/computed-property-names/object/property` | 1 | 2 | 0 | 0 |
 | `language/computed-property-names/to-name-side-effects` | 4 | 8 | 0 | 0 |
-| `language/destructuring/binding` | 5 | 8 | 0 | 1 |
+| `language/destructuring/binding` | 5 | 9 | 0 | 0 |
 | `language/destructuring/binding/syntax` | 14 | 28 | 0 | 0 |
 | `language/directive-prologue` | 62 | 62 | 0 | 0 |
 | `language/eval-code/direct` | 286 | 335 | 1 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 54793 | 8056 | 81 |
+| **Total** | 32537 | 54794 | 8056 | 80 |
 
 ## Skipped
 
@@ -769,6 +769,6 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | limit | 72 |
-| assertion | 5 |
+| assertion | 4 |
 | exception: SyntaxError | 2 |
 | exception: TypeError | 2 |
