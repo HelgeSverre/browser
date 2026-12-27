@@ -56,8 +56,13 @@ enum JSShapeKey: Hashable {
 
     @inline(__always)
     func isString(_ packed: PackedASCII) -> Bool {
-        guard case .string(let name) = self, let words = name.packedWords else { return false }
-        return words.length == packed.length && words.word0 == packed.word0 && words.word1 == packed.word1
+        guard case .string(let name) = self else { return false }
+        if let words = name.packedWords {
+            return words.length == packed.length && words.word0 == packed.word0
+                && words.word1 == packed.word1
+        }
+        guard Int(packed.length) > JSString.maxInlineASCII, let other = name.packedASCII else { return false }
+        return other.length == packed.length && other.word0 == packed.word0 && other.word1 == packed.word1
     }
 }
 

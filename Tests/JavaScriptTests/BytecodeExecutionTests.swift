@@ -2321,13 +2321,33 @@ struct BytecodeExecutionTests {
 
     @Test("Numbers and Booleans have the parts in memory that the interpreter loop reads and writes")
     func layout() throws {
+        #expect(MemoryLayout<JSValue>.stride == 16)
+        #expect(MemoryLayout<JSValue>.size == 15)
         #expect(MemoryLayout<JSValueWords>.size == MemoryLayout<JSValue>.size)
+        #expect(MemoryLayout<JSValueWords>.stride == 16)
+        #expect(MemoryLayout<JSScope.Binding>.stride == 16)
         func words(_ value: JSValue) -> JSValueWords {
             withUnsafeBytes(of: value) { $0.loadUnaligned(as: JSValueWords.self) }
         }
-        for number in [0, -0.0, 1.5, -.infinity, .nan] {
-            #expect(words(.number(number)).payload.bitPattern == number.bitPattern)
-            #expect(words(.number(number)).tag == JSValueWords.numberTag)
+        let nanPayloads: [Double] = [
+            .nan, -.nan, .signalingNaN,
+            Double(bitPattern: 0x7FF8_0000_0000_0001),
+            Double(bitPattern: 0xFFF8_0000_DEAD_BEEF),
+        ]
+        for number in [0, -0.0, 1.5, -.infinity] + nanPayloads {
+            let w = words(.number(number))
+            #expect(w.payload.bitPattern == number.bitPattern)
+            #expect(w.tag == JSValueWords.numberTag)
+            #expect(w.isPlain)
+        }
+        // NaN canonicalization across distinct NaN bit patterns in JSValueKey and SameValueZero.
+        let canonicalHash = withUnsafePointer(to: JSValue.number(.nan)) { JSValueKey.hash($0) }
+        for nan in nanPayloads {
+            let value = JSValue.number(nan)
+            let hash = withUnsafePointer(to: value) { JSValueKey.hash($0) }
+            #expect(hash == canonicalHash)
+            #expect(JSInterpreter.sameValueZero(value, .number(.nan)))
+            #expect(!JSInterpreter.isStrictlyEqual(value, .number(.nan)))
         }
         #expect(words(.boolean(true)).payload.bitPattern & 0xFF == 1)
         #expect(words(.boolean(false)).payload.bitPattern & 0xFF == 0)
@@ -2336,9 +2356,11 @@ struct BytecodeExecutionTests {
             #expect(words(value).tag >= JSValueWords.otherTags)
         }
         for (value, payload): (JSValue, UInt64) in [(.undefined, 0), (.null, 1)] {
-            #expect(words(value).payload.bitPattern == payload)
-            #expect(words(value).second == 0)
-            #expect(words(value).tag == JSValueWords.undefinedTag)
+            let w = words(value)
+            #expect(w.payload.bitPattern == payload)
+            #expect(w.upper == 0)
+            #expect(w.high == 0)
+            #expect(w.tag == JSValueWords.undefinedTag)
         }
         let object = JSObject()
         #expect(words(.object(object)).tag == JSValueWords.objectTag)
@@ -2348,6 +2370,7 @@ struct BytecodeExecutionTests {
         )
         for value: JSValue in [.undefined, .null, .number(2), .boolean(true)] {
             #expect(words(value).isPlain)
+            #expect(words(value).isReferenceFree)
         }
         for value: JSValue in [
             .string("a"), .string("a longer text that has its own storage"), .object(JSObject()),
@@ -2355,5 +2378,130 @@ struct BytecodeExecutionTests {
         ] {
             #expect(!words(value).isPlain)
         }
+        for value: JSValue in [.string(""), .string("a"), .string("0123456789abc"), .string("héllo!")] {
+            #expect(words(value).isInlineString)
+            #expect(words(value).isReferenceFree)
+        }
+        for value: JSValue in [.string("0123456789abcd"), .string("héllo!!")] {
+            #expect(!words(value).isInlineString)
+            #expect(!words(value).isReferenceFree)
+        }
+        #expect(words(.bigInt(try JSBigInt(1))).isReferenceFree)
+        #expect(!words(.bigInt(try JSBigInt(1).shifted(by: try JSBigInt(112), right: false))).isReferenceFree)
+        #expect(!words(.object(JSObject())).isReferenceFree)
+        #expect(!words(.symbol(JSSymbol(nil))).isReferenceFree)
+
+        // JSValueWords copy and equality invariants across registers, inline/heap payloads, and bindings.
+        let samples: [JSValue] = [
+            .undefined, .null, .boolean(false), .boolean(true),
+            .number(0), .number(-0.0), .number(42.5), .number(.nan),
+            .string(""), .string("short13bytes!"), .string("fourteen14byte"),
+            .string("héllo!"), .string("héllo!!"),
+            .bigInt(try JSBigInt(0)), .bigInt(JSBigInt(bitPattern: UInt64.max, signed: false)),
+            .object(object), .symbol(JSSymbol("k")),
+        ]
+        let buffer = UnsafeMutablePointer<JSValue>.allocate(capacity: samples.count)
+        defer {
+            buffer.deinitializeRegisters(count: samples.count)
+            buffer.deallocate()
+        }
+        for (index, sample) in samples.enumerated() {
+            withUnsafePointer(to: sample) { (buffer + index).initializeCopy(of: $0) }
+            #expect(words(buffer[index]).isSame(as: words(sample)))
+        }
+        // Writing plain values to a JSScope.Binding preserves byte 15 (flags).
+        var binding = JSScope.Binding(value: .undefined, initialized: true, mutable: true, lexical: true)
+        let originalFlags = binding.flags
+        withUnsafeMutablePointer(to: &binding) { ptr in
+            ptr.valueStorage.setNumber(123.5)
+            #expect(ptr.pointee.flags == originalFlags)
+            ptr.valueStorage.setBoolean(true)
+            #expect(ptr.pointee.flags == originalFlags)
+            ptr.valueStorage.setNull()
+            #expect(ptr.pointee.flags == originalFlags)
+            ptr.valueStorage.setUndefined()
+            #expect(ptr.pointee.flags == originalFlags)
+        }
+    }
+
+    @Test("Compact 16-byte JSValue preserves BigInt 112-bit boundary, string keys, sets, and cycles")
+    func compactValueBoundariesAndCycles() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            #"""
+            const lim = 1n << 111n;
+            const maxSmall = lim - 1n;
+            const minSmall = -lim;
+            const overPos = lim;
+            const underNeg = -lim - 1n;
+            const negMin = -minSmall;
+            const addCross = maxSmall + 1n;
+            const subCross = minSmall - 1n;
+            const mulCross = (1n << 56n) * (1n << 56n);
+            const mulNeg = (-1n << 56n) * (1n << 55n);
+            const backIn = overPos - 1n;
+            const bitCheck = ((maxSmall & minSmall) === 0n) && ((maxSmall | minSmall) === -1n)
+                && ((maxSmall ^ minSmall) === -1n) && ((minSmall >> 111n) === -1n);
+
+            // 13..17 byte ASCII property keys (inline/narrow/PackedASCII boundary).
+            const obj = {
+                abcdefghijklm: 13,
+                abcdefghijklmn: 14,
+                abcdefghijklmno: 15,
+                abcdefghijklmnop: 16,
+                abcdefghijklmnopq: 17,
+            };
+            const keysSum = obj.abcdefghijklm + obj.abcdefghijklmn + obj.abcdefghijklmno
+                + obj.abcdefghijklmnop + obj.abcdefghijklmnopq;
+
+            // Exercise small Set and Map capacities (1..12) to verify slot-buffer hash layout.
+            const sets = [];
+            for (let n = 1; n <= 12; n++) {
+                const s = new Set();
+                for (let i = 0; i < n; i++) s.add("k" + i);
+                sets.push(s.size);
+            }
+            const m = new Map();
+            m.set(NaN, 1);
+            m.set(0 / 0, 2);
+            m.set(Number("NaN"), 3);
+
+            [
+                negMin === overPos,
+                addCross === overPos,
+                subCross === underNeg,
+                mulCross === (1n << 112n),
+                mulNeg === -(1n << 111n),
+                backIn === maxSmall,
+                bitCheck,
+                keysSum,
+                sets.join(","),
+                m.size,
+                m.get(NaN),
+                Object.is(NaN, -NaN),
+            ].join("|");
+            """#
+        )
+        #expect(
+            result.description == "true|true|true|true|true|true|true|75|1,2,3,4,5,6,7,8,9,10,11,12|1|3|true"
+        )
+
+        // Reference cycle collection through objects, arrays, Sets, Maps, and closures.
+        _ = try context.evaluate(
+            #"""
+            for (let i = 0; i < 64; i++) {
+                const a = { label: "fourteen14byte", small: "ok", n: 1n << 111n };
+                const b = [a, "héllo!!", 1n << 110n];
+                const s = new Set([a, b]);
+                const mp = new Map([[a, b]]);
+                a.self = b;
+                a.set = s;
+                a.map = mp;
+                a.fn = () => a;
+            }
+            """#
+        )
+        let collected = context.collectCycles()
+        #expect(collected.reclaimed >= 64)
     }
 }

@@ -1,25 +1,88 @@
 import Foundation
 
-/// An ECMAScript string, which is a sequence of UTF-16 code units. The value takes 24 bytes and finds its
+/// An ECMAScript string, which is a sequence of UTF-16 code units. The value takes 14 bytes (stride 16)
+/// so `JSValue` stays 15 bytes (stride 16) and `JSScope.Binding` stays 16 bytes, while finding its
 /// length and each code unit in constant time.
 ///
 /// The same text always has the same form:
-/// - Up to 16 characters of ASCII are `packed` into the value.
+/// - Up to 13 characters of ASCII are `packed` into the value.
 /// - Longer ASCII is `narrow`, with a byte for each character.
-/// - Up to 8 code units of which one is not ASCII are `short`, also in the value.
+/// - Up to 6 code units of which one is not ASCII are `short`, also in the value.
 /// - A longer string with such a character is `wide`, with its code units. Surrogates may be unpaired.
 public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomStringConvertible {
+    static let maxInlineASCII = 13
+    static let maxInlineUTF16 = 6
+
+    /// 1...13, packed into 4 bits so `Storage` fits its 5-case tag in the remaining bits of byte 13.
+    private enum PackedLength: UInt8 {
+        case l1 = 1
+        case l2, l3, l4, l5, l6, l7, l8, l9, l10, l11, l12, l13
+
+        @inline(__always)
+        init(_ count: Int) {
+            assert(count >= 1 && count <= JSString.maxInlineASCII)
+            self = unsafeBitCast(UInt8(truncatingIfNeeded: count &- 1), to: PackedLength.self)
+        }
+    }
+
+    /// 1...6, packed into 3 bits of byte 13 alongside `Storage`'s tag.
+    private enum ShortLength: UInt8 {
+        case l1 = 1
+        case l2, l3, l4, l5, l6
+
+        @inline(__always)
+        init(_ count: Int) {
+            assert(count >= 1 && count <= JSString.maxInlineUTF16)
+            self = unsafeBitCast(UInt8(truncatingIfNeeded: count &- 1), to: ShortLength.self)
+        }
+    }
+
     // The characters of a storage that a string can see never change.
+    // Inline cases come first so byte 13 top two bits are `0x00` for packed/short, `0x40` for heap
+    // narrow/wide, and `0x80` for empty (letting `JSValueWords` test inline strings in one mask).
     private enum Storage: @unchecked Sendable {
-        case packed(UInt64, UInt64, UInt8)
-        case short(UInt64, UInt64, UInt8)
-        /// The storage and the number of code units.
-        case narrow(JSTextStorage, Int)
-        case wide(JSTextStorage, Int)
+        case packed(UInt64, UInt32, UInt8, PackedLength)
+        case short(UInt64, UInt32, UInt8, ShortLength)
+        /// The storage and the 40-bit number of code units (`low`, `high`).
+        case narrow(JSTextStorage, UInt32, UInt8)
+        case wide(JSTextStorage, UInt32, UInt8)
         case empty
     }
 
     private let storage: Storage
+
+    @inline(__always)
+    private static func makeNarrow(_ text: JSTextStorage, _ count: Int) -> Storage {
+        assert(count > maxInlineASCII && count <= 0xFF_FFFF_FFFF)
+        return .narrow(text, UInt32(truncatingIfNeeded: count), UInt8(truncatingIfNeeded: count >> 32))
+    }
+
+    @inline(__always)
+    private static func makeWide(_ text: JSTextStorage, _ count: Int) -> Storage {
+        assert(count > maxInlineUTF16 && count <= 0xFF_FFFF_FFFF)
+        return .wide(text, UInt32(truncatingIfNeeded: count), UInt8(truncatingIfNeeded: count >> 32))
+    }
+
+    @inline(__always)
+    private static func longCount(_ low: UInt32, _ high: UInt8) -> Int {
+        Int(low) | Int(high) << 32
+    }
+
+    @inline(__always)
+    private static func makePacked(_ word0: UInt64, _ word1: UInt64, _ count: Int) -> Storage {
+        assert(count >= 1 && count <= maxInlineASCII)
+        return .packed(
+            word0,
+            UInt32(truncatingIfNeeded: word1),
+            UInt8(truncatingIfNeeded: word1 >> 32),
+            PackedLength(count)
+        )
+    }
+
+    @inline(__always)
+    private static func secondWord(_ w1: UInt32, _ w2: UInt8) -> UInt64 {
+        UInt64(w1) | UInt64(w2) << 32
+    }
 
     @inline(__always)
     private init(storage: Storage) {
@@ -40,21 +103,21 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
             storage = .empty
             return
         }
-        if count <= 16 {
+        if count <= Self.maxInlineASCII {
             let words = Self.words(start, count)
             if (words.0 | words.1) & 0x8080_8080_8080_8080 == 0 {
-                storage = .packed(words.0, words.1, UInt8(count))
+                storage = Self.makePacked(words.0, words.1, count)
                 return
             }
         } else if Self.isASCII(bytes) {
-            storage = .narrow(Self.copy(start, count), count)
+            storage = Self.makeNarrow(Self.copy(start, count), count)
             return
         }
         // A character of four bytes has two code units, and every other one has one.
         var length = 0
         for byte in bytes { length += (byte & 0xC0 != 0x80 ? 1 : 0) + (byte >= 0xF0 ? 1 : 0) }
-        if length <= 8 {
-            storage = withUnsafeTemporaryAllocation(of: UInt16.self, capacity: 8) { units in
+        if length <= Self.maxInlineUTF16 {
+            storage = withUnsafeTemporaryAllocation(of: UInt16.self, capacity: Self.maxInlineUTF16) { units in
                 let units = units.baseAddress.unsafelyUnwrapped
                 _ = Self.transcode(bytes, to: units)
                 return Self.short(units, length)
@@ -63,7 +126,7 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         }
         let copy = JSTextStorage.make(count: length * 2, capacity: length * 2)
         _ = Self.transcode(bytes, to: copy.units)
-        storage = .wide(copy, length)
+        storage = Self.makeWide(copy, length)
     }
 
     /// The ASCII text of at most `capacity` characters that `write` produces.
@@ -88,11 +151,11 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
             storage = .empty
             return
         }
-        if count <= 16 {
+        if count <= Self.maxInlineASCII {
             let words = Self.words(start, count)
-            storage = .packed(words.0, words.1, UInt8(count))
+            storage = Self.makePacked(words.0, words.1, count)
         } else {
-            storage = .narrow(Self.copy(start, count), count)
+            storage = Self.makeNarrow(Self.copy(start, count), count)
         }
     }
 
@@ -156,49 +219,55 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         var bits: UInt16 = 0
         for unit in units { bits |= unit }
         if bits >= 0x80 {
-            if count <= 8 {
+            if count <= Self.maxInlineUTF16 {
                 storage = Self.short(start, count)
                 return
             }
             let copy = JSTextStorage.make(count: count * 2, capacity: count * 2)
             copy.units.update(from: start, count: count)
-            storage = .wide(copy, count)
-        } else if count > 16 {
+            storage = Self.makeWide(copy, count)
+        } else if count > Self.maxInlineASCII {
             let copy = JSTextStorage.make(count: count, capacity: count)
             Self.narrow(start, count, to: copy.bytes)
-            storage = .narrow(copy, count)
+            storage = Self.makeNarrow(copy, count)
         } else {
             var words: (UInt64, UInt64) = (0, 0)
             for index in 0..<min(count, 8) { words.0 |= UInt64(units[index]) &<< UInt64(index * 8) }
             for index in min(count, 8)..<count { words.1 |= UInt64(units[index]) &<< UInt64((index - 8) * 8) }
-            storage = .packed(words.0, words.1, UInt8(count))
+            storage = Self.makePacked(words.0, words.1, count)
         }
     }
 
-    /// The storage of 1 to 8 code units, the first one lowest.
+    /// The storage of 1 to 6 code units, the first one lowest.
     @inline(__always)
     private static func short(_ units: UnsafePointer<UInt16>, _ count: Int) -> Storage {
         let bytes = UnsafeRawPointer(units).assumingMemoryBound(to: UInt8.self)
         let words = words(bytes, count * 2)
-        return .short(words.0, words.1, UInt8(count))
+        return .short(words.0, UInt32(truncatingIfNeeded: words.1), 0, ShortLength(count))
     }
 
     /// The string of one code unit.
     @inline(__always)
     init(unit: UInt16) {
         if unit < 0x80 {
-            storage = .packed(UInt64(unit), 0, 1)
+            storage = .packed(UInt64(unit), 0, 0, .l1)
         } else {
-            storage = .short(UInt64(unit), 0, 1)
+            storage = .short(UInt64(unit), 0, 0, .l1)
         }
     }
 
-    /// A string whose `count` characters are in a storage. There are more than 16, or one is not ASCII.
+    /// A string whose `count` characters are in a storage.
     init(_ text: JSTextStorage, count: Int, isWide: Bool) {
-        if isWide {
-            storage = count <= 8 ? Self.short(text.units, count) : .wide(text, count)
+        if count == 0 {
+            storage = .empty
+        } else if isWide {
+            storage =
+                count <= Self.maxInlineUTF16 ? Self.short(text.units, count) : Self.makeWide(text, count)
+        } else if count <= Self.maxInlineASCII {
+            let words = Self.words(text.bytes, count)
+            storage = Self.makePacked(words.0, words.1, count)
         } else {
-            storage = .narrow(text, count)
+            storage = Self.makeNarrow(text, count)
         }
     }
 
@@ -248,14 +317,15 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     /// Use at a scalar-string boundary. Each unpaired surrogate becomes U+FFFD.
     public var text: String {
         switch storage {
-        case .packed(let w0, let w1, let len):
-            return PackedASCII.unpackString(word0: w0, word1: w1, length: len)
-        case .narrow(let text, let count):
+        case .packed(let w0, let w1, let w2, let len):
+            return PackedASCII.unpackString(word0: w0, word1: Self.secondWord(w1, w2), length: len.rawValue)
+        case .narrow(let text, let lo, let hi):
+            let count = Self.longCount(lo, hi)
             return String(unsafeUninitializedCapacity: count) { bytes in
                 bytes.baseAddress.unsafelyUnwrapped.update(from: text.bytes, count: count)
                 return count
             }
-        case .wide(let text, let count): return Self.string(text.units, count)
+        case .wide(let text, let lo, let hi): return Self.string(text.units, Self.longCount(lo, hi))
         case .short: return withView { Self.string($0.wide.unsafelyUnwrapped, $0.count) }
         case .empty: return ""
         }
@@ -325,8 +395,8 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     @inline(__always)
     var stableView: JSTextView {
         switch storage {
-        case .narrow(let text, let count): return JSTextView(narrow: text.bytes, count)
-        case .wide(let text, let count): return JSTextView(wide: text.units, count)
+        case .narrow(let text, let lo, let hi): return JSTextView(narrow: text.bytes, Self.longCount(lo, hi))
+        case .wide(let text, let lo, let hi): return JSTextView(wide: text.units, Self.longCount(lo, hi))
         case .empty, .packed, .short: return JSTextView(UnsafeBufferPointer<UInt8>(start: nil, count: 0))
         }
     }
@@ -343,9 +413,9 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     @inline(__always)
     func isCopy(of other: JSString) -> Bool {
         switch (storage, other.storage) {
-        case (.narrow(let left, let a), .narrow(let right, let b)),
-            (.wide(let left, let a), .wide(let right, let b)):
-            left === right && a == b
+        case (.narrow(let left, let alo, let ahi), .narrow(let right, let blo, let bhi)),
+            (.wide(let left, let alo, let ahi), .wide(let right, let blo, let bhi)):
+            left === right && alo == blo && ahi == bhi
         default: false
         }
     }
@@ -354,7 +424,9 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     @inline(__always)
     var packedWords: (word0: UInt64, word1: UInt64, length: UInt8)? {
-        if case .packed(let w0, let w1, let len) = storage { return (w0, w1, len) }
+        if case .packed(let w0, let w1, let w2, let len) = storage {
+            return (w0, Self.secondWord(w1, w2), len.rawValue)
+        }
         return nil
     }
 
@@ -362,8 +434,8 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     @inline(__always)
     var inlineWords: (word0: UInt64, word1: UInt64, length: UInt8, isWide: Bool)? {
         switch storage {
-        case .packed(let w0, let w1, let len): (w0, w1, len, false)
-        case .short(let w0, let w1, let len): (w0, w1, len, true)
+        case .packed(let w0, let w1, let w2, let len): (w0, Self.secondWord(w1, w2), len.rawValue, false)
+        case .short(let w0, let w1, _, let len): (w0, UInt64(w1), len.rawValue, true)
         case .narrow, .wide, .empty: nil
         }
     }
@@ -422,8 +494,9 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     @inline(__always)
     var length: Int {
         switch storage {
-        case .packed(_, _, let len), .short(_, _, let len): Int(len)
-        case .narrow(_, let count), .wide(_, let count): count
+        case .narrow(_, let lo, let hi), .wide(_, let lo, let hi): Self.longCount(lo, hi)
+        case .packed(_, _, _, let len): Int(len.rawValue)
+        case .short(_, _, _, let len): Int(len.rawValue)
         case .empty: 0
         }
     }
@@ -440,18 +513,20 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     @inline(__always)
     func codeUnit(at index: Int) -> UInt16? {
         switch storage {
-        case .packed(let w0, let w1, let len):
-            guard UInt(bitPattern: index) < UInt(len) else { return nil }
-            return UInt16(UInt8(truncatingIfNeeded: (index < 8 ? w0 : w1) &>> UInt64((index & 7) &* 8)))
-        case .narrow(let text, let count):
-            guard UInt(bitPattern: index) < UInt(bitPattern: count) else { return nil }
+        case .packed(let w0, let w1, let w2, let len):
+            guard UInt(bitPattern: index) < UInt(len.rawValue) else { return nil }
+            let word = index < 8 ? w0 : Self.secondWord(w1, w2)
+            return UInt16(UInt8(truncatingIfNeeded: word &>> UInt64((index & 7) &* 8)))
+        case .narrow(let text, let lo, let hi):
+            guard UInt(bitPattern: index) < UInt(bitPattern: Self.longCount(lo, hi)) else { return nil }
             return UInt16(text.bytes[index])
-        case .wide(let text, let count):
-            guard UInt(bitPattern: index) < UInt(bitPattern: count) else { return nil }
+        case .wide(let text, let lo, let hi):
+            guard UInt(bitPattern: index) < UInt(bitPattern: Self.longCount(lo, hi)) else { return nil }
             return text.units[index]
-        case .short(let w0, let w1, let len):
-            guard UInt(bitPattern: index) < UInt(len) else { return nil }
-            return UInt16(truncatingIfNeeded: (index < 4 ? w0 : w1) &>> UInt64((index & 3) &* 16))
+        case .short(let w0, let w1, _, let len):
+            guard UInt(bitPattern: index) < UInt(len.rawValue) else { return nil }
+            let word = index < 4 ? w0 : UInt64(w1)
+            return UInt16(truncatingIfNeeded: word &>> UInt64((index & 3) &* 16))
         case .empty: return nil
         }
     }
@@ -472,7 +547,7 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         index += 1
         if unit & 0xFC00 == 0xD800, let next = codeUnit(at: index), next & 0xFC00 == 0xDC00 {
             index += 1
-            return JSString(storage: .short(UInt64(unit) | UInt64(next) << 16, 0, 2))
+            return JSString(storage: .short(UInt64(unit) | UInt64(next) << 16, 0, 0, .l2))
         }
         return JSString(unit: unit)
     }
@@ -481,15 +556,16 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     @inline(__always)
     func substring(_ start: Int, _ end: Int) -> JSString {
         if start == end { return JSString(storage: .empty) }
-        if case .packed(let word0, let word1, _) = storage {
+        if case .packed(let word0, let w1, let w2, _) = storage {
             let count = end - start
+            let word1 = Self.secondWord(w1, w2)
             let bits = (UInt128(word1) << 64 | UInt128(word0)) &>> UInt128(truncatingIfNeeded: start * 8)
             let kept = bits & UInt128.max &>> UInt128(truncatingIfNeeded: (16 - count) * 8)
             return JSString(
-                storage: .packed(
+                storage: Self.makePacked(
                     UInt64(truncatingIfNeeded: kept),
                     UInt64(truncatingIfNeeded: kept &>> 64),
-                    UInt8(count)
+                    count
                 )
             )
         }
@@ -552,15 +628,20 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     @inline(__always)
     static func + (left: Self, right: Self) -> Self {
-        if case .packed(let aw0, let aw1, let al) = left.storage,
-            case .packed(let bw0, let bw1, let bl) = right.storage, al + bl <= 16
+        if case .packed(let aw0, let aw1, let aw2, let al) = left.storage,
+            case .packed(let bw0, let bw1, let bw2, let bl) = right.storage,
+            Int(al.rawValue) + Int(bl.rawValue) <= Self.maxInlineASCII
         {
-            let moved = (UInt128(bw1) << 64 | UInt128(bw0)) &<< UInt128(truncatingIfNeeded: Int(al) * 8)
+            let rightHigh = Self.secondWord(bw1, bw2)
+            let leftHigh = Self.secondWord(aw1, aw2)
+            let moved =
+                (UInt128(rightHigh) << 64 | UInt128(bw0))
+                &<< UInt128(truncatingIfNeeded: Int(al.rawValue) * 8)
             return Self(
-                storage: .packed(
+                storage: Self.makePacked(
                     aw0 | UInt64(truncatingIfNeeded: moved),
-                    aw1 | UInt64(truncatingIfNeeded: moved &>> 64),
-                    al + bl
+                    leftHigh | UInt64(truncatingIfNeeded: moved &>> 64),
+                    Int(al.rawValue) + Int(bl.rawValue)
                 )
             )
         }
@@ -573,25 +654,28 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         if right.isEmpty { return left }
         let count = left.length + right.length
         return right.withView { added in
-            if case .narrow(let text, let start) = left.storage, let narrow = added.narrow {
+            if case .narrow(let text, let lo, let hi) = left.storage, let narrow = added.narrow {
+                let start = Self.longCount(lo, hi)
                 let storage = text.extended(from: start, by: added.count)
                 (storage.bytes + start).update(from: narrow, count: added.count)
-                return Self(storage: .narrow(storage, count))
+                return Self(storage: Self.makeNarrow(storage, count))
             }
-            if case .wide(let text, let start) = left.storage {
+            if case .wide(let text, let lo, let hi) = left.storage {
+                let start = Self.longCount(lo, hi)
                 let storage = text.extended(from: start * 2, by: added.count * 2)
                 added.copy(to: storage.units + start)
-                return Self(storage: .wide(storage, count))
+                return Self(storage: Self.makeWide(storage, count))
             }
             return left.withView { first in
                 if let narrow = first.narrow, let more = added.narrow {
                     let storage = JSTextStorage.make(count: count, capacity: count, grows: true)
                     storage.bytes.update(from: narrow, count: first.count)
                     (storage.bytes + first.count).update(from: more, count: added.count)
-                    return Self(storage: .narrow(storage, count))
+                    return Self(storage: Self.makeNarrow(storage, count))
                 }
-                if count <= 8 {
-                    return withUnsafeTemporaryAllocation(of: UInt16.self, capacity: 8) { units in
+                if count <= Self.maxInlineUTF16 {
+                    return withUnsafeTemporaryAllocation(of: UInt16.self, capacity: Self.maxInlineUTF16) {
+                        units in
                         let units = units.baseAddress.unsafelyUnwrapped
                         first.copy(to: units)
                         added.copy(to: units + first.count)
@@ -601,7 +685,7 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
                 let storage = JSTextStorage.make(count: count * 2, capacity: count * 2, grows: true)
                 first.copy(to: storage.units)
                 added.copy(to: storage.units + first.count)
-                return Self(storage: .wide(storage, count))
+                return Self(storage: Self.makeWide(storage, count))
             }
         }
     }
@@ -610,11 +694,12 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     func appending(_ first: Self, _ second: Self) -> Self {
         let added = first.length + second.length
         let count = length + added
-        if count <= 16 || !first.isASCII || !second.isASCII { return self + first + second }
+        if count <= Self.maxInlineASCII || !first.isASCII || !second.isASCII { return self + first + second }
         let storage: JSTextStorage
         switch self.storage {
         case .wide, .short: return self + first + second
-        case .narrow(let text, let start): storage = text.extended(from: start, by: added)
+        case .narrow(let text, let lo, let hi):
+            storage = text.extended(from: Self.longCount(lo, hi), by: added)
         case .packed, .empty:
             storage = JSTextStorage.make(count: count, capacity: max(count, 64), grows: true)
             withView { $0.copy(to: storage.bytes) }
@@ -624,25 +709,26 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
             part.withView { $0.copy(to: end) }
             end += part.length
         }
-        return Self(storage: .narrow(storage, count))
+        return Self(storage: Self.makeNarrow(storage, count))
     }
 
     @inline(__always)
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        if case .packed(let aw0, let aw1, let al) = lhs.storage {
-            guard case .packed(let bw0, let bw1, let bl) = rhs.storage else { return false }
-            return al == bl && aw0 == bw0 && aw1 == bw1
+        if case .packed(let aw0, let aw1, let aw2, let al) = lhs.storage {
+            guard case .packed(let bw0, let bw1, let bw2, let bl) = rhs.storage else { return false }
+            return al == bl && aw0 == bw0 && aw1 == bw1 && aw2 == bw2
         }
         return longEqual(lhs, rhs)
     }
 
     private static func longEqual(_ lhs: Self, _ rhs: Self) -> Bool {
         switch (lhs.storage, rhs.storage) {
-        case (.narrow(let a, let count), .narrow(let b, let other)):
-            count == other && (a === b || memcmp(a.bytes, b.bytes, count) == 0)
-        case (.wide(let a, let count), .wide(let b, let other)):
-            count == other && (a === b || memcmp(a.bytes, b.bytes, count * 2) == 0)
-        case (.short(let a0, let a1, let count), .short(let b0, let b1, let other)):
+        case (.narrow(let a, let alo, let ahi), .narrow(let b, let blo, let bhi)):
+            alo == blo && ahi == bhi && (a === b || memcmp(a.bytes, b.bytes, Self.longCount(alo, ahi)) == 0)
+        case (.wide(let a, let alo, let ahi), .wide(let b, let blo, let bhi)):
+            alo == blo && ahi == bhi
+                && (a === b || memcmp(a.bytes, b.bytes, Self.longCount(alo, ahi) * 2) == 0)
+        case (.short(let a0, let a1, _, let count), .short(let b0, let b1, _, let other)):
             count == other && a0 == b0 && a1 == b1
         case (.empty, .empty): true
         default: false
@@ -652,10 +738,12 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
     /// The hash of the string as the key of a collection.
     var keyHash: UInt32 {
         switch storage {
-        case .packed(let w0, let w1, let len), .short(let w0, let w1, let len):
-            JSValueKey.mix(w0 ^ UInt64(len) << 56, w1 ^ 0x8EBC_6AF0_9C88_C6E3)
-        case .narrow(let text, let count): Self.keyHash(text.bytes, count)
-        case .wide(let text, let count): Self.keyHash(text.bytes, count * 2)
+        case .packed(let w0, let w1, let w2, let len):
+            JSValueKey.mix(w0 ^ UInt64(len.rawValue) << 56, Self.secondWord(w1, w2) ^ 0x8EBC_6AF0_9C88_C6E3)
+        case .short(let w0, let w1, _, let len):
+            JSValueKey.mix(w0 ^ UInt64(len.rawValue) << 56, UInt64(w1) ^ 0x8EBC_6AF0_9C88_C6E3)
+        case .narrow(let text, let lo, let hi): Self.keyHash(text.bytes, Self.longCount(lo, hi))
+        case .wide(let text, let lo, let hi): Self.keyHash(text.bytes, Self.longCount(lo, hi) * 2)
         case .empty: 6
         }
     }
@@ -687,7 +775,16 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     private static func keyHash(_ bytes: UnsafeMutablePointer<UInt8>, _ count: Int) -> UInt32 {
         let start = UnsafeRawPointer(bytes)
-        // A long string has more than 16 bytes. The last 16 can be read twice.
+        // A long string has at least 14 bytes (narrow >= 14 ASCII, wide >= 7 UTF-16 code units).
+        if count < 16 {
+            let hash = UInt64(count)
+            let first = start.loadUnaligned(as: UInt64.self)
+            let second = start.loadUnaligned(fromByteOffset: count - 8, as: UInt64.self)
+            let product = (first ^ hash ^ 0xA076_1D64_78BD_642F).multipliedFullWidth(
+                by: second ^ hash &+ 0xE703_7ED1_A0B4_28DB
+            )
+            return JSValueKey.mix(product.high ^ product.low)
+        }
         var hash = UInt64(count)
         var offset = 0
         while offset < count - 16 {
@@ -710,14 +807,20 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
 
     public func hash(into hasher: inout Hasher) {
         switch storage {
-        case .packed(let w0, let w1, let len), .short(let w0, let w1, let len):
+        case .packed(let w0, let w1, let w2, let len):
             hasher.combine(w0)
-            hasher.combine(w1)
-            hasher.combine(len)
-        case .narrow(let text, let count):
-            hasher.combine(bytes: UnsafeRawBufferPointer(start: text.bytes, count: count))
-        case .wide(let text, let count):
-            hasher.combine(bytes: UnsafeRawBufferPointer(start: text.bytes, count: count * 2))
+            hasher.combine(Self.secondWord(w1, w2))
+            hasher.combine(len.rawValue)
+        case .short(let w0, let w1, _, let len):
+            hasher.combine(w0)
+            hasher.combine(UInt64(w1))
+            hasher.combine(len.rawValue)
+        case .narrow(let text, let lo, let hi):
+            hasher.combine(bytes: UnsafeRawBufferPointer(start: text.bytes, count: Self.longCount(lo, hi)))
+        case .wide(let text, let lo, let hi):
+            hasher.combine(
+                bytes: UnsafeRawBufferPointer(start: text.bytes, count: Self.longCount(lo, hi) * 2)
+            )
         case .empty: hasher.combine(0 as UInt8)
         }
     }
@@ -733,13 +836,28 @@ extension Dictionary where Key == JSString {
 extension JSString: FastStringKey {
     @inline(__always)
     var packedASCII: PackedASCII? {
-        if case .packed(let w0, let w1, let len) = storage {
-            return PackedASCII(word0: w0, word1: w1, length: len, state: 1)
+        switch storage {
+        case .packed(let w0, let w1, let w2, let len):
+            return PackedASCII(word0: w0, word1: Self.secondWord(w1, w2), length: len.rawValue, state: 1)
+        case .narrow(let text, let lo, let hi) where hi == 0 && lo <= 16:
+            let count = Int(lo)
+            let words = Self.words(text.bytes, count)
+            return PackedASCII(word0: words.0, word1: words.1, length: UInt8(count), state: 1)
+        default:
+            return nil
         }
-        return nil
     }
 
     static func unpackPackedASCII(_ packed: PackedASCII) -> JSString {
-        JSString(storage: packed.length == 0 ? .empty : .packed(packed.word0, packed.word1, packed.length))
+        let count = Int(packed.length)
+        if count == 0 { return JSString(storage: .empty) }
+        if count <= Self.maxInlineASCII {
+            return JSString(storage: Self.makePacked(packed.word0, packed.word1, count))
+        }
+        var words = (packed.word0.littleEndian, packed.word1.littleEndian)
+        return withUnsafeBytes(of: &words) { bytes in
+            let start = bytes.baseAddress.unsafelyUnwrapped.assumingMemoryBound(to: UInt8.self)
+            return JSString(storage: Self.makeNarrow(Self.copy(start, count), count))
+        }
     }
 }
