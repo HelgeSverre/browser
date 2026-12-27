@@ -2,6 +2,7 @@ import Commands
 import CoreGraphics
 import Foundation
 import Profile
+import Web
 
 /// Parsed launch flags controlling headless execution, profile selection, appearance, and automation.
 struct AutomationLaunchOptions: Sendable, Equatable {
@@ -14,6 +15,8 @@ struct AutomationLaunchOptions: Sendable, Equatable {
     var initialAddress: String?
     /// What `--ad-blocker` asks for. Nil leaves it to the kind of launch.
     var adBlocker: Bool?
+    /// Explicit `--no-jit` / `--jit` override for new JavaScript realms.
+    var jitMode: WebJITMode?
 
     /// Whether this launch replaces the user's choice. Scripts and tests need pages as they are, and a
     /// profile in memory would download every list again at each launch.
@@ -66,6 +69,13 @@ struct AutomationLaunchOptions: Sendable, Equatable {
         implicitValue: true,
         help: "Turn the adblocker on or off (on or off) for this launch."
     ) { ["on": true, "true": true, "1": true, "off": false, "false": false, "0": false][$0.lowercased()] }
+    private static let noJITOption = Flag("no-jit", help: "Disable baseline JavaScript JIT compilation.")
+    private static let jitOption = Option<WebJITMode>(
+        "jit",
+        valueName: "mode",
+        repeatable: true,
+        help: "Baseline JavaScript JIT mode: auto, off, or force."
+    ) { WebJITMode(rawValue: $0.lowercased()) }
     private static let ignoredValueFlags: [Option<String>] = [
         "user-data-dir",
         "window-position",
@@ -98,6 +108,8 @@ struct AutomationLaunchOptions: Sendable, Equatable {
             profileOption,
             appearanceOption,
             adBlockerOption,
+            noJITOption,
+            jitOption,
         ] + ignoredValueFlags + [addresses]
     )
 
@@ -117,7 +129,8 @@ struct AutomationLaunchOptions: Sendable, Equatable {
             profilePath: parsed[profileOption].flatMap { $0.isEmpty ? nil : $0 },
             appearance: parsed[appearanceOption].flatMap(Settings.ColorMode.init(rawValue:)),
             initialAddress: parsed[addresses].first { !$0.isEmpty },
-            adBlocker: parsed[adBlockerOption]
+            adBlocker: parsed[adBlockerOption],
+            jitMode: parsed[noJITOption] ? .off : parsed[jitOption]
         )
     }
 

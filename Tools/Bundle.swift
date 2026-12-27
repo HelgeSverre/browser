@@ -109,7 +109,11 @@ func build(_ configuration: String) throws {
     try data.write(to: staged.appending(path: "Contents/Info.plist"))
     let sign = Process()
     sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-    sign.arguments = ["--force", "--sign", "-", staged.path]
+    sign.arguments = [
+        "--force", "--sign", "-",
+        "--entitlements", root.appending(path: "Tools/Browser.entitlements").path,
+        staged.path,
+    ]
     try sign.run()
     sign.waitUntilExit()
     guard sign.terminationStatus == 0 else { throw CocoaError(.executableLoad) }

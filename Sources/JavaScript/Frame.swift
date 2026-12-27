@@ -214,6 +214,20 @@ struct JSFrameStack {
 
     /// The bytes that calls can use without asking for more, for registers and frames.
     var extent: Int { registers.extent + frames.extent }
+
+    /// Compile-time-verified byte offsets for JIT access to the register and frame stack pointers.
+    static var jitLayoutOffsets: (registersTop: Int, registersEnd: Int, framesTop: Int, framesEnd: Int) {
+        let registersBase = MemoryLayout<JSFrameStack>.offset(of: \.registers)!
+        let framesBase = MemoryLayout<JSFrameStack>.offset(of: \.frames)!
+        let topOffset = MemoryLayout<JSStackRegion>.offset(of: \.top)!
+        let endOffset = MemoryLayout<JSStackRegion>.offset(of: \.end)!
+        return (
+            registersTop: registersBase + topOffset,
+            registersEnd: registersBase + endOffset,
+            framesTop: framesBase + topOffset,
+            framesEnd: framesBase + endOffset
+        )
+    }
 }
 
 /// A stack in reserved address space. The part up to `end` is open for use, and grows in steps.

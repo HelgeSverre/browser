@@ -61,7 +61,7 @@ mkdir -p $OUT
 ditto $SOURCE $APP
 
 print "==> Signing $version ($archs) as $identity"
-codesign --force --timestamp --options runtime --sign "$identity" "${keychain[@]}" --identifier $IDENTIFIER $APP
+codesign --force --timestamp --options runtime --entitlements Tools/Browser.entitlements --sign "$identity" "${keychain[@]}" --identifier $IDENTIFIER $APP
 codesign --verify --strict --deep --verbose=2 $APP
 details=$(codesign --display --verbose=2 $APP 2>&1)
 [[ $details == *"TeamIdentifier=$TEAM"* ]] || fail "signed by another team than $TEAM"

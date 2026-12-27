@@ -128,6 +128,7 @@ final class JSInterpreter {
     }
 
     let limits: JSExecutionLimits
+    let jitMode: JSJITMode
     let realm = JSRealm()
     let executionState: UnsafeMutablePointer<ExecutionState>
     let lookupCache = JSLookupCache()
@@ -268,6 +269,7 @@ final class JSInterpreter {
 
     init(limits: JSExecutionLimits) {
         self.limits = limits
+        self.jitMode = limits.jitMode
         executionState = UnsafeMutablePointer<ExecutionState>.allocate(capacity: 1)
         executionState.initialize(to: ExecutionState())
         executionState.pointee.maximumCallDepth = limits.maximumCallDepth

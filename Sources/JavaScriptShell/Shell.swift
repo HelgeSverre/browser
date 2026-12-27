@@ -105,10 +105,13 @@ struct Shell {
                 write("Browser JavaScript \(version)\n")
             case .completion:
                 write(Invocation.command.zshCompletion)
-            case .tests(let paths, let filter):
+            case .tests(let paths, let filter, let jitMode):
+                if let jitMode { JSJITMode.setDefault(jitMode) }
+                defer { if jitMode != nil { JSJITMode.setDefault(nil) } }
                 return try runTests(paths: paths, filter: filter)
-            case .script(let source, let mode, let arguments, let repl):
-                let session = ScriptSession()
+            case .script(let source, let mode, let arguments, let repl, let jitMode):
+                let limits = jitMode.map { JSExecutionLimits(jitMode: $0) } ?? JSExecutionLimits()
+                let session = ScriptSession(limits: limits)
                 let context = session.context
                 if mode != .check {
                     try installGlobals(in: context, arguments: arguments)
@@ -123,7 +126,7 @@ struct Shell {
                         try session.drainJobs()
                     }
                 }
-                if repl { try readEvaluatePrint(in: session, arguments: arguments) }
+                if repl { try readEvaluatePrint(in: session, arguments: arguments, limits: limits) }
             }
             return 0
         } catch let diagnostic as JSSyntaxDiagnostic {
@@ -131,7 +134,7 @@ struct Shell {
             return 1
         } catch {
             let label: String
-            if case .script(.file(let filename), _, _, _) = invocation {
+            if case .script(.file(let filename), _, _, _, _) = invocation {
                 label = filename
             } else {
                 label = "js"
@@ -173,7 +176,11 @@ struct Shell {
         }
     }
 
-    private func readEvaluatePrint(in session: ScriptSession, arguments: [String]) throws {
+    private func readEvaluatePrint(
+        in session: ScriptSession,
+        arguments: [String],
+        limits: JSExecutionLimits
+    ) throws {
         let repl = REPL(
             interactive: interactive,
             style: style,
@@ -182,7 +189,7 @@ struct Shell {
             write: write,
             diagnose: diagnose,
             makeSession: {
-                let fresh = ScriptSession()
+                let fresh = ScriptSession(limits: limits)
                 try installGlobals(in: fresh.context, arguments: arguments)
                 return fresh
             }

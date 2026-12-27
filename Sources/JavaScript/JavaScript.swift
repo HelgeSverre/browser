@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// A value produced by the embedded ECMAScript interpreter.
 ///
@@ -49,6 +50,36 @@ public struct JSCallback: Hashable {
     }
 }
 
+/// Controls baseline ARM64 JIT compilation of hot JavaScript bytecode.
+public enum JSJITMode: String, Sendable, Equatable {
+    case auto
+    case off
+    case force
+
+    private static let configured = Mutex<JSJITMode?>(nil)
+
+    /// Reads `BROWSER_JS_JIT` (`auto`, `off`, or `force`), falling back to `.auto`.
+    public static var defaultFromEnvironment: JSJITMode {
+        guard
+            let raw = ProcessInfo.processInfo.environment["BROWSER_JS_JIT"]?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+        else { return .auto }
+        return JSJITMode(rawValue: raw) ?? .auto
+    }
+
+    /// The default mode used when `JSExecutionLimits` does not specify one explicitly.
+    /// Prefers any launch-time override from `setDefault(_:)`, then `BROWSER_JS_JIT`, then `.auto`.
+    public static var `default`: JSJITMode {
+        configured.withLock { $0 } ?? defaultFromEnvironment
+    }
+
+    /// Sets (or clears with `nil`) the process-wide launch default.
+    public static func setDefault(_ mode: JSJITMode?) {
+        configured.withLock { $0 = mode }
+    }
+}
+
 /// Optional host quotas. By default counters range over the full Int domain,
 /// so only native stack and representation constraints apply.
 public struct JSExecutionLimits: Sendable, Equatable {
@@ -60,6 +91,8 @@ public struct JSExecutionLimits: Sendable, Equatable {
     public var maximumQueuedJobs: Int
     /// The largest number of language jobs one host checkpoint may execute.
     public var maximumJobsPerCheckpoint: Int
+    /// Controls baseline JIT compilation for contexts created with these limits.
+    public var jitMode: JSJITMode
 
     public init(
         maximumSourceLength: Int = .max,
@@ -67,7 +100,8 @@ public struct JSExecutionLimits: Sendable, Equatable {
         maximumSteps: Int = .max,
         maximumCallDepth: Int = .max,
         maximumQueuedJobs: Int = .max,
-        maximumJobsPerCheckpoint: Int = .max
+        maximumJobsPerCheckpoint: Int = .max,
+        jitMode: JSJITMode = .default
     ) {
         self.maximumSourceLength = maximumSourceLength
         self.maximumTokens = maximumTokens
@@ -75,6 +109,7 @@ public struct JSExecutionLimits: Sendable, Equatable {
         self.maximumCallDepth = maximumCallDepth
         self.maximumQueuedJobs = maximumQueuedJobs
         self.maximumJobsPerCheckpoint = maximumJobsPerCheckpoint
+        self.jitMode = jitMode
     }
 }
 

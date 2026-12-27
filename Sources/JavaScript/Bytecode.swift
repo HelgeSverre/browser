@@ -743,6 +743,10 @@ final class JSBytecode {
     let isPlainGetter: Bool
     /// The same for `new`.
     let isConstructedPlainly: Bool
+    /// Number of times this bytecode has been entered. Used by the baseline JIT tiering threshold.
+    var callCount: UInt32 = 0
+    /// Entry point of compiled ARM64 code for this bytecode, or nil while interpreted.
+    var jitEntry: UnsafeRawPointer? = nil
     private let callees: [JSCallee]
 
     /// The registers in front of register 0, which every call provides.

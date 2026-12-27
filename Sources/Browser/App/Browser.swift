@@ -110,6 +110,7 @@ final class Browser: NSObject, NSApplicationDelegate {
 
     static func main() {
         let launchOptions = AutomationLaunchOptions.parse(CommandLine.arguments)
+        WebJITMode.setDefault(launchOptions.jitMode)
         let location = profileLocation(
             path: launchOptions.profilePath,
             bundleIdentifier: launchOptions.headless ? nil : Bundle.main.bundleIdentifier,

@@ -277,6 +277,27 @@ struct ShellTests {
         )
     }
 
+    @Test("CLI accepts --no-jit and --jit modes and rejects conflicts")
+    func jitFlags() {
+        let off = Session()
+        #expect(off.run("--no-jit", "-p", "6 * 7") == 0)
+        #expect(off.output == "42\n")
+
+        let forced = Session()
+        #expect(forced.run("--jit=force", "-p", "2 + 3") == 0)
+        #expect(forced.output == "5\n")
+
+        let auto = Session()
+        #expect(auto.run("--jit", "auto", "-p", "1 + 1") == 0)
+        #expect(auto.output == "2\n")
+
+        let conflict = Session()
+        #expect(conflict.run("--no-jit", "--jit=auto", "-p", "1") == 2)
+
+        let invalid = Session()
+        #expect(invalid.run("--jit=turbo", "-p", "1") == 2)
+    }
+
     private final class Session {
         var lines: [String] = []
         var inputs: [LineEditorResult]?
