@@ -789,8 +789,15 @@ extension JSInterpreter {
         return node.canCompile ? try compile(node) : nil
     }
 
+    /// Parses the function if it has only been checked, before anything looks at its tree.
+    @inline(__always)
+    func requireTree(of node: JSFunctionNode) throws {
+        if let function = node.unparsed { try node.parse(function, reusing: &spareParserScopes) }
+    }
+
     @inline(never)
     private func compile(_ node: JSFunctionNode) throws -> JSBytecode? {
+        try requireTree(of: node)
         do {
             node.compiled = try JSBytecodeCompiler.compile(
                 node,

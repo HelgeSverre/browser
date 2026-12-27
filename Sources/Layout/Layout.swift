@@ -180,7 +180,7 @@ final class Box {
     // recascades. Formatting and painting use the flattened children.
     fileprivate var childrenBeforeFlattening: [Box]?
     var styleChildren: [Box] { childrenBeforeFlattening ?? children }
-    fileprivate var hiddenChildren: [Node] = []
+    var hiddenChildren: [Node] = []
     var display: String
     var isListItem: Bool
     var generatedContent: [GeneratedContent.Item] = []
@@ -210,7 +210,9 @@ final class Box {
     var lineHeight: Double { specifiedLineHeight ?? fontMetrics.normalHeight }
     var usesNormalLineHeight: Bool { specifiedLineHeight == nil }
     private(set) var spacing: TextSpacing
+    var styleGeneration: UInt64 = 0
     var inlineTextCache: InlineTextCache?
+    var inlineLayoutCache: InlineLayoutCache?
     /// Whether the text before this one ends inside a word.
     var continuesWord = false
     var color: Color
@@ -320,7 +322,9 @@ final class Box {
     var ignoresContentHeight = false
     var flowOffsetY = 0.0
     let overflow: Overflow
-    let containment: SizeContainment
+    let baseContainment: SizeContainment
+    let contentVisibility: ContentVisibility
+    var isAutoSkipped = false
     var overflowExtent = CGSize.zero
     /// How far lines that start at the right edge continue past the left one.
     var startOverflow = 0.0
@@ -637,7 +641,7 @@ final class Box {
             style: style,
             outOfFlow: positioning == .absolute || positioning == .fixed
         )
-        if node.tag == "#text", style.textTransformKind == .capitalize { engine.capitalizesText = true }
+        if node.tag == "#text", style.textTransformKind.isCapitalize { engine.capitalizesText = true }
         let parentSize = parent?.fontSize ?? 16
         let inheritedRoot = parent?.node.tag == "html" ? parent : parent?.rootBox
         let size =
@@ -765,7 +769,14 @@ final class Box {
         hasImageSize = node.tag == "img" && (aspectRatio.value != nil || node.setsSize(in: computed))
         self.style = computed
         overflow = Overflow(style: computed, node: node)
-        containment = SizeContainment(style: computed, display: display, isGenerated: isGenerated)
+        baseContainment = SizeContainment(style: computed, display: display, isGenerated: isGenerated)
+        contentVisibility = ContentVisibility(computed["content-visibility"])
+        if ContentVisibility.applies(display: Display(display), isGenerated: isGenerated)
+            && contentVisibility == .auto
+        {
+            isAutoSkipped = engine.initialAutoSkipped(for: node)
+            engine.hasAutoContentVisibility = true
+        }
         color = parseColor(style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
         let linkHref =
             node.namespace == .svg ? node.svgReference : (node.namespace == .html ? node["href"] : nil)
@@ -808,6 +819,7 @@ final class Box {
             fonts: fonts,
             language: node.elementAncestors.first.flatMap(contentLanguage)
         )
+        styleGeneration &+= 1
     }
 
     private static let typographyProperties = Set([
@@ -931,6 +943,7 @@ final class Box {
 
         let changed = !changedKeys.isEmpty || descendant.changed
         guard changed else { return (false, false, false) }
+        if !changedKeys.isEmpty { styleGeneration &+= 1 }
 
         let fixedContainingBlockChanged =
             wasFixedContainingBlock != establishesFixedContainingBlock
@@ -993,6 +1006,7 @@ final class Box {
             }
             if !childChanged.isEmpty {
                 anyChanged = true
+                child.styleGeneration &+= 1
                 let childTypography = !childChanged.isDisjoint(with: Self.typographyProperties)
                 if childTypography {
                     child.refreshTypography(parent: self, fonts: fonts)
@@ -1087,6 +1101,7 @@ final class Box {
         let letter = style["letter-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
         let word = style["word-spacing"].flatMap { lengths.resolve($0, basis: fontSize) } ?? 0
         spacing = TextSpacing(letter: letter, word: word)
+        styleGeneration &+= 1
     }
 }
 
@@ -1142,6 +1157,10 @@ final class Engine {
     var hasFixedBoxes = false
     var hasAbsoluteBoxes = false
     var hasStickyBoxes = false
+    var hasAutoContentVisibility = false
+    var lastRememberedSizes: [ObjectIdentifier: CGSize] = [:]
+    var autoSkippedNodes: [ObjectIdentifier: Bool] = [:]
+    var lastContentVisibilityScroll = 0.0
     private(set) var sticky: StickyLayout?
     /// Set for any style that can take a box out of the normal paint order.
     var hasPositionedBoxes = false
@@ -1320,6 +1339,7 @@ final class Engine {
             hasFixedBoxes = false
             hasAbsoluteBoxes = false
             hasStickyBoxes = false
+            hasAutoContentVisibility = false
             hasPositionedBoxes = false
         }
         let cascaded = cascadedStyle(for: node, parent: parent, siblings: siblings)
@@ -1859,6 +1879,7 @@ final class Engine {
                     }
                 }
                 box.color = parseColor(box.style["color"] ?? "") ?? parent?.color ?? Color(0, 0, 0, 1)
+                box.styleGeneration &+= 1
                 if box.isGenerated || box.pseudoElement != nil || box.node.isElement {
                     update.changedBoxes.append((box, parent))
                 }
@@ -1924,7 +1945,7 @@ final class Engine {
         return true
     }
 
-    private func generatedContentMatches(_ box: Box) -> Bool {
+    func generatedContentMatches(_ box: Box) -> Bool {
         if box.isListItem, !markerMatches(box) { return false }
         let children = box.styleChildren.dropFirst(box.markerBox == nil ? 0 : 1)
         for (pseudo, child) in [("before", children.first), ("after", children.last)] {
@@ -1964,7 +1985,7 @@ final class Engine {
         "text-align", "text-align-last", "text-justify", "text-indent", "direction",
     ]
 
-    private static let paintOnlyProperties: Set<String> = [
+    static let paintOnlyProperties: Set<String> = [
         "accent-color", "backdrop-filter", "background-attachment", "background-blend-mode",
         "background-clip",
         "background-color", "background-image", "background-origin", "background-position",
@@ -1975,7 +1996,7 @@ final class Engine {
         "mix-blend-mode", "opacity", "pointer-events", "visibility",
     ]
 
-    private static let scrollGeometryInvalidatingProperties: Set<String> = [
+    static let scrollGeometryInvalidatingProperties: Set<String> = [
         "visibility", "cursor", "pointer-events", "outline-style", "box-shadow",
         "opacity", "filter", "backdrop-filter", "clip-path", "transform", "mix-blend-mode",
     ]
@@ -2039,6 +2060,14 @@ final class Engine {
         discardOtherContainerContents()
         timeline?.update(root, sheet: sheet, viewport: viewport, fonts: fonts)
         relayoutForAnimation(root)
+        if hasAutoContentVisibility {
+            _ = updateContentVisibility(
+                for: root,
+                scroll: lastContentVisibilityScroll,
+                canvasHeight: nil,
+                selection: nil
+            )
+        }
     }
 
     func relayoutForAnimation(_ root: Box) {
@@ -2064,6 +2093,7 @@ final class Engine {
         // Flex and grid can measure an item several times. Clamp positions only
         // against the final geometry, never against a speculative measurement.
         root.resolveOverflow(offsets: scrollOffsets)
+        recordLastRememberedSizes(in: root)
         sticky = hasStickyBoxes ? StickyLayout(in: root, viewport: viewport) : nil
         timeline?.updateReferenceBoxes(root)
         requestPendingFonts()

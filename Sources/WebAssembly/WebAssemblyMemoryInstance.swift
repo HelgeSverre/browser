@@ -3,6 +3,7 @@ public final class WebAssemblyMemoryInstance {
     public static let pageSize = 65_536
     static func maximumPages(wide: Bool) -> Int { wide ? 1 << 48 : (1 << 32) / pageSize }
     package let uses64BitAddresses: Bool
+    public let isShared: Bool
     private static let zeroBlock = [UInt8](repeating: 0, count: 4096)
     public let maximum: Int?
     public var pages: Int { bytes.count / Self.pageSize }
@@ -35,7 +36,8 @@ public final class WebAssemblyMemoryInstance {
         minimum: Int,
         maximum: Int? = nil,
         limits: WebAssemblyExecutionLimits = .init(),
-        uses64BitAddresses: Bool = false
+        uses64BitAddresses: Bool = false,
+        isShared: Bool = false
     ) throws {
         let budget = WebAssemblyExecutionBudget(fuel: limits.fuel) { false }
         try self.init(
@@ -43,6 +45,7 @@ public final class WebAssemblyMemoryInstance {
             maximum: maximum,
             limits: limits,
             uses64BitAddresses: uses64BitAddresses,
+            isShared: isShared,
             budget: budget
         )
     }
@@ -52,14 +55,17 @@ public final class WebAssemblyMemoryInstance {
         maximum: Int?,
         limits: WebAssemblyExecutionLimits,
         uses64BitAddresses: Bool,
+        isShared: Bool = false,
         budget: WebAssemblyExecutionBudget
     ) throws {
         self.maximum = maximum
         self.uses64BitAddresses = uses64BitAddresses
+        self.isShared = isShared
         let pageLimit = Self.maximumPages(wide: uses64BitAddresses)
         fuel = limits.fuel
         capacity = min(Int.max / Self.pageSize, limits.maximumMemoryPages, maximum ?? pageLimit)
-        guard minimum >= 0, (maximum ?? 0) <= pageLimit, minimum <= capacity else {
+        guard !isShared || maximum != nil, minimum >= 0, (maximum ?? 0) <= pageLimit, minimum <= capacity
+        else {
             throw WebAssemblyLinkError.resourceLimit
         }
         _ = try grow(minimum, limit: capacity, budget: budget)
@@ -77,6 +83,25 @@ public final class WebAssemblyMemoryInstance {
 
     private func check(_ start: Int, _ count: Int) throws {
         try checkRange(start, count: count, size: bytes.count, trap: .memoryOutOfBounds)
+    }
+
+    func checkAligned(_ start: Int, count: Int) throws {
+        try check(start, count)
+        guard start & (count - 1) == 0 else { throw WebAssemblyTrap.memoryOutOfBounds }
+    }
+
+    func loadAligned<T: FixedWidthInteger>(_ type: T.Type, at address: Int) throws -> T {
+        try checkAligned(address, count: MemoryLayout<T>.size)
+        return bytes.withUnsafeBytes {
+            T(littleEndian: $0.loadUnaligned(fromByteOffset: address, as: type))
+        }
+    }
+
+    func storeAligned<T: FixedWidthInteger>(_ value: T, at address: Int) throws {
+        try checkAligned(address, count: MemoryLayout<T>.size)
+        bytes.withUnsafeMutableBytes {
+            $0.storeBytes(of: value.littleEndian, toByteOffset: address, as: T.self)
+        }
     }
 
     public func grow(_ delta: Int) throws -> Int {

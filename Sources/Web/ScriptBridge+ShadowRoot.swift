@@ -116,6 +116,29 @@ extension ScriptBridge {
                 shadowRoots: options.shadowRoots
             )
         }
+        prototype.method("setHTML", length: 1) { [weak self] receiver, arguments in
+            guard let self else { return .undefined }
+            let root = try wrappedNode(from: receiver)
+            guard root.shadowOptions != nil, let host = root.documentFragmentHost else {
+                throw JSError.type("Expected a ShadowRoot")
+            }
+            guard let first = arguments.first else {
+                throw JSError.type("ShadowRoot.setHTML requires a markup string")
+            }
+            let source = try context.string(first)
+            let config = try ScriptSanitizer.safeConfiguration(
+                from: arguments.count > 1 ? arguments[1] : nil,
+                in: context
+            )
+            let fragment = parseInertHTML(
+                source,
+                fragmentContext: host,
+                allowDeclarativeShadowRoots: false
+            )
+            ScriptSanitizer.sanitizeSubtree(of: fragment, using: config)
+            try insertChildren([fragment], into: root, at: .replaceAll)
+            return .undefined
+        }
         prototype.method("setHTMLUnsafe", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
             let root = try wrappedNode(from: receiver)

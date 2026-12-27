@@ -114,7 +114,7 @@ extension Engine {
         backdrop: BackdropFilter?,
         recording: ScrollSnapshot.Recording?
     ) -> GroupEffects? {
-        let base = box.groupEffects
+        let base = box.groupEffects(images: images)
         let preserves3D = box.preserves3D
         let hidesBackface = box.hidesBackface
         let pageBounds = space.map(rect)
@@ -132,7 +132,20 @@ extension Engine {
             return nil
         }
         var effects = base ?? GroupEffects(opacity: 1)
-        effects.backdrop = backdrop
+        if let backdrop {
+            let enrichedFilters = backdrop.filters.map { operation -> FilterOperation in
+                guard case .svgFilter(var graph) = operation else { return operation }
+                box.populateHTMLFilterPayloads(&graph, images: images)
+                return .svgFilter(graph)
+            }
+            effects.backdrop = BackdropFilter(
+                area: backdrop.area,
+                radii: backdrop.radii,
+                filters: enrichedFilters
+            )
+        } else {
+            effects.backdrop = nil
+        }
         // The shape also clips the backdrop.
         if backdrop != nil || clipPath?.path != nil { effects.clipShape = clipPath?.shape }
         effects.transform = transform
@@ -148,9 +161,13 @@ extension Engine {
 
 extension Box {
     var groupEffects: GroupEffects? {
+        groupEffects(images: [:])
+    }
+
+    func groupEffects(images: [String: DecodedImage]) -> GroupEffects? {
         let value = self["opacity"]
         let opacity = value.isEmpty || value == "1" ? 1 : normalizedComponent(value) ?? 1
-        let operations = operations(ofFilter: "filter") ?? []
+        let operations = operations(ofFilter: "filter", images: images) ?? []
         let blendMode = blendMode
         guard opacity < 1 || !operations.isEmpty || opacityEffect != nil || blendMode != .normal else {
             return nil

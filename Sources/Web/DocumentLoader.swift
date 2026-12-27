@@ -500,7 +500,8 @@ final class DocumentModules {
         for script: DocumentScript,
         credentials: ScriptCredentials,
         policy: ScriptPolicy,
-        resources: inout Resources
+        resources: inout Resources,
+        preloaded: (URL) -> Task<Result<Response, Error>, Never>? = { _ in nil }
     ) async throws {
         let parent = ModuleMap.Referrer(
             base: resources.base,
@@ -518,11 +519,16 @@ final class DocumentModules {
                     request.integrity =
                         request.url.absoluteString == graph.entry && !integrity.isEmpty
                         ? integrity : map.resolver.integrityMetadata(for: request.url)
-                    group.addTask { [resources, request] in
+                    let preloadedTask = preloaded(request.url)
+                    group.addTask { [resources, request, preloadedTask] in
                         let result: Result<Response, Error>
                         do {
                             try Task.checkCancellation()
-                            result = .success(try await resources.module(request, policy: policy))
+                            if let preloadedTask {
+                                result = await preloadedTask.value
+                            } else {
+                                result = .success(try await resources.module(request, policy: policy))
+                            }
                         } catch {
                             result = .failure(error)
                         }

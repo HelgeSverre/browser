@@ -195,6 +195,8 @@ final class JSInterpreter {
     /// `%TypedArray.prototype.values%`.
     var typedArrayValues: JSObject?
     let argumentLists = JSArgumentLists()
+    /// Empty tables of the last parser that built a function, for the next one.
+    var spareParserScopes = JSParser.Scopes()
     /// Initial `%ArrayIteratorPrototype%.next`, used to guard fast array destructuring.
     var initialArrayIteratorNext: JSObject?
     var generatorPrototypeObject = JSObject(prototype: nil)
@@ -468,25 +470,29 @@ final class JSInterpreter {
         guard source.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
         }
-        let tokens = JSLexer(source: source, maximumTokens: limits.maximumTokens, isModule: goal == .module)
+        let text = JSCheckedSource(JSSourceText(source), isModule: goal == .module)
         let locations = sourceName.map {
-            JSParseLocations(sourceStart ?? JSSourcePosition(address: $0), lexer: tokens)
+            JSParseLocations(sourceStart ?? JSSourcePosition(address: $0), source: text.text)
         }
         do {
             let parser = JSParser(
-                tokens: tokens,
+                text,
+                maximumTokens: limits.maximumTokens,
                 strict: strict,
                 goal: goal,
                 sourceName: sourceName,
                 context: context
             )
-            if sourceStack != nil { parser.sourcePositions = locations }
+            if sourceStack != nil {
+                text.locations = locations
+                parser.sourcePositions = locations
+            }
             let program = try parser.parseProgram()
             program.sourceName = sourceName
             return program
         } catch let failure as JSSyntaxFailure {
             guard let locations else { throw failure }
-            throw locations.diagnostic(failure)
+            throw withExtendedLifetime(text) { locations.diagnostic(failure) }
         }
     }
 
@@ -2081,6 +2087,7 @@ final class JSInterpreter {
         this: JSValue,
         _ arguments: [JSValue]
     ) throws -> JSObject {
+        try requireTree(of: node)
         let capability = newPromiseCapability()
         guard callDepth < limits.maximumCallDepth else {
             try rejectPromise(
@@ -2180,6 +2187,7 @@ final class JSInterpreter {
         if recycleScopes, let this, !closure.hasWith, let code = try compiledCode(for: node) {
             return try run(code, function, this: this, arguments, newTarget: newTarget)
         }
+        try requireTree(of: node)
         let savedDepth = executionState.pointee.callDepth
         guard savedDepth < limits.maximumCallDepth else { throw JSError.range("maximumCallDepth reached") }
         let hasStack = executionState.pointee.hasSourceStack

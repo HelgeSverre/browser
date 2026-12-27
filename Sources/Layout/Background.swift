@@ -25,6 +25,53 @@ extension DecodedImage {
     }
 }
 
+enum GradientFunctionKind: String, CaseIterable {
+    case linearGradient = "linear-gradient"
+    case repeatingLinearGradient = "repeating-linear-gradient"
+    case radialGradient = "radial-gradient"
+    case repeatingRadialGradient = "repeating-radial-gradient"
+    case conicGradient = "conic-gradient"
+    case repeatingConicGradient = "repeating-conic-gradient"
+    case webkitLinearGradient = "-webkit-linear-gradient"
+    case webkitRepeatingLinearGradient = "-webkit-repeating-linear-gradient"
+    case webkitRadialGradient = "-webkit-radial-gradient"
+    case webkitRepeatingRadialGradient = "-webkit-repeating-radial-gradient"
+    case webkitGradient = "-webkit-gradient"
+
+    init?(layer: String) {
+        let trimmed = layer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let open = trimmed.firstIndex(of: "("), trimmed.last == ")" else { return nil }
+        let name = trimmed[..<open].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard
+            let match = Self.allCases.first(where: {
+                name.caseInsensitiveCompare($0.rawValue) == .orderedSame
+            })
+        else { return nil }
+        self = match
+    }
+}
+
+/// Resolves a CSS Images 4 `image(...)` function against loaded images and fallback colors.
+func resolveCSSImageFunction(
+    _ imageFunction: CSSImageFunction,
+    box: Box,
+    images: [String: DecodedImage]
+) -> (image: DecodedImage?, color: Color?) {
+    for source in imageFunction.sources {
+        switch source {
+        case .url(let url):
+            if let raw = images[url]?.oriented(ignoringEXIF: box.imageOrientationKind == .none) {
+                return (raw, nil)
+            }
+        case .color(let token):
+            if let color = parseColor(token, currentColor: box.color) {
+                return (nil, color)
+            }
+        }
+    }
+    return (nil, nil)
+}
+
 enum ResolvedImageLayer {
     case image(DecodedImage)
     case gradient(String)
@@ -225,24 +272,9 @@ extension Engine {
             let trimmedLayer = layer.trimmingCharacters(in: .whitespacesAndNewlines)
             let crossFade = CSSCrossFade.parse(trimmedLayer)
             let imageFunction = crossFade == nil ? CSSImageFunction.parse(trimmedLayer) : nil
-            let imageFunctionResult: (image: DecodedImage?, color: Color?) = {
-                guard let imageFunction else { return (nil, nil) }
-                for source in imageFunction.sources {
-                    switch source {
-                    case .url(let url):
-                        if let raw = images[url]?.oriented(
-                            ignoringEXIF: box.imageOrientationKind == .none
-                        ) {
-                            return (raw, nil)
-                        }
-                    case .color(let token):
-                        if let color = parseColor(token, currentColor: box.color) {
-                            return (nil, color)
-                        }
-                    }
-                }
-                return (nil, nil)
-            }()
+            let imageFunctionResult: (image: DecodedImage?, color: Color?) =
+                imageFunction.map { resolveCSSImageFunction($0, box: box, images: images) }
+                ?? (image: nil, color: nil)
             if imageFunction != nil && imageFunctionResult.image == nil && imageFunctionResult.color == nil {
                 continue
             }
@@ -342,7 +374,7 @@ extension Engine {
 
     /// CSS Images 4 §2.4: composites weighted layers using premultiplied additive
     /// blending (`plus-lighter`) inside an isolated transparent group.
-    private func crossFadeCommands(
+    func crossFadeCommands(
         _ fade: CSSCrossFade,
         box: Box,
         geometry: BackgroundGeometry,

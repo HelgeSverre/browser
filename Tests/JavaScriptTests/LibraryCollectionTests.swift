@@ -199,6 +199,22 @@ struct LibraryCollectionTests {
             next.delete(first);
             has && !next.has(first) && next.has(second)
             """,
+            """
+            const next = new WeakMap(), first = Symbol();
+            for (let key = first, i = 0; i < 100000; i++) {
+                const value = (i & 1) === 0 ? {} : Symbol();
+                next.set(key, value);
+                key = value;
+            }
+            const has = next.has(first), second = next.get(next.get(first));
+            next.delete(first);
+            has && !next.has(first) && next.has(second)
+            """,
+            """
+            let mapFailed = false;
+            try { new Map([,]); } catch (e) { mapFailed = e instanceof TypeError; }
+            new Set([,]).size === 1 && new Set([,]).has(undefined) && new Set(new Array(3)).size === 1 && mapFailed
+            """,
         ])
     }
 
@@ -242,6 +258,10 @@ struct LibraryCollectionTests {
             let failed = 0;
             try { view.getUint32(6); } catch (e) { failed = e instanceof RangeError; }
             view.getUint8(0) === 0x34 && view.getFloat32(4) === 0.5 && failed
+            """,
+            """
+            const ab = new ArrayBuffer(8, { maxByteLength: 16 }), ta = new Uint8Array(ab);
+            ta.copyWithin(6, 4, { valueOf() { ab.resize(2); return 8; } }).byteLength === 2
             """,
         ])
     }

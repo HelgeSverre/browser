@@ -18,7 +18,8 @@ struct CSSCascadedValue {
             }
             if !needsElement {
                 needsElement =
-                    text.containsFunction { $0 == "light-dark" }
+                    CSSMathReduction.containsTreeCountingFunction(text)
+                    || text.containsFunction { $0 == "light-dark" }
                     || property == "color" && text.utf8.count >= 12
                         && text.asciiLowercased.contains("currentcolor")
                     || (Self.mayContainSystemColor(property) && CSSSystemColors.containsKeyword(in: text))
@@ -49,6 +50,8 @@ struct CSSElementContext {
     var isDark: Bool
     /// The color that `currentcolor` refers to in the `color` property.
     var inheritedColor: String?
+    /// The element's sibling index and total sibling count for `sibling-index()` / `sibling-count()`.
+    var treeCount: CSSTreeCount = .root
 
     /// Computes one property of the style.
     func compute(_ property: String, in style: inout ComputedStyle) {
@@ -73,8 +76,11 @@ struct CSSElementContext {
     }
 
     private func resolved(_ value: String, for property: String) -> String {
-        let text = CSSMathReduction.reduce(value, for: property, lengths: lengths)?.text ?? value
-        let schemeResolved = Self.replacingLightDark(in: text, isDark: isDark)
+        let reduced =
+            CSSMathReduction.reduce(value, for: property, lengths: lengths, treeCount: treeCount)?.text
+            ?? value
+        let treeResolved = CSSMathReduction.replacingTreeCounting(in: reduced, with: treeCount)
+        let schemeResolved = Self.replacingLightDark(in: treeResolved, isDark: isDark)
         guard CSSCascadedValue.mayContainSystemColor(property) else { return schemeResolved }
         return Self.replacingSystemColors(in: schemeResolved, isDark: isDark)
     }

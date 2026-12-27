@@ -285,6 +285,23 @@ extension ScriptBridge {
         for (name, axis) in [("Width", \CGSize.width), ("Height", \CGSize.height)] {
             prototype.getter(kind.rawValue + name) { [weak self] receiver in
                 guard let self else { return .undefined }
+                if kind == .offset || kind == .client {
+                    let node = try wrappedElement(from: receiver)
+                    if kind == .offset, node.namespace != .html {
+                        throw JSError.type("Expected an HTMLElement")
+                    }
+                    let (targetDocument, geometry) = geometryOwner(for: node)
+                    guard node.root(composed: true) === targetDocument else {
+                        return .number(0)
+                    }
+                    if let definite = geometry?.definiteDimension(
+                        for: node,
+                        isClient: kind == .client,
+                        isHorizontal: axis == \.width
+                    ) {
+                        return .number(definite.rounded())
+                    }
+                }
                 guard let box = try measuredBox(receiver, kind: kind) else {
                     return .number(0)
                 }

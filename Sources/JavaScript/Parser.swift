@@ -6,71 +6,6 @@ final class JSParser {
     let goal: Goal
     let sourceReferrer: JSDynamicImportReferrer?
 
-    /// Declaration and control-flow state of the function, or script, that is being parsed.
-    final class FunctionState {
-        var strict: Bool
-        let isFunction: Bool
-        var isAsync = false
-        var allowsAwait = false
-        var hasTopLevelAwait = false
-        var isGenerator = false
-        var allowsYield = false
-        var usesArguments = false
-        var usesDirectEval = false
-        var usesThis = false
-        var usesFunctionObject = false
-        /// The body has its own `"use strict"` directive.
-        var hasStrictDirective = false
-        /// `super.name` is valid in methods and in arrow functions inside them.
-        var allowsSuperProperty = false
-        /// `super(...)` is valid in derived constructors and in arrow functions inside them.
-        var allowsSuperCall = false
-        var allowsNewTarget = false
-        /// Set in a class field initializer or static block, and in arrow functions inside them.
-        var forbidsArguments = false
-        /// A static block allows neither `return` nor `await`.
-        var isStaticBlock = false
-        var varNames: [String] = []
-        var varSet: Set<JSString> = []
-        /// The names in `varSet` that a `var` statement declares.
-        var declaredVars: Set<JSString> = []
-        /// How many functions in blocks declare each name as a variable too.
-        var hoistedCounts: [JSString: Int] = [:]
-        var parameters: Set<JSString> = []
-        var labels: [(name: JSString, isLoop: Bool)] = []
-        var loopDepth = 0
-        var switchDepth = 0
-        var blocks: [BlockState] = []
-
-        init(strict: Bool, isFunction: Bool) {
-            self.strict = strict
-            self.isFunction = isFunction
-        }
-    }
-
-    final class BlockState {
-        let isFunctionTop: Bool
-        let catchParameters: Set<JSString>
-        /// Annex B lets a `var` redeclare a catch parameter that is a plain identifier.
-        let catchIsSimple: Bool
-        var declarations = JSDeclarations()
-        var lexicalNames: Set<JSString> = []
-        var functionNames: Set<JSString> = []
-        /// Async and generator functions stay lexical even in sloppy blocks.
-        /// Ordinary functions can use the Annex B block-declaration extension instead.
-        var lexicalFunctionNames: Set<JSString> = []
-        /// `var` names declared in this block or in a block nested inside it.
-        var varNames: Set<JSString> = []
-        /// The functions of blocks nested inside this one that also declare a variable of the function.
-        var hoistedFunctions: [JSString: [JSFunctionNode]] = [:]
-
-        init(isFunctionTop: Bool = false, catchParameters: [String] = [], catchIsSimple: Bool = true) {
-            self.isFunctionTop = isFunctionTop
-            self.catchParameters = Set(catchParameters.lazy.map { JSString($0) })
-            self.catchIsSimple = catchIsSimple
-        }
-    }
-
     /// The private names of the classes being parsed, innermost last.
     final class PrivateNames {
         struct Declared {
@@ -81,16 +16,22 @@ final class JSParser {
         }
 
         struct Frame {
-            var declared: [JSString: Declared] = [:]
+            var declared: [JSName: Declared] = [:]
             /// Names referred to, which may be declared later in this class or by an enclosing one.
-            var used: [String] = []
+            var used: [JSName] = []
         }
 
         var frames: [Frame] = []
         /// Names the code around a direct `eval` declares.
         var outer: Set<JSString> = []
+        /// Every name is known to be declared.
+        var areChecked = false
 
-        func declare(_ name: String, _ kind: JSClassMember.Kind, isStatic: Bool) throws {
+        private let names: JSNameTable
+
+        init(_ names: JSNameTable) { self.names = names }
+
+        func declare(_ name: JSName, _ kind: JSClassMember.Kind, isStatic: Bool) throws {
             var entry = frames[frames.count - 1].declared[name] ?? Declared(isStatic: isStatic)
             let isNew = frames[frames.count - 1].declared[name] == nil
             switch kind {
@@ -102,17 +43,17 @@ final class JSParser {
                 entry.hasSetter = true
             default:
                 guard isNew else {
-                    throw JSSyntaxFailure("private name '#\(name)' has already been declared")
+                    throw JSSyntaxFailure("private name '#\(names[name])' has already been declared")
                 }
                 entry.isAccessorOnly = false
             }
             frames[frames.count - 1].declared[name] = entry
         }
 
-        func use(_ name: String) throws {
+        func use(_ name: JSName) throws {
             if frames.isEmpty {
-                guard outer.contains(JSString(name)) else {
-                    throw JSSyntaxFailure("private name '#\(name)' is not declared")
+                guard areChecked || outer.contains(JSString(names[name])) else {
+                    throw JSSyntaxFailure("private name '#\(names[name])' is not declared")
                 }
             } else {
                 frames[frames.count - 1].used.append(name)
@@ -131,42 +72,37 @@ final class JSParser {
         case body
     }
 
-    static let strictReservedWords: Set<String> = [
-        "implements", "interface", "let", "package", "private", "protected", "public", "static", "yield",
-    ]
-
-    static let binaryOperators: [String: (operation: JSBinaryOperator, precedence: Int)] = {
-        let levels: [[JSBinaryOperator]] = [
-            [.nullishCoalescing], [.logicalOr], [.logicalAnd], [.bitwiseOr], [.bitwiseXor], [.bitwiseAnd],
-            [.looselyEqual, .looselyNotEqual, .strictlyEqual, .strictlyNotEqual],
-            [.lessThan, .lessThanOrEqual, .greaterThan, .greaterThanOrEqual, .instanceOf, .inOperator],
-            [.leftShift, .rightShift, .unsignedRightShift], [.add, .subtract],
-            [.multiply, .divide, .remainder], [.power],
-        ]
-        var result: [String: (JSBinaryOperator, Int)] = [:]
-        for (level, operators) in levels.enumerated() {
-            for op in operators { result[op.rawValue] = (op, level + 1) }
-        }
-        return result
-    }()
-
-    var tokens: JSLexer {
-        didSet { cachedCurrent = nil }
-    }
-    func makeIdentifier(_ name: String) -> JSIdentifier {
-        JSIdentifier(name)
-    }
-
-    func identifierExpression(_ name: String) -> JSExpression {
-        .identifier(JSIdentifier(name))
-    }
+    private(set) var lexer: JSLexer
+    /// The source of the lexer with what the parser learned from the functions that it checked.
+    private(set) var checked: JSCheckedSource
+    let names: JSNameTable
+    private let maximumTokens: Int
     var sourcePositions: JSParseLocations?
-    var index = 0 {
-        didSet { if index != oldValue { cachedCurrent = nil } }
-    }
-    private var cachedCurrent: JSToken?
+    /// How many tokens the parser has consumed.
+    private(set) var index = 0
+    /// The last token that the parser consumed.
+    private(set) var previous = JSToken()
+    /// The next tokens as far as something has asked for them, the current one first.
+    private var lookahead = Lookahead()
+    var purpose = Purpose.check
+    /// Whether to keep the trees of what is parsed.
+    var isBuilding = true
+    /// Where a function would start that runs as soon as the code around it. Its tree is built at once.
+    var immediateOffset = -1
     var state: FunctionState
+    var blocks: [Block] = []
+    var scopes = Scopes()
+    var blockNames: JSDeclaredNames<BlockUse> {
+        @inline(__always) _read { yield scopes.blocks }
+        @inline(__always) _modify { yield &scopes.blocks }
+    }
+    var functionNames: JSDeclaredNames<FunctionUse> {
+        @inline(__always) _read { yield scopes.functions }
+        @inline(__always) _modify { yield &scopes.functions }
+    }
+    var mentions = JSOpenMentions()
     private let stackLimit: NativeStackLimit
+    /// Where the last expression in parentheses starts, and how many tokens end with it.
     var lastParenthesized = (start: -1, end: -1)
     /// Nested initializers can revisit a tentative parameter list in different
     /// grammar contexts. Cache failed attempts by source position and context.
@@ -181,10 +117,12 @@ final class JSParser {
     /// each interpretation until the enclosing production decides which applies.
     struct LiteralErrors {
         let start: Int
-        var expression: (index: Int, message: String)?
+        var expression: (offset: Int, message: String)?
         var pattern: String?
     }
     var deferredErrors: [LiteralErrors] = []
+    /// What keeps the last array or object literal from being an assignment pattern.
+    var literalTargetError: String?
     var moduleImports: [JSImportEntry] = []
     var moduleExports: [JSExportEntry] = []
     var moduleRequests: [JSModuleRequest] = []
@@ -202,14 +140,18 @@ final class JSParser {
     }
 
     init(
-        tokens: JSLexer,
+        _ source: JSCheckedSource,
+        maximumTokens: Int,
         strict: Bool = false,
         goal: Goal = .script,
         sourceName: String? = nil,
         context: EvalContext? = nil
     ) {
         self.stackLimit = NativeStackLimit()
-        self.tokens = tokens
+        self.checked = source
+        self.lexer = JSLexer(source.text, names: source.names, isModule: goal == .module)
+        self.names = source.names
+        self.maximumTokens = maximumTokens
         self.goal = goal
         if let context {
             self.sourceReferrer = context.dynamicImportReferrer
@@ -223,30 +165,58 @@ final class JSParser {
         self.state.allowsSuperCall = context.allowsSuperCall
         self.state.allowsNewTarget = context.allowsNewTarget
         self.state.forbidsArguments = context.forbidsArguments
-        self.privateNames = PrivateNames()
+        self.privateNames = PrivateNames(source.names)
         self.privateNames.outer = context.privateNames
+    }
+
+    /// The tables of scopes, which are too large to make for every function.
+    struct Scopes {
+        var blocks = JSDeclaredNames<BlockUse>()
+        var functions = JSDeclaredNames<FunctionUse>()
+    }
+
+    /// Prepares to build the tree of `node`, a function that the parser has checked before.
+    init(building node: JSFunctionNode, _ function: JSUnparsedFunction) {
+        let source = function.source
+        let summary = function.summary
+        stackLimit = NativeStackLimit()
+        checked = source
+        lexer = JSLexer(source.text, names: source.names, isModule: source.isModule)
+        lexer.seek(to: summary.start)
+        names = source.names
+        maximumTokens = .max
+        goal = source.isModule ? .module : .script
+        sourceReferrer = node.dynamicImportReferrer
+        sourcePositions = source.locations
+        purpose = .build(nextFunction: function.index + 1)
+        // The first pass knew what the code around the function allows.
+        state = FunctionState(strict: summary.flags.contains(.strict), isFunction: true)
+        state.allowsSuperProperty = true
+        state.allowsSuperCall = true
+        state.allowsNewTarget = true
+        privateNames = PrivateNames(source.names)
+        privateNames.areChecked = true
     }
 
     /// Parses a script, a module or the source given to `eval`.
     func parseProgram() throws -> JSProgramNode {
         // Module-level functions have the lexical redeclaration rules of a strict block.
-        let top = BlockState(isFunctionTop: goal == .script)
-        state.blocks = [top]
+        beginBody(isFunctionTop: goal == .script)
         let program = JSProgramNode()
         program.dynamicImportReferrer = sourceReferrer
         do {
-            program.body = try statementList(directives: true) { $0 == .eof }
+            program.body = try statementList(directives: true, until: .endOfSource)
         } catch var failure as JSSyntaxFailure {
-            try tokens.checkFailure(at: index)
-            if failure.tokenIndex == nil { failure.tokenIndex = index }
+            try checkLexer()
+            if failure.sourceOffset == nil { failure.sourceOffset = current.range.lowerBound }
             if current.kind == .eof && !failure.unsupported { failure.atEndOfInput = true }
             throw failure
         }
-        try tokens.checkFailure(at: index)
+        try checkLexer()
         try checkDeferredErrors()
         program.strict = state.strict
-        program.varNames = state.varNames
-        program.declarations = top.declarations
+        program.varNames = state.varNames.map { names[$0] }
+        program.declarations = blocks[0].declarations ?? JSDeclarations()
         if goal == .module {
             program.hasTopLevelAwait = state.hasTopLevelAwait
             program.moduleImports = moduleImports
@@ -267,12 +237,12 @@ final class JSParser {
             }
             var seen = Set<JSModuleRequest>()
             program.moduleRequests = moduleRequests.filter { seen.insert($0).inserted }
-            try validateModule(program, top: top)
+            try validateModule(program)
         }
         return program
     }
 
-    private func validateModule(_ program: JSProgramNode, top: BlockState) throws {
+    private func validateModule(_ program: JSProgramNode) throws {
         var exported: Set<JSString> = []
         for entry in program.moduleExports {
             let name: String? =
@@ -285,11 +255,7 @@ final class JSParser {
             }
         }
         for case .local(_, let localName) in program.moduleExports {
-            let key = JSString(localName)
-            if top.lexicalNames.contains(key) || top.functionNames.contains(key) || top.varNames.contains(key)
-            {
-                continue
-            }
+            guard blockNames.uses(of: names.intern(localName), in: 0).isEmpty else { continue }
             throw JSSyntaxFailure("exported binding '\(localName)' is not declared")
         }
     }
@@ -311,26 +277,27 @@ final class JSParser {
         var context = EvalContext()
         context.dynamicImportReferrer = referrer
         let parser = JSParser(
-            tokens: JSLexer(source: head, maximumTokens: limits.maximumTokens),
+            JSCheckedSource(JSSourceText(head)),
+            maximumTokens: limits.maximumTokens,
             context: context
         )
         do {
             let node = try parser.function(
-                name: "anonymous",
+                name: parser.names.intern("anonymous"),
                 isMethod: false,
                 isAsync: isAsync,
                 isGenerator: isGenerator,
                 dynamicBody: block
             )
-            guard parser.current.kind == .eof else {
+            guard let node, parser.current.kind == .eof else {
                 throw JSSyntaxFailure("unexpected token after function body")
             }
-            try parser.tokens.checkFailure(at: parser.index)
+            try parser.checkLexer()
             try parser.checkDeferredErrors()
             node.source = .dynamic(head: head, block: block)
             return node
         } catch {
-            try parser.tokens.checkFailure(at: parser.index)
+            try parser.checkLexer()
             throw error
         }
     }
@@ -348,67 +315,167 @@ final class JSParser {
         for errors in deferredErrors {
             guard let first = errors.expression else { continue }
             var failure = JSSyntaxFailure(first.message)
-            failure.tokenIndex = first.index
+            failure.sourceOffset = first.offset
             throw failure
         }
     }
 
     // MARK: Cursor
 
+    /// The current token and up to three behind it.
+    private struct Lookahead {
+        var count = 0
+        private var tokens = (JSToken(), JSToken(), JSToken(), JSToken())
+
+        subscript(position: Int) -> JSToken {
+            switch position {
+            case 0: tokens.0
+            case 1: tokens.1
+            case 2: tokens.2
+            default: tokens.3
+            }
+        }
+
+        var current: JSToken {
+            @inline(__always) get { tokens.0 }
+            set { tokens.0 = newValue }
+        }
+
+        mutating func append(_ token: JSToken) {
+            switch count {
+            case 0: tokens.0 = token
+            case 1: tokens.1 = token
+            case 2: tokens.2 = token
+            default: tokens.3 = token
+            }
+            count += 1
+        }
+
+        @inline(__always)
+        mutating func removeFirst() {
+            count -= 1
+            if count > 0 { shift() }
+        }
+
+        private mutating func shift() { tokens = (tokens.1, tokens.2, tokens.3, tokens.3) }
+    }
+
     /// Read on demand so an error after an advance cannot mask an earlier syntax error.
-    /// Rescanning a slash or template brace only discards lookahead beyond this token.
     @inline(__always)
     var current: JSToken {
-        if let cachedCurrent { return cachedCurrent }
-        return loadCurrent()
+        if lookahead.count == 0 { read() }
+        return lookahead.current
     }
 
-    private func loadCurrent() -> JSToken {
-        let token = tokens[index]
-        cachedCurrent = token
-        return token
+    /// The kind of the current token.
+    @inline(__always)
+    var kind: JSTokenKind {
+        if lookahead.count == 0 { read() }
+        return lookahead.current.kind
     }
 
-    func peek(_ offset: Int = 1) -> JSToken.Kind {
-        tokens[index + offset].kind
+    @inline(never)
+    private func read() {
+        guard index + lookahead.count < maximumTokens || lexer.failure != nil else {
+            let error = JSError.budgetExceeded("token count is larger than maximumTokens")
+            return lookahead.append(lexer.fail(error, at: lexer.offset))
+        }
+        lookahead.append(lexer.next())
+    }
+
+    /// The token `offset` places behind the current one, at most three.
+    func peek(_ offset: Int = 1) -> JSToken {
+        while lookahead.count <= offset { read() }
+        return lookahead[offset]
     }
 
     func advance() {
-        if case .eof = current.kind { return }
+        guard kind != .eof else { return }
+        consumeCurrent()
+    }
+
+    @inline(__always)
+    private func consumeCurrent() {
+        previous = lookahead.current
         index += 1
+        lookahead.removeFirst()
     }
 
-    func isPunctuator(_ value: String) -> Bool {
-        guard case .punctuator(let text) = current.kind else { return false }
-        return text == value
+    /// Replaces the current token, and forgets any lookahead beyond it, after the lexer read the source
+    /// again for a different lexical goal.
+    func replaceCurrent(_ token: JSToken) {
+        lookahead.count = 1
+        lookahead.current = token
     }
 
-    func isKeyword(_ value: String) -> Bool {
-        guard case .keyword(let text) = current.kind else { return false }
-        return text == value
+    /// A token to return to.
+    struct Place {
+        fileprivate let index: Int
+        fileprivate let previous: JSToken
+        fileprivate let current: JSToken
+
+        /// Where the token starts in the source.
+        var offset: Int { current.range.lowerBound }
     }
 
-    func consume(_ value: String) -> Bool {
-        guard isPunctuator(value) else { return false }
+    var place: Place { Place(index: index, previous: previous, current: current) }
+
+    func goBack(to place: Place) {
+        guard index != place.index else { return }
+        index = place.index
+        previous = place.previous
+        lexer.seek(to: place.current.range.upperBound)
+        replaceCurrent(place.current)
+    }
+
+    /// Goes on behind a function that ends at `offset`.
+    func goOn(behind offset: Int) {
+        previous = JSToken(kind: .rightBrace, range: offset..<offset)
         index += 1
+        lookahead = Lookahead()
+        lexer.seek(to: offset)
+    }
+
+    /// Goes on with another source at the end of this one.
+    func continueParsing(in source: String) {
+        checked = JSCheckedSource(JSSourceText(source), names: names)
+        mentions = JSOpenMentions()
+        lexer = JSLexer(checked.text, names: names)
+        lookahead = Lookahead()
+        deferredErrors.removeAll()
+        nonArrowStarts.removeAll()
+        lastParenthesized = (-1, -1)
+    }
+
+    /// Reports what stopped the lexer once the parser has reached that place.
+    func checkLexer() throws {
+        if lookahead.count > 0, lookahead.current.flags.contains(.failed), let failure = lexer.failure {
+            throw failure
+        }
+    }
+
+    /// Consumes the current token if it has the kind `kind`.
+    @inline(__always)
+    func consume(_ kind: JSTokenKind) -> Bool {
+        guard self.kind == kind else { return false }
+        consumeCurrent()
         return true
     }
 
-    func consumeKeyword(_ value: String) -> Bool {
-        guard isKeyword(value) else { return false }
-        index += 1
-        return true
-    }
-
-    func expect(_ value: String) throws {
-        guard consume(value) else { throw JSSyntaxFailure("expected '\(value)'") }
+    func expect(_ kind: JSTokenKind) throws {
+        guard consume(kind) else { throw JSSyntaxFailure("expected '\(kind.spelling)'") }
     }
 
     /// Applies automatic semicolon insertion at the end of a statement.
     func consumeSemicolon() throws {
-        if consume(";") { return }
-        if current.kind == .eof || isPunctuator("}") || current.newlineBefore { return }
+        if consume(.semicolon) { return }
+        if kind == .eof || kind == .rightBrace || current.newlineBefore { return }
         throw JSSyntaxFailure("expected ';'")
+    }
+
+    /// Gives back the source text of the current function from `start` to the last token.
+    func source(from start: Int) -> JSFunctionNode.Source {
+        .script(lexer.source, start..<previous.range.upperBound)
     }
 
     func recursing<T>(_ operation: () throws -> T) throws -> T {
@@ -416,151 +483,74 @@ final class JSParser {
         return try operation()
     }
 
-    // MARK: Identifiers and declarations
+    // MARK: Identifiers
 
-    func checkIdentifierSpelling(_ name: String, token: JSToken) throws {
-        if token.escaped, JSLexer.keywords.contains(name) {
-            throw JSSyntaxFailure("the reserved word '\(name)' cannot be spelled with an escape")
+    func makeIdentifier(_ name: JSName) -> JSIdentifier {
+        JSIdentifier(names[name], packed: names.packed(name))
+    }
+
+    func identifierExpression(_ name: JSName) -> JSExpression { .identifier(makeIdentifier(name)) }
+
+    func checkIdentifierSpelling(_ token: JSToken) throws {
+        let name = token.name
+        if token.escaped, name.isKeyword {
+            throw JSSyntaxFailure("the reserved word '\(names[name])' cannot be spelled with an escape")
         }
-        if goal == .module, name == "await" {
+        if goal == .module, name == .await {
             throw JSSyntaxFailure("'await' is reserved in modules")
         }
-        if state.strict, JSParser.strictReservedWords.contains(name) {
-            throw JSSyntaxFailure("'\(name)' is reserved in strict mode code")
+        if state.strict, name.isStrictReserved {
+            throw JSSyntaxFailure("'\(names[name])' is reserved in strict mode code")
         }
     }
 
-    func checkIdentifier(_ name: String, token: JSToken) throws {
-        try checkIdentifierSpelling(name, token: token)
-        if state.isAsync, name == "await" {
+    func checkIdentifier(_ token: JSToken) throws {
+        try checkIdentifierSpelling(token)
+        if state.isAsync, token.name == .await {
             throw JSSyntaxFailure("'await' cannot be used in an async function")
         }
-        if state.isGenerator, name == "yield" {
+        if state.isGenerator, token.name == .yield {
             throw JSSyntaxFailure("'yield' is reserved in generator functions")
         }
-        if name == "await", state.isStaticBlock {
+        if token.name == .await, state.isStaticBlock {
             throw JSSyntaxFailure("'await' is reserved in a class static block")
         }
     }
 
-    func checkBindingName(_ name: String) throws {
-        if state.isAsync, name == "await" {
+    func checkBindingName(_ name: JSName) throws {
+        if state.isAsync, name == .await {
             throw JSSyntaxFailure("'await' cannot be bound in an async function")
         }
-        if state.isGenerator, name == "yield" {
+        if state.isGenerator, name == .yield {
             throw JSSyntaxFailure("'yield' cannot be bound in a generator function")
         }
-        if state.strict, name == "eval" || name == "arguments" {
-            throw JSSyntaxFailure("'\(name)' cannot be bound in strict mode code")
+        if state.strict, name.isRestricted {
+            throw JSSyntaxFailure("'\(names[name])' cannot be bound in strict mode code")
         }
-        if state.strict, JSParser.strictReservedWords.contains(name) {
-            throw JSSyntaxFailure("'\(name)' is reserved in strict mode code")
+        if state.strict, name.isStrictReserved {
+            throw JSSyntaxFailure("'\(names[name])' is reserved in strict mode code")
         }
     }
 
-    func bindingIdentifier() throws -> String {
-        guard case .identifier(let name) = current.kind else { throw JSSyntaxFailure("expected identifier") }
-        try checkIdentifier(name, token: current)
-        try checkBindingName(name)
+    func bindingIdentifier() throws -> JSName {
+        guard kind == .identifier else { throw JSSyntaxFailure("expected identifier") }
+        let token = current
+        try checkIdentifier(token)
+        try checkBindingName(token.name)
         advance()
-        return name
+        return token.name
     }
 
-    func propertyName() throws -> String {
-        switch current.kind {
-        case .identifier(let name), .keyword(let name):
-            advance()
-            return name
-        default: throw JSSyntaxFailure("expected property name")
-        }
-    }
-
-    func declareVar(_ name: String) throws {
-        let key = JSString(name)
-        for block in state.blocks.reversed() {
-            if block.lexicalNames.contains(key)
-                || (!block.isFunctionTop && block.functionNames.contains(key))
-            {
-                throw JSSyntaxFailure("'\(name)' has already been declared")
-            }
-            if !block.catchIsSimple, block.catchParameters.contains(key) {
-                throw JSSyntaxFailure("'\(name)' has already been declared")
-            }
-            block.varNames.insert(key)
-        }
-        state.declaredVars.insert(key)
-        if state.varSet.insert(key).inserted { state.varNames.append(name) }
-    }
-
-    func declareLexical(_ name: String, isConstant: Bool) throws {
-        guard name != "let" else { throw JSSyntaxFailure("'let' cannot be a lexically bound name") }
-        guard let block = state.blocks.last else { return }
-        let key = JSString(name)
-        if block.lexicalNames.contains(key) || block.functionNames.contains(key)
-            || block.varNames.contains(key) || block.catchParameters.contains(key)
-            || (block.isFunctionTop && state.isFunction && state.parameters.contains(key))
-        {
-            throw JSSyntaxFailure("'\(name)' has already been declared")
-        }
-        // A function in a block inside this one declares no variable that this name would collide with.
-        if !block.hoistedFunctions.isEmpty, let nodes = block.hoistedFunctions.removeValue(forKey: key) {
-            for node in nodes where node.hoistsToVarScope {
-                node.hoistsToVarScope = false
-                state.hoistedCounts[key, default: 1] -= 1
-            }
-            if state.hoistedCounts[key] == 0, !state.declaredVars.contains(key),
-                state.varSet.remove(key) != nil
-            {
-                state.hoistedCounts[key] = nil
-                state.varNames.removeAll { $0 == name }
-            }
-        }
-        block.lexicalNames.insert(key)
-        block.declarations.lexicals.append(
-            JSLexicalName(name: name, isConstant: isConstant, layout: block.declarations.layout)
-        )
-    }
-
-    func declareFunction(_ node: JSFunctionNode) throws {
-        guard let block = state.blocks.last else { return }
-        let name = node.declarationName
-        let key = JSString(name)
-        if block.isFunctionTop {
-            guard !block.lexicalNames.contains(key) else {
-                throw JSSyntaxFailure("'\(name)' has already been declared")
-            }
-            block.varNames.insert(key)
-            block.functionNames.insert(key)
-        } else {
-            let isLexical = state.strict || node.isAsync || node.isGenerator
-            if block.lexicalNames.contains(key) || block.varNames.contains(key)
-                || block.catchParameters.contains(key)
-                || ((isLexical || block.lexicalFunctionNames.contains(key))
-                    && block.functionNames.contains(key))
-            {
-                throw JSSyntaxFailure("'\(name)' has already been declared")
-            }
-            block.functionNames.insert(key)
-            if isLexical { block.lexicalFunctionNames.insert(key) }
-            // Annex B.3.3 only applies to ordinary block-level function declarations.
-            // A variable can have the name of a catch parameter that is a plain identifier.
-            let conflicts = state.blocks.dropLast().contains {
-                $0.lexicalNames.contains(key) || !$0.catchIsSimple && $0.catchParameters.contains(key)
-            }
-            if !isLexical, !conflicts, !state.parameters.contains(key) {
-                node.hoistsToVarScope = true
-                state.hoistedCounts[key, default: 0] += 1
-                for outer in state.blocks.dropLast() { outer.hoistedFunctions[key, default: []].append(node) }
-                if state.varSet.insert(key).inserted { state.varNames.append(name) }
-            }
-        }
-        block.declarations.functions.append(node)
+    func propertyName() throws -> JSName {
+        guard kind == .identifier || kind.isKeyword else { throw JSSyntaxFailure("expected property name") }
+        advance()
+        return previous.name
     }
 
     func isLetDeclaration() -> Bool {
-        guard case .identifier("let") = current.kind, !current.escaped else { return false }
-        switch peek() {
-        case .identifier, .punctuator("["), .punctuator("{"): return true
+        guard current.isWord(.let) else { return false }
+        switch peek().kind {
+        case .identifier, .leftBracket, .leftBrace: return true
         default: return false
         }
     }

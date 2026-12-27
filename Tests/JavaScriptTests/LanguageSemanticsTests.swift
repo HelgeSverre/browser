@@ -141,6 +141,16 @@ struct LanguageSemanticsTests {
             try JSContext().evaluate(source).description
                 == "a-b,a-1,next,next,next,species,species,a-b,a-1"
         )
+        let largeLastIndex = """
+            const r = /a/g; r.lastIndex = 5000000000;
+            const it = r[Symbol.matchAll]("a");
+            let seen = -1;
+            const saved = RegExp.prototype.exec;
+            RegExp.prototype.exec = function () { seen = this.lastIndex; return null; };
+            try { it.next(); } finally { RegExp.prototype.exec = saved; }
+            seen === 5000000000;
+            """
+        #expect(try JSContext().evaluate(largeLastIndex).description == "true")
     }
 
     @Test("results keep their elements while others are dropped")

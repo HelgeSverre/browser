@@ -411,8 +411,14 @@ final class JSWeakCollection {
         self.capacity = 0
         count = 0
         if !isSet {
-            for place in 0..<capacity where keys[place] != 0 { (values + place).deinitialize(count: 1) }
+            let heap = JSThreadHeap.current
+            for place in 0..<capacity where keys[place] != 0 {
+                let value = values + place
+                heap.takeObject(from: &value.pointee, ofWeakCollection: true)
+                value.deinitialize(count: 1)
+            }
             values.deallocate()
+            heap.drain()
         }
         keys.deallocate()
     }

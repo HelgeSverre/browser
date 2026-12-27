@@ -1,3 +1,4 @@
+import Compression
 import JavaScript
 import zlib
 
@@ -7,12 +8,14 @@ enum ScriptCompressionStreams {
         case gzip
         case deflate
         case deflateRaw = "deflate-raw"
+        case brotli
 
-        var windowBits: Int32 {
+        var zlibWindowBits: Int32? {
             switch self {
             case .gzip: 15 + 16
             case .deflate: 15
             case .deflateRaw: -15
+            case .brotli: nil
             }
         }
     }
@@ -22,7 +25,27 @@ enum ScriptCompressionStreams {
         case decompress
     }
 
-    private final class ZlibTransform {
+    private protocol StreamTransform: AnyObject {
+        func transform(
+            _ input: [UInt8],
+            shouldInterrupt: () -> Bool,
+            emit: ([UInt8]) throws -> Void
+        ) throws
+        func flush(
+            shouldInterrupt: () -> Bool,
+            emit: ([UInt8]) throws -> Void
+        ) throws
+        func close()
+    }
+
+    private static func makeTransform(mode: Mode, format: Format) throws -> any StreamTransform {
+        if let windowBits = format.zlibWindowBits {
+            return try ZlibTransform(mode: mode, windowBits: windowBits)
+        }
+        return try BrotliTransform(mode: mode)
+    }
+
+    private final class ZlibTransform: StreamTransform {
         private static let chunkSize = 16_384
 
         private let mode: Mode
@@ -30,7 +53,7 @@ enum ScriptCompressionStreams {
         private var active = false
         private var reachedEnd = false
 
-        init(mode: Mode, format: Format) throws {
+        init(mode: Mode, windowBits: Int32) throws {
             self.mode = mode
             let status: Int32
             switch mode {
@@ -39,7 +62,7 @@ enum ScriptCompressionStreams {
                     &stream,
                     Z_DEFAULT_COMPRESSION,
                     Z_DEFLATED,
-                    format.windowBits,
+                    windowBits,
                     8,
                     Z_DEFAULT_STRATEGY,
                     ZLIB_VERSION,
@@ -48,7 +71,7 @@ enum ScriptCompressionStreams {
             case .decompress:
                 status = inflateInit2_(
                     &stream,
-                    format.windowBits,
+                    windowBits,
                     ZLIB_VERSION,
                     Int32(MemoryLayout<z_stream>.size)
                 )
@@ -216,6 +239,152 @@ enum ScriptCompressionStreams {
         }
     }
 
+    private final class BrotliTransform: StreamTransform {
+        private static let chunkSize = 16_384
+
+        private let mode: Mode
+        private let stream: UnsafeMutablePointer<compression_stream>
+        private var active = false
+        private var reachedEnd = false
+
+        init(mode: Mode) throws {
+            self.mode = mode
+            let pointer = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+            let operation =
+                mode == .compress ? COMPRESSION_STREAM_ENCODE : COMPRESSION_STREAM_DECODE
+            let status = compression_stream_init(pointer, operation, COMPRESSION_BROTLI)
+            guard status == COMPRESSION_STATUS_OK else {
+                pointer.deallocate()
+                let kind = mode == .compress ? "compression" : "decompression"
+                throw JSError.type("Failed to initialize \(kind) stream")
+            }
+            self.stream = pointer
+            self.active = true
+        }
+
+        deinit {
+            close()
+            stream.deallocate()
+        }
+
+        func close() {
+            guard active else { return }
+            active = false
+            _ = compression_stream_destroy(stream)
+        }
+
+        func transform(
+            _ input: [UInt8],
+            shouldInterrupt: () -> Bool,
+            emit: ([UInt8]) throws -> Void
+        ) throws {
+            guard !input.isEmpty else { return }
+            if mode == .decompress && reachedEnd {
+                throw JSError.type("Unexpected trailing data after compressed stream")
+            }
+            guard active else {
+                throw JSError.type("Stream is closed")
+            }
+            try input.withUnsafeBytes { rawInput in
+                guard let base = rawInput.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                    return
+                }
+                stream.pointee.src_ptr = base
+                stream.pointee.src_size = rawInput.count
+                defer {
+                    stream.pointee.src_size = 0
+                }
+                try pump(finalize: false, shouldInterrupt: shouldInterrupt, emit: emit)
+            }
+        }
+
+        func flush(
+            shouldInterrupt: () -> Bool,
+            emit: ([UInt8]) throws -> Void
+        ) throws {
+            if mode == .decompress && reachedEnd {
+                close()
+                return
+            }
+            guard active else { return }
+            defer { close() }
+            var emptyByte: UInt8 = 0
+            try withUnsafePointer(to: &emptyByte) { emptyPtr in
+                stream.pointee.src_ptr = emptyPtr
+                stream.pointee.src_size = 0
+                try pump(finalize: true, shouldInterrupt: shouldInterrupt, emit: emit)
+            }
+            if mode == .decompress && !reachedEnd {
+                throw JSError.type("Truncated compressed stream")
+            }
+        }
+
+        private func pump(
+            finalize: Bool,
+            shouldInterrupt: () -> Bool,
+            emit: ([UInt8]) throws -> Void
+        ) throws {
+            let flags = finalize ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+            var output = [UInt8](repeating: 0, count: Self.chunkSize)
+            while true {
+                guard active else { return }
+                if shouldInterrupt() {
+                    close()
+                    throw JSError.budgetExceeded("Execution interrupted")
+                }
+                let (status, produced, remainingOut) = output.withUnsafeMutableBytes {
+                    outRaw -> (compression_status, Int, Int) in
+                    let base = outRaw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                    stream.pointee.dst_ptr = base
+                    stream.pointee.dst_size = outRaw.count
+                    let result = compression_stream_process(stream, flags)
+                    return (result, outRaw.count - stream.pointee.dst_size, stream.pointee.dst_size)
+                }
+
+                switch mode {
+                case .compress:
+                    switch status {
+                    case COMPRESSION_STATUS_OK:
+                        if produced > 0 { try emit(Array(output[..<produced])) }
+                        if !finalize && stream.pointee.src_size == 0 && remainingOut > 0 { return }
+                        if finalize && produced == 0 && remainingOut > 0 {
+                            close()
+                            throw JSError.type("Compression failed")
+                        }
+                    case COMPRESSION_STATUS_END:
+                        if produced > 0 { try emit(Array(output[..<produced])) }
+                        return
+                    default:
+                        close()
+                        throw JSError.type("Compression failed")
+                    }
+                case .decompress:
+                    switch status {
+                    case COMPRESSION_STATUS_OK:
+                        if produced > 0 { try emit(Array(output[..<produced])) }
+                        if stream.pointee.src_size == 0 && remainingOut > 0 { return }
+                        if produced == 0 && remainingOut > 0 {
+                            close()
+                            throw JSError.type("Decompression failed")
+                        }
+                    case COMPRESSION_STATUS_END:
+                        reachedEnd = true
+                        if stream.pointee.src_size > 0 {
+                            close()
+                            throw JSError.type("Unexpected trailing data after compressed stream")
+                        }
+                        close()
+                        if produced > 0 { try emit(Array(output[..<produced])) }
+                        return
+                    default:
+                        close()
+                        throw JSError.type("Decompression failed")
+                    }
+                }
+            }
+        }
+    }
+
     static func install(in context: JSContext, endpoints: ScriptStreams.TransformEndpoints) {
         installInterface("CompressionStream", mode: .compress, in: context, endpoints: endpoints)
         installInterface("DecompressionStream", mode: .decompress, in: context, endpoints: endpoints)
@@ -238,7 +407,7 @@ enum ScriptCompressionStreams {
             guard let format = Format(rawValue: label) else {
                 throw JSError.type("Unsupported compression format '\(label)'")
             }
-            let codec = try ZlibTransform(mode: mode, format: format)
+            let codec = try makeTransform(mode: mode, format: format)
             let transform = context.makeHostFunction("transform", length: 2) { [weak context] args in
                 guard let context else { throw JSError.host("Context closed") }
                 let chunk = args.first ?? .undefined

@@ -58,7 +58,7 @@ public final class JSSymbol: Hashable, CustomStringConvertible, Sendable {
     deinit {
         guard isWeakKey.load(ordering: .relaxed) else { return }
         let values = JSWeakKeys.end(Unmanaged.passUnretained(self).toOpaque())
-        JSThreadHeap.release(values)
+        JSThreadHeap.release(values, ofWeakCollection: true)
     }
 
     init(_ label: String?, isRegistered: Bool = false) {
@@ -588,7 +588,7 @@ public class JSObject: CustomStringConvertible {
 
     private final func lazyLengthValue(of function: JSFunction) -> JSValue? {
         if let node = function.node {
-            return .number(Double(node.formals == nil ? node.parameters.count : node.length))
+            return .number(Double(node.length))
         }
         return function.native == nil ? nil : .number(Double(function.builtinLength))
     }

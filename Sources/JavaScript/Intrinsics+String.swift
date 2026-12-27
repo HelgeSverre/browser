@@ -199,6 +199,9 @@ extension JSInterpreter {
                     index += 1
                     if index < count, Int(index) < arguments.count {
                         result.append(contentsOf: try interpreter.toJSString(arguments[Int(index)]))
+                        guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
+                            throw JSError.range("invalid string length")
+                        }
                     }
                 }
                 return .string(result.string)
@@ -582,7 +585,7 @@ extension JSInterpreter {
                 let replacement = try toJSString(value)
                 text.withView { result.append($0, from: end, to: place) }
                 result.append(contentsOf: replacement)
-                guard result.count <= Self.maximumMaterializedBytes else {
+                guard result.byteCount <= Self.maximumMaterializedBytes else {
                     throw JSError.range("invalid string length")
                 }
                 end = place + search.length

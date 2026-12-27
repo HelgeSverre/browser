@@ -8,8 +8,12 @@ public enum WebAssemblyTrap: Error, Equatable {
 }
 
 /// Internal carrier for a thrown Wasm exception while unwinding across interpreter frames.
-struct WebAssemblyThrownException: Error {
-    let exception: WebAssemblyException
+package struct WebAssemblyThrownException: Error {
+    package let exception: WebAssemblyException
+
+    package init(exception: WebAssemblyException) {
+        self.exception = exception
+    }
 }
 
 public enum WebAssemblyLinkError: Error, Equatable {
@@ -46,11 +50,17 @@ public struct WebAssemblyExecutionLimits: Sendable {
 /// Only the outermost entry supplies fuel, including during instantiation.
 package final class WebAssemblyExecutionContext {
     let limits: WebAssemblyExecutionLimits
+    let propagatesExceptions: Bool
     private let isCancelled: () -> Bool
     private var active: WebAssemblyExecutionBudget?
 
-    package init(limits: WebAssemblyExecutionLimits, isCancelled: @escaping () -> Bool) {
+    package init(
+        limits: WebAssemblyExecutionLimits,
+        propagatesExceptions: Bool = false,
+        isCancelled: @escaping () -> Bool
+    ) {
         self.limits = limits
+        self.propagatesExceptions = propagatesExceptions
         self.isCancelled = isCancelled
     }
 

@@ -76,6 +76,17 @@ public final class WebAssemblyGlobalInstance {
         self.init(value, mutable: mutable, owner: nil)
     }
 
+    package convenience init(
+        _ value: WebAssemblyValue,
+        mutable: Bool = false,
+        declared: WebAssemblyValueType
+    ) throws {
+        guard value.matches(declared, in: []) else {
+            throw WebAssemblyTrap.typeMismatch
+        }
+        self.init(value, mutable: mutable, owner: nil, declared: declared)
+    }
+
     init(
         _ value: WebAssemblyValue,
         mutable: Bool,
@@ -110,6 +121,8 @@ public final class WebAssemblyGlobalInstance {
 public final class WebAssemblyFunction: Equatable {
     public typealias Callback = ([WebAssemblyValue]) throws -> [WebAssemblyValue]
     public let type: WebAssemblyFunctionType
+    private let definitions: [GCType]
+    private let hostTypeIndex: UInt32?
     enum Body {
         case host(Callback)
         case guest(WebAssemblyInstance, Int)
@@ -138,17 +151,34 @@ public final class WebAssemblyFunction: Equatable {
 
     public init(type: WebAssemblyFunctionType, callback: @escaping Callback) {
         self.type = type
+        self.definitions = []
+        self.hostTypeIndex = nil
+        body = .host(callback)
+    }
+
+    package init(
+        typeIndex: UInt32,
+        declarations: WebAssemblyDeclarations,
+        callback: @escaping Callback
+    ) {
+        self.type = declarations.functionTypes[Int(typeIndex)]
+        self.definitions = declarations.definitions
+        self.hostTypeIndex = typeIndex
         body = .host(callback)
     }
 
     init(instance: WebAssemblyInstance, index: Int) {
         let declarations = instance.module.declarations
         type = declarations.functionTypes[Int(declarations.definedFunctionTypeIndices[index])]
+        definitions = []
+        hostTypeIndex = nil
         body = .guest(instance, index)
     }
 
     init(storing function: WebAssemblyFunction, instance: WebAssemblyInstance, index: Int) {
         type = function.type
+        definitions = []
+        hostTypeIndex = nil
         body = .stored(.init(instance: instance, index: index))
     }
 
@@ -161,13 +191,20 @@ public final class WebAssemblyFunction: Equatable {
                 from: source.definitions
             )
         }
+        if let hostTypeIndex, !definitions.isEmpty {
+            return declarations.definitions.subtype(
+                .indexed(hostTypeIndex),
+                .indexed(index),
+                from: definitions
+            )
+        }
         return type == declarations.functionTypes[Int(index)]
     }
     package func accepts(_ value: WebAssemblyValue, as type: WebAssemblyValueType) -> Bool {
         if case .guest(let owner, _) = body {
             return value.matches(type, in: owner.module.declarations.definitions)
         }
-        return value.matches(type, in: [])
+        return value.matches(type, in: definitions)
     }
     public func call(_ arguments: [WebAssemblyValue] = []) throws -> [WebAssemblyValue] {
         switch body {

@@ -3,6 +3,7 @@ import CoreGraphics
 import DOM
 import Foundation
 import Graphics
+import Platform
 
 /// What a list item's `::marker` box shows, in the order of CSS Lists 3 §3.2.
 enum MarkerContent: Equatable {
@@ -193,25 +194,25 @@ extension Engine {
         if content != "normal", let items = generatedContent(style["content"], on: item.node) {
             return items.allSatisfy { $0 == .text("") } ? nil : .text(items)
         }
-        let image = item["list-style-image"]
-        if !image.isEmpty, image != "none" {
+        let rawImage = item["list-style-image"].trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawImage.isEmpty, rawImage.caseInsensitiveCompare("none") != .orderedSame {
             // CSS Lists 3 §3.3: an image without a size of its own fills a square of 1em. One that
             // can't be shown leaves the type.
             let square = CGSize(width: item.fontSize, height: item.fontSize)
-            let size =
-                image.asciiLowercased.contains("gradient(")
-                ? square : cssResourceURLs(in: image).first.flatMap { images[$0.value]?.tileSize(in: square) }
-            if let size, size.width > 0, size.height > 0 { return .image(size) }
-        }
-        switch ListStyleType(item["list-style-type"]) {
-        case .none: return nil
-        case .string(let string): return string.isEmpty ? nil : .text([.text(string)])
-        case .counter(let name):
-            if sheet.counterStyles[name] == nil, let shape = MarkerShape(rawValue: name) {
-                return .shape(shape)
+            if let size = resolveListMarkerImageSize(
+                rawImage,
+                item: item,
+                square: square,
+                stack: NativeStackLimit()
+            ), size.width > 0, size.height > 0 {
+                return .image(size)
             }
-            let counter = GeneratedContent.Item.counter(name: "list-item", separator: nil, style: name)
-            let (prefix, suffix) = CounterStyle.affixes(for: name, custom: sheet.counterStyles)
+        }
+        func markerItems(
+            counter: GeneratedContent.Item,
+            prefix: String,
+            suffix: String
+        ) -> [GeneratedContent.Item] {
             // The affixes surround the counter in the direction of the marker, which is isolated.
             // Inside the item, the line places boxes from left to right.
             var items: [GeneratedContent.Item] = []
@@ -224,8 +225,127 @@ extension Engine {
                 items.append(counter)
                 if !suffix.isEmpty { items.append(.text(suffix)) }
             }
-            return .text(items)
+            return items
         }
+
+        switch ListStyleType(item["list-style-type"]) {
+        case .none: return nil
+        case .string(let string): return string.isEmpty ? nil : .text([.text(string)])
+        case .counter(let name):
+            if sheet.counterStyles[name] == nil, let shape = MarkerShape(rawValue: name) {
+                return .shape(shape)
+            }
+            let counter = GeneratedContent.Item.counter(
+                name: "list-item",
+                separator: nil,
+                style: .named(name)
+            )
+            let (prefix, suffix) = CounterStyle.affixes(for: name, custom: sheet.counterStyles)
+            return .text(markerItems(counter: counter, prefix: prefix, suffix: suffix))
+        case .symbols(let symbols):
+            let counter = GeneratedContent.Item.counter(
+                name: "list-item",
+                separator: nil,
+                style: .symbols(symbols)
+            )
+            let counterStyle = symbols.counterStyle
+            return .text(
+                markerItems(counter: counter, prefix: counterStyle.prefix, suffix: counterStyle.suffix)
+            )
+        }
+    }
+
+    /// Resolves CSS Images 4 `cross-fade()`, `image()`, `image-set()`, `url()`, and gradients
+    /// for `list-style-image`. Returns `nil` when all candidates fail so the caller falls back
+    /// to `list-style-type`.
+    private func resolveListMarkerImageSize(
+        _ raw: String,
+        item: Box,
+        square: CGSize,
+        stack: NativeStackLimit
+    ) -> CGSize? {
+        resolveListMarkerImage(raw, item: item, square: square, stack: stack)?.size
+    }
+
+    private func resolveListMarkerImage(
+        _ raw: String,
+        item: Box,
+        square: CGSize,
+        stack: NativeStackLimit
+    ) -> (size: CGSize, hasIntrinsicSize: Bool)? {
+        guard stack.hasSpace else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare("none") != .orderedSame else {
+            return nil
+        }
+
+        if let crossFade = CSSCrossFade.parse(trimmed) {
+            let weights = crossFade.normalizedWeights()
+            var hasAny = false
+            var allIntrinsic = true
+            var weightedWidth = 0.0
+            var weightedHeight = 0.0
+            var totalWeight = 0.0
+            for (entry, weight) in zip(crossFade.items, weights) where weight > 0 {
+                let resolved: (size: CGSize, hasIntrinsicSize: Bool)?
+                if entry.isColor {
+                    resolved =
+                        parseColor(entry.value, currentColor: item.color) != nil
+                        ? (square, false) : nil
+                } else {
+                    resolved = resolveListMarkerImage(
+                        entry.value,
+                        item: item,
+                        square: square,
+                        stack: stack
+                    )
+                }
+                guard let resolved else { continue }
+                hasAny = true
+                if resolved.hasIntrinsicSize {
+                    weightedWidth += Double(resolved.size.width) * weight
+                    weightedHeight += Double(resolved.size.height) * weight
+                    totalWeight += weight
+                } else {
+                    allIntrinsic = false
+                }
+            }
+            guard hasAny else { return nil }
+            if allIntrinsic, totalWeight > 0 {
+                return (
+                    CGSize(width: weightedWidth / totalWeight, height: weightedHeight / totalWeight),
+                    true
+                )
+            }
+            return (square, false)
+        }
+
+        if let imageFunction = CSSImageFunction.parse(trimmed) {
+            let resolved = resolveCSSImageFunction(imageFunction, box: item, images: images)
+            if let decoded = resolved.image {
+                return (decoded.tileSize(in: square), decoded.hasIntrinsicDimensions)
+            }
+            if resolved.color != nil {
+                return (square, false)
+            }
+            return nil
+        }
+
+        if let resolved = resolveImageLayer(trimmed, box: item, images: images, scale: scale) {
+            switch resolved {
+            case .image(let decoded):
+                return (decoded.tileSize(in: square), decoded.hasIntrinsicDimensions)
+            case .gradient:
+                return (square, false)
+            case .empty:
+                return nil
+            }
+        }
+
+        if GradientFunctionKind(layer: trimmed) != nil {
+            return (square, false)
+        }
+        return nil
     }
 
     func buildMarker(for item: Box) -> Box? {
@@ -337,6 +457,12 @@ extension Box {
             style["background-image"] = item["list-style-image"]
             style["background-size"] = "100% 100%"
             style["background-repeat"] = "no-repeat"
+            if let orientation = item.style["image-orientation"] {
+                style["image-orientation"] = orientation
+            }
+            if let rendering = item.style["image-rendering"] {
+                style["image-rendering"] = rendering
+            }
         case .text, nil: return
         }
         style["width"] = "\(size.width)px"

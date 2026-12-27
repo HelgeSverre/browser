@@ -82,6 +82,7 @@ final class InlineTextCache {
     let source: String
     let transform: TextTransform
     let continuesWord: Bool
+    let writingMode: WritingMode
     let mode: InlineWhitespace
     let rules: LineBreakRules
     let cascade: FontCascade
@@ -98,11 +99,155 @@ final class InlineTextCache {
         source = box.node.data
         self.transform = transform
         continuesWord = box.continuesWord
+        writingMode = box.writingModeKind
         self.mode = mode
         self.rules = rules
         cascade = box.fontCascade
         spacing = box.spacing
         self.pieces = pieces
+    }
+}
+
+/// Snapshot of a self-contained inline formatting run so unchanged paragraphs
+/// can skip word splitting, CoreText shaping, line breaking and DrawCommand
+/// building across relayouts when their inputs and available width are unchanged.
+final class InlineLayoutCache {
+    struct ContextKey: Equatable {
+        let boxID: ObjectIdentifier
+        let styleGeneration: UInt64
+        let inlineOffset: CGPoint
+        let margin: Edges
+        let border: Edges
+        let padding: Edges
+    }
+
+    struct DecorationKey: Equatable {
+        let boxID: ObjectIdentifier
+        let styleGeneration: UInt64
+    }
+
+    enum ItemKey: Equatable {
+        case wordBreak
+        case br(boxID: ObjectIdentifier, styleGeneration: UInt64, contexts: [ContextKey])
+        case edge(isStart: Bool, context: ContextKey)
+        case text(
+            boxID: ObjectIdentifier,
+            styleGeneration: UInt64,
+            data: String,
+            cascadeID: ObjectIdentifier,
+            spacing: TextSpacing,
+            continuesWord: Bool,
+            writingMode: WritingMode,
+            mode: InlineWhitespace,
+            rules: LineBreakRules,
+            contexts: [ContextKey]
+        )
+    }
+
+    let width: Double
+    let y: Double
+    let scale: Double
+    let startsBlock: Bool
+    let viewport: CGSize
+    let writingMode: WritingMode
+    let direction: TextDirection
+    let containerCascadeID: ObjectIdentifier
+    let containerStyleGeneration: UInt64
+    let containerLineHeight: Double
+    let containerUsesNormalLineHeight: Bool
+    let containerSpacing: TextSpacing
+    let decorationParents: [DecorationKey]
+    let items: [ItemKey]
+
+    let height: Double
+    let lines: [DrawCommand]
+    let textStrokes: [DrawCommand]
+    let emphasisMarks: [DrawCommand]
+    let textSources: [TextSource]
+    let interactionFragments: [(CGRect, Node)]
+    let decoratedInlines: Set<ObjectIdentifier>
+    let inlineLayers: Set<ObjectIdentifier>
+    let unshiftedBaselines: (first: Double, last: Double)?
+    let firstLineBaseline: Double?
+    let overflowWidth: Double
+    let startOverflow: Double
+    let ellipsized: EllipsizedContent?
+
+    init(
+        container: Box,
+        width: Double,
+        y: Double,
+        scale: Double,
+        startsBlock: Bool,
+        decorationParents: [DecorationKey],
+        items: [ItemKey],
+        height: Double
+    ) {
+        self.width = width
+        self.y = y
+        self.scale = scale
+        self.startsBlock = startsBlock
+        viewport = container.viewport
+        writingMode = container.writingModeKind
+        direction = container.directionKind
+        containerCascadeID = ObjectIdentifier(container.fontCascade)
+        containerStyleGeneration = container.styleGeneration
+        containerLineHeight = container.lineHeight
+        containerUsesNormalLineHeight = container.usesNormalLineHeight
+        containerSpacing = container.spacing
+        self.decorationParents = decorationParents
+        self.items = items
+        self.height = height
+        lines = container.lines
+        textStrokes = container.textStrokes
+        emphasisMarks = container.emphasisMarks
+        textSources = container.textSources
+        interactionFragments = container.interactionFragments
+        decoratedInlines = container.decoratedInlines
+        inlineLayers = container.inlineLayers
+        unshiftedBaselines = container.unshiftedBaselines
+        firstLineBaseline = container.firstLineBaseline
+        overflowWidth = container.overflowExtent.width
+        startOverflow = container.startOverflow
+        ellipsized = container.ellipsized
+    }
+
+    func matches(
+        container: Box,
+        width: Double,
+        y: Double,
+        scale: Double,
+        startsBlock: Bool,
+        decorationParents: [DecorationKey],
+        items: [ItemKey]
+    ) -> Bool {
+        self.width == width && self.y == y && self.scale == scale && self.startsBlock == startsBlock
+            && viewport == container.viewport && writingMode == container.writingModeKind
+            && direction == container.directionKind
+            && containerCascadeID == ObjectIdentifier(container.fontCascade)
+            && containerStyleGeneration == container.styleGeneration
+            && containerLineHeight == container.lineHeight
+            && containerUsesNormalLineHeight == container.usesNormalLineHeight
+            && containerSpacing == container.spacing
+            && self.decorationParents == decorationParents
+            && self.items == items
+    }
+
+    func apply(to container: Box) {
+        container.lines = lines
+        container.textStrokes = textStrokes
+        container.emphasisMarks = emphasisMarks
+        container.textSources = textSources
+        container.interactionFragments = interactionFragments
+        container.decoratedInlines = decoratedInlines
+        container.inlineLayers = inlineLayers
+        container.unshiftedBaselines = unshiftedBaselines
+        if container.firstLineBaseline == nil { container.firstLineBaseline = firstLineBaseline }
+        container.ellipsized = ellipsized
+        if startOverflow > 0 { container.startOverflow = max(container.startOverflow, startOverflow) }
+        if overflowWidth > 0 {
+            container.overflowExtent.width = max(container.overflowExtent.width, overflowWidth)
+        }
     }
 }
 

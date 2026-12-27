@@ -5,55 +5,82 @@ import Foundation
 import Graphics
 
 /// Parses an SVG `<filter>` element into a resolved `SVGFilterGraph` containing
-/// the core Filter Effects 1 primitives.
-///
-/// Colors are kept in premultiplied sRGB to match the rest of the engine's
-/// display-list filter pipeline.
+/// the core Filter Effects 1 primitives and each primitive's resolved
+/// `color-interpolation-filters` working space.
 func svgFilterGraph(
     from element: Node,
     viewport: CGSize,
     lengths: CSSLength,
     currentColor: Color,
-    styleOf: ((Node) -> ComputedStyle?)? = nil
+    styleOf: ((Node) -> ComputedStyle?)? = nil,
+    resolveReference: ((String) -> Node?)? = nil
 ) -> SVGFilterGraph? {
     guard element.tag.lowercased() == "filter" else { return nil }
 
-    let filterUnits: SVGFilterGraph.Units =
-        (svgAttribute(element, "filterUnits")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            == "userspaceonuse")
-        ? .userSpaceOnUse : .objectBoundingBox
-    let primitiveUnits: SVGFilterGraph.Units =
-        (svgAttribute(element, "primitiveUnits")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            == "objectboundingbox")
-        ? .objectBoundingBox : .userSpaceOnUse
+    // Filter Effects 1 / SVG 1.1 §15.3: follow `href` / `xlink:href` template chain
+    // safely (stopping on cycles, missing targets, or non-`<filter>` elements).
+    var templates: [Node] = [element]
+    while let current = templates.last,
+        let rawRef = filterHref(of: current)
+    {
+        let trimmed = rawRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { break }
+        let target: Node?
+        if let resolveReference {
+            target = resolveReference(trimmed)
+        } else {
+            target = svgFragmentElement(trimmed, tag: "filter", from: current)
+        }
+        guard let next = target, next.tag.lowercased() == "filter",
+            !templates.contains(where: { $0 === next })
+        else { break }
+        templates.append(next)
+    }
+
+    func inheritedAttribute(_ name: String) -> String? {
+        for template in templates {
+            if let value = svgAttribute(template, name) { return value }
+        }
+        return nil
+    }
+
+    let filterUnits = SVGFilterUnitsKeyword(
+        raw: inheritedAttribute("filterUnits"),
+        default: .objectBoundingBox
+    )
+    .units
+    let primitiveUnits = SVGFilterUnitsKeyword(
+        raw: inheritedAttribute("primitiveUnits"),
+        default: .userSpaceOnUse
+    ).units
 
     let regionLengths = SVGLengthContext(
         viewport: filterUnits == .objectBoundingBox ? CGSize(width: 1, height: 1) : viewport,
         lengths: lengths
     )
     let rx = resolveFilterCoord(
-        svgAttribute(element, "x"),
+        inheritedAttribute("x"),
         default: "-10%",
         axis: .horizontal,
         units: filterUnits,
         context: regionLengths
     )
     let ry = resolveFilterCoord(
-        svgAttribute(element, "y"),
+        inheritedAttribute("y"),
         default: "-10%",
         axis: .vertical,
         units: filterUnits,
         context: regionLengths
     )
     let rw = resolveFilterCoord(
-        svgAttribute(element, "width"),
+        inheritedAttribute("width"),
         default: "120%",
         axis: .horizontal,
         units: filterUnits,
         context: regionLengths
     )
     let rh = resolveFilterCoord(
-        svgAttribute(element, "height"),
+        inheritedAttribute("height"),
         default: "120%",
         axis: .vertical,
         units: filterUnits,
@@ -66,10 +93,20 @@ func svgFilterGraph(
         lengths: lengths
     )
 
-    var primitives: [SVGFilterGraph.Primitive] = []
-    for child in element.children where child.isElement {
-        let tag = child.tag.lowercased()
+    // Filter primitive children come from the first `<filter>` in the template chain that defines any.
+    let primitiveOwner =
+        templates.first { template in
+            template.children.contains { $0.isElement && SVGFilterPrimitiveTag(raw: $0.tag) != nil }
+        } ?? element
+
+    var steps: [SVGFilterGraph.Step] = []
+    for child in primitiveOwner.children where child.isElement {
+        guard let primitiveTag = SVGFilterPrimitiveTag(raw: child.tag) else { continue }
         let childStyle = styleOf?(child)
+        let colorSpace = resolveColorSpace(for: child, style: childStyle)
+        func append(_ primitive: SVGFilterGraph.Primitive) {
+            steps.append(.init(primitive, colorSpace: colorSpace))
+        }
         let subregion = parseSubregion(
             child,
             primitiveUnits: primitiveUnits,
@@ -77,25 +114,28 @@ func svgFilterGraph(
         )
         let result = svgAttribute(child, "result").flatMap { $0.isEmpty ? nil : $0 }
 
-        switch tag {
-        case "fegaussianblur":
+        switch primitiveTag {
+        case .feGaussianBlur:
             let (sx, sy) = parseStdDeviation(svgAttribute(child, "stdDeviation"), default: 0)
-            primitives.append(
+            let edgeMode = SVGFilterEdgeModeKeyword(raw: svgAttribute(child, "edgeMode"), default: .none)
+                .edgeMode
+            append(
                 .gaussianBlur(
                     input: parseFilterInput(svgAttribute(child, "in")),
                     stdDeviationX: sx,
                     stdDeviationY: sy,
+                    edgeMode: edgeMode,
                     subregion: subregion,
                     result: result
                 )
             )
 
-        case "fecolormatrix":
+        case .feColorMatrix:
             let matrix = parseColorMatrix(
                 type: svgAttribute(child, "type"),
                 values: svgAttribute(child, "values")
             )
-            primitives.append(
+            append(
                 .colorMatrix(
                     input: parseFilterInput(svgAttribute(child, "in")),
                     matrix: matrix,
@@ -104,10 +144,10 @@ func svgFilterGraph(
                 )
             )
 
-        case "feoffset":
+        case .feOffset:
             let dx = parseSVGNumber(svgAttribute(child, "dx")) ?? 0
             let dy = parseSVGNumber(svgAttribute(child, "dy")) ?? 0
-            primitives.append(
+            append(
                 .offset(
                     input: parseFilterInput(svgAttribute(child, "in")),
                     dx: dx,
@@ -117,12 +157,12 @@ func svgFilterGraph(
                 )
             )
 
-        case "fedropshadow":
+        case .feDropShadow:
             let dx = parseSVGNumber(svgAttribute(child, "dx")) ?? 2
             let dy = parseSVGNumber(svgAttribute(child, "dy")) ?? 2
             let (sx, sy) = parseStdDeviation(svgAttribute(child, "stdDeviation"), default: 2)
             let floodColor = resolveFloodColor(child, style: childStyle, currentColor: currentColor)
-            primitives.append(
+            append(
                 .dropShadow(
                     input: parseFilterInput(svgAttribute(child, "in")),
                     dx: dx,
@@ -135,17 +175,17 @@ func svgFilterGraph(
                 )
             )
 
-        case "feflood":
+        case .feFlood:
             let floodColor = resolveFloodColor(child, style: childStyle, currentColor: currentColor)
-            primitives.append(
+            append(
                 .flood(color: floodColor, subregion: subregion, result: result)
             )
 
-        case "feblend":
+        case .feBlend:
             let modeName = (svgAttribute(child, "mode") ?? "normal")
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let mode = BlendMode(name: modeName) ?? .normal
-            primitives.append(
+            append(
                 .blend(
                     input1: parseFilterInput(svgAttribute(child, "in")),
                     input2: parseFilterInput(svgAttribute(child, "in2")),
@@ -155,7 +195,7 @@ func svgFilterGraph(
                 )
             )
 
-        case "fecomposite":
+        case .feComposite:
             let opName = (svgAttribute(child, "operator") ?? "over")
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let op: SVGFilterGraph.CompositeOperator
@@ -175,7 +215,7 @@ func svgFilterGraph(
             default:
                 op = .over
             }
-            primitives.append(
+            append(
                 .composite(
                     input1: parseFilterInput(svgAttribute(child, "in")),
                     input2: parseFilterInput(svgAttribute(child, "in2")),
@@ -185,15 +225,15 @@ func svgFilterGraph(
                 )
             )
 
-        case "femerge":
+        case .feMerge:
             let inputs = child.children
                 .filter { $0.isElement && $0.tag.lowercased() == "femergenode" }
                 .map { parseFilterInput(svgAttribute($0, "in")) }
-            primitives.append(
+            append(
                 .merge(inputs: inputs, subregion: subregion, result: result)
             )
 
-        case "femorphology":
+        case .feMorphology:
             let opName = (svgAttribute(child, "operator") ?? "erode")
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let op: SVGFilterGraph.MorphologyOperator = opName == "dilate" ? .dilate : .erode
@@ -213,7 +253,7 @@ func svgFilterGraph(
                 rx = 0
                 ry = 0
             }
-            primitives.append(
+            append(
                 .morphology(
                     input: parseFilterInput(svgAttribute(child, "in")),
                     op: op,
@@ -224,8 +264,8 @@ func svgFilterGraph(
                 )
             )
 
-        case "fetile":
-            primitives.append(
+        case .feTile:
+            append(
                 .tile(
                     input: parseFilterInput(svgAttribute(child, "in")),
                     subregion: subregion,
@@ -233,9 +273,9 @@ func svgFilterGraph(
                 )
             )
 
-        case "feimage":
+        case .feImage:
             // An absent or unusable reference leaves the output transparent (Filter Effects 1 §9.16).
-            primitives.append(
+            append(
                 .image(
                     source: child.svgReference?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
                     preserveAspectRatio: svgAttribute(child, "preserveAspectRatio"),
@@ -244,7 +284,7 @@ func svgFilterGraph(
                 )
             )
 
-        case "feconvolvematrix":
+        case .feConvolveMatrix:
             let orderNums = parseSVGNumberList(svgAttribute(child, "order"))
             let orderX: Int
             let orderY: Int
@@ -274,18 +314,15 @@ func svgFilterGraph(
             }
             let targetX = parseOptionalInt("targetX")
             let targetY = parseOptionalInt("targetY")
-            let edgeName = (svgAttribute(child, "edgeMode") ?? "duplicate")
-                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let edgeMode: SVGFilterGraph.EdgeMode =
-                switch edgeName {
-                case "wrap": .wrap
-                case "none": .none
+            let edgeMode = SVGFilterEdgeModeKeyword(
+                raw: svgAttribute(child, "edgeMode"),
                 default: .duplicate
-                }
+            ).edgeMode
+            let kernelUnitLength = parseKernelUnitLength(svgAttribute(child, "kernelUnitLength"))
             let preserveAlpha =
                 svgAttribute(child, "preserveAlpha")?.trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased() == "true"
-            primitives.append(
+            append(
                 .convolveMatrix(
                     input: parseFilterInput(svgAttribute(child, "in")),
                     orderX: orderX,
@@ -296,13 +333,15 @@ func svgFilterGraph(
                     targetX: targetX,
                     targetY: targetY,
                     edgeMode: edgeMode,
+                    kernelUnitLengthX: kernelUnitLength?.x,
+                    kernelUnitLengthY: kernelUnitLength?.y,
                     preserveAlpha: preserveAlpha,
                     subregion: subregion,
                     result: result
                 )
             )
 
-        case "fecomponenttransfer":
+        case .feComponentTransfer:
             var red: SVGFilterGraph.TransferFunction = .identity
             var green: SVGFilterGraph.TransferFunction = .identity
             var blue: SVGFilterGraph.TransferFunction = .identity
@@ -321,7 +360,7 @@ func svgFilterGraph(
                     continue
                 }
             }
-            primitives.append(
+            append(
                 .componentTransfer(
                     input: parseFilterInput(svgAttribute(child, "in")),
                     red: red,
@@ -333,7 +372,7 @@ func svgFilterGraph(
                 )
             )
 
-        case "feturbulence":
+        case .feTurbulence:
             let typeName = (svgAttribute(child, "type") ?? "turbulence")
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let turbType: SVGFilterGraph.TurbulenceType =
@@ -361,7 +400,7 @@ func svgFilterGraph(
             let stitchName = (svgAttribute(child, "stitchTiles") ?? "nostitch")
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let stitchTiles = stitchName == "stitch"
-            primitives.append(
+            append(
                 .turbulence(
                     type: turbType,
                     baseFrequencyX: fx,
@@ -374,9 +413,9 @@ func svgFilterGraph(
                 )
             )
 
-        case "fedisplacementmap":
+        case .feDisplacementMap:
             let scale = parseSVGNumber(svgAttribute(child, "scale")) ?? 0
-            primitives.append(
+            append(
                 .displacementMap(
                     input1: parseFilterInput(svgAttribute(child, "in")),
                     input2: parseFilterInput(svgAttribute(child, "in2")),
@@ -388,7 +427,7 @@ func svgFilterGraph(
                 )
             )
 
-        case "fediffuselighting":
+        case .feDiffuseLighting:
             let surfaceScale = parseSVGNumber(svgAttribute(child, "surfaceScale")) ?? 1
             let diffuseConstant = max(0, parseSVGNumber(svgAttribute(child, "diffuseConstant")) ?? 1)
             let lightingColor = resolveFilterColor(
@@ -398,19 +437,22 @@ func svgFilterGraph(
                 style: childStyle,
                 currentColor: currentColor
             )
-            primitives.append(
+            let kernelUnitLength = parseKernelUnitLength(svgAttribute(child, "kernelUnitLength"))
+            append(
                 .diffuseLighting(
                     input: parseFilterInput(svgAttribute(child, "in")),
                     surfaceScale: surfaceScale,
                     diffuseConstant: diffuseConstant,
                     lightingColor: lightingColor,
                     light: parseLightSource(child),
+                    kernelUnitLengthX: kernelUnitLength?.x,
+                    kernelUnitLengthY: kernelUnitLength?.y,
                     subregion: subregion,
                     result: result
                 )
             )
 
-        case "fespecularlighting":
+        case .feSpecularLighting:
             let surfaceScale = parseSVGNumber(svgAttribute(child, "surfaceScale")) ?? 1
             let specularConstant = max(0, parseSVGNumber(svgAttribute(child, "specularConstant")) ?? 1)
             let specularExponent = max(0, parseSVGNumber(svgAttribute(child, "specularExponent")) ?? 1)
@@ -421,7 +463,8 @@ func svgFilterGraph(
                 style: childStyle,
                 currentColor: currentColor
             )
-            primitives.append(
+            let kernelUnitLength = parseKernelUnitLength(svgAttribute(child, "kernelUnitLength"))
+            append(
                 .specularLighting(
                     input: parseFilterInput(svgAttribute(child, "in")),
                     surfaceScale: surfaceScale,
@@ -429,13 +472,12 @@ func svgFilterGraph(
                     specularExponent: specularExponent,
                     lightingColor: lightingColor,
                     light: parseLightSource(child),
+                    kernelUnitLengthX: kernelUnitLength?.x,
+                    kernelUnitLengthY: kernelUnitLength?.y,
                     subregion: subregion,
                     result: result
                 )
             )
-
-        default:
-            continue
         }
     }
 
@@ -443,8 +485,151 @@ func svgFilterGraph(
         regionUnits: filterUnits,
         primitiveUnits: primitiveUnits,
         region: region,
-        primitives: primitives
+        steps: steps
     )
+}
+
+/// Filter Effects 1 filter primitive element tags.
+private enum SVGFilterPrimitiveTag: String, CaseIterable {
+    case feBlend
+    case feColorMatrix
+    case feComponentTransfer
+    case feComposite
+    case feConvolveMatrix
+    case feDiffuseLighting
+    case feDisplacementMap
+    case feDropShadow
+    case feFlood
+    case feGaussianBlur
+    case feImage
+    case feMerge
+    case feMorphology
+    case feOffset
+    case feSpecularLighting
+    case feTile
+    case feTurbulence
+
+    init?(raw: String) {
+        guard
+            let match = Self.allCases.first(where: { raw.caseInsensitiveCompare($0.rawValue) == .orderedSame }
+            )
+        else { return nil }
+        self = match
+    }
+}
+
+/// Filter Effects 1 `filterUnits` / `primitiveUnits` keywords.
+private enum SVGFilterUnitsKeyword: String, CaseIterable {
+    case userSpaceOnUse
+    case objectBoundingBox
+
+    init(raw: String?, default fallback: Self) {
+        guard let keyword = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !keyword.isEmpty,
+            let match = Self.allCases.first(where: {
+                keyword.caseInsensitiveCompare($0.rawValue) == .orderedSame
+            })
+        else {
+            self = fallback
+            return
+        }
+        self = match
+    }
+
+    var units: SVGFilterGraph.Units {
+        self == .userSpaceOnUse ? .userSpaceOnUse : .objectBoundingBox
+    }
+}
+
+/// Filter Effects 1 `edgeMode` keywords for `<feGaussianBlur>` and `<feConvolveMatrix>`.
+private enum SVGFilterEdgeModeKeyword: String, CaseIterable {
+    case duplicate
+    case wrap
+    case none
+
+    init(raw: String?, default fallback: Self) {
+        guard let keyword = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !keyword.isEmpty,
+            let match = Self.allCases.first(where: {
+                keyword.caseInsensitiveCompare($0.rawValue) == .orderedSame
+            })
+        else {
+            self = fallback
+            return
+        }
+        self = match
+    }
+
+    var edgeMode: SVGFilterGraph.EdgeMode {
+        switch self {
+        case .duplicate: .duplicate
+        case .wrap: .wrap
+        case .none: .none
+        }
+    }
+}
+
+private func filterHref(of element: Node) -> String? {
+    if let href = element["href"] { return href }
+    return element.svgReference ?? element["xlink:href"]
+}
+
+/// Filter Effects 1 `<number-optional-number>` for `kernelUnitLength`.
+/// Non-positive or non-finite values are invalid and fall back to `nil` (default 1 device pixel).
+private func parseKernelUnitLength(_ raw: String?) -> (x: Double, y: Double)? {
+    let numbers = parseSVGNumberList(raw)
+    guard let first = numbers.first, first.isFinite, first > 0 else { return nil }
+    let second = numbers.count > 1 ? numbers[1] : first
+    guard second.isFinite, second > 0 else { return nil }
+    return (first, second)
+}
+
+/// Filter Effects 1 §12. The values of `color-interpolation-filters`, matched case-insensitively.
+private enum ColorInterpolationFilters: String, CaseIterable {
+    case auto
+    case sRGB
+    case linearRGB
+
+    init?(raw: String?) {
+        guard let keyword = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !keyword.isEmpty else {
+            return nil
+        }
+        guard
+            let match = Self.allCases.first(where: {
+                keyword.caseInsensitiveCompare($0.rawValue) == .orderedSame
+            })
+        else { return nil }
+        self = match
+    }
+
+    var colorSpace: SVGFilterGraph.ColorSpace {
+        self == .sRGB ? .sRGB : .linearRGB
+    }
+}
+
+private func resolveColorSpace(
+    for element: Node,
+    style: ComputedStyle?
+) -> SVGFilterGraph.ColorSpace {
+    if let style {
+        if let value = ColorInterpolationFilters(raw: style["color-interpolation-filters"]) {
+            return value.colorSpace
+        }
+        return .linearRGB
+    }
+    for ancestor in element.elementAncestors {
+        if let inline = inlineStyleValue(ancestor, property: "color-interpolation-filters") {
+            let trimmed = inline.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.caseInsensitiveCompare("initial") == .orderedSame {
+                return .linearRGB
+            }
+            if let value = ColorInterpolationFilters(raw: trimmed) {
+                return value.colorSpace
+            }
+        }
+        if let value = ColorInterpolationFilters(raw: svgAttribute(ancestor, "color-interpolation-filters")) {
+            return value.colorSpace
+        }
+    }
+    return .linearRGB
 }
 
 private func resolveFilterCoord(
@@ -504,6 +689,8 @@ private func parseFilterInput(_ raw: String?) -> SVGFilterGraph.Input {
     switch trimmed {
     case "SourceGraphic": return .sourceGraphic
     case "SourceAlpha": return .sourceAlpha
+    case "FillPaint": return .fillPaint
+    case "StrokePaint": return .strokePaint
     default: return .named(trimmed)
     }
 }

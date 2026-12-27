@@ -386,7 +386,7 @@ extension DocumentTimeline {
                     underlying: currentText,
                     context: context
                 )
-                if timing.isFilling {
+                if timing.isFilling, sample.result != nil || sample.text != nil {
                     if let result = sample.result {
                         currentResult = result
                         currentText = sample.text ?? result.cssText

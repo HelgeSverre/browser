@@ -48,16 +48,17 @@ struct SVGAnimationState {
             animationsByTarget = [:]
             return
         }
-        var grouped: [ObjectIdentifier: [SVGAnimation]] = [:]
+        var entries: [(node: Node, target: Node, animation: SVGAnimation)] = []
         var stack: [Node] = [fragment.root]
         while let current = stack.popLast() {
             let tag = current.tag.lowercased()
             if current.namespace == .svg,
-                tag == "set" || tag == "animate" || tag == "animatetransform" || tag == "animatemotion"
+                tag == "set" || tag == "animate" || tag == "animatecolor" || tag == "animatetransform"
+                    || tag == "animatemotion"
             {
                 if let animation = SVGAnimation(node: current, tag: tag, fragment: fragment) {
                     let target: Node?
-                    if let href = svgAnimAttr(current, "href") ?? svgAnimAttr(current, "xlink:href"),
+                    if let href = current.svgReference ?? svgAnimAttr(current, "xlink:href"),
                         !href.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     {
                         target = fragment.element(href)
@@ -65,13 +66,18 @@ struct SVGAnimationState {
                         target = current.parent
                     }
                     if let target, target.isElement {
-                        grouped[ObjectIdentifier(target), default: []].append(animation)
+                        entries.append((node: current, target: target, animation: animation))
                     }
                 }
             }
             for child in current.children.reversed() where child.isElement {
                 stack.append(child)
             }
+        }
+        SVGAnimation.resolveTimings(&entries, upTo: time)
+        var grouped: [ObjectIdentifier: [SVGAnimation]] = [:]
+        for entry in entries {
+            grouped[ObjectIdentifier(entry.target), default: []].append(entry.animation)
         }
         animationsByTarget = grouped
     }
@@ -99,11 +105,12 @@ struct SVGAnimationState {
                 style[animation.attributeName] = value
             case .animate(let spec):
                 guard !animation.attributeName.isEmpty else { continue }
-                let baseValue = style[animation.attributeName] ?? node[animation.attributeName]
+                let baseValue = style[animation.attributeName] ?? svgAnimAttr(node, animation.attributeName)
                 let ink = style["color"].flatMap(parseColor) ?? currentColor
                 if let resolved = spec.evaluate(
                     at: sample,
                     base: baseValue,
+                    attributeName: animation.attributeName,
                     additive: animation.additive,
                     accumulate: animation.accumulate,
                     currentColor: ink
@@ -230,36 +237,81 @@ private struct SVGAnimation {
     }
 
     struct Timing {
-        let begin: Double
+        enum RestartMode: String {
+            case always
+            case whenNotActive = "whennotactive"
+            case never
+
+            init(_ raw: String?) {
+                guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                    !normalized.isEmpty
+                else {
+                    self = .always
+                    return
+                }
+                self = Self(rawValue: normalized) ?? .always
+            }
+        }
+
+        enum SyncbaseAnchor: Equatable {
+            case begin
+            case end
+            case repeatIteration(Int)
+        }
+
+        enum TimeSpec: Equatable {
+            case offset(Double)
+            case syncbase(id: String, anchor: SyncbaseAnchor, offset: Double)
+            case indefinite
+        }
+
+        struct Interval: Equatable {
+            let begin: Double
+            /// Final active end time (after `dur`, `repeat`, `end`, `min`, `max`, and any `restart="always"` cut).
+            let end: Double
+            /// Preliminary active duration before `min` extension (and capped by `end`, `max`, and restart).
+            let contentDuration: Double
+            /// True when the interval ended at its natural finite `repeatCount` boundary without truncation.
+            let reachedNaturalRepeatCountEnd: Bool
+        }
+
+        let beginSpecs: [TimeSpec]
+        let endSpecs: [TimeSpec]
+        let hasEndAttribute: Bool
         let duration: Double
         let repeatCount: Double
         let hasRepeatCount: Bool
         let repeatDur: Double?
-        let end: Double?
+        let minDuration: Double
+        let maxDuration: Double
+        let restart: RestartMode
         let fill: FillMode
+        var intervals: [Interval] = []
 
         init?(node: Node) {
             if let rawBegin = svgAnimAttr(node, "begin")?.trimmingCharacters(in: .whitespacesAndNewlines),
                 !rawBegin.isEmpty
             {
-                let parsed = rawBegin.split(separator: ";").compactMap {
-                    SVGAnimation.parseClockValue(String($0))
+                beginSpecs = rawBegin.split(separator: ";").compactMap {
+                    Timing.parseTimeSpec(String($0))
                 }
-                guard let first = parsed.first else { return nil }
-                begin = first
             } else {
-                begin = 0
+                beginSpecs = [.offset(0)]
             }
 
-            guard let rawDur = svgAnimAttr(node, "dur")?.trimmingCharacters(in: .whitespacesAndNewlines),
+            if let rawDur = svgAnimAttr(node, "dur")?.trimmingCharacters(in: .whitespacesAndNewlines),
                 !rawDur.isEmpty
-            else { return nil }
-            if rawDur.lowercased() == "indefinite" {
-                duration = .infinity
-            } else if let dur = SVGAnimation.parseClockValue(rawDur), dur > 0, dur.isFinite {
-                duration = dur
+            {
+                if rawDur.lowercased() == "indefinite" {
+                    duration = .infinity
+                } else if let dur = SVGAnimation.parseClockValue(rawDur), dur > 0, dur.isFinite {
+                    duration = dur
+                } else {
+                    return nil
+                }
             } else {
-                return nil
+                // SMIL 3.0 §5.4.3 / SVG 1.1 §19.2.8: omitted `dur` defaults to `indefinite`.
+                duration = .infinity
             }
 
             if let rawRepeat = svgAnimAttr(node, "repeatCount")?.trimmingCharacters(
@@ -295,20 +347,251 @@ private struct SVGAnimation {
             if let rawEnd = svgAnimAttr(node, "end")?.trimmingCharacters(in: .whitespacesAndNewlines),
                 !rawEnd.isEmpty
             {
-                if rawEnd.lowercased() == "indefinite" {
-                    end = nil
-                } else if let parsedEnd = SVGAnimation.parseClockValue(rawEnd), parsedEnd.isFinite {
-                    end = parsedEnd
-                } else {
-                    return nil
+                hasEndAttribute = true
+                endSpecs = rawEnd.split(separator: ";").compactMap {
+                    Timing.parseTimeSpec(String($0))
                 }
             } else {
-                end = nil
+                hasEndAttribute = false
+                endSpecs = []
             }
+
+            var parsedMin = 0.0
+            if let rawMin = svgAnimAttr(node, "min")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !rawMin.isEmpty,
+                rawMin.lowercased() != "media"
+            {
+                if let value = SVGAnimation.parseClockValue(rawMin), value >= 0, value.isFinite {
+                    parsedMin = value
+                }
+            }
+
+            var parsedMax = Double.infinity
+            if let rawMax = svgAnimAttr(node, "max")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !rawMax.isEmpty
+            {
+                let lower = rawMax.lowercased()
+                if lower != "indefinite" && lower != "media",
+                    let value = SVGAnimation.parseClockValue(rawMax), value > 0, value.isFinite
+                {
+                    parsedMax = value
+                }
+            }
+
+            // SMIL 3.0 §5.4.3: if `max < min`, both `min` and `max` are ignored.
+            if parsedMin > parsedMax {
+                parsedMin = 0
+                parsedMax = .infinity
+            }
+            minDuration = parsedMin
+            maxDuration = parsedMax
+
+            restart = RestartMode(svgAnimAttr(node, "restart"))
 
             let rawFill = svgAnimAttr(node, "fill")?.trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
             fill = rawFill == "freeze" ? .freeze : .remove
+        }
+
+        static func parseTimeSpec(_ raw: String) -> TimeSpec? {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if trimmed.lowercased() == "indefinite" {
+                return .indefinite
+            }
+            if let clock = SVGAnimation.parseClockValue(trimmed), clock.isFinite {
+                return .offset(clock)
+            }
+            // SMIL syncbase syntax: `<id>.begin[±<clock>]`, `<id>.end[±<clock>]`,
+            // or `<id>.repeat(<int>)[±<clock>]` (SMIL 3.0 §5.4.1; count must be >= 1).
+            var searchEnd = trimmed.endIndex
+            while let dot = trimmed[..<searchEnd].lastIndex(of: ".") {
+                let idPart = trimmed[..<dot]
+                let afterDot = trimmed[trimmed.index(after: dot)...]
+                if !idPart.isEmpty {
+                    let anchor: SyncbaseAnchor?
+                    let remainder: Substring
+                    if afterDot.hasPrefix("begin") {
+                        anchor = .begin
+                        remainder = afterDot.dropFirst(5)
+                    } else if afterDot.hasPrefix("end") {
+                        anchor = .end
+                        remainder = afterDot.dropFirst(3)
+                    } else if afterDot.hasPrefix("repeat("),
+                        let closeParen = afterDot.firstIndex(of: ")")
+                    {
+                        let countStart = afterDot.index(afterDot.startIndex, offsetBy: 7)
+                        let countSlice = afterDot[countStart..<closeParen]
+                        guard !countSlice.isEmpty,
+                            countSlice.allSatisfy({ $0.isASCII && $0.isNumber }),
+                            let count = Int(countSlice),
+                            count >= 1
+                        else { return nil }
+                        anchor = .repeatIteration(count)
+                        remainder = afterDot[afterDot.index(after: closeParen)...]
+                    } else {
+                        anchor = nil
+                        remainder = afterDot
+                    }
+                    if let anchor {
+                        let tail = remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if tail.isEmpty {
+                            return .syncbase(id: String(idPart), anchor: anchor, offset: 0)
+                        }
+                        if let first = tail.first, first == "+" || first == "-" {
+                            let sign = first == "-" ? -1.0 : 1.0
+                            let clockText = tail.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard let firstClock = clockText.first, firstClock != "+" && firstClock != "-",
+                                let delta = SVGAnimation.parseClockValue(clockText),
+                                delta.isFinite, delta >= 0
+                            else { return nil }
+                            return .syncbase(id: String(idPart), anchor: anchor, offset: sign * delta)
+                        }
+                    }
+                }
+                searchEnd = dot
+            }
+            return nil
+        }
+
+        private var repeatDuration: Double {
+            if duration.isInfinite { return .infinity }
+            let repeatCountDur = repeatCount.isInfinite ? Double.infinity : duration * repeatCount
+            switch (hasRepeatCount, repeatDur) {
+            case (true, let rd?):
+                return min(repeatCountDur, rd)
+            case (true, nil):
+                return repeatCountDur
+            case (false, let rd?):
+                return rd
+            case (false, nil):
+                return duration
+            }
+        }
+
+        /// Computes the resolved chronological active intervals from candidate begin/end instance times.
+        /// `maxIntervals` bounds cyclic syncbase graphs so resolution always terminates.
+        func computeIntervals(
+            beginTimes rawBegins: [Double],
+            endTimes rawEnds: [Double],
+            endHasOpenTerm: Bool,
+            horizon: Double,
+            maxIntervals: Int
+        ) -> [Interval] {
+            let begins = Self.sortedUniqueFinite(rawBegins)
+            guard !begins.isEmpty else { return [] }
+            let ends = Self.sortedUniqueFinite(rawEnds)
+
+            let repDur = repeatDuration
+            let repeatCountDur =
+                duration.isInfinite || repeatCount.isInfinite ? Double.infinity : duration * repeatCount
+            let naturalMatchesRepeatCount =
+                !duration.isInfinite && hasRepeatCount && repeatCount.isFinite
+                && (repeatDur.map { repeatCountDur <= $0 } ?? true)
+
+            func hasMatchingEnd(for start: Double) -> Bool {
+                guard hasEndAttribute else { return true }
+                return endHasOpenTerm || ends.isEmpty || ends.contains(where: { $0 >= start })
+            }
+
+            var result: [Interval] = []
+            var cursor = 0
+
+            while cursor < begins.count && result.count < maxIntervals {
+                let begin = begins[cursor]
+                if begin > horizon { break }
+
+                // Match the earliest explicit `end >= begin` when `end` is authored.
+                let explicitEnd: Double?
+                if hasEndAttribute {
+                    if let match = ends.first(where: { $0 >= begin }) {
+                        explicitEnd = match
+                    } else if endHasOpenTerm || ends.isEmpty {
+                        explicitEnd = nil
+                    } else {
+                        // All explicit finite end times precede `begin`, so no interval starts here.
+                        cursor += 1
+                        continue
+                    }
+                } else {
+                    explicitEnd = nil
+                }
+
+                // SMIL 3.0 §5.4.5: Preliminary Active Duration `PAD`, then clamp by `[min, max]`.
+                let pad: Double
+                let truncatedByEnd: Bool
+                if let explicitEnd {
+                    let endSpan = max(0, explicitEnd - begin)
+                    if repDur.isInfinite || endSpan < repDur {
+                        pad = endSpan
+                        truncatedByEnd = true
+                    } else {
+                        pad = repDur
+                        truncatedByEnd = false
+                    }
+                } else {
+                    pad = repDur
+                    truncatedByEnd = false
+                }
+
+                let clampedByMax = min(maxDuration, pad)
+                let truncatedByMax = maxDuration < pad
+                let activeDuration = max(minDuration, clampedByMax)
+                let naturalEnd = activeDuration.isInfinite ? Double.infinity : begin + activeDuration
+                var finalEnd = naturalEnd
+                var contentDur = clampedByMax
+                var reachedRepeatEnd =
+                    naturalMatchesRepeatCount && !truncatedByEnd && !truncatedByMax
+
+                // Advance to next candidate begin according to `restart`.
+                var nextCursor = cursor + 1
+                switch restart {
+                case .never:
+                    nextCursor = begins.count
+                case .whenNotActive:
+                    while nextCursor < begins.count && begins[nextCursor] < finalEnd {
+                        nextCursor += 1
+                    }
+                case .always:
+                    while nextCursor < begins.count && !hasMatchingEnd(for: begins[nextCursor]) {
+                        nextCursor += 1
+                    }
+                    if nextCursor < begins.count {
+                        let nextBegin = begins[nextCursor]
+                        if nextBegin < finalEnd {
+                            // Restart cuts the active interval short immediately at `nextBegin`.
+                            let cutSpan = max(0, nextBegin - begin)
+                            finalEnd = nextBegin
+                            contentDur = min(contentDur, cutSpan)
+                            reachedRepeatEnd = false
+                        }
+                    }
+                }
+
+                result.append(
+                    Interval(
+                        begin: begin,
+                        end: finalEnd,
+                        contentDuration: contentDur,
+                        reachedNaturalRepeatCountEnd: reachedRepeatEnd
+                    )
+                )
+                cursor = nextCursor
+            }
+            return result
+        }
+
+        private static func sortedUniqueFinite(_ values: [Double]) -> [Double] {
+            let finite = values.filter(\.isFinite).sorted()
+            var unique: [Double] = []
+            unique.reserveCapacity(finite.count)
+            for value in finite {
+                if let last = unique.last, abs(value - last) <= 1e-12 {
+                    continue
+                }
+                unique.append(value)
+            }
+            return unique
         }
 
         private static func clampedIteration(_ value: Double) -> Int {
@@ -316,55 +599,60 @@ private struct SVGAnimation {
             return Int(min(max(0, value), Double(Int.max / 2)))
         }
 
-        func sample(at time: Double) -> Sample? {
-            guard time.isFinite, time >= begin else { return nil }
-            if let end, end < begin { return nil }
+        private func frozenSample(for interval: Interval) -> Sample {
             if duration.isInfinite {
-                if let end, time >= end, fill != .freeze { return nil }
                 return Sample(progress: 0, iteration: 0)
             }
-            let repeatCountDur = repeatCount.isInfinite ? Double.infinity : duration * repeatCount
-            let activeDuration: Double
-            switch (hasRepeatCount, repeatDur) {
-            case (true, let rd?):
-                activeDuration = min(repeatCountDur, rd)
-            case (true, nil):
-                activeDuration = repeatCountDur
-            case (false, let rd?):
-                activeDuration = rd
-            case (false, nil):
-                activeDuration = duration
+            if interval.reachedNaturalRepeatCountEnd, hasRepeatCount, repeatCount.isFinite {
+                if repeatCount == repeatCount.rounded(), repeatCount >= 1 {
+                    return Sample(progress: 1, iteration: Self.clampedIteration(repeatCount - 1))
+                }
+                let whole = floor(repeatCount)
+                let fraction = (repeatCount - whole).isFinite ? min(1, max(0, repeatCount - whole)) : 0
+                return Sample(progress: fraction, iteration: Self.clampedIteration(whole))
             }
-            let rawActiveEnd = begin + activeDuration
-            let activeEnd = end.map { min(rawActiveEnd, $0) } ?? rawActiveEnd
-            guard activeEnd >= begin else { return nil }
+            let elapsed = interval.contentDuration
+            guard elapsed.isFinite, elapsed >= 0 else {
+                return Sample(progress: 0, iteration: 0)
+            }
+            let whole = floor(elapsed / duration)
+            let local = elapsed.truncatingRemainder(dividingBy: duration)
+            if local == 0, elapsed > 0 {
+                return Sample(progress: 1, iteration: max(0, Self.clampedIteration(whole) - 1))
+            }
+            let ratio = local / duration
+            let progress = ratio.isFinite ? min(1, max(0, ratio)) : 0
+            return Sample(progress: progress, iteration: Self.clampedIteration(whole))
+        }
 
-            if time >= activeEnd {
+        func sample(at time: Double) -> Sample? {
+            guard time.isFinite, !intervals.isEmpty else { return nil }
+            // Find the latest interval whose begin <= time.
+            var matched: Interval?
+            for interval in intervals {
+                if interval.begin <= time {
+                    matched = interval
+                } else {
+                    break
+                }
+            }
+            guard let interval = matched else { return nil }
+
+            if time >= interval.end {
                 guard fill == .freeze else { return nil }
-                if activeEnd == rawActiveEnd, hasRepeatCount, repeatCount.isFinite,
-                    repeatDur.map({ repeatCountDur <= $0 }) ?? true
-                {
-                    if repeatCount == repeatCount.rounded(), repeatCount >= 1 {
-                        return Sample(progress: 1, iteration: Self.clampedIteration(repeatCount - 1))
-                    }
-                    let whole = floor(repeatCount)
-                    let fraction = (repeatCount - whole).isFinite ? min(1, max(0, repeatCount - whole)) : 0
-                    return Sample(progress: fraction, iteration: Self.clampedIteration(whole))
-                }
-                let elapsed =
-                    (activeEnd == rawActiveEnd && activeDuration.isFinite)
-                    ? activeDuration : max(0, activeEnd - begin)
-                let whole = floor(elapsed / duration)
-                let local = elapsed.truncatingRemainder(dividingBy: duration)
-                if local == 0, elapsed > 0 {
-                    return Sample(progress: 1, iteration: max(0, Self.clampedIteration(whole) - 1))
-                }
-                let ratio = local / duration
-                let progress = ratio.isFinite ? min(1, max(0, ratio)) : 0
-                return Sample(progress: progress, iteration: Self.clampedIteration(whole))
+                return frozenSample(for: interval)
             }
 
-            let elapsed = time - begin
+            // Inside active interval `[interval.begin, interval.end)`.
+            if duration.isInfinite {
+                return Sample(progress: 0, iteration: 0)
+            }
+            let elapsed = time - interval.begin
+            // SMIL 3.0 §5.4.5: if `min` extended the active duration past `contentDuration`,
+            // freeze at the end of `contentDuration` for the remainder of the active interval.
+            if elapsed >= interval.contentDuration {
+                return frozenSample(for: interval)
+            }
             let whole = floor(elapsed / duration)
             let local = elapsed.truncatingRemainder(dividingBy: duration)
             let ratio = local / duration
@@ -373,17 +661,52 @@ private struct SVGAnimation {
         }
     }
 
+    enum ValueKind: Equatable {
+        case general
+        case color
+        case lengthList(clampNonNegative: Bool)
+        case pathData
+        case pointList
+        case viewBox
+
+        init(attributeName: String) {
+            switch attributeName {
+            case "d":
+                self = .pathData
+            case "points":
+                self = .pointList
+            case "viewBox":
+                self = .viewBox
+            case "stroke-dasharray":
+                self = .lengthList(clampNonNegative: true)
+            case "fill", "stroke", "color", "stop-color", "flood-color", "lighting-color":
+                self = .color
+            default:
+                self = .general
+            }
+        }
+
+        var clampNonNegative: Bool {
+            if case .lengthList(let clamp) = self { return clamp }
+            return false
+        }
+    }
+
     struct ValueSpec {
+        let valueKind: ValueKind
         let values: [String]
         let keyTimes: [Double]?
         let keySplines: [KeySpline]?
         let calcMode: CalcMode
         let isByOnly: Bool
+        let isFromBy: Bool
         let hasFrom: Bool
         let hasTo: Bool
         let byValue: String?
 
-        init?(node: Node) {
+        init?(node: Node, attributeName: String, forcedKind: ValueKind? = nil) {
+            let valueKind = forcedKind ?? ValueKind(attributeName: attributeName)
+            self.valueKind = valueKind
             let requestedMode = CalcMode(svgAnimAttr(node, "calcMode"))
             let rawKeyTimes = svgAnimAttr(node, "keyTimes")?.trimmingCharacters(in: .whitespacesAndNewlines)
             let rawKeySplines = svgAnimAttr(node, "keySplines")
@@ -414,6 +737,7 @@ private struct SVGAnimation {
                     keyTimes = parsedTimes
                 }
                 isByOnly = false
+                isFromBy = false
                 hasFrom = false
                 hasTo = false
                 byValue = nil
@@ -435,25 +759,33 @@ private struct SVGAnimation {
             if let f = validFrom, let t = validTo {
                 values = [f, t]
                 isByOnly = false
+                isFromBy = false
             } else if let f = validFrom, let b = validBy {
-                guard let resolvedTo = SVGAnimation.addValues(f, b) else { return nil }
-                values = [f, resolvedTo]
+                guard SVGAnimation.addValues(f, b, kind: valueKind, currentColor: Color(0, 0, 0, 1)) != nil
+                else {
+                    return nil
+                }
+                values = [f]
                 isByOnly = false
+                isFromBy = true
             } else if let t = validTo {
                 values = [t]
                 isByOnly = false
+                isFromBy = false
             } else if let b = validBy {
                 values = [b]
                 isByOnly = true
+                isFromBy = false
             } else {
                 return nil
             }
 
+            let frameCount = isFromBy ? 2 : values.count
             if requestedMode == .paced {
                 calcMode = .paced
                 keySplines = nil
             } else if requestedMode == .spline,
-                let parsedSplines = SVGAnimation.parseKeySplines(rawKeySplines, count: values.count)
+                let parsedSplines = SVGAnimation.parseKeySplines(rawKeySplines, count: frameCount)
             {
                 calcMode = .spline
                 keySplines = parsedSplines
@@ -466,28 +798,58 @@ private struct SVGAnimation {
         func evaluate(
             at sample: Sample,
             base: String?,
+            attributeName: String,
             additive: Bool,
             accumulate: Bool,
             currentColor: Color
         ) -> String? {
+            let clampNonNegative = valueKind.clampNonNegative
             if isByOnly {
                 guard let byValue else { return nil }
-                guard let baseVal = SVGAnimation.parseLength(base ?? "0"),
-                    let delta = SVGAnimation.parseLength(byValue)
-                else {
-                    return sample.progress >= 1 ? byValue : base
+                let factor = (accumulate ? Double(sample.iteration) : 0) + sample.progress
+                if valueKind == .general || valueKind == .lengthList(clampNonNegative: true),
+                    let baseVal = SVGAnimation.parseLength(base ?? "0"),
+                    let delta = SVGAnimation.parseLength(byValue),
+                    baseVal.unit.isEmpty || delta.unit.isEmpty || baseVal.unit == delta.unit
+                {
+                    let unit = delta.unit.isEmpty ? baseVal.unit : delta.unit
+                    let total = baseVal.number + delta.number * factor
+                    return SVGAnimation.formatLength(
+                        clampNonNegative ? max(0, total) : total,
+                        unit: unit
+                    )
                 }
-                let unit = delta.unit.isEmpty ? baseVal.unit : delta.unit
-                let accumulated = accumulate ? Double(sample.iteration) * delta.number : 0
-                return SVGAnimation.formatLength(
-                    baseVal.number + accumulated + delta.number * sample.progress,
-                    unit: unit
-                )
+                let effectiveBase =
+                    base ?? (valueKind == .color ? "rgb(0, 0, 0)" : nil)
+                if let effectiveBase,
+                    let added = SVGAnimation.addValues(
+                        effectiveBase,
+                        byValue,
+                        scaleB: factor,
+                        kind: valueKind,
+                        currentColor: currentColor
+                    )
+                {
+                    return added
+                }
+                return sample.progress >= 1 ? byValue : base
             }
 
             let resolvedValues: [String]
-            if values.count == 1, hasTo, !hasFrom, let base, !base.isEmpty {
+            if isFromBy {
+                guard let f = values.first, let b = byValue,
+                    let resolvedTo = SVGAnimation.addValues(
+                        f,
+                        b,
+                        kind: valueKind,
+                        currentColor: currentColor
+                    )
+                else { return nil }
+                resolvedValues = [f, resolvedTo]
+            } else if values.count == 1, hasTo, !hasFrom, let base, !base.isEmpty {
                 resolvedValues = [base, values[0]]
+            } else if values.count == 1, hasTo, !hasFrom, valueKind == .color, attributeName == "fill" {
+                resolvedValues = ["rgb(0, 0, 0)", values[0]]
             } else {
                 resolvedValues = values
             }
@@ -511,6 +873,7 @@ private struct SVGAnimation {
                         SVGAnimation.valueDistance(
                             from: resolvedValues[i],
                             to: resolvedValues[i + 1],
+                            kind: valueKind,
                             currentColor: currentColor
                         )
                     }
@@ -528,26 +891,36 @@ private struct SVGAnimation {
                         from: resolvedValues[index],
                         to: resolvedValues[index + 1],
                         t: localT,
+                        kind: valueKind,
                         currentColor: currentColor
                     ) ?? resolvedValues[index]
             }
 
             var output = rawValue
             if accumulate, sample.iteration > 0, let endVal = resolvedValues.last,
-                let endLen = SVGAnimation.parseLength(endVal),
-                let curLen = SVGAnimation.parseLength(output),
-                endLen.unit.isEmpty || curLen.unit.isEmpty || endLen.unit == curLen.unit
-            {
-                let unit = curLen.unit.isEmpty ? endLen.unit : curLen.unit
-                output = SVGAnimation.formatLength(
-                    curLen.number + Double(sample.iteration) * endLen.number,
-                    unit: unit
+                let accumulated = SVGAnimation.addValues(
+                    output,
+                    endVal,
+                    scaleB: Double(sample.iteration),
+                    kind: valueKind,
+                    currentColor: currentColor
                 )
-            }
-            if additive, let base,
-                let summed = SVGAnimation.addValues(base, output)
             {
-                output = summed
+                output = accumulated
+            }
+            if additive {
+                let effectiveBase =
+                    base ?? (valueKind == .color ? "rgb(0, 0, 0)" : nil)
+                if let effectiveBase,
+                    let summed = SVGAnimation.addValues(
+                        effectiveBase,
+                        output,
+                        kind: valueKind,
+                        currentColor: currentColor
+                    )
+                {
+                    output = summed
+                }
             }
             return output
         }
@@ -611,7 +984,7 @@ private struct SVGAnimation {
                 isByOnly = false
             } else if let f = from, let b = by {
                 let paired = Self.normalizedPair(f, b, type: type)
-                frames = [paired.0, zip(paired.0, paired.1).map(+)]
+                frames = [paired.0, Self.addParams(paired.0, paired.1, type: type)]
                 isByOnly = false
             } else if let t = to {
                 let identity = Self.identityParams(matching: t, type: type)
@@ -619,7 +992,8 @@ private struct SVGAnimation {
                 isByOnly = false
             } else if let b = by {
                 let identity = Self.identityParams(matching: b, type: type)
-                frames = [identity, b]
+                let paired = Self.normalizedPair(identity, b, type: type)
+                frames = [paired.0, Self.addParams(paired.0, paired.1, type: type)]
                 isByOnly = true
             } else {
                 return nil
@@ -676,6 +1050,24 @@ private struct SVGAnimation {
             }
         }
 
+        private static func addParams(
+            _ base: [Double],
+            _ delta: [Double],
+            type: TransformType
+        ) -> [Double] {
+            let (a, b) = normalizedPair(base, delta, type: type)
+            switch type {
+            case .rotate:
+                // Preserve pivot coordinates (cx, cy) instead of summing them.
+                if a.count >= 3 {
+                    return [a[0] + b[0], a[1], a[2]]
+                }
+                return [a[0] + b[0]]
+            case .translate, .scale, .skewX, .skewY:
+                return zip(a, b).map(+)
+            }
+        }
+
         func evaluate(
             type: TransformType,
             at sample: Sample,
@@ -721,7 +1113,20 @@ private struct SVGAnimation {
             if accumulate, sample.iteration > 0, let endFrame = frames.last {
                 let (cur, end) = Self.normalizedPair(params, endFrame, type: type)
                 let count = Double(sample.iteration)
-                params = zip(cur, end).map { $0 + $1 * count }
+                switch type {
+                case .rotate:
+                    // Preserve pivot coordinates (cx, cy); accumulate only the rotation angle.
+                    if cur.count >= 3 {
+                        params = [cur[0] + end[0] * count, cur[1], cur[2]]
+                    } else {
+                        params = [cur[0] + end[0] * count]
+                    }
+                case .scale where isByOnly:
+                    // `by` scale animates [1, 1 + by], so each accumulated iteration adds `by` (= end - 1).
+                    params = zip(cur, end).map { $0 + ($1 - 1) * count }
+                case .translate, .scale, .skewX, .skewY:
+                    params = zip(cur, end).map { $0 + $1 * count }
+                }
             }
             return Self.matrix(type: type, params: params)
         }
@@ -779,7 +1184,7 @@ private struct SVGAnimation {
             var byOnly = false
 
             if let mpath = node.children.first(where: { $0.isElement && $0.tag.lowercased() == "mpath" }) {
-                let href = (svgAnimAttr(mpath, "href") ?? svgAnimAttr(mpath, "xlink:href"))?
+                let href = (mpath.svgReference ?? svgAnimAttr(mpath, "xlink:href"))?
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let href, !href.isEmpty,
                     let target = fragment.element(href),
@@ -983,7 +1388,7 @@ private struct SVGAnimation {
     }
 
     let attributeName: String
-    let timing: Timing
+    var timing: Timing
     let additive: Bool
     let accumulate: Bool
     let kind: Kind
@@ -993,6 +1398,7 @@ private struct SVGAnimation {
         self.timing = timing
         let rawAttr = svgAnimAttr(node, "attributeName")?.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
+        let canonicalAttr = rawAttr == "viewbox" ? "viewBox" : rawAttr
         let rawAdditive = svgAnimAttr(node, "additive")?.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         let rawAccumulate = svgAnimAttr(node, "accumulate")?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1001,15 +1407,19 @@ private struct SVGAnimation {
 
         switch tag {
         case "set":
-            guard let attr = rawAttr, !attr.isEmpty,
+            guard let attr = canonicalAttr, !attr.isEmpty,
                 let to = svgAnimAttr(node, "to")
             else { return nil }
             attributeName = attr
             additive = false
             kind = .set(to.trimmingCharacters(in: .whitespacesAndNewlines))
-        case "animate":
-            guard let attr = rawAttr, !attr.isEmpty,
-                let spec = ValueSpec(node: node)
+        case "animate", "animatecolor":
+            guard let attr = canonicalAttr, !attr.isEmpty,
+                let spec = ValueSpec(
+                    node: node,
+                    attributeName: attr,
+                    forcedKind: tag == "animatecolor" ? .color : nil
+                )
             else { return nil }
             attributeName = attr
             additive = rawAdditive == "sum" || (rawAdditive != "replace" && spec.isByOnly)
@@ -1037,6 +1447,134 @@ private struct SVGAnimation {
 
     func sample(at time: Double) -> Sample? {
         timing.sample(at: time)
+    }
+
+    /// Resolves multi-interval `begin`/`end` lists and cross-element syncbase dependencies
+    /// (`id.begin[±offset]`, `id.end[±offset]`) via a bounded fixed-point pass so cyclic
+    /// references terminate safely while acyclic chains and ping-pong cycles resolve up to `time`.
+    static func resolveTimings(
+        _ entries: inout [(node: Node, target: Node, animation: SVGAnimation)],
+        upTo time: Double
+    ) {
+        guard !entries.isEmpty else { return }
+
+        var indexByID: [String: Int] = [:]
+        var negativeSlack = 0.0
+        for (idx, entry) in entries.enumerated() {
+            if let id = (entry.node["id"] ?? entry.node["xml:id"])?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                !id.isEmpty,
+                indexByID[id] == nil
+            {
+                indexByID[id] = idx
+            }
+            for spec in entry.animation.timing.beginSpecs + entry.animation.timing.endSpecs {
+                if case .syncbase(_, _, let offset) = spec, offset < 0, offset.isFinite {
+                    let next = negativeSlack + abs(offset)
+                    if next.isFinite { negativeSlack = next }
+                }
+            }
+        }
+
+        // Horizon extends past `time` by cumulative negative syncbase offsets so a future anchor
+        // with a negative offset (`future.end - 5s`) still activates before `time`.
+        let baseHorizon = max(time, 0)
+        let horizon = (baseHorizon + negativeSlack).isFinite ? baseHorizon + negativeSlack : baseHorizon
+
+        // Cycle-termination bounds: prevent non-converging or negative-offset syncbase cycles
+        // from generating unbounded intervals or spinning indefinitely.
+        let maxIntervalsPerAnimation = 256
+        let maxPasses = min(max(entries.count * 2 + 16, 64), 512)
+
+        func resolveSpecs(
+            _ specs: [Timing.TimeSpec],
+            from current: [(node: Node, target: Node, animation: SVGAnimation)]
+        ) -> (times: [Double], hasOpenTerm: Bool) {
+            var times: [Double] = []
+            var hasOpenTerm = false
+            for spec in specs {
+                switch spec {
+                case .offset(let value):
+                    if value.isFinite { times.append(value) }
+                case .indefinite:
+                    hasOpenTerm = true
+                case .syncbase(let id, let anchor, let offset):
+                    guard let targetIndex = indexByID[id] else {
+                        hasOpenTerm = true
+                        continue
+                    }
+                    let targetTiming = current[targetIndex].animation.timing
+                    let targetIntervals = targetTiming.intervals
+                    if targetIntervals.isEmpty {
+                        hasOpenTerm = true
+                        continue
+                    }
+                    switch anchor {
+                    case .begin, .end:
+                        for interval in targetIntervals {
+                            let base = anchor == .begin ? interval.begin : interval.end
+                            if base.isFinite {
+                                let resolved = base + offset
+                                if resolved.isFinite {
+                                    times.append(resolved)
+                                }
+                            } else {
+                                hasOpenTerm = true
+                            }
+                        }
+                    case .repeatIteration(let repeatIndex):
+                        let dur = targetTiming.duration
+                        guard repeatIndex >= 1, dur.isFinite, dur > 0 else {
+                            hasOpenTerm = true
+                            continue
+                        }
+                        let repeatOffset = Double(repeatIndex) * dur
+                        guard repeatOffset.isFinite else {
+                            hasOpenTerm = true
+                            continue
+                        }
+                        var emittedAny = false
+                        for interval in targetIntervals {
+                            guard interval.begin.isFinite else { continue }
+                            if interval.contentDuration.isInfinite
+                                || repeatOffset < interval.contentDuration - 1e-12
+                            {
+                                let resolved = interval.begin + repeatOffset + offset
+                                if resolved.isFinite {
+                                    times.append(resolved)
+                                    emittedAny = true
+                                }
+                            }
+                        }
+                        if !emittedAny {
+                            hasOpenTerm = true
+                        }
+                    }
+                }
+            }
+            return (times, hasOpenTerm)
+        }
+
+        for _ in 0..<maxPasses {
+            var changed = false
+            for i in entries.indices {
+                let timing = entries[i].animation.timing
+                let resolvedBegins = resolveSpecs(timing.beginSpecs, from: entries).times
+                let resolvedEnds = resolveSpecs(timing.endSpecs, from: entries)
+                let updated = timing.computeIntervals(
+                    beginTimes: resolvedBegins,
+                    endTimes: resolvedEnds.times,
+                    endHasOpenTerm: resolvedEnds.hasOpenTerm,
+                    horizon: horizon,
+                    maxIntervals: maxIntervalsPerAnimation
+                )
+                if updated != timing.intervals {
+                    entries[i].animation.timing.intervals = updated
+                    changed = true
+                }
+            }
+            if !changed { break }
+        }
     }
 
     // MARK: Parsing & Interpolation
@@ -1151,7 +1689,41 @@ private struct SVGAnimation {
         return cumulative.map { $0 / total }
     }
 
-    static func valueDistance(from: String, to: String, currentColor: Color) -> Double? {
+    static func valueDistance(
+        from: String,
+        to: String,
+        kind: ValueKind = .general,
+        currentColor: Color
+    ) -> Double? {
+        switch kind {
+        case .pathData:
+            guard let left = AnimatedPath.parse(from), let right = AnimatedPath.parse(to) else {
+                return nil
+            }
+            return AnimatedPath.distance(from: left, to: right)
+        case .pointList:
+            guard let left = parsePointList(from), let right = parsePointList(to),
+                left.count == right.count
+            else { return nil }
+            return euclideanDistance(left, right)
+        case .viewBox:
+            guard let left = parseViewBoxNumbers(from), let right = parseViewBoxNumbers(to) else {
+                return nil
+            }
+            return euclideanDistance(left, right)
+        case .color:
+            guard let c0 = parseColor(from, currentColor: currentColor),
+                let c1 = parseColor(to, currentColor: currentColor)
+            else { return nil }
+            let dr = Double(c1.x - c0.x)
+            let dg = Double(c1.y - c0.y)
+            let db = Double(c1.z - c0.z)
+            let da = Double(c1.w - c0.w)
+            let distance = (dr * dr + dg * dg + db * db + da * da).squareRoot()
+            return distance.isFinite ? distance : nil
+        case .lengthList, .general:
+            break
+        }
         if let left = parseLength(from), let right = parseLength(to),
             left.unit.isEmpty || right.unit.isEmpty || left.unit == right.unit
         {
@@ -1168,7 +1740,471 @@ private struct SVGAnimation {
             let distance = (dr * dr + dg * dg + db * db + da * da).squareRoot()
             return distance.isFinite ? distance : nil
         }
+        if let leftList = parseLengthList(from), let rightList = parseLengthList(to),
+            let pairs = alignedLengthLists(leftList, rightList)
+        {
+            var sumSq = 0.0
+            for (l, r, _) in pairs {
+                let d = r.number - l.number
+                sumSq += d * d
+                guard sumSq.isFinite else { return nil }
+            }
+            let distance = sumSq.squareRoot()
+            return distance.isFinite ? distance : nil
+        }
         return nil
+    }
+
+    private static func euclideanDistance(_ a: [Double], _ b: [Double]) -> Double? {
+        guard a.count == b.count else { return nil }
+        var sumSq = 0.0
+        for i in 0..<a.count {
+            let d = b[i] - a[i]
+            sumSq += d * d
+            guard sumSq.isFinite else { return nil }
+        }
+        let distance = sumSq.squareRoot()
+        return distance.isFinite ? distance : nil
+    }
+
+    static func parsePointList(_ raw: String) -> [Double]? {
+        let values = SVGNumbers(raw).values
+        guard values.count >= 2, values.count.isMultiple(of: 2), values.allSatisfy(\.isFinite) else {
+            return nil
+        }
+        return values
+    }
+
+    static func formatPointList(_ values: [Double]) -> String {
+        var pairs: [String] = []
+        pairs.reserveCapacity(values.count / 2)
+        for index in stride(from: 0, to: values.count - 1, by: 2) {
+            pairs.append(
+                "\(formatLength(values[index], unit: "")),\(formatLength(values[index + 1], unit: ""))"
+            )
+        }
+        return pairs.joined(separator: " ")
+    }
+
+    static func parseViewBoxNumbers(_ raw: String) -> [Double]? {
+        let values = SVGNumbers(raw).values
+        guard values.count == 4, values.allSatisfy(\.isFinite) else { return nil }
+        return values
+    }
+
+    static func formatViewBoxNumbers(_ values: [Double]) -> String {
+        values.map { formatLength($0, unit: "") }.joined(separator: " ")
+    }
+
+    /// Structured SVG path representation for SMIL `<animate attributeName="d">`.
+    struct AnimatedPath {
+        enum Command: Character, Equatable {
+            case moveAbs = "M"
+            case moveRel = "m"
+            case lineAbs = "L"
+            case lineRel = "l"
+            case horizAbs = "H"
+            case horizRel = "h"
+            case vertAbs = "V"
+            case vertRel = "v"
+            case cubicAbs = "C"
+            case cubicRel = "c"
+            case smoothCubicAbs = "S"
+            case smoothCubicRel = "s"
+            case quadAbs = "Q"
+            case quadRel = "q"
+            case smoothQuadAbs = "T"
+            case smoothQuadRel = "t"
+            case arcAbs = "A"
+            case arcRel = "a"
+            case closeAbs = "Z"
+            case closeRel = "z"
+
+            var isRelative: Bool { rawValue.isLowercase }
+
+            var canonicalType: Character {
+                Character(String(rawValue).uppercased())
+            }
+
+            var absoluteCommand: Command {
+                switch self {
+                case .moveRel: .moveAbs
+                case .lineRel: .lineAbs
+                case .horizRel: .horizAbs
+                case .vertRel: .vertAbs
+                case .cubicRel: .cubicAbs
+                case .smoothCubicRel: .smoothCubicAbs
+                case .quadRel: .quadAbs
+                case .smoothQuadRel: .smoothQuadAbs
+                case .arcRel: .arcAbs
+                case .closeRel: .closeAbs
+                default: self
+                }
+            }
+        }
+
+        struct Segment: Equatable {
+            let command: Command
+            /// Numeric parameters (for arcs: `[rx, ry, rotation, largeFlag, sweepFlag, x, y]`).
+            let values: [Double]
+        }
+
+        let segments: [Segment]
+
+        static func parse(_ raw: String) -> AnimatedPath? {
+            let source = cssPathData(raw) ?? raw
+            let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare("none") != .orderedSame else {
+                return nil
+            }
+
+            var scanner = PathScanner(trimmed)
+            var segments: [Segment] = []
+            var activeCommand: Command?
+
+            while scanner.more() {
+                if let letter = scanner.command() {
+                    guard let parsed = Command(rawValue: letter) else { return nil }
+                    activeCommand = parsed
+                }
+                guard let command = activeCommand else { return nil }
+                if segments.isEmpty && command != .moveAbs && command != .moveRel {
+                    return nil
+                }
+
+                switch command {
+                case .moveAbs, .moveRel:
+                    guard let x = scanner.number(), let y = scanner.number() else { return nil }
+                    segments.append(Segment(command: command, values: [x, y]))
+                    // SVG 2 §9.3.2: subsequent coordinate pairs after M/m are implicit L/l.
+                    activeCommand = command == .moveRel ? .lineRel : .lineAbs
+                case .lineAbs, .lineRel, .smoothQuadAbs, .smoothQuadRel:
+                    guard let x = scanner.number(), let y = scanner.number() else { return nil }
+                    segments.append(Segment(command: command, values: [x, y]))
+                case .horizAbs, .horizRel, .vertAbs, .vertRel:
+                    guard let coord = scanner.number() else { return nil }
+                    segments.append(Segment(command: command, values: [coord]))
+                case .cubicAbs, .cubicRel:
+                    guard let x1 = scanner.number(), let y1 = scanner.number(),
+                        let x2 = scanner.number(), let y2 = scanner.number(),
+                        let x = scanner.number(), let y = scanner.number()
+                    else { return nil }
+                    segments.append(Segment(command: command, values: [x1, y1, x2, y2, x, y]))
+                case .smoothCubicAbs, .smoothCubicRel, .quadAbs, .quadRel:
+                    guard let x1 = scanner.number(), let y1 = scanner.number(),
+                        let x = scanner.number(), let y = scanner.number()
+                    else { return nil }
+                    segments.append(Segment(command: command, values: [x1, y1, x, y]))
+                case .arcAbs, .arcRel:
+                    guard let rx = scanner.number(), let ry = scanner.number(),
+                        let rotation = scanner.number(),
+                        let large = scanner.flag(), let sweep = scanner.flag(),
+                        let x = scanner.number(), let y = scanner.number()
+                    else { return nil }
+                    segments.append(
+                        Segment(
+                            command: command,
+                            values: [rx, ry, rotation, large ? 1 : 0, sweep ? 1 : 0, x, y]
+                        )
+                    )
+                case .closeAbs, .closeRel:
+                    segments.append(Segment(command: command, values: []))
+                    activeCommand = nil
+                }
+            }
+
+            guard !segments.isEmpty, !scanner.invalid else { return nil }
+            return AnimatedPath(segments: segments)
+        }
+
+        /// Converts every relative segment into its absolute equivalent so paths differing only
+        /// in relative vs absolute command casing can be interpolated and measured smoothly.
+        func normalizedAbsolute() -> AnimatedPath {
+            var current = CGPoint.zero
+            var subpathStart = CGPoint.zero
+            var out: [Segment] = []
+            out.reserveCapacity(segments.count)
+
+            for segment in segments {
+                let cmd = segment.command
+                let v = segment.values
+                if !cmd.isRelative {
+                    switch cmd {
+                    case .moveAbs:
+                        current = CGPoint(x: v[0], y: v[1])
+                        subpathStart = current
+                    case .lineAbs, .smoothQuadAbs:
+                        current = CGPoint(x: v[0], y: v[1])
+                    case .horizAbs:
+                        current.x = v[0]
+                    case .vertAbs:
+                        current.y = v[0]
+                    case .cubicAbs:
+                        current = CGPoint(x: v[4], y: v[5])
+                    case .smoothCubicAbs, .quadAbs:
+                        current = CGPoint(x: v[2], y: v[3])
+                    case .arcAbs:
+                        current = CGPoint(x: v[5], y: v[6])
+                    case .closeAbs:
+                        current = subpathStart
+                    default:
+                        break
+                    }
+                    out.append(segment)
+                    continue
+                }
+
+                let absCmd = cmd.absoluteCommand
+                switch cmd {
+                case .moveRel:
+                    let next = CGPoint(x: current.x + v[0], y: current.y + v[1])
+                    out.append(Segment(command: absCmd, values: [next.x, next.y]))
+                    current = next
+                    subpathStart = next
+                case .lineRel, .smoothQuadRel:
+                    let next = CGPoint(x: current.x + v[0], y: current.y + v[1])
+                    out.append(Segment(command: absCmd, values: [next.x, next.y]))
+                    current = next
+                case .horizRel:
+                    let nextX = current.x + v[0]
+                    out.append(Segment(command: absCmd, values: [nextX]))
+                    current.x = nextX
+                case .vertRel:
+                    let nextY = current.y + v[0]
+                    out.append(Segment(command: absCmd, values: [nextY]))
+                    current.y = nextY
+                case .cubicRel:
+                    let next = CGPoint(x: current.x + v[4], y: current.y + v[5])
+                    out.append(
+                        Segment(
+                            command: absCmd,
+                            values: [
+                                current.x + v[0], current.y + v[1],
+                                current.x + v[2], current.y + v[3],
+                                next.x, next.y,
+                            ]
+                        )
+                    )
+                    current = next
+                case .smoothCubicRel, .quadRel:
+                    let next = CGPoint(x: current.x + v[2], y: current.y + v[3])
+                    out.append(
+                        Segment(
+                            command: absCmd,
+                            values: [current.x + v[0], current.y + v[1], next.x, next.y]
+                        )
+                    )
+                    current = next
+                case .arcRel:
+                    let next = CGPoint(x: current.x + v[5], y: current.y + v[6])
+                    out.append(
+                        Segment(
+                            command: absCmd,
+                            values: [v[0], v[1], v[2], v[3], v[4], next.x, next.y]
+                        )
+                    )
+                    current = next
+                case .closeRel:
+                    out.append(Segment(command: .closeAbs, values: []))
+                    current = subpathStart
+                default:
+                    out.append(segment)
+                }
+            }
+            return AnimatedPath(segments: out)
+        }
+
+        private static func alignedPair(
+            _ left: AnimatedPath,
+            _ right: AnimatedPath
+        ) -> ([Segment], [Segment])? {
+            guard left.segments.count == right.segments.count else { return nil }
+            var exactMatch = true
+            for i in 0..<left.segments.count {
+                let lc = left.segments[i].command
+                let rc = right.segments[i].command
+                guard lc.canonicalType == rc.canonicalType else { return nil }
+                if lc != rc && lc.canonicalType != "Z" {
+                    exactMatch = false
+                }
+            }
+            if exactMatch {
+                return (left.segments, right.segments)
+            }
+            return (left.normalizedAbsolute().segments, right.normalizedAbsolute().segments)
+        }
+
+        static func interpolate(from left: AnimatedPath, to right: AnimatedPath, t: Double) -> String? {
+            guard let (a, b) = alignedPair(left, right) else { return nil }
+            var out: [Segment] = []
+            out.reserveCapacity(a.count)
+            for i in 0..<a.count {
+                let cmd = a[i].command
+                let av = a[i].values
+                let bv = b[i].values
+                guard av.count == bv.count else { return nil }
+                var values: [Double] = []
+                values.reserveCapacity(av.count)
+                for j in 0..<av.count {
+                    if (cmd == .arcAbs || cmd == .arcRel) && (j == 3 || j == 4) {
+                        values.append(t < 0.5 ? av[j] : bv[j])
+                    } else {
+                        let v = av[j] + (bv[j] - av[j]) * t
+                        guard v.isFinite else { return nil }
+                        values.append(v)
+                    }
+                }
+                out.append(Segment(command: cmd, values: values))
+            }
+            return AnimatedPath(segments: out).formatted()
+        }
+
+        static func add(_ left: AnimatedPath, _ right: AnimatedPath, scaleB: Double) -> String? {
+            guard scaleB.isFinite, let (a, b) = alignedPair(left, right) else { return nil }
+            var out: [Segment] = []
+            out.reserveCapacity(a.count)
+            for i in 0..<a.count {
+                let cmd = a[i].command
+                let av = a[i].values
+                let bv = b[i].values
+                guard av.count == bv.count else { return nil }
+                var values: [Double] = []
+                values.reserveCapacity(av.count)
+                for j in 0..<av.count {
+                    if (cmd == .arcAbs || cmd == .arcRel) && (j == 3 || j == 4) {
+                        let flag = (av[j] + bv[j] * scaleB) >= 0.5 ? 1.0 : 0.0
+                        values.append(flag)
+                    } else {
+                        let v = av[j] + bv[j] * scaleB
+                        guard v.isFinite else { return nil }
+                        values.append(v)
+                    }
+                }
+                out.append(Segment(command: cmd, values: values))
+            }
+            return AnimatedPath(segments: out).formatted()
+        }
+
+        static func distance(from left: AnimatedPath, to right: AnimatedPath) -> Double? {
+            guard let (a, b) = alignedPair(left, right) else { return nil }
+            var sumSq = 0.0
+            for i in 0..<a.count {
+                let cmd = a[i].command
+                let av = a[i].values
+                let bv = b[i].values
+                guard av.count == bv.count else { return nil }
+                for j in 0..<av.count {
+                    if (cmd == .arcAbs || cmd == .arcRel) && (j == 3 || j == 4) {
+                        continue
+                    }
+                    let d = bv[j] - av[j]
+                    sumSq += d * d
+                    guard sumSq.isFinite else { return nil }
+                }
+            }
+            let dist = sumSq.squareRoot()
+            return dist.isFinite ? dist : nil
+        }
+
+        func formatted() -> String {
+            segments.map { segment in
+                let letter = String(segment.command.rawValue)
+                if segment.values.isEmpty { return letter }
+                let isArc = segment.command == .arcAbs || segment.command == .arcRel
+                let params = segment.values.enumerated().map { index, value in
+                    if isArc && (index == 3 || index == 4) {
+                        return value >= 0.5 ? "1" : "0"
+                    }
+                    return SVGAnimation.formatLength(value, unit: "")
+                }.joined(separator: " ")
+                return "\(letter) \(params)"
+            }.joined(separator: " ")
+        }
+
+        private struct PathScanner {
+            let characters: [Character]
+            var index = 0
+            var invalid = false
+
+            init(_ source: String) {
+                characters = Array(source)
+            }
+
+            mutating func more() -> Bool {
+                skip()
+                return index < characters.count
+            }
+
+            mutating func command() -> Character? {
+                skip()
+                guard index < characters.count, characters[index].isLetter else { return nil }
+                defer { index += 1 }
+                return characters[index]
+            }
+
+            mutating func flag() -> Bool? {
+                skip()
+                guard index < characters.count, characters[index] == "0" || characters[index] == "1" else {
+                    invalid = true
+                    return nil
+                }
+                defer { index += 1 }
+                return characters[index] == "1"
+            }
+
+            mutating func number() -> Double? {
+                skip()
+                guard index < characters.count else { return nil }
+                let start = index
+                if characters[index] == "+" || characters[index] == "-" {
+                    index += 1
+                }
+                var digits = 0
+                while index < characters.count, characters[index].isASCII && characters[index].isNumber {
+                    index += 1
+                    digits += 1
+                }
+                if index < characters.count, characters[index] == "." {
+                    index += 1
+                    while index < characters.count, characters[index].isASCII && characters[index].isNumber {
+                        index += 1
+                        digits += 1
+                    }
+                }
+                guard digits > 0 else {
+                    invalid = true
+                    return nil
+                }
+                if index < characters.count, characters[index] == "e" || characters[index] == "E" {
+                    let expStart = index
+                    index += 1
+                    if index < characters.count, characters[index] == "+" || characters[index] == "-" {
+                        index += 1
+                    }
+                    var expDigits = 0
+                    while index < characters.count, characters[index].isASCII && characters[index].isNumber {
+                        index += 1
+                        expDigits += 1
+                    }
+                    if expDigits == 0 {
+                        index = expStart
+                    }
+                }
+                guard let value = Double(String(characters[start..<index])), value.isFinite else {
+                    invalid = true
+                    return nil
+                }
+                return value
+            }
+
+            private mutating func skip() {
+                while index < characters.count,
+                    characters[index].isWhitespace || characters[index] == ","
+                {
+                    index += 1
+                }
+            }
+        }
     }
 
     static func segment(
@@ -1255,40 +2291,246 @@ private struct SVGAnimation {
         return "\(text)\(unit)"
     }
 
-    static func addValues(_ a: String, _ b: String) -> String? {
-        guard let left = parseLength(a), let right = parseLength(b),
+    private static let colorAttributes: Set<String> = [
+        "fill", "stroke", "color", "stop-color", "flood-color", "lighting-color",
+    ]
+
+    static func isColorAttribute(_ name: String) -> Bool {
+        colorAttributes.contains(name)
+    }
+
+    static func formatColor(_ color: Color) -> String {
+        let r = Int((min(1, max(0, color.x.isFinite ? color.x : 0)) * 255).rounded())
+        let g = Int((min(1, max(0, color.y.isFinite ? color.y : 0)) * 255).rounded())
+        let b = Int((min(1, max(0, color.z.isFinite ? color.z : 0)) * 255).rounded())
+        let a = min(1, max(0, color.w.isFinite ? color.w : 0))
+        if a >= 0.9999 {
+            return "rgb(\(r), \(g), \(b))"
+        }
+        var alpha = String(format: "%.4f", a)
+        while alpha.hasSuffix("0") { alpha.removeLast() }
+        if alpha.hasSuffix(".") { alpha.removeLast() }
+        return "rgba(\(r), \(g), \(b), \(alpha))"
+    }
+
+    static func parseLengthList(_ raw: String) -> [LengthValue]? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare("none") != .orderedSame else { return nil }
+        let tokens = trimmed.split(whereSeparator: { $0 == "," || $0.isWhitespace })
+        guard !tokens.isEmpty else { return nil }
+        var list: [LengthValue] = []
+        list.reserveCapacity(tokens.count)
+        for token in tokens {
+            guard let length = parseLength(String(token)) else { return nil }
+            list.append(length)
+        }
+        return list
+    }
+
+    /// Repeats two length lists to their least common multiple length (CSS Values / SVG repeatable list).
+    static func alignedLengthLists(
+        _ left: [LengthValue],
+        _ right: [LengthValue]
+    ) -> [(LengthValue, LengthValue, String)]? {
+        guard !left.isEmpty, !right.isEmpty else { return nil }
+        var a = left.count
+        var b = right.count
+        while b != 0 {
+            let r = a % b
+            a = b
+            b = r
+        }
+        let (lcmCount, overflow) = (left.count / a).multipliedReportingOverflow(by: right.count)
+        // Technical memory-safety cap against coprime huge untrusted dash lists.
+        guard !overflow, lcmCount > 0, lcmCount <= 65536 else { return nil }
+        var pairs: [(LengthValue, LengthValue, String)] = []
+        pairs.reserveCapacity(lcmCount)
+        for i in 0..<lcmCount {
+            let l = left[i % left.count]
+            let r = right[i % right.count]
+            guard l.unit.isEmpty || r.unit.isEmpty || l.unit == r.unit else { return nil }
+            pairs.append((l, r, l.unit.isEmpty ? r.unit : l.unit))
+        }
+        return pairs
+    }
+
+    static func formatLengthList(
+        _ values: [(number: Double, unit: String)],
+        clampNonNegative: Bool
+    ) -> String {
+        values.map { item in
+            formatLength(clampNonNegative ? max(0, item.number) : item.number, unit: item.unit)
+        }.joined(separator: " ")
+    }
+
+    static func addValues(
+        _ a: String,
+        _ b: String,
+        scaleB: Double = 1,
+        kind: ValueKind = .general,
+        currentColor: Color = Color(0, 0, 0, 1)
+    ) -> String? {
+        guard scaleB.isFinite else { return nil }
+        let clampNonNegative = kind.clampNonNegative
+        switch kind {
+        case .pathData:
+            guard let left = AnimatedPath.parse(a), let right = AnimatedPath.parse(b) else { return nil }
+            return AnimatedPath.add(left, right, scaleB: scaleB)
+        case .pointList:
+            guard let left = parsePointList(a), let right = parsePointList(b),
+                left.count == right.count
+            else { return nil }
+            var summed: [Double] = []
+            summed.reserveCapacity(left.count)
+            for i in 0..<left.count {
+                let total = left[i] + right[i] * scaleB
+                guard total.isFinite else { return nil }
+                summed.append(total)
+            }
+            return formatPointList(summed)
+        case .viewBox:
+            guard let left = parseViewBoxNumbers(a), let right = parseViewBoxNumbers(b) else { return nil }
+            var summed: [Double] = []
+            summed.reserveCapacity(4)
+            for i in 0..<4 {
+                let total = left[i] + right[i] * scaleB
+                guard total.isFinite else { return nil }
+                summed.append(total)
+            }
+            return formatViewBoxNumbers(summed)
+        case .color:
+            guard let c0 = parseColor(a, currentColor: currentColor),
+                let c1 = parseColor(b, currentColor: currentColor)
+            else { return nil }
+            let s = Float(scaleB)
+            guard s.isFinite else { return nil }
+            return formatColor(
+                Color(
+                    min(1, max(0, c0.x + c1.x * s)),
+                    min(1, max(0, c0.y + c1.y * s)),
+                    min(1, max(0, c0.z + c1.z * s)),
+                    min(1, max(0, c0.w + c1.w * s))
+                )
+            )
+        case .lengthList, .general:
+            break
+        }
+        if let left = parseLength(a), let right = parseLength(b),
             left.unit.isEmpty || right.unit.isEmpty || left.unit == right.unit
-        else { return nil }
-        return formatLength(left.number + right.number, unit: left.unit.isEmpty ? right.unit : left.unit)
+        {
+            let total = left.number + right.number * scaleB
+            guard total.isFinite else { return nil }
+            return formatLength(
+                clampNonNegative ? max(0, total) : total,
+                unit: left.unit.isEmpty ? right.unit : left.unit
+            )
+        }
+        if let c0 = parseColor(a, currentColor: currentColor),
+            let c1 = parseColor(b, currentColor: currentColor)
+        {
+            let s = Float(scaleB)
+            guard s.isFinite else { return nil }
+            return formatColor(
+                Color(
+                    min(1, max(0, c0.x + c1.x * s)),
+                    min(1, max(0, c0.y + c1.y * s)),
+                    min(1, max(0, c0.z + c1.z * s)),
+                    min(1, max(0, c0.w + c1.w * s))
+                )
+            )
+        }
+        if let leftList = parseLengthList(a), let rightList = parseLengthList(b),
+            let pairs = alignedLengthLists(leftList, rightList)
+        {
+            var summed: [(number: Double, unit: String)] = []
+            summed.reserveCapacity(pairs.count)
+            for (l, r, unit) in pairs {
+                let total = l.number + r.number * scaleB
+                guard total.isFinite else { return nil }
+                summed.append((number: total, unit: unit))
+            }
+            return formatLengthList(summed, clampNonNegative: clampNonNegative)
+        }
+        return nil
     }
 
     static func interpolateValue(
         from: String,
         to: String,
         t: Double,
+        kind: ValueKind = .general,
         currentColor: Color
     ) -> String? {
+        let clampNonNegative = kind.clampNonNegative
+        switch kind {
+        case .pathData:
+            if let left = AnimatedPath.parse(from), let right = AnimatedPath.parse(to),
+                let interpolated = AnimatedPath.interpolate(from: left, to: right, t: t)
+            {
+                return interpolated
+            }
+            return t < 1 ? from : to
+        case .pointList:
+            if let left = parsePointList(from), let right = parsePointList(to),
+                left.count == right.count
+            {
+                let interpolated = zip(left, right).map { $0 + ($1 - $0) * t }
+                if interpolated.allSatisfy(\.isFinite) {
+                    return formatPointList(interpolated)
+                }
+            }
+            return t < 1 ? from : to
+        case .viewBox:
+            if let left = parseViewBoxNumbers(from), let right = parseViewBoxNumbers(to) {
+                let interpolated = zip(left, right).map { $0 + ($1 - $0) * t }
+                if interpolated.allSatisfy(\.isFinite) {
+                    return formatViewBoxNumbers(interpolated)
+                }
+            }
+            return t < 1 ? from : to
+        case .color:
+            guard let c0 = parseColor(from, currentColor: currentColor),
+                let c1 = parseColor(to, currentColor: currentColor)
+            else { return t < 1 ? from : to }
+            let ft = Float(t)
+            return formatColor(
+                Color(
+                    c0.x + (c1.x - c0.x) * ft,
+                    c0.y + (c1.y - c0.y) * ft,
+                    c0.z + (c1.z - c0.z) * ft,
+                    c0.w + (c1.w - c0.w) * ft
+                )
+            )
+        case .lengthList, .general:
+            break
+        }
         if let left = parseLength(from), let right = parseLength(to),
             left.unit.isEmpty || right.unit.isEmpty || left.unit == right.unit
         {
             let unit = left.unit.isEmpty ? right.unit : left.unit
-            return formatLength(left.number + (right.number - left.number) * t, unit: unit)
+            let value = left.number + (right.number - left.number) * t
+            return formatLength(clampNonNegative ? max(0, value) : value, unit: unit)
         }
         if let c0 = parseColor(from, currentColor: currentColor),
             let c1 = parseColor(to, currentColor: currentColor)
         {
             let ft = Float(t)
-            let r = Int((min(1, max(0, c0.x + (c1.x - c0.x) * ft)) * 255).rounded())
-            let g = Int((min(1, max(0, c0.y + (c1.y - c0.y) * ft)) * 255).rounded())
-            let b = Int((min(1, max(0, c0.z + (c1.z - c0.z) * ft)) * 255).rounded())
-            let a = min(1, max(0, c0.w + (c1.w - c0.w) * ft))
-            if a >= 0.9999 {
-                return "rgb(\(r), \(g), \(b))"
+            return formatColor(
+                Color(
+                    c0.x + (c1.x - c0.x) * ft,
+                    c0.y + (c1.y - c0.y) * ft,
+                    c0.z + (c1.z - c0.z) * ft,
+                    c0.w + (c1.w - c0.w) * ft
+                )
+            )
+        }
+        if let leftList = parseLengthList(from), let rightList = parseLengthList(to),
+            let pairs = alignedLengthLists(leftList, rightList)
+        {
+            let interpolated = pairs.map { (l, r, unit) in
+                (number: l.number + (r.number - l.number) * t, unit: unit)
             }
-            var alpha = String(format: "%.4f", a)
-            while alpha.hasSuffix("0") { alpha.removeLast() }
-            if alpha.hasSuffix(".") { alpha.removeLast() }
-            return "rgba(\(r), \(g), \(b), \(alpha))"
+            return formatLengthList(interpolated, clampNonNegative: clampNonNegative)
         }
         return t < 1 ? from : to
     }

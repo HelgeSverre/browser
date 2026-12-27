@@ -497,24 +497,50 @@ enum FlexWrap: Sendable, Equatable {
     var isReversed: Bool { self == .wrapReverse }
 }
 
-/// CSS Text 3 `text-transform`.
-enum TextTransformKind: Sendable, Equatable {
-    case none
-    case capitalize
-    case uppercase
-    case lowercase
-    case fullWidth
-    case fullSizeKana
+/// CSS Text 3 `text-transform`: `none | [capitalize | uppercase | lowercase] || full-width || full-size-kana`.
+struct TextTransformKind: Sendable, Equatable {
+    enum CaseTransform: Sendable, Equatable {
+        case none
+        case capitalize
+        case uppercase
+        case lowercase
+    }
+
+    let caseTransform: CaseTransform
+    let fullWidth: Bool
+    let fullSizeKana: Bool
+
+    static let none = Self(caseTransform: .none, fullWidth: false, fullSizeKana: false)
+
+    var isCapitalize: Bool { caseTransform == .capitalize }
+    var isNone: Bool { caseTransform == .none && !fullWidth && !fullSizeKana }
+
+    init(caseTransform: CaseTransform = .none, fullWidth: Bool = false, fullSizeKana: Bool = false) {
+        self.caseTransform = caseTransform
+        self.fullWidth = fullWidth
+        self.fullSizeKana = fullSizeKana
+    }
 
     init(_ raw: String) {
-        switch normalizeKeyword(raw) {
-        case "capitalize": self = .capitalize
-        case "uppercase": self = .uppercase
-        case "lowercase": self = .lowercase
-        case "full-width": self = .fullWidth
-        case "full-size-kana": self = .fullSizeKana
-        default: self = .none
+        var caseTransform: CaseTransform = .none
+        var fullWidth = false
+        var fullSizeKana = false
+        for token in raw.split(whereSeparator: \.isWhitespace) {
+            switch normalizeKeyword(String(token)) {
+            case "none":
+                self = .none
+                return
+            case "capitalize": caseTransform = .capitalize
+            case "uppercase": caseTransform = .uppercase
+            case "lowercase": caseTransform = .lowercase
+            case "full-width": fullWidth = true
+            case "full-size-kana": fullSizeKana = true
+            default: break
+            }
         }
+        self.caseTransform = caseTransform
+        self.fullWidth = fullWidth
+        self.fullSizeKana = fullSizeKana
     }
 }
 

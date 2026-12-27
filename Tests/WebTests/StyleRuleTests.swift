@@ -479,4 +479,126 @@ import Web
             ]
         )
     }
+
+    @Test func positionTryRuleAndDescriptorsExposeCSSOMAndFilterDeclarations() async throws {
+        let results = try await run(
+            """
+            <style>
+              @position-try --flip {
+                top: 10px;
+                color: red;
+                left: 20px !important;
+                margin: 4px 8px;
+                position-area: bottom span-right;
+                position-anchor: --card;
+                --custom: 1px;
+              }
+              @position-try --empty { }
+              div { color: green; }
+            </style>
+            <script>
+              const catches = (fn) => {
+                try { fn(); return "none"; } catch (e) { return e.name; }
+              };
+              const sheet = document.styleSheets[0];
+              const rule = sheet.cssRules[0];
+              const emptyRule = sheet.cssRules[1];
+              const styleRule = sheet.cssRules[2];
+              const desc = rule.style;
+
+              const initial = [
+                sheet.cssRules.length,
+                rule instanceof CSSPositionTryRule,
+                rule instanceof CSSRule,
+                rule.type,
+                rule.name,
+                desc instanceof CSSPositionTryDescriptors,
+                desc instanceof CSSStyleDeclaration,
+                rule.style === desc,
+                desc.top,
+                desc.margin,
+                desc.positionArea,
+                desc.positionAnchor,
+                desc.getPropertyValue("color"),
+                desc.getPropertyValue("left"),
+                desc.getPropertyValue("--custom"),
+                emptyRule.cssText,
+              ];
+
+              // Disallowed properties and !important are ignored.
+              desc.setProperty("top", "30px", "important");
+              desc.setProperty("color", "blue");
+              desc.setProperty("--foo", "2px");
+              desc.color = "purple";
+              const afterRejected = [
+                desc.top,
+                desc.getPropertyPriority("top"),
+                desc.getPropertyValue("color"),
+                desc.getPropertyValue("--foo"),
+              ];
+
+              // Allowed mutations, PutForwards=cssText, and removeProperty.
+              desc.top = "24px";
+              desc.inlineSize = "120px";
+              const afterSet = [desc.top, desc.inlineSize, desc.removeProperty("margin"), desc.margin];
+
+              rule.style = "bottom: 6px; color: red; right: 5px !important; place-self: center start;";
+              const afterForward = [
+                rule.style === desc,
+                desc.bottom,
+                desc.alignSelf,
+                desc.justifySelf,
+                desc.getPropertyValue("color"),
+                desc.getPropertyValue("right"),
+                rule.cssText,
+              ];
+
+              // insertRule / deleteRule and invalid syntax checks.
+              const insertedIndex = sheet.insertRule("@position-try --added { left: 12px; color: red; }", 1);
+              const added = sheet.cssRules[1];
+              const insertedInfo = [
+                insertedIndex,
+                added instanceof CSSPositionTryRule,
+                added.name,
+                added.cssText,
+              ];
+              sheet.deleteRule(1);
+              const afterDeleteCount = sheet.cssRules.length;
+
+              const errors = [
+                catches(() => new CSSPositionTryRule()),
+                catches(() => new CSSPositionTryDescriptors()),
+                catches(() => Object.getOwnPropertyDescriptor(CSSPositionTryRule.prototype, "name").get.call(styleRule)),
+                catches(() => Object.getOwnPropertyDescriptor(CSSPositionTryDescriptors.prototype, "positionArea").get.call(styleRule.style)),
+                catches(() => sheet.insertRule("@position-try bad { top: 1px; }", 0)),
+                catches(() => styleRule.insertRule("@position-try --nested { top: 1px; }", 0)),
+              ];
+
+              document.title = [
+                ...initial,
+                ...afterRejected,
+                ...afterSet,
+                ...afterForward,
+                ...insertedInfo,
+                afterDeleteCount,
+                ...errors,
+              ].map((v) => (v === "" ? "<empty>" : String(v))).join(" | ");
+            </script>
+            """
+        )
+        #expect(
+            results == [
+                "3", "true", "true", "0", "--flip", "true", "true", "true",
+                "10px", "4px 8px", "bottom span-right", "--card", "<empty>", "<empty>", "<empty>",
+                "@position-try --empty { }",
+                "10px", "<empty>", "<empty>", "<empty>",
+                "24px", "120px", "4px 8px", "<empty>",
+                "true", "6px", "center", "start", "<empty>", "<empty>",
+                "@position-try --flip { bottom: 6px; place-self: center start; }",
+                "1", "true", "--added", "@position-try --added { left: 12px; }",
+                "3",
+                "TypeError", "TypeError", "TypeError", "TypeError", "SyntaxError", "SyntaxError",
+            ]
+        )
+    }
 }

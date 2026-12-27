@@ -147,26 +147,37 @@ struct SVGRenderer {
         guard node.tag == "svg", scale > 0, scale.isFinite, size.width > 0, size.height > 0 else {
             return nil
         }
-        if SVGViewBox.disablesRendering(node["viewBox"]) {
+        let animations = SVGAnimationState(fragment: fragment, time: animationTime)
+        var style = fragment.rootStyle
+        if !appliesRootOpacity { style["opacity"] = nil }
+        let rootTransform = animations.apply(
+            to: node,
+            style: &style,
+            currentColor: currentColor
+        )
+        let viewBoxRaw = style["viewBox"] ?? node["viewBox"]
+        if SVGViewBox.disablesRendering(viewBoxRaw) {
             guard let context = makeContext(size, scaleX: scale, scaleY: scale) else { return nil }
             return context.makeImage().map { ($0, false, .zero) }
         }
         // Without a viewBox a standalone image is scaled from its declared dimensions.
         let content = contentSize ?? size
-        let declared = SVGViewBox(node["viewBox"])
+        let declared = SVGViewBox(viewBoxRaw)
         let viewBox = declared ?? SVGViewBox(x: 0, y: 0, width: content.width, height: content.height)
         guard viewBox.width > 0, viewBox.height > 0 else { return nil }
         let viewportTransform = SVGImage.viewportTransform(
             viewBox,
             to: size,
-            preserveAspectRatio: declared == nil && stretches ? "none" : node["preserveAspectRatio"]
+            preserveAspectRatio: declared == nil && stretches
+                ? "none"
+                : (style["preserveAspectRatio"] ?? node["preserveAspectRatio"])
         )
 
         var originOffset = CGPoint.zero
         let context: CGContext?
         let overflow =
             allowsOverflow
-            ? Self.overflowVisibility(of: node, style: fragment.rootStyle)
+            ? Self.overflowVisibility(of: node, style: style)
             : (x: false, y: false)
         if overflow.x || overflow.y,
             let painted = fragment.paintedBounds(in: viewportTransform, viewport: viewBox.size)
@@ -225,7 +236,6 @@ struct SVGRenderer {
         if originOffset != .zero {
             context.translateBy(x: -originOffset.x, y: -originOffset.y)
         }
-        let animations = SVGAnimationState(fragment: fragment, time: animationTime)
         let resources = Resources(
             currentColor: currentColor,
             animations: animations,
@@ -240,9 +250,7 @@ struct SVGRenderer {
             fragment: fragment,
             viewport: viewBox.size
         )
-        var style = fragment.rootStyle
-        if !appliesRootOpacity { style["opacity"] = nil }
-        renderer.render(node, style: style)
+        renderer.render(node, style: style, preAppliedTransform: rootTransform)
         return context.makeImage().map { ($0, resources.hasImages, originOffset) }
     }
 
@@ -392,14 +400,23 @@ struct SVGRenderer {
 
     // MARK: Structure
 
-    private func render(_ node: Node, style: ComputedStyle) {
-        guard stack.hasSpace else { return }
+    private func render(
+        _ node: Node,
+        style: ComputedStyle,
+        preAppliedTransform: SVGAnimationState.TransformOverride? = nil
+    ) {
+        guard stack.hasSpace, node.passesSVGConditions else { return }
         var effectiveStyle = style
-        let animatedTransform = resources.animations.apply(
-            to: node,
-            style: &effectiveStyle,
-            currentColor: resources.currentColor
-        )
+        let animatedTransform: SVGAnimationState.TransformOverride
+        if let preAppliedTransform {
+            animatedTransform = preAppliedTransform
+        } else {
+            animatedTransform = resources.animations.apply(
+                to: node,
+                style: &effectiveStyle,
+                currentColor: resources.currentColor
+            )
+        }
         guard !effectiveStyle.displayKind.isNone else { return }
         context.saveGState()
         defer { context.restoreGState() }
@@ -545,7 +562,28 @@ struct SVGRenderer {
 
         func appendShape(_ element: Node, transform: CGAffineTransform) {
             let elStyle = fragment.styleOfReference(element) ?? style
-            if elStyle.displayKind.isNone { return }
+            if elStyle.displayKind.isNone || !isVisible(elStyle) { return }
+            if element.tag.lowercased() == "text" {
+                let textLayout = SVGTextLayout(element, style: elStyle, in: fragment)
+                let content = textLayout.content
+                var visibleUnits = [Bool](repeating: false, count: content.units.count)
+                for run in content.runs where isVisible(run.style) {
+                    for index in run.range where index < visibleUnits.count {
+                        visibleUnits[index] = true
+                    }
+                }
+                let renderedGlyphs = textLayout.glyphs.filter { glyph in
+                    let index = glyph.character
+                    return index < visibleUnits.count && visibleUnits[index]
+                        && textLayout.characters[index].isRendered
+                }
+                guard !renderedGlyphs.isEmpty else { return }
+                let outline = textLayout.outline(of: renderedGlyphs)
+                guard !outline.isEmpty else { return }
+                if isEvenOdd(element) { evenOdd = true }
+                combined.addPath(outline, transform: transform)
+                return
+            }
             guard
                 let path = SVGImage.path(
                     for: element,
@@ -562,15 +600,16 @@ struct SVGRenderer {
             for child in element.renderedSVGChildren {
                 let tag = child.tag.lowercased()
                 let childTransform = SVGImage.transform(of: child).concatenating(transform)
-                if tag == "g" {
+                if tag == "g" || tag == "switch" {
                     let id = ObjectIdentifier(child)
                     guard resources.clips.insert(id).inserted else { continue }
                     defer { resources.clips.remove(id) }
                     collect(from: child, transform: childTransform)
                 } else if tag == "use" {
-                    guard let href = child["href"] ?? child["xlink:href"],
+                    guard let href = child.svgReference ?? child["xlink:href"],
                         let target = fragment.element(href)
-                            ?? svgFragmentElement(href, tag: nil, from: child)
+                            ?? svgFragmentElement(href, tag: nil, from: child),
+                        target.passesSVGConditions
                     else { continue }
                     let id = ObjectIdentifier(target)
                     guard resources.clips.insert(id).inserted else { continue }
@@ -580,7 +619,8 @@ struct SVGRenderer {
                     let useTransform = CGAffineTransform(translationX: dx, y: dy).concatenating(
                         childTransform
                     )
-                    if target.tag.lowercased() == "g" {
+                    let targetTag = target.tag.lowercased()
+                    if targetTag == "g" || targetTag == "switch" {
                         collect(from: target, transform: useTransform)
                     } else {
                         appendShape(target, transform: useTransform)
@@ -675,9 +715,137 @@ struct SVGRenderer {
             var origin = CGAffineTransform(translationX: reference.minX, y: reference.minY)
             guard let path = svgPathData(segments.text)?.copy(using: &origin) else { return nil }
             return (path, evenOdd)
-        case .commands, .url:
+        case .commands(let commands, let start, let evenOdd):
+            guard
+                let path = shapeCommandPath(
+                    from: start,
+                    commands: commands,
+                    reference: reference,
+                    lengths: lengths
+                )
+            else { return nil }
+            return (path, evenOdd)
+        case .url:
             return nil
         }
+    }
+
+    /// CSS Shapes 2 §3.4 `shape()` command list resolved against an SVG reference box.
+    private func shapeCommandPath(
+        from start: CSSClipPath.Point,
+        commands: [CSSClipPath.Command],
+        reference: CGRect,
+        lengths: CSSLength
+    ) -> CGPath? {
+        let diagonal = hypot(reference.width, reference.height) / 2.0.squareRoot()
+        func offset(_ p: CSSClipPath.Point) -> CGPoint? {
+            guard let x = lengths.resolve(p.x, basis: reference.width),
+                let y = lengths.resolve(p.y, basis: reference.height),
+                x.isFinite, y.isFinite
+            else { return nil }
+            return CGPoint(x: x, y: y)
+        }
+        func point(_ p: CSSClipPath.Point) -> CGPoint? {
+            offset(p).map { CGPoint(x: reference.minX + $0.x, y: reference.minY + $0.y) }
+        }
+        guard var current = point(start) else { return nil }
+        let path = CGMutablePath()
+        path.move(to: current)
+        var subpath = current
+        var quadratic: CGPoint?
+        var cubic: CGPoint?
+
+        func end(_ target: CSSClipPath.Command.Target) -> CGPoint? {
+            if target.isAbsolute { return point(target.point) }
+            return offset(target.point).map { CGPoint(x: current.x + $0.x, y: current.y + $0.y) }
+        }
+        func control(_ control: CSSClipPath.Command.Control, end: CGPoint) -> CGPoint? {
+            let origin =
+                switch control.from {
+                case .origin: reference.origin
+                case .start: current
+                case .end: end
+                }
+            return offset(control.point).map { CGPoint(x: origin.x + $0.x, y: origin.y + $0.y) }
+        }
+        func reflected(_ p: CGPoint?) -> CGPoint {
+            p.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) } ?? current
+        }
+
+        for command in commands {
+            var next = current
+            var nextQuadratic: CGPoint?
+            var nextCubic: CGPoint?
+            switch command {
+            case .move(let target):
+                guard let targetPoint = end(target) else { return nil }
+                next = targetPoint
+                subpath = targetPoint
+                path.move(to: targetPoint)
+            case .line(let target):
+                guard let targetPoint = end(target) else { return nil }
+                next = targetPoint
+                path.addLine(to: targetPoint)
+            case .horizontal(let value, let isAbsolute, _):
+                guard let x = lengths.resolve(value, basis: reference.width), x.isFinite else { return nil }
+                next.x = (isAbsolute ? reference.minX : current.x) + x
+                path.addLine(to: next)
+            case .vertical(let value, let isAbsolute, _):
+                guard let y = lengths.resolve(value, basis: reference.height), y.isFinite else { return nil }
+                next.y = (isAbsolute ? reference.minY : current.y) + y
+                path.addLine(to: next)
+            case .curve(let target, let first, let second):
+                guard let targetPoint = end(target), let startCtrl = control(first, end: targetPoint) else {
+                    return nil
+                }
+                next = targetPoint
+                if let second {
+                    guard let lastCtrl = control(second, end: targetPoint) else { return nil }
+                    path.addCurve(to: targetPoint, control1: startCtrl, control2: lastCtrl)
+                    nextCubic = lastCtrl
+                } else {
+                    path.addQuadCurve(to: targetPoint, control: startCtrl)
+                    nextQuadratic = startCtrl
+                }
+            case .smooth(let target, let last):
+                guard let targetPoint = end(target) else { return nil }
+                next = targetPoint
+                if let last {
+                    guard let lastCtrl = control(last, end: targetPoint) else { return nil }
+                    path.addCurve(to: targetPoint, control1: reflected(cubic), control2: lastCtrl)
+                    nextCubic = lastCtrl
+                } else {
+                    let middle = reflected(quadratic)
+                    path.addQuadCurve(to: targetPoint, control: middle)
+                    nextQuadratic = middle
+                }
+            case .arc(let target, let arc):
+                let isUniform = arc.radii.count == 1
+                guard let targetPoint = end(target),
+                    let rx = lengths.resolve(arc.radii[0], basis: isUniform ? diagonal : reference.width),
+                    let ry = isUniform ? rx : lengths.resolve(arc.radii[1], basis: reference.height),
+                    rx.isFinite, ry.isFinite
+                else { return nil }
+                next = targetPoint
+                addSVGArc(
+                    from: current,
+                    to: targetPoint,
+                    rx: rx,
+                    ry: ry,
+                    rotation: arc.rotation,
+                    large: arc.isLarge,
+                    sweep: arc.isClockwise,
+                    path: path
+                )
+            case .close:
+                path.closeSubpath()
+                next = subpath
+            }
+            current = next
+            quadratic = nextQuadratic
+            cubic = nextCubic
+        }
+        return path
     }
 
     private func applySVGMask(
@@ -856,13 +1024,32 @@ struct SVGRenderer {
                 guard !resources.filters.contains(id) else { continue }
                 resources.filters.insert(id)
                 activeFilterIDs.append(id)
-                let filterStyle = fragment.styleOfReference(filterElement) ?? style
+                let resolveFilterStyle: (Node) -> ComputedStyle = { node in
+                    if let resolved = fragment.styleOfReference(node) { return resolved }
+                    var cascaded: ComputedStyle = [:]
+                    for ancestor in node.elementAncestors.reversed() {
+                        cascaded = fragment.style(of: ancestor, inheriting: cascaded)
+                    }
+                    return cascaded
+                }
+                let filterStyle = resolveFilterStyle(filterElement)
+                var cachedOwner: (node: Node, style: ComputedStyle) = (filterElement, filterStyle)
                 if let graph = svgFilterGraph(
                     from: filterElement,
                     viewport: viewport,
                     lengths: cssLengths,
                     currentColor: currentColor,
-                    styleOf: { fragment.style(of: $0, inheriting: filterStyle) }
+                    styleOf: { target in
+                        if target === filterElement { return filterStyle }
+                        if let parent = target.parent, parent.tag.lowercased() == "filter" {
+                            if parent !== cachedOwner.node {
+                                cachedOwner = (parent, resolveFilterStyle(parent))
+                            }
+                            return fragment.style(of: target, inheriting: cachedOwner.style)
+                        }
+                        return fragment.style(of: target, inheriting: filterStyle)
+                    },
+                    resolveReference: { fragment.element($0) }
                 ) {
                     graphs.append(graph)
                 }
@@ -910,8 +1097,9 @@ struct SVGRenderer {
         offscreen.flush()
 
         let bytes = rawData.assumingMemoryBound(to: UInt8.self)
+        let userBBox = objectBoundingBox(of: node, style: style)
         let referenceBox: CGRect
-        if let userBBox = objectBoundingBox(of: node, style: style), !userBBox.isNull, !userBBox.isEmpty {
+        if let userBBox, !userBBox.isNull, !userBBox.isEmpty {
             let corners = [
                 toBufferPixel(CGPoint(x: userBBox.minX, y: userBBox.minY)),
                 toBufferPixel(CGPoint(x: userBBox.maxX, y: userBBox.minY)),
@@ -931,6 +1119,20 @@ struct SVGRenderer {
                 height: height
             )
         }
+        let paintBounds: CGRect
+        if let userBBox, !userBBox.isNull {
+            paintBounds = userBBox
+        } else if !referenceBox.isNull, !referenceBox.isEmpty {
+            let cgRect = CGRect(
+                x: referenceBox.minX,
+                y: Double(height) - referenceBox.maxY,
+                width: referenceBox.width,
+                height: referenceBox.height
+            )
+            paintBounds = cgRect.applying(ctm.inverted())
+        } else {
+            paintBounds = .zero
+        }
         let surfaceBounds = CGRect(origin: .zero, size: CGSize(width: width, height: height))
         let images: (SVGFilterGraph.ImageRequest) -> [SIMD4<Float>]? = { request in
             filterImageLayer(
@@ -940,6 +1142,16 @@ struct SVGRenderer {
                 height: height,
                 userOrigin: userOrigin,
                 scale: scale
+            )
+        }
+        let paint: (SVGFilterGraph.PaintSource) -> [SIMD4<Float>]? = { source in
+            filterPaintLayer(
+                source,
+                style: style,
+                paintBounds: paintBounds,
+                ctm: ctm,
+                width: width,
+                height: height
             )
         }
 
@@ -953,7 +1165,8 @@ struct SVGRenderer {
                 referenceBox: referenceBox,
                 userOrigin: userOrigin,
                 scale: scale,
-                images: images
+                images: images,
+                paint: paint
             )
         }
         guard let filteredImage = offscreen.makeImage() else { return }
@@ -1031,6 +1244,69 @@ struct SVGRenderer {
             )
         }
         layer.flush()
+        return Self.sRGBPixels(from: layer, rawData: rawData, width: width, height: height)
+    }
+
+    /// Filter Effects 1 §9.1. Rasterizes the filtered element's `fill` or `stroke` paint
+    /// across the filter surface as premultiplied sRGB for `FillPaint` / `StrokePaint` inputs.
+    private func filterPaintLayer(
+        _ source: SVGFilterGraph.PaintSource,
+        style: ComputedStyle,
+        paintBounds: CGRect,
+        ctm: CGAffineTransform,
+        width: Int,
+        height: Int
+    ) -> [SIMD4<Float>]? {
+        guard width > 0, height > 0, width <= Int.max / 4 / height else { return nil }
+        let property = source == .fill ? "fill" : "stroke"
+        let opacity = svgOpacity(style[source == .fill ? "fill-opacity" : "stroke-opacity"])
+        guard opacity > 0 else { return nil }
+        let resolvedBrush = brush(property, style: style, bounds: paintBounds)
+        switch resolvedBrush {
+        case .none:
+            return nil
+        case .color(let color):
+            let tinted = color.multiplied(by: opacity)
+            let a = min(Float(1), max(Float(0), tinted.w))
+            let r = min(Float(1), max(Float(0), tinted.x))
+            let g = min(Float(1), max(Float(0), tinted.y))
+            let b = min(Float(1), max(Float(0), tinted.z))
+            let premul = SIMD4<Float>(r * a, g * a, b * a, a)
+            return [SIMD4<Float>](repeating: premul, count: width * height)
+        case .gradient, .pattern:
+            guard stack.hasSpace,
+                let space = CGColorSpace(name: CGColorSpace.sRGB),
+                let layer = CGContext(
+                    data: nil,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: space,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ),
+                let rawData = layer.data
+            else { return nil }
+            layer.concatenate(ctm)
+            SVGRenderer(
+                context: layer,
+                resources: resources,
+                host: host,
+                fragment: fragment,
+                viewport: viewport
+            )
+            .pour(resolvedBrush, opacity: opacity)
+            layer.flush()
+            return Self.sRGBPixels(from: layer, rawData: rawData, width: width, height: height)
+        }
+    }
+
+    private static func sRGBPixels(
+        from layer: CGContext,
+        rawData: UnsafeMutableRawPointer,
+        width: Int,
+        height: Int
+    ) -> [SIMD4<Float>] {
         let bytes = rawData.assumingMemoryBound(to: UInt8.self)
         let inv255: Float = 1.0 / 255.0
         var pixels = [SIMD4<Float>](repeating: .zero, count: width * height)
@@ -1131,6 +1407,7 @@ struct SVGRenderer {
                 input: .sourceGraphic,
                 stdDeviationX: sigma,
                 stdDeviationY: sigma,
+                edgeMode: .none,
                 subregion: nil,
                 result: nil
             )
@@ -1182,11 +1459,12 @@ struct SVGRenderer {
             ]
             primitive = .colorMatrix(input: .sourceGraphic, matrix: matrix, subregion: nil, result: nil)
         }
+        // CSS filter shorthand functions always operate in sRGB (Filter Effects 1 §5).
         return SVGFilterGraph(
             regionUnits: .userSpaceOnUse,
             primitiveUnits: .userSpaceOnUse,
             region: region,
-            primitives: [primitive]
+            steps: [.init(primitive, colorSpace: .sRGB)]
         )
     }
 
@@ -1231,15 +1509,36 @@ struct SVGRenderer {
 
     /// SVG 2 §8.2. A nested viewport clips its contents unless they may overflow.
     private func drawViewport(_ node: Node, style: ComputedStyle) {
-        guard !SVGViewBox.disablesRendering(node["viewBox"]) else { return }
+        let viewBoxRaw = style["viewBox"] ?? node["viewBox"]
+        guard !SVGViewBox.disablesRendering(viewBoxRaw) else { return }
         let nested = fragment.viewport(of: node, style: style, in: viewport)
         guard nested.frame.width > 0, nested.frame.height > 0 else { return }
         if clipsOverflow(node, style: style) {
             context.clip(to: nested.frame)
         }
-        context.concatenate(fragment.contentTransform(of: node, in: nested))
+        let contentTransform: CGAffineTransform
+        let contentSize: CGSize
+        if let animatedRaw = style["viewBox"] {
+            let viewBox = SVGViewBox(animatedRaw)
+            let contents =
+                viewBox.map {
+                    SVGImage.viewportTransform(
+                        $0,
+                        to: nested.frame.size,
+                        preserveAspectRatio: style["preserveAspectRatio"] ?? node["preserveAspectRatio"]
+                    )
+                } ?? .identity
+            contentTransform = contents.concatenating(
+                CGAffineTransform(translationX: nested.frame.minX, y: nested.frame.minY)
+            )
+            contentSize = viewBox?.size ?? nested.frame.size
+        } else {
+            contentTransform = fragment.contentTransform(of: node, in: nested)
+            contentSize = nested.contentSize
+        }
+        context.concatenate(contentTransform)
         var inner = self
-        inner.viewport = nested.contentSize
+        inner.viewport = contentSize
         inner.drawChildren(of: node, style: style)
     }
 
@@ -1258,9 +1557,22 @@ struct SVGRenderer {
             !resources.filters.contains(ObjectIdentifier(target))
         else { return }
         context.concatenate(fragment.offset(style, lengths))
+        let targetStyle = shown.style(of: target, inheriting: style)
+        let contextBounds =
+            shown.box(of: target, style: targetStyle)
+            .map {
+                $0.applying(shown.elementTransform(of: target, style: targetStyle, viewport: viewport))
+            } ?? .zero
+        // SVG 2 §13.2: `<use>` establishes the context paint element for its shadow tree.
+        let useFill = brush("fill", style: style, bounds: contextBounds)
+        let useStroke = brush("stroke", style: style, bounds: contextBounds)
+        let previousContextPaint = resources.contextPaint
+        resources.contextPaint = (fill: useFill, stroke: useStroke)
+        defer { resources.contextPaint = previousContextPaint }
+
         var inner = self
         inner.fragment = shown
-        inner.render(target, style: shown.style(of: target, inheriting: style))
+        inner.render(target, style: targetStyle)
     }
 
     private func drawForeignObject(_ node: Node, style: ComputedStyle) {
@@ -1490,6 +1802,19 @@ struct SVGRenderer {
             space = current.concatenating(host.inverted())
             path = path.copy(using: &space) ?? path
             context.concatenate(space.inverted())
+        }
+        if stroke.requiresCustomOutline {
+            let outline = stroke.outline(of: path, node: node)
+            context.addPath(outline)
+            if case .color(let color) = brush {
+                context.setFillColor(color.multiplied(by: opacity).cgColor)
+                context.fillPath()
+            } else {
+                context.clip()
+                context.concatenate(space)
+                pour(brush, opacity: opacity)
+            }
+            return
         }
         stroke.apply(to: context, for: path, of: node)
         context.addPath(path)

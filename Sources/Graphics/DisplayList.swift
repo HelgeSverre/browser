@@ -341,8 +341,14 @@ package struct TransformFrame: Sendable {
 
 package typealias TransformEffect = @Sendable (ContinuousClock.Instant) -> TransformFrame
 
-/// A resolved SVG `<filter>` primitive graph on a premultiplied sRGB surface.
+/// A resolved SVG `<filter>` primitive graph evaluated on a premultiplied sRGB surface.
 package struct SVGFilterGraph: Equatable, Sendable {
+    /// Filter Effects 1 §12 (`color-interpolation-filters`).
+    package enum ColorSpace: Equatable, Sendable {
+        case sRGB
+        case linearRGB
+    }
+
     package enum Units: Equatable, Sendable {
         case objectBoundingBox
         case userSpaceOnUse
@@ -362,7 +368,16 @@ package struct SVGFilterGraph: Equatable, Sendable {
         case previous
         case sourceGraphic
         case sourceAlpha
+        case fillPaint
+        case strokePaint
         case named(String)
+    }
+
+    /// Which paint server of the filtered element (`FillPaint` / `StrokePaint`)
+    /// a filter primitive asks its host to rasterize (Filter Effects 1 §9.1).
+    package enum PaintSource: Equatable, Sendable {
+        case fill
+        case stroke
     }
 
     /// Optional primitive subregion coordinates (`x`/`y`/`width`/`height`) in `primitiveUnits`.
@@ -452,6 +467,7 @@ package struct SVGFilterGraph: Equatable, Sendable {
             input: Input,
             stdDeviationX: Double,
             stdDeviationY: Double,
+            edgeMode: EdgeMode = .none,
             subregion: Subregion?,
             result: String?
         )
@@ -499,6 +515,8 @@ package struct SVGFilterGraph: Equatable, Sendable {
             targetX: Int?,
             targetY: Int?,
             edgeMode: EdgeMode,
+            kernelUnitLengthX: Double? = nil,
+            kernelUnitLengthY: Double? = nil,
             preserveAlpha: Bool,
             subregion: Subregion?,
             result: String?
@@ -537,6 +555,8 @@ package struct SVGFilterGraph: Equatable, Sendable {
             diffuseConstant: Double,
             lightingColor: Color,
             light: LightSource?,
+            kernelUnitLengthX: Double? = nil,
+            kernelUnitLengthY: Double? = nil,
             subregion: Subregion?,
             result: String?
         )
@@ -547,9 +567,37 @@ package struct SVGFilterGraph: Equatable, Sendable {
             specularExponent: Double,
             lightingColor: Color,
             light: LightSource?,
+            kernelUnitLengthX: Double? = nil,
+            kernelUnitLengthY: Double? = nil,
             subregion: Subregion?,
             result: String?
         )
+    }
+
+    /// One primitive step paired with its resolved `color-interpolation-filters` working space.
+    package struct Step: Equatable, Sendable {
+        package var primitive: Primitive
+        package var colorSpace: ColorSpace
+
+        package init(_ primitive: Primitive, colorSpace: ColorSpace = .linearRGB) {
+            self.primitive = primitive
+            self.colorSpace = colorSpace
+        }
+    }
+
+    /// A pre-decoded `<feImage>` bitmap attached when resolving HTML `filter` / `backdrop-filter`.
+    package struct ResolvedImage: Equatable, Sendable {
+        package let bitmap: CGImage
+        package let naturalSize: CGSize
+
+        package init(bitmap: CGImage, naturalSize: CGSize? = nil) {
+            self.bitmap = bitmap
+            self.naturalSize = naturalSize ?? CGSize(width: bitmap.width, height: bitmap.height)
+        }
+
+        package static func == (lhs: ResolvedImage, rhs: ResolvedImage) -> Bool {
+            lhs.bitmap === rhs.bitmap && lhs.naturalSize == rhs.naturalSize
+        }
     }
 
     package var regionUnits: Units
@@ -557,18 +605,30 @@ package struct SVGFilterGraph: Equatable, Sendable {
     /// Normalized fractions for `objectBoundingBox`, or CSS/user coordinates for `userSpaceOnUse`.
     package var region: CGRect
     /// Ordered primitives inside `<filter>`. An empty list produces transparent output (Filter Effects 1 §6).
-    package var primitives: [Primitive]
+    package var steps: [Step]
+    /// Pre-resolved `<feImage>` bitmaps keyed by raw `href`, used when no SVG host callback is supplied.
+    package var resolvedImages: [String: ResolvedImage]
+    /// Pre-resolved premultiplied sRGB `FillPaint` color for HTML elements without an SVG paint callback.
+    package var fillPaint: Color?
+    /// Pre-resolved premultiplied sRGB `StrokePaint` color for HTML elements without an SVG paint callback.
+    package var strokePaint: Color?
 
     package init(
         regionUnits: Units,
         primitiveUnits: Units,
         region: CGRect,
-        primitives: [Primitive]
+        steps: [Step],
+        resolvedImages: [String: ResolvedImage] = [:],
+        fillPaint: Color? = nil,
+        strokePaint: Color? = nil
     ) {
         self.regionUnits = regionUnits
         self.primitiveUnits = primitiveUnits
         self.region = region
-        self.primitives = primitives
+        self.steps = steps
+        self.resolvedImages = resolvedImages
+        self.fillPaint = fillPaint
+        self.strokePaint = strokePaint
     }
 
     /// Resolves the filter effects region in device/surface pixels.
@@ -609,13 +669,19 @@ package struct SVGFilterGraph: Equatable, Sendable {
 
     /// True when the graph can emit opaque/visible pixels from an empty transparent input.
     package var generatesPixelsWithoutInput: Bool {
-        primitives.contains { primitive in
-            switch primitive {
+        let hasFill = (fillPaint?.w ?? 0) > 0
+        let hasStroke = (strokePaint?.w ?? 0) > 0
+        func inputProvidesPixels(_ input: Input) -> Bool {
+            (input == .fillPaint && hasFill) || (input == .strokePaint && hasStroke)
+        }
+        return steps.contains { step in
+            switch step.primitive {
             case .flood(let color, _, _):
                 return color.w > 0
             case .turbulence(let type, let fx, let fy, let octaves, _, _, _, _):
                 return fx >= 0 && fy >= 0 && (octaves > 0 || type == .fractalNoise)
-            case .componentTransfer(_, _, _, _, let alphaFn, _, _):
+            case .componentTransfer(let input, _, _, _, let alphaFn, _, _):
+                if inputProvidesPixels(input) { return true }
                 switch alphaFn {
                 case .identity:
                     return false
@@ -629,12 +695,24 @@ package struct SVGFilterGraph: Equatable, Sendable {
                 }
             case .image:
                 return true
-            case .diffuseLighting(_, _, _, _, let light, _, _):
+            case .diffuseLighting(_, _, _, _, let light, _, _, _, _):
                 return light != nil
-            case .specularLighting(_, _, let k, _, _, let light, _, _):
+            case .specularLighting(_, _, let k, _, _, let light, _, _, _, _):
                 return light != nil && k > 0
-            default:
-                return false
+            case .gaussianBlur(let input, _, _, _, _, _),
+                .colorMatrix(let input, _, _, _),
+                .offset(let input, _, _, _, _),
+                .dropShadow(let input, _, _, _, _, _, _, _),
+                .morphology(let input, _, _, _, _, _),
+                .tile(let input, _, _),
+                .convolveMatrix(let input, _, _, _, _, _, _, _, _, _, _, _, _, _):
+                return inputProvidesPixels(input)
+            case .blend(let input1, let input2, _, _, _),
+                .composite(let input1, let input2, _, _, _),
+                .displacementMap(let input1, let input2, _, _, _, _, _):
+                return inputProvidesPixels(input1) || inputProvidesPixels(input2)
+            case .merge(let inputs, _, _):
+                return inputs.contains(where: inputProvidesPixels)
             }
         }
     }
@@ -647,9 +725,9 @@ package struct SVGFilterGraph: Equatable, Sendable {
         let limit: Double = 1e7
         var padX = 0.0
         var padY = 0.0
-        for primitive in primitives {
-            switch primitive {
-            case .gaussianBlur(_, let sx, let sy, _, _):
+        for step in steps {
+            switch step.primitive {
+            case .gaussianBlur(_, let sx, let sy, _, _, _):
                 padX += ceil(3 * min(max(0, sx), limit) * min(unitX, limit))
                 padY += ceil(3 * min(max(0, sy), limit) * min(unitY, limit))
             case .offset(_, let dx, let dy, _, _):
@@ -669,18 +747,23 @@ package struct SVGFilterGraph: Equatable, Sendable {
             case .morphology(_, _, let rx, let ry, _, _):
                 padX += ceil(min(max(0, rx), limit) * min(unitX, limit))
                 padY += ceil(min(max(0, ry), limit) * min(unitY, limit))
-            case .convolveMatrix(_, let orderX, let orderY, _, _, _, _, _, _, _, _, _):
-                padX += Double(min(max(0, orderX), 256))
-                padY += Double(min(max(0, orderY), 256))
+            case .convolveMatrix(_, let orderX, let orderY, _, _, _, _, _, _, let kulX, let kulY, _, _, _):
+                let stepX = kulX.map { min(max(0, $0), limit) * min(unitX, limit) } ?? 1
+                let stepY = kulY.map { min(max(0, $0), limit) * min(unitY, limit) } ?? 1
+                padX += ceil(Double(min(max(0, orderX), 256)) * stepX) + 1
+                padY += ceil(Double(min(max(0, orderY), 256)) * stepY) + 1
             case .displacementMap(_, _, let scaleFactor, _, _, _, _):
                 if scaleFactor.isFinite {
                     let half = 0.5 * min(abs(scaleFactor), limit)
                     padX += ceil(half * min(unitX, limit)) + 1
                     padY += ceil(half * min(unitY, limit)) + 1
                 }
-            case .diffuseLighting, .specularLighting:
-                padX += 1
-                padY += 1
+            case .diffuseLighting(_, _, _, _, _, let kulX, let kulY, _, _),
+                .specularLighting(_, _, _, _, _, _, let kulX, let kulY, _, _):
+                let stepX = kulX.map { min(max(0, $0), limit) * min(unitX, limit) } ?? 1
+                let stepY = kulY.map { min(max(0, $0), limit) * min(unitY, limit) } ?? 1
+                padX += ceil(stepX) + 1
+                padY += ceil(stepY) + 1
             case .colorMatrix, .flood, .blend, .composite, .merge, .tile, .image, .componentTransfer,
                 .turbulence:
                 break
@@ -916,7 +999,7 @@ public struct GroupEffects: Sendable {
             }
             return combined
         case .svgFilter(let graph):
-            guard !graph.primitives.isEmpty else { return bounds }
+            guard !graph.steps.isEmpty else { return bounds }
             let region = graph.resolvedRegion(for: bounds, userOrigin: bounds.origin, scale: scale)
             guard isFiniteRect(region) else { return bounds }
             let union = bounds.union(region)

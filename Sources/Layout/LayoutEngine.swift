@@ -45,6 +45,9 @@ public final class LayoutEngine {
     private var textIndex: RenderedText?
     /// The scroll position of the page for the sticky boxes in the index.
     private var textIndexScroll = 0.0
+    private var hasUnpaintedStyleUpdates = false
+    private var needsRebuildForPaint = false
+    package var requiresPaintRebuild: Bool { needsRebuildForPaint }
     private var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
     private let interactionCandidates: [Node]
     private var userActionMatcher: UserActionMatcher?
@@ -243,7 +246,6 @@ public final class LayoutEngine {
 
     private func reflowText(in elements: Set<ObjectIdentifier>) {
         textIndex = nil
-        engine.clearTextMeasurements()
         root = engine.reflow(root, rebuilding: elements)
         engine.layoutDocument(root)
     }
@@ -308,7 +310,7 @@ public final class LayoutEngine {
         ScrollSnapshot, LayoutResult
     )? {
         guard contentHeight > engine.viewport.height, contentHeight.isFinite,
-            engine.sticky?.followsPage != true
+            engine.sticky?.followsPage != true, !engine.hasAutoContentVisibility
         else { return nil }
         expireEffects()
         let recording = ScrollSnapshot.Recording(
@@ -337,16 +339,20 @@ public final class LayoutEngine {
         customHighlights: [HighlightLayer]? = nil,
         palette: SelectionPalette
     ) -> LayoutResult {
-        let selectedFragments =
-            if let selection, !selection.isCollapsed {
-                selectionFragments(for: selection, scroll: scroll)
-            } else {
-                [TextSelectionFragment]()
+        var selectedFragments: [TextSelectionFragment] = []
+        var selectedNodes = Set<ObjectIdentifier>()
+        if let selection, !selection.isCollapsed {
+            let text = renderedText(scroll: scroll)
+            selectedFragments = text.fragments(for: selection, scroll: scroll)
+            if engine.hasAutoContentVisibility {
+                selectedNodes = text.selectedNodeIDs(for: selection)
             }
+        }
         let layers = customHighlights ?? customHighlightsProvider?() ?? []
         let highlights = makeSelectionPaint(
             selectedFragments: selectedFragments,
             customHighlights: layers,
+            selectedNodes: selectedNodes,
             scroll: scroll,
             palette: palette
         )
@@ -361,10 +367,12 @@ public final class LayoutEngine {
     private func makeSelectionPaint(
         selectedFragments: [TextSelectionFragment],
         customHighlights: [HighlightLayer],
+        selectedNodes: Set<ObjectIdentifier> = [],
         scroll: Double,
         palette: SelectionPalette
     ) -> SelectionPaint? {
         var customLayers: [SelectionPaint.CustomLayer] = []
+        var allSelectedNodes = selectedNodes
         if !customHighlights.isEmpty {
             let ordered = customHighlights.enumerated().sorted { lhs, rhs in
                 if lhs.element.priority != rhs.element.priority {
@@ -377,6 +385,9 @@ public final class LayoutEngine {
                 var fragments: [TextSelectionFragment] = []
                 for range in layer.ranges where !range.isCollapsed {
                     fragments.append(contentsOf: selectionFragments(for: range, scroll: scroll))
+                    if engine.hasAutoContentVisibility {
+                        allSelectedNodes.formUnion(renderedText(scroll: scroll).selectedNodeIDs(for: range))
+                    }
                 }
                 guard !fragments.isEmpty else { continue }
                 customLayers.append(
@@ -387,10 +398,13 @@ public final class LayoutEngine {
                 )
             }
         }
-        guard !selectedFragments.isEmpty || !customLayers.isEmpty else { return nil }
+        guard !selectedFragments.isEmpty || !customLayers.isEmpty || !allSelectedNodes.isEmpty else {
+            return nil
+        }
         return SelectionPaint(
             selectedFragments,
             customHighlights: customLayers,
+            selectedNodes: allSelectedNodes,
             palette: palette,
             engine: engine
         )
@@ -454,6 +468,16 @@ public final class LayoutEngine {
                 )
             }
         }
+        if publishesGeometry && engine.hasAutoContentVisibility {
+            if engine.updateContentVisibility(
+                for: root,
+                scroll: scroll,
+                canvasHeight: canvasHeight,
+                selection: activeSelection
+            ) {
+                textIndex = nil
+            }
+        }
         let observer = publishesGeometry ? paintObserver?() : nil
         let result = engine.paint(
             root,
@@ -471,6 +495,7 @@ public final class LayoutEngine {
             reportLowStack: reportLowStack
         )
         if publishesGeometry {
+            hasUnpaintedStyleUpdates = false
             scrollPorts = result.scrollPorts
             engine.timeline?.didPaint(result.displayList)
         }
@@ -494,7 +519,9 @@ public final class LayoutEngine {
     /// or previously hidden elements. Keep the parsed sheet and loaded assets.
     package func updateUserActions(_ changes: UserActionState) -> Bool {
         let repaintsCaret =
-            changes.contains(.focus) && interactionCandidates.contains(where: \.isTextEntryControl)
+            changes.contains(.focus)
+            && (interactionCandidates.contains(where: \.isTextEntryControl)
+                || engine.hasAutoContentVisibility)
         guard !engine.sheet.userActions.isDisjoint(with: changes) else { return repaintsCaret }
         var update: Engine.PaintStyleUpdate
         if let changed = userActionMatcher?.changedElements(for: changes) {
@@ -620,6 +647,13 @@ public final class LayoutEngine {
 
     package enum AttributeStyleUpdate { case unchanged, paint, rebuild }
 
+    package enum GeometryStyleUpdate: Equatable {
+        case unchanged
+        case paintOnly
+        case repositionedOutOfFlow
+        case rebuild
+    }
+
     private lazy var attributeSelectors = engine.sheet.attributeSelectorNames
 
     /// For attributes without native semantics, only a selector or a generated
@@ -630,6 +664,7 @@ public final class LayoutEngine {
 
     /// An attribute may affect other elements through selectors.
     package func updateAttributeStyles() -> AttributeStyleUpdate {
+        if needsRebuildForPaint { return .rebuild }
         engine.clearMatches()
         userActionMatcher = nil
         var update = Engine.PaintStyleUpdate(attributesChanged: true)
@@ -640,11 +675,44 @@ public final class LayoutEngine {
         }
         // Selection colors are resolved when painting the highlighted range,
         // independently of the normal box styles compared above.
-        guard !update.previous.isEmpty || update.effectsChanged else {
+        let hadUnpainted = hasUnpaintedStyleUpdates
+        guard !update.previous.isEmpty || update.effectsChanged || hadUnpainted else {
             return engine.sheet.hasSelectionRules ? .paint : .unchanged
         }
         textIndex = nil
         return .paint
+    }
+
+    /// Classifies and applies isolated style/attribute updates for script
+    /// geometry reads without forcing a full layout rebuild when changes are
+    /// paint-only or overflow-invariant out-of-flow repositioning.
+    package func updateForGeometry() -> GeometryStyleUpdate {
+        engine.clearMatches()
+        userActionMatcher = nil
+        let result = engine.updateGeometryStyles(root)
+        switch result.update {
+        case .unchanged:
+            return .unchanged
+        case .paintOnly:
+            textIndex = nil
+            hasUnpaintedStyleUpdates = true
+            if result.requiresPaintRebuild { needsRebuildForPaint = true }
+            return .paintOnly
+        case .repositionedOutOfFlow:
+            textIndex = nil
+            hasUnpaintedStyleUpdates = true
+            if result.requiresPaintRebuild { needsRebuildForPaint = true }
+            return .repositionedOutOfFlow
+        case .rebuild:
+            return .rebuild
+        }
+    }
+
+    /// Fast-path `offsetWidth`/`offsetHeight`/`clientWidth`/`clientHeight` for
+    /// elements whose border-box / padding-box extent is provably independent
+    /// of the rest of the document.
+    package func definiteDimension(for node: Node, isClient: Bool, isHorizontal: Bool) -> Double? {
+        engine.definiteDimension(for: node, isClient: isClient, isHorizontal: isHorizontal)
     }
 
     /// Reuse the shaped text across edits and scrolls, until layout changes.

@@ -976,7 +976,7 @@ struct ClipAndFilterRenderingTests {
         let html = """
             <svg width="0" height="0" style="position:absolute">
               <defs>
-                <filter id="CTLinear" x="0" y="0" width="100%" height="100%">
+                <filter id="CTLinear" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
                   <feComponentTransfer>
                     <feFuncR type="linear" slope="-1" intercept="1"/>
                     <feFuncG type="linear" slope="0" intercept="0.5"/>
@@ -984,21 +984,21 @@ struct ClipAndFilterRenderingTests {
                     <feFuncA type="linear" slope="0" intercept="1"/>
                   </feComponentTransfer>
                 </filter>
-                <filter id="CTTable" x="0" y="0" width="100%" height="100%">
+                <filter id="CTTable" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
                   <feComponentTransfer>
                     <feFuncR type="table" tableValues="0 1"/>
                     <feFuncG type="table" tableValues="0.5"/>
                     <feFuncB type="table" tableValues=""/>
                   </feComponentTransfer>
                 </filter>
-                <filter id="CTDiscrete" x="0" y="0" width="100%" height="100%">
+                <filter id="CTDiscrete" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
                   <feComponentTransfer>
                     <feFuncR type="discrete" tableValues="0 0.5 1"/>
                     <feFuncG type="discrete" tableValues="0 1"/>
                     <feFuncB type="discrete" tableValues=""/>
                   </feComponentTransfer>
                 </filter>
-                <filter id="CTGamma" x="0" y="0" width="100%" height="100%">
+                <filter id="CTGamma" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
                   <feComponentTransfer>
                     <feFuncR type="gamma" amplitude="1" exponent="2" offset="0"/>
                     <feFuncG type="gamma" amplitude="1" exponent="-1" offset="0"/>
@@ -1023,7 +1023,7 @@ struct ClipAndFilterRenderingTests {
                 <filter id="TurbExtreme" x="0" y="0" width="100%" height="100%">
                   <feTurbulence type="turbulence" baseFrequency="1e20" numOctaves="1e30" seed="1"/>
                 </filter>
-                <filter id="TurbZeroOct" x="0" y="0" width="100%" height="100%">
+                <filter id="TurbZeroOct" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
                   <feTurbulence type="fractalNoise" baseFrequency="0.1" numOctaves="0" seed="1"/>
                 </filter>
                 <filter id="DispPos" x="-50%" y="-50%" width="200%" height="200%">
@@ -1331,7 +1331,7 @@ struct ClipAndFilterRenderingTests {
                     <feDistantLight azimuth="0" elevation="90"/>
                   </feDiffuseLighting>
                 </filter>
-                <filter id="DiffAngle" x="0" y="0" width="100%" height="100%">
+                <filter id="DiffAngle" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
                   <feDiffuseLighting diffuseConstant="1" surfaceScale="1" lighting-color="white">
                     <feDistantLight azimuth="0" elevation="30"/>
                   </feDiffuseLighting>
@@ -1453,6 +1453,274 @@ struct ClipAndFilterRenderingTests {
 
             // Extreme finite inputs with degenerate spotlight axis do not trap and produce black.
             #expect(pixel(img, x: 140, y: 60) == [0, 0, 0, 255])
+        }
+
+        let software = try render(html, css: css, size: size, metal: false)
+        verify(software)
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try render(html, css: css, size: size, metal: true)
+            verify(metal)
+            #expect(maxChannelDifference(software, metal) == 0)
+        }
+    }
+
+    @Test(
+        "SVG color-interpolation-filters defaults to linearRGB, honors sRGB and per-primitive overrides with Software and Metal parity"
+    )
+    func svgFilterColorInterpolationFiltersParity() throws {
+        let size = CGSize(width: 180, height: 80)
+        let html = """
+            <svg width="0" height="0" style="position:absolute">
+              <defs>
+                <filter id="LinDefault" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="linear" slope="0" intercept="0.5"/>
+                    <feFuncG type="linear" slope="0" intercept="0.5"/>
+                    <feFuncB type="linear" slope="0" intercept="0.5"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="LinAuto" color-interpolation-filters="auto" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="linear" slope="0" intercept="0.5"/>
+                    <feFuncG type="linear" slope="0" intercept="0.5"/>
+                    <feFuncB type="linear" slope="0" intercept="0.5"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="SRGBFilter" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer>
+                    <feFuncR type="linear" slope="0" intercept="0.5"/>
+                    <feFuncG type="linear" slope="0" intercept="0.5"/>
+                    <feFuncB type="linear" slope="0" intercept="0.5"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="OverrideToLin" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer color-interpolation-filters="linearRGB">
+                    <feFuncR type="linear" slope="0" intercept="0.5"/>
+                    <feFuncG type="linear" slope="0" intercept="0.5"/>
+                    <feFuncB type="linear" slope="0" intercept="0.5"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="OverrideToSRGB" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer style="color-interpolation-filters: sRGB">
+                    <feFuncR type="linear" slope="0" intercept="0.5"/>
+                    <feFuncG type="linear" slope="0" intercept="0.5"/>
+                    <feFuncB type="linear" slope="0" intercept="0.5"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="MixedChain" x="0" y="0" width="100%" height="100%">
+                  <feComponentTransfer result="linHalf">
+                    <feFuncR type="linear" slope="0" intercept="0.5"/>
+                  </feComponentTransfer>
+                  <feComponentTransfer in="linHalf" color-interpolation-filters="sRGB">
+                    <feFuncR type="linear" slope="0.5" intercept="0"/>
+                  </feComponentTransfer>
+                </filter>
+                <filter id="DiffLin" x="0" y="0" width="100%" height="100%">
+                  <feDiffuseLighting diffuseConstant="1" surfaceScale="1" lighting-color="white">
+                    <feDistantLight azimuth="0" elevation="30"/>
+                  </feDiffuseLighting>
+                </filter>
+                <filter id="TurbLin" x="0" y="0" width="100%" height="100%">
+                  <feTurbulence type="fractalNoise" baseFrequency="0.1" numOctaves="0" seed="1"/>
+                </filter>
+                <filter id="DispLin" x="-50%" y="-50%" width="200%" height="200%">
+                  <feFlood flood-color="rgb(128,0,0)" result="map"/>
+                  <feDisplacementMap in="SourceGraphic" in2="map" scale="20" xChannelSelector="R" yChannelSelector="A"/>
+                </filter>
+                <filter id="DispSRGB" color-interpolation-filters="sRGB" x="-50%" y="-50%" width="200%" height="200%">
+                  <feFlood flood-color="rgb(128,0,0)" result="map"/>
+                  <feDisplacementMap in="SourceGraphic" in2="map" scale="20" xChannelSelector="R" yChannelSelector="A"/>
+                </filter>
+              </defs>
+            </svg>
+            <div id="lin-default"></div>
+            <div id="lin-auto"></div>
+            <div id="srgb-filter"></div>
+            <div id="override-lin"></div>
+            <div id="override-srgb"></div>
+            <div id="mixed"></div>
+            <div id="diff-lin"></div>
+            <div id="turb-lin"></div>
+            <div id="disp-lin"></div>
+            <div id="disp-srgb"></div>
+            """
+        let css = """
+            body { margin: 0; background: white; }
+            div { position: absolute; width: 16px; height: 16px; background: black; }
+            #lin-default { left: 4px; top: 4px; filter: url(#LinDefault); }
+            #lin-auto { left: 24px; top: 4px; filter: url(#LinAuto); }
+            #srgb-filter { left: 44px; top: 4px; filter: url(#SRGBFilter); }
+            #override-lin { left: 64px; top: 4px; filter: url(#OverrideToLin); }
+            #override-srgb { left: 84px; top: 4px; filter: url(#OverrideToSRGB); }
+            #mixed { left: 104px; top: 4px; filter: url(#MixedChain); }
+            #diff-lin { left: 124px; top: 4px; filter: url(#DiffLin); }
+            #turb-lin { left: 144px; top: 4px; filter: url(#TurbLin); }
+            #disp-lin { left: 20px; top: 40px; width: 10px; height: 10px; background: rgb(0, 0, 255); filter: url(#DispLin); }
+            #disp-srgb { left: 60px; top: 40px; width: 10px; height: 10px; background: rgb(0, 0, 255); filter: url(#DispSRGB); }
+            """
+
+        func verify(_ img: CGImage) {
+            // linearRGB 0.5 encodes to sRGB ≈ 188; sRGB 0.5 stays ≈ 128.
+            #expect(abs(Int(pixel(img, x: 10, y: 10)[0]) - 188) <= 2)
+            #expect(abs(Int(pixel(img, x: 30, y: 10)[0]) - 188) <= 2)
+            #expect(abs(Int(pixel(img, x: 50, y: 10)[0]) - 128) <= 2)
+            #expect(abs(Int(pixel(img, x: 70, y: 10)[0]) - 188) <= 2)
+            #expect(abs(Int(pixel(img, x: 90, y: 10)[0]) - 128) <= 2)
+            // Mixed chain: linear 0.5 -> sRGB 0.735 -> * 0.5 in sRGB = 0.368 -> ~94.
+            #expect(abs(Int(pixel(img, x: 110, y: 10)[0]) - 94) <= 2)
+            // Default linearRGB feDiffuseLighting at elevation 30°: sin(30°)=0.5 -> sRGB ~188.
+            #expect(abs(Int(pixel(img, x: 130, y: 10)[0]) - 188) <= 2)
+            // Default linearRGB feTurbulence fractalNoise (0 octaves): 0.5 linear (~188) at alpha 0.5 over white -> ~221.
+            #expect(abs(Int(pixel(img, x: 150, y: 10)[0]) - 221) <= 2)
+            // feDisplacementMap: A=1 shifts y=[40..50) up 10px to [30..40). For X, rgb(128,0,0) in linearRGB
+            // has R≈0.216 -> dx = 20*(0.216-0.5) ≈ -5.7px (shifts blue right to x≈25.7..35.7), whereas in sRGB
+            // R≈0.502 -> dx ≈ +0.04px (stays at x≈60..70).
+            #expect(pixel(img, x: 32, y: 35) == [0, 0, 255, 255])
+            #expect(pixel(img, x: 65, y: 35) == [0, 0, 255, 255])
+            #expect(pixel(img, x: 72, y: 35) == [255, 255, 255, 255])
+        }
+
+        let software = try render(html, css: css, size: size, metal: false)
+        verify(software)
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try render(html, css: css, size: size, metal: true)
+            verify(metal)
+            #expect(maxChannelDifference(software, metal) == 0)
+        }
+    }
+
+    @Test("SVG filter FillPaint and StrokePaint inputs render with Software and Metal parity")
+    func svgFilterFillAndStrokePaintParity() throws {
+        let size = CGSize(width: 140, height: 40)
+        let html = """
+            <svg width="100" height="40" viewBox="0 0 100 40" style="position:absolute;left:0;top:0">
+              <defs>
+                <linearGradient id="FillGrad" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0" stop-color="rgb(255,0,0)"/>
+                  <stop offset="1" stop-color="rgb(0,0,255)"/>
+                </linearGradient>
+                <filter id="FillOnly" x="0" y="0" width="100%" height="100%">
+                  <feOffset in="FillPaint" dx="0" dy="0"/>
+                </filter>
+                <filter id="StrokeOnly" x="0" y="0" width="100%" height="100%">
+                  <feOffset in="StrokePaint" dx="0" dy="0"/>
+                </filter>
+                <filter id="FillAndStroke" x="0" y="0" width="100%" height="100%">
+                  <feComposite in="FillPaint" in2="StrokePaint" operator="arithmetic" k1="0" k2="1" k3="1" k4="0"/>
+                </filter>
+              </defs>
+              <rect x="4" y="10" width="20" height="20" fill="url(#FillGrad)" filter="url(#FillOnly)"/>
+              <rect x="28" y="10" width="20" height="20" fill="none" stroke="rgb(0,255,0)" filter="url(#StrokeOnly)"/>
+              <rect x="52" y="10" width="20" height="20" fill="rgb(255,0,0)" stroke="rgb(0,0,255)" filter="url(#FillAndStroke)"/>
+              <rect x="76" y="10" width="20" height="20" fill="rgb(0,0,255)" fill-opacity="0.5" filter="url(#FillOnly)"/>
+            </svg>
+            <div id="html-target"></div>
+            """
+        let css = """
+            body { margin: 0; background: white; }
+            #html-target { position: absolute; left: 108px; top: 10px; width: 20px; height: 20px; background: red; filter: url(#FillOnly); }
+            """
+
+        func verify(_ img: CGImage) {
+            // Gradient FillPaint: left red, right blue.
+            #expect(pixel(img, x: 6, y: 20)[0] > 200 && pixel(img, x: 6, y: 20)[2] < 55)
+            #expect(pixel(img, x: 22, y: 20)[2] > 200 && pixel(img, x: 22, y: 20)[0] < 55)
+            // StrokePaint with fill="none": green.
+            #expect(pixel(img, x: 38, y: 20) == [0, 255, 0, 255])
+            // FillPaint (red) + StrokePaint (blue) = magenta.
+            #expect(pixel(img, x: 62, y: 20) == [255, 0, 255, 255])
+            // Half-opacity blue over white background -> ~(128, 128, 255, 255).
+            let halfBlue = pixel(img, x: 86, y: 20)
+            #expect(
+                abs(Int(halfBlue[0]) - 128) <= 3 && abs(Int(halfBlue[1]) - 128) <= 3 && halfBlue[2] == 255
+            )
+            // Non-SVG HTML element: FillPaint evaluates to transparent black, revealing white background.
+            #expect(pixel(img, x: 118, y: 20) == [255, 255, 255, 255])
+        }
+
+        let software = try render(html, css: css, size: size, metal: false)
+        verify(software)
+        if MTLCreateSystemDefaultDevice() != nil {
+            let metal = try render(html, css: css, size: size, metal: true)
+            verify(metal)
+            #expect(maxChannelDifference(software, metal) == 0)
+        }
+    }
+
+    @Test(
+        "SVG <filter href>, <feGaussianBlur edgeMode>, and kernelUnitLength render with Software and Metal parity"
+    )
+    func svgFilterHrefEdgeModeAndKernelUnitLengthParity() throws {
+        let size = CGSize(width: 160, height: 80)
+        let html = """
+            <svg width="0" height="0" style="position:absolute">
+              <defs>
+                <filter id="BaseSwap" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feColorMatrix type="matrix" values="0 0 0 0 0  0 0 0 0 0  1 0 0 0 0  0 0 0 1 0"/>
+                </filter>
+                <filter id="DerivedSwap" href="#BaseSwap"/>
+                <filter id="BlurNone" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feGaussianBlur stdDeviation="3" edgeMode="none"/>
+                </filter>
+                <filter id="BlurDup" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feGaussianBlur stdDeviation="3" edgeMode="duplicate"/>
+                </filter>
+                <filter id="BlurWrap" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feGaussianBlur stdDeviation="3" edgeMode="wrap"/>
+                </filter>
+                <filter id="ConvKul" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feConvolveMatrix order="3 1" kernelMatrix="0 0 1" targetX="1" targetY="0" edgeMode="wrap" kernelUnitLength="4 1"/>
+                </filter>
+                <filter id="DiffKul" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feDiffuseLighting surfaceScale="4" diffuseConstant="1" lighting-color="white" kernelUnitLength="4">
+                    <feDistantLight azimuth="0" elevation="45"/>
+                  </feDiffuseLighting>
+                </filter>
+                <filter id="SpecKul" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+                  <feSpecularLighting surfaceScale="4" specularConstant="1" specularExponent="4" lighting-color="blue" kernelUnitLength="4">
+                    <feDistantLight azimuth="0" elevation="45"/>
+                  </feSpecularLighting>
+                </filter>
+              </defs>
+            </svg>
+            <div id="derived"></div>
+            <div id="blur-none"></div>
+            <div id="blur-dup"></div>
+            <div id="blur-wrap"></div>
+            <div id="conv-kul"></div>
+            <div id="diff-kul"><span class="half"></span></div>
+            <div id="spec-kul"><span class="half"></span></div>
+            """
+        let css = """
+            body { margin: 0; background: white; }
+            div { position: absolute; width: 20px; height: 20px; }
+            #derived { left: 4px; top: 4px; background: rgb(255, 0, 0); filter: url(#DerivedSwap); }
+            #blur-none { left: 28px; top: 4px; background: rgb(255, 0, 0); filter: url(#BlurNone); }
+            #blur-dup { left: 52px; top: 4px; background: rgb(255, 0, 0); filter: url(#BlurDup); }
+            #blur-wrap { left: 76px; top: 4px; background: linear-gradient(to right, rgb(255, 0, 0) 50%, rgb(0, 0, 255) 50%); filter: url(#BlurWrap); }
+            #conv-kul { left: 100px; top: 4px; background: linear-gradient(to right, rgb(255, 0, 0) 50%, rgb(0, 0, 255) 50%); filter: url(#ConvKul); }
+            #diff-kul { left: 4px; top: 36px; background: rgba(0, 0, 0, 0.02); filter: url(#DiffKul); }
+            #spec-kul { left: 32px; top: 36px; background: rgba(0, 0, 0, 0.02); filter: url(#SpecKul); }
+            .half { display: block; margin-left: 10px; width: 10px; height: 20px; background: black; }
+            """
+
+        func verify(_ img: CGImage) {
+            // DerivedSwap inherits BaseSwap's R->B matrix: red -> blue.
+            #expect(pixel(img, x: 14, y: 14) == [0, 0, 255, 255])
+            // BlurNone fades edge against white background; BlurDup stays solid red at the edge.
+            let noneEdge = pixel(img, x: 28, y: 14)
+            #expect(noneEdge[1] > 40 && noneEdge[1] < 210)
+            #expect(pixel(img, x: 52, y: 14) == [255, 0, 0, 255])
+            // BlurWrap wraps blue from right edge into left edge (x=76) and red into right edge (x=95).
+            #expect(pixel(img, x: 76, y: 14)[2] > 60 && pixel(img, x: 76, y: 14)[0] > 60)
+            #expect(pixel(img, x: 95, y: 14)[0] > 60 && pixel(img, x: 95, y: 14)[2] > 60)
+            // ConvKul wraps by -4px: x=102 samples wrapped right side (blue), x=112 samples x=108 (red).
+            #expect(pixel(img, x: 102, y: 14) == [0, 0, 255, 255])
+            #expect(pixel(img, x: 112, y: 14) == [255, 0, 0, 255])
+            // DiffKul bevel extends 3px left of the x=14 step (at x=11), darker than flat region at x=5.
+            #expect(pixel(img, x: 11, y: 46)[0] < pixel(img, x: 5, y: 46)[0] - 40)
+            // SpecKul (blue specular over white bg): bevel at x=39 is dimmer (higher red channel) than flat at x=33.
+            #expect(pixel(img, x: 39, y: 46)[0] > pixel(img, x: 33, y: 46)[0] + 40)
         }
 
         let software = try render(html, css: css, size: size, metal: false)

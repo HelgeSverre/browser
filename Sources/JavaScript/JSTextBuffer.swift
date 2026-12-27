@@ -113,8 +113,10 @@ struct JSTextBuffer: ~Copyable {
             }
         } else {
             let end = memory + count
-            end.storeBytes(of: word0.littleEndian, as: UInt64.self)
-            (end + 8).storeBytes(of: word1.littleEndian, as: UInt64.self)
+            var words = (word0.littleEndian, word1.littleEndian)
+            withUnsafeBytes(of: &words) {
+                end.copyMemory(from: $0.baseAddress.unsafelyUnwrapped, byteCount: 16)
+            }
         }
         count += length
     }

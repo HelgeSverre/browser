@@ -8,6 +8,17 @@ enum ExternalKey: Hashable {
     case table(ObjectIdentifier)
     case gc(ObjectIdentifier)
     case tag(ObjectIdentifier)
+    case exception(ObjectIdentifier)
+}
+
+final class ExceptionBox {
+    let exception: WebAssemblyException
+    let stack: String?
+
+    init(_ exception: WebAssemblyException, stack: String? = nil) {
+        self.exception = exception
+        self.stack = stack
+    }
 }
 
 private final class ExternalValue {
@@ -32,27 +43,7 @@ extension WebAssemblyHost {
             } catch {
                 throw context.hostError("LinkError", "A function import must be callable")
             }
-            let function = WebAssemblyFunction(type: type) { [weak self] args in
-                guard let self else { throw JSError.host("Realm has been closed") }
-                guard !type.parameters.contains(.v128), !type.results.contains(.v128) else {
-                    throw JSError.type("A v128 value cannot cross the JavaScript boundary")
-                }
-                let returned = try context.invokeCallback(
-                    callback,
-                    this: .undefined,
-                    arguments: args.map(scriptValue)
-                )
-                switch type.results.count {
-                case 0: return []
-                case 1: return [try guestValue(returned, as: type.results[0])]
-                default:
-                    let values = try context.iterate(returned)
-                    guard values.count == type.results.count else {
-                        throw JSError.type("Wrong number of WebAssembly import results")
-                    }
-                    return try zip(values, type.results).map { try guestValue($0, as: $1) }
-                }
-            }
+            let function = makeHostWasmFunction(type: type, callback: callback)
             return .function(function)
         case .memory:
             if let memory = binding as? MemoryBuffer { return .memory(memory.memory) }
@@ -74,6 +65,37 @@ extension WebAssemblyHost {
         case .tag: if let tag = binding as? WebAssemblyTag { return .tag(tag) }
         }
         throw context.hostError("LinkError", "Incompatible WebAssembly import")
+    }
+
+    func makeHostWasmFunction(
+        type: WebAssemblyFunctionType,
+        callback: JSCallback
+    ) -> WebAssemblyFunction {
+        WebAssemblyFunction(type: type) { [weak self] args in
+            guard let self else { throw JSError.host("Realm has been closed") }
+            do {
+                guard !type.parameters.contains(.v128), !type.results.contains(.v128) else {
+                    throw JSError.type("A v128 value cannot cross the JavaScript boundary")
+                }
+                let returned = try context.invokeCallback(
+                    callback,
+                    this: .undefined,
+                    arguments: args.map(scriptValue)
+                )
+                switch type.results.count {
+                case 0: return []
+                case 1: return [try guestValue(returned, as: type.results[0])]
+                default:
+                    let values = try context.iterate(returned)
+                    guard values.count == type.results.count else {
+                        throw JSError.type("Wrong number of WebAssembly import results")
+                    }
+                    return try zip(values, type.results).map { try guestValue($0, as: $1) }
+                }
+            } catch {
+                throw wasmThrownException(for: error)
+            }
+        }
     }
 
     func export(_ external: WebAssemblyExternal, name: String) throws -> JSValue {
@@ -122,14 +144,81 @@ extension WebAssemblyHost {
                     case 1: return try scriptValue(results[0])
                     default: return try context.makeArray(results.map(scriptValue))
                     }
+                } catch let thrown as WebAssemblyThrownException {
+                    throw try jsException(for: thrown.exception)
                 } catch let trap as WebAssemblyTrap {
                     throw runtimeError(trap)
                 }
+            }
+            if let functionPrototype = prototype(named: "Function") {
+                try context.setPrototype(of: object, to: functionPrototype)
             }
             object.hostState = function
         }
         remember(object, as: key)
         return .object(object)
+    }
+
+    func jsException(for exception: WebAssemblyException) throws -> any Error {
+        if exception.tag === jsTag {
+            let value = try exception.values.first.map(scriptValue) ?? .undefined
+            return JSStoredError.thrown(value).error
+        }
+        return JSStoredError.thrown(.object(try wrapException(exception))).error
+    }
+
+    func wrapException(_ exception: WebAssemblyException) throws -> JSObject {
+        let key = ExternalKey.exception(ObjectIdentifier(exception))
+        if let existing = wrapper(for: key) { return existing }
+        let object = try wrap("Exception", ExceptionBox(exception))
+        remember(object, as: key)
+        return object
+    }
+
+    func wasmThrownException(for error: any Error) -> any Error {
+        if error is WebAssemblyThrownException || error is WebAssemblyTrap { return error }
+        let jsValue: JSValue
+        switch JSStoredError(error) {
+        case .thrown(let value):
+            jsValue = value
+        case .native(let native):
+            switch native {
+            case JSError.syntax(let message):
+                jsValue = materializedHostError("SyntaxError", message)
+            case JSError.reference(let message):
+                jsValue = materializedHostError("ReferenceError", message)
+            case JSError.type(let message):
+                jsValue = materializedHostError("TypeError", message)
+            case JSError.range(let message):
+                jsValue = materializedHostError("RangeError", message)
+            default:
+                return error
+            }
+        }
+        if case .object(let object) = jsValue,
+            let box = object.hostState as? ExceptionBox,
+            box.exception.tag !== jsTag
+        {
+            return WebAssemblyThrownException(exception: box.exception)
+        }
+        let payload = (try? guestReference(jsValue, as: .external)) ?? .external(nil)
+        return WebAssemblyThrownException(
+            exception: WebAssemblyException(tag: jsTag, values: [payload])
+        )
+    }
+
+    func captureStackTrace() -> String? {
+        guard case .thrown(let errorValue) = JSStoredError(context.hostError("WebAssembly.Exception", "")),
+            case .string(let trace) = try? context.property("stack", of: errorValue)
+        else { return nil }
+        return trace.text
+    }
+
+    private func materializedHostError(_ name: String, _ message: String) -> JSValue {
+        if case .thrown(let value) = JSStoredError(context.hostError(name, message)) {
+            return value
+        }
+        return .undefined
     }
 
     func guestValue(_ value: JSValue, as type: WebAssemblyValueType) throws -> WebAssemblyValue {
@@ -206,5 +295,17 @@ extension WebAssemblyHost {
                 name: function.moduleFunctionIndex.map(String.init) ?? ""
             )
         }
+    }
+
+    func externalString(_ value: WebAssemblyValue) -> JSString? {
+        guard case .external(let reference?) = value,
+            let external = reference.payload as? ExternalValue,
+            case .string(let text) = external.value
+        else { return nil }
+        return text
+    }
+
+    func externalValue(for string: JSString) -> WebAssemblyValue {
+        .external(WebAssemblyExternalReference(payload: ExternalValue(.string(string))))
     }
 }

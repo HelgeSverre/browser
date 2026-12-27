@@ -211,26 +211,28 @@ extension JSInterpreter {
             count += 1
         }
         // Room for the numbers of the values, for merging them and for moving the values.
-        try withUnsafeTemporaryAllocation(of: JSValue.self, capacity: count + count / 3 + 1) { scratch in
-            let moved = scratch.baseAddress.unsafelyUnwrapped
-            let numbers = UnsafeMutableRawPointer(moved + count).assumingMemoryBound(to: UInt32.self)
-            let order = JSOrderSort(order: numbers, spare: numbers + count, count: count)
-            if case .undefined = comparator {
-                try sortByText(first, order)
-            } else {
-                try order.sort { left, right in
-                    try step()
-                    let result = try callBack(comparator, this: .undefined, count: 2) {
-                        first[$0 == 0 ? left : right]
+        try withUnsafeTemporaryAllocation(of: JSValue.self, capacity: count) { scratch in
+            try withUnsafeTemporaryAllocation(of: UInt32.self, capacity: 2 * count) { orderScratch in
+                let moved = scratch.baseAddress.unsafelyUnwrapped
+                let numbers = orderScratch.baseAddress.unsafelyUnwrapped
+                let order = JSOrderSort(order: numbers, spare: numbers + count, count: count)
+                if case .undefined = comparator {
+                    try sortByText(first, order)
+                } else {
+                    try order.sort { left, right in
+                        try step()
+                        let result = try callBack(comparator, this: .undefined, count: 2) {
+                            first[$0 == 0 ? left : right]
+                        }
+                        if case .number(let number) = result { return number < 0 }
+                        return try toNumber(result) < 0
                     }
-                    if case .number(let number) = result { return number < 0 }
-                    return try toNumber(result) < 0
                 }
+                for index in 0..<count {
+                    (moved + index).moveInitialize(from: first + Int(numbers[index]), count: 1)
+                }
+                first.moveInitialize(from: moved, count: count)
             }
-            for index in 0..<count {
-                (moved + index).moveInitialize(from: first + Int(numbers[index]), count: 1)
-            }
-            first.moveInitialize(from: moved, count: count)
         }
     }
 

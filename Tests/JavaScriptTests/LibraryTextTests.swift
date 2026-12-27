@@ -168,6 +168,10 @@ struct LibraryTextTests {
             const value = {}; value.list = [value];
             try { JSON.stringify(value); false } catch (e) { e instanceof TypeError }
             """,
+            """
+            JSON.stringify("a") === '"a"' && "AAAAAAAAAAAAAAAAA".toLowerCase() === "aaaaaaaaaaaaaaaaa"
+                && (() => { try { JSON.stringify(Object(1n)); return false; } catch (e) { return e instanceof TypeError; } })()
+            """,
         ])
     }
 
@@ -232,6 +236,8 @@ struct LibraryTextTests {
                 && Date.parse("2024-02-29T24:00Z") === Date.UTC(2024, 2, 1) && isNaN(Date.parse("2024-02-29T24:01Z"))
                 && Date.parse("+002024-02-29T12:30:15.1239+01:30") === Date.UTC(2024, 1, 29, 11, 0, 15, 123)
                 && Date.parse("Thu, 29 Feb 2024 12:00:00 GMT") === Date.UTC(2024, 1, 29, 12)
+                && isNaN(Date.parse("Jan 1 300000000")) && isNaN(Date.parse("Jan 1 -300000000"))
+                && isNaN(Date.parse("Jan 1 2024 GMT+9999"))
             """,
         ])
     }

@@ -898,6 +898,16 @@ final class CSSParser {
                 var rule = CSSRule(kind: .startingStyle, selectorText: "", style: nil)
                 if depth > 0 { parseStyleBlock(body, into: &rule, depth: depth, namespaces: namespaces) }
                 return rule
+            case "@position-try":
+                let rest = prelude.dropFirst(name.count)
+                guard rest.first?.isWhitespace == true else { return nil }
+                let tryName = String(rest.trimmingCSSWhitespace())
+                guard CSSAnchorName.isDashedIdent(tryName) else { return nil }
+                return CSSRule(
+                    kind: .positionTry,
+                    selectorText: tryName,
+                    style: StyleSheet.inlineStyle(body, in: .positionTry)
+                )
             case "@property":
                 guard let property = registeredPropertyName(in: prelude),
                     let definition = propertyDefinition(named: property, in: body[...])

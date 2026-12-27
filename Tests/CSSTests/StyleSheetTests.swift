@@ -2689,6 +2689,50 @@ struct StyleSheetTests {
         #expect(rules[0].cssText.hasPrefix("@starting-style {"))
         #expect(rules[0].children.count == 1)
     }
+
+    @Test func positionTryCSSOMParsesFiltersDescriptorsAndRejectsInvalidPreludes() {
+        let css = """
+            @position-try --flip {
+              top: 10px;
+              color: red;
+              left: 20px !important;
+              margin: 4px 8px;
+              position-area: bottom span-right;
+              position-anchor: --card;
+              --custom: 1px;
+            }
+            @position-try invalid-name { top: 5px; }
+            @position-try { top: 5px; }
+            @position-try --a --b { top: 5px; }
+            @position-try --empty { }
+            """
+        let rules = StyleSheet.cssRules(in: css, viewportWidth: 800)
+        #expect(rules.count == 2)
+        #expect(rules[0].kind == .positionTry)
+        #expect(rules[0].kind.type == 0)
+        #expect(rules[0].selectorText == "--flip")
+        #expect(rules[0].style?.value(for: "top") == "10px")
+        #expect(rules[0].style?.value(for: "color") == "")
+        #expect(rules[0].style?.value(for: "left") == "")
+        #expect(rules[0].style?.value(for: "margin") == "4px 8px")
+        #expect(rules[0].style?.value(for: "position-area") == "bottom span-right")
+        #expect(rules[0].style?.value(for: "position-anchor") == "--card")
+        #expect(rules[0].style?.value(for: "--custom") == "")
+        #expect(rules[1].kind == .positionTry)
+        #expect(rules[1].selectorText == "--empty")
+        #expect(rules[1].cssText == "@position-try --empty { }")
+
+        #expect(StyleSheet.propertyValue("12px", for: "top", in: .positionTry) == "12px")
+        #expect(StyleSheet.propertyValue("12px", for: "inline-size", in: .positionTry) == "12px")
+        #expect(StyleSheet.propertyValue("red", for: "color", in: .positionTry) == nil)
+        #expect(StyleSheet.propertyValue("1px", for: "--custom", in: .positionTry) == nil)
+        #expect(StyleSheet.propertyValue("12px !important", for: "top", in: .positionTry) == nil)
+        #expect(
+            StyleSheet.cssRule("@position-try --nested { top: 1px; }", viewportWidth: 800, nestingDepth: 1)
+                == nil
+        )
+        #expect(StyleSheet.cssRule("@position-try bad { top: 1px; }", viewportWidth: 800) == nil)
+    }
 }
 
 @Test func zeroWeightAndScopeOfWhere() {

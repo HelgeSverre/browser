@@ -10,8 +10,10 @@ final class WebGLExtensionRegistry {
         "EXT_frag_depth",
         "EXT_shader_texture_lod",
         "EXT_texture_filter_anisotropic",
+        "KHR_parallel_shader_compile",
         "MOZ_EXT_texture_filter_anisotropic",
         "OES_element_index_uint",
+        "OES_fbo_render_mipmap",
         "OES_standard_derivatives",
         "OES_texture_float",
         "OES_texture_float_linear",
@@ -22,6 +24,7 @@ final class WebGLExtensionRegistry {
         "WEBGL_depth_texture",
         "WEBGL_draw_buffers",
         "WEBGL_lose_context",
+        "WEBGL_multi_draw",
         "WEBKIT_EXT_texture_filter_anisotropic",
     ]
 
@@ -30,10 +33,12 @@ final class WebGLExtensionRegistry {
         "EXT_color_buffer_half_float",
         "EXT_float_blend",
         "EXT_texture_filter_anisotropic",
+        "KHR_parallel_shader_compile",
         "MOZ_EXT_texture_filter_anisotropic",
         "OES_texture_float_linear",
         "WEBGL_debug_renderer_info",
         "WEBGL_lose_context",
+        "WEBGL_multi_draw",
         "WEBKIT_EXT_texture_filter_anisotropic",
     ]
 
@@ -298,6 +303,15 @@ final class WebGLExtensionRegistry {
                 value: .number(Double(WebGLConstants.unmaskedRendererWebGL))
             )
 
+        case "KHR_parallel_shader_compile":
+            obj.defineConstant(
+                "COMPLETION_STATUS_KHR",
+                value: .number(Double(WebGLConstants.completionStatusKHR))
+            )
+
+        case "WEBGL_multi_draw":
+            Self.installMultiDrawMethods(on: obj, context: gl, realm: realm)
+
         case "WEBGL_lose_context":
             js.defineHostMethod("loseContext", length: 0, on: obj) { [weak gl] _, _ in
                 try gl?.loseContext()
@@ -310,11 +324,315 @@ final class WebGLExtensionRegistry {
 
         default:
             // Marker-only extensions (OES_texture_float, OES_texture_float_linear,
-            // OES_texture_half_float_linear, OES_element_index_uint, EXT_shader_texture_lod,
-            // EXT_frag_depth, EXT_color_buffer_float, EXT_float_blend).
+            // OES_texture_half_float_linear, OES_element_index_uint, OES_fbo_render_mipmap,
+            // EXT_shader_texture_lod, EXT_frag_depth, EXT_color_buffer_float, EXT_float_blend).
             break
         }
 
         return obj
+    }
+
+    private static func isValidPrimitiveMode(_ mode: UInt32) -> Bool {
+        switch mode {
+        case WebGLConstants.points,
+            WebGLConstants.lines,
+            WebGLConstants.lineLoop,
+            WebGLConstants.lineStrip,
+            WebGLConstants.triangles,
+            WebGLConstants.triangleStrip,
+            WebGLConstants.triangleFan:
+            true
+        default:
+            false
+        }
+    }
+
+    private static func isValidElementIndexType(_ type: UInt32, gl: WebGLContext) -> Bool {
+        switch type {
+        case WebGLConstants.unsignedByte, WebGLConstants.unsignedShort:
+            true
+        case WebGLConstants.unsignedInt:
+            gl.isWebGL2 || gl.extensions.isEnabled("OES_element_index_uint")
+        default:
+            false
+        }
+    }
+
+    private static func extractInt32List(_ value: JSValue, in js: JSContext) throws -> [Int32] {
+        if value.typedArrayKind == .int32, let view = try? js.bufferView(value) {
+            let raw = try view.copiedBytes()
+            let count = raw.count / MemoryLayout<Int32>.stride
+            var out = [Int32](repeating: 0, count: count)
+            if count > 0 {
+                out.withUnsafeMutableBytes { dst in
+                    raw.withUnsafeBytes { src in
+                        if let dstBase = dst.baseAddress, let srcBase = src.baseAddress {
+                            dstBase.copyMemory(from: srcBase, byteCount: count * MemoryLayout<Int32>.stride)
+                        }
+                    }
+                }
+            }
+            return out
+        }
+        var items: [Int32] = []
+        let ok = try js.forEachIterable(value) { item in
+            items.append(try js.int32(item))
+        }
+        guard ok else {
+            throw JSError.type("Expected Int32Array or sequence of integers")
+        }
+        return items
+    }
+
+    private static func validateRange(
+        offset: UInt32,
+        drawcount: Int32,
+        listCount: Int
+    ) -> Int? {
+        let start = Int(offset)
+        let count = Int(drawcount)
+        let (end, overflow) = start.addingReportingOverflow(count)
+        guard !overflow, start >= 0, end <= listCount else { return nil }
+        return start
+    }
+
+    private static func installMultiDrawMethods(
+        on obj: JSObject,
+        context gl: WebGLContext,
+        realm: CanvasRealm
+    ) {
+        let js = realm.context
+
+        js.defineHostMethod("multiDrawArraysWEBGL", length: 6, on: obj) { [weak gl, weak realm] _, args in
+            guard let gl, let realm, !gl.isContextLost else { return .undefined }
+            guard args.count >= 6 else {
+                throw JSError.type("multiDrawArraysWEBGL requires 6 arguments")
+            }
+            let js = realm.context
+            let mode = UInt32(bitPattern: try js.int32(args[0]))
+            let firsts = try Self.extractInt32List(args[1], in: js)
+            let firstsOffset = UInt32(bitPattern: try js.int32(args[2]))
+            let counts = try Self.extractInt32List(args[3], in: js)
+            let countsOffset = UInt32(bitPattern: try js.int32(args[4]))
+            let drawcount = try js.int32(args[5])
+
+            guard drawcount >= 0,
+                let firstStart = Self.validateRange(
+                    offset: firstsOffset,
+                    drawcount: drawcount,
+                    listCount: firsts.count
+                ),
+                let countStart = Self.validateRange(
+                    offset: countsOffset,
+                    drawcount: drawcount,
+                    listCount: counts.count
+                )
+            else {
+                gl.recordError(WebGLConstants.invalidValue)
+                return .undefined
+            }
+            guard Self.isValidPrimitiveMode(mode) else {
+                gl.recordError(WebGLConstants.invalidEnum)
+                return .undefined
+            }
+            let total = Int(drawcount)
+            for i in 0..<total {
+                guard firsts[firstStart + i] >= 0, counts[countStart + i] >= 0 else {
+                    gl.recordError(WebGLConstants.invalidValue)
+                    return .undefined
+                }
+            }
+            guard total > 0 else { return .undefined }
+            for i in 0..<total {
+                gl.backend.drawArrays(
+                    mode: mode,
+                    first: firsts[firstStart + i],
+                    count: counts[countStart + i]
+                )
+            }
+            gl.didMutateDrawFramebuffer()
+            return .undefined
+        }
+
+        js.defineHostMethod("multiDrawElementsWEBGL", length: 7, on: obj) { [weak gl, weak realm] _, args in
+            guard let gl, let realm, !gl.isContextLost else { return .undefined }
+            guard args.count >= 7 else {
+                throw JSError.type("multiDrawElementsWEBGL requires 7 arguments")
+            }
+            let js = realm.context
+            let mode = UInt32(bitPattern: try js.int32(args[0]))
+            let counts = try Self.extractInt32List(args[1], in: js)
+            let countsOffset = UInt32(bitPattern: try js.int32(args[2]))
+            let type = UInt32(bitPattern: try js.int32(args[3]))
+            let offsets = try Self.extractInt32List(args[4], in: js)
+            let offsetsOffset = UInt32(bitPattern: try js.int32(args[5]))
+            let drawcount = try js.int32(args[6])
+
+            guard drawcount >= 0,
+                let countStart = Self.validateRange(
+                    offset: countsOffset,
+                    drawcount: drawcount,
+                    listCount: counts.count
+                ),
+                let offsetStart = Self.validateRange(
+                    offset: offsetsOffset,
+                    drawcount: drawcount,
+                    listCount: offsets.count
+                )
+            else {
+                gl.recordError(WebGLConstants.invalidValue)
+                return .undefined
+            }
+            guard Self.isValidPrimitiveMode(mode), Self.isValidElementIndexType(type, gl: gl) else {
+                gl.recordError(WebGLConstants.invalidEnum)
+                return .undefined
+            }
+            let total = Int(drawcount)
+            for i in 0..<total {
+                guard counts[countStart + i] >= 0, offsets[offsetStart + i] >= 0 else {
+                    gl.recordError(WebGLConstants.invalidValue)
+                    return .undefined
+                }
+            }
+            guard total > 0 else { return .undefined }
+            for i in 0..<total {
+                gl.backend.drawElements(
+                    mode: mode,
+                    count: counts[countStart + i],
+                    type: type,
+                    offset: Int(offsets[offsetStart + i])
+                )
+            }
+            gl.didMutateDrawFramebuffer()
+            return .undefined
+        }
+
+        js.defineHostMethod("multiDrawArraysInstancedWEBGL", length: 8, on: obj) {
+            [weak gl, weak realm] _, args in
+            guard let gl, let realm, !gl.isContextLost else { return .undefined }
+            guard args.count >= 8 else {
+                throw JSError.type("multiDrawArraysInstancedWEBGL requires 8 arguments")
+            }
+            let js = realm.context
+            let mode = UInt32(bitPattern: try js.int32(args[0]))
+            let firsts = try Self.extractInt32List(args[1], in: js)
+            let firstsOffset = UInt32(bitPattern: try js.int32(args[2]))
+            let counts = try Self.extractInt32List(args[3], in: js)
+            let countsOffset = UInt32(bitPattern: try js.int32(args[4]))
+            let instanceCounts = try Self.extractInt32List(args[5], in: js)
+            let instanceCountsOffset = UInt32(bitPattern: try js.int32(args[6]))
+            let drawcount = try js.int32(args[7])
+
+            guard drawcount >= 0,
+                let firstStart = Self.validateRange(
+                    offset: firstsOffset,
+                    drawcount: drawcount,
+                    listCount: firsts.count
+                ),
+                let countStart = Self.validateRange(
+                    offset: countsOffset,
+                    drawcount: drawcount,
+                    listCount: counts.count
+                ),
+                let instanceStart = Self.validateRange(
+                    offset: instanceCountsOffset,
+                    drawcount: drawcount,
+                    listCount: instanceCounts.count
+                )
+            else {
+                gl.recordError(WebGLConstants.invalidValue)
+                return .undefined
+            }
+            guard Self.isValidPrimitiveMode(mode) else {
+                gl.recordError(WebGLConstants.invalidEnum)
+                return .undefined
+            }
+            let total = Int(drawcount)
+            for i in 0..<total {
+                guard firsts[firstStart + i] >= 0,
+                    counts[countStart + i] >= 0,
+                    instanceCounts[instanceStart + i] >= 0
+                else {
+                    gl.recordError(WebGLConstants.invalidValue)
+                    return .undefined
+                }
+            }
+            guard total > 0 else { return .undefined }
+            for i in 0..<total {
+                gl.backend.drawArraysInstanced(
+                    mode: mode,
+                    first: firsts[firstStart + i],
+                    count: counts[countStart + i],
+                    instanceCount: instanceCounts[instanceStart + i]
+                )
+            }
+            gl.didMutateDrawFramebuffer()
+            return .undefined
+        }
+
+        js.defineHostMethod("multiDrawElementsInstancedWEBGL", length: 9, on: obj) {
+            [weak gl, weak realm] _, args in
+            guard let gl, let realm, !gl.isContextLost else { return .undefined }
+            guard args.count >= 9 else {
+                throw JSError.type("multiDrawElementsInstancedWEBGL requires 9 arguments")
+            }
+            let js = realm.context
+            let mode = UInt32(bitPattern: try js.int32(args[0]))
+            let counts = try Self.extractInt32List(args[1], in: js)
+            let countsOffset = UInt32(bitPattern: try js.int32(args[2]))
+            let type = UInt32(bitPattern: try js.int32(args[3]))
+            let offsets = try Self.extractInt32List(args[4], in: js)
+            let offsetsOffset = UInt32(bitPattern: try js.int32(args[5]))
+            let instanceCounts = try Self.extractInt32List(args[6], in: js)
+            let instanceCountsOffset = UInt32(bitPattern: try js.int32(args[7]))
+            let drawcount = try js.int32(args[8])
+
+            guard drawcount >= 0,
+                let countStart = Self.validateRange(
+                    offset: countsOffset,
+                    drawcount: drawcount,
+                    listCount: counts.count
+                ),
+                let offsetStart = Self.validateRange(
+                    offset: offsetsOffset,
+                    drawcount: drawcount,
+                    listCount: offsets.count
+                ),
+                let instanceStart = Self.validateRange(
+                    offset: instanceCountsOffset,
+                    drawcount: drawcount,
+                    listCount: instanceCounts.count
+                )
+            else {
+                gl.recordError(WebGLConstants.invalidValue)
+                return .undefined
+            }
+            guard Self.isValidPrimitiveMode(mode), Self.isValidElementIndexType(type, gl: gl) else {
+                gl.recordError(WebGLConstants.invalidEnum)
+                return .undefined
+            }
+            let total = Int(drawcount)
+            for i in 0..<total {
+                guard counts[countStart + i] >= 0,
+                    offsets[offsetStart + i] >= 0,
+                    instanceCounts[instanceStart + i] >= 0
+                else {
+                    gl.recordError(WebGLConstants.invalidValue)
+                    return .undefined
+                }
+            }
+            guard total > 0 else { return .undefined }
+            for i in 0..<total {
+                gl.backend.drawElementsInstanced(
+                    mode: mode,
+                    count: counts[countStart + i],
+                    type: type,
+                    offset: Int(offsets[offsetStart + i]),
+                    instanceCount: instanceCounts[instanceStart + i]
+                )
+            }
+            gl.didMutateDrawFramebuffer()
+            return .undefined
+        }
     }
 }

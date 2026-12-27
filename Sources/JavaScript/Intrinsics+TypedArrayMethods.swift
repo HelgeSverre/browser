@@ -474,6 +474,7 @@ extension JSInterpreter {
                 // Argument conversion can shrink the view. Copy the part that remains.
                 try view.requireInBounds()
                 let count = max(min(end - start, view.length - start, view.length - target), 0)
+                guard count > 0 else { return .object(object) }
                 let width = view.elementKind.byteWidth
                 let fromByte = view.byteOffset + start * width
                 let toByte = view.byteOffset + target * width

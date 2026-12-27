@@ -275,7 +275,7 @@ enum JSArrayDirect {
                 }
                 guard isKnown else { return false }
             }
-            guard takeSteps(interpreter, for: total) else { return false }
+            guard total <= Int(UInt32.max), takeSteps(interpreter, for: total) else { return false }
             let joined = interpreter.makeArray()
             joined.reserveElements(total)
             joined.appendElements(of: array, from: 0, count: array.elements.count)

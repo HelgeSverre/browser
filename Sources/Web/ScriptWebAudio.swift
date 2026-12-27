@@ -18,6 +18,10 @@ final class ScriptAudioContextState: ScriptEventTarget {
     fileprivate var transitions: [(state: String, promise: JSHostPromise)] = []
     /// Pending `OfflineAudioContext.suspend(time)` promises keyed by quantized frame.
     fileprivate var suspends: [Int: JSHostPromise] = [:]
+    /// Pending `AudioContext.setSinkId()` promises.
+    fileprivate var sinkTransitions: [UUID: JSHostPromise] = [:]
+    /// Cached `AudioSinkInfo` object while `sink` is `.none`.
+    fileprivate var sinkInfo: JSObject?
     fileprivate var hasStartedRendering = false
     /// Pending `decodeAudioData()` calls.
     fileprivate var decodes: [UUID: PendingDecode] = [:]
@@ -38,20 +42,24 @@ final class ScriptAudioContextState: ScriptEventTarget {
         }
         graph.visit(destination.map(JSValue.object))
         graph.visit(listener.map(JSValue.object))
+        graph.visit(sinkInfo.map(JSValue.object))
         playing.claimStorage()
         for (_, node) in playing { graph.visit(.object(node)) }
         transitions.claimStorage()
         for (_, promise) in transitions { graph.visit(promise) }
         for promise in suspends.values { graph.visit(promise) }
+        for promise in sinkTransitions.values { graph.visit(promise) }
     }
 
     func releaseReferences() {
         listeners.removeAll()
         destination = nil
         listener = nil
+        sinkInfo = nil
         playing = []
         transitions = []
         suspends = [:]
+        sinkTransitions = [:]
         decodes = [:]
     }
 }
@@ -190,6 +198,45 @@ final class ScriptWebAudioTasks: ScriptMediaRequestQueue {
     }
 }
 
+/// Script-visible `PeriodicWave` wrapper holding an immutable `AudioPeriodicWave`.
+final class ScriptPeriodicWave {
+    let wave: AudioPeriodicWave
+
+    init(real: [Float], imag: [Float], disableNormalization: Bool) throws {
+        guard real.count == imag.count else {
+            throw JSHostException("IndexSizeError", "The real and imag arrays must have the same length")
+        }
+        guard real.count >= 2 else {
+            throw JSHostException("IndexSizeError", "PeriodicWave requires at least 2 coefficients")
+        }
+        self.wave = AudioPeriodicWave(
+            real: real,
+            imag: imag,
+            disableNormalization: disableNormalization
+        )
+    }
+
+    static func require(_ value: JSValue) throws -> ScriptPeriodicWave {
+        guard case .object(let object) = value, let wave = object.hostState as? ScriptPeriodicWave else {
+            throw JSError.type("Expected a PeriodicWave")
+        }
+        return wave
+    }
+}
+
+/// Script-visible `AudioSinkInfo` wrapper (Web Audio 1.1 §1.3).
+private final class ScriptAudioSinkInfo {
+    let type: AudioSinkType
+    init(type: AudioSinkType) { self.type = type }
+
+    static func require(_ value: JSValue) throws -> ScriptAudioSinkInfo {
+        guard case .object(let object) = value, let info = object.hostState as? ScriptAudioSinkInfo else {
+            throw JSError.type("Expected an AudioSinkInfo")
+        }
+        return info
+    }
+}
+
 /// Web Audio bindings for one realm. Speaker output is not implemented: a
 /// running AudioContext renders silently unless a MediaStream carries it.
 final class ScriptWebAudio {
@@ -198,7 +245,9 @@ final class ScriptWebAudio {
     private weak var events: EventInterfaces?
     private let tasks: ScriptWebAudioTasks
     private let bufferPrototype: JSObject
+    private let periodicWavePrototype: JSObject
     private let completionPrototype: JSObject
+    private let sinkInfoPrototype: JSObject
     private let destinationPrototype: JSObject
     private let nodes: ScriptAudioNodes
     private static let renderedBuffer = JSHostSlot("renderedBuffer")
@@ -217,7 +266,9 @@ final class ScriptWebAudio {
         events = bridge.events
         tasks = bridge.webAudio
         bufferPrototype = Self.installBuffer(in: bridge.context)
+        periodicWavePrototype = Self.installPeriodicWave(in: bridge.context)
         completionPrototype = Self.installCompletionEvent(in: bridge.context, events: bridge.events)
+        sinkInfoPrototype = Self.installSinkInfo(in: bridge.context)
         nodes = ScriptAudioNodes(in: bridge)
         destinationPrototype = nodes.destinationPrototype
     }
@@ -280,6 +331,46 @@ final class ScriptWebAudio {
     private func wrap(_ buffer: ScriptAudioBuffer, in context: JSContext) -> JSObject {
         let object = context.makeHostObject(prototype: bufferPrototype)
         object.hostState = buffer
+        return object
+    }
+
+    private static func installPeriodicWave(in context: JSContext) -> JSObject {
+        let interface = context.installHostInterface("PeriodicWave", length: 1) {
+            [weak context] object, arguments in
+            guard let context else { throw JSError.host("PeriodicWave realm closed") }
+            _ = try Self.require(try arguments.required(0))
+            let options = try ScriptAudioOptions(arguments.optional(1), in: context)
+            let disableNormalization = try options.member("disableNormalization")?.isTruthy ?? false
+            let rawReal = try options.member("real").map { try context.iterate($0).map(context.audioFloat) }
+            let rawImag = try options.member("imag").map { try context.iterate($0).map(context.audioFloat) }
+            let real: [Float]
+            let imag: [Float]
+            switch (rawReal, rawImag) {
+            case (nil, nil):
+                real = [0, 0]
+                imag = [0, 1]
+            case (let r?, nil):
+                real = r
+                imag = [Float](repeating: 0, count: r.count)
+            case (nil, let i?):
+                real = [Float](repeating: 0, count: i.count)
+                imag = i
+            case (let r?, let i?):
+                real = r
+                imag = i
+            }
+            object.hostState = try ScriptPeriodicWave(
+                real: real,
+                imag: imag,
+                disableNormalization: disableNormalization
+            )
+        }
+        return interface.prototype
+    }
+
+    private func wrap(_ wave: ScriptPeriodicWave, in context: JSContext) -> JSObject {
+        let object = context.makeHostObject(prototype: periodicWavePrototype)
+        object.hostState = wave
         return object
     }
 
@@ -366,6 +457,21 @@ final class ScriptWebAudio {
                 )
                 return .object(wrap(buffer, in: context))
             }
+            interface.method("createPeriodicWave", length: 2) { [self] receiver, arguments in
+                _ = try Self.require(receiver)
+                let context = try context()
+                let real = try context.iterate(try arguments.required(0)).map(context.audioFloat)
+                let imag = try context.iterate(try arguments.required(1)).map(context.audioFloat)
+                let constraints = try ScriptAudioOptions(arguments.optional(2), in: context)
+                let disableNormalization =
+                    try constraints.member("disableNormalization")?.isTruthy ?? false
+                let wave = try ScriptPeriodicWave(
+                    real: real,
+                    imag: imag,
+                    disableNormalization: disableNormalization
+                )
+                return .object(wrap(wave, in: context))
+            }
             interface.method("decodeAudioData", length: 1) { [self] receiver, arguments in
                 try promise { context, promise in
                     let (_, state) = try Self.require(receiver)
@@ -404,6 +510,76 @@ final class ScriptWebAudio {
                 }
             }
         }
+    }
+
+    private static func installSinkInfo(in context: JSContext) -> JSObject {
+        context.installHostInterface("AudioSinkInfo") { interface in
+            interface.getter("type") { .string(try ScriptAudioSinkInfo.require($0).type.rawValue) }
+        }
+    }
+
+    private func makeSinkInfo(type: AudioSinkType, in context: JSContext) -> JSObject {
+        let object = context.makeHostObject(prototype: sinkInfoPrototype)
+        object.hostState = ScriptAudioSinkInfo(type: type)
+        return object
+    }
+
+    private enum RequestedAudioSink {
+        case defaultOutput
+        case device(String)
+        case none
+    }
+
+    private static func parseSinkID(
+        _ value: JSValue,
+        in context: JSContext
+    ) throws -> RequestedAudioSink {
+        switch value {
+        case .null, .undefined:
+            throw JSError.type("AudioSinkOptions.type is required")
+        case .object:
+            let rawType = try context.property("type", of: value)
+            if case .undefined = rawType {
+                throw JSError.type("AudioSinkOptions.type is required")
+            }
+            let typeName = try context.string(rawType)
+            guard let sinkType = AudioSinkType(rawValue: typeName), sinkType == .none else {
+                throw JSError.type("'\(typeName)' is not a valid AudioSinkType")
+            }
+            return .none
+        default:
+            let deviceID = try context.string(value)
+            return deviceID.isEmpty ? .defaultOutput : .device(deviceID)
+        }
+    }
+
+    private func resolveSink(_ requested: RequestedAudioSink) throws -> AudioContextSink {
+        switch requested {
+        case .defaultOutput:
+            return .defaultOutput
+        case .none:
+            return .none
+        case .device(let deviceID):
+            guard let bridge, !bridge.isClosed else {
+                throw JSHostException("InvalidStateError", "Document is not active")
+            }
+            let route = try ScriptAudioOutput.resolveAudioOutputRoute(deviceID: deviceID, in: bridge)
+            return .device(id: deviceID, routingID: route)
+        }
+    }
+
+    private static func installLiveHandler(_ type: String, on interface: JSHostInterface) {
+        interface.accessor(
+            "on" + type,
+            get: { receiver in
+                let (_, state, _) = try requireLive(receiver)
+                return state.listeners.handler(type, on: state.target)
+            },
+            set: { receiver, value in
+                let (_, state, _) = try requireLive(receiver)
+                state.listeners.setHandler(type, on: state.target, to: value)
+            }
+        )
     }
 
     private static func installHandler(_ type: String, on interface: JSHostInterface) {
@@ -450,22 +626,134 @@ final class ScriptWebAudio {
         tasks.register(state)
     }
 
+    private static func parseLatencyHint(
+        _ value: JSValue?,
+        in context: JSContext
+    ) throws -> AudioLatencyHint {
+        guard let value else { return .interactive }
+        if case .number(let seconds) = value {
+            guard seconds.isFinite else {
+                throw JSError.type("AudioContextOptions.latencyHint must be a finite number")
+            }
+            guard seconds >= 0 else {
+                throw JSError.range("AudioContextOptions.latencyHint must not be negative")
+            }
+            return .seconds(seconds)
+        }
+        let category = try context.string(value)
+        switch category {
+        case "interactive": return .interactive
+        case "balanced": return .balanced
+        case "playback": return .playback
+        default:
+            throw JSError.type("'\(category)' is not a valid value for latencyHint")
+        }
+    }
+
     private func installContext(inheriting base: JSObject) {
         guard let context = realm else { return }
         let interface = context.installHostInterface("AudioContext", length: 0, inheriting: base) {
             [self] object, arguments in
-            let options = try ScriptAudioOptions(arguments.first, in: self.context())
+            let realm = try self.context()
+            let options = try ScriptAudioOptions(arguments.first, in: realm)
+            let latencyHint = try Self.parseLatencyHint(try options.member("latencyHint"), in: realm)
             let sampleRate = try options.float("sampleRate") ?? Float(ScriptWebAudioContext.sampleRate)
             guard ScriptAudioBuffer.sampleRates.contains(sampleRate) else {
                 throw JSHostException("NotSupportedError", "The sample rate is outside the supported range")
             }
+            let requestedSink: RequestedAudioSink
+            if let sinkValue = try options.member("sinkId") {
+                requestedSink = try Self.parseSinkID(sinkValue, in: realm)
+            } else {
+                requestedSink = .defaultOutput
+            }
+            let sink = try resolveSink(requestedSink)
+            let live = ScriptWebAudioContext(
+                sampleRate: Double(sampleRate),
+                latencyHint: latencyHint,
+                sink: sink,
+                performanceClock: bridge?.performance.clock ?? PerformanceClock()
+            )
             try initialize(
                 object,
-                graph: ScriptWebAudioContext(sampleRate: Double(sampleRate)),
+                graph: live,
                 channelCount: 2,
                 isOffline: false
             )
-            if isAllowedToStart { try Self.requireLive(.object(object)).live.start() }
+            let (_, state, _) = try Self.requireLive(.object(object))
+            if sink.isNone {
+                state.sinkInfo = makeSinkInfo(type: .none, in: realm)
+            }
+            if isAllowedToStart(for: live) { live.start() }
+        }
+        interface.getter("baseLatency") { .number(try Self.requireLive($0).live.baseLatency) }
+        interface.getter("outputLatency") { .number(try Self.requireLive($0).live.outputLatency) }
+        interface.getter("sinkId") { [self] receiver in
+            let (_, state, live) = try Self.requireLive(receiver)
+            switch live.sink {
+            case .defaultOutput:
+                return .string("")
+            case .device(let id, _):
+                return .string(id)
+            case .none:
+                if let info = state.sinkInfo { return .object(info) }
+                let info = makeSinkInfo(type: .none, in: try self.context())
+                state.sinkInfo = info
+                return .object(info)
+            }
+        }
+        Self.installLiveHandler("sinkchange", on: interface)
+        interface.method("setSinkId", length: 1) { [self] receiver, arguments in
+            try promise { context, promise in
+                let (object, state, live) = try Self.requireLive(receiver)
+                let requested = try Self.parseSinkID(try arguments.required(0), in: context)
+                guard let bridge, !bridge.isClosed else {
+                    throw JSHostException("InvalidStateError", "Document is not active")
+                }
+                guard live.currentState != "closed" else {
+                    throw JSHostException("InvalidStateError", "The AudioContext is closed")
+                }
+                let resolved = try resolveSink(requested)
+                if resolved == live.sink {
+                    try context.resolve(promise, with: .undefined)
+                    return
+                }
+                let id = UUID()
+                state.sinkTransitions[id] = promise
+                updateHold(on: state)
+                bridge.timers.queueTask(for: object) { [weak self, weak state, weak object] _ in
+                    guard let self, let state, let object,
+                        let pending = state.sinkTransitions.removeValue(forKey: id)
+                    else { return }
+                    let context = try self.context()
+                    guard live.currentState != "closed" else {
+                        updateHold(on: state)
+                        try context.reject(
+                            pending,
+                            because: JSHostException("InvalidStateError", "The AudioContext is closed")
+                        )
+                        return
+                    }
+                    live.setSink(resolved)
+                    state.sinkInfo = resolved.isNone ? makeSinkInfo(type: .none, in: context) : nil
+                    if resolved.isNone, state.transitions.contains(where: { $0.state == "running" }) {
+                        live.start()
+                        try settle(state, as: live.currentState)
+                    }
+                    updateHold(on: state)
+                    try events?.dispatch(DOMEvent(type: "sinkchange"), on: object)
+                    try context.resolve(pending, with: .undefined)
+                }
+            }
+        }
+        interface.method("getOutputTimestamp", length: 0) { [self] receiver, _ in
+            let (_, _, live) = try Self.requireLive(receiver)
+            let context = try self.context()
+            let timestamp = live.outputTimestamp()
+            let result = try context.makeObject()
+            result["contextTime"] = .number(timestamp.contextTime)
+            result["performanceTime"] = .number(timestamp.performanceTime)
+            return .object(result)
         }
         interface.method("createMediaStreamDestination", length: 0) { [nodes] receiver, arguments in
             .object(try nodes.make(.stream, in: Self.requireLive(receiver).object, arguments: arguments))
@@ -507,14 +795,19 @@ final class ScriptWebAudio {
 
     /// The standard leaves the condition to the user agent. It is the one for
     /// audible media: sticky activation, or a capture that is in progress.
+    /// A context whose output sink is `"none"` produces no audible sound.
     private var isAllowedToStart: Bool {
         guard let bridge else { return false }
         return bridge.video.hasPlaybackActivation(in: bridge)
             || !bridge.activeInputLeases.allObjects.isEmpty && bridge.video.allowsSilentAutoplay(in: bridge)
     }
 
+    private func isAllowedToStart(for live: ScriptWebAudioContext) -> Bool {
+        live.sink.isNone || isAllowedToStart
+    }
+
     private func startOrWait(_ live: ScriptWebAudioContext) {
-        if isAllowedToStart {
+        if isAllowedToStart(for: live) {
             live.start()
         } else if let bridge {
             // An embedding document can delegate its own activation.
@@ -526,7 +819,7 @@ final class ScriptWebAudio {
     /// A started source also starts a context that script has not suspended.
     private func sourceStarted(in state: ScriptAudioContextState) {
         guard let live = state.graph as? ScriptWebAudioContext else { return }
-        if isAllowedToStart { live.start() } else { live.updateRendering() }
+        if isAllowedToStart(for: live) { live.start() } else { live.updateRendering() }
         updateHold(on: state)
     }
 
@@ -536,7 +829,8 @@ final class ScriptWebAudio {
         guard let live = state.graph as? ScriptWebAudioContext else { return }
         let awaitsEnd = live.currentState == "running" && !state.playing.isEmpty
         tasks.setActive(
-            live.isBusy || awaitsEnd || !state.transitions.isEmpty || !state.decodes.isEmpty,
+            live.isBusy || awaitsEnd || !state.transitions.isEmpty || !state.sinkTransitions.isEmpty
+                || !state.decodes.isEmpty,
             state
         )
     }
@@ -755,8 +1049,16 @@ final class ScriptWebAudio {
         // closed. Reject it as resume() on a closed context is rejected.
         let abandoned = current == "closed" ? state.transitions : []
         if current == "closed" { state.transitions = [] }
+        let abandonedSinks = current == "closed" ? Array(state.sinkTransitions.values) : []
+        if current == "closed" { state.sinkTransitions = [:] }
         updateHold(on: state)
         for (_, promise) in abandoned {
+            try context.reject(
+                promise,
+                because: JSHostException("InvalidStateError", "The AudioContext was closed")
+            )
+        }
+        for promise in abandonedSinks {
             try context.reject(
                 promise,
                 because: JSHostException("InvalidStateError", "The AudioContext was closed")

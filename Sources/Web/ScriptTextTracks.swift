@@ -3,12 +3,31 @@ import Foundation
 import JavaScript
 import Networking
 
+/// WebVTT region scroll behavior (`ScrollSetting`, WebVTT §7.2).
+enum VTTRegionScroll: String, Sendable, Equatable {
+    case none = ""
+    case up = "up"
+}
+
+/// Parsed WebVTT `REGION` header entry before wrapping as a JS `VTTRegion`.
+struct ParsedVTTRegion: Sendable, Equatable {
+    var id: String = ""
+    var width: Double = 100
+    var lines: UInt32 = 3
+    var regionAnchorX: Double = 0
+    var regionAnchorY: Double = 100
+    var viewportAnchorX: Double = 0
+    var viewportAnchorY: Double = 100
+    var scroll: VTTRegionScroll = .none
+}
+
 /// Parsed WebVTT cue entry before wrapping as a JS `VTTCue`.
 struct ParsedVTTCue: Sendable, Equatable {
     var id: String = ""
     var startTime: Double
     var endTime: Double
     var text: String
+    var regionIndex: Int?
     var vertical: String = ""
     var snapToLines: Bool = true
     var line: Double?
@@ -19,17 +38,29 @@ struct ParsedVTTCue: Sendable, Equatable {
     var align: String = "center"
 }
 
-/// Minimal WebVTT parser covering standard header, `NOTE`/`STYLE`/`REGION` skipping,
+/// Parsed WebVTT document containing header regions and cues.
+struct ParsedWebVTT: Sendable, Equatable {
+    var regions: [ParsedVTTRegion]
+    var cues: [ParsedVTTCue]
+}
+
+/// WebVTT parser covering standard header, `REGION` header blocks, `NOTE`/`STYLE` skipping,
 /// cue IDs, `HH:MM:SS.mmm` and `MM:SS.mmm` timestamps, cue settings, and multiline payloads.
 enum WebVTTParser {
     static func parse(_ input: String) -> [ParsedVTTCue] {
+        parseDocument(input).cues
+    }
+
+    static func parseDocument(_ input: String) -> ParsedWebVTT {
         var text = input
         if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
         text = text.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
 
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard let first = lines.first, isSignature(first) else { return [] }
+        guard let first = lines.first, isSignature(first) else {
+            return ParsedWebVTT(regions: [], cues: [])
+        }
 
         var index = 1
         // Skip optional header continuation lines until first blank line.
@@ -37,7 +68,11 @@ enum WebVTTParser {
             index += 1
         }
 
+        var regions: [ParsedVTTRegion] = []
+        var regionIndexByID: [String: Int] = [:]
         var cues: [ParsedVTTCue] = []
+        var seenCue = false
+
         while index < lines.count {
             while index < lines.count && lines[index].isEmpty { index += 1 }
             guard index < lines.count else { break }
@@ -47,10 +82,25 @@ enum WebVTTParser {
             let block = lines[blockStart..<index]
             guard let head = block.first else { continue }
 
-            // Skip NOTE, STYLE, and REGION blocks.
+            // Skip NOTE and STYLE blocks.
             if head == "NOTE" || head.hasPrefix("NOTE ") || head.hasPrefix("NOTE\t")
-                || head == "STYLE" || head == "REGION"
+                || isKeywordHeader(head, keyword: "STYLE")
             {
+                continue
+            }
+
+            // Parse REGION blocks only before the first cue (WebVTT §6.1).
+            if isKeywordHeader(head, keyword: "REGION") {
+                if !seenCue, let region = parseRegionBlock(lines[(blockStart + 1)..<index]),
+                    !region.id.isEmpty
+                {
+                    if let existing = regionIndexByID[region.id] {
+                        regions[existing] = region
+                    } else {
+                        regionIndexByID[region.id] = regions.count
+                        regions.append(region)
+                    }
+                }
                 continue
             }
 
@@ -64,6 +114,7 @@ enum WebVTTParser {
 
             let timingLine = lines[timingLineIndex]
             guard let parsedTiming = parseTimingLine(timingLine) else { continue }
+            seenCue = true
 
             let payloadLines = lines[(timingLineIndex + 1)..<index]
             let payload = payloadLines.joined(separator: "\n")
@@ -73,10 +124,93 @@ enum WebVTTParser {
                 endTime: parsedTiming.end,
                 text: payload
             )
-            applySettings(parsedTiming.settings, to: &cue)
+            applySettings(parsedTiming.settings, regions: regionIndexByID, to: &cue)
             cues.append(cue)
         }
-        return cues
+        return ParsedWebVTT(regions: regions, cues: cues)
+    }
+
+    private static func isKeywordHeader(_ line: String, keyword: String) -> Bool {
+        guard line.hasPrefix(keyword) else { return false }
+        let suffix = line[line.index(line.startIndex, offsetBy: keyword.count)...]
+        return suffix.allSatisfy { $0 == " " || $0 == "\t" }
+    }
+
+    private static func parseRegionBlock(_ lines: ArraySlice<String>) -> ParsedVTTRegion? {
+        var region = ParsedVTTRegion()
+        for line in lines {
+            if line.contains("-->") { return nil }
+            for token in line.split(whereSeparator: { $0 == " " || $0 == "\t" }) {
+                guard let colon = token.firstIndex(of: ":") else { continue }
+                let key = token[..<colon]
+                let value = token[token.index(after: colon)...]
+                guard !key.isEmpty, !value.isEmpty else { continue }
+                switch key {
+                case "id":
+                    region.id = String(value)
+                case "width":
+                    if let pct = parsePercentage(value) {
+                        region.width = pct
+                    }
+                case "lines":
+                    if value.allSatisfy({ $0.isASCII && $0.isNumber }),
+                        let count = UInt32(value)
+                    {
+                        region.lines = count
+                    }
+                case "regionanchor":
+                    if let (x, y) = parseAnchorPair(value) {
+                        region.regionAnchorX = x
+                        region.regionAnchorY = y
+                    }
+                case "viewportanchor":
+                    if let (x, y) = parseAnchorPair(value) {
+                        region.viewportAnchorX = x
+                        region.viewportAnchorY = y
+                    }
+                case "scroll":
+                    if value == "up" {
+                        region.scroll = .up
+                    }
+                default:
+                    break
+                }
+            }
+        }
+        return region
+    }
+
+    private static func parseAnchorPair(_ value: Substring) -> (Double, Double)? {
+        let parts = value.split(separator: ",", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+            let x = parsePercentage(parts[0]),
+            let y = parsePercentage(parts[1])
+        else { return nil }
+        return (x, y)
+    }
+
+    private static func parsePercentage(_ value: Substring) -> Double? {
+        guard value.hasSuffix("%") else { return nil }
+        let body = value.dropLast()
+        guard !body.isEmpty else { return nil }
+        let parts = body.split(separator: ".", omittingEmptySubsequences: false)
+        switch parts.count {
+        case 1:
+            guard !parts[0].isEmpty, parts[0].allSatisfy({ $0.isASCII && $0.isNumber }) else {
+                return nil
+            }
+        case 2:
+            guard !parts[0].isEmpty, !parts[1].isEmpty,
+                parts[0].allSatisfy({ $0.isASCII && $0.isNumber }),
+                parts[1].allSatisfy({ $0.isASCII && $0.isNumber })
+            else { return nil }
+        default:
+            return nil
+        }
+        guard let number = Double(body), number.isFinite, (0...100).contains(number) else {
+            return nil
+        }
+        return number
     }
 
     private static func isSignature(_ line: String) -> Bool {
@@ -130,12 +264,18 @@ enum WebVTTParser {
         return Double(hours * 3600 + minutes * 60 + seconds) + Double(millis) / 1000.0
     }
 
-    private static func applySettings(_ settings: Substring, to cue: inout ParsedVTTCue) {
+    private static func applySettings(
+        _ settings: Substring,
+        regions: [String: Int],
+        to cue: inout ParsedVTTCue
+    ) {
         for token in settings.split(whereSeparator: { $0 == " " || $0 == "\t" }) {
             guard let colon = token.firstIndex(of: ":") else { continue }
             let key = token[..<colon]
             let value = String(token[token.index(after: colon)...])
             switch key {
+            case "region":
+                cue.regionIndex = regions[value]
             case "vertical":
                 if value == "rl" || value == "lr" { cue.vertical = value }
             case "line":
@@ -176,6 +316,36 @@ enum WebVTTParser {
                 break
             }
         }
+        // WebVTT §6.2: non-horizontal writing direction, explicit line, or non-100% size drops region.
+        if !cue.vertical.isEmpty || cue.line != nil || cue.size != 100 {
+            cue.regionIndex = nil
+        }
+    }
+}
+
+/// Host state for `VTTRegion` (WebVTT §7.2).
+final class ScriptVTTRegion {
+    weak var object: JSObject?
+    var id: String = ""
+    var width: Double = 100
+    var lines: UInt32 = 3
+    var regionAnchorX: Double = 0
+    var regionAnchorY: Double = 100
+    var viewportAnchorX: Double = 0
+    var viewportAnchorY: Double = 100
+    var scroll: VTTRegionScroll = .none
+
+    init() {}
+
+    init(parsed: ParsedVTTRegion) {
+        self.id = parsed.id
+        self.width = parsed.width
+        self.lines = parsed.lines
+        self.regionAnchorX = parsed.regionAnchorX
+        self.regionAnchorY = parsed.regionAnchorY
+        self.viewportAnchorX = parsed.viewportAnchorX
+        self.viewportAnchorY = parsed.viewportAnchorY
+        self.scroll = parsed.scroll
     }
 }
 
@@ -185,6 +355,7 @@ final class ScriptTextTrackCue: ScriptEventTarget {
     let listeners: ScriptEventListeners
     weak var object: JSObject?
     weak var track: ScriptTextTrack?
+    var regionObject: JSObject?
     var id: String = ""
     var startTime: Double
     var endTime: Double
@@ -214,10 +385,12 @@ final class ScriptTextTrackCue: ScriptEventTarget {
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         listeners.visitReferences(&graph)
+        if let regionObject { graph.visit(.object(regionObject)) }
     }
 
     func releaseReferences() {
         listeners.removeAll()
+        regionObject = nil
     }
 
     func matches(time: Double) -> Bool {
@@ -383,6 +556,7 @@ final class ScriptTextTracks {
 
     private(set) var textTrackCuePrototype: JSObject?
     private(set) var vttCuePrototype: JSObject?
+    private(set) var vttRegionPrototype: JSObject?
     private(set) var textTrackCueListPrototype: JSObject?
     private(set) var textTrackPrototype: JSObject?
     private(set) var textTrackListPrototype: JSObject?
@@ -500,10 +674,24 @@ final class ScriptTextTracks {
                 _ = self
             }
         )
-        vttCueInterface.getter("region") { receiver in
-            _ = try Self.requireCue(receiver)
-            return .null
-        }
+        vttCueInterface.accessor(
+            "region",
+            get: { receiver in
+                let cue = try Self.requireCue(receiver)
+                return cue.regionObject.map(JSValue.object) ?? .null
+            },
+            set: { receiver, value in
+                let cue = try Self.requireCue(receiver)
+                switch value {
+                case .null, .undefined:
+                    cue.regionObject = nil
+                case .object(let object) where object.hostState is ScriptVTTRegion:
+                    cue.regionObject = object
+                default:
+                    throw JSError.type("VTTCue.region must be a VTTRegion or null")
+                }
+            }
+        )
         vttCueInterface.accessor(
             "vertical",
             get: { .string(try Self.requireCue($0).vertical) },
@@ -621,6 +809,101 @@ final class ScriptTextTracks {
             return bridge.wrapNewNode(fragment)
         }
         self.vttCuePrototype = vttCueInterface.prototype
+
+        let vttRegionInterface = context.installHostInterface("VTTRegion", length: 0) { object, _ in
+            let state = ScriptVTTRegion()
+            state.object = object
+            object.hostState = state
+        }
+        vttRegionInterface.accessor(
+            "id",
+            get: { .string(try Self.requireRegion($0).id) },
+            set: { [weak context] receiver, value in
+                guard let context else { return }
+                try Self.requireRegion(receiver).id = try context.string(value)
+            }
+        )
+        vttRegionInterface.accessor(
+            "width",
+            get: { .number(try Self.requireRegion($0).width) },
+            set: { [weak context] receiver, value in
+                guard let context else { return }
+                let region = try Self.requireRegion(receiver)
+                region.width = try Self.validateRegionPercentage(value, name: "width", in: context)
+            }
+        )
+        vttRegionInterface.accessor(
+            "lines",
+            get: { .number(Double(try Self.requireRegion($0).lines)) },
+            set: { [weak context] receiver, value in
+                guard let context else { return }
+                let region = try Self.requireRegion(receiver)
+                region.lines = UInt32(bitPattern: try context.int32(value))
+            }
+        )
+        vttRegionInterface.accessor(
+            "regionAnchorX",
+            get: { .number(try Self.requireRegion($0).regionAnchorX) },
+            set: { [weak context] receiver, value in
+                guard let context else { return }
+                let region = try Self.requireRegion(receiver)
+                region.regionAnchorX = try Self.validateRegionPercentage(
+                    value,
+                    name: "regionAnchorX",
+                    in: context
+                )
+            }
+        )
+        vttRegionInterface.accessor(
+            "regionAnchorY",
+            get: { .number(try Self.requireRegion($0).regionAnchorY) },
+            set: { [weak context] receiver, value in
+                guard let context else { return }
+                let region = try Self.requireRegion(receiver)
+                region.regionAnchorY = try Self.validateRegionPercentage(
+                    value,
+                    name: "regionAnchorY",
+                    in: context
+                )
+            }
+        )
+        vttRegionInterface.accessor(
+            "viewportAnchorX",
+            get: { .number(try Self.requireRegion($0).viewportAnchorX) },
+            set: { [weak context] receiver, value in
+                guard let context else { return }
+                let region = try Self.requireRegion(receiver)
+                region.viewportAnchorX = try Self.validateRegionPercentage(
+                    value,
+                    name: "viewportAnchorX",
+                    in: context
+                )
+            }
+        )
+        vttRegionInterface.accessor(
+            "viewportAnchorY",
+            get: { .number(try Self.requireRegion($0).viewportAnchorY) },
+            set: { [weak context] receiver, value in
+                guard let context else { return }
+                let region = try Self.requireRegion(receiver)
+                region.viewportAnchorY = try Self.validateRegionPercentage(
+                    value,
+                    name: "viewportAnchorY",
+                    in: context
+                )
+            }
+        )
+        vttRegionInterface.accessor(
+            "scroll",
+            get: { .string(try Self.requireRegion($0).scroll.rawValue) },
+            set: { [weak context] receiver, value in
+                guard let context else { return }
+                let region = try Self.requireRegion(receiver)
+                guard let scroll = VTTRegionScroll(rawValue: try context.string(value)) else { return }
+                region.scroll = scroll
+            }
+        )
+        self.vttRegionPrototype = vttRegionInterface.prototype
 
         let cueListPrototype = context.installHostInterface("TextTrackCueList") { interface in
             interface.getter("length") {
@@ -953,14 +1236,18 @@ final class ScriptTextTracks {
             case .loaded(let sourceText):
                 state.loadTask = nil
                 state.readyState = 2
-                let parsed = WebVTTParser.parse(sourceText)
+                let parsed = WebVTTParser.parseDocument(sourceText)
                 for oldCue in state.trackState.cues {
                     retainedCueObjects.removeValue(forKey: ObjectIdentifier(oldCue))
                 }
                 state.trackState.cues.removeAll()
                 state.trackState.activeCueStates.removeAll()
-                for item in parsed {
-                    let cue = makeVTTCueObject(item, in: bridge)
+                let regionObjects = parsed.regions.map { makeVTTRegionObject($0, in: bridge) }
+                for item in parsed.cues {
+                    let regionObject = item.regionIndex.flatMap {
+                        regionObjects.indices.contains($0) ? regionObjects[$0] : nil
+                    }
+                    let cue = makeVTTCueObject(item, regionObject: regionObject, in: bridge)
                     state.trackState.insertCue(cue)
                 }
                 if state.trackState.mode != "disabled" {
@@ -1110,7 +1397,20 @@ final class ScriptTextTracks {
         return object
     }
 
-    private func makeVTTCueObject(_ parsed: ParsedVTTCue, in bridge: ScriptBridge) -> ScriptTextTrackCue {
+    private func makeVTTRegionObject(_ parsed: ParsedVTTRegion, in bridge: ScriptBridge) -> JSObject? {
+        guard let prototype = vttRegionPrototype else { return nil }
+        let region = ScriptVTTRegion(parsed: parsed)
+        let object = bridge.context.makeHostObject(prototype: prototype)
+        object.hostState = region
+        region.object = object
+        return object
+    }
+
+    private func makeVTTCueObject(
+        _ parsed: ParsedVTTCue,
+        regionObject: JSObject?,
+        in bridge: ScriptBridge
+    ) -> ScriptTextTrackCue {
         let cue = ScriptTextTrackCue(
             startTime: parsed.startTime,
             endTime: parsed.endTime,
@@ -1118,6 +1418,7 @@ final class ScriptTextTracks {
             events: bridge.events
         )
         cue.id = parsed.id
+        cue.regionObject = regionObject
         cue.vertical = parsed.vertical
         cue.snapToLines = parsed.snapToLines
         cue.line = parsed.line
@@ -1194,6 +1495,28 @@ final class ScriptTextTracks {
             try bridge.events.dispatch(DOMEvent(type: "cuechange"), on: trackObj)
         }
         return true
+    }
+
+    private static func validateRegionPercentage(
+        _ value: JSValue,
+        name: String,
+        in context: JSContext
+    ) throws -> Double {
+        let number = try context.number(value)
+        guard number.isFinite else {
+            throw JSError.type("VTTRegion \(name) must be finite")
+        }
+        guard (0...100).contains(number) else {
+            throw JSHostException("IndexSizeError", "VTTRegion \(name) must be between 0 and 100")
+        }
+        return number
+    }
+
+    private static func requireRegion(_ value: JSValue) throws -> ScriptVTTRegion {
+        guard case .object(let object) = value,
+            let state = object.hostState as? ScriptVTTRegion
+        else { throw JSError.type("Expected a VTTRegion") }
+        return state
     }
 
     private static func requireCue(_ value: JSValue) throws -> ScriptTextTrackCue {

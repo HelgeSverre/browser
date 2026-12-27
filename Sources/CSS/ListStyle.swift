@@ -6,12 +6,15 @@ package enum ListStyleType: Equatable {
     case none
     case string(String)
     case counter(String)
+    case symbols(CSSSymbolsFunction)
 
     package init(_ value: String) {
         if value.isEmpty {
             self = .counter("disc")
         } else if value.asciiLowercased == "none" {
             self = .none
+        } else if let symbols = CSSSymbolsFunction(rawValue: value) {
+            self = .symbols(symbols)
         } else if let string = cssStrings(in: value).first {
             self = .string(string)
         } else {
@@ -112,6 +115,9 @@ func normalizedListStyle(_ value: String, for name: String) -> String? {
         return normalizedBackgroundImage(value)
     default:
         if lower == "none" { return lower }
+        if let symbols = CSSSymbolsFunction(rawValue: value) {
+            return symbols.serialized
+        }
         if let first = value.first, first == "\"" || first == "'" {
             guard let string = quotedString(in: value, from: value.startIndex), string.end == value.endIndex
             else { return nil }

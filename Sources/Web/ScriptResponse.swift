@@ -369,8 +369,13 @@ final class ScriptResponse {
     ) -> JSValue {
         let object = context.makeHostObject(prototype: prototype)
         object.hostState =
-            response.isOpaque
-            ? State(emptyType: "opaque") : State(response, body: body, fetches: fetches)
+            if response.isOpaqueRedirect {
+                State(emptyType: "opaqueredirect")
+            } else if response.isOpaque {
+                State(emptyType: "opaque")
+            } else {
+                State(response, body: body, fetches: fetches)
+            }
         return .object(object)
     }
 

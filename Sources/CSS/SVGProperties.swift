@@ -1,18 +1,20 @@
 import DOM
 import Foundation
 
-/// SVG 2 §13. Fill, stroke and paint order are inherited, as is the `color-interpolation` of gradients.
+/// SVG 2 §13 and Filter Effects 1 §12. Fill, stroke, paint order, `color-interpolation`,
+/// and `color-interpolation-filters` are inherited presentation properties.
 let svgPaintProperties: Set<String> = [
     "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
     "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray",
     "stroke-dashoffset", "paint-order", "marker-start", "marker-mid", "marker-end",
-    "shape-rendering", "color-interpolation",
+    "shape-rendering", "color-interpolation", "color-interpolation-filters",
 ]
 private let svgPresentationProperties = svgPaintProperties.union([
     "color", "display", "visibility", "opacity",
     "font-family", "font-size", "font-style", "font-weight", "text-anchor",
     "letter-spacing", "word-spacing", "direction", "text-decoration",
     "dominant-baseline", "alignment-baseline", "baseline-shift",
+    "writing-mode", "text-orientation", "glyph-orientation-vertical",
     "stop-color", "stop-opacity", "vector-effect", "image-rendering",
 ])
 /// SVG 2 §8.13. Attributes of the same names on other elements are not presentation attributes.
@@ -59,7 +61,7 @@ package func svgPresentationValue(_ raw: String, for name: String) -> String? {
 
 extension CSSPropertyValue {
     private enum SVGGrammar {
-        case paint, marker, color, opacity, dashes, paintOrder, nonnegativeNumber
+        case paint, marker, color, opacity, dashes, paintOrder, nonnegativeNumber, glyphOrientationVertical
         case length(negative: Bool, keywords: Set<String>)
         case keywords(Set<String>)
     }
@@ -80,11 +82,18 @@ extension CSSPropertyValue {
             "baseline-shift": .length(negative: true, keywords: ["baseline", "sub", "super"]),
             "fill-rule": .keywords(["nonzero", "evenodd"]),
             "stroke-linecap": .keywords(["butt", "round", "square"]),
-            "stroke-linejoin": .keywords(["miter", "round", "bevel"]),
+            "stroke-linejoin": .keywords(["miter", "miter-clip", "round", "bevel", "arcs"]),
             "vector-effect": .keywords(["none", "non-scaling-stroke"]),
             "text-anchor": .keywords(["start", "middle", "end"]),
+            "writing-mode": .keywords([
+                "horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr",
+                "lr", "lr-tb", "rl", "rl-tb", "tb", "tb-rl",
+            ]),
+            "text-orientation": .keywords(["mixed", "upright", "sideways", "sideways-right"]),
+            "glyph-orientation-vertical": .glyphOrientationVertical,
             "shape-rendering": .keywords(["auto", "optimizespeed", "crispedges", "geometricprecision"]),
             "color-interpolation": .keywords(["auto", "srgb", "linearrgb"]),
+            "color-interpolation-filters": .keywords(["auto", "srgb", "linearrgb"]),
         ]
         for name in ["cx", "cy", "x", "y"] { result[name] = .length(negative: true, keywords: []) }
         let baselines: Set<String> = [
@@ -151,6 +160,13 @@ extension CSSPropertyValue {
                 order.allSatisfy(["fill", "stroke", "markers"].contains)
             else { return nil }
             return order.joined(separator: " ")
+        case .glyphOrientationVertical:
+            let keyword = input.asciiLowercased
+            if keyword == "auto" { return "auto" }
+            if let angle = cssAngle(keyword, allowingUnitless: true), angle.isFinite {
+                return keyword
+            }
+            return nil
         case .keywords(let keywords):
             let keyword = input.asciiLowercased
             return keywords.contains(keyword) ? keyword : nil

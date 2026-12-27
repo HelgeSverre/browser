@@ -1453,12 +1453,7 @@ extension ScriptIndexedDB {
                 let tx = handle.transaction
                 let meta = try handle.requireMetadata()
                 try tx.requireActive()
-                let range =
-                    arguments.isEmpty ? nil : try self.idbKeyRange(from: arguments[0], in: context)
-                let count =
-                    arguments.count >= 2 && !arguments[1].isUndefined
-                    ? Int(try Self.toEnforceRangeUnsignedLong(arguments[1], in: context))
-                    : nil
+                let parsed = try self.parseGetAllArguments(arguments, in: context)
                 let (req, reqObj) = self.makeQueryRequest(source: .object(storeObj), tx: tx, in: context)
                 let storeName = meta.name
                 tx.enqueue(request: req, requestObject: reqObj) { [weak self, weak tx, weak req] ctx in
@@ -1466,8 +1461,9 @@ extension ScriptIndexedDB {
                     do {
                         let records = try tx.workingSnapshot.getAll(
                             storeName: storeName,
-                            range: range,
-                            count: count
+                            range: parsed.range,
+                            count: parsed.count,
+                            direction: parsed.direction
                         )
                         let values = try records.map { try self.deserializeValue($0.value, in: ctx) }
                         tx.succeedRequest(req, with: try ctx.makeArray(values))
@@ -1484,12 +1480,7 @@ extension ScriptIndexedDB {
                 let tx = handle.transaction
                 let meta = try handle.requireMetadata()
                 try tx.requireActive()
-                let range =
-                    arguments.isEmpty ? nil : try self.idbKeyRange(from: arguments[0], in: context)
-                let count =
-                    arguments.count >= 2 && !arguments[1].isUndefined
-                    ? Int(try Self.toEnforceRangeUnsignedLong(arguments[1], in: context))
-                    : nil
+                let parsed = try self.parseGetAllArguments(arguments, in: context)
                 let (req, reqObj) = self.makeQueryRequest(source: .object(storeObj), tx: tx, in: context)
                 let storeName = meta.name
                 tx.enqueue(request: req, requestObject: reqObj) { [weak self, weak tx, weak req] ctx in
@@ -1497,11 +1488,51 @@ extension ScriptIndexedDB {
                     do {
                         let keys = try tx.workingSnapshot.getAllKeys(
                             storeName: storeName,
-                            range: range,
-                            count: count
+                            range: parsed.range,
+                            count: parsed.count,
+                            direction: parsed.direction
                         )
                         let values = try keys.map { try self.jsValue(from: $0, in: ctx) }
                         tx.succeedRequest(req, with: try ctx.makeArray(values))
+                    } catch {
+                        tx.failRequest(req, with: error, in: ctx)
+                    }
+                }
+                return .object(reqObj)
+            }
+
+            interface.method("getAllRecords", length: 0) { [weak self, weak context] receiver, arguments in
+                let (storeObj, handle) = try requireStore(receiver)
+                guard let self, let context else { throw JSError.host("Context closed") }
+                let tx = handle.transaction
+                let meta = try handle.requireMetadata()
+                try tx.requireActive()
+                let parsed = try self.parseGetAllRecordsOptions(arguments.first, in: context)
+                let (req, reqObj) = self.makeQueryRequest(source: .object(storeObj), tx: tx, in: context)
+                let storeName = meta.name
+                tx.enqueue(request: req, requestObject: reqObj) { [weak self, weak tx, weak req] ctx in
+                    guard let self, let tx, let req else { return }
+                    do {
+                        let records = try tx.workingSnapshot.getAllRecords(
+                            storeName: storeName,
+                            range: parsed.range,
+                            count: parsed.count,
+                            direction: parsed.direction
+                        )
+                        let items: [JSValue] = try records.map { record in
+                            let keyValue = try self.jsValue(from: record.key, in: ctx)
+                            let primaryKeyValue = try self.jsValue(from: record.key, in: ctx)
+                            let value = try self.deserializeValue(record.value, in: ctx)
+                            return .object(
+                                self.makeRecordObject(
+                                    key: keyValue,
+                                    primaryKey: primaryKeyValue,
+                                    value: value,
+                                    in: ctx
+                                )
+                            )
+                        }
+                        tx.succeedRequest(req, with: try ctx.makeArray(items))
                     } catch {
                         tx.failRequest(req, with: error, in: ctx)
                     }
@@ -1820,12 +1851,7 @@ extension ScriptIndexedDB {
                 let tx = handle.transaction
                 let meta = try handle.requireMetadata()
                 try tx.requireActive()
-                let range =
-                    arguments.isEmpty ? nil : try self.idbKeyRange(from: arguments[0], in: context)
-                let count =
-                    arguments.count >= 2 && !arguments[1].isUndefined
-                    ? Int(try Self.toEnforceRangeUnsignedLong(arguments[1], in: context))
-                    : nil
+                let parsed = try self.parseGetAllArguments(arguments, in: context)
                 let (req, reqObj) = self.makeQueryRequest(source: .object(indexObj), tx: tx, in: context)
                 let storeName = handle.objectStore.name
                 let indexName = meta.name
@@ -1835,8 +1861,9 @@ extension ScriptIndexedDB {
                         let clones = try tx.workingSnapshot.indexGetAll(
                             storeName: storeName,
                             indexName: indexName,
-                            range: range,
-                            count: count
+                            range: parsed.range,
+                            count: parsed.count,
+                            direction: parsed.direction
                         )
                         let values = try clones.map { try self.deserializeValue($0, in: ctx) }
                         tx.succeedRequest(req, with: try ctx.makeArray(values))
@@ -1853,12 +1880,7 @@ extension ScriptIndexedDB {
                 let tx = handle.transaction
                 let meta = try handle.requireMetadata()
                 try tx.requireActive()
-                let range =
-                    arguments.isEmpty ? nil : try self.idbKeyRange(from: arguments[0], in: context)
-                let count =
-                    arguments.count >= 2 && !arguments[1].isUndefined
-                    ? Int(try Self.toEnforceRangeUnsignedLong(arguments[1], in: context))
-                    : nil
+                let parsed = try self.parseGetAllArguments(arguments, in: context)
                 let (req, reqObj) = self.makeQueryRequest(source: .object(indexObj), tx: tx, in: context)
                 let storeName = handle.objectStore.name
                 let indexName = meta.name
@@ -1868,11 +1890,53 @@ extension ScriptIndexedDB {
                         let keys = try tx.workingSnapshot.indexGetAllKeys(
                             storeName: storeName,
                             indexName: indexName,
-                            range: range,
-                            count: count
+                            range: parsed.range,
+                            count: parsed.count,
+                            direction: parsed.direction
                         )
                         let values = try keys.map { try self.jsValue(from: $0, in: ctx) }
                         tx.succeedRequest(req, with: try ctx.makeArray(values))
+                    } catch {
+                        tx.failRequest(req, with: error, in: ctx)
+                    }
+                }
+                return .object(reqObj)
+            }
+
+            interface.method("getAllRecords", length: 0) { [weak self, weak context] receiver, arguments in
+                let (indexObj, handle) = try requireIndex(receiver)
+                guard let self, let context else { throw JSError.host("Context closed") }
+                let tx = handle.transaction
+                let meta = try handle.requireMetadata()
+                try tx.requireActive()
+                let parsed = try self.parseGetAllRecordsOptions(arguments.first, in: context)
+                let (req, reqObj) = self.makeQueryRequest(source: .object(indexObj), tx: tx, in: context)
+                let storeName = handle.objectStore.name
+                let indexName = meta.name
+                tx.enqueue(request: req, requestObject: reqObj) { [weak self, weak tx, weak req] ctx in
+                    guard let self, let tx, let req else { return }
+                    do {
+                        let records = try tx.workingSnapshot.indexGetAllRecords(
+                            storeName: storeName,
+                            indexName: indexName,
+                            range: parsed.range,
+                            count: parsed.count,
+                            direction: parsed.direction
+                        )
+                        let items: [JSValue] = try records.map { record in
+                            let keyValue = try self.jsValue(from: record.indexKey, in: ctx)
+                            let primaryKeyValue = try self.jsValue(from: record.primaryKey, in: ctx)
+                            let value = try self.deserializeValue(record.value, in: ctx)
+                            return .object(
+                                self.makeRecordObject(
+                                    key: keyValue,
+                                    primaryKey: primaryKeyValue,
+                                    value: value,
+                                    in: ctx
+                                )
+                            )
+                        }
+                        tx.succeedRequest(req, with: try ctx.makeArray(items))
                     } catch {
                         tx.failRequest(req, with: error, in: ctx)
                     }
@@ -2251,6 +2315,90 @@ extension ScriptIndexedDB {
             throw JSError.type("Invalid cursor direction '\(raw)'")
         }
         return dir
+    }
+
+    private struct ParsedGetAllOptions {
+        let range: IDBKeyRangeValue?
+        let count: Int?
+        let direction: IDBCursorDirection
+    }
+
+    private func isGetAllOptionsDictionary(_ value: JSValue, in context: JSContext) -> Bool {
+        guard case .object(let object) = value else { return false }
+        if object.hostState is KeyRangeBox { return false }
+        if isArray(value, in: context) { return false }
+        if isBufferSource(value, in: context) { return false }
+        if let dateGetTime,
+            context.withExceptionCapture({ take in
+                defer { _ = take() }
+                return (try? context.invokeCallback(dateGetTime, this: value, arguments: [])) != nil
+            })
+        {
+            return false
+        }
+        return true
+    }
+
+    private func parseGetAllOptionsDictionary(
+        _ objectValue: JSValue,
+        fallbackCount: Int? = nil,
+        in context: JSContext
+    ) throws -> ParsedGetAllOptions {
+        let rawCount = try context.property("count", of: objectValue)
+        let count: Int?
+        if !rawCount.isUndefined {
+            count = Int(try Self.toEnforceRangeUnsignedLong(rawCount, in: context))
+        } else {
+            count = fallbackCount
+        }
+        let rawDirection = try context.property("direction", of: objectValue)
+        let direction = try parseDirection(rawDirection, in: context)
+        let rawQuery = try context.property("query", of: objectValue)
+        let range = try idbKeyRange(from: rawQuery, in: context)
+        return ParsedGetAllOptions(range: range, count: count, direction: direction)
+    }
+
+    private func parseGetAllArguments(
+        _ arguments: [JSValue],
+        in context: JSContext
+    ) throws -> ParsedGetAllOptions {
+        let positionalCount: Int? =
+            arguments.count >= 2 && !arguments[1].isUndefined
+            ? Int(try Self.toEnforceRangeUnsignedLong(arguments[1], in: context))
+            : nil
+        guard let first = arguments.first else {
+            return ParsedGetAllOptions(range: nil, count: positionalCount, direction: .next)
+        }
+        switch first {
+        case .undefined, .null:
+            return ParsedGetAllOptions(range: nil, count: positionalCount, direction: .next)
+        case .object where isGetAllOptionsDictionary(first, in: context):
+            return try parseGetAllOptionsDictionary(
+                first,
+                fallbackCount: positionalCount,
+                in: context
+            )
+        default:
+            let range = try idbKeyRange(from: first, in: context)
+            return ParsedGetAllOptions(range: range, count: positionalCount, direction: .next)
+        }
+    }
+
+    private func parseGetAllRecordsOptions(
+        _ arg: JSValue?,
+        in context: JSContext
+    ) throws -> ParsedGetAllOptions {
+        guard let arg else {
+            return ParsedGetAllOptions(range: nil, count: nil, direction: .next)
+        }
+        switch arg {
+        case .undefined, .null:
+            return ParsedGetAllOptions(range: nil, count: nil, direction: .next)
+        case .object:
+            return try parseGetAllOptionsDictionary(arg, in: context)
+        default:
+            throw JSError.type("IDBGetAllOptions must be an object")
+        }
     }
 
     private func enqueueOpenCursor(

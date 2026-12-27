@@ -406,8 +406,14 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         view.hooks.onOpen = { [weak tab] url, inNewTab in
             tab?.openFolderEntry(url, inNewTab: inNewTab)
         }
-        view.hooks.onDownload = { [weak tab] urls in
-            tab?.downloadFolderEntries(urls)
+        view.hooks.onDownload = { [weak tab, weak view] urls in
+            tab?.downloadFolderSelection(urls, view: view)
+        }
+        view.hooks.onUploadFiles = { [weak tab, weak view] folderURL in
+            tab?.presentUploadPicker(for: folderURL, view: view)
+        }
+        view.hooks.onDropFiles = { [weak tab, weak view] folderURL, localURLs in
+            tab?.uploadFolderEntries(localURLs: localURLs, to: folderURL, view: view)
         }
         view.hooks.onNavigate = { [weak tab] url in
             tab?.open(url)

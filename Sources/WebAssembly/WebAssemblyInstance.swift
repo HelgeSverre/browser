@@ -41,7 +41,12 @@ public final class WebAssemblyInstance {
             limits.maximumMemoryPages >= 0, limits.maximumTableElements >= 0, (limits.fuel ?? 0) >= 0
         else { throw WebAssemblyLinkError.resourceLimit }
 
-        try execution.withBudget { try instantiate(imports: imports, budget: $0) }
+        let isOutermost = execution.isOutermost
+        do {
+            try execution.withBudget { try instantiate(imports: imports, budget: $0) }
+        } catch is WebAssemblyThrownException where isOutermost && !execution.propagatesExceptions {
+            throw WebAssemblyTrap.unhandledException
+        }
     }
 
     private func instantiate(
@@ -214,7 +219,7 @@ public final class WebAssemblyInstance {
                 var interpreter = WebAssemblyInterpreter(limits: limits, budget: budget)
                 return try interpreter.run(function, arguments: arguments)
             }
-        } catch is WebAssemblyThrownException where isOutermost {
+        } catch is WebAssemblyThrownException where isOutermost && !execution.propagatesExceptions {
             throw WebAssemblyTrap.unhandledException
         }
     }

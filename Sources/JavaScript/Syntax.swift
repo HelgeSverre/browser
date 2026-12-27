@@ -64,10 +64,10 @@ struct JSDeclarations {
 }
 
 final class JSFunctionNode {
-    /// A slice keeps the shared script scalars alive without retaining the token cache.
+    /// The functions of a script share its text.
     /// Dynamic functions parse the two wrapped strings independently.
     enum Source {
-        case script(ArraySlice<Unicode.Scalar>)
+        case script(JSSourceText, Range<Int>)
         case dynamic(head: String, block: String)
     }
 
@@ -75,7 +75,7 @@ final class JSFunctionNode {
 
     var sourceText: String? {
         switch source {
-        case .script(let scalars): return String(String.UnicodeScalarView(scalars))
+        case .script(let source, let range): return source.text(in: range)
         case .dynamic(let head, let block):
             let prefix = isAsync ? "async function" : "function"
             return "\(prefix)\(isGenerator ? "*" : "") \(name ?? "anonymous")\(head)\(block)"
@@ -141,8 +141,16 @@ final class JSFunctionNode {
     var reusableScope: JSScope?
     /// The names of the scope of a call that the syntax-tree evaluator runs.
     var scopeNames = JSRepeatedNames()
-    /// How the names of this function relate to the code around and inside it, once analyzed.
-    var names: JSFunctionNames?
+    /// How the names of this function relate to the code around and inside it, once analyzed. Of a
+    /// function without a tree only the names that it uses from outside are known.
+    var names: JSFunctionNames? {
+        get { analyzedNames ?? unparsed?.names }
+        set { analyzedNames = newValue }
+    }
+    private var analyzedNames: JSFunctionNames?
+    /// Where to find the function in the source while it has no tree. Its parameters, variables,
+    /// declarations and body are empty until the first call parses them.
+    var unparsed: JSUnparsedFunction?
     /// The bytecode of the function, once a call has compiled it.
     var compiled: JSBytecode? {
         didSet { compiledRaw = compiled.map { Unmanaged.passUnretained($0).toOpaque() } }
@@ -399,9 +407,10 @@ final class JSIdentifier {
     /// Where the object of that environment has the property.
     var objectPlace = JSRememberedSlot()
 
-    init(_ name: String) {
+    convenience init(_ name: String) { self.init(name, packed: name.packedASCII) }
+
+    init(_ name: String, packed: PackedASCII?) {
         self.name = name
-        let packed = name.packedASCII
         self.packed = packed
         self.longKey = packed == nil ? JSString(name) : nil
     }
@@ -454,19 +463,6 @@ enum JSUnaryOperator: String, Sendable {
     case minus = "-"
     case bitwiseNot = "~"
     case logicalNot = "!"
-
-    init?(_ text: String) {
-        switch text {
-        case "delete": self = .delete
-        case "void": self = .void
-        case "typeof": self = .typeof
-        case "+": self = .plus
-        case "-": self = .minus
-        case "~": self = .bitwiseNot
-        case "!": self = .logicalNot
-        default: return nil
-        }
-    }
 }
 
 enum JSBinaryOperator: String, Sendable {
@@ -495,10 +491,6 @@ enum JSBinaryOperator: String, Sendable {
     case logicalAnd = "&&"
     case logicalOr = "||"
     case nullishCoalescing = "??"
-
-    init?(_ text: String) {
-        self.init(rawValue: text)
-    }
 }
 
 enum JSAssignmentOperator: String, Sendable {
@@ -518,10 +510,6 @@ enum JSAssignmentOperator: String, Sendable {
     case logicalAndAssign = "&&="
     case logicalOrAssign = "||="
     case nullishCoalescingAssign = "??="
-
-    init?(_ text: String) {
-        self.init(rawValue: text)
-    }
 
     /// The arithmetic or bitwise operation a compound assignment applies.
     var binary: JSBinaryOperator? {

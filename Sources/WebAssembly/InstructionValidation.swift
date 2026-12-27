@@ -87,6 +87,7 @@ extension InstructionValidator {
         case 0xfb: return try gcInstruction()
         case 0xfc: return try extendedInstruction()
         case 0xfd: return try vectorInstruction()
+        case 0xfe: return try atomicInstruction()
         default: throw Failure.unsupportedInstruction(opcode: opcode, offset: reader.offset - 1)
         }
     }

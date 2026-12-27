@@ -214,13 +214,14 @@ struct FileMutationUITests {
             window.orderOut(nil)
         }
 
-        // 1. Inline rename (dark)
+        // 1. Inline rename (dark & light)
         let renameView = FileBrowserView(state: .loaded(url: root, listing: listing))
         renameView.attachMutationController(controller)
         renameView.frame = NSRect(x: 0, y: 0, width: 1120, height: 680)
         renameView.layoutSubtreeIfNeeded()
         renameView.beginInlineRename(forName: Data("notes.md".utf8))
         try render(renameView, scheme: .dark, name: "files-rename-dark.png")
+        try render(renameView, scheme: .light, name: "files-rename-light.png")
 
         // 2. Conflict sheet (dark)
         let conflictView = FileBrowserView(state: .loaded(url: root, listing: listing))
@@ -278,6 +279,177 @@ struct FileMutationUITests {
         moveSheet.setRowsForDisplay(moveRows)
         moveView.mountOverlay(moveSheet)
         try render(moveView, scheme: .light, name: "files-move-light.png")
+    }
+
+    @Test func inlineRenameCentersFieldVerticallyAndAlignsHorizontallyWithRowLabel() throws {
+        let root = try makeTempDir("rename-align")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("hello".utf8).write(to: root.appending(path: "notes.md"))
+        try Data("world".utf8).write(to: root.appending(path: "alpha.txt"))
+        let listing = try LocalFileListing.readDirectory(at: root)
+
+        let size = NSSize(width: 960, height: 480)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.orderOut(nil) }
+
+        let rootView = ThemeRoot(accent: .blue, frame: NSRect(origin: .zero, size: size))
+        let view = FileBrowserView(state: .loaded(url: root, listing: listing))
+        view.frame = rootView.bounds
+        rootView.addSubview(view)
+        window.contentView = rootView
+        rootView.adopt(Theme.resolve(scheme: .dark, accent: .blue))
+        rootView.layoutSubtreeIfNeeded()
+
+        // Capture the label X origin of a sibling row before editing.
+        let siblingRow = try #require(
+            (0..<view.model.visibleCount).first { view.model.record(at: $0).displayName == "alpha.txt" }
+        )
+        let siblingCell = try #require(
+            view.table.tableView.view(atColumn: 0, row: siblingRow, makeIfNecessary: true)
+        )
+        let siblingLabel = try #require(
+            siblingCell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "alpha.txt" }
+        )
+        let expectedTextX = siblingLabel.frame.minX
+
+        #expect(view.beginInlineRename(forName: Data("notes.md".utf8)))
+        let field = try #require(view.table.activeRenameField)
+        let box = try #require(field.superview)
+        let cell = try #require(box.superview)
+        rootView.layoutSubtreeIfNeeded()
+
+        #expect(field.accessibilityIdentifier() == "file-rename-field")
+        #expect(box.frame.height == 24)
+        #expect(abs(field.frame.midY - box.bounds.midY) <= 0.5)
+        let fieldOriginInCell = field.convert(NSPoint.zero, to: cell)
+        #expect(fieldOriginInCell.x == expectedTextX)
+        #expect(field.currentEditor()?.selectedRange == NSRange(location: 0, length: 5))
+
+        // Theme switch updates rename chrome and text color.
+        let lightTheme = Theme.resolve(scheme: .light, accent: .blue)
+        window.appearance = lightTheme.scheme.appearance
+        rootView.adopt(lightTheme)
+        view.refresh()
+        let lightStyle = FileBrowserStyle(lightTheme)
+        #expect(field.textColor == lightStyle.text.nsColor)
+        #expect(box.layer?.backgroundColor == lightStyle.field.cgColor)
+        #expect(box.layer?.borderColor == lightStyle.accent.cgColor)
+    }
+
+    @Test func breadcrumbLayoutCollapsesMiddleSegmentsWhenOverflowing() {
+        // Short path fits completely with no overflow button.
+        let short = BreadcrumbLayout.compute(
+            naturalWidths: [55, 60, 70],
+            overflowButtonWidth: 28,
+            maxWidth: 400
+        )
+        #expect(short.collapsedRange.isEmpty)
+        #expect(short.overflowX == nil)
+        #expect(short.visibleCrumbs.map(\.index) == [0, 1, 2])
+        let expectedShortTotal: CGFloat = 55 + 14 + 60 + 14 + 70
+        #expect(short.totalWidth == expectedShortTotal)
+
+        // Deep 7-segment path collapses middle segments while keeping root + full-width tail segments.
+        // Prefix `58 + 14 + 28 + 14 = 114`; segments `[6]=190`, `[5]=+42 (346)`, `[4]=+52 (398)`.
+        let deepWidths: [CGFloat] = [58, 60, 42, 70, 38, 28, 190]
+        let deep = BreadcrumbLayout.compute(
+            naturalWidths: deepWidths,
+            overflowButtonWidth: 28,
+            maxWidth: 390
+        )
+        #expect(deep.totalWidth <= 390)
+        #expect(deep.visibleCrumbs.first?.index == 0)
+        #expect(deep.visibleCrumbs.last?.index == 6)
+        #expect(deep.collapsedRange == 1..<5)
+        #expect(deep.visibleCrumbs.map(\.index) == [0, 5, 6])
+        #expect(deep.overflowX != nil)
+        #expect(deep.separatorXs.count == deep.visibleCrumbs.count)
+
+        let deepExpanded = BreadcrumbLayout.compute(
+            naturalWidths: deepWidths,
+            overflowButtonWidth: 28,
+            maxWidth: 400
+        )
+        #expect(deepExpanded.collapsedRange == 1..<4)
+        #expect(deepExpanded.visibleCrumbs.map(\.index) == [0, 4, 5, 6])
+
+        // Narrow budget still keeps root + overflow + truncated last within maxWidth.
+        let tight = BreadcrumbLayout.compute(
+            naturalWidths: deepWidths,
+            overflowButtonWidth: 28,
+            maxWidth: 220
+        )
+        #expect(tight.totalWidth <= 220)
+        #expect(tight.visibleCrumbs.map(\.index) == [0, 6])
+        #expect(tight.collapsedRange == 1..<6)
+        let lastPlacement = tight.visibleCrumbs.last!
+        #expect(lastPlacement.width < deepWidths[6])
+        #expect(lastPlacement.x + lastPlacement.width <= 220)
+    }
+
+    @Test func deepBreadcrumbsExposeCollapsedFoldersInOrderAndNavigateOnSelection() throws {
+        func findView(id: String, in root: NSView) -> NSView? {
+            if root.accessibilityIdentifier() == id { return root }
+            for child in root.subviews {
+                if let match = findView(id: id, in: child) { return match }
+            }
+            return nil
+        }
+
+        // Short path has no overflow button.
+        let shortURL = URL(fileURLWithPath: "/Users/demo/", isDirectory: true)
+        let shortView = FileBrowserView(state: .loaded(url: shortURL, listing: FileListing([])))
+        shortView.frame = NSRect(x: 0, y: 0, width: 900, height: 480)
+        shortView.layoutSubtreeIfNeeded()
+        let shortOverflow = try #require(findView(id: "file-crumb-overflow", in: shortView))
+        #expect(shortOverflow.isHidden)
+        #expect(shortView.collapsedBreadcrumbs.isEmpty)
+        #expect(shortView.breadcrumbOverflowMenuElements().isEmpty)
+
+        // Deep 7-segment path collapses middle segments into the `…` button without touching searchField.
+        let deepURL = URL(
+            fileURLWithPath: "/alpha/beta/gamma/delta/epsilon/output-folder/",
+            isDirectory: true
+        )
+        let deepView = FileBrowserView(state: .loaded(url: deepURL, listing: FileListing([])))
+        let crumbs = deepView.model.state.breadcrumbs()
+        #expect(crumbs.count == 7)
+        deepView.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        deepView.layoutSubtreeIfNeeded()
+
+        let overflow = try #require(findView(id: "file-crumb-overflow", in: deepView))
+        #expect(!overflow.isHidden)
+        #expect(overflow.accessibilityLabel() == "More parent folders")
+
+        let breadcrumbBar = try #require(findView(id: "file-breadcrumbs", in: deepView))
+        #expect(breadcrumbBar.frame.maxX <= deepView.searchField.frame.minX)
+
+        // Root and current folder stay visible.
+        let rootCrumb = try #require(findView(id: "file-crumb-0", in: deepView))
+        let lastCrumb = try #require(findView(id: "file-crumb-\(crumbs.count - 1)", in: deepView))
+        #expect(!rootCrumb.isHidden)
+        #expect(!lastCrumb.isHidden)
+
+        // Overflow menu lists every collapsed parent folder in order with folder icon and navigates on pick.
+        let expectedCollapsed = Array(crumbs[deepView.currentBreadcrumbLayout.collapsedRange])
+        #expect(!expectedCollapsed.isEmpty)
+        let menuItems = deepView.breadcrumbOverflowMenuElements().compactMap { el -> MenuItem? in
+            if case .item(let item) = el { return item }
+            return nil
+        }
+        #expect(menuItems.map(\.title) == expectedCollapsed.map(\.label))
+        #expect(menuItems.allSatisfy { $0.leading == .icon(.folder) })
+
+        var navigated: URL?
+        deepView.hooks.onNavigate = { navigated = $0 }
+        let pickIndex = menuItems.count - 1
+        menuItems[pickIndex].action?()
+        #expect(navigated == expectedCollapsed[pickIndex].url)
     }
 
     @Test func remoteURLsResolveWithoutFileURLAssumptionsAndRefusalsShowServerWords() async throws {

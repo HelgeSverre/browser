@@ -536,7 +536,8 @@ enum JSTime {
                     let start = words.word.lowerBound + 3
                     let sign = words.view[start]
                     guard words.word.count == 8, sign == 0x2B || sign == 0x2D,
-                        let value = words.number(start + 1..<start + 5)
+                        let value = words.number(start + 1..<start + 5),
+                        value / 100 < 24, value % 100 < 60
                     else { return nil }
                     zone = (sign == 0x2D ? -1 : 1) * (value / 100 * 60 + value % 100)
                 }
@@ -550,7 +551,7 @@ enum JSTime {
         }
         guard hour < 24, minute < 60, second < 60 else { return nil }
         let day = firstDay(year: year, month: month) + date - 1
-        let time = Double(day * 86_400_000 + ((hour * 60 + minute) * 60 + second) * 1000)
+        let time = Double(day) * 86_400_000 + Double(((hour * 60 + minute) * 60 + second) * 1000)
         if let zone { return timeClip(time - Double(zone * 60_000)) }
         return timeClip(utc(fromLocal: time))
     }

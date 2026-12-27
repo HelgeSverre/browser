@@ -14,6 +14,14 @@ final class FileBrowserView: KitView {
     private let breadcrumbBar = NSView()
     private var crumbButtons: [BreadcrumbButton] = []
     private var crumbSeparators: [IconView] = []
+    private let overflowCrumbButton = BreadcrumbButton(
+        title: "…",
+        icon: nil,
+        isCurrent: false,
+        accessibilityLabel: "More parent folders"
+    )
+    private(set) var collapsedBreadcrumbs: [(label: String, url: URL)] = []
+    private(set) var currentBreadcrumbLayout = BreadcrumbLayout.empty
     private var chipViews: [FolderChipView] = []
     let searchScopeControl = FileSearchScopeControl()
     let searchField = CompactField(.search, placeholder: "Search this folder", label: "Search this folder")
@@ -39,6 +47,7 @@ final class FileBrowserView: KitView {
     private(set) var activeOverlay: NSView?
     private(set) var mutationController: FileMutationController?
     private let noticeBar = FileMutationNoticeBar()
+    private let dropOverlay = FileDropOverlayView()
     private var noticeDismissTask: Task<Void, Never>?
     private var pendingRenameName: Data?
     private let watcher = LocalDirectoryWatcher()
@@ -61,10 +70,18 @@ final class FileBrowserView: KitView {
 
         layer?.addSublayer(headerBorder)
 
+        breadcrumbBar.wantsLayer = true
+        breadcrumbBar.layer?.masksToBounds = true
         breadcrumbBar.setAccessibilityElement(true)
         breadcrumbBar.setAccessibilityRole(.group)
         breadcrumbBar.setAccessibilityLabel("Folder path")
         breadcrumbBar.setAccessibilityIdentifier("file-breadcrumbs")
+        overflowCrumbButton.setAccessibilityIdentifier("file-crumb-overflow")
+        overflowCrumbButton.isHidden = true
+        overflowCrumbButton.onPress = { [weak self] in
+            self?.toggleBreadcrumbOverflowMenu()
+        }
+        breadcrumbBar.addSubview(overflowCrumbButton)
         addSubview(breadcrumbBar)
 
         searchScopeControl.isHidden = true
@@ -132,7 +149,7 @@ final class FileBrowserView: KitView {
             guard let self, let first = self.table.selectedRecords.first,
                 self.model.verdict(for: .rename, on: first.entry).isUsable
             else { return }
-            self.hooks.onRename?(self.model.state.url, first.entry)
+            self.hooks.onRename?(first.directoryURL, first.entry)
         }
         table.onTrashShortcut = { [weak self] in
             guard let self else { return }
@@ -141,11 +158,11 @@ final class FileBrowserView: KitView {
             if self.model.place?.offers.contains(.trash) == true {
                 guard selected.allSatisfy({ self.model.verdict(for: .trash, on: $0.entry).isUsable })
                 else { return }
-                self.hooks.onTrash?(self.model.state.url, selected.map(\.entry))
+                self.dispatchTrash(selected)
             } else if self.model.place?.offers.contains(.delete) == true {
                 guard selected.allSatisfy({ self.model.verdict(for: .delete, on: $0.entry).isUsable })
                 else { return }
-                self.hooks.onDelete?(self.model.state.url, selected.map(\.entry))
+                self.dispatchDelete(selected)
             }
         }
         table.onUndoShortcut = { [weak self] in
@@ -155,7 +172,7 @@ final class FileBrowserView: KitView {
             guard let self else { return }
             let selected = self.table.selectedRecords
             guard !selected.isEmpty else { return }
-            self.hooks.onCopyItems?(self.model.state.url, selected.map(\.entry))
+            self.dispatchCopyItems(selected)
         }
         table.onPasteShortcut = { [weak self] in
             guard let self else { return }
@@ -163,12 +180,20 @@ final class FileBrowserView: KitView {
         }
         table.onRenameCommit = { [weak self] record, newName in
             guard let self else { return }
-            self.hooks.onRenameCommit?(self.model.state.url, record.entry, newName)
+            self.hooks.onRenameCommit?(record.directoryURL, record.entry, newName)
         }
         table.onDropFiles = { [weak self] targetFolder, urls, isCopy in
             guard let self else { return }
+            self.setDropOverlayVisible(false)
             let destination = targetFolder ?? self.model.state.url
-            self.hooks.onDropInto?(destination, urls, isCopy)
+            if self.model.place?.isLocal == false, let onDropFiles = self.hooks.onDropFiles {
+                onDropFiles(destination, urls)
+            } else {
+                self.hooks.onDropInto?(destination, urls, isCopy)
+            }
+        }
+        table.onDragHoverChange = { [weak self] active, count, targetFolder in
+            self?.setDropOverlayVisible(active, itemCount: count, targetFolder: targetFolder)
         }
         addSubview(table)
 
@@ -179,6 +204,9 @@ final class FileBrowserView: KitView {
 
         detailsPanel.isHidden = true
         addSubview(detailsPanel)
+
+        dropOverlay.isHidden = true
+        addSubview(dropOverlay)
 
         noticeBar.isHidden = true
         noticeBar.onUndo = { [weak self] in
@@ -379,8 +407,13 @@ final class FileBrowserView: KitView {
     }
 
     @discardableResult
-    func beginInlineRename(forName name: Data? = nil) -> Bool {
-        table.beginInlineRename(forName: name)
+    func beginInlineRename(forURL url: URL) -> Bool {
+        table.beginInlineRename(forURL: url)
+    }
+
+    @discardableResult
+    func beginInlineRename(forName name: Data? = nil, in directoryURL: URL? = nil) -> Bool {
+        table.beginInlineRename(forName: name, in: directoryURL)
     }
 
     func undoLastChange() {
@@ -415,18 +448,20 @@ final class FileBrowserView: KitView {
         controller.onDidCreateOrRename = { [weak self] name, startRename in
             guard let self, startRename else { return }
             let nameData = Data(name.utf8)
-            if self.table.beginInlineRename(forName: nameData) {
+            if self.table.beginInlineRename(forName: nameData, in: self.model.state.url) {
                 self.pendingRenameName = nil
             } else {
                 self.pendingRenameName = nameData
             }
         }
         controller.onRefreshNeeded = { [weak self] url in
-            guard let self, self.model.state.url == url else { return }
-            self.handleLiveDirectoryChange()
+            self?.handleMutationRefresh(for: url)
         }
         controller.onRefusalSyncNeeded = { [weak self] url in
-            guard let self, self.model.state.url == url else { return }
+            guard let self,
+                FileMutationController.normalizedURLPath(self.model.state.url)
+                    == FileMutationController.normalizedURLPath(url)
+            else { return }
             self.syncRefusals(for: url)
         }
 
@@ -437,8 +472,8 @@ final class FileBrowserView: KitView {
             }
             _ = self
         }
-        hooks.onRename = { [weak self] _, entry in
-            self?.table.beginInlineRename(forName: entry.name)
+        hooks.onRename = { [weak self] folderURL, entry in
+            self?.table.beginInlineRename(forName: entry.name, in: folderURL)
         }
         hooks.onRenameCommit = { [weak controller] folderURL, entry, newName in
             guard let controller else { return }
@@ -649,20 +684,36 @@ final class FileBrowserView: KitView {
         controller: FileMutationController,
         isCopy: Bool
     ) {
-        let firstName = entries.count == 1 ? FileBrowserModel.decodeName(entries[0].name) : nil
-        let disablingSources = entries.compactMap { entry -> URL? in
-            guard entry.kind == .directory else { return nil }
-            return model.place?.entryURL(for: entry, in: folderURL)
+        presentDestinationSheet(
+            verb: verb,
+            items: entries.map { (entry: $0, directoryURL: folderURL) },
+            currentFolder: folderURL,
+            controller: controller,
+            isCopy: isCopy
+        )
+    }
+
+    func presentDestinationSheet(
+        verb: String,
+        items: [(entry: FileListing.Entry, directoryURL: URL)],
+        currentFolder: URL,
+        controller: FileMutationController,
+        isCopy: Bool
+    ) {
+        let firstName = items.count == 1 ? FileBrowserModel.decodeName(items[0].entry.name) : nil
+        let disablingSources = items.compactMap { item -> URL? in
+            guard item.entry.kind == .directory else { return nil }
+            return model.place?.entryURL(for: item.entry, in: item.directoryURL)
         }
         let sheet = FileMovePopoverView(
             verb: verb,
-            itemCount: entries.count,
+            itemCount: items.count,
             itemName: firstName,
-            currentFolder: folderURL,
+            currentFolder: currentFolder,
             disablingSources: disablingSources,
             loadRows: { query in
                 await controller.destinationRows(
-                    around: folderURL,
+                    around: currentFolder,
                     searchQuery: query,
                     disablingSources: disablingSources
                 )
@@ -676,9 +727,9 @@ final class FileBrowserView: KitView {
             guard let controller else { return }
             Task { @MainActor in
                 if isCopy {
-                    _ = await controller.copy(entries: entries, from: folderURL, to: destination)
+                    _ = await controller.copy(items: items, to: destination)
                 } else {
-                    _ = await controller.move(entries: entries, from: folderURL, to: destination)
+                    _ = await controller.move(items: items, to: destination)
                 }
             }
         }
@@ -731,6 +782,14 @@ final class FileBrowserView: KitView {
                 return true
             }
         }
+        if chars == "u" && mods == [.command] {
+            if model.place?.isLocal == false, model.verdict(for: .upload, on: nil).isUsable,
+                let onUpload = hooks.onUploadFiles
+            {
+                onUpload(model.state.url)
+                return true
+            }
+        }
         if chars == "v" && mods == [.command] {
             if let onPaste = hooks.onPaste, model.place?.isLocal == true {
                 onPaste(model.state.url)
@@ -740,19 +799,64 @@ final class FileBrowserView: KitView {
         return super.performKeyEquivalent(with: event)
     }
 
-    // MARK: - Empty-state Drop Destination
+    // MARK: - Drop Destination & Overlay
+
+    func setDropOverlayVisible(_ visible: Bool, itemCount: Int = 1, targetFolder: URL? = nil) {
+        guard visible, let place = model.place else {
+            dropOverlay.isHidden = true
+            return
+        }
+        let destination = targetFolder ?? model.state.url
+        let folderName = FileMutationController.folderLabel(for: destination, place: place)
+        let noun = itemCount == 1 ? "item" : "items"
+        let verb = place.isLocal ? "Copy" : "Upload"
+        let icon: Icon = place.isLocal ? .moveFolder : .upload
+        dropOverlay.configure(
+            icon: icon,
+            message: "\(verb) \(itemCount) \(noun) to \(folderName)",
+            style: FileBrowserStyle(interfaceTheme)
+        )
+        dropOverlay.isHidden = false
+        needsLayout = true
+    }
+
+    var isDropOverlayVisible: Bool { !dropOverlay.isHidden }
+    var dropOverlayMessage: String { dropOverlay.message }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        guard model.place != nil,
-            !FileMutationController.readFileURLs(from: sender.draggingPasteboard).isEmpty
-        else { return [] }
+        guard let place = model.place else { return [] }
+        let urls = FileMutationController.readFileURLs(from: sender.draggingPasteboard)
+        guard !urls.isEmpty else { return [] }
+        if !place.isLocal && !model.verdict(for: .upload, on: nil).isUsable {
+            return []
+        }
+        setDropOverlayVisible(true, itemCount: urls.count, targetFolder: model.state.url)
+        if !place.isLocal { return .copy }
         return NSEvent.modifierFlags.contains(.option) ? .copy : .move
     }
 
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        setDropOverlayVisible(false)
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        setDropOverlayVisible(false)
+    }
+
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        guard model.place != nil else { return false }
+        defer { setDropOverlayVisible(false) }
+        guard let place = model.place else { return false }
         let urls = FileMutationController.readFileURLs(from: sender.draggingPasteboard)
         guard !urls.isEmpty else { return false }
+        if !place.isLocal {
+            guard model.verdict(for: .upload, on: nil).isUsable else { return false }
+            if let onDropFiles = hooks.onDropFiles {
+                onDropFiles(model.state.url, urls)
+            } else {
+                hooks.onDropInto?(model.state.url, urls, true)
+            }
+            return true
+        }
         let isCopy =
             NSEvent.modifierFlags.contains(.option)
             || (!NSEvent.modifierFlags.contains(.command)
@@ -791,7 +895,7 @@ final class FileBrowserView: KitView {
         syncBody()
         table.update(model: model, preservingSelection: preservingSelection)
         if let pending = pendingRenameName {
-            if table.beginInlineRename(forName: pending) {
+            if table.beginInlineRename(forName: pending, in: model.state.url) {
                 pendingRenameName = nil
             }
         }
@@ -813,13 +917,74 @@ final class FileBrowserView: KitView {
         watcher.watch(url: url)
     }
 
-    private func handleLiveDirectoryChange() {
-        guard !model.isRecursiveSearchActive else { return }
+    private static func isSameOrDescendant(_ url: URL, of root: URL) -> Bool {
+        let candidate = FileMutationController.normalizedURLPath(url)
+        let base = FileMutationController.normalizedURLPath(root)
+        if candidate == base { return true }
+        let prefix = base.hasSuffix("/") ? base : base + "/"
+        return candidate.hasPrefix(prefix)
+    }
+
+    private func handleMutationRefresh(for url: URL) {
+        if model.isRecursiveSearchActive {
+            guard Self.isSameOrDescendant(url, of: model.state.url) else { return }
+            refreshRootListingInBackground()
+            refreshActiveRecursiveSearch()
+            return
+        }
+        guard
+            FileMutationController.normalizedURLPath(model.state.url)
+                == FileMutationController.normalizedURLPath(url)
+        else { return }
+        handleLiveDirectoryChange()
+    }
+
+    private func refreshRootListingInBackground() {
         guard case .loaded(let url, _) = model.state, let liveRefresh = hooks.onLiveRefresh else { return }
         liveRefreshTask?.cancel()
         liveRefreshTask = Task { @MainActor [weak self] in
             guard let listing = await liveRefresh(url), !Task.isCancelled, let self else { return }
-            guard self.model.state.url == url, !self.model.isRecursiveSearchActive else { return }
+            guard
+                FileMutationController.normalizedURLPath(self.model.state.url)
+                    == FileMutationController.normalizedURLPath(url)
+            else { return }
+            self.applyState(.loaded(url: url, listing: listing), preservingSelection: true)
+        }
+    }
+
+    private func refreshActiveRecursiveSearch() {
+        guard model.isRecursiveSearchActive else { return }
+        let query = model.searchState.query
+        guard !query.isEmpty, let start = hooks.onStartRecursiveSearch else { return }
+        let rootURL = model.state.url
+        model.beginRecursiveSearch(query: query)
+        syncBody()
+        table.update(model: model, preservingSelection: false)
+        syncDetailsPanel()
+        rebuildFooterActions()
+        updateFooterTexts()
+        needsLayout = true
+
+        let stream = start(rootURL, query)
+        searchController.start(stream: stream) { [weak self] event in
+            self?.handleSearchEvent(event)
+        }
+    }
+
+    private func handleLiveDirectoryChange() {
+        if model.isRecursiveSearchActive {
+            refreshRootListingInBackground()
+            return
+        }
+        guard case .loaded(let url, _) = model.state, let liveRefresh = hooks.onLiveRefresh else { return }
+        liveRefreshTask?.cancel()
+        liveRefreshTask = Task { @MainActor [weak self] in
+            guard let listing = await liveRefresh(url), !Task.isCancelled, let self else { return }
+            guard
+                FileMutationController.normalizedURLPath(self.model.state.url)
+                    == FileMutationController.normalizedURLPath(url),
+                !self.model.isRecursiveSearchActive
+            else { return }
             self.applyState(.loaded(url: url, listing: listing), preservingSelection: true)
         }
     }
@@ -827,16 +992,24 @@ final class FileBrowserView: KitView {
     // MARK: - Header Construction
 
     private func rebuildBreadcrumbs() {
+        if let activeMenu, activeMenu.automationIdentifier == "file-crumb-overflow-popup" {
+            activeMenu.dismiss()
+            self.activeMenu = nil
+            overflowCrumbButton.isMenuOpen = false
+        }
         for view in crumbButtons { view.removeFromSuperview() }
         for view in crumbSeparators { view.removeFromSuperview() }
         crumbButtons.removeAll()
         crumbSeparators.removeAll()
+        collapsedBreadcrumbs.removeAll()
 
+        let style = FileBrowserStyle(interfaceTheme)
         let crumbs = model.state.breadcrumbs()
         let rootIcon: Icon = model.state.isLocal ? .mac : .server
         for (index, crumb) in crumbs.enumerated() {
             if index > 0 {
                 let sep = IconView(.chevronRight, side: 12)
+                sep.ink = style.text3
                 breadcrumbBar.addSubview(sep)
                 crumbSeparators.append(sep)
             }
@@ -846,6 +1019,7 @@ final class FileBrowserView: KitView {
                 icon: index == 0 ? rootIcon : nil,
                 isCurrent: isLast
             )
+            button.apply(style)
             button.setAccessibilityIdentifier("file-crumb-\(index)")
             button.onPress = { [weak self] in
                 guard !isLast else { return }
@@ -853,6 +1027,24 @@ final class FileBrowserView: KitView {
             }
             breadcrumbBar.addSubview(button)
             crumbButtons.append(button)
+        }
+        overflowCrumbButton.apply(style)
+    }
+
+    /// Builds menu elements for the breadcrumb `…` overflow popover (testable directly).
+    func breadcrumbOverflowMenuElements() -> [MenuElement] {
+        collapsedBreadcrumbs.enumerated().map { offset, crumb in
+            .item(
+                MenuItem(
+                    id: offset,
+                    title: crumb.label,
+                    leading: .icon(.folder),
+                    identifier: "file-crumb-overflow.\(offset)",
+                    action: { [weak self] in
+                        self?.hooks.onNavigate?(crumb.url)
+                    }
+                )
+            )
         }
     }
 
@@ -1054,6 +1246,118 @@ final class FileBrowserView: KitView {
         needsLayout = true
     }
 
+    private func recordsGroupedByDirectory(_ selected: [FileEntryRecord]) -> [(URL, [FileListing.Entry])] {
+        var order: [String] = []
+        var byKey: [String: (URL, [FileListing.Entry])] = [:]
+        for record in selected {
+            let key = FileMutationController.normalizedURLPath(record.directoryURL)
+            if var existing = byKey[key] {
+                existing.1.append(record.entry)
+                byKey[key] = existing
+            } else {
+                order.append(key)
+                byKey[key] = (record.directoryURL, [record.entry])
+            }
+        }
+        return order.compactMap { byKey[$0] }
+    }
+
+    private func dispatchMove(_ selected: [FileEntryRecord]) {
+        guard !selected.isEmpty, hooks.onMove != nil else { return }
+        let groups = recordsGroupedByDirectory(selected)
+        if groups.count == 1 {
+            hooks.onMove?(groups[0].0, groups[0].1)
+        } else if let controller = mutationController {
+            let items = selected.map { (entry: $0.entry, directoryURL: $0.directoryURL) }
+            presentDestinationSheet(
+                verb: "Move",
+                items: items,
+                currentFolder: model.state.url,
+                controller: controller,
+                isCopy: false
+            )
+        } else {
+            for (dir, entries) in groups { hooks.onMove?(dir, entries) }
+        }
+    }
+
+    private func dispatchCopyTo(_ selected: [FileEntryRecord]) {
+        guard !selected.isEmpty, hooks.onCopyTo != nil else { return }
+        let groups = recordsGroupedByDirectory(selected)
+        if groups.count == 1 {
+            hooks.onCopyTo?(groups[0].0, groups[0].1)
+        } else if let controller = mutationController {
+            let items = selected.map { (entry: $0.entry, directoryURL: $0.directoryURL) }
+            presentDestinationSheet(
+                verb: "Copy",
+                items: items,
+                currentFolder: model.state.url,
+                controller: controller,
+                isCopy: true
+            )
+        } else {
+            for (dir, entries) in groups { hooks.onCopyTo?(dir, entries) }
+        }
+    }
+
+    private func dispatchDuplicate(_ selected: [FileEntryRecord]) {
+        guard !selected.isEmpty, hooks.onDuplicate != nil else { return }
+        let groups = recordsGroupedByDirectory(selected)
+        if groups.count == 1 {
+            hooks.onDuplicate?(groups[0].0, groups[0].1)
+        } else if let controller = mutationController {
+            let items = selected.map { (entry: $0.entry, directoryURL: $0.directoryURL) }
+            Task { @MainActor in
+                _ = await controller.duplicate(items: items)
+            }
+        } else {
+            for (dir, entries) in groups { hooks.onDuplicate?(dir, entries) }
+        }
+    }
+
+    private func dispatchCopyItems(_ selected: [FileEntryRecord]) {
+        guard !selected.isEmpty, hooks.onCopyItems != nil else { return }
+        let groups = recordsGroupedByDirectory(selected)
+        if groups.count == 1 {
+            hooks.onCopyItems?(groups[0].0, groups[0].1)
+        } else if mutationController != nil, let place = model.place {
+            let urls = selected.compactMap { place.entryURL(for: $0.entry, in: $0.directoryURL) }
+            FileMutationController.writeFileURLs(urls, to: .general)
+        } else {
+            for (dir, entries) in groups { hooks.onCopyItems?(dir, entries) }
+        }
+    }
+
+    private func dispatchTrash(_ selected: [FileEntryRecord]) {
+        guard !selected.isEmpty, hooks.onTrash != nil else { return }
+        let groups = recordsGroupedByDirectory(selected)
+        if groups.count == 1 {
+            hooks.onTrash?(groups[0].0, groups[0].1)
+        } else if let controller = mutationController {
+            let items = selected.map { (entry: $0.entry, directoryURL: $0.directoryURL) }
+            Task { @MainActor in
+                _ = await controller.trashOrDelete(items: items)
+            }
+        } else {
+            for (dir, entries) in groups { hooks.onTrash?(dir, entries) }
+        }
+    }
+
+    private func dispatchDelete(_ selected: [FileEntryRecord]) {
+        guard !selected.isEmpty, hooks.onDelete != nil else { return }
+        let groups = recordsGroupedByDirectory(selected)
+        if groups.count == 1 {
+            hooks.onDelete?(groups[0].0, groups[0].1)
+        } else if let controller = mutationController {
+            let items = selected.map { (entry: $0.entry, directoryURL: $0.directoryURL) }
+            Task { @MainActor in
+                _ = await controller.trashOrDelete(items: items)
+            }
+        } else {
+            for (dir, entries) in groups { hooks.onDelete?(dir, entries) }
+        }
+    }
+
     private func performBarAction(_ id: FileBarActionID) {
         let selected = table.selectedRecords
         switch id {
@@ -1064,11 +1368,11 @@ final class FileBrowserView: KitView {
         case .rename:
             if let first = selected.first { hooks.onRename?(first.directoryURL, first.entry) }
         case .move:
-            if let first = selected.first { hooks.onMove?(first.directoryURL, selected.map(\.entry)) }
+            dispatchMove(selected)
         case .trash:
-            if let first = selected.first { hooks.onTrash?(first.directoryURL, selected.map(\.entry)) }
+            dispatchTrash(selected)
         case .delete:
-            if let first = selected.first { hooks.onDelete?(first.directoryURL, selected.map(\.entry)) }
+            dispatchDelete(selected)
         case .details:
             toggleDetails()
         case .stopSearch:
@@ -1098,10 +1402,7 @@ final class FileBrowserView: KitView {
 
     private func downloadSelected() {
         guard let place = model.place, place.offers.contains(.download) else { return }
-        let urls = table.selectedRecords.compactMap { record -> URL? in
-            guard record.entry.kind != .directory else { return nil }
-            return record.url
-        }
+        let urls = table.selectedRecords.map(\.url)
         guard !urls.isEmpty else { return }
         hooks.onDownload?(urls)
     }
@@ -1275,7 +1576,6 @@ final class FileBrowserView: KitView {
     func itemMenuElements(for selected: [FileEntryRecord]) -> [MenuElement] {
         guard let place = model.place, !selected.isEmpty else { return [] }
         let single = selected.count == 1 ? selected[0] : nil
-        let targetDir = single?.directoryURL ?? selected[0].directoryURL
         let urls = selected.map(\.url)
         var elements: [MenuElement] = []
         var nextID = 0
@@ -1349,7 +1649,7 @@ final class FileBrowserView: KitView {
         }
 
         // Download (only when place offers .download)
-        if place.offers.contains(.download), selected.contains(where: { $0.entry.kind != .directory }) {
+        if place.offers.contains(.download) {
             let dlVerdict = single.map { model.verdict(for: .download, on: $0.entry) } ?? .allowed
             if dlVerdict.isShownInMenu {
                 let canDownload = dlVerdict.isUsable
@@ -1413,29 +1713,33 @@ final class FileBrowserView: KitView {
                     id: "move"
                 )
             )
-        } else if moveVerdict.isUsable, let onMove = hooks.onMove {
+        } else if moveVerdict.isUsable, hooks.onMove != nil {
             mutationItems.append(
-                makeItem("Move to…", id: "move") { onMove(targetDir, selected.map(\.entry)) }
+                makeItem("Move to…", id: "move") { [weak self] in
+                    self?.dispatchMove(selected)
+                }
             )
         }
-        if place.isLocal, let onCopyTo = hooks.onCopyTo {
+        if place.isLocal, hooks.onCopyTo != nil {
             mutationItems.append(
-                makeItem("Copy to…", id: "copy-to") {
-                    onCopyTo(self.model.state.url, selected.map(\.entry))
+                makeItem("Copy to…", id: "copy-to") { [weak self] in
+                    self?.dispatchCopyTo(selected)
                 }
             )
         }
         let dupVerdict =
             single.map { model.verdict(for: .duplicate, on: $0.entry) } ?? model.verdict(for: .duplicate)
-        if dupVerdict.isUsable, let onDup = hooks.onDuplicate {
+        if dupVerdict.isUsable, hooks.onDuplicate != nil {
             mutationItems.append(
-                makeItem("Duplicate", id: "duplicate") { onDup(targetDir, selected.map(\.entry)) }
+                makeItem("Duplicate", id: "duplicate") { [weak self] in
+                    self?.dispatchDuplicate(selected)
+                }
             )
         }
-        if place.isLocal, let onCopyItems = hooks.onCopyItems {
+        if place.isLocal, hooks.onCopyItems != nil {
             mutationItems.append(
-                makeItem("Copy", shortcut: "⌘C", id: "copy") {
-                    onCopyItems(self.model.state.url, selected.map(\.entry))
+                makeItem("Copy", shortcut: "⌘C", id: "copy") { [weak self] in
+                    self?.dispatchCopyItems(selected)
                 }
             )
         }
@@ -1451,10 +1755,10 @@ final class FileBrowserView: KitView {
                         id: "trash"
                     )
                 )
-            } else if trashVerdict.isUsable, let onTrash = hooks.onTrash {
+            } else if trashVerdict.isUsable, hooks.onTrash != nil {
                 mutationItems.append(
-                    makeItem("Move to Trash", shortcut: "⌘⌫", id: "trash") {
-                        onTrash(targetDir, selected.map(\.entry))
+                    makeItem("Move to Trash", shortcut: "⌘⌫", id: "trash") { [weak self] in
+                        self?.dispatchTrash(selected)
                     }
                 )
             }
@@ -1470,10 +1774,10 @@ final class FileBrowserView: KitView {
                         id: "delete"
                     )
                 )
-            } else if delVerdict.isUsable, let onDelete = hooks.onDelete {
+            } else if delVerdict.isUsable, hooks.onDelete != nil {
                 mutationItems.append(
-                    makeItem("Delete…", shortcut: "⌘⌫", id: "delete") {
-                        onDelete(targetDir, selected.map(\.entry))
+                    makeItem("Delete…", shortcut: "⌘⌫", id: "delete") { [weak self] in
+                        self?.dispatchDelete(selected)
                     }
                 )
             }
@@ -1511,7 +1815,7 @@ final class FileBrowserView: KitView {
             } else if permVerdict.isUsable, let onPerm = hooks.onChangePermissions {
                 elements.append(
                     makeItem("Permissions…", id: "permissions") {
-                        onPerm(self.model.state.url, single.entry)
+                        onPerm(single.directoryURL, single.entry)
                     }
                 )
             }
@@ -1559,6 +1863,30 @@ final class FileBrowserView: KitView {
             )
         }
         return items
+    }
+
+    private func toggleBreadcrumbOverflowMenu() {
+        if let activeMenu, activeMenu.isShown,
+            activeMenu.automationIdentifier == "file-crumb-overflow-popup"
+        {
+            activeMenu.dismiss()
+            self.activeMenu = nil
+            overflowCrumbButton.isMenuOpen = false
+            return
+        }
+        let elements = breadcrumbOverflowMenuElements()
+        guard !elements.isEmpty else { return }
+        activeMenu?.dismiss()
+        let popup = PopupMenu(elements, label: "More parent folders")
+        popup.automationIdentifier = "file-crumb-overflow-popup"
+        popup.onDismiss = { [weak self, weak popup] in
+            guard let self, self.activeMenu === popup else { return }
+            self.activeMenu = nil
+            self.overflowCrumbButton.isMenuOpen = false
+        }
+        activeMenu = popup
+        overflowCrumbButton.isMenuOpen = true
+        popup.show(relativeTo: overflowCrumbButton, edge: .below, alignment: .start)
     }
 
     private func toggleFolderMenu() {
@@ -1688,6 +2016,7 @@ final class FileBrowserView: KitView {
 
         table.frame = CGRect(x: 0, y: bodyTop, width: mainW, height: bodyHeight)
         stateView.frame = CGRect(x: 0, y: bodyTop, width: mainW, height: bodyHeight)
+        dropOverlay.frame = CGRect(x: 0, y: bodyTop, width: mainW, height: bodyHeight)
         if !detailsPanel.isHidden {
             detailsPanel.frame = CGRect(x: mainW, y: bodyTop, width: detailsW, height: bodyHeight)
         }
@@ -1742,48 +2071,60 @@ final class FileBrowserView: KitView {
 
     private func layoutBreadcrumbs(maxWidth: CGFloat) {
         let h = FileBrowserStyle.crumbHeight
-        var x: CGFloat = 0
-        var sepIndex = 0
-        for (index, button) in crumbButtons.enumerated() {
-            if index > 0, sepIndex < crumbSeparators.count {
-                let sep = crumbSeparators[sepIndex]
-                sep.frame = CGRect(x: x + 1, y: ((h - 12) / 2).rounded(), width: 12, height: 12)
-                x += 14
-                sepIndex += 1
-            }
-            let natural = button.intrinsicContentSize.width
-            button.frame = CGRect(x: x, y: 0, width: natural, height: h)
-            x += natural
+        let crumbs = model.state.breadcrumbs()
+        let widths = crumbButtons.map { $0.intrinsicContentSize.width }
+        let overflowW = overflowCrumbButton.intrinsicContentSize.width
+        let result = BreadcrumbLayout.compute(
+            naturalWidths: widths,
+            overflowButtonWidth: overflowW,
+            maxWidth: maxWidth
+        )
+        currentBreadcrumbLayout = result
+
+        for button in crumbButtons {
+            button.isHidden = true
         }
-        // If breadcrumbs overflow maxWidth, scale down non-last crumbs gracefully so the current folder stays visible.
-        if x > maxWidth, crumbButtons.count > 1 {
-            let overflow = x - maxWidth
-            let shrinkable = crumbButtons.dropLast()
-            let perItem = (overflow / CGFloat(shrinkable.count)).rounded(.up)
-            var rx: CGFloat = 0
-            var sIdx = 0
-            for (index, button) in crumbButtons.enumerated() {
-                if index > 0, sIdx < crumbSeparators.count {
-                    crumbSeparators[sIdx].frame = CGRect(
-                        x: rx + 1,
-                        y: ((h - 12) / 2).rounded(),
-                        width: 12,
-                        height: 12
-                    )
-                    rx += 14
-                    sIdx += 1
-                }
-                let natural = button.intrinsicContentSize.width
-                let w = index == crumbButtons.count - 1 ? natural : max(44, natural - perItem)
-                button.frame = CGRect(x: rx, y: 0, width: w, height: h)
-                rx += w
-            }
-            x = min(rx, maxWidth)
+        for placement in result.visibleCrumbs {
+            guard placement.index >= 0, placement.index < crumbButtons.count else { continue }
+            let button = crumbButtons[placement.index]
+            button.isHidden = false
+            button.frame = CGRect(x: placement.x, y: 0, width: placement.width, height: h)
         }
+
+        if result.collapsedRange.isEmpty {
+            overflowCrumbButton.isHidden = true
+            collapsedBreadcrumbs = []
+        } else {
+            let safeLower = max(0, min(result.collapsedRange.lowerBound, crumbs.count))
+            let safeUpper = max(safeLower, min(result.collapsedRange.upperBound, crumbs.count))
+            collapsedBreadcrumbs = Array(crumbs[safeLower..<safeUpper])
+            overflowCrumbButton.isHidden = false
+            overflowCrumbButton.frame = CGRect(
+                x: result.overflowX ?? 0,
+                y: 0,
+                width: result.overflowWidth ?? overflowW,
+                height: h
+            )
+        }
+
+        for (index, sep) in crumbSeparators.enumerated() {
+            if index < result.separatorXs.count {
+                sep.isHidden = false
+                sep.frame = CGRect(
+                    x: result.separatorXs[index] + 1,
+                    y: ((h - 12) / 2).rounded(),
+                    width: 12,
+                    height: 12
+                )
+            } else {
+                sep.isHidden = true
+            }
+        }
+
         breadcrumbBar.frame = CGRect(
             x: 14,
             y: ((FileBrowserStyle.headerHeight - h) / 2).rounded(),
-            width: min(x, maxWidth),
+            width: min(result.totalWidth, max(0, maxWidth)),
             height: h
         )
     }
@@ -1795,6 +2136,7 @@ final class FileBrowserView: KitView {
         footerDivider.backgroundColor = style.border.cgColor
 
         for button in crumbButtons { button.apply(style) }
+        overflowCrumbButton.apply(style)
         for sep in crumbSeparators { sep.ink = style.text3 }
         for chip in chipViews { chip.apply(style) }
         searchScopeControl.apply(style)
@@ -1803,8 +2145,98 @@ final class FileBrowserView: KitView {
         stateView.apply(style)
         detailsPanel.refresh()
         noticeBar.refreshStyle(style)
+        dropOverlay.apply(style)
         for button in actionButtons { button.apply(style) }
         updateFooterTexts()
+    }
+}
+
+@MainActor
+private final class FileDropOverlayView: NSView {
+    private let borderLayer = CALayer()
+    private let pill = NSView()
+    private let iconView = IconView(.upload, side: 16)
+    private let label = NSTextField(labelWithString: "")
+
+    private(set) var message = ""
+
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityIdentifier("file-drop-overlay")
+
+        borderLayer.borderWidth = 2
+        borderLayer.cornerRadius = 10
+        layer?.addSublayer(borderLayer)
+
+        pill.wantsLayer = true
+        pill.layer?.cornerRadius = 12
+        pill.layer?.borderWidth = 1
+        pill.layer?.shadowOpacity = 0.14
+        pill.layer?.shadowRadius = 16
+        pill.layer?.shadowOffset = CGSize(width: 0, height: -6)
+        addSubview(pill)
+
+        iconView.lineWidth = 2
+        pill.addSubview(iconView)
+
+        label.font = TextStyle.bodyStrong.font
+        label.lineBreakMode = .byTruncatingMiddle
+        label.setAccessibilityIdentifier("file-drop-overlay-label")
+        pill.addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func configure(icon: Icon, message: String, style: FileBrowserStyle) {
+        iconView.icon = icon
+        self.message = message
+        label.stringValue = message
+        setAccessibilityLabel(message)
+        apply(style)
+        needsLayout = true
+    }
+
+    func apply(_ style: FileBrowserStyle) {
+        let wash = style.accent.nsColor.withAlphaComponent(0.08)
+        borderLayer.backgroundColor = wash.cgColor
+        borderLayer.borderColor = style.accent.cgColor
+        pill.layer?.backgroundColor = style.surface.cgColor
+        pill.layer?.borderColor = style.border.cgColor
+        pill.layer?.shadowColor = NSColor.black.cgColor
+        iconView.ink = style.accent
+        label.textColor = style.text.nsColor
+    }
+
+    override func layout() {
+        super.layout()
+        borderLayer.frame = bounds.insetBy(dx: 8, dy: 4)
+        let textW =
+            ceil(
+                label.sizeThatFits(NSSize(width: CGFloat.greatestFiniteMagnitude, height: 24)).width
+            ) + 6
+        let pillW = min(max(120, 18 + 16 + 10 + textW + 18), max(120, bounds.width - 48))
+        let pillH: CGFloat = 44
+        pill.frame = CGRect(
+            x: ((bounds.width - pillW) / 2).rounded(),
+            y: ((bounds.height - pillH) / 2).rounded(),
+            width: pillW,
+            height: pillH
+        )
+        iconView.frame = CGRect(x: 18, y: ((pillH - 16) / 2).rounded(), width: 16, height: 16)
+        let labelH = ceil(label.intrinsicContentSize.height)
+        label.frame = CGRect(
+            x: 44,
+            y: ((pillH - labelH) / 2).rounded(),
+            width: max(0, pillW - 60),
+            height: labelH
+        )
     }
 }
 
@@ -1948,17 +2380,180 @@ private final class FileMutationNoticeBar: NSView {
 
 // MARK: - Subcomponents
 
+/// Pure geometry and middle-segment collapse calculation for the breadcrumb bar.
+struct BreadcrumbLayout: Equatable, Sendable {
+    struct Placement: Equatable, Sendable {
+        let index: Int
+        let x: CGFloat
+        let width: CGFloat
+    }
+
+    let visibleCrumbs: [Placement]
+    let collapsedRange: Range<Int>
+    let overflowX: CGFloat?
+    let overflowWidth: CGFloat?
+    let separatorXs: [CGFloat]
+    let totalWidth: CGFloat
+
+    static let empty = BreadcrumbLayout(
+        visibleCrumbs: [],
+        collapsedRange: 0..<0,
+        overflowX: nil,
+        overflowWidth: nil,
+        separatorXs: [],
+        totalWidth: 0
+    )
+
+    static func compute(
+        naturalWidths: [CGFloat],
+        overflowButtonWidth: CGFloat,
+        separatorSlotWidth: CGFloat = 14,
+        maxWidth: CGFloat
+    ) -> BreadcrumbLayout {
+        let count = naturalWidths.count
+        let limit = max(0, maxWidth)
+        let sep = max(0, separatorSlotWidth)
+        guard count > 0 else { return .empty }
+
+        if count == 1 {
+            let w = min(max(0, naturalWidths[0]), limit)
+            return BreadcrumbLayout(
+                visibleCrumbs: [Placement(index: 0, x: 0, width: w)],
+                collapsedRange: 1..<1,
+                overflowX: nil,
+                overflowWidth: nil,
+                separatorXs: [],
+                totalWidth: w
+            )
+        }
+
+        let naturalTotal =
+            naturalWidths.reduce(0) { $0 + max(0, $1) } + CGFloat(count - 1) * sep
+        if naturalTotal <= limit {
+            var visible: [Placement] = []
+            visible.reserveCapacity(count)
+            var sepXs: [CGFloat] = []
+            sepXs.reserveCapacity(count - 1)
+            var x: CGFloat = 0
+            for index in 0..<count {
+                if index > 0 {
+                    sepXs.append(x)
+                    x += sep
+                }
+                let w = max(0, naturalWidths[index])
+                visible.append(Placement(index: index, x: x, width: w))
+                x += w
+            }
+            return BreadcrumbLayout(
+                visibleCrumbs: visible,
+                collapsedRange: count..<count,
+                overflowX: nil,
+                overflowWidth: nil,
+                separatorXs: sepXs,
+                totalWidth: x
+            )
+        }
+
+        if count == 2 {
+            let available = max(0, limit - sep)
+            let rootNatural = max(0, naturalWidths[0])
+            let lastNatural = max(0, naturalWidths[1])
+            let half = (available / 2).rounded(.down)
+            let reservedLast = min(lastNatural, half)
+            let rootW = min(rootNatural, max(0, available - reservedLast))
+            let lastW = min(lastNatural, max(0, available - rootW))
+            let total = min(limit, rootW + sep + lastW)
+            return BreadcrumbLayout(
+                visibleCrumbs: [
+                    Placement(index: 0, x: 0, width: rootW),
+                    Placement(index: 1, x: rootW + sep, width: lastW),
+                ],
+                collapsedRange: 2..<2,
+                overflowX: nil,
+                overflowWidth: nil,
+                separatorXs: [rootW],
+                totalWidth: total
+            )
+        }
+
+        // count > 2 and naturalTotal > limit: always keep root (0), `…`, and as many full-width
+        // trailing segments from the right as fit (always including at least `count - 1`).
+        var rootW = max(0, naturalWidths[0])
+        var overflowW = max(0, overflowButtonWidth)
+        let prefixSeparators = sep * 2
+
+        if rootW + overflowW + prefixSeparators > limit {
+            let budget = max(0, limit - prefixSeparators)
+            overflowW = min(overflowW, budget)
+            rootW = min(rootW, max(0, budget - overflowW))
+        }
+
+        let fixedPrefix = rootW + sep + overflowW + sep
+        var firstVisibleTail = count - 1
+        var tailNaturalSum = max(0, naturalWidths[count - 1])
+
+        // Expand leftward while full-width trailing segments still fit (stop at 2 so collapsedRange is non-empty).
+        var candidate = count - 2
+        while candidate >= 2 {
+            let candidateWidth = max(0, naturalWidths[candidate]) + sep
+            if fixedPrefix + tailNaturalSum + candidateWidth <= limit {
+                tailNaturalSum += candidateWidth
+                firstVisibleTail = candidate
+                candidate -= 1
+            } else {
+                break
+            }
+        }
+
+        var visible: [Placement] = []
+        var sepXs: [CGFloat] = []
+        var x: CGFloat = 0
+
+        visible.append(Placement(index: 0, x: x, width: rootW))
+        x += rootW
+
+        sepXs.append(x)
+        x += sep
+
+        let overflowX = x
+        x += overflowW
+
+        for index in firstVisibleTail..<count {
+            sepXs.append(x)
+            x += sep
+            let natural = max(0, naturalWidths[index])
+            let w = index == count - 1 ? min(natural, max(0, limit - x)) : natural
+            visible.append(Placement(index: index, x: x, width: w))
+            x += w
+        }
+
+        return BreadcrumbLayout(
+            visibleCrumbs: visible,
+            collapsedRange: 1..<firstVisibleTail,
+            overflowX: overflowX,
+            overflowWidth: overflowW,
+            separatorXs: sepXs,
+            totalWidth: min(x, limit)
+        )
+    }
+}
+
 @MainActor
 private final class BreadcrumbButton: KitControl {
     private let titleText: String
+    private let accessibilityLabelText: String
     private let isCurrent: Bool
     private let iconView: IconView?
     private let label = NSTextField(labelWithString: "")
+    var isMenuOpen = false {
+        didSet { if isMenuOpen != oldValue { refresh() } }
+    }
 
     override var isFlipped: Bool { true }
 
-    init(title: String, icon: Icon?, isCurrent: Bool) {
+    init(title: String, icon: Icon?, isCurrent: Bool, accessibilityLabel: String? = nil) {
         self.titleText = title
+        self.accessibilityLabelText = accessibilityLabel ?? title
         self.isCurrent = isCurrent
         self.iconView = icon.map { IconView($0, side: 15) }
         super.init(frame: .zero)
@@ -2004,7 +2599,7 @@ private final class BreadcrumbButton: KitControl {
     }
 
     func apply(_ style: FileBrowserStyle) {
-        let hovered = interaction.contains(.hovered) || interaction.contains(.pressed)
+        let hovered = interaction.contains(.hovered) || interaction.contains(.pressed) || isMenuOpen
         layer?.cornerRadius = 6
         layer?.backgroundColor = (!isCurrent && hovered) ? style.hover.cgColor : NSColor.clear.cgColor
         let ink = (isCurrent || hovered) ? style.text : style.text2
@@ -2013,7 +2608,7 @@ private final class BreadcrumbButton: KitControl {
         setGlow(interaction.contains(.focused) ? interfaceTheme.palette.glow : nil, cornerRadius: 6)
     }
 
-    override func accessibilityLabel() -> String? { titleText }
+    override func accessibilityLabel() -> String? { accessibilityLabelText }
 }
 
 @MainActor

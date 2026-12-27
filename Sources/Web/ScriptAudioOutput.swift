@@ -145,17 +145,13 @@ enum ScriptAudioOutput {
                             "Audio output selection blocked by Permissions Policy"
                         )
                     }
-                    let requester = bridge.mediaRequester
                     if deviceID.isEmpty {
                         try apply(route: nil, to: node, object: element, in: bridge)
                         sinkIDSlot[element] = .string("")
                         try context.resolve(promise, with: .undefined)
                         return
                     }
-                    guard let provider = bridge.mediaCapture as? any ScriptAudioOutputProvider else {
-                        throw ScriptAudioOutputError.notFound
-                    }
-                    let route = try provider.routeAudioOutput(deviceID: deviceID, requester: requester)
+                    let route = try resolveAudioOutputRoute(deviceID: deviceID, in: bridge)
                     try apply(route: route, to: node, object: element, in: bridge)
                     sinkIDSlot[element] = .string(deviceID)
                     try context.resolve(promise, with: .undefined)
@@ -168,6 +164,26 @@ enum ScriptAudioOutput {
                 }
             }
             return promise.value
+        }
+    }
+
+    static func resolveAudioOutputRoute(
+        deviceID: String,
+        in bridge: ScriptBridge
+    ) throws -> String {
+        guard bridge.policy.network?.clientHints.policy?.allowsFeature("speaker-selection") ?? true else {
+            throw JSHostException(
+                "NotAllowedError",
+                "Audio output selection blocked by Permissions Policy"
+            )
+        }
+        guard let provider = bridge.mediaCapture as? any ScriptAudioOutputProvider else {
+            throw rejection(for: ScriptAudioOutputError.notFound)
+        }
+        do {
+            return try provider.routeAudioOutput(deviceID: deviceID, requester: bridge.mediaRequester)
+        } catch {
+            throw rejection(for: error)
         }
     }
 

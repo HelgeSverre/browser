@@ -99,6 +99,7 @@ enum WebAssemblyInstruction: Sendable, Equatable {
     case numeric(UInt8)
     case vector(VectorInstruction)
     case vectorMemory(opcode: UInt8, offset: UInt64, lane: Int, memory: UInt32 = 0)
+    case atomic(opcode: UInt8, offset: UInt64, memory: UInt32 = 0)
     case saturatingConversion(UInt32)
     case wideArithmetic(UInt32)
     case memoryAccess(opcode: UInt8, offset: UInt64, memory: UInt32 = 0)

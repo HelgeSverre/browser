@@ -11,6 +11,7 @@ import Foundation
 final class JSThreadHeap {
     /// Each holds one reference, the last one unless another thread interferes.
     private var objects = ContiguousArray<Unmanaged<JSObject>>()
+    private var symbols = ContiguousArray<Unmanaged<JSSymbol>>()
     private var scopes = ContiguousArray<Unmanaged<JSScope>>()
     /// Records move whole. They release their contents at the depth of the loop that releases them.
     private var targets: [JSFunction.Target] = []
@@ -127,6 +128,10 @@ final class JSThreadHeap {
         if object.isOnlyReference { objects.append(object) } else { object.release() }
     }
 
+    func discard(_ symbol: Unmanaged<JSSymbol>) {
+        if symbol.isOnlyReference { symbols.append(symbol) } else { symbol.release() }
+    }
+
     func discard(_ scope: Unmanaged<JSScope>) {
         if scope.isOnlyReference { scopes.append(scope) } else { scope.release() }
     }
@@ -141,16 +146,28 @@ final class JSThreadHeap {
     /// value of a weak collection can itself be a key that ends another value.
     @inline(__always)
     func takeObject(from value: inout JSValue, ofWeakCollection: Bool = false) {
-        let taken: Unmanaged<JSObject>
         // The binding holds a reference of its own, which has to be gone when the others are counted.
-        do {
-            guard case .object(let object) = value,
-                !object.isShallow || ofWeakCollection && object.isWeakKey
-            else { return }
-            taken = .passRetained(object)
+        if case .object = value {
+            let taken: Unmanaged<JSObject>
+            do {
+                guard case .object(let object) = value,
+                    !object.isShallow || ofWeakCollection && object.isWeakKey
+                else { return }
+                taken = .passRetained(object)
+            }
+            value = .undefined
+            discard(taken)
+        } else if ofWeakCollection, case .symbol = value {
+            let taken: Unmanaged<JSSymbol>
+            do {
+                guard case .symbol(let symbol) = value, symbol.isWeakKey.load(ordering: .relaxed) else {
+                    return
+                }
+                taken = .passRetained(symbol)
+            }
+            value = .undefined
+            discard(taken)
         }
-        value = .undefined
-        discard(taken)
     }
 
     func takeObject(from reference: inout JSObject?) {
@@ -170,10 +187,12 @@ final class JSThreadHeap {
     }
 
     /// Releases values that have been taken away from where they were.
-    static func release(_ values: consuming [JSValue]) {
+    static func release(_ values: consuming [JSValue], ofWeakCollection: Bool = false) {
         guard !values.isEmpty else { return }
         let heap = current
-        for index in values.indices { heap.takeObject(from: &values[index]) }
+        for index in values.indices {
+            heap.takeObject(from: &values[index], ofWeakCollection: ofWeakCollection)
+        }
         heap.drain()
     }
 
@@ -185,6 +204,8 @@ final class JSThreadHeap {
         while true {
             if let object = objects.popLast() {
                 object.release()
+            } else if let symbol = symbols.popLast() {
+                symbol.release()
             } else if let scope = scopes.popLast() {
                 scope.release()
             } else if targets.popLast() == nil, extras.popLast() == nil, builtins.popLast() == nil {
@@ -193,6 +214,7 @@ final class JSThreadHeap {
         }
         // A wide graph must not pin its queue for the lifetime of the thread.
         if objects.capacity > Self.keptCapacity { objects = [] }
+        if symbols.capacity > Self.keptCapacity { symbols = [] }
         if scopes.capacity > Self.keptCapacity { scopes = [] }
         if targets.capacity > Self.keptCapacity { targets = [] }
         if extras.capacity > Self.keptCapacity { extras = [] }

@@ -47,8 +47,20 @@ extension JSString {
     /// characters, which are more than it has.
     func padded(to length: Int, with filler: JSString, atStart: Bool) -> JSString {
         let missing = length - self.length
-        let whole = filler.length >= missing ? filler : filler.repeated(missing / filler.length + 1)
-        let padding = whole.substring(0, missing)
+        if filler.length >= missing {
+            let padding = filler.length == missing ? filler : filler.substring(0, missing)
+            return atStart ? padding + self : self + padding
+        }
+        let padding = filler.withView { view in
+            JSString.make(missing, isWide: view.wide != nil) { target in
+                var written = 0
+                while written < missing {
+                    let chunk = min(view.count, missing - written)
+                    target.append(view, from: 0, to: chunk)
+                    written += chunk
+                }
+            }
+        }
         return atStart ? padding + self : self + padding
     }
 
@@ -88,11 +100,16 @@ extension JSString {
                 while true {
                     result.append(view, from: end, to: position)
                     end = position + search.count
-                    withUnsafeTemporaryAllocation(of: Int.self, capacity: 2) { bounds in
+                    let fits = withUnsafeTemporaryAllocation(of: Int.self, capacity: 2) { bounds in
                         (bounds[0], bounds[1]) = (position, end)
-                        replacement.append(to: &result, view, bounds.baseAddress.unsafelyUnwrapped, nil)
+                        return replacement.append(
+                            to: &result,
+                            view,
+                            bounds.baseAddress.unsafelyUnwrapped,
+                            nil
+                        )
                     }
-                    guard result.count <= JSInterpreter.maximumMaterializedBytes else { return nil }
+                    guard fits, result.byteCount <= JSInterpreter.maximumMaterializedBytes else { return nil }
                     // An empty text stands in front of every character and at the end.
                     guard all, let next = view.firstIndex(of: search, from: max(end, position + 1)) else {
                         break
@@ -200,11 +217,10 @@ extension JSString {
         let target = UnsafeMutableRawPointer(storage.bytes)
         for start in stride(from: 0, to: count, by: 8) {
             let index = min(start, count - 8)
-            target.storeBytes(
-                of: Self.changeCase(word(index), toLower: toLower),
-                toByteOffset: index,
-                as: UInt64.self
-            )
+            var changed = Self.changeCase(word(index), toLower: toLower)
+            withUnsafeBytes(of: &changed) {
+                (target + index).copyMemory(from: $0.baseAddress.unsafelyUnwrapped, byteCount: 8)
+            }
         }
         return JSString(storage, count: count, isWide: false)
     }

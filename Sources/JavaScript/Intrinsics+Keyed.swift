@@ -277,7 +277,7 @@ private enum JSKeyedDirect {
         let elements = array.elements.buffer
         guard array.elements.isComplete, JSArrayDirect.takeSteps(interpreter, for: elements.count * 8),
             let first = elements.baseAddress
-        else { return elements.isEmpty }
+        else { return array.elements.isComplete && elements.isEmpty }
         collection.reserveCapacity(elements.count)
         for index in 0..<elements.count {
             guard !collection.isSet else {

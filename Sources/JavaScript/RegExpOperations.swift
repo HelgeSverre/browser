@@ -110,7 +110,7 @@ extension JSInterpreter {
     @inline(__always)
     private func plainLastIndex(_ object: JSObject) -> Int {
         let index = object.cachedStorage(at: 0).number
-        return index > 0 ? Int(min(index, Double(Int32.max))) : 0
+        return index > 0 ? Int(min(index, Double(Int.max / 2))) : 0
     }
 
     @inline(__always)
@@ -121,7 +121,7 @@ extension JSInterpreter {
 
     /// `ToLength` of a `lastIndex` value, as a position that may lie past the end of any string.
     func lastIndex(of object: JSObject) throws -> Int {
-        Int(min(try toLength(try get(object, "lastIndex")), Double(Int32.max)))
+        Int(min(try toLength(try get(object, "lastIndex")), Double(Int.max / 2)))
     }
 
     // MARK: Searching
@@ -351,7 +351,9 @@ extension JSInterpreter {
         _ prototype: JSObject
     ) -> JSObject {
         let matcher = makeRegExp(state.recordingLegacyMatch)
-        setPlainLastIndex(matcher, plainLastIndex(object))
+        let raw = object.cachedStorage(at: 0).number
+        let clamped = raw > 0 ? min(raw.rounded(.towardZero), 9_007_199_254_740_991.0) : 0
+        matcher.cachedStorage(at: 0).initialize(to: .number(clamped))
         let iterator = makeObject(prototype: prototype)
         iterator.regExpIteration = JSRegExpIteration(
             matcher: matcher,
@@ -452,8 +454,10 @@ extension JSInterpreter {
                 let template = JSReplacementTemplate(template)
                 func append(_ captures: UnsafePointer<Int>) throws {
                     output.append(input, from: end, to: captures[0])
-                    template.append(to: &output, input, captures, program)
-                    try checkLength(output.count)
+                    guard template.append(to: &output, input, captures, program) else {
+                        throw JSError.range("invalid string length")
+                    }
+                    try checkLength(output.byteCount)
                     end = captures[1]
                 }
                 if isGlobal {
@@ -489,7 +493,7 @@ extension JSInterpreter {
                     let (start, next) = (offsets[match], offsets[match + 1])
                     output.append(input, from: end, to: start)
                     output.append(contentsOf: try toJSString(value))
-                    try checkLength(output.count)
+                    try checkLength(output.byteCount)
                     end = next
                     match += stride
                 }
@@ -529,8 +533,10 @@ extension JSInterpreter {
         }
     }
 
-    private func checkLength(_ count: Int) throws {
-        guard count <= Self.maximumMaterializedBytes else { throw JSError.range("invalid string length") }
+    private func checkLength(_ byteCount: Int) throws {
+        guard byteCount <= Self.maximumMaterializedBytes else {
+            throw JSError.range("invalid string length")
+        }
     }
 }
 
@@ -547,20 +553,26 @@ struct JSReplacementTemplate {
     }
 
     /// `GetSubstitution` for the match of an intact pattern, or of a string, which has no groups.
+    /// Returns false if the output would exceed `maximumMaterializedBytes`.
+    @discardableResult
     func append(
         to output: inout JSTextBuffer,
         _ input: JSTextView,
         _ captures: UnsafePointer<Int>,
         _ program: JSRegExpProgram?
-    ) {
+    ) -> Bool {
+        let limit = JSInterpreter.maximumMaterializedBytes
         let groupCount = program?.groupCount ?? 0
-        guard !units.isEmpty else { return output.append(contentsOf: text) }
+        guard !units.isEmpty else {
+            output.append(contentsOf: text)
+            return output.byteCount <= limit
+        }
         func append(group: Int) -> Bool {
             guard captures[group * 2] >= 0, captures[group * 2 + 1] >= 0 else { return false }
             output.append(input, from: captures[group * 2], to: captures[group * 2 + 1])
             return true
         }
-        units.withUnsafeBufferPointer { units in
+        return units.withUnsafeBufferPointer { units in
             /// The start of the text that stands for itself.
             var plain = 0
             var index = 0
@@ -618,11 +630,13 @@ struct JSReplacementTemplate {
                     index += 1
                     continue
                 }
+                guard output.byteCount <= limit else { return false }
                 index += length
                 plain = index
             }
             index = units.count
             flush()
+            return output.byteCount <= limit
         }
     }
 }
