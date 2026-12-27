@@ -67,6 +67,8 @@ struct KeyboardNavigationTests {
         #expect(command(kVK_DownArrow, .command) == command(kVK_End))
         #expect(command(kVK_LeftArrow, .command) == .back)
         #expect(command(kVK_RightArrow, .command) == .forward)
+        #expect(command(kVK_ANSI_LeftBracket, .command) == nil)
+        #expect(command(kVK_ANSI_RightBracket, .command) == nil)
         #expect(command(kVK_ANSI_L, .command) == nil)
         #expect(command(kVK_Space, .option) == nil)
     }

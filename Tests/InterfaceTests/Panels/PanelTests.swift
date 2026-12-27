@@ -73,6 +73,27 @@ struct PanelTests {
         #expect(edits == ["g", "gr"])
         #expect(host.address.text == "example.org")
 
+        // ⌘← and ⌘→ stay inside the popover's text field for line-start / line-end movement.
+        let editor = try #require(popover.window.firstResponder as? NSTextView)
+        editor.setSelectedRange(NSRange(location: 1, length: 0))
+        let arrowMods: NSEvent.ModifierFlags = [.command, .numericPad, .function]
+        let cmdLeft = try key(
+            String(UnicodeScalar(NSLeftArrowFunctionKey)!),
+            code: 123,
+            modifiers: arrowMods,
+            in: popover.window
+        )
+        let cmdRight = try key(
+            String(UnicodeScalar(NSRightArrowFunctionKey)!),
+            code: 124,
+            modifiers: arrowMods,
+            in: popover.window
+        )
+        #expect(popover.window.performKeyEquivalent(with: cmdLeft))
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 0))
+        #expect(popover.window.performKeyEquivalent(with: cmdRight))
+        #expect(editor.selectedRange() == NSRange(location: 2, length: 0))
+
         // Escape closes the panel and the parent's field is being edited again.
         popover.window.sendEvent(try key("\u{1B}", code: 53, in: popover.window))
         #expect(!popover.isShown)

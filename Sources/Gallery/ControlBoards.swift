@@ -151,8 +151,8 @@ extension Board {
         canvas.space(tip.frame.height + 28)
 
         canvas.section("Buttons with tooltips: rest the pointer on one in the gallery window")
-        let back = IconButton(.back, label: "Back", shortcut: "⌘[")
-        let forward = IconButton(.forward, label: "Forward", shortcut: "⌘]")
+        let back = IconButton(.back, label: "Back", shortcut: "⌘←")
+        let forward = IconButton(.forward, label: "Forward", shortcut: "⌘→")
         let reload = IconButton(.reload, label: "Reload", shortcut: "⌘R")
         reload.interactionOverride = .hovered
         let downloads = IconButton(.download, label: "Downloads", help: "Downloads are not available yet")

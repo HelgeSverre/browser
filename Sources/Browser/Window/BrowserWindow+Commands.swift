@@ -28,14 +28,14 @@ extension BrowserWindow: NSMenuItemValidation {
                 menu: .go,
                 title: "Back",
                 action: #selector(goBack(_:)),
-                key: "[",
+                key: String(UnicodeScalar(NSLeftArrowFunctionKey)!),
                 isEnabled: { $0.selectedTab?.canGoBack == true }
             ),
             MenuCommand(
                 menu: .go,
                 title: "Forward",
                 action: #selector(goForward(_:)),
-                key: "]",
+                key: String(UnicodeScalar(NSRightArrowFunctionKey)!),
                 isEnabled: { $0.selectedTab?.canGoForward == true }
             ),
             MenuCommand(

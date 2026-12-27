@@ -376,6 +376,19 @@ public final class PopoverPanel: NSObject {
             return menuView == nil ? .popover : .menu
         }
 
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if let textView = firstResponder as? NSTextView,
+                event.type == .keyDown,
+                event.modifierFlags.intersection([.control, .option, .command, .shift]) == .command,
+                event.specialKey == .leftArrow || event.specialKey == .rightArrow
+                    || event.keyCode == 123 || event.keyCode == 124
+            {
+                textView.keyDown(with: event)
+                return true
+            }
+            return super.performKeyEquivalent(with: event)
+        }
+
         override func sendEvent(_ event: NSEvent) {
             // Escape closes the panel whatever view has focus in it.
             if event.type == .keyDown, event.keyCode == 53 {

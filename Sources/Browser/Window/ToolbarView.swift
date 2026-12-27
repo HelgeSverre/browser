@@ -5,8 +5,8 @@ import Interface
 /// Presses on its empty space reach the chrome view, which drags the window.
 @MainActor
 final class ToolbarView: NSView {
-    let back = IconButton(.back, label: "Back", help: "Back", shortcut: "⌘[")
-    let forward = IconButton(.forward, label: "Forward", help: "Forward", shortcut: "⌘]")
+    let back = IconButton(.back, label: "Back", help: "Back", shortcut: "⌘←")
+    let forward = IconButton(.forward, label: "Forward", help: "Forward", shortcut: "⌘→")
     let reload = IconButton(.reload, label: "Reload", help: "Reload", shortcut: "⌘R")
     let address = AddressField()
     let downloads = IconButton(.download, label: "Downloads", help: "Downloads", shortcut: "⌥⌘L")

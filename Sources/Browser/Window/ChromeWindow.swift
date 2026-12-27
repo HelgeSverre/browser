@@ -16,6 +16,16 @@ final class ChromeWindow: NSWindow {
     /// Keep the modifiers of the event being dispatched, including direct window dispatch.
     private(set) var keyModifiers: NSEvent.ModifierFlags = []
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let textView = firstResponder as? NSTextView,
+            KeyboardNavigation.isCommandHorizontalArrow(event)
+        {
+            textView.keyDown(with: event)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown {
             let saved = keyModifiers

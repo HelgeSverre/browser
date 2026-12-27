@@ -727,6 +727,97 @@ extension ViewportTests {
             .filter { !$0.keyEquivalent.isEmpty }
             .map { "\($0.keyEquivalentModifierMask.rawValue):\($0.keyEquivalent)" }
         #expect(Set(keys).count == keys.count)
+
+        let goItems = menus.main.items.first { $0.title == "Go" }?.submenu?.items ?? []
+        let backItems = goItems.filter { $0.action == #selector(BrowserWindow.goBack(_:)) }
+        let forwardItems = goItems.filter { $0.action == #selector(BrowserWindow.goForward(_:)) }
+        #expect(backItems.count == 1 && forwardItems.count == 1)
+        #expect(
+            !backItems[0].isHidden
+                && backItems[0].keyEquivalent == String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        )
+        #expect(backItems[0].keyEquivalentModifierMask == .command)
+        #expect(
+            !forwardItems[0].isHidden
+                && forwardItems[0].keyEquivalent == String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        )
+        #expect(forwardItems[0].keyEquivalentModifierMask == .command)
+    }
+
+    @Test func commandArrowsMoveTheCaretInTextFieldsAndNavigateBackOrForwardOtherwise() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tab) = try openWindow(browser)
+        let host = try #require(window.window as? ChromeWindow)
+        #expect(window.toolbar.back.accessibilityHelp() == "⌘←")
+        #expect(window.toolbar.forward.accessibilityHelp() == "⌘→")
+
+        await load("/start", in: tab)
+        await load("/text-field", in: tab)
+        await load("/next", in: tab)
+        tab.previous()
+        await settle(tab)
+        try #require(tab.current?.path == "/text-field")
+        try #require(tab.canGoBack && tab.canGoForward)
+
+        let arrowMods: NSEvent.ModifierFlags = [.command, .numericPad, .function]
+        let cmdLeft = try keyEvent(
+            String(UnicodeScalar(NSLeftArrowFunctionKey)!),
+            code: kVK_LeftArrow,
+            modifiers: arrowMods,
+            in: host
+        )
+        let cmdRight = try keyEvent(
+            String(UnicodeScalar(NSRightArrowFunctionKey)!),
+            code: kVK_RightArrow,
+            modifiers: arrowMods,
+            in: host
+        )
+
+        // Native address bar keeps ⌘← / ⌘→ for line-start / line-end caret movement.
+        window.openLocation(nil)
+        let editor = try #require(host.firstResponder as? NSTextView)
+        let length = (editor.string as NSString).length
+        try #require(length > 2)
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
+        #expect(host.performKeyEquivalent(with: cmdLeft))
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 0))
+        #expect(tab.current?.path == "/text-field")
+        #expect(host.performKeyEquivalent(with: cmdRight))
+        #expect(editor.selectedRange() == NSRange(location: length, length: 0))
+        #expect(tab.current?.path == "/text-field")
+
+        // A focused HTML text control also keeps ⌘← / ⌘→ for caret movement.
+        let fieldRect = try #require(tab.viewport.frameData?.focusTargets.first?.rects.first)
+        try click(tab.viewport, at: fieldRect)
+        await settle(tab)
+        try #require(host.firstResponder === tab.viewport)
+        try #require(tab.viewport.focusedTextControl != nil)
+        #expect(host.performKeyEquivalent(with: cmdLeft))
+        await settle(tab)
+        #expect(tab.viewport.selectedRange() == NSRange(location: 0, length: 0))
+        #expect(tab.current?.path == "/text-field")
+        #expect(host.performKeyEquivalent(with: cmdRight))
+        await settle(tab)
+        #expect(tab.viewport.selectedRange() == NSRange(location: "alpha beta".utf16.count, length: 0))
+        #expect(tab.current?.path == "/text-field")
+
+        // With no text field focused, the window declines ⌘← / ⌘→ and the Go menu runs Back/Forward.
+        let goMenu = try #require(MenuCommands.mainMenu().main.item(withTitle: "Go")?.submenu)
+        for item in goMenu.items { item.target = window }
+        let blur = try #require(await tab.viewport.content.console)
+        await tab.viewport.evaluate("document.activeElement.blur()", in: blur)
+        await settle(tab)
+        try #require(tab.viewport.focusedTextControl == nil)
+        #expect(!host.performKeyEquivalent(with: cmdLeft))
+        #expect(goMenu.performKeyEquivalent(with: cmdLeft))
+        await settle(tab)
+        #expect(tab.current?.path == "/start")
+
+        #expect(!host.performKeyEquivalent(with: cmdRight))
+        #expect(goMenu.performKeyEquivalent(with: cmdRight))
+        await settle(tab)
+        #expect(tab.current?.path == "/text-field")
     }
 }
 

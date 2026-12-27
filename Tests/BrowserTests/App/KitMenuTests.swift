@@ -489,6 +489,8 @@ extension ViewportTests {
         #expect(titles.contains("New Tab") && titles.contains("Reload") && titles.contains("Move Tab Left"))
         // An alternate key of a command is not a second item.
         #expect(titles.filter { $0 == "Show Next Tab" }.count == 1)
+        #expect(titles.filter { $0 == "Back" }.count == 1)
+        #expect(titles.filter { $0 == "Forward" }.count == 1)
         // A rule only stands between two commands: never first, last or beside another rule.
         let rules = titles.map(\.isEmpty)
         #expect(rules.first == false && rules.last == false)
@@ -500,6 +502,8 @@ extension ViewportTests {
                 ($0 as? NSAccessibilityProtocol)?.accessibilityHelp()
             }
         }
+        #expect(help("Back") == "⌘←")
+        #expect(help("Forward") == "⌘→")
         #expect(help("New Tab") == "⌘T")
         #expect(help("Close Tab") == "⌘W")
         #expect(help("New Tab Group") == "⌥⌘G")
