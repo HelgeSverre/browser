@@ -60,7 +60,7 @@ public final class Node: DOMEventTarget {
     package var attributeList: AttributeList {
         get { storedAttributes }
         _modify {
-            defer { markChanged(affectingIDs: true) }
+            defer { markChanged(affectingIDs: true, affectingNames: true) }
             yield &storedAttributes
         }
     }
@@ -69,10 +69,13 @@ public final class Node: DOMEventTarget {
     // known change to an unrelated attribute or an ID-free leaf can retain it.
     private var elementsByID: [DOMString: Node]?
 
-    private func markChanged(affectingIDs: Bool) {
+    package internal(set) var namedAccessRevision: UInt64 = 0
+
+    private func markChanged(affectingIDs: Bool, affectingNames: Bool) {
         guard let document = nodeDocument else { return }
         document.selectorRevision &+= 1
         if affectingIDs { document.elementsByID = nil }
+        if affectingNames { document.namedAccessRevision &+= 1 }
     }
 
     package func elementByID(_ id: DOMString) -> Node? {
@@ -139,10 +142,26 @@ public final class Node: DOMEventTarget {
         _modify {
             defer {
                 siblingCache = nil
-                markChanged(affectingIDs: true)
+                markChanged(affectingIDs: true, affectingNames: true)
             }
             yield &storedChildren
         }
+    }
+    private static func isWindowNamedTag(_ tag: String) -> Bool {
+        switch tag {
+        case "embed", "form", "frame", "iframe", "img", "object": true
+        default: false
+        }
+    }
+    private var mayContainNamedElement: Bool {
+        guard isElement else { return false }
+        if namespace == .html, !storedAttributes.entries.isEmpty,
+            storedAttributes["id"] != nil
+                || (Self.isWindowNamedTag(tag) && storedAttributes["name"] != nil)
+        {
+            return true
+        }
+        return storedChildren.contains { $0.isElement }
     }
     private var mayContainID: Bool {
         isElement
@@ -820,7 +839,8 @@ public final class Node: DOMEventTarget {
         }
         siblingCache = nil
         let affectsIDs = added.contains { $0.mayContainID }
-        markChanged(affectingIDs: affectsIDs)
+        let affectsNames = added.contains { $0.mayContainNamedElement }
+        markChanged(affectingIDs: affectsIDs, affectingNames: affectsNames)
         if let cache = appendCache {
             cache.appendElements(added, baseIndex: baseIndex)
             siblingCache = cache
@@ -865,7 +885,7 @@ public final class Node: DOMEventTarget {
         notifyRangesWillRemove(child, at: index)
         storedChildren.remove(at: index)
         siblingCache = nil
-        markChanged(affectingIDs: child.mayContainID)
+        markChanged(affectingIDs: child.mayContainID, affectingNames: child.mayContainNamedElement)
         child.parent = nil
         nodeDocument?.didRemoveSubtree?(child)
         if let document = nodeDocument, !document.topLayerNodes.isEmpty { document.reconcileModalDialogs() }
@@ -1021,7 +1041,11 @@ public final class Node: DOMEventTarget {
         let oldValue = attributeList[dom: name]
         guard value != nil || oldValue != nil else { return false }
         storedAttributes[dom: name] = value
-        markChanged(affectingIDs: name.localName == "id" && name.namespace == nil)
+        markChanged(
+            affectingIDs: name.localName == "id" && name.namespace == nil,
+            affectingNames: name.namespace == nil && namespace == .html
+                && (name.localName == "id" || (name.localName == "name" && Self.isWindowNamedTag(tag)))
+        )
         if name.namespace == nil {
             let key = name.localName
             if key == "slot" { parent?.shadowRoot?.assignSlots() }

@@ -476,6 +476,67 @@ import Testing
         #expect(page.authorSheets.revision > beforeAdopt)
         #expect(page.title == "40px|33px")
     }
+
+    @Test func styleElementUpdatesWhenImportsAreAddedAndRemoved() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StyleSheetCacheProtocol.self]
+        let session = BrowserSession(configuration: configuration)
+        let page = Page(
+            html: """
+                <head>
+                  <style id="s">p { width: 10px; }</style>
+                </head>
+                <body><p id="target"></p></body>
+                """,
+            url: URL(string: "https://cache-test.example.test/page.html")!
+        )
+        defer { page.close() }
+        try await page.prepare(
+            session: session,
+            viewport: .init(size: CGSize(width: 240, height: 160))
+        )
+        let target = try #require(page.document.descendants.first { $0["id"] == "target" })
+        #expect(page.computedStyle(for: target)["width"] == "10px")
+        #expect(page.computedStyle(for: target)["padding-top"] == nil)
+
+        // Mutating an unrelated element keeps the reconciled style state intact.
+        _ = try await page.evaluateConsole(
+            "document.getElementById('target').textContent = 'updated';",
+            in: page.console,
+            session: session
+        )
+        #expect(page.computedStyle(for: target)["padding-top"] == nil)
+
+        // Adding @import via textContent fetches and applies the imported sheet.
+        _ = try await page.evaluateConsole(
+            "document.getElementById('s').textContent = '@import \"imported.css\"; p { width: 20px; }';",
+            in: page.console,
+            session: session
+        )
+        try await drainImports(on: page, session: session)
+        #expect(page.computedStyle(for: target)["width"] == "20px")
+        #expect(page.computedStyle(for: target)["padding-top"] == "6px")
+
+        // Removing @import drops the imported sheet cleanly.
+        _ = try await page.evaluateConsole(
+            "document.getElementById('s').firstChild.data = 'p { width: 30px; }';",
+            in: page.console,
+            session: session
+        )
+        try await drainImports(on: page, session: session)
+        #expect(page.computedStyle(for: target)["width"] == "30px")
+        #expect(page.computedStyle(for: target)["padding-top"] == nil)
+
+        // Adding @import again via child text mutation re-fetches and applies it.
+        _ = try await page.evaluateConsole(
+            "document.getElementById('s').firstChild.data = '@import \"imported.css\"; p { width: 40px; }';",
+            in: page.console,
+            session: session
+        )
+        try await drainImports(on: page, session: session)
+        #expect(page.computedStyle(for: target)["width"] == "40px")
+        #expect(page.computedStyle(for: target)["padding-top"] == "6px")
+    }
 }
 
 private final class StyleSheetCacheProtocol: URLProtocol, @unchecked Sendable {

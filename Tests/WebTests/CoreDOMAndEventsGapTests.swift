@@ -1,4 +1,5 @@
 import CoreGraphics
+import DOM
 import Foundation
 import Networking
 import Testing
@@ -667,6 +668,110 @@ import Testing
             """
         )
         #expect(intercepted.description == "5|set:42,set:99")
+    }
+
+    @Test func windowNamedAccessCacheTracksIDAndNameMutations() async throws {
+        let page = Page(
+            html: """
+                <div id="first"></div>
+                <img name="hero">
+                <div id="host"></div>
+                <script>
+                  const sr = document.getElementById('host').attachShadow({ mode: 'open' });
+                  sr.innerHTML = '<div id="hiddenInShadow"></div>';
+                </script>
+                """,
+            url: origin
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+
+        // Initial lookup populates the cache; Shadow DOM ids are excluded.
+        _ = try await page.evaluateConsole(
+            """
+            document.title = [
+              window.first === document.getElementById('first'),
+              window.hero === document.querySelector('img[name="hero"]'),
+              window.hiddenInShadow === undefined,
+            ].join('|');
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "true|true|true")
+
+        let baseRevision = page.document.namedAccessRevision
+        let cachedRevision = page.scripts?.cachedNames?.revision
+        #expect(cachedRevision == baseRevision)
+
+        // Unrelated mutations keep the cached revision intact and named access exact.
+        _ = try await page.evaluateConsole(
+            """
+            const first = document.getElementById('first');
+            first.textContent = 'changed';
+            first.className = 'active';
+            first.style.color = 'red';
+            first.setAttribute('data-state', 'open');
+            first.setAttribute('name', 'ignoredOnDiv');
+            first.appendChild(document.createElement('span'));
+            window.scratch = 123;
+            document.title = [
+              window.first === first,
+              window.hero === document.querySelector('img[name="hero"]'),
+              window.ignoredOnDiv === undefined,
+              window.scratch,
+            ].join('|');
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "true|true|true|123")
+        #expect(page.document.namedAccessRevision == baseRevision)
+        #expect(page.scripts?.cachedNames?.revision == baseRevision)
+
+        // Adding, renaming, duplicating, and removing id/name elements update window[name] immediately.
+        _ = try await page.evaluateConsole(
+            """
+            const out = [];
+            const box = document.createElement('div');
+            box.id = 'alpha';
+            document.body.appendChild(box);
+            out.push(window.alpha === box);
+
+            box.id = 'beta';
+            out.push(window.alpha === undefined, window.beta === box);
+
+            const dup = document.createElement('div');
+            dup.id = 'beta';
+            document.body.appendChild(dup);
+            out.push(window.beta.length === 2, window.beta[0] === box, window.beta[1] === dup);
+
+            box.remove();
+            out.push(window.beta === dup);
+
+            const form = document.createElement('form');
+            form.setAttribute('name', 'signup');
+            document.body.appendChild(form);
+            out.push(window.signup === form);
+
+            form.setAttribute('name', 'login');
+            out.push(window.signup === undefined, window.login === form);
+
+            form.removeAttribute('name');
+            out.push(window.login === undefined);
+
+            const pic = document.querySelector('img[name="hero"]');
+            pic.remove();
+            out.push(window.hero === undefined);
+
+            document.title = out.join('|');
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.title == "true|true|true|true|true|true|true|true|true|true|true|true")
+        #expect(page.document.namedAccessRevision > baseRevision)
     }
 }
 

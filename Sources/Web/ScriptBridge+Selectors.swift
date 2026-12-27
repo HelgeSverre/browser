@@ -297,7 +297,8 @@ extension ScriptBridge {
     }
 
     private var documentNames: [String: [Node]] {
-        if let cachedNames { return cachedNames }
+        let revision = document.namedAccessRevision
+        if let cachedNames, cachedNames.revision == revision { return cachedNames.names }
         var names: [String: [Node]] = [:]
         for node in document.descendants where node.namespace == .html {
             let id = node["id"]
@@ -308,7 +309,7 @@ extension ScriptBridge {
                 names[name, default: []].append(node)
             }
         }
-        cachedNames = names
+        cachedNames = (revision, names)
         return names
     }
 

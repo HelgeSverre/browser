@@ -228,6 +228,9 @@ final class DocumentStyleSheets {
 
     private var requested: [ObjectIdentifier: Link] = [:]
     private var requestedStyles: [ObjectIdentifier: String] = [:]
+    /// Connected CSS `<style>` elements confirmed to have no `@import` rules for the recorded text.
+    private var importlessStyles: [ObjectIdentifier: String] = [:]
+    private var reconciledStyles: (revision: UInt64, isXHTML: Bool)?
     private var pending: Set<ObjectIdentifier> = []
     private var linked: [ObjectIdentifier: Sheet] = [:]
     /// The imports loaded for a style element apply until its text changes.
@@ -246,6 +249,8 @@ final class DocumentStyleSheets {
     func begin(_ elements: [Node]) {
         requested.removeAll()
         requestedStyles.removeAll()
+        importlessStyles.removeAll()
+        reconciledStyles = nil
         for node in elements where node.tag == "link" {
             requested[ObjectIdentifier(node)] = Link(node)
         }
@@ -265,6 +270,7 @@ final class DocumentStyleSheets {
         source: String
     ) {
         let id = ObjectIdentifier(style)
+        importlessStyles[id] = nil
         requestedStyles[id] = source
         if let sheets {
             styleImports[id] = (source, sheets, graph)
@@ -310,10 +316,21 @@ final class DocumentStyleSheets {
         cancel: (ObjectIdentifier) -> Void,
         request: (Node, String, String) -> Void
     ) {
+        let xhtml = isXHTML
+        if let reconciled = reconciledStyles,
+            reconciled.revision == revision,
+            reconciled.isXHTML == xhtml
+        {
+            return
+        }
+        let previousXHTML = reconciledStyles?.isXHTML
         let styles = current.styles
-        guard !styles.isEmpty || !requestedStyles.isEmpty else { return }
+        reconciledStyles = (revision, xhtml)
+        guard !styles.isEmpty || !requestedStyles.isEmpty || !importlessStyles.isEmpty else { return }
         var previous = requestedStyles
+        var previousImportless = importlessStyles
         requestedStyles.removeAll(keepingCapacity: true)
+        importlessStyles.removeAll(keepingCapacity: true)
         func forget(_ id: ObjectIdentifier) {
             styleImports[id] = nil
             cancel(id)
@@ -327,8 +344,15 @@ final class DocumentStyleSheets {
                 }
                 forget(id)
             }
+            if previousXHTML == xhtml, previousImportless.removeValue(forKey: id) == source {
+                importlessStyles[id] = source
+                continue
+            }
             let css = styleText(source)
-            guard !ImportPrelude(css: css).imports.isEmpty else { continue }
+            guard !ImportPrelude(css: css).imports.isEmpty else {
+                importlessStyles[id] = source
+                continue
+            }
             requestedStyles[id] = source
             request(node, source, css)
         }
