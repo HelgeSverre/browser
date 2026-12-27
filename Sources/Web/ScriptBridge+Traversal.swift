@@ -156,7 +156,11 @@ extension ScriptBridge {
             resetStyleElementRules(for: node)
         }
         let previous = node.children
+        let affectsSheets =
+            isInRenderedDocument(node)
+            && (node.isInsideStyleElement || previous.contains(where: \.containsStyleSheetAffectingNode))
         node.domTextContent = text
+        if affectsSheets { authorSheets(for: node).invalidate() }
         if isInRenderedDocument(node) { invalidateLayout(changingChildrenOf: node, previous: previous) }
         invalidateLayout(rendering: node)
         if node.tag == "script" { prepareInsertedScript(node) }
