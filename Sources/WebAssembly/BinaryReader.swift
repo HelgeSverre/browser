@@ -207,25 +207,32 @@ struct BinaryReader {
         preconditionFailure("The fixed loop always returns or throws")
     }
 
-    mutating func readLimits() throws -> WebAssemblyLimits {
+    mutating func readLimits(allowShared: Bool = false) throws -> WebAssemblyLimits {
         let flags = try readByte(or: .truncatedSectionContents)
-        guard flags & ~0x05 == 0 else {
+        let allowedMask: UInt8 = allowShared ? 0x07 : 0x05
+        let isShared = flags & 0x02 != 0
+        guard flags & ~allowedMask == 0, !isShared || (flags & 0x01 != 0) else {
             throw WebAssemblyBinaryError.invalidLimitsFlags(flags)
         }
         let minimum = try readUnsignedLEB64(or: .truncatedSectionContents)
         let maximum = flags & 1 == 1 ? try readUnsignedLEB64(or: .truncatedSectionContents) : nil
-        return WebAssemblyLimits(minimum: minimum, maximum: maximum, uses64BitAddresses: flags & 4 != 0)
+        return WebAssemblyLimits(
+            minimum: minimum,
+            maximum: maximum,
+            uses64BitAddresses: flags & 4 != 0,
+            isShared: isShared
+        )
     }
 
     mutating func readTableType() throws -> WebAssemblyTableType {
         guard case .reference(let element) = try readValueType() else {
             throw WebAssemblyBinaryError.invalidTableElementType
         }
-        return WebAssemblyTableType(element: element, limits: try readLimits())
+        return WebAssemblyTableType(element: element, limits: try readLimits(allowShared: false))
     }
 
     mutating func readMemoryType() throws -> WebAssemblyMemoryType {
-        .init(limits: try readLimits())
+        .init(limits: try readLimits(allowShared: true))
     }
 
     mutating func readGlobalType() throws -> WebAssemblyGlobalType {

@@ -223,28 +223,81 @@ struct FormPartStyle {
     }
 }
 
+/// Typed physical axis and progression direction for `<input type="range">`, `<progress>`, and `<meter>`.
+package enum RangeOrientation: Equatable, Sendable {
+    /// Horizontal track; minimum at left (`minX`), maximum at right (`maxX`).
+    case leftToRight
+    /// Horizontal track; minimum at right (`maxX`), maximum at left (`minX`).
+    case rightToLeft
+    /// Vertical track; minimum at top (`minY`), maximum at bottom (`maxY`).
+    case topToBottom
+    /// Vertical track; minimum at bottom (`maxY`), maximum at top (`minY`).
+    case bottomToTop
+
+    package var isVertical: Bool {
+        self == .topToBottom || self == .bottomToTop
+    }
+
+    package var isReversed: Bool {
+        self == .rightToLeft || self == .bottomToTop
+    }
+
+    init(writingMode: WritingMode, direction: TextDirection) {
+        if writingMode.isVertical {
+            let bottomToTop = direction.isRTL != writingMode.isSidewaysLR
+            self = bottomToTop ? .bottomToTop : .topToBottom
+        } else {
+            self = direction.isRTL ? .rightToLeft : .leftToRight
+        }
+    }
+}
+
 /// Both paint and pointer input use the thumb's center-to-center travel.
 package struct RangeGeometry {
     let bounds: CGRect
-    package let rightToLeft: Bool
+    package let orientation: RangeOrientation
+    package var rightToLeft: Bool { orientation == .rightToLeft }
+    package var isVertical: Bool { orientation.isVertical }
 
-    var diameter: Double { min(bounds.width, bounds.height, RangeControl.defaultSize.height) }
-    private var start: Double { bounds.minX + diameter / 2 }
-    private var travel: Double { bounds.width - diameter }
-
-    func center(at fraction: Double) -> Double {
-        start + travel * (rightToLeft ? 1 - fraction : fraction)
+    package init(bounds: CGRect, orientation: RangeOrientation) {
+        self.bounds = bounds
+        self.orientation = orientation
     }
 
-    package func grabOffset(at x: Double, fraction: Double) -> Double? {
-        let offset = x - center(at: fraction)
+    package init(bounds: CGRect, rightToLeft: Bool) {
+        self.bounds = bounds
+        self.orientation = rightToLeft ? .rightToLeft : .leftToRight
+    }
+
+    var diameter: Double { min(bounds.width, bounds.height, RangeControl.defaultSize.height) }
+    private var start: Double { (isVertical ? bounds.minY : bounds.minX) + diameter / 2 }
+    private var travel: Double { (isVertical ? bounds.height : bounds.width) - diameter }
+
+    package func coordinate(of point: CGPoint) -> Double {
+        isVertical ? point.y : point.x
+    }
+
+    func center(at fraction: Double) -> Double {
+        start + travel * (orientation.isReversed ? 1 - fraction : fraction)
+    }
+
+    package func grabOffset(at point: CGPoint, fraction: Double) -> Double? {
+        grabOffset(at: coordinate(of: point), fraction: fraction)
+    }
+
+    package func grabOffset(at coordinate: Double, fraction: Double) -> Double? {
+        let offset = coordinate - center(at: fraction)
         return abs(offset) <= diameter / 2 ? offset : nil
     }
 
-    package func fraction(at x: Double) -> Double? {
-        guard travel > 0, x.isFinite else { return nil }
-        let position = (x - start) / travel
-        return rightToLeft ? 1 - position : position
+    package func fraction(at point: CGPoint, offset: Double = 0) -> Double? {
+        fraction(at: coordinate(of: point) - offset)
+    }
+
+    package func fraction(at coordinate: Double) -> Double? {
+        guard travel > 0, coordinate.isFinite else { return nil }
+        let position = (coordinate - start) / travel
+        return orientation.isReversed ? 1 - position : position
     }
 }
 
@@ -257,12 +310,14 @@ extension ClientBox {
 
 struct RangeControl {
     static let defaultSize = CGSize(width: 129, height: 16)
+    static let verticalDefaultSize = CGSize(width: 16, height: 129)
 
     let value: RangeInputValue
     let geometry: RangeGeometry
     let disabled: Bool
     let accent: Color
     var isDark = false
+    var tickFractions: [Double] = []
 
     func paint(
         nativeAppearance: Bool = true,
@@ -273,22 +328,40 @@ struct RangeControl {
         commands: inout [DrawCommand]
     ) {
         let bounds = geometry.bounds
-        let rightToLeft = geometry.rightToLeft
+        let orientation = geometry.orientation
+        let isVertical = orientation.isVertical
+        let isReversed = orientation.isReversed
         let diameter = geometry.diameter
         guard diameter > 0 else { return }
         let radius = diameter / 2
         let fraction = value.fraction
         let center = geometry.center(at: fraction)
-        let trackHeight = min(
-            bounds.height,
-            max(0, trackStyle?.height ?? min(6, diameter))
-        )
-        let track = CGRect(
-            x: bounds.minX,
-            y: bounds.midY - trackHeight / 2,
-            width: bounds.width,
-            height: trackHeight
-        )
+
+        let trackThickness: Double
+        let track: CGRect
+        if isVertical {
+            trackThickness = min(
+                bounds.width,
+                max(0, trackStyle?.width ?? min(6, diameter))
+            )
+            track = CGRect(
+                x: bounds.midX - trackThickness / 2,
+                y: bounds.minY,
+                width: trackThickness,
+                height: bounds.height
+            )
+        } else {
+            trackThickness = min(
+                bounds.height,
+                max(0, trackStyle?.height ?? min(6, diameter))
+            )
+            track = CGRect(
+                x: bounds.minX,
+                y: bounds.midY - trackThickness / 2,
+                width: bounds.width,
+                height: trackThickness
+            )
+        }
 
         let defaultTrackColor =
             if isDark {
@@ -302,8 +375,8 @@ struct RangeControl {
             : accent
         let trackStart = commands.count
         if let trackStyle {
-            if track.height > 0 {
-                let defaultRadii = CornerRadii(trackHeight / 2).fitted(to: track.size)
+            if trackThickness > 0 {
+                let defaultRadii = CornerRadii(trackThickness / 2).fitted(to: track.size)
                 _ = trackStyle.paintBox(
                     in: track,
                     defaultFill: nativeAppearance ? defaultTrackColor : nil,
@@ -317,33 +390,93 @@ struct RangeControl {
                 commands.isolate(GroupEffects(opacity: trackStyle.opacity), from: trackStart)
             }
         } else if nativeAppearance {
-            commands.append(.fill(track, defaultTrackColor, radius: trackHeight / 2))
+            commands.append(.fill(track, defaultTrackColor, radius: trackThickness / 2))
             if fraction > 0 {
-                let progress = CGRect(
-                    x: rightToLeft ? center : track.minX,
-                    y: track.minY,
-                    width: rightToLeft ? track.maxX - center : center - track.minX,
-                    height: track.height
-                )
-                commands.append(.fill(progress, ink, radius: trackHeight / 2))
+                let progress: CGRect
+                if isVertical {
+                    progress = CGRect(
+                        x: track.minX,
+                        y: isReversed ? center : track.minY,
+                        width: track.width,
+                        height: isReversed ? track.maxY - center : center - track.minY
+                    )
+                } else {
+                    progress = CGRect(
+                        x: isReversed ? center : track.minX,
+                        y: track.minY,
+                        width: isReversed ? track.maxX - center : center - track.minX,
+                        height: track.height
+                    )
+                }
+                commands.append(.fill(progress, ink, radius: trackThickness / 2))
+            }
+        }
+
+        if nativeAppearance, !tickFractions.isEmpty {
+            let tickColor =
+                if isDark {
+                    disabled ? Color(0.42, 0.42, 0.42, 1) : Color(0.62, 0.62, 0.62, 1)
+                } else {
+                    disabled ? Color(0.75, 0.75, 0.75, 1) : Color(0.50, 0.50, 0.50, 1)
+                }
+            let tickThickness = 1.0
+            for tickFraction in tickFractions {
+                let tickCenter = geometry.center(at: tickFraction)
+                let tickRect: CGRect
+                if isVertical {
+                    let tickLength = min(bounds.width, max(4, diameter * 0.35))
+                    let tickX = max(bounds.minX, min(bounds.maxX - tickLength, track.maxX + 1))
+                    tickRect = CGRect(
+                        x: tickX,
+                        y: tickCenter - tickThickness / 2,
+                        width: tickLength,
+                        height: tickThickness
+                    )
+                } else {
+                    let tickLength = min(bounds.height, max(4, diameter * 0.35))
+                    let tickY = max(bounds.minY, min(bounds.maxY - tickLength, track.maxY + 1))
+                    tickRect = CGRect(
+                        x: tickCenter - tickThickness / 2,
+                        y: tickY,
+                        width: tickThickness,
+                        height: tickLength
+                    )
+                }
+                commands.append(.fill(tickRect, tickColor, radius: 0))
             }
         }
 
         if let thumbStyle {
             let thumbWidth = thumbStyle.width ?? diameter
             let thumbHeight = thumbStyle.height ?? diameter
-            let thumbStartX = bounds.minX + thumbWidth / 2
-            let thumbTravel = max(0, bounds.width - thumbWidth)
-            let thumbCenter =
-                thumbStyle.width != nil
-                ? thumbStartX + thumbTravel * (rightToLeft ? 1 - fraction : fraction)
-                : center
-            let thumb = CGRect(
-                x: thumbCenter - thumbWidth / 2,
-                y: bounds.midY - thumbHeight / 2,
-                width: thumbWidth,
-                height: thumbHeight
-            )
+            let thumb: CGRect
+            if isVertical {
+                let thumbStartY = bounds.minY + thumbHeight / 2
+                let thumbTravel = max(0, bounds.height - thumbHeight)
+                let thumbCenterY =
+                    thumbStyle.height != nil
+                    ? thumbStartY + thumbTravel * (isReversed ? 1 - fraction : fraction)
+                    : center
+                thumb = CGRect(
+                    x: bounds.midX - thumbWidth / 2,
+                    y: thumbCenterY - thumbHeight / 2,
+                    width: thumbWidth,
+                    height: thumbHeight
+                )
+            } else {
+                let thumbStartX = bounds.minX + thumbWidth / 2
+                let thumbTravel = max(0, bounds.width - thumbWidth)
+                let thumbCenterX =
+                    thumbStyle.width != nil
+                    ? thumbStartX + thumbTravel * (isReversed ? 1 - fraction : fraction)
+                    : center
+                thumb = CGRect(
+                    x: thumbCenterX - thumbWidth / 2,
+                    y: bounds.midY - thumbHeight / 2,
+                    width: thumbWidth,
+                    height: thumbHeight
+                )
+            }
             let thumbStart = commands.count
             let defaultRadii = CornerRadii(min(thumbWidth, thumbHeight) / 2).fitted(to: thumb.size)
             _ = thumbStyle.paintBox(
@@ -358,7 +491,12 @@ struct RangeControl {
                 commands.isolate(GroupEffects(opacity: thumbStyle.opacity), from: thumbStart)
             }
         } else if nativeAppearance {
-            let thumb = CGRect(x: center - radius, y: bounds.midY - radius, width: diameter, height: diameter)
+            let thumb: CGRect
+            if isVertical {
+                thumb = CGRect(x: bounds.midX - radius, y: center - radius, width: diameter, height: diameter)
+            } else {
+                thumb = CGRect(x: center - radius, y: bounds.midY - radius, width: diameter, height: diameter)
+            }
             commands.append(.fill(thumb, ink, radius: radius))
         }
     }
@@ -390,7 +528,11 @@ extension Box {
     }
 
     var nativeControlSize: CGSize? {
-        if usesNativeRange { return RangeControl.defaultSize }
+        if usesNativeRange {
+            return writingModeKind.isVertical
+                ? RangeControl.verticalDefaultSize
+                : RangeControl.defaultSize
+        }
         if nativeCheckable != nil { return CGSize(width: 13, height: 13) }
         guard node.namespace == .html, node.tag == "input" else { return nil }
         switch node.inputType {
@@ -435,8 +577,50 @@ extension Box {
         explicitControlAccent ?? Color(0, 0.46, 1, 1)
     }
 
+    private var controlOrientation: RangeOrientation {
+        RangeOrientation(writingMode: writingModeKind, direction: directionKind)
+    }
+
     func rangeGeometry(in bounds: CGRect) -> RangeGeometry {
-        RangeGeometry(bounds: bounds, rightToLeft: directionKind.isRTL)
+        RangeGeometry(bounds: bounds, orientation: controlOrientation)
+    }
+
+    /// HTML §4.10.5.1.13: valid, enabled, in-range, step-aligned numeric `<option>` suggestions
+    /// from the `<datalist>` referenced by `list="..."`, normalized to `[0, 1]`.
+    private func rangeTickFractions(for value: RangeInputValue) -> [Double] {
+        guard value.maximum > value.minimum,
+            let listID = node["list"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !listID.isEmpty
+        else { return [] }
+        let root = node.root(composed: false)
+        guard let list = root.elementByID(.unicode(listID)),
+            list.namespace == .html, list.tag == "datalist"
+        else { return [] }
+
+        let stepBase = htmlFloat(node["min"]) ?? htmlFloat(node["value"]) ?? 0
+        let span = value.maximum - value.minimum
+        var fractions: [Double] = []
+        for option in list.descendants where option.namespace == .html && option.tag == "option" {
+            guard option["disabled"] == nil else { continue }
+            let raw = option["value"] ?? option.textContent
+            guard let numeric = htmlFloat(raw),
+                numeric >= value.minimum, numeric <= value.maximum
+            else { continue }
+            if let step = value.step {
+                let quotient = (numeric - stepBase) / step
+                guard quotient.isFinite, abs(quotient - quotient.rounded()) <= 1e-6 else { continue }
+            }
+            let frac =
+                span.isFinite
+                ? (numeric - value.minimum) / span
+                : (numeric / 2 - value.minimum / 2) / (value.maximum / 2 - value.minimum / 2)
+            guard frac.isFinite else { continue }
+            let clamped = min(1, max(0, frac))
+            if !fractions.contains(where: { abs($0 - clamped) <= 1e-6 }) {
+                fractions.append(clamped)
+            }
+        }
+        return fractions
     }
 
     func paintRange(
@@ -449,12 +633,14 @@ extension Box {
     ) {
         let native = usesNativeAppearance
         guard native || trackStyle != nil || thumbStyle != nil else { return }
+        let value = node.rangeValue
         RangeControl(
-            value: node.rangeValue,
+            value: value,
             geometry: rangeGeometry(in: bounds),
             disabled: node.isDisabledFormControl,
             accent: controlAccent,
-            isDark: usesDarkControlScheme
+            isDark: usesDarkControlScheme,
+            tickFractions: native ? rangeTickFractions(for: value) : []
         )
         .paint(
             nativeAppearance: native,
@@ -476,14 +662,24 @@ extension Box {
     ) {
         let native = usesNativeAppearance
         guard native || barStyle != nil || valueStyle != nil else { return }
-        guard let track = barTrack(in: bounds) else { return }
+        let orientation = controlOrientation
+        guard let track = barTrack(in: bounds, orientation: orientation) else { return }
         let bar: CGRect?
         if let rawValue = node["value"] {
             // HTML §4.10.13: max defaults to 1 (when missing/invalid/<=0); value defaults to 0.
             let parsedMax = htmlFloat(node["max"])
             let maximum = parsedMax.flatMap { $0 > 0 ? $0 : nil } ?? 1
             let value = min(maximum, max(0, htmlFloat(rawValue) ?? 0))
-            bar = valueBar(in: track, fraction: value / maximum)
+            bar = valueBar(in: track, fraction: value / maximum, orientation: orientation)
+        } else if orientation.isVertical {
+            // Indeterminate vertical <progress>: deterministic accent segment inside the track.
+            let height = track.height * 0.3
+            bar = CGRect(
+                x: track.minX,
+                y: track.minY + (track.height - height) / 2,
+                width: track.width,
+                height: height
+            )
         } else {
             // Indeterminate <progress>: deterministic accent segment inside the track.
             let width = track.width * 0.3
@@ -497,6 +693,7 @@ extension Box {
         paintBarParts(
             track: track,
             bar: bar,
+            orientation: orientation,
             valueFill: controlAccent,
             barStyle: barStyle,
             valueStyle: valueStyle,
@@ -507,11 +704,20 @@ extension Box {
     }
 
     /// The part of a `<progress>` or `<meter>` track that its value covers, from the inline start.
-    private func valueBar(in track: CGRect, fraction: Double) -> CGRect? {
+    private func valueBar(in track: CGRect, fraction: Double, orientation: RangeOrientation) -> CGRect? {
         guard fraction > 0 else { return nil }
+        if orientation.isVertical {
+            let height = track.height * fraction
+            return CGRect(
+                x: track.minX,
+                y: orientation.isReversed ? track.maxY - height : track.minY,
+                width: track.width,
+                height: height
+            )
+        }
         let width = track.width * fraction
         return CGRect(
-            x: directionKind.isRTL ? track.maxX - width : track.minX,
+            x: orientation.isReversed ? track.maxX - width : track.minX,
             y: track.minY,
             width: width,
             height: track.height
@@ -522,6 +728,7 @@ extension Box {
     private func paintBarParts(
         track: CGRect,
         bar: CGRect?,
+        orientation: RangeOrientation,
         valueFill: Color,
         barStyle: FormPartStyle?,
         valueStyle: FormPartStyle?,
@@ -530,7 +737,7 @@ extension Box {
         commands: inout [DrawCommand]
     ) {
         let native = usesNativeAppearance
-        let radius = track.height / 2
+        let radius = (orientation.isVertical ? track.width : track.height) / 2
         let defaultTrackRadii = CornerRadii(radius).fitted(to: track.size)
         let barStart = commands.count
         let trackColor = usesDarkControlScheme ? Color(0.28, 0.28, 0.28, 1) : Color(0.87, 0.87, 0.87, 1)
@@ -552,8 +759,9 @@ extension Box {
 
         guard let bar else { return }
         let valueStart = commands.count
+        let valueRadius = min(radius, (orientation.isVertical ? bar.height : bar.width) / 2)
         if let valueStyle {
-            let defaultValueRadii = CornerRadii(min(radius, bar.width / 2)).fitted(to: bar.size)
+            let defaultValueRadii = CornerRadii(valueRadius).fitted(to: bar.size)
             _ = valueStyle.paintBox(
                 in: bar,
                 defaultFill: native ? valueFill : nil,
@@ -566,7 +774,7 @@ extension Box {
                 commands.isolate(GroupEffects(opacity: valueStyle.opacity), from: valueStart)
             }
         } else if native {
-            commands.append(.fill(bar, valueFill, radius: min(radius, bar.width / 2)))
+            commands.append(.fill(bar, valueFill, radius: valueRadius))
         }
     }
 
@@ -738,7 +946,8 @@ extension Box {
         commands: inout [DrawCommand]
     ) {
         guard usesNativeAppearance || barStyle != nil || valueStyle != nil else { return }
-        guard let track = barTrack(in: bounds) else { return }
+        let orientation = controlOrientation
+        guard let track = barTrack(in: bounds, orientation: orientation) else { return }
         let meter = MeterState(node: node)
         let ink =
             explicitControlAccent
@@ -751,7 +960,8 @@ extension Box {
             }()
         paintBarParts(
             track: track,
-            bar: valueBar(in: track, fraction: meter.fraction),
+            bar: valueBar(in: track, fraction: meter.fraction, orientation: orientation),
+            orientation: orientation,
             valueFill: ink,
             barStyle: barStyle,
             valueStyle: valueStyle,
@@ -761,8 +971,12 @@ extension Box {
         )
     }
 
-    private func barTrack(in bounds: CGRect) -> CGRect? {
+    private func barTrack(in bounds: CGRect, orientation: RangeOrientation) -> CGRect? {
         guard bounds.width > 0, bounds.height > 0 else { return nil }
+        if orientation.isVertical {
+            let width = min(bounds.width, max(6, bounds.width * 0.75))
+            return CGRect(x: bounds.midX - width / 2, y: bounds.minY, width: width, height: bounds.height)
+        }
         let height = min(bounds.height, max(6, bounds.height * 0.75))
         return CGRect(x: bounds.minX, y: bounds.midY - height / 2, width: bounds.width, height: height)
     }

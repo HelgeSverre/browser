@@ -74,7 +74,7 @@ extension CSSPropertyValue {
             if tokens == ["distribute"] { return "inter-character" }
             return keyword(input, in: ["auto", "none", "inter-word", "inter-character"])
         case "text-transform":
-            return keyword(input, in: ["none", "capitalize", "uppercase", "lowercase"])
+            return normalizedTextTransform(tokens)
         case "text-box":
             return textBox(input) == nil ? nil : input
         case "text-box-trim":
@@ -110,6 +110,35 @@ extension CSSPropertyValue {
             return nil
         }
         return value
+    }
+
+    /// CSS Text 3 §2.1: `none | [capitalize | uppercase | lowercase] || full-width || full-size-kana`.
+    private static func normalizedTextTransform(_ tokens: [String]) -> String? {
+        guard !tokens.isEmpty else { return nil }
+        if tokens == ["none"] { return "none" }
+        var caseTransform: String?
+        var hasFullWidth = false
+        var hasFullSizeKana = false
+        for token in tokens {
+            switch token {
+            case "capitalize", "uppercase", "lowercase":
+                guard caseTransform == nil else { return nil }
+                caseTransform = token
+            case "full-width":
+                guard !hasFullWidth else { return nil }
+                hasFullWidth = true
+            case "full-size-kana":
+                guard !hasFullSizeKana else { return nil }
+                hasFullSizeKana = true
+            default:
+                return nil
+            }
+        }
+        var result: [String] = []
+        if let caseTransform { result.append(caseTransform) }
+        if hasFullWidth { result.append("full-width") }
+        if hasFullSizeKana { result.append("full-size-kana") }
+        return result.isEmpty ? nil : result.joined(separator: " ")
     }
 
     private static func lengthOrPercentage(_ input: String) -> String? {

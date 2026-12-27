@@ -2717,6 +2717,7 @@ struct WebAssemblyInterpreter {
                 CompiledOpcode.gc.rawValue,
                 CompiledOpcode.vector.rawValue,
                 CompiledOpcode.vectorMemory.rawValue,
+                CompiledOpcode.atomic.rawValue,
                 CompiledOpcode.saturatingConversion.rawValue,
                 CompiledOpcode.wideArithmetic.rawValue,
                 CompiledOpcode.throwTag.rawValue,
@@ -3552,6 +3553,17 @@ struct WebAssemblyInterpreter {
             } else {
                 types = [addrType]
             }
+            try runStorageWithOperands(raw, types: types, instance: instance)
+
+        case .atomic:
+            let sub = UInt8(truncatingIfNeeded: instr.aux)
+            if sub == 0x03 { break }
+            let memory = instance.storage.memory(at: instr.a)
+            let types = WebAssemblyMemoryInstance.atomicOperandTypes(
+                for: sub,
+                addressType: memory.uses64BitAddresses ? .i64 : .i32
+            )
+            let raw = WebAssemblyInstruction.atomic(opcode: sub, offset: instr.b, memory: instr.a)
             try runStorageWithOperands(raw, types: types, instance: instance)
 
         case .gc:

@@ -308,7 +308,7 @@ public final class LayoutEngine {
         ScrollSnapshot, LayoutResult
     )? {
         guard contentHeight > engine.viewport.height, contentHeight.isFinite,
-            engine.sticky?.followsPage != true
+            engine.sticky?.followsPage != true, !engine.hasAutoContentVisibility
         else { return nil }
         expireEffects()
         let recording = ScrollSnapshot.Recording(
@@ -337,16 +337,20 @@ public final class LayoutEngine {
         customHighlights: [HighlightLayer]? = nil,
         palette: SelectionPalette
     ) -> LayoutResult {
-        let selectedFragments =
-            if let selection, !selection.isCollapsed {
-                selectionFragments(for: selection, scroll: scroll)
-            } else {
-                [TextSelectionFragment]()
+        var selectedFragments: [TextSelectionFragment] = []
+        var selectedNodes = Set<ObjectIdentifier>()
+        if let selection, !selection.isCollapsed {
+            let text = renderedText(scroll: scroll)
+            selectedFragments = text.fragments(for: selection, scroll: scroll)
+            if engine.hasAutoContentVisibility {
+                selectedNodes = text.selectedNodeIDs(for: selection)
             }
+        }
         let layers = customHighlights ?? customHighlightsProvider?() ?? []
         let highlights = makeSelectionPaint(
             selectedFragments: selectedFragments,
             customHighlights: layers,
+            selectedNodes: selectedNodes,
             scroll: scroll,
             palette: palette
         )
@@ -361,10 +365,12 @@ public final class LayoutEngine {
     private func makeSelectionPaint(
         selectedFragments: [TextSelectionFragment],
         customHighlights: [HighlightLayer],
+        selectedNodes: Set<ObjectIdentifier> = [],
         scroll: Double,
         palette: SelectionPalette
     ) -> SelectionPaint? {
         var customLayers: [SelectionPaint.CustomLayer] = []
+        var allSelectedNodes = selectedNodes
         if !customHighlights.isEmpty {
             let ordered = customHighlights.enumerated().sorted { lhs, rhs in
                 if lhs.element.priority != rhs.element.priority {
@@ -377,6 +383,9 @@ public final class LayoutEngine {
                 var fragments: [TextSelectionFragment] = []
                 for range in layer.ranges where !range.isCollapsed {
                     fragments.append(contentsOf: selectionFragments(for: range, scroll: scroll))
+                    if engine.hasAutoContentVisibility {
+                        allSelectedNodes.formUnion(renderedText(scroll: scroll).selectedNodeIDs(for: range))
+                    }
                 }
                 guard !fragments.isEmpty else { continue }
                 customLayers.append(
@@ -387,10 +396,13 @@ public final class LayoutEngine {
                 )
             }
         }
-        guard !selectedFragments.isEmpty || !customLayers.isEmpty else { return nil }
+        guard !selectedFragments.isEmpty || !customLayers.isEmpty || !allSelectedNodes.isEmpty else {
+            return nil
+        }
         return SelectionPaint(
             selectedFragments,
             customHighlights: customLayers,
+            selectedNodes: allSelectedNodes,
             palette: palette,
             engine: engine
         )
@@ -454,6 +466,16 @@ public final class LayoutEngine {
                 )
             }
         }
+        if publishesGeometry && engine.hasAutoContentVisibility {
+            if engine.updateContentVisibility(
+                for: root,
+                scroll: scroll,
+                canvasHeight: canvasHeight,
+                selection: activeSelection
+            ) {
+                textIndex = nil
+            }
+        }
         let observer = publishesGeometry ? paintObserver?() : nil
         let result = engine.paint(
             root,
@@ -494,7 +516,9 @@ public final class LayoutEngine {
     /// or previously hidden elements. Keep the parsed sheet and loaded assets.
     package func updateUserActions(_ changes: UserActionState) -> Bool {
         let repaintsCaret =
-            changes.contains(.focus) && interactionCandidates.contains(where: \.isTextEntryControl)
+            changes.contains(.focus)
+            && (interactionCandidates.contains(where: \.isTextEntryControl)
+                || engine.hasAutoContentVisibility)
         guard !engine.sheet.userActions.isDisjoint(with: changes) else { return repaintsCaret }
         var update: Engine.PaintStyleUpdate
         if let changed = userActionMatcher?.changedElements(for: changes) {

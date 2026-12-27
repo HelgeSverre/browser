@@ -104,7 +104,7 @@ struct SVGAnimationState {
                 style[animation.attributeName] = value
             case .animate(let spec):
                 guard !animation.attributeName.isEmpty else { continue }
-                let baseValue = style[animation.attributeName] ?? node[animation.attributeName]
+                let baseValue = style[animation.attributeName] ?? svgAnimAttr(node, animation.attributeName)
                 let ink = style["color"].flatMap(parseColor) ?? currentColor
                 if let resolved = spec.evaluate(
                     at: sample,
@@ -646,6 +646,37 @@ private struct SVGAnimation {
         }
     }
 
+    enum ValueKind: Equatable {
+        case general
+        case color
+        case lengthList(clampNonNegative: Bool)
+        case pathData
+        case pointList
+        case viewBox
+
+        init(attributeName: String) {
+            switch attributeName {
+            case "d":
+                self = .pathData
+            case "points":
+                self = .pointList
+            case "viewBox":
+                self = .viewBox
+            case "stroke-dasharray":
+                self = .lengthList(clampNonNegative: true)
+            case "fill", "stroke", "color", "stop-color", "flood-color", "lighting-color":
+                self = .color
+            default:
+                self = .general
+            }
+        }
+
+        var clampNonNegative: Bool {
+            if case .lengthList(let clamp) = self { return clamp }
+            return false
+        }
+    }
+
     struct ValueSpec {
         let values: [String]
         let keyTimes: [Double]?
@@ -657,7 +688,8 @@ private struct SVGAnimation {
         let hasTo: Bool
         let byValue: String?
 
-        init?(node: Node) {
+        init?(node: Node, attributeName: String) {
+            let valueKind = ValueKind(attributeName: attributeName)
             let requestedMode = CalcMode(svgAnimAttr(node, "calcMode"))
             let rawKeyTimes = svgAnimAttr(node, "keyTimes")?.trimmingCharacters(in: .whitespacesAndNewlines)
             let rawKeySplines = svgAnimAttr(node, "keySplines")
@@ -712,7 +744,8 @@ private struct SVGAnimation {
                 isByOnly = false
                 isFromBy = false
             } else if let f = validFrom, let b = validBy {
-                guard SVGAnimation.addValues(f, b, currentColor: Color(0, 0, 0, 1)) != nil else {
+                guard SVGAnimation.addValues(f, b, kind: valueKind, currentColor: Color(0, 0, 0, 1)) != nil
+                else {
                     return nil
                 }
                 values = [f]
@@ -753,11 +786,13 @@ private struct SVGAnimation {
             accumulate: Bool,
             currentColor: Color
         ) -> String? {
-            let clampNonNegative = attributeName == "stroke-dasharray"
+            let valueKind = ValueKind(attributeName: attributeName)
+            let clampNonNegative = valueKind.clampNonNegative
             if isByOnly {
                 guard let byValue else { return nil }
                 let factor = (accumulate ? Double(sample.iteration) : 0) + sample.progress
-                if let baseVal = SVGAnimation.parseLength(base ?? "0"),
+                if valueKind == .general || valueKind == .lengthList(clampNonNegative: true),
+                    let baseVal = SVGAnimation.parseLength(base ?? "0"),
                     let delta = SVGAnimation.parseLength(byValue),
                     baseVal.unit.isEmpty || delta.unit.isEmpty || baseVal.unit == delta.unit
                 {
@@ -769,14 +804,14 @@ private struct SVGAnimation {
                     )
                 }
                 let effectiveBase =
-                    base ?? (SVGAnimation.isColorAttribute(attributeName) ? "rgb(0, 0, 0)" : nil)
+                    base ?? (valueKind == .color ? "rgb(0, 0, 0)" : nil)
                 if let effectiveBase,
                     let added = SVGAnimation.addValues(
                         effectiveBase,
                         byValue,
                         scaleB: factor,
-                        currentColor: currentColor,
-                        clampNonNegative: clampNonNegative
+                        kind: valueKind,
+                        currentColor: currentColor
                     )
                 {
                     return added
@@ -790,8 +825,8 @@ private struct SVGAnimation {
                     let resolvedTo = SVGAnimation.addValues(
                         f,
                         b,
-                        currentColor: currentColor,
-                        clampNonNegative: clampNonNegative
+                        kind: valueKind,
+                        currentColor: currentColor
                     )
                 else { return nil }
                 resolvedValues = [f, resolvedTo]
@@ -820,6 +855,7 @@ private struct SVGAnimation {
                         SVGAnimation.valueDistance(
                             from: resolvedValues[i],
                             to: resolvedValues[i + 1],
+                            kind: valueKind,
                             currentColor: currentColor
                         )
                     }
@@ -837,8 +873,8 @@ private struct SVGAnimation {
                         from: resolvedValues[index],
                         to: resolvedValues[index + 1],
                         t: localT,
-                        currentColor: currentColor,
-                        clampNonNegative: clampNonNegative
+                        kind: valueKind,
+                        currentColor: currentColor
                     ) ?? resolvedValues[index]
             }
 
@@ -848,21 +884,21 @@ private struct SVGAnimation {
                     output,
                     endVal,
                     scaleB: Double(sample.iteration),
-                    currentColor: currentColor,
-                    clampNonNegative: clampNonNegative
+                    kind: valueKind,
+                    currentColor: currentColor
                 )
             {
                 output = accumulated
             }
             if additive {
                 let effectiveBase =
-                    base ?? (SVGAnimation.isColorAttribute(attributeName) ? "rgb(0, 0, 0)" : nil)
+                    base ?? (valueKind == .color ? "rgb(0, 0, 0)" : nil)
                 if let effectiveBase,
                     let summed = SVGAnimation.addValues(
                         effectiveBase,
                         output,
-                        currentColor: currentColor,
-                        clampNonNegative: clampNonNegative
+                        kind: valueKind,
+                        currentColor: currentColor
                     )
                 {
                     output = summed
@@ -1344,6 +1380,7 @@ private struct SVGAnimation {
         self.timing = timing
         let rawAttr = svgAnimAttr(node, "attributeName")?.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
+        let canonicalAttr = rawAttr == "viewbox" ? "viewBox" : rawAttr
         let rawAdditive = svgAnimAttr(node, "additive")?.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         let rawAccumulate = svgAnimAttr(node, "accumulate")?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1352,15 +1389,15 @@ private struct SVGAnimation {
 
         switch tag {
         case "set":
-            guard let attr = rawAttr, !attr.isEmpty,
+            guard let attr = canonicalAttr, !attr.isEmpty,
                 let to = svgAnimAttr(node, "to")
             else { return nil }
             attributeName = attr
             additive = false
             kind = .set(to.trimmingCharacters(in: .whitespacesAndNewlines))
         case "animate":
-            guard let attr = rawAttr, !attr.isEmpty,
-                let spec = ValueSpec(node: node)
+            guard let attr = canonicalAttr, !attr.isEmpty,
+                let spec = ValueSpec(node: node, attributeName: attr)
             else { return nil }
             attributeName = attr
             additive = rawAdditive == "sum" || (rawAdditive != "replace" && spec.isByOnly)
@@ -1599,7 +1636,31 @@ private struct SVGAnimation {
         return cumulative.map { $0 / total }
     }
 
-    static func valueDistance(from: String, to: String, currentColor: Color) -> Double? {
+    static func valueDistance(
+        from: String,
+        to: String,
+        kind: ValueKind = .general,
+        currentColor: Color
+    ) -> Double? {
+        switch kind {
+        case .pathData:
+            guard let left = AnimatedPath.parse(from), let right = AnimatedPath.parse(to) else {
+                return nil
+            }
+            return AnimatedPath.distance(from: left, to: right)
+        case .pointList:
+            guard let left = parsePointList(from), let right = parsePointList(to),
+                left.count == right.count
+            else { return nil }
+            return euclideanDistance(left, right)
+        case .viewBox:
+            guard let left = parseViewBoxNumbers(from), let right = parseViewBoxNumbers(to) else {
+                return nil
+            }
+            return euclideanDistance(left, right)
+        case .color, .lengthList, .general:
+            break
+        }
         if let left = parseLength(from), let right = parseLength(to),
             left.unit.isEmpty || right.unit.isEmpty || left.unit == right.unit
         {
@@ -1629,6 +1690,458 @@ private struct SVGAnimation {
             return distance.isFinite ? distance : nil
         }
         return nil
+    }
+
+    private static func euclideanDistance(_ a: [Double], _ b: [Double]) -> Double? {
+        guard a.count == b.count else { return nil }
+        var sumSq = 0.0
+        for i in 0..<a.count {
+            let d = b[i] - a[i]
+            sumSq += d * d
+            guard sumSq.isFinite else { return nil }
+        }
+        let distance = sumSq.squareRoot()
+        return distance.isFinite ? distance : nil
+    }
+
+    static func parsePointList(_ raw: String) -> [Double]? {
+        let values = SVGNumbers(raw).values
+        guard values.count >= 2, values.count.isMultiple(of: 2), values.allSatisfy(\.isFinite) else {
+            return nil
+        }
+        return values
+    }
+
+    static func formatPointList(_ values: [Double]) -> String {
+        var pairs: [String] = []
+        pairs.reserveCapacity(values.count / 2)
+        for index in stride(from: 0, to: values.count - 1, by: 2) {
+            pairs.append(
+                "\(formatLength(values[index], unit: "")),\(formatLength(values[index + 1], unit: ""))"
+            )
+        }
+        return pairs.joined(separator: " ")
+    }
+
+    static func parseViewBoxNumbers(_ raw: String) -> [Double]? {
+        let values = SVGNumbers(raw).values
+        guard values.count == 4, values.allSatisfy(\.isFinite) else { return nil }
+        return values
+    }
+
+    static func formatViewBoxNumbers(_ values: [Double]) -> String {
+        values.map { formatLength($0, unit: "") }.joined(separator: " ")
+    }
+
+    /// Structured SVG path representation for SMIL `<animate attributeName="d">`.
+    struct AnimatedPath {
+        enum Command: Character, Equatable {
+            case moveAbs = "M"
+            case moveRel = "m"
+            case lineAbs = "L"
+            case lineRel = "l"
+            case horizAbs = "H"
+            case horizRel = "h"
+            case vertAbs = "V"
+            case vertRel = "v"
+            case cubicAbs = "C"
+            case cubicRel = "c"
+            case smoothCubicAbs = "S"
+            case smoothCubicRel = "s"
+            case quadAbs = "Q"
+            case quadRel = "q"
+            case smoothQuadAbs = "T"
+            case smoothQuadRel = "t"
+            case arcAbs = "A"
+            case arcRel = "a"
+            case closeAbs = "Z"
+            case closeRel = "z"
+
+            var isRelative: Bool { rawValue.isLowercase }
+
+            var canonicalType: Character {
+                Character(String(rawValue).uppercased())
+            }
+
+            var absoluteCommand: Command {
+                switch self {
+                case .moveRel: .moveAbs
+                case .lineRel: .lineAbs
+                case .horizRel: .horizAbs
+                case .vertRel: .vertAbs
+                case .cubicRel: .cubicAbs
+                case .smoothCubicRel: .smoothCubicAbs
+                case .quadRel: .quadAbs
+                case .smoothQuadRel: .smoothQuadAbs
+                case .arcRel: .arcAbs
+                case .closeRel: .closeAbs
+                default: self
+                }
+            }
+        }
+
+        struct Segment: Equatable {
+            let command: Command
+            /// Numeric parameters (for arcs: `[rx, ry, rotation, largeFlag, sweepFlag, x, y]`).
+            let values: [Double]
+        }
+
+        let segments: [Segment]
+
+        static func parse(_ raw: String) -> AnimatedPath? {
+            let source = cssPathData(raw) ?? raw
+            let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare("none") != .orderedSame else {
+                return nil
+            }
+
+            var scanner = PathScanner(trimmed)
+            var segments: [Segment] = []
+            var activeCommand: Command?
+
+            while scanner.more() {
+                if let letter = scanner.command() {
+                    guard let parsed = Command(rawValue: letter) else { return nil }
+                    activeCommand = parsed
+                }
+                guard let command = activeCommand else { return nil }
+                if segments.isEmpty && command != .moveAbs && command != .moveRel {
+                    return nil
+                }
+
+                switch command {
+                case .moveAbs, .moveRel:
+                    guard let x = scanner.number(), let y = scanner.number() else { return nil }
+                    segments.append(Segment(command: command, values: [x, y]))
+                    // SVG 2 §9.3.2: subsequent coordinate pairs after M/m are implicit L/l.
+                    activeCommand = command == .moveRel ? .lineRel : .lineAbs
+                case .lineAbs, .lineRel, .smoothQuadAbs, .smoothQuadRel:
+                    guard let x = scanner.number(), let y = scanner.number() else { return nil }
+                    segments.append(Segment(command: command, values: [x, y]))
+                case .horizAbs, .horizRel, .vertAbs, .vertRel:
+                    guard let coord = scanner.number() else { return nil }
+                    segments.append(Segment(command: command, values: [coord]))
+                case .cubicAbs, .cubicRel:
+                    guard let x1 = scanner.number(), let y1 = scanner.number(),
+                        let x2 = scanner.number(), let y2 = scanner.number(),
+                        let x = scanner.number(), let y = scanner.number()
+                    else { return nil }
+                    segments.append(Segment(command: command, values: [x1, y1, x2, y2, x, y]))
+                case .smoothCubicAbs, .smoothCubicRel, .quadAbs, .quadRel:
+                    guard let x1 = scanner.number(), let y1 = scanner.number(),
+                        let x = scanner.number(), let y = scanner.number()
+                    else { return nil }
+                    segments.append(Segment(command: command, values: [x1, y1, x, y]))
+                case .arcAbs, .arcRel:
+                    guard let rx = scanner.number(), let ry = scanner.number(),
+                        let rotation = scanner.number(),
+                        let large = scanner.flag(), let sweep = scanner.flag(),
+                        let x = scanner.number(), let y = scanner.number()
+                    else { return nil }
+                    segments.append(
+                        Segment(
+                            command: command,
+                            values: [rx, ry, rotation, large ? 1 : 0, sweep ? 1 : 0, x, y]
+                        )
+                    )
+                case .closeAbs, .closeRel:
+                    segments.append(Segment(command: command, values: []))
+                    activeCommand = nil
+                }
+            }
+
+            guard !segments.isEmpty, !scanner.invalid else { return nil }
+            return AnimatedPath(segments: segments)
+        }
+
+        /// Converts every relative segment into its absolute equivalent so paths differing only
+        /// in relative vs absolute command casing can be interpolated and measured smoothly.
+        func normalizedAbsolute() -> AnimatedPath {
+            var current = CGPoint.zero
+            var subpathStart = CGPoint.zero
+            var out: [Segment] = []
+            out.reserveCapacity(segments.count)
+
+            for segment in segments {
+                let cmd = segment.command
+                let v = segment.values
+                if !cmd.isRelative {
+                    switch cmd {
+                    case .moveAbs:
+                        current = CGPoint(x: v[0], y: v[1])
+                        subpathStart = current
+                    case .lineAbs, .smoothQuadAbs:
+                        current = CGPoint(x: v[0], y: v[1])
+                    case .horizAbs:
+                        current.x = v[0]
+                    case .vertAbs:
+                        current.y = v[0]
+                    case .cubicAbs:
+                        current = CGPoint(x: v[4], y: v[5])
+                    case .smoothCubicAbs, .quadAbs:
+                        current = CGPoint(x: v[2], y: v[3])
+                    case .arcAbs:
+                        current = CGPoint(x: v[5], y: v[6])
+                    case .closeAbs:
+                        current = subpathStart
+                    default:
+                        break
+                    }
+                    out.append(segment)
+                    continue
+                }
+
+                let absCmd = cmd.absoluteCommand
+                switch cmd {
+                case .moveRel:
+                    let next = CGPoint(x: current.x + v[0], y: current.y + v[1])
+                    out.append(Segment(command: absCmd, values: [next.x, next.y]))
+                    current = next
+                    subpathStart = next
+                case .lineRel, .smoothQuadRel:
+                    let next = CGPoint(x: current.x + v[0], y: current.y + v[1])
+                    out.append(Segment(command: absCmd, values: [next.x, next.y]))
+                    current = next
+                case .horizRel:
+                    let nextX = current.x + v[0]
+                    out.append(Segment(command: absCmd, values: [nextX]))
+                    current.x = nextX
+                case .vertRel:
+                    let nextY = current.y + v[0]
+                    out.append(Segment(command: absCmd, values: [nextY]))
+                    current.y = nextY
+                case .cubicRel:
+                    let next = CGPoint(x: current.x + v[4], y: current.y + v[5])
+                    out.append(
+                        Segment(
+                            command: absCmd,
+                            values: [
+                                current.x + v[0], current.y + v[1],
+                                current.x + v[2], current.y + v[3],
+                                next.x, next.y,
+                            ]
+                        )
+                    )
+                    current = next
+                case .smoothCubicRel, .quadRel:
+                    let next = CGPoint(x: current.x + v[2], y: current.y + v[3])
+                    out.append(
+                        Segment(
+                            command: absCmd,
+                            values: [current.x + v[0], current.y + v[1], next.x, next.y]
+                        )
+                    )
+                    current = next
+                case .arcRel:
+                    let next = CGPoint(x: current.x + v[5], y: current.y + v[6])
+                    out.append(
+                        Segment(
+                            command: absCmd,
+                            values: [v[0], v[1], v[2], v[3], v[4], next.x, next.y]
+                        )
+                    )
+                    current = next
+                case .closeRel:
+                    out.append(Segment(command: .closeAbs, values: []))
+                    current = subpathStart
+                default:
+                    out.append(segment)
+                }
+            }
+            return AnimatedPath(segments: out)
+        }
+
+        private static func alignedPair(
+            _ left: AnimatedPath,
+            _ right: AnimatedPath
+        ) -> ([Segment], [Segment])? {
+            guard left.segments.count == right.segments.count else { return nil }
+            var exactMatch = true
+            for i in 0..<left.segments.count {
+                let lc = left.segments[i].command
+                let rc = right.segments[i].command
+                guard lc.canonicalType == rc.canonicalType else { return nil }
+                if lc != rc && lc.canonicalType != "Z" {
+                    exactMatch = false
+                }
+            }
+            if exactMatch {
+                return (left.segments, right.segments)
+            }
+            return (left.normalizedAbsolute().segments, right.normalizedAbsolute().segments)
+        }
+
+        static func interpolate(from left: AnimatedPath, to right: AnimatedPath, t: Double) -> String? {
+            guard let (a, b) = alignedPair(left, right) else { return nil }
+            var out: [Segment] = []
+            out.reserveCapacity(a.count)
+            for i in 0..<a.count {
+                let cmd = a[i].command
+                let av = a[i].values
+                let bv = b[i].values
+                guard av.count == bv.count else { return nil }
+                var values: [Double] = []
+                values.reserveCapacity(av.count)
+                for j in 0..<av.count {
+                    if (cmd == .arcAbs || cmd == .arcRel) && (j == 3 || j == 4) {
+                        values.append(t < 0.5 ? av[j] : bv[j])
+                    } else {
+                        let v = av[j] + (bv[j] - av[j]) * t
+                        guard v.isFinite else { return nil }
+                        values.append(v)
+                    }
+                }
+                out.append(Segment(command: cmd, values: values))
+            }
+            return AnimatedPath(segments: out).formatted()
+        }
+
+        static func add(_ left: AnimatedPath, _ right: AnimatedPath, scaleB: Double) -> String? {
+            guard scaleB.isFinite, let (a, b) = alignedPair(left, right) else { return nil }
+            var out: [Segment] = []
+            out.reserveCapacity(a.count)
+            for i in 0..<a.count {
+                let cmd = a[i].command
+                let av = a[i].values
+                let bv = b[i].values
+                guard av.count == bv.count else { return nil }
+                var values: [Double] = []
+                values.reserveCapacity(av.count)
+                for j in 0..<av.count {
+                    if (cmd == .arcAbs || cmd == .arcRel) && (j == 3 || j == 4) {
+                        let flag = (av[j] + bv[j] * scaleB) >= 0.5 ? 1.0 : 0.0
+                        values.append(flag)
+                    } else {
+                        let v = av[j] + bv[j] * scaleB
+                        guard v.isFinite else { return nil }
+                        values.append(v)
+                    }
+                }
+                out.append(Segment(command: cmd, values: values))
+            }
+            return AnimatedPath(segments: out).formatted()
+        }
+
+        static func distance(from left: AnimatedPath, to right: AnimatedPath) -> Double? {
+            guard let (a, b) = alignedPair(left, right) else { return nil }
+            var sumSq = 0.0
+            for i in 0..<a.count {
+                let cmd = a[i].command
+                let av = a[i].values
+                let bv = b[i].values
+                guard av.count == bv.count else { return nil }
+                for j in 0..<av.count {
+                    if (cmd == .arcAbs || cmd == .arcRel) && (j == 3 || j == 4) {
+                        continue
+                    }
+                    let d = bv[j] - av[j]
+                    sumSq += d * d
+                    guard sumSq.isFinite else { return nil }
+                }
+            }
+            let dist = sumSq.squareRoot()
+            return dist.isFinite ? dist : nil
+        }
+
+        func formatted() -> String {
+            segments.map { segment in
+                let letter = String(segment.command.rawValue)
+                if segment.values.isEmpty { return letter }
+                let isArc = segment.command == .arcAbs || segment.command == .arcRel
+                let params = segment.values.enumerated().map { index, value in
+                    if isArc && (index == 3 || index == 4) {
+                        return value >= 0.5 ? "1" : "0"
+                    }
+                    return SVGAnimation.formatLength(value, unit: "")
+                }.joined(separator: " ")
+                return "\(letter) \(params)"
+            }.joined(separator: " ")
+        }
+
+        private struct PathScanner {
+            let characters: [Character]
+            var index = 0
+            var invalid = false
+
+            init(_ source: String) {
+                characters = Array(source)
+            }
+
+            mutating func more() -> Bool {
+                skip()
+                return index < characters.count
+            }
+
+            mutating func command() -> Character? {
+                skip()
+                guard index < characters.count, characters[index].isLetter else { return nil }
+                defer { index += 1 }
+                return characters[index]
+            }
+
+            mutating func flag() -> Bool? {
+                skip()
+                guard index < characters.count, characters[index] == "0" || characters[index] == "1" else {
+                    invalid = true
+                    return nil
+                }
+                defer { index += 1 }
+                return characters[index] == "1"
+            }
+
+            mutating func number() -> Double? {
+                skip()
+                guard index < characters.count else { return nil }
+                let start = index
+                if characters[index] == "+" || characters[index] == "-" {
+                    index += 1
+                }
+                var digits = 0
+                while index < characters.count, characters[index].isASCII && characters[index].isNumber {
+                    index += 1
+                    digits += 1
+                }
+                if index < characters.count, characters[index] == "." {
+                    index += 1
+                    while index < characters.count, characters[index].isASCII && characters[index].isNumber {
+                        index += 1
+                        digits += 1
+                    }
+                }
+                guard digits > 0 else {
+                    invalid = true
+                    return nil
+                }
+                if index < characters.count, characters[index] == "e" || characters[index] == "E" {
+                    let expStart = index
+                    index += 1
+                    if index < characters.count, characters[index] == "+" || characters[index] == "-" {
+                        index += 1
+                    }
+                    var expDigits = 0
+                    while index < characters.count, characters[index].isASCII && characters[index].isNumber {
+                        index += 1
+                        expDigits += 1
+                    }
+                    if expDigits == 0 {
+                        index = expStart
+                    }
+                }
+                guard let value = Double(String(characters[start..<index])), value.isFinite else {
+                    invalid = true
+                    return nil
+                }
+                return value
+            }
+
+            private mutating func skip() {
+                while index < characters.count,
+                    characters[index].isWhitespace || characters[index] == ","
+                {
+                    index += 1
+                }
+            }
+        }
     }
 
     static func segment(
@@ -1791,10 +2304,40 @@ private struct SVGAnimation {
         _ a: String,
         _ b: String,
         scaleB: Double = 1,
-        currentColor: Color = Color(0, 0, 0, 1),
-        clampNonNegative: Bool = false
+        kind: ValueKind = .general,
+        currentColor: Color = Color(0, 0, 0, 1)
     ) -> String? {
         guard scaleB.isFinite else { return nil }
+        let clampNonNegative = kind.clampNonNegative
+        switch kind {
+        case .pathData:
+            guard let left = AnimatedPath.parse(a), let right = AnimatedPath.parse(b) else { return nil }
+            return AnimatedPath.add(left, right, scaleB: scaleB)
+        case .pointList:
+            guard let left = parsePointList(a), let right = parsePointList(b),
+                left.count == right.count
+            else { return nil }
+            var summed: [Double] = []
+            summed.reserveCapacity(left.count)
+            for i in 0..<left.count {
+                let total = left[i] + right[i] * scaleB
+                guard total.isFinite else { return nil }
+                summed.append(total)
+            }
+            return formatPointList(summed)
+        case .viewBox:
+            guard let left = parseViewBoxNumbers(a), let right = parseViewBoxNumbers(b) else { return nil }
+            var summed: [Double] = []
+            summed.reserveCapacity(4)
+            for i in 0..<4 {
+                let total = left[i] + right[i] * scaleB
+                guard total.isFinite else { return nil }
+                summed.append(total)
+            }
+            return formatViewBoxNumbers(summed)
+        case .color, .lengthList, .general:
+            break
+        }
         if let left = parseLength(a), let right = parseLength(b),
             left.unit.isEmpty || right.unit.isEmpty || left.unit == right.unit
         {
@@ -1838,9 +2381,39 @@ private struct SVGAnimation {
         from: String,
         to: String,
         t: Double,
-        currentColor: Color,
-        clampNonNegative: Bool = false
+        kind: ValueKind = .general,
+        currentColor: Color
     ) -> String? {
+        let clampNonNegative = kind.clampNonNegative
+        switch kind {
+        case .pathData:
+            if let left = AnimatedPath.parse(from), let right = AnimatedPath.parse(to),
+                let interpolated = AnimatedPath.interpolate(from: left, to: right, t: t)
+            {
+                return interpolated
+            }
+            return t < 1 ? from : to
+        case .pointList:
+            if let left = parsePointList(from), let right = parsePointList(to),
+                left.count == right.count
+            {
+                let interpolated = zip(left, right).map { $0 + ($1 - $0) * t }
+                if interpolated.allSatisfy(\.isFinite) {
+                    return formatPointList(interpolated)
+                }
+            }
+            return t < 1 ? from : to
+        case .viewBox:
+            if let left = parseViewBoxNumbers(from), let right = parseViewBoxNumbers(to) {
+                let interpolated = zip(left, right).map { $0 + ($1 - $0) * t }
+                if interpolated.allSatisfy(\.isFinite) {
+                    return formatViewBoxNumbers(interpolated)
+                }
+            }
+            return t < 1 ? from : to
+        case .color, .lengthList, .general:
+            break
+        }
         if let left = parseLength(from), let right = parseLength(to),
             left.unit.isEmpty || right.unit.isEmpty || left.unit == right.unit
         {

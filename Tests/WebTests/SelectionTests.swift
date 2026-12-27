@@ -285,4 +285,129 @@ import Testing
                 == "a:1|a:2|a:1|a:5|a:11/forward[ brave]|a:10/forward[ brav]|a:5|a:18|a:35|a:19|a:0|a:35|b:3|a:3|B:2|a:35|d:6|a:0|c:0|b:5/forward[ence. Line two here]|a:0/backward[Hello brave world. Second sent]|a:18/backward[ Second sent]|d:6|d:0|d:6/forward[one two three]|true|0|true"
         )
     }
+
+    @Test func getComposedRangesAndShadowDOMBoundaryRescoping() async throws {
+        let page = Page(
+            html: """
+                <div id=container><span id=before>before</span><div id=hostA></div><div id=hostB></div><span id=after>after</span></div>
+                <script>
+                  const container = document.getElementById("container");
+                  const beforeText = document.getElementById("before").firstChild;
+                  const hostA = document.getElementById("hostA");
+                  const hostB = document.getElementById("hostB");
+                  const afterText = document.getElementById("after").firstChild;
+
+                  const shadowA = hostA.attachShadow({ mode: "open" });
+                  shadowA.innerHTML = "<p id=pA>alpha</p><div id=innerHost></div>";
+                  const textA = shadowA.getElementById("pA").firstChild;
+                  const innerHost = shadowA.getElementById("innerHost");
+                  const innerShadow = innerHost.attachShadow({ mode: "closed" });
+                  innerShadow.innerHTML = "<span id=in>inner</span>";
+                  const innerText = innerShadow.getElementById("in").firstChild;
+
+                  const shadowB = hostB.attachShadow({ mode: "closed" });
+                  shadowB.innerHTML = "<p id=pB>omega</p>";
+                  const textB = shadowB.getElementById("pB").firstChild;
+
+                  const s = window.getSelection();
+                  function check(ok, msg) { if (!ok) throw new Error(msg); }
+                  function expectTypeError(fn, msg) {
+                    try { fn(); throw new Error("expected TypeError: " + msg); }
+                    catch (e) { if (!(e instanceof TypeError)) throw new Error(msg + ": got " + e); }
+                  }
+
+                  try {
+                    // Empty selection & API metadata
+                    check(Selection.prototype.getComposedRanges.length === 0, "length");
+                    check(Array.isArray(s.getComposedRanges()) && s.getComposedRanges().length === 0, "empty");
+
+                    // Light DOM selection
+                    s.setBaseAndExtent(beforeText, 1, afterText, 3);
+                    const light = s.getComposedRanges();
+                    check(light.length === 1 && light[0] instanceof StaticRange && light[0] instanceof AbstractRange, "light StaticRange");
+                    check(light[0].startContainer === beforeText && light[0].startOffset === 1 &&
+                          light[0].endContainer === afterText && light[0].endOffset === 3 && !light[0].collapsed, "light bounds");
+
+                    // Shadow selection via collapse + extend: rescoped on anchorNode/focusNode/getRangeAt(0)
+                    s.collapse(textA, 1);
+                    s.extend(textA, 4);
+                    check(s.rangeCount === 1, "shadow rangeCount");
+                    check(s.anchorNode === container && s.anchorOffset === 1, "rescoped anchor");
+                    check(s.focusNode === container && s.focusOffset === 2, "rescoped focus");
+                    const liveR = s.getRangeAt(0);
+                    check(liveR.startContainer === container && liveR.startOffset === 1 &&
+                          liveR.endContainer === container && liveR.endOffset === 2, "rescoped getRangeAt(0)");
+
+                    const rescoped = s.getComposedRanges();
+                    check(rescoped.length === 1 && rescoped[0].startContainer === container &&
+                          rescoped[0].startOffset === 1 && rescoped[0].endContainer === container &&
+                          rescoped[0].endOffset === 2, "unlisted shadow rescoped");
+
+                    const exposed = s.getComposedRanges({ shadowRoots: [shadowA] });
+                    check(exposed.length === 1 && exposed[0].startContainer === textA &&
+                          exposed[0].startOffset === 1 && exposed[0].endContainer === textA &&
+                          exposed[0].endOffset === 4 && !exposed[0].collapsed, "listed shadow exposed");
+
+                    // Nested shadow roots: outerShadow alone rescopes innerHost; innerShadow exposes innerText
+                    s.collapse(innerText, 2);
+                    const nestNone = s.getComposedRanges()[0];
+                    check(nestNone.startContainer === container && nestNone.startOffset === 1 &&
+                          nestNone.endContainer === container && nestNone.endOffset === 2, "nested none");
+                    const nestOuter = s.getComposedRanges({ shadowRoots: [shadowA] })[0];
+                    check(nestOuter.startContainer === shadowA && nestOuter.startOffset === 1 &&
+                          nestOuter.endContainer === shadowA && nestOuter.endOffset === 2, "nested outer only");
+                    const nestInner = s.getComposedRanges({ shadowRoots: [innerShadow] })[0];
+                    check(nestInner.startContainer === innerText && nestInner.startOffset === 2 &&
+                          nestInner.endContainer === innerText && nestInner.endOffset === 2 &&
+                          nestInner.collapsed, "nested inner exposed");
+
+                    // Cross-shadow backward selection (shadowB -> shadowA) normalizes to shadowA -> shadowB
+                    s.setBaseAndExtent(textB, 3, textA, 2);
+                    check(s.direction === "backward", "cross-shadow backward direction");
+                    const partial = s.getComposedRanges({ shadowRoots: [shadowA] })[0];
+                    check(partial.startContainer === textA && partial.startOffset === 2 &&
+                          partial.endContainer === container && partial.endOffset === 3, "partial shadowRoots");
+                    const both = s.getComposedRanges({ shadowRoots: [shadowA, shadowB] })[0];
+                    check(both.startContainer === textA && both.startOffset === 2 &&
+                          both.endContainer === textB && both.endOffset === 3, "both shadowRoots");
+
+                    // addRange inside a connected shadow tree
+                    s.removeAllRanges();
+                    const shadowRange = document.createRange();
+                    shadowRange.setStart(textB, 1);
+                    shadowRange.setEnd(textB, 4);
+                    s.addRange(shadowRange);
+                    const fromAdd = s.getComposedRanges({ shadowRoots: [shadowB] })[0];
+                    check(fromAdd.startContainer === textB && fromAdd.startOffset === 1 &&
+                          fromAdd.endContainer === textB && fromAdd.endOffset === 4, "addRange in shadow");
+
+                    // Disconnected shadow host returns [] from getComposedRanges
+                    const detachedHost = document.createElement("div");
+                    const detachedShadow = detachedHost.attachShadow({ mode: "open" });
+                    detachedShadow.innerHTML = "<span>gone</span>";
+                    s.collapse(detachedShadow.firstChild.firstChild, 1);
+                    // Selection must remain unchanged (still on textB)
+                    check(s.getComposedRanges({ shadowRoots: [shadowB] })[0].startContainer === textB, "detached ignored");
+                    hostB.remove();
+                    check(s.getComposedRanges({ shadowRoots: [shadowB] }).length === 0, "removed host returns empty");
+
+                    // Argument & brand validation
+                    expectTypeError(() => Selection.prototype.getComposedRanges.call({}), "bad receiver");
+                    expectTypeError(() => s.getComposedRanges(42), "primitive options");
+                    expectTypeError(() => s.getComposedRanges({ shadowRoots: [document.body] }), "non-shadowRoot element");
+                    expectTypeError(() => s.getComposedRanges({ shadowRoots: [document.createDocumentFragment()] }), "fragment not shadowRoot");
+
+                    document.title = "ok";
+                  } catch (e) {
+                    document.title = String(e);
+                  }
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
 }

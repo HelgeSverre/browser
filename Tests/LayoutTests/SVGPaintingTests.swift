@@ -2414,4 +2414,165 @@ struct SVGPaintingTests {
         #expect(abs(Int(servers[59, 6][0]) - 188) <= 2)
         #expect(abs(Int(servers[71, 6][0]) - 128) <= 2)
     }
+
+    @Test("SVG <filter> href template chains inherit attributes and primitives safely across cycles")
+    func svgFilterHrefTemplateInheritanceAndCycles() throws {
+        let img = try raster(
+            """
+            <defs>
+              <filter id='Base' x='0' y='0' width='100%' height='100%' color-interpolation-filters='sRGB'>
+                <feColorMatrix type='matrix' values='0 0 0 0 0  1 0 0 0 0  0 0 0 0 0  0 0 0 1 0'/>
+              </filter>
+              <filter id='InheritAll' href='#Base'/>
+              <filter id='InheritXLink' xlink:href='#Base'/>
+              <filter id='MetaOnly' href='#Base'><title>metadata</title><desc>no primitives</desc></filter>
+              <filter id='HalfRegion' href='#Base' width='50%'/>
+              <filter id='OwnPrim' href='#Base'>
+                <feFlood flood-color='blue'/>
+              </filter>
+              <filter id='Hop1' href='#Base' width='50%'/>
+              <filter id='Hop2' href='#Hop1'/>
+              <filter id='CycleA' href='#CycleB'/>
+              <filter id='CycleB' href='#CycleA' x='0' y='0' width='100%' height='100%'>
+                <feFlood flood-color='lime'/>
+              </filter>
+              <filter id='SelfCycle' href='#SelfCycle'/>
+              <rect id='NotAFilter' width='5' height='5'/>
+              <filter id='BadTarget' href='#NotAFilter'/>
+            </defs>
+            <rect x='0' y='0' width='10' height='10' fill='red' filter='url(#InheritAll)'/>
+            <rect x='12' y='0' width='10' height='10' fill='red' filter='url(#InheritXLink)'/>
+            <rect x='24' y='0' width='10' height='10' fill='red' filter='url(#MetaOnly)'/>
+            <rect x='36' y='0' width='10' height='10' fill='red' filter='url(#HalfRegion)'/>
+            <rect x='48' y='0' width='10' height='10' fill='red' filter='url(#OwnPrim)'/>
+            <rect x='60' y='0' width='10' height='10' fill='red' filter='url(#Hop2)'/>
+            <rect x='72' y='0' width='10' height='10' fill='red' filter='url(#CycleA)'/>
+            <rect x='84' y='0' width='10' height='10' fill='red' filter='url(#SelfCycle)'/>
+            <rect x='96' y='0' width='10' height='10' fill='red' filter='url(#BadTarget)'/>
+            """,
+            size: CGSize(width: 108, height: 12)
+        )
+        // InheritAll, InheritXLink, and MetaOnly inherit Base's R->G swap (red -> lime).
+        #expect(img.matches(5, 5, Self.lime))
+        #expect(img.matches(17, 5, Self.lime))
+        #expect(img.matches(29, 5, Self.lime))
+        // HalfRegion overrides width="50%" while inheriting Base's primitives: left half lime, right half clipped.
+        #expect(img.matches(38, 5, Self.lime))
+        #expect(img.matches(44, 5, Self.clear))
+        // OwnPrim inherits Base's x/y/width/height (0..100%) but uses its own blue flood instead of Base's matrix.
+        #expect(img.matches(53, 5, Self.blue))
+        // Two-hop chain Hop2 -> Hop1 -> Base inherits width="50%" from Hop1 and matrix from Base.
+        #expect(img.matches(62, 5, Self.lime))
+        #expect(img.matches(68, 5, Self.clear))
+        // Mutual cycle CycleA -> CycleB -> CycleA terminates and inherits CycleB's lime flood.
+        #expect(img.matches(77, 5, Self.lime))
+        // Self-cycle and non-<filter> href have no primitives -> transparent output.
+        #expect(img.matches(89, 5, Self.clear))
+        #expect(img.matches(101, 5, Self.clear))
+    }
+
+    @Test("SVG <feGaussianBlur> edgeMode and kernelUnitLength on convolve and lighting primitives")
+    func svgFilterBlurEdgeModeAndKernelUnitLength() throws {
+        // Test feGaussianBlur edgeMode="none", "duplicate", "wrap", and large-sigma duplicate.
+        let blurImg = try raster(
+            """
+            <defs>
+              <filter id='BlurNone' x='0' y='0' width='100%' height='100%' color-interpolation-filters='sRGB'>
+                <feGaussianBlur stdDeviation='3' edgeMode='none'/>
+              </filter>
+              <filter id='BlurDup' x='0' y='0' width='100%' height='100%' color-interpolation-filters='sRGB'>
+                <feGaussianBlur stdDeviation='3' edgeMode='duplicate'/>
+              </filter>
+              <filter id='BlurWrap' x='0' y='0' width='100%' height='100%' color-interpolation-filters='sRGB'>
+                <feGaussianBlur stdDeviation='3' edgeMode='wrap'/>
+              </filter>
+              <filter id='BlurLargeDup' x='0' y='0' width='100%' height='100%' color-interpolation-filters='sRGB'>
+                <feGaussianBlur stdDeviation='40' edgeMode='duplicate'/>
+              </filter>
+            </defs>
+            <rect x='4' y='4' width='20' height='20' fill='red' filter='url(#BlurNone)'/>
+            <rect x='28' y='4' width='20' height='20' fill='red' filter='url(#BlurDup)'/>
+            <g filter='url(#BlurWrap)'>
+              <rect x='52' y='4' width='10' height='20' fill='red'/>
+              <rect x='62' y='4' width='10' height='20' fill='blue'/>
+            </g>
+            <rect x='76' y='4' width='20' height='20' fill='lime' filter='url(#BlurLargeDup)'/>
+            """,
+            size: CGSize(width: 100, height: 28)
+        )
+        // edgeMode="none" fades the border pixel (x=4) against transparent outside.
+        #expect(blurImg[4, 14][3] > 60 && blurImg[4, 14][3] < 200)
+        // edgeMode="duplicate" keeps the solid red box opaque red all the way to its corner/edge.
+        #expect(blurImg.matches(28, 4, Self.red))
+        #expect(blurImg.matches(28, 14, Self.red))
+        // edgeMode="wrap" blends blue from the right edge into the left edge (x=52) and red into the right edge (x=71).
+        #expect(blurImg[52, 14][2] > 60 && blurImg[52, 14][0] > 60)
+        #expect(blurImg[71, 14][0] > 60 && blurImg[71, 14][2] > 60)
+        // Large-sigma (> directGaussianMaxSigma) box-blur path with edgeMode="duplicate" stays solid lime at the edge.
+        #expect(blurImg.matches(76, 14, Self.lime))
+
+        // Test kernelUnitLength on feConvolveMatrix, feDiffuseLighting, and feSpecularLighting.
+        let kulImg = try raster(
+            """
+            <defs>
+              <filter id='ConvStep4' x='0' y='0' width='100%' height='100%' color-interpolation-filters='sRGB'>
+                <feConvolveMatrix order='3 1' kernelMatrix='0 0 1' targetX='1' targetY='0' edgeMode='none' kernelUnitLength='4 1'/>
+              </filter>
+              <filter id='ConvInvalidKul' x='0' y='0' width='100%' height='100%' color-interpolation-filters='sRGB'>
+                <feConvolveMatrix order='3 1' kernelMatrix='0 0 1' targetX='1' targetY='0' edgeMode='none' kernelUnitLength='0 -2'/>
+              </filter>
+              <filter id='DiffStep1' x='0' y='0' width='100%' height='100%' color-interpolation-filters='sRGB'>
+                <feDiffuseLighting surfaceScale='4' diffuseConstant='1' lighting-color='white' kernelUnitLength='1'>
+                  <feDistantLight azimuth='0' elevation='45'/>
+                </feDiffuseLighting>
+              </filter>
+              <filter id='DiffStep4' x='0' y='0' width='100%' height='100%' color-interpolation-filters='sRGB'>
+                <feDiffuseLighting surfaceScale='4' diffuseConstant='1' lighting-color='white' kernelUnitLength='4'>
+                  <feDistantLight azimuth='0' elevation='45'/>
+                </feDiffuseLighting>
+              </filter>
+              <filter id='SpecStep4' x='0' y='0' width='100%' height='100%' color-interpolation-filters='sRGB'>
+                <feSpecularLighting surfaceScale='4' specularConstant='1' specularExponent='4' lighting-color='white' kernelUnitLength='4'>
+                  <feDistantLight azimuth='0' elevation='45'/>
+                </feSpecularLighting>
+              </filter>
+            </defs>
+            <g filter='url(#ConvStep4)'>
+              <rect x='0' y='0' width='6' height='10' fill='red'/>
+              <rect x='6' y='0' width='6' height='10' fill='blue'/>
+            </g>
+            <g filter='url(#ConvInvalidKul)'>
+              <rect x='14' y='0' width='6' height='10' fill='red'/>
+              <rect x='20' y='0' width='6' height='10' fill='blue'/>
+            </g>
+            <g filter='url(#DiffStep1)'>
+              <rect x='30' y='0' width='20' height='20' fill='transparent'/>
+              <rect x='40' y='0' width='10' height='20' fill='black'/>
+            </g>
+            <g filter='url(#DiffStep4)'>
+              <rect x='54' y='0' width='20' height='20' fill='transparent'/>
+              <rect x='64' y='0' width='10' height='20' fill='black'/>
+            </g>
+            <g filter='url(#SpecStep4)'>
+              <rect x='78' y='0' width='20' height='20' fill='transparent'/>
+              <rect x='88' y='0' width='10' height='20' fill='black'/>
+            </g>
+            """,
+            size: CGSize(width: 100, height: 22)
+        )
+        // ConvStep4 flips [0, 0, 1] -> samples x - 4: x=8 samples x=4 (red), x=10 samples x=6 (blue).
+        #expect(kulImg.matches(8, 5, Self.red))
+        #expect(kulImg.matches(10, 5, Self.blue))
+        // ConvInvalidKul ignores non-positive kernelUnitLength and falls back to 1px step: x=22 samples x=21 (blue), x=20 samples x=19 (red).
+        #expect(kulImg.matches(20, 5, Self.red))
+        #expect(kulImg.matches(22, 5, Self.blue))
+        // DiffStep1 bevel only affects x=39..40 (1px from edge at x=40), so x=37 is flat (~180 for sin(45°)=0.707).
+        // DiffStep4 samples ±4px so x=61 (3px left of step at x=64) already sees the rising edge -> darker normal facing -X!
+        let flatDiff = kulImg[37, 10][0]
+        let wideBevelDiff = kulImg[61, 10][0]
+        #expect(abs(Int(flatDiff) - 180) <= 3)
+        #expect(wideBevelDiff < flatDiff - 40)
+        // SpecStep4 at x=85 (3px left of step at x=88) also responds to the widened bevel vs flat specular at x=80.
+        #expect(kulImg[85, 10][0] != kulImg[80, 10][0])
+    }
 }

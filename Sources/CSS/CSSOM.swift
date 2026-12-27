@@ -976,7 +976,8 @@ package struct CSSKeyframeRule: Sendable, Equatable {
         return keyText + (body.isEmpty ? " { }" : " { " + body + " }")
     }
 
-    /// Normalizes a comma-separated keyframe selector (`from` -> `0%`, `to` -> `100%`).
+    /// Normalizes a comma-separated keyframe selector (`from` -> `0%`, `to` -> `100%`,
+    /// `<timeline-range-name> <percentage>` -> canonical lowercase `<name> <n>%`).
     package static func parseKeyText(_ input: String) -> String? {
         let trimmed = CSSComponentScanner.strippingComments(input).trimmingASCIIWhitespace()
         guard !trimmed.isEmpty else { return nil }
@@ -984,8 +985,13 @@ package struct CSSKeyframeRule: Sendable, Equatable {
         var normalized: [String] = []
         normalized.reserveCapacity(tokens.count)
         for token in tokens {
-            guard let offset = KeyframesRule.offset(token) else { return nil }
-            normalized.append(CSSPropertyValue.serialize(offset * 100) + "%")
+            guard let key = KeyframesRule.selectorKey(token) else { return nil }
+            let percentage = CSSPropertyValue.serialize(key.offset * 100) + "%"
+            if let rangeName = key.rangeName {
+                normalized.append("\(rangeName.rawValue) \(percentage)")
+            } else {
+                normalized.append(percentage)
+            }
         }
         return normalized.isEmpty ? nil : normalized.joined(separator: ", ")
     }

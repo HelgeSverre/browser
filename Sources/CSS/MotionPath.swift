@@ -15,6 +15,16 @@ package enum CSSMotionPath {
         case sides
     }
 
+    package enum CoordBox: String, CaseIterable, Equatable, Sendable {
+        case borderBox = "border-box"
+        case paddingBox = "padding-box"
+        case contentBox = "content-box"
+        case marginBox = "margin-box"
+        case fillBox = "fill-box"
+        case strokeBox = "stroke-box"
+        case viewBox = "view-box"
+    }
+
     package enum Path: Equatable, Sendable {
         case none
         case path(SVGPathSegments)
@@ -25,42 +35,44 @@ package enum CSSMotionPath {
             let trimmed = raw.trimmingCSSWhitespace()
             let lower = trimmed.asciiLowercased
             if lower == "none" { return Path.none }
-            guard let open = trimmed.firstIndex(of: "(") else { return nil }
-            let fn = String(trimmed[..<open]).asciiLowercased
-            switch fn {
-            case "circle", "ellipse", "inset", "polygon", "rect", "xywh":
-                guard let clip = CSSClipPath(trimmed) else { return nil }
-                switch clip.shape {
-                case .inset, .ellipse, .polygon:
-                    return .shape(clip)
-                case .box, .path, .commands, .url:
-                    return nil
+
+            let tokens = splitWhitespace(trimmed)
+            guard !tokens.isEmpty else { return nil }
+
+            if tokens.count == 1, let open = trimmed.firstIndex(of: "("),
+                matchingParen(in: trimmed, from: open) == trimmed.index(before: trimmed.endIndex)
+            {
+                let fn = String(trimmed[..<open]).asciiLowercased
+                let body = String(
+                    trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)]
+                ).trimmingCSSWhitespace()
+                switch fn {
+                case "path":
+                    var parts = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
+                        .map { $0.trimmingCSSWhitespace() }
+                    if parts.count == 2 {
+                        let rule = parts[0].asciiLowercased
+                        guard rule == "nonzero" || rule == "evenodd" else { return nil }
+                        parts.removeFirst()
+                    }
+                    guard parts.count == 1, let first = parts[0].first, first == "\"" || first == "'",
+                        let string = quotedString(in: parts[0], from: parts[0].startIndex),
+                        string.end == parts[0].endIndex,
+                        let segments = SVGPathSegments(string.value)
+                    else { return nil }
+                    return .path(segments)
+                case "ray":
+                    return parseRay(body)
+                default:
+                    break
                 }
-            default:
-                break
             }
-            guard trimmed.last == ")" else { return nil }
-            let body = String(
-                trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)]
-            ).trimmingCSSWhitespace()
-            switch fn {
-            case "path":
-                var parts = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
-                    .map { $0.trimmingCSSWhitespace() }
-                if parts.count == 2 {
-                    let rule = parts[0].asciiLowercased
-                    guard rule == "nonzero" || rule == "evenodd" else { return nil }
-                    parts.removeFirst()
-                }
-                guard parts.count == 1, let first = parts[0].first, first == "\"" || first == "'",
-                    let string = quotedString(in: parts[0], from: parts[0].startIndex),
-                    string.end == parts[0].endIndex,
-                    let segments = SVGPathSegments(string.value)
-                else { return nil }
-                return .path(segments)
-            case "ray":
-                return parseRay(body)
-            default:
+
+            guard let clip = CSSClipPath(trimmed), clip.reference != .halfBorder else { return nil }
+            switch clip.shape {
+            case .box, .inset, .ellipse, .polygon, .commands, .path:
+                return .shape(clip)
+            case .url:
                 return nil
             }
         }
@@ -205,24 +217,47 @@ package enum CSSMotionPath {
         var distance = "0px"
         var rotate = "auto"
 
-        let pathIndex = tokens.firstIndex { token in
+        func isCoordBoxToken(_ token: String) -> Bool {
+            CoordBox(rawValue: token.asciiLowercased) != nil
+        }
+        func isBasicShapeToken(_ token: String) -> Bool {
             let lower = token.asciiLowercased
-            return lower == "none" || lower.hasPrefix("path(") || lower.hasPrefix("ray(")
+            return lower.hasPrefix("path(") || lower.hasPrefix("shape(")
                 || lower.hasPrefix("circle(") || lower.hasPrefix("ellipse(")
                 || lower.hasPrefix("inset(") || lower.hasPrefix("polygon(")
                 || lower.hasPrefix("rect(") || lower.hasPrefix("xywh(")
         }
+        func isPathStartToken(_ token: String) -> Bool {
+            let lower = token.asciiLowercased
+            return lower == "none" || lower.hasPrefix("ray(")
+                || isBasicShapeToken(token) || isCoordBoxToken(token)
+        }
 
-        if let pathIndex {
-            if pathIndex > 0 {
-                let posText = tokens[..<pathIndex].joined(separator: " ")
+        let pathStart = tokens.firstIndex(where: isPathStartToken)
+
+        if let pathStart {
+            if pathStart > 0 {
+                let posText = tokens[..<pathStart].joined(separator: " ")
                 guard let parsedPos = normalized(posText, for: "offset-position") else { return nil }
                 position = parsedPos
             }
-            guard let parsedPath = normalized(tokens[pathIndex], for: "offset-path") else { return nil }
+
+            var pathEnd = pathStart + 1
+            if pathEnd < tokens.count {
+                let first = tokens[pathStart]
+                let second = tokens[pathEnd]
+                if (isBasicShapeToken(first) && isCoordBoxToken(second))
+                    || (isCoordBoxToken(first) && isBasicShapeToken(second))
+                {
+                    pathEnd += 1
+                }
+            }
+
+            let pathText = tokens[pathStart..<pathEnd].joined(separator: " ")
+            guard let parsedPath = normalized(pathText, for: "offset-path") else { return nil }
             path = parsedPath
 
-            var rest = Array(tokens[(pathIndex + 1)...])
+            var rest = Array(tokens[pathEnd...])
             if !rest.isEmpty {
                 // Consume optional `<offset-distance>` and/or `<offset-rotate>` (1–2 tokens) in either order.
                 var sawDistance = false

@@ -545,9 +545,9 @@ extension CSSParser {
             output.append(declaration(name, normalized))
         case "font-style", "font-kerning", "font-optical-sizing", "font-feature-settings",
             "font-variation-settings", "font-synthesis-weight", "font-synthesis-style",
-            "font-synthesis-small-caps", "font-variant-ligatures", "font-variant-caps",
-            "font-variant-alternates", "font-variant-numeric", "font-variant-east-asian",
-            "font-variant-position":
+            "font-synthesis-small-caps", "font-synthesis-position", "font-variant-ligatures",
+            "font-variant-caps", "font-variant-alternates", "font-variant-numeric",
+            "font-variant-east-asian", "font-variant-position", "font-variant-emoji":
             guard let value = CSSPropertyValue.normalized(value, for: name) else { return }
             output.append(declaration(name, value))
         default:

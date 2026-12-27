@@ -28,7 +28,7 @@ final class BrowserTab: Hashable {
     let id: TabID
     let viewport: Viewport
     weak var host: (any TabHost)?
-    private let session: BrowserSession
+    let session: BrowserSession
     private let profile: UserProfile
     /// Answers every permission question a page in this tab asks.
     let permissions: TabPermissions
@@ -564,6 +564,11 @@ final class BrowserTab: Hashable {
     }
 
     var downloadFolder: URL { downloads.folder(for: profile) }
+
+    @discardableResult
+    func queueTransfer(_ transfer: ManagedFileTransfer) -> UUID {
+        downloads.add(transfer)
+    }
 
     /// The response was a file, so the page shown before it stays.
     private func finishNavigation(as download: Download, id navigationID: String? = nil) {

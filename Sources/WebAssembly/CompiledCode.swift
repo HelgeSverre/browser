@@ -98,6 +98,7 @@ enum CompiledOpcode: UInt16 {
     case gcBranch
     case vector
     case vectorMemory
+    case atomic
     case saturatingConversion
     case wideArithmetic
     case memorySize
@@ -458,6 +459,8 @@ final class CompiledFunction: @unchecked Sendable {
             case .memorySize(let memory):
                 let wide: UInt16 = memories[Int(memory)].limits.uses64BitAddresses ? 1 : 0
                 compiled = CompiledInstruction(.memorySize, aux: wide, a: memory)
+            case .atomic(let op, let offset, let memory):
+                compiled = CompiledInstruction(.atomic, aux: UInt16(op), a: memory, b: offset)
             case let other:
                 let index = UInt32(coldInstructions.count)
                 coldInstructions.append(other)

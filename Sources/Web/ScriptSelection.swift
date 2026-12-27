@@ -13,6 +13,8 @@ final class DocumentSelection: JSReferenceHolder {
     private(set) weak var bridge: ScriptBridge?
     private(set) var range: DOMRange?
     private var rangeObject: JSObject?
+    private var composedStart: DOMRange.BoundaryPoint?
+    private var composedEnd: DOMRange.BoundaryPoint?
     private var storedDirection: Direction = .none
     weak var jsObject: JSObject?
 
@@ -58,6 +60,19 @@ final class DocumentSelection: JSReferenceHolder {
         return storedDirection == .backward ? range.startOffset : range.endOffset
     }
 
+    private var activeComposedBounds: (start: DOMRange.BoundaryPoint, end: DOMRange.BoundaryPoint)? {
+        if let composedStart, let composedEnd {
+            return (composedStart, composedEnd)
+        }
+        guard let range else { return nil }
+        return (range.start, range.end)
+    }
+
+    private var activeComposedAnchor: DOMRange.BoundaryPoint? {
+        guard let bounds = activeComposedBounds else { return nil }
+        return storedDirection == .backward ? bounds.end : bounds.start
+    }
+
     var isCollapsed: Bool { range?.collapsed ?? true }
     var rangeCount: Int { range == nil ? 0 : 1 }
 
@@ -75,9 +90,11 @@ final class DocumentSelection: JSReferenceHolder {
     }
 
     func clear() {
-        guard range != nil else { return }
+        guard range != nil || composedStart != nil else { return }
         range = nil
         rangeObject = nil
+        composedStart = nil
+        composedEnd = nil
         storedDirection = .none
         bridge?.queueDocumentSelectionChange()
     }
@@ -85,6 +102,8 @@ final class DocumentSelection: JSReferenceHolder {
     func associate(_ range: DOMRange, object: JSObject, direction: Direction) {
         self.range = range
         self.rangeObject = object
+        self.composedStart = nil
+        self.composedEnd = nil
         self.storedDirection = range.collapsed ? .none : direction
         bridge?.queueDocumentSelectionChange()
     }
@@ -95,20 +114,149 @@ final class DocumentSelection: JSReferenceHolder {
         associate(range, object: object, direction: direction)
     }
 
+    func setComposed(
+        start: DOMRange.BoundaryPoint,
+        end: DOMRange.BoundaryPoint,
+        direction: Direction
+    ) throws {
+        guard let bridge else { return }
+        if start.node.root(composed: false) === bridge.document,
+            end.node.root(composed: false) === bridge.document
+        {
+            let fresh = DOMRange(document: bridge.document)
+            do {
+                try fresh.setStart(start.node, start.offset)
+                try fresh.setEnd(end.node, end.offset)
+            } catch let error as DOMRangeError {
+                throw JSHostException(error.rawValue, "Invalid selection boundary")
+            }
+            replace(with: fresh, direction: direction)
+            return
+        }
+        let rescopedStart = Self.rescopeStart(start, allowedShadowRoots: [])
+        let rescopedEnd = Self.rescopeEnd(end, allowedShadowRoots: [])
+        let lightRange = DOMRange(document: bridge.document)
+        do {
+            try lightRange.setStart(rescopedStart.node, rescopedStart.offset)
+            try lightRange.setEnd(rescopedEnd.node, rescopedEnd.offset)
+        } catch let error as DOMRangeError {
+            throw JSHostException(error.rawValue, "Invalid selection boundary")
+        }
+        guard case .object(let object) = bridge.ranges.wrap(lightRange, in: bridge.context) else { return }
+        self.range = lightRange
+        self.rangeObject = object
+        self.composedStart = start
+        self.composedEnd = end
+        let isComposedCollapsed = start.node === end.node && start.offset == end.offset
+        self.storedDirection = isComposedCollapsed ? .none : direction
+        bridge.queueDocumentSelectionChange()
+    }
+
+    private static func rescopeStart(
+        _ point: DOMRange.BoundaryPoint,
+        allowedShadowRoots: Set<ObjectIdentifier>
+    ) -> DOMRange.BoundaryPoint {
+        var node = point.node
+        var offset = point.offset
+        while true {
+            let root = node.root(composed: false)
+            guard root.shadowOptions != nil,
+                !allowedShadowRoots.contains(ObjectIdentifier(root)),
+                let host = root.documentFragmentHost,
+                let parent = host.parent,
+                let index = host.childIndex()
+            else { break }
+            node = parent
+            offset = index
+        }
+        return DOMRange.BoundaryPoint(node: node, offset: offset)
+    }
+
+    private static func rescopeEnd(
+        _ point: DOMRange.BoundaryPoint,
+        allowedShadowRoots: Set<ObjectIdentifier>
+    ) -> DOMRange.BoundaryPoint {
+        var node = point.node
+        var offset = point.offset
+        while true {
+            let root = node.root(composed: false)
+            guard root.shadowOptions != nil,
+                !allowedShadowRoots.contains(ObjectIdentifier(root)),
+                let host = root.documentFragmentHost,
+                let parent = host.parent,
+                let index = host.childIndex()
+            else { break }
+            node = parent
+            offset = index + 1
+        }
+        return DOMRange.BoundaryPoint(node: node, offset: offset)
+    }
+
+    /// Iterative shadow-including ancestor chain from the composed root down to `node`.
+    private static func composedAncestors(of node: Node) -> [Node] {
+        var reversed: [Node] = []
+        var current: Node? = node
+        while let item = current {
+            reversed.append(item)
+            current = item.parent ?? (item.shadowOptions != nil ? item.documentFragmentHost : nil)
+        }
+        return reversed.reversed()
+    }
+
+    /// Compares two boundary points in shadow-including tree order (DOM §4.2.2).
+    /// Returns -1 if `a` precedes `b`, 0 if equal, 1 if `a` follows `b`.
+    private static func compareComposedPoints(
+        _ a: DOMRange.BoundaryPoint,
+        _ b: DOMRange.BoundaryPoint
+    ) -> Int {
+        if a.node === b.node {
+            if a.offset < b.offset { return -1 }
+            if a.offset > b.offset { return 1 }
+            return 0
+        }
+        if a.node.root(composed: false) === b.node.root(composed: false) {
+            return DOMRange.comparePoints(a, b)
+        }
+        let chainA = composedAncestors(of: a.node)
+        let chainB = composedAncestors(of: b.node)
+        var common = 0
+        while common < chainA.count, common < chainB.count, chainA[common] === chainB[common] {
+            common += 1
+        }
+        guard common > 0 else { return 0 }
+        if common == chainA.count {
+            // `a.node` is a shadow-including ancestor of `b.node`.
+            let nextB = chainB[common]
+            if nextB.shadowOptions != nil {
+                return a.offset == 0 ? -1 : 1
+            }
+            if let index = nextB.childIndex(), index < a.offset { return 1 }
+            return -1
+        }
+        if common == chainB.count {
+            return -compareComposedPoints(b, a)
+        }
+        let branchA = chainA[common]
+        let branchB = chainB[common]
+        // In shadow-including tree order, a shadow root precedes the host's light children.
+        if branchA.shadowOptions != nil { return -1 }
+        if branchB.shadowOptions != nil { return 1 }
+        let idxA = branchA.childIndex() ?? 0
+        let idxB = branchB.childIndex() ?? 0
+        return idxA < idxB ? -1 : 1
+    }
+
     func selectAllChildren(of node: Node) throws {
         guard let bridge else { return }
         if node.tag == "#doctype" {
             throw JSHostException("InvalidNodeTypeError", "Cannot select children of a DocumentType")
         }
-        guard node.root(composed: false) === bridge.document else { return }
-        let fresh = DOMRange(document: bridge.document)
-        do {
-            try fresh.setStart(node, 0)
-            try fresh.setEnd(node, node.children.count)
-        } catch {
-            throw JSHostException(error.rawValue, "Invalid selection boundary")
-        }
-        replace(with: fresh, direction: .forward)
+        guard node.root(composed: true) === bridge.document else { return }
+        try setComposed(
+            start: DOMRange.BoundaryPoint(node: node, offset: 0),
+            end: DOMRange.BoundaryPoint(node: node, offset: node.children.count),
+            direction: .forward
+        )
     }
 
     func install(in bridge: ScriptBridge) {
@@ -164,6 +312,64 @@ final class DocumentSelection: JSReferenceHolder {
                 return .object(object)
             }
 
+            interface.method("getComposedRanges", length: 0) { [weak bridge] receiver, arguments in
+                guard let bridge else { return .undefined }
+                let selection = try require(receiver)
+                let ctx = bridge.context
+                var allowedShadowRoots = Set<ObjectIdentifier>()
+                if let options = arguments.first {
+                    switch options {
+                    case .undefined, .null:
+                        break
+                    case .object:
+                        let rootsValue = try ctx.property("shadowRoots", of: options)
+                        if case .undefined = rootsValue {
+                            break
+                        }
+                        let items = try ctx.iterate(rootsValue)
+                        for item in items {
+                            guard let root = try bridge.treeNode(from: item), root.shadowOptions != nil else {
+                                throw JSError.type(
+                                    "GetComposedRangesOptions.shadowRoots must contain ShadowRoot objects"
+                                )
+                            }
+                            // Include `root` and every shadow-including ancestor shadow root (W3C Selection API).
+                            var current: Node? = root
+                            while let sr = current {
+                                if sr.shadowOptions != nil {
+                                    allowedShadowRoots.insert(ObjectIdentifier(sr))
+                                    current = sr.documentFragmentHost?.root(composed: false)
+                                } else {
+                                    break
+                                }
+                            }
+                        }
+                    default:
+                        throw JSError.type("GetComposedRangesOptions must be an object")
+                    }
+                }
+                guard let bounds = selection.activeComposedBounds,
+                    bounds.start.node.root(composed: true) === bridge.document,
+                    bounds.end.node.root(composed: true) === bridge.document
+                else {
+                    return try ctx.makeArray([])
+                }
+                let start = Self.rescopeStart(bounds.start, allowedShadowRoots: allowedShadowRoots)
+                let end = Self.rescopeEnd(bounds.end, allowedShadowRoots: allowedShadowRoots)
+                let staticRange: DOMStaticRange
+                do {
+                    staticRange = try DOMStaticRange(
+                        startContainer: start.node,
+                        startOffset: start.offset,
+                        endContainer: end.node,
+                        endOffset: end.offset
+                    )
+                } catch let error as DOMRangeError {
+                    throw JSHostException(error.rawValue, "Invalid selection boundary")
+                }
+                return try ctx.makeArray([bridge.ranges.wrap(staticRange, in: ctx)])
+            }
+
             interface.method("addRange", length: 1) { [weak bridge] receiver, arguments in
                 guard let bridge else { return .undefined }
                 let selection = try require(receiver)
@@ -171,8 +377,14 @@ final class DocumentSelection: JSReferenceHolder {
                 guard case .object(let object) = arguments.first else {
                     throw JSError.type("Expected a Range")
                 }
-                guard selection.range == nil, range.root === bridge.document else { return .undefined }
-                selection.associate(range, object: object, direction: .forward)
+                guard selection.range == nil, range.root.root(composed: true) === bridge.document else {
+                    return .undefined
+                }
+                if range.root === bridge.document {
+                    selection.associate(range, object: object, direction: .forward)
+                } else {
+                    try selection.setComposed(start: range.start, end: range.end, direction: .forward)
+                }
                 return .undefined
             }
 
@@ -213,15 +425,9 @@ final class DocumentSelection: JSReferenceHolder {
                     case let value?: offset = try unsignedLong(value, in: bridge.context)
                     }
                     let node = try validateBoundary(nodeArg, offset: offset, in: bridge)
-                    guard node.root(composed: false) === bridge.document else { return .undefined }
-                    let fresh = DOMRange(document: bridge.document)
-                    do {
-                        try fresh.setStart(node, offset)
-                        try fresh.setEnd(node, offset)
-                    } catch let error as DOMRangeError {
-                        throw JSHostException(error.rawValue, "Invalid selection boundary")
-                    }
-                    selection.replace(with: fresh, direction: .none)
+                    guard node.root(composed: true) === bridge.document else { return .undefined }
+                    let point = DOMRange.BoundaryPoint(node: node, offset: offset)
+                    try selection.setComposed(start: point, end: point, direction: .none)
                     return .undefined
                 }
             }
@@ -229,34 +435,22 @@ final class DocumentSelection: JSReferenceHolder {
             interface.method("collapseToStart", length: 0) { [weak bridge] receiver, _ in
                 guard let bridge else { return .undefined }
                 let selection = try require(receiver)
-                guard let existing = selection.range else {
+                guard let bounds = selection.activeComposedBounds else {
                     throw JSHostException("InvalidStateError", "Selection has no range")
                 }
-                let fresh = DOMRange(document: bridge.document)
-                do {
-                    try fresh.setStart(existing.startContainer, existing.startOffset)
-                    try fresh.setEnd(existing.startContainer, existing.startOffset)
-                } catch let error as DOMRangeError {
-                    throw JSHostException(error.rawValue, "Invalid selection boundary")
-                }
-                selection.replace(with: fresh, direction: .none)
+                guard bounds.start.node.root(composed: true) === bridge.document else { return .undefined }
+                try selection.setComposed(start: bounds.start, end: bounds.start, direction: .none)
                 return .undefined
             }
 
             interface.method("collapseToEnd", length: 0) { [weak bridge] receiver, _ in
                 guard let bridge else { return .undefined }
                 let selection = try require(receiver)
-                guard let existing = selection.range else {
+                guard let bounds = selection.activeComposedBounds else {
                     throw JSHostException("InvalidStateError", "Selection has no range")
                 }
-                let fresh = DOMRange(document: bridge.document)
-                do {
-                    try fresh.setStart(existing.endContainer, existing.endOffset)
-                    try fresh.setEnd(existing.endContainer, existing.endOffset)
-                } catch let error as DOMRangeError {
-                    throw JSHostException(error.rawValue, "Invalid selection boundary")
-                }
-                selection.replace(with: fresh, direction: .none)
+                guard bounds.end.node.root(composed: true) === bridge.document else { return .undefined }
+                try selection.setComposed(start: bounds.end, end: bounds.end, direction: .none)
                 return .undefined
             }
 
@@ -272,39 +466,25 @@ final class DocumentSelection: JSReferenceHolder {
                 case let value?: offset = try unsignedLong(value, in: bridge.context)
                 }
                 let node = try validateBoundary(nodeArg, offset: offset, in: bridge)
-                guard let oldAnchorNode = selection.anchorNode else {
+                guard let oldAnchor = selection.activeComposedAnchor else {
                     throw JSHostException("InvalidStateError", "Selection is empty")
                 }
-                let oldAnchorOffset = selection.anchorOffset
-                guard node.root(composed: false) === bridge.document else { return .undefined }
-                let fresh = DOMRange(document: bridge.document)
+                guard node.root(composed: true) === bridge.document else { return .undefined }
                 let newFocus = DOMRange.BoundaryPoint(node: node, offset: offset)
-                let dir: Direction
-                do {
-                    if oldAnchorNode.root(composed: false) !== bridge.document {
-                        try fresh.setStart(node, offset)
-                        try fresh.setEnd(node, offset)
-                        dir = .none
-                    } else {
-                        let oldAnchor = DOMRange.BoundaryPoint(
-                            node: oldAnchorNode,
-                            offset: oldAnchorOffset
+                if oldAnchor.node.root(composed: true) !== bridge.document {
+                    try selection.setComposed(start: newFocus, end: newFocus, direction: .none)
+                } else {
+                    let cmp = Self.compareComposedPoints(oldAnchor, newFocus)
+                    if cmp <= 0 {
+                        try selection.setComposed(
+                            start: oldAnchor,
+                            end: newFocus,
+                            direction: cmp == 0 ? .none : .forward
                         )
-                        let cmp = DOMRange.comparePoints(oldAnchor, newFocus)
-                        if cmp <= 0 {
-                            try fresh.setStart(oldAnchor.node, oldAnchor.offset)
-                            try fresh.setEnd(newFocus.node, newFocus.offset)
-                            dir = cmp == 0 ? .none : .forward
-                        } else {
-                            try fresh.setStart(newFocus.node, newFocus.offset)
-                            try fresh.setEnd(oldAnchor.node, oldAnchor.offset)
-                            dir = .backward
-                        }
+                    } else {
+                        try selection.setComposed(start: newFocus, end: oldAnchor, direction: .backward)
                     }
-                } catch let error as DOMRangeError {
-                    throw JSHostException(error.rawValue, "Invalid selection boundary")
                 }
-                selection.replace(with: fresh, direction: dir)
                 return .undefined
             }
 
@@ -318,28 +498,21 @@ final class DocumentSelection: JSReferenceHolder {
                 let anchorNode = try validateBoundary(arguments[0], offset: anchorOffset, in: bridge)
                 let focusOffset = try unsignedLong(arguments[3], in: bridge.context)
                 let focusNode = try validateBoundary(arguments[2], offset: focusOffset, in: bridge)
-                guard anchorNode.root(composed: false) === bridge.document,
-                    focusNode.root(composed: false) === bridge.document
+                guard anchorNode.root(composed: true) === bridge.document,
+                    focusNode.root(composed: true) === bridge.document
                 else { return .undefined }
                 let anchor = DOMRange.BoundaryPoint(node: anchorNode, offset: anchorOffset)
                 let focus = DOMRange.BoundaryPoint(node: focusNode, offset: focusOffset)
-                let cmp = DOMRange.comparePoints(anchor, focus)
-                let fresh = DOMRange(document: bridge.document)
-                let dir: Direction
-                do {
-                    if cmp <= 0 {
-                        try fresh.setStart(anchorNode, anchorOffset)
-                        try fresh.setEnd(focusNode, focusOffset)
-                        dir = cmp == 0 ? .none : .forward
-                    } else {
-                        try fresh.setStart(focusNode, focusOffset)
-                        try fresh.setEnd(anchorNode, anchorOffset)
-                        dir = .backward
-                    }
-                } catch let error as DOMRangeError {
-                    throw JSHostException(error.rawValue, "Invalid selection boundary")
+                let cmp = Self.compareComposedPoints(anchor, focus)
+                if cmp <= 0 {
+                    try selection.setComposed(
+                        start: anchor,
+                        end: focus,
+                        direction: cmp == 0 ? .none : .forward
+                    )
+                } else {
+                    try selection.setComposed(start: focus, end: anchor, direction: .backward)
                 }
-                selection.replace(with: fresh, direction: dir)
                 return .undefined
             }
 

@@ -4,7 +4,7 @@ import JavaScript
 
 /// WHATWG HTML Navigation API (`window.navigation`, `Navigation`, `NavigateEvent`,
 /// `NavigationHistoryEntry`, `NavigationDestination`, `NavigationCurrentEntryChangeEvent`,
-/// `NavigationTransition`, `NavigationActivation`).
+/// `NavigationTransition`, `NavigationActivation`, `NavigationPrecommitController`).
 final class ScriptNavigation {
     private enum NavigationType: String, Sendable {
         case push
@@ -31,12 +31,12 @@ final class ScriptNavigation {
     }
 
     private final class DestinationState {
-        let url: String
+        var url: String
         let key: String
         let id: String
         let index: Int
         let sameDocument: Bool
-        let stateClone: JSStructuredClone?
+        var stateClone: JSStructuredClone?
 
         init(
             url: String,
@@ -66,6 +66,7 @@ final class ScriptNavigation {
     private final class NavigateEventState {
         let navigationType: NavigationType
         let destination: JSObject
+        let destinationState: DestinationState
         let canIntercept: Bool
         let userInitiated: Bool
         let hashChange: Bool
@@ -74,13 +75,15 @@ final class ScriptNavigation {
         let info: JSValue
         var isDispatching = false
         var intercepted = false
-        var handler: JSValue?
+        var precommitHandlers: [JSValue] = []
+        var handlers: [JSValue] = []
         var focusReset: String?
         var scrollBehavior: String?
 
         init(
             navigationType: NavigationType,
             destination: JSObject,
+            destinationState: DestinationState,
             canIntercept: Bool,
             userInitiated: Bool,
             hashChange: Bool,
@@ -90,6 +93,7 @@ final class ScriptNavigation {
         ) {
             self.navigationType = navigationType
             self.destination = destination
+            self.destinationState = destinationState
             self.canIntercept = canIntercept
             self.userInitiated = userInitiated
             self.hashChange = hashChange
@@ -110,18 +114,26 @@ final class ScriptNavigation {
     }
 
     private final class TransitionState: JSReferenceHolder {
-        let navigationType: NavigationType
+        var navigationType: NavigationType
         let from: JSObject
+        let committed: JSHostPromise
         let finished: JSHostPromise
 
-        init(navigationType: NavigationType, from: JSObject, finished: JSHostPromise) {
+        init(
+            navigationType: NavigationType,
+            from: JSObject,
+            committed: JSHostPromise,
+            finished: JSHostPromise
+        ) {
             self.navigationType = navigationType
             self.from = from
+            self.committed = committed
             self.finished = finished
         }
 
         func visitReferences(_ graph: inout JSReferenceGraph) {
             graph.visit(.object(from))
+            graph.visit(committed)
             graph.visit(finished)
         }
 
@@ -131,6 +143,74 @@ final class ScriptNavigation {
                 throw JSError.type("Expected a NavigationTransition")
             }
             return state
+        }
+    }
+
+    private final class PrecommitControllerState {
+        weak var pending: PendingCommit?
+
+        init(pending: PendingCommit) {
+            self.pending = pending
+        }
+
+        static func require(_ receiver: JSValue) throws -> PrecommitControllerState {
+            guard case .object(let object) = receiver,
+                let state = object.hostState as? PrecommitControllerState
+            else {
+                throw JSError.type("Expected a NavigationPrecommitController")
+            }
+            return state
+        }
+    }
+
+    private final class PendingCommit: JSReferenceHolder {
+        var targetURL: URL
+        var navigationType: NavigationType
+        var replace: Bool
+        var stateClone: JSStructuredClone?
+        let targetEntry: NavigationHistory.Entry?
+        let oldObject: JSObject
+        let destinationObject: JSObject
+        let destinationState: DestinationState
+        let transitionState: TransitionState
+        let controllerObject: JSObject
+        var postCommitHandlers: [JSValue]
+        var isPrecommitActive = true
+
+        init(
+            targetURL: URL,
+            navigationType: NavigationType,
+            replace: Bool,
+            stateClone: JSStructuredClone?,
+            targetEntry: NavigationHistory.Entry?,
+            oldObject: JSObject,
+            destinationObject: JSObject,
+            destinationState: DestinationState,
+            transitionState: TransitionState,
+            controllerObject: JSObject,
+            postCommitHandlers: [JSValue]
+        ) {
+            self.targetURL = targetURL
+            self.navigationType = navigationType
+            self.replace = replace
+            self.stateClone = stateClone
+            self.targetEntry = targetEntry
+            self.oldObject = oldObject
+            self.destinationObject = destinationObject
+            self.destinationState = destinationState
+            self.transitionState = transitionState
+            self.controllerObject = controllerObject
+            self.postCommitHandlers = postCommitHandlers
+        }
+
+        func visitReferences(_ graph: inout JSReferenceGraph) {
+            graph.visit(.object(oldObject))
+            graph.visit(.object(destinationObject))
+            graph.visit(.object(controllerObject))
+            postCommitHandlers.claimStorage()
+            for handler in postCommitHandlers {
+                graph.visit(handler)
+            }
         }
     }
 
@@ -161,39 +241,52 @@ final class ScriptNavigation {
 
     private final class ActiveTransition: JSReferenceHolder {
         let transitionObject: JSObject
+        let transitionCommitted: JSHostPromise
         let transitionFinished: JSHostPromise
+        let resultCommitted: JSHostPromise
         let resultFinished: JSHostPromise
-        let entry: JSObject
+        var entry: JSObject?
         let signalObject: JSObject
         let signal: ScriptAbortSignal
         let navigationObject: JSObject
+        var pendingCommit: PendingCommit?
+        var committed = false
         var settled = false
 
         init(
             transitionObject: JSObject,
+            transitionCommitted: JSHostPromise,
             transitionFinished: JSHostPromise,
+            resultCommitted: JSHostPromise,
             resultFinished: JSHostPromise,
-            entry: JSObject,
+            entry: JSObject?,
             signalObject: JSObject,
             signal: ScriptAbortSignal,
-            navigationObject: JSObject
+            navigationObject: JSObject,
+            pendingCommit: PendingCommit? = nil
         ) {
             self.transitionObject = transitionObject
+            self.transitionCommitted = transitionCommitted
             self.transitionFinished = transitionFinished
+            self.resultCommitted = resultCommitted
             self.resultFinished = resultFinished
             self.entry = entry
             self.signalObject = signalObject
             self.signal = signal
             self.navigationObject = navigationObject
+            self.pendingCommit = pendingCommit
         }
 
         func visitReferences(_ graph: inout JSReferenceGraph) {
             graph.visit(.object(transitionObject))
+            graph.visit(transitionCommitted)
             graph.visit(transitionFinished)
+            graph.visit(resultCommitted)
             graph.visit(resultFinished)
-            graph.visit(.object(entry))
+            if let entry { graph.visit(.object(entry)) }
             graph.visit(.object(signalObject))
             graph.visit(.object(navigationObject))
+            if let pendingCommit { graph.visit(record: pendingCommit) }
         }
     }
 
@@ -233,6 +326,7 @@ final class ScriptNavigation {
     private var currentEntryChangePrototype: JSObject?
     private var transitionPrototype: JSObject?
     private var activationPrototype: JSObject?
+    private var precommitControllerPrototype: JSObject?
 
     private let navigateStates = NSMapTable<JSObject, NavigateEventState>.weakToStrongObjects()
     private let changeStates = NSMapTable<JSObject, CurrentEntryChangeState>.weakToStrongObjects()
@@ -310,9 +404,51 @@ final class ScriptNavigation {
             "NavigateEvent",
             length: 2,
             inheriting: events.eventPrototype
-        ) { [weak events] object, arguments in
-            guard let events else { throw JSError.host("Context closed") }
-            _ = try events.initializeConstructedEvent(object, arguments: arguments)
+        ) { [weak events, weak context] object, arguments in
+            guard let events, let context else { throw JSError.host("Context closed") }
+            let options = try events.initializeConstructedEvent(object, arguments: arguments)
+            if case .object = options {
+                let rawNavType = try context.property("navigationType", of: options)
+                let navType: NavigationType
+                if case .undefined = rawNavType {
+                    navType = .push
+                } else {
+                    let text = try context.string(rawNavType)
+                    guard let parsed = NavigationType(rawValue: text) else {
+                        throw JSError.type("Invalid navigationType '\(text)'")
+                    }
+                    navType = parsed
+                }
+                let destValue = try context.property("destination", of: options)
+                let destState = try DestinationState.require(destValue)
+                guard case .object(let destObject) = destValue else {
+                    throw JSError.type("NavigateEvent requires a NavigationDestination")
+                }
+                let signalValue = try context.property("signal", of: options)
+                guard case .object(let signalObject) = signalValue,
+                    let signal = signalObject.hostState as? ScriptAbortSignal
+                else {
+                    throw JSError.type("NavigateEvent requires an AbortSignal")
+                }
+                let canIntercept = try context.property("canIntercept", of: options).isTruthy
+                let userInitiated = try context.property("userInitiated", of: options).isTruthy
+                let hashChange = try context.property("hashChange", of: options).isTruthy
+                let info = try context.property("info", of: options)
+                navigateStates.setObject(
+                    NavigateEventState(
+                        navigationType: navType,
+                        destination: destObject,
+                        destinationState: destState,
+                        canIntercept: canIntercept,
+                        userInitiated: userInitiated,
+                        hashChange: hashChange,
+                        signalObject: signalObject,
+                        signal: signal,
+                        info: info
+                    ),
+                    forKey: object
+                )
+            }
         }
         func requireNavigateState(_ receiver: JSValue) throws -> NavigateEventState {
             guard case .object(let object) = receiver, let s = navigateStates.object(forKey: object) else {
@@ -348,26 +484,64 @@ final class ScriptNavigation {
         navigateInterface.method("intercept", length: 0) { [weak context] receiver, arguments in
             let event = try EventInterfaces.event(receiver)
             let s = try requireNavigateState(receiver)
+
+            var precommitHandler: JSValue?
+            var handler: JSValue?
+            var focusReset: String?
+            var scrollBehavior: String?
+
+            if let context, let first = arguments.first {
+                switch first {
+                case .undefined, .null:
+                    break
+                case .object(let options):
+                    let precommitValue = try context.property("precommitHandler", of: .object(options))
+                    if case .undefined = precommitValue {
+                    } else {
+                        _ = try context.callback(from: precommitValue)
+                        precommitHandler = precommitValue
+                    }
+                    let handlerValue = try context.property("handler", of: .object(options))
+                    if case .undefined = handlerValue {
+                    } else {
+                        _ = try context.callback(from: handlerValue)
+                        handler = handlerValue
+                    }
+                    let focusValue = try context.property("focusReset", of: .object(options))
+                    if case .undefined = focusValue {
+                    } else {
+                        let parsed = try context.string(focusValue)
+                        guard parsed == "after-transition" || parsed == "manual" else {
+                            throw JSError.type("Invalid focusReset value '\(parsed)'")
+                        }
+                        focusReset = parsed
+                    }
+                    let scrollValue = try context.property("scroll", of: .object(options))
+                    if case .undefined = scrollValue {
+                    } else {
+                        let parsed = try context.string(scrollValue)
+                        guard parsed == "after-transition" || parsed == "manual" else {
+                            throw JSError.type("Invalid scroll value '\(parsed)'")
+                        }
+                        scrollBehavior = parsed
+                    }
+                default:
+                    throw JSError.type("NavigateEvent.intercept options must be an object")
+                }
+            }
+
             guard s.canIntercept else {
                 throw JSHostException("SecurityError", "Cannot intercept a cross-origin navigation")
             }
-            guard event.cancelable, s.isDispatching else {
+            guard event.cancelable, s.isDispatching, !event.defaultPrevented else {
                 throw JSHostException("InvalidStateError", "Cannot intercept this navigation")
             }
+
             s.intercepted = true
-            if let context, let first = arguments.first, case .object(let options) = first {
-                let handlerValue = try context.property("handler", of: .object(options))
-                if case .object = handlerValue {
-                    s.handler = handlerValue
-                } else if case .undefined = handlerValue {
-                } else {
-                    throw JSError.type("handler must be a function")
-                }
-                let focusReset = try context.property("focusReset", of: .object(options))
-                if case .undefined = focusReset {} else { s.focusReset = try context.string(focusReset) }
-                let scroll = try context.property("scroll", of: .object(options))
-                if case .undefined = scroll {} else { s.scrollBehavior = try context.string(scroll) }
-            }
+            if let precommitHandler { s.precommitHandlers.append(precommitHandler) }
+            if let handler { s.handlers.append(handler) }
+            if let focusReset { s.focusReset = focusReset }
+            if let scrollBehavior { s.scrollBehavior = scrollBehavior }
             return .undefined
         }
         navigateInterface.method("scroll", length: 0) { receiver, _ in
@@ -405,7 +579,34 @@ final class ScriptNavigation {
                 .string(try TransitionState.require($0).navigationType.rawValue)
             }
             interface.getter("from") { .object(try TransitionState.require($0).from) }
+            interface.getter("committed") { try TransitionState.require($0).committed.value }
             interface.getter("finished") { try TransitionState.require($0).finished.value }
+        }
+
+        precommitControllerPrototype = context.installHostInterface("NavigationPrecommitController") {
+            [weak self, weak context] interface in
+            interface.method("redirect", length: 1) { receiver, arguments in
+                let controller = try PrecommitControllerState.require(receiver)
+                guard let self, let context else { throw JSError.host("Context closed") }
+                try self.redirectPrecommit(controller: controller, arguments: arguments, in: context)
+                return .undefined
+            }
+            interface.method("addHandler", length: 1) { receiver, arguments in
+                let controller = try PrecommitControllerState.require(receiver)
+                guard let context else { throw JSError.host("Context closed") }
+                guard let first = arguments.first else {
+                    throw JSError.type("NavigationPrecommitController.addHandler requires a handler function")
+                }
+                _ = try context.callback(from: first)
+                guard let pending = controller.pending, pending.isPrecommitActive else {
+                    throw JSHostException(
+                        "InvalidStateError",
+                        "Cannot add a handler after navigation has committed or aborted"
+                    )
+                }
+                pending.postCommitHandlers.append(first)
+                return .undefined
+            }
         }
 
         activationPrototype = context.installHostInterface("NavigationActivation") { interface in
@@ -598,6 +799,8 @@ final class ScriptNavigation {
     private func abortActiveTransition() {
         guard let ongoing = hostState?.activeTransition, !ongoing.settled else { return }
         ongoing.settled = true
+        ongoing.pendingCommit?.isPrecommitActive = false
+        ongoing.pendingCommit = nil
         hostState?.activeTransition = nil
         let abortError = JSHostException("AbortError", "Navigation was aborted")
         let reason = (try? context.rejectionValue(for: abortError)) ?? .undefined
@@ -608,6 +811,10 @@ final class ScriptNavigation {
             events: events
         )
         try? dispatchSimple("navigateerror")
+        if !ongoing.committed {
+            try? context.reject(ongoing.transitionCommitted, because: abortError)
+            try? context.reject(ongoing.resultCommitted, because: abortError)
+        }
         try? context.reject(ongoing.transitionFinished, because: abortError)
         try? context.reject(ongoing.resultFinished, because: abortError)
     }
@@ -620,12 +827,18 @@ final class ScriptNavigation {
         }
         try? dispatchSimple("navigatesuccess")
         try? context.resolve(active.transitionFinished, with: .undefined)
-        try? context.resolve(active.resultFinished, with: .object(active.entry))
+        if let entry = active.entry {
+            try? context.resolve(active.resultFinished, with: .object(entry))
+        } else {
+            try? context.resolve(active.resultFinished, with: .undefined)
+        }
     }
 
     private func failTransition(_ active: ActiveTransition, error: Error) {
         guard !active.settled else { return }
         active.settled = true
+        active.pendingCommit?.isPrecommitActive = false
+        active.pendingCommit = nil
         if hostState?.activeTransition === active {
             hostState?.activeTransition = nil
         }
@@ -637,8 +850,185 @@ final class ScriptNavigation {
             events: events
         )
         try? dispatchSimple("navigateerror")
+        if !active.committed {
+            try? context.reject(active.transitionCommitted, because: error)
+            try? context.reject(active.resultCommitted, because: error)
+        }
         try? context.reject(active.transitionFinished, because: error)
         try? context.reject(active.resultFinished, because: error)
+    }
+
+    private func redirectPrecommit(
+        controller: PrecommitControllerState,
+        arguments: [JSValue],
+        in context: JSContext
+    ) throws {
+        guard let first = arguments.first else {
+            throw JSError.type("NavigationPrecommitController.redirect requires a URL")
+        }
+        let rawURL = try context.string(first)
+
+        var historyMode = "auto"
+        var hasState = false
+        var newStateClone: JSStructuredClone?
+        if arguments.count > 1 {
+            let options = arguments[1]
+            switch options {
+            case .undefined, .null:
+                break
+            case .object(let dict):
+                let modeValue = try context.property("history", of: .object(dict))
+                if case .undefined = modeValue {
+                } else {
+                    let parsed = try context.string(modeValue)
+                    guard parsed == "auto" || parsed == "push" || parsed == "replace" else {
+                        throw JSError.type("Invalid history behavior '\(parsed)'")
+                    }
+                    historyMode = parsed
+                }
+                let stateValue = try context.property("state", of: .object(dict))
+                if case .undefined = stateValue {
+                } else {
+                    hasState = true
+                    newStateClone = try cloneState(from: stateValue)
+                }
+            default:
+                throw JSError.type("NavigationPrecommitController.redirect options must be an object")
+            }
+        }
+
+        guard let pending = controller.pending, pending.isPrecommitActive else {
+            throw JSHostException(
+                "InvalidStateError",
+                "Cannot redirect after navigation has committed or aborted"
+            )
+        }
+        guard pending.navigationType == .push || pending.navigationType == .replace else {
+            throw JSHostException(
+                "InvalidStateError",
+                "Cannot redirect a \(pending.navigationType.rawValue) navigation"
+            )
+        }
+        guard let bridge, let resolved = URLRecord.parse(rawURL, base: bridge.documentBaseURL),
+            let newURL = URL(string: resolved.href)
+        else {
+            throw JSHostException("SyntaxError", "Invalid redirect URL")
+        }
+        guard matchesCSPOrigin(newURL, location.url) else {
+            throw JSHostException("SecurityError", "Cannot redirect to a cross-origin URL")
+        }
+
+        pending.targetURL = newURL
+        pending.destinationState.url = newURL.absoluteString
+        if historyMode == "push" {
+            pending.navigationType = .push
+            pending.replace = false
+            pending.transitionState.navigationType = .push
+        } else if historyMode == "replace" {
+            pending.navigationType = .replace
+            pending.replace = true
+            pending.transitionState.navigationType = .replace
+        }
+        if hasState {
+            pending.stateClone = newStateClone
+            pending.destinationState.stateClone = newStateClone
+        }
+    }
+
+    private func commitPendingNavigation(_ active: ActiveTransition, pending: PendingCommit) {
+        guard !active.settled, !active.committed else { return }
+        pending.isPrecommitActive = false
+        active.pendingCommit = nil
+
+        if pending.navigationType == .traverse, let targetEntry = pending.targetEntry {
+            location.history.commit(targetEntry.url, replacing: targetEntry, restoring: true)
+        } else {
+            location.history.updateNavigation(
+                pending.targetURL,
+                state: pending.stateClone,
+                replace: pending.replace
+            )
+        }
+        guard let updated = location.history.current else {
+            failTransition(active, error: JSHostException("InvalidStateError", "No active entry"))
+            return
+        }
+        do {
+            let updatedObject = try makeEntry(updated)
+            active.entry = updatedObject
+            active.committed = true
+            try dispatchCurrentEntryChange(from: pending.oldObject, navigationType: pending.navigationType)
+            try context.resolve(active.transitionCommitted, with: .undefined)
+            try context.resolve(active.resultCommitted, with: .object(updatedObject))
+            runPostCommitHandlers(pending.postCommitHandlers, for: active)
+        } catch {
+            failTransition(active, error: error)
+        }
+    }
+
+    private final class PromiseBarrier {
+        var remaining: Int
+        init(_ count: Int) { self.remaining = count }
+    }
+
+    private func runPostCommitHandlers(_ handlers: [JSValue], for active: ActiveTransition) {
+        guard !active.settled else { return }
+        guard !handlers.isEmpty else {
+            finishTransition(active)
+            return
+        }
+
+        var asyncOutcomes: [(value: JSValue, isNativePromise: Bool)] = []
+        for handler in handlers {
+            if active.settled { return }
+            let outcome: JSValue
+            do {
+                let callback = try context.callback(from: handler)
+                outcome = try context.invokeCallback(
+                    callback,
+                    this: .object(active.navigationObject),
+                    arguments: []
+                )
+            } catch {
+                failTransition(active, error: error)
+                return
+            }
+            if active.settled { return }
+            if case .object = outcome {
+                if let thenProp = try? context.property("then", of: outcome),
+                    (try? context.callback(from: thenProp)) != nil
+                {
+                    asyncOutcomes.append((outcome, false))
+                }
+            }
+        }
+
+        guard !asyncOutcomes.isEmpty else {
+            finishTransition(active)
+            return
+        }
+
+        let barrier = PromiseBarrier(asyncOutcomes.count)
+        for item in asyncOutcomes {
+            if active.settled { return }
+            do {
+                try context.observePromise(item.value, retaining: active) { [weak self] result in
+                    guard let self, !active.settled else { return }
+                    switch result {
+                    case .success:
+                        barrier.remaining -= 1
+                        if barrier.remaining == 0 {
+                            self.finishTransition(active)
+                        }
+                    case .failure(let error):
+                        self.failTransition(active, error: error)
+                    }
+                }
+            } catch {
+                failTransition(active, error: error)
+                return
+            }
+        }
     }
 
     private func navigate(_ arguments: [JSValue]) throws -> JSValue {
@@ -783,13 +1173,13 @@ final class ScriptNavigation {
             let destinationPrototype,
             let navigateEventPrototype,
             let transitionPrototype,
+            let precommitControllerPrototype,
             let oldEntry = location.history.current
         else {
             return try rejectedResult(error: JSHostException("InvalidStateError", "Navigation closed"))
         }
         let oldObject = try makeEntry(oldEntry)
-        let destinationObject = context.makeHostObject(prototype: destinationPrototype)
-        destinationObject.hostState = DestinationState(
+        let destinationState = DestinationState(
             url: targetURL.absoluteString,
             key: key,
             id: id,
@@ -797,10 +1187,13 @@ final class ScriptNavigation {
             sameDocument: canIntercept,
             stateClone: stateClone
         )
+        let destinationObject = context.makeHostObject(prototype: destinationPrototype)
+        destinationObject.hostState = destinationState
         let (signalObject, signal) = ScriptAbortSignal.make(in: context, events: events)
         let state = NavigateEventState(
             navigationType: navigationType,
             destination: destinationObject,
+            destinationState: destinationState,
             canIntercept: canIntercept,
             userInitiated: false,
             hashChange: hashChange,
@@ -832,73 +1225,125 @@ final class ScriptNavigation {
         if state.intercepted {
             abortActiveTransition()
 
-            // Update URL and history without loading a document.
-            if navigationType == .traverse, let targetEntry {
-                location.history.commit(targetEntry.url, replacing: targetEntry, restoring: true)
-            } else {
-                location.history.updateNavigation(targetURL, state: stateClone, replace: replace)
-            }
-            guard let updated = location.history.current else {
-                let err = JSHostException("InvalidStateError", "No active entry")
-                try context.reject(committed, because: err)
-                try context.reject(finished, because: err)
-                return try makeResult(committed: committed, finished: finished)
-            }
-            let updatedObject = try makeEntry(updated)
+            let transitionCommitted = try context.makePromise(handled: true)
             let transitionFinished = try context.makePromise(handled: true)
-            let transitionObject = context.makeHostObject(prototype: transitionPrototype)
-            transitionObject.hostState = TransitionState(
+            let transitionState = TransitionState(
                 navigationType: navigationType,
                 from: oldObject,
+                committed: transitionCommitted,
                 finished: transitionFinished
             )
+            let transitionObject = context.makeHostObject(prototype: transitionPrototype)
+            transitionObject.hostState = transitionState
+
+            if state.precommitHandlers.isEmpty {
+                // Commit synchronously when no precommitHandler was registered.
+                if navigationType == .traverse, let targetEntry {
+                    location.history.commit(targetEntry.url, replacing: targetEntry, restoring: true)
+                } else {
+                    location.history.updateNavigation(targetURL, state: stateClone, replace: replace)
+                }
+                guard let updated = location.history.current else {
+                    let err = JSHostException("InvalidStateError", "No active entry")
+                    try context.reject(committed, because: err)
+                    try context.reject(finished, because: err)
+                    return try makeResult(committed: committed, finished: finished)
+                }
+                let updatedObject = try makeEntry(updated)
+                let active = ActiveTransition(
+                    transitionObject: transitionObject,
+                    transitionCommitted: transitionCommitted,
+                    transitionFinished: transitionFinished,
+                    resultCommitted: committed,
+                    resultFinished: finished,
+                    entry: updatedObject,
+                    signalObject: signalObject,
+                    signal: signal,
+                    navigationObject: navigationObject
+                )
+                active.committed = true
+                hostState?.activeTransition = active
+
+                try dispatchCurrentEntryChange(from: oldObject, navigationType: navigationType)
+                try context.resolve(transitionCommitted, with: .undefined)
+                try context.resolve(committed, with: .object(updatedObject))
+
+                runPostCommitHandlers(state.handlers, for: active)
+                return try makeResult(committed: committed, finished: finished)
+            }
+
+            // Defer history commit until all precommitHandler promises settle.
+            let controllerObject = context.makeHostObject(prototype: precommitControllerPrototype)
+            let pending = PendingCommit(
+                targetURL: targetURL,
+                navigationType: navigationType,
+                replace: replace,
+                stateClone: stateClone,
+                targetEntry: targetEntry,
+                oldObject: oldObject,
+                destinationObject: destinationObject,
+                destinationState: destinationState,
+                transitionState: transitionState,
+                controllerObject: controllerObject,
+                postCommitHandlers: state.handlers
+            )
+            controllerObject.hostState = PrecommitControllerState(pending: pending)
+
             let active = ActiveTransition(
                 transitionObject: transitionObject,
+                transitionCommitted: transitionCommitted,
                 transitionFinished: transitionFinished,
+                resultCommitted: committed,
                 resultFinished: finished,
-                entry: updatedObject,
+                entry: nil,
                 signalObject: signalObject,
                 signal: signal,
-                navigationObject: navigationObject
+                navigationObject: navigationObject,
+                pendingCommit: pending
             )
             hostState?.activeTransition = active
 
-            try dispatchCurrentEntryChange(from: oldObject, navigationType: navigationType)
-            try context.resolve(committed, with: .object(updatedObject))
-
-            if let handler = state.handler {
-                let outcome: JSValue
+            var outcomes: [JSValue] = []
+            outcomes.reserveCapacity(state.precommitHandlers.count)
+            for handler in state.precommitHandlers {
+                if active.settled { break }
                 do {
                     let callback = try context.callback(from: handler)
-                    outcome = try context.invokeCallback(
+                    let outcome = try context.invokeCallback(
                         callback,
                         this: .object(navigationObject),
-                        arguments: []
+                        arguments: [.object(controllerObject)]
                     )
+                    outcomes.append(outcome)
                 } catch {
                     failTransition(active, error: error)
                     return try makeResult(committed: committed, finished: finished)
                 }
-                if case .object = outcome {
-                    do {
-                        try context.observeNativePromise(outcome, retaining: active) { [weak self] result in
-                            guard let self else { return }
-                            switch result {
-                            case .success:
-                                self.finishTransition(active)
-                            case .failure(let error):
-                                self.failTransition(active, error: error)
+            }
+            if active.settled {
+                return try makeResult(committed: committed, finished: finished)
+            }
+
+            let barrier = PromiseBarrier(outcomes.count)
+            for outcome in outcomes {
+                if active.settled { break }
+                do {
+                    try context.observePromise(outcome, retaining: active) { [weak self] result in
+                        guard let self, !active.settled else { return }
+                        switch result {
+                        case .success:
+                            barrier.remaining -= 1
+                            if barrier.remaining == 0 {
+                                self.commitPendingNavigation(active, pending: pending)
                             }
+                        case .failure(let error):
+                            self.failTransition(active, error: error)
                         }
-                    } catch {
-                        // Non-promise object return value completes synchronously.
-                        finishTransition(active)
                     }
-                } else {
-                    finishTransition(active)
+                } catch {
+                    failTransition(active, error: error)
+                    return try makeResult(committed: committed, finished: finished)
                 }
-            } else {
-                finishTransition(active)
             }
             return try makeResult(committed: committed, finished: finished)
         }

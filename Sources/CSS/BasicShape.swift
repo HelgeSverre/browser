@@ -147,6 +147,46 @@ package struct CSSClipPath: Equatable, Sendable {
         return inset
     }
 
+    fileprivate static func parseShapeOutsideFunction(_ function: String) -> CSSShapeOutside.Shape? {
+        guard let open = function.firstIndex(of: "("),
+            matchingParen(in: function, from: open) == function.index(before: function.endIndex)
+        else { return nil }
+        let name = String(function[..<open]).asciiLowercased
+        let arguments = String(function[function.index(after: open)...].dropLast()).asciiLowercased
+        switch name {
+        case "inset":
+            guard case .inset(let value)? = inset(arguments) else { return nil }
+            return .inset(value)
+        case "circle":
+            guard case .ellipse(let value)? = ellipse(arguments, isCircle: true) else { return nil }
+            return .ellipse(value)
+        case "ellipse":
+            guard case .ellipse(let value)? = ellipse(arguments, isCircle: false) else { return nil }
+            return .ellipse(value)
+        case "polygon":
+            guard case .polygon(let points, let evenOdd)? = polygon(arguments) else { return nil }
+            return .polygon(points, evenOdd: evenOdd)
+        default:
+            return nil
+        }
+    }
+
+    fileprivate init(shapeOutside: CSSShapeOutside) {
+        switch shapeOutside.shape {
+        case .box: self.shape = .box
+        case .inset(let inset): self.shape = .inset(inset)
+        case .ellipse(let ellipse): self.shape = .ellipse(ellipse)
+        case .polygon(let points, let evenOdd): self.shape = .polygon(points, evenOdd: evenOdd)
+        }
+        switch shapeOutside.reference {
+        case .marginBox: self.reference = .margin
+        case .borderBox: self.reference = .border
+        case .paddingBox: self.reference = .padding
+        case .contentBox: self.reference = .content
+        }
+        self.referenceToken = nil
+    }
+
     // MARK: - Parsing
 
     private static func shape(_ function: String) -> Shape? {
@@ -684,4 +724,61 @@ private func roundText(_ radii: (x: [String], y: [String])) -> String {
     let x = collapsedQuad(radii.x).joined(separator: " ")
     let y = collapsedQuad(radii.y).joined(separator: " ")
     return " round " + (x == y ? x : x + " / " + y)
+}
+
+/// CSS Shapes 1 §6.1 `shape-outside`: `[ <basic-shape> || <shape-box> ]`.
+/// Unlike `clip-path`, the default reference box for basic shapes is `margin-box`.
+package struct CSSShapeOutside: Equatable, Sendable {
+    package enum ShapeBox: String, Equatable, Sendable {
+        case marginBox = "margin-box"
+        case borderBox = "border-box"
+        case paddingBox = "padding-box"
+        case contentBox = "content-box"
+    }
+
+    package enum Shape: Equatable, Sendable {
+        case box
+        case inset(CSSClipPath.Inset)
+        case ellipse(CSSClipPath.Ellipse)
+        case polygon([CSSClipPath.Point], evenOdd: Bool)
+    }
+
+    package let shape: Shape
+    package let reference: ShapeBox
+
+    package init?(_ value: String) {
+        let components = splitWhitespace(value)
+        guard (1...2).contains(components.count) else { return nil }
+        var parsedShape: Shape?
+        var parsedBox: ShapeBox?
+        for component in components {
+            let keyword = component.asciiLowercased
+            if let box = ShapeBox(rawValue: keyword) {
+                guard parsedBox == nil else { return nil }
+                parsedBox = box
+            } else {
+                guard parsedShape == nil,
+                    let shape = CSSClipPath.parseShapeOutsideFunction(component)
+                else { return nil }
+                parsedShape = shape
+            }
+        }
+        guard parsedShape != nil || parsedBox != nil else { return nil }
+        self.shape = parsedShape ?? .box
+        self.reference = parsedBox ?? .marginBox
+    }
+
+    /// Canonical specified serialization (omits default `margin-box` when paired with a basic shape).
+    package var text: String {
+        if shape == .box { return reference.rawValue }
+        let shapeText = CSSClipPath(shapeOutside: self).text
+        return reference == .marginBox ? shapeText : "\(shapeText) \(reference.rawValue)"
+    }
+
+    /// Computed value with absolute lengths.
+    func computed(_ context: CSSInterpolationContext) -> String {
+        if shape == .box { return reference.rawValue }
+        let shapeText = CSSClipPath(shapeOutside: self).computed(context)
+        return reference == .marginBox ? shapeText : "\(shapeText) \(reference.rawValue)"
+    }
 }

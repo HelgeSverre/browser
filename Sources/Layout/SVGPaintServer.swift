@@ -129,10 +129,10 @@ final class SVGPaintServer {
         let userSpace = attribute("gradientUnits") == "userSpaceOnUse"
         guard userSpace || (bounds.width > 0 && bounds.height > 0) else { return nil }
         guard let last = stops.last else { return SVGBrush.none }
-        guard stops.count > 1 else { return .color(last.color) }
         let length = lengths(userSpace: userSpace, in: fragment, viewport: viewport)
         let shape: SVGGradient.Shape
         if kind == .linear {
+            guard stops.count > 1 else { return .color(last.color) }
             let start = CGPoint(x: length("x1", .horizontal, 0), y: length("y1", .vertical, 0))
             let end = CGPoint(x: length("x2", .horizontal, 1), y: length("y2", .vertical, 0))
             guard start != end else { return .color(last.color) }
@@ -140,13 +140,38 @@ final class SVGPaintServer {
         } else {
             let center = CGPoint(x: length("cx", .horizontal, 0.5), y: length("cy", .vertical, 0.5))
             let radius = length("r", .other, 0.5)
-            guard radius > 0 else { return .color(last.color) }
+            let focalRadius = length("fr", .other, 0)
+            // SVG 2 §14.2.3: negative `r` or `fr` is invalid (triggers paint fallback).
+            guard center.x.isFinite, center.y.isFinite,
+                radius.isFinite, focalRadius.isFinite,
+                radius >= 0, focalRadius >= 0
+            else { return nil }
+            // SVG 2 §14.2.3: `r == 0` or a single stop paints solid with the last stop color.
+            guard radius > 0, stops.count > 1 else { return .color(last.color) }
+            var focus = CGPoint(
+                x: geometry("fx") == nil ? center.x : length("fx", .horizontal, 0),
+                y: geometry("fy") == nil ? center.y : length("fy", .vertical, 0)
+            )
+            guard focus.x.isFinite, focus.y.isFinite else { return nil }
+            let dx = focus.x - center.x
+            let dy = focus.y - center.y
+            let dist = hypot(dx, dy)
+            // SVG 2 §14.2.3: clamp focal point onto the outer circle (pulled strictly inside by epsilon
+            // so CoreGraphics does not hit degenerate tangent-cone singularities).
+            let maxDist = radius * (1.0 - 1e-6)
+            if dist > maxDist, dist > 0 {
+                let factor = maxDist / dist
+                focus = CGPoint(x: center.x + dx * factor, y: center.y + dy * factor)
+            }
+            // SVG 2 §14.2.3: coincident start and end circles paint solid with the last stop color.
+            if hypot(focus.x - center.x, focus.y - center.y) <= 1e-12,
+                abs(focalRadius - radius) <= 1e-12
+            {
+                return .color(last.color)
+            }
             shape = .radial(
-                focus: CGPoint(
-                    x: geometry("fx") == nil ? center.x : length("fx", .horizontal, 0),
-                    y: geometry("fy") == nil ? center.y : length("fy", .vertical, 0)
-                ),
-                focalRadius: max(0, length("fr", .other, 0)),
+                focus: focus,
+                focalRadius: focalRadius,
                 center: center,
                 radius: radius
             )
@@ -244,15 +269,39 @@ struct SVGGradient {
             fill(stops, from: 0, to: 1, extending: true, in: context, opacity: opacity)
             return
         }
-        // Periods finer than the pixels blend into their average color.
+        // Periods finer than one pixel everywhere blend into their average color.
         let pixels = area.applying(context.ctm)
-        guard range.upperBound - range.lowerBound <= max(pixels.width, pixels.height) else {
+        if periodPixelExtent(in: context.ctm) < 1 {
             context.setFillColor(average.multiplied(by: opacity).cgColor)
             context.fill(area)
             return
         }
+        let maxPeriods = max(Int(ceil(max(pixels.width, pixels.height) * 2)), 256)
+        var start = max(range.lowerBound.rounded(.down), minimum)
+        var end = min(range.upperBound.rounded(.up), maximum)
+        guard start.isFinite, end.isFinite, end > start else {
+            fill(stops, from: 0, to: 1, extending: true, in: context, opacity: opacity)
+            return
+        }
+        var clamped = false
+        if end - start > Double(maxPeriods) {
+            // Keep periods around [0, 1] bounded so near-tangent focal cones never allocate unbounded stops.
+            let budget = Double(maxPeriods)
+            let clampedStart = max(start, min(0, end - budget))
+            let clampedEnd = min(end, clampedStart + budget)
+            start = clampedStart
+            end = clampedEnd
+            clamped = true
+        }
+        let firstPeriod = Int(start.rounded(.down))
+        let lastPeriod = Int(end.rounded(.up))
+        guard lastPeriod > firstPeriod else {
+            fill(stops, from: 0, to: 1, extending: true, in: context, opacity: opacity)
+            return
+        }
         var repeated: [Stop] = []
-        for period in Int(range.lowerBound.rounded(.down))..<Int(range.upperBound.rounded(.up)) {
+        repeated.reserveCapacity((lastPeriod - firstPeriod) * (stops.count + 2))
+        for period in firstPeriod..<lastPeriod {
             let isReversed = spread == .reflect && !period.isMultiple(of: 2)
             let cycle =
                 [Stop(offset: 0, color: stops[0].color)] + stops
@@ -262,22 +311,52 @@ struct SVGGradient {
                 repeated.append(Stop(offset: Double(period) + offset, color: stop.color))
             }
         }
-        guard let last = repeated.last else { return }
-        // A radius cannot be negative, so the range can begin inside a period.
-        let start = max(range.lowerBound.rounded(.down), minimum)
+        guard !repeated.isEmpty else { return }
+        // A radius cannot be negative, so trim stops outside [start, end].
         if let next = repeated.firstIndex(where: { $0.offset > start }), next > 0 {
             let before = repeated[next - 1]
-            let part = (start - before.offset) / (repeated[next].offset - before.offset)
+            let span = repeated[next].offset - before.offset
+            let part = span > 0 ? (start - before.offset) / span : 0
             let color = blend(before.color, repeated[next].color, Float(part))
             repeated.replaceSubrange(..<next, with: [Stop(offset: start, color: color)])
         }
-        fill(repeated, from: start, to: last.offset, extending: false, in: context, opacity: opacity)
+        if let prev = repeated.lastIndex(where: { $0.offset < end }), prev + 1 < repeated.count {
+            let after = repeated[prev + 1]
+            let span = after.offset - repeated[prev].offset
+            let part = span > 0 ? (end - repeated[prev].offset) / span : 0
+            let color = blend(repeated[prev].color, after.color, Float(part))
+            repeated.replaceSubrange((prev + 1)..., with: [Stop(offset: end, color: color)])
+        }
+        fill(repeated, from: start, to: end, extending: clamped, in: context, opacity: opacity)
     }
 
-    /// The smallest distance along the gradient that exists.
+    /// Maximum pixel span of one gradient period (`t` in `0...1`) under `ctm`.
+    private func periodPixelExtent(in ctm: CGAffineTransform) -> Double {
+        let scale = max(hypot(ctm.a, ctm.b), hypot(ctm.c, ctm.d))
+        switch shape {
+        case .linear(let a, let b):
+            let p0 = a.applying(ctm)
+            let p1 = b.applying(ctm)
+            return hypot(p1.x - p0.x, p1.y - p0.y)
+        case .radial(let focus, let focalRadius, let center, let radius):
+            let p0 = focus.applying(ctm)
+            let p1 = center.applying(ctm)
+            return hypot(p1.x - p0.x, p1.y - p0.y) + abs(radius - focalRadius) * scale
+        }
+    }
+
+    /// The smallest distance along the gradient that has a non-negative radius.
     private var minimum: Double {
         guard case .radial(_, let focalRadius, _, let radius) = shape, radius > focalRadius else {
             return -.infinity
+        }
+        return -focalRadius / (radius - focalRadius)
+    }
+
+    /// The largest distance along the gradient that has a non-negative radius (finite when `fr > r`).
+    private var maximum: Double {
+        guard case .radial(_, let focalRadius, _, let radius) = shape, focalRadius > radius else {
+            return .infinity
         }
         return -focalRadius / (radius - focalRadius)
     }
@@ -309,35 +388,94 @@ struct SVGGradient {
         return encoded(a + (b - a) * amount)
     }
 
-    /// The distances that the gradient has over an area, where 0 and 1 are its ends. Nil for
-    /// circles that do not cover the plane, which have no distance at some points.
+    /// The distances that the gradient has over an area, where 0 and 1 are its ends.
     private func distances(over area: CGRect) -> ClosedRange<Double>? {
         let corners = [
             CGPoint(x: area.minX, y: area.minY), CGPoint(x: area.maxX, y: area.minY),
             CGPoint(x: area.minX, y: area.maxY), CGPoint(x: area.maxX, y: area.maxY),
         ]
-        let values: [Double]
         switch shape {
         case .linear(let start, let end):
             let (dx, dy) = (end.x - start.x, end.y - start.y)
             let square = dx * dx + dy * dy
-            values = corners.map { (($0.x - start.x) * dx + ($0.y - start.y) * dy) / square }
+            guard square > 0, square.isFinite else { return nil }
+            let values = corners.map { (($0.x - start.x) * dx + ($0.y - start.y) * dy) / square }
+            guard let low = values.min(), let high = values.max(), low.isFinite, high.isFinite else {
+                return nil
+            }
+            return low...high
+
         case .radial(let focus, let focalRadius, let center, let radius):
-            // A circle of the gradient has its center at f + t(c - f) and the radius fr + t(r - fr).
+            // A circle of the gradient has its center at f + t(c - f) and radius fr + t(r - fr).
             let (ex, ey, growth) = (center.x - focus.x, center.y - focus.y, radius - focalRadius)
             let a = growth * growth - ex * ex - ey * ey
-            guard growth > 0, a > 0 else { return nil }
-            values =
-                [minimum]
-                + corners.map { corner in
+            if a > 1e-12 {
+                if growth > 0 {
+                    let minT = -focalRadius / growth
+                    let values = corners.map { corner -> Double in
+                        let (px, py) = (corner.x - focus.x, corner.y - focus.y)
+                        let b = px * ex + py * ey + focalRadius * growth
+                        let c = px * px + py * py - focalRadius * focalRadius
+                        return (max(0, b * b + a * c).squareRoot() - b) / a
+                    }
+                    guard let high = values.max(), minT.isFinite, high.isFinite else { return nil }
+                    return min(minT, high)...max(minT, high)
+                } else {
+                    // Shrinking cone (`fr > r`): circles exist for `t <= -fr / growth`.
+                    let maxT = -focalRadius / growth
+                    let values = corners.map { corner -> Double in
+                        let (px, py) = (corner.x - focus.x, corner.y - focus.y)
+                        let b = px * ex + py * ey + focalRadius * growth
+                        let c = px * px + py * py - focalRadius * focalRadius
+                        return (-b - max(0, b * b + a * c).squareRoot()) / a
+                    }
+                    guard let low = values.min(), low.isFinite, maxT.isFinite else { return nil }
+                    return min(low, maxT)...max(low, maxT)
+                }
+            } else if a < -1e-12 {
+                // Off-center circles (`||E|| > |r - fr|`, including `fr == r` with `focus != center`):
+                // bound the interval of `t` whose circles intersect the bounding disk of `area`.
+                let mid = CGPoint(x: area.midX, y: area.midY)
+                let areaRadius = hypot(area.width, area.height) / 2
+                let (ux, uy) = (focus.x - mid.x, focus.y - mid.y)
+                let sumR = focalRadius + areaRadius
+                let capA = -a
+                let capB = ux * ex + uy * ey - sumR * growth
+                let capC = ux * ux + uy * uy - sumR * sumR
+                let disc = capB * capB - capA * capC
+                guard disc >= 0, disc.isFinite else { return nil }
+                let root = disc.squareRoot()
+                var low = (-capB - root) / capA
+                var high = (-capB + root) / capA
+                if growth > 0 {
+                    low = max(low, -focalRadius / growth)
+                } else if growth < 0 {
+                    high = min(high, -focalRadius / growth)
+                }
+                guard low.isFinite, high.isFinite, high > low else { return nil }
+                return low...high
+            } else {
+                // Tangential boundary (`||E|| ≈ |r - fr| > 0`).
+                var samples: [Double] = [0, 1]
+                for corner in corners {
                     let (px, py) = (corner.x - focus.x, corner.y - focus.y)
                     let b = px * ex + py * ey + focalRadius * growth
                     let c = px * px + py * py - focalRadius * focalRadius
-                    return (max(0, b * b + a * c).squareRoot() - b) / a
+                    if abs(b) > 1e-12 {
+                        let t = c / (2 * b)
+                        if t.isFinite { samples.append(t) }
+                    }
                 }
+                guard var low = samples.min(), var high = samples.max() else { return nil }
+                if growth > 0 {
+                    low = max(low, -focalRadius / growth)
+                } else if growth < 0 {
+                    high = min(high, -focalRadius / growth)
+                }
+                guard low.isFinite, high.isFinite, high > low else { return nil }
+                return low...high
+            }
         }
-        guard let low = values.min(), let high = values.max(), low.isFinite, high.isFinite else { return nil }
-        return low...high
     }
 
     private func fill(
@@ -381,7 +519,7 @@ struct SVGGradient {
                 startCenter: point(focus, center, start),
                 startRadius: max(0, focalRadius + (radius - focalRadius) * start),
                 endCenter: point(focus, center, end),
-                endRadius: focalRadius + (radius - focalRadius) * end,
+                endRadius: max(0, focalRadius + (radius - focalRadius) * end),
                 options: options
             )
         }

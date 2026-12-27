@@ -46,6 +46,12 @@ package struct CounterStyle: Sendable {
         return (style.prefix, style.suffix)
     }
 
+    /// Formats `value` using this style, falling back through `fallback` (and `custom`) when out of range.
+    package func text(for value: Int, custom: [String: CounterStyle] = [:]) -> String {
+        if let text = representation(of: value) { return text }
+        return CounterStyle.text(for: value, in: fallback, custom: custom)
+    }
+
     /// CSS Counter Styles 3 §2. A counter in an unknown style uses decimal numbers.
     /// Fallback chains stop on cycles and fall back to decimal.
     package static func text(
@@ -268,6 +274,93 @@ package struct CounterStyle: Sendable {
         }
         return CounterStyle(system: .additive(thousands + letters), ranges: [1...10999])
     }()
+}
+
+/// CSS Counter Styles 3 §5: anonymous counter style function
+/// `symbols( [ cyclic | numeric | alphabetic | symbolic | fixed ]? <string>+ )`.
+package struct CSSSymbolsFunction: Sendable, Equatable {
+    package enum System: String, Sendable, Equatable {
+        case cyclic
+        case numeric
+        case alphabetic
+        case symbolic
+        case fixed
+    }
+
+    package let system: System
+    package let symbols: [String]
+
+    package init?(rawValue: String) {
+        let trimmed = rawValue.trimmingCSSWhitespace()
+        guard trimmed.count >= 9,
+            trimmed.asciiLowercased.hasPrefix("symbols("),
+            trimmed.utf8.last == 0x29
+        else { return nil }
+        let open = trimmed.utf8.index(trimmed.startIndex, offsetBy: 7)
+        guard matchingParen(in: trimmed, from: open) == trimmed.utf8.index(before: trimmed.endIndex) else {
+            return nil
+        }
+        let inner = String(trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)])
+        let tokens = splitWhitespace(inner)
+        guard !tokens.isEmpty else { return nil }
+
+        var index = 0
+        let parsedSystem: System
+        if let first = tokens[0].first, first == "\"" || first == "'" {
+            parsedSystem = .symbolic
+        } else if let keyword = System(rawValue: tokens[0].asciiLowercased) {
+            parsedSystem = keyword
+            index = 1
+        } else {
+            return nil
+        }
+
+        var parsedSymbols: [String] = []
+        parsedSymbols.reserveCapacity(tokens.count - index)
+        while index < tokens.count {
+            let token = tokens[index]
+            guard let first = token.first, first == "\"" || first == "'",
+                let parsed = quotedString(in: token, from: token.startIndex),
+                parsed.end == token.endIndex
+            else { return nil }
+            parsedSymbols.append(parsed.value)
+            index += 1
+        }
+        guard !parsedSymbols.isEmpty else { return nil }
+        if (parsedSystem == .alphabetic || parsedSystem == .numeric) && parsedSymbols.count < 2 {
+            return nil
+        }
+
+        self.system = parsedSystem
+        self.symbols = parsedSymbols
+    }
+
+    /// The anonymous `CounterStyle` defined by CSS Counter Styles 3 §5:
+    /// suffix `" "`, negative `("-", "")`, range `auto`, pad `(0, "")`, fallback `"decimal"`.
+    package var counterStyle: CounterStyle {
+        let styleSystem: CounterStyle.System =
+            switch system {
+            case .cyclic: .cyclic(symbols)
+            case .numeric: .numeric(symbols)
+            case .alphabetic: .alphabetic(symbols)
+            case .symbolic: .symbolic(symbols)
+            case .fixed: .fixed(symbols, first: 1)
+            }
+        return CounterStyle(
+            system: styleSystem,
+            ranges: nil,
+            negative: ("-", ""),
+            prefix: "",
+            suffix: " ",
+            pad: (0, ""),
+            fallback: "decimal"
+        )
+    }
+
+    package var serialized: String {
+        let quoted = symbols.map(serializedCSSString).joined(separator: " ")
+        return system == .symbolic ? "symbols(\(quoted))" : "symbols(\(system.rawValue) \(quoted))"
+    }
 }
 
 /// Parsed CSS `@counter-style <name> { ... }` rule (CSS Counter Styles 3 §3).

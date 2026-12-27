@@ -253,6 +253,7 @@ extension ScriptBridge {
         installParentNodeMethods(on: prototype, for: .document)
         installTreeTraversal(on: prototype)
         installDocumentPictureInPicture(on: prototype)
+        installDocumentViewTransitions(on: prototype)
         prototype.method("getAnimations", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
             let owner = try wrappedParent(receiver, as: .document)

@@ -36,7 +36,7 @@ func background(_ value: String, make: (String, String) -> Declaration) -> [Decl
 
 let maskLonghands = [
     "mask-image", "-webkit-mask-position-x", "-webkit-mask-position-y", "mask-size",
-    "mask-repeat", "mask-origin", "mask-clip",
+    "mask-repeat", "mask-origin", "mask-clip", "mask-composite", "mask-mode",
 ]
 
 /// The layers of an image mask share background positioning and repeat syntax.
@@ -58,6 +58,8 @@ func mask(_ value: String, make: (String, String) -> Declaration) -> [Declaratio
         make("mask-repeat", values(\.repeatStyle)),
         make("mask-origin", values(\.origin)),
         make("mask-clip", values(\.clip)),
+        make("mask-composite", values(\.composite)),
+        make("mask-mode", values(\.mode)),
     ]
 }
 
@@ -70,6 +72,8 @@ private struct BackgroundLayer {
     var attachment = "scroll"
     var origin = "padding-box"
     var clip = "border-box"
+    var composite = "add"
+    var mode = "match-source"
     var color: String?
 
     init?(_ source: String, permitsColor: Bool, mask: Bool = false) {
@@ -78,7 +82,10 @@ private struct BackgroundLayer {
         guard !source.isEmpty, !source.hasSuffix("/"), (1...2).contains(sections.count) else { return nil }
         var sawImage = false
         var sawAttachment = false
+        var sawComposite = false
+        var sawMode = false
         var clipsToText = false
+        var hasNoClip = false
         var repeatParts: [String] = []
         var boxes: [String] = []
         var positionParts: [String] = []
@@ -103,6 +110,20 @@ private struct BackgroundLayer {
                 case "border-box", "padding-box", "content-box":
                     guard boxes.count < 2 else { return nil }
                     boxes.append(lower)
+                case "fill-box", "stroke-box", "view-box":
+                    guard mask, boxes.count < 2 else { return nil }
+                    boxes.append(lower)
+                case "no-clip":
+                    guard mask, !hasNoClip else { return nil }
+                    hasNoClip = true
+                case "alpha", "luminance", "match-source":
+                    guard mask, !sawMode else { return nil }
+                    mode = lower
+                    sawMode = true
+                case "add", "subtract", "intersect", "exclude":
+                    guard mask, !sawComposite else { return nil }
+                    composite = lower
+                    sawComposite = true
                 case "text":
                     guard !mask, !clipsToText else { return nil }
                     clipsToText = true
@@ -139,6 +160,10 @@ private struct BackgroundLayer {
         if let first = boxes.first {
             origin = first
             clip = boxes.count == 2 ? boxes[1] : first
+        }
+        if hasNoClip {
+            guard boxes.count < 2 else { return nil }
+            clip = "no-clip"
         }
         if clipsToText {
             guard boxes.count < 2 else { return nil }

@@ -1304,4 +1304,131 @@ struct PositioningTests {
         #expect(pDcOut.minX == 52)
         #expect(pDcOut.minY == 51)
     }
+
+    @Test("anchor() and anchor-size() resolve inside math functions and on inset/margin properties")
+    func anchorFunctionsInMathAndInsetMarginLayout() throws {
+        let page = Page(
+            """
+            <section id="cb" style="position:relative;width:400px;height:300px">
+              <div id="a" style="anchor-name:--a;position:absolute;left:100px;top:60px;width:80px;height:40px"></div>
+              <div id="calc-inset" style="position:absolute;position-anchor:--a;top:calc(anchor(bottom) + 12px);left:calc(anchor(left) + anchor-size(width) / 2 - 10px);width:20px;height:20px"></div>
+              <div id="clamp-inset" style="position:absolute;position-anchor:--a;top:min(anchor(bottom) + 50px, 120px);left:max(anchor(left) - 40px, 80px);width:20px;height:20px"></div>
+              <div id="size-math" style="position:absolute;position-anchor:--a;top:0;left:0;width:calc(anchor-size(width) * 1.5 + 10px);height:clamp(50px, anchor-size(height) + 5px, 100px)"></div>
+              <div id="size-inset-margin" style="position:absolute;position-anchor:--a;top:anchor-size();left:anchor-size();margin-top:calc(anchor-size(height) / 2);margin-left:anchor-size(width);width:24px;height:16px"></div>
+              <div id="fallback-math" style="position:absolute;top:calc(anchor(--missing bottom, 25px) + 5px);left:calc(anchor-size(--missing width, 15px) * 2);margin-left:anchor-size(--missing width);width:20px;height:20px"></div>
+              <div id="iacvt-math" style="position:absolute;top:calc(anchor(--missing bottom) + 10px);left:42px;width:20px;height:20px"></div>
+            </section>
+            """,
+            css: PositioningTests.css
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        let cb = try rect("cb")
+        let a = try rect("a")
+
+        // calc(anchor(bottom) + 12px) = 100 + 12 = 112; calc(100 + 80 / 2 - 10) = 130.
+        let calcInset = try rect("calc-inset")
+        #expect(calcInset.minY == a.maxY + 12)
+        #expect(calcInset.minX == a.minX + a.width / 2 - 10)
+
+        // min(100 + 50, 120) = 120; max(100 - 40, 80) = 80.
+        let clampInset = try rect("clamp-inset")
+        #expect(clampInset.minY == cb.minY + 120)
+        #expect(clampInset.minX == cb.minX + 80)
+
+        // width: 80 * 1.5 + 10 = 130; height: clamp(50, 45, 100) = 50.
+        let sizeMath = try rect("size-math")
+        #expect(sizeMath.size == CGSize(width: 130, height: 50))
+
+        // top: anchor-size() -> height (40) + margin-top (20) = 60; left: anchor-size() -> width (80) + margin-left (80) = 160.
+        let sizeInsetMargin = try rect("size-inset-margin")
+        #expect(sizeInsetMargin.minY == cb.minY + 60)
+        #expect(sizeInsetMargin.minX == cb.minX + 160)
+
+        // Fallbacks inside math resolve; missing anchor-size() on margin without fallback defaults to 0px.
+        let fallbackMath = try rect("fallback-math")
+        #expect(fallbackMath.minY == cb.minY + 30)
+        #expect(fallbackMath.minX == cb.minX + 30)
+
+        // Missing anchor without fallback inside math makes the inset IACVT (auto -> static y = cb.minY).
+        let iacvtMath = try rect("iacvt-math")
+        #expect(iacvtMath.minY == cb.minY)
+        #expect(iacvtMath.minX == cb.minX + 42)
+    }
+
+    @Test("position-try-fallbacks flip tactics rewrite embedded anchor() and anchor-size() math expressions")
+    func positionTryFallbacksRewriteMathAnchorExpressions() throws {
+        let page = Page(
+            """
+            <section id="cb-block" style="position:relative;width:300px;height:200px">
+              <div id="a-block" style="anchor-name:--ab;position:absolute;left:40px;top:150px;width:60px;height:30px"></div>
+              <div id="flip-block-math" style="position:absolute;position-anchor:--ab;top:calc(anchor(bottom) + 8px);left:calc(anchor(left) + 4px);position-try-fallbacks:flip-block;width:60px;height:40px"></div>
+            </section>
+            <section id="cb-inline" style="position:relative;width:300px;height:200px">
+              <div id="a-inline" style="anchor-name:--ai;position:absolute;left:240px;top:40px;width:40px;height:30px"></div>
+              <div id="flip-inline-math" style="position:absolute;position-anchor:--ai;left:calc(anchor(right) + 6px);top:calc(anchor(top) + 2px);position-try-fallbacks:flip-inline;width:50px;height:30px"></div>
+            </section>
+            <section id="cb-start" style="position:relative;width:300px;height:220px">
+              <div id="a-start" style="anchor-name:--as;position:absolute;left:80px;top:10px;width:120px;height:40px"></div>
+              <div id="flip-start-math" style="position:absolute;position-anchor:--as;top:calc(anchor(bottom) + 6px);left:anchor(left);width:calc(anchor-size(width) + 110px);height:40px;margin-top:calc(anchor-size(height) / 4);position-try-fallbacks:flip-start"></div>
+            </section>
+            <section id="cb-vis" style="position:relative;width:300px;height:200px">
+              <div id="vis-missing" style="position:absolute;top:calc(anchor(--absent bottom, 10px) + 4px);left:10px;width:30px;height:30px;position-visibility:anchors-valid"></div>
+            </section>
+            """,
+            css: PositioningTests.css
+        )
+        let boxes = page.engine.clientBoxes(scroll: 0)
+        func rect(_ id: String) throws -> CGRect {
+            let node = try #require(page.document.descendants.first { $0["id"] == id })
+            return try #require(boxes[ObjectIdentifier(node)]?.rects.first)
+        }
+
+        // flip-block rewrites top: calc(anchor(bottom) + 8px) -> bottom: calc(anchor(top) + 8px), placing maxY 8px above anchor top.
+        let aBlock = try rect("a-block")
+        let fbMath = try rect("flip-block-math")
+        #expect(fbMath.maxY == aBlock.minY - 8)
+        #expect(fbMath.minX == aBlock.minX + 4)
+
+        // flip-inline rewrites left: calc(anchor(right) + 6px) -> right: calc(anchor(left) + 6px), placing maxX 6px left of anchor left.
+        let aInline = try rect("a-inline")
+        let fiMath = try rect("flip-inline-math")
+        #expect(fiMath.maxX == aInline.minX - 6)
+        #expect(fiMath.minY == aInline.minY + 2)
+
+        // flip-start swaps axes and rewrites embedded anchor() + anchor-size():
+        // width: calc(anchor-size(width) + 110px) -> height: calc(anchor-size(height) + 110px) = 150px;
+        // height: 40px -> width: 40px;
+        // top: calc(anchor(bottom) + 6px) -> left: calc(anchor(right) + 6px);
+        // margin-top: calc(anchor-size(height) / 4) -> margin-left: calc(anchor-size(width) / 4) = 30px;
+        // left: anchor(left) -> top: anchor(top).
+        let aStart = try rect("a-start")
+        let fsMath = try rect("flip-start-math")
+        #expect(fsMath.size == CGSize(width: 40, height: 150))
+        #expect(fsMath.minX == aStart.maxX + 6 + 30)
+        #expect(fsMath.minY == aStart.minY)
+
+        // position-visibility: anchors-valid detects missing anchor inside calc().
+        let visNode = try #require(page.document.descendants.first { $0["id"] == "vis-missing" })
+        func findBox(in box: Box, for node: Node) -> Box? {
+            if box.node === node { return box }
+            for child in box.children {
+                if let match = findBox(in: child, for: node) { return match }
+            }
+            return nil
+        }
+        let visBox = try #require(findBox(in: page.engine.root, for: visNode))
+        let registry = AnchorRegistry.collect(from: page.engine.root)
+        #expect(
+            registry?.isVisible(
+                visBox,
+                placed: visBox.frame,
+                containingBlock: CGRect(x: 0, y: 0, width: 300, height: 200)
+            ) == false
+        )
+    }
 }

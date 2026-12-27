@@ -317,6 +317,12 @@ package struct CSSAnchorFunction: Sendable, Equatable {
     package let side: Side
     package let fallback: String?
 
+    package init(name: String?, side: Side, fallback: String?) {
+        self.name = name
+        self.side = side
+        self.fallback = fallback
+    }
+
     package init?(_ input: String) {
         let trimmed = input.trimmingCSSWhitespace()
         guard trimmed.count >= 9,
@@ -353,10 +359,10 @@ package struct CSSAnchorFunction: Sendable, Equatable {
         if segments.count == 2 {
             let rawFallback = segments[1].trimmingCSSWhitespace()
             guard !rawFallback.isEmpty,
+                !CSSAnchorExpression.containsAnchorReference(rawFallback),
                 let normalizedFallback = CSSPropertyValue.normalized(rawFallback, for: "top"),
                 normalizedFallback != "auto",
-                !CSSPropertyValue.cssWideKeywords.contains(normalizedFallback),
-                !normalizedFallback.asciiLowercased.hasPrefix("anchor(")
+                !CSSPropertyValue.cssWideKeywords.contains(normalizedFallback)
             else { return nil }
             parsedFallback = normalizedFallback
         }
@@ -396,7 +402,13 @@ package struct CSSAnchorSizeFunction: Sendable, Equatable {
     package let size: Size?
     package let fallback: String?
 
-    package init?(_ input: String) {
+    package init(name: String?, size: Size?, fallback: String?) {
+        self.name = name
+        self.size = size
+        self.fallback = fallback
+    }
+
+    package init?(_ input: String, allowNegativeFallback: Bool = false) {
         let trimmed = input.trimmingCSSWhitespace()
         guard trimmed.count >= 13,
             trimmed.asciiLowercased.hasPrefix("anchor-size("),
@@ -431,12 +443,13 @@ package struct CSSAnchorSizeFunction: Sendable, Equatable {
         var parsedFallback: String?
         if segments.count == 2 {
             let rawFallback = segments[1].trimmingCSSWhitespace()
-            let lowerFallback = rawFallback.asciiLowercased
             guard !rawFallback.isEmpty,
-                !lowerFallback.hasPrefix("anchor("),
-                !lowerFallback.hasPrefix("anchor-size("),
-                isLengthOrPercentage(rawFallback, allowNegative: false),
-                let normalizedFallback = CSSPropertyValue.normalized(rawFallback, for: "width"),
+                !CSSAnchorExpression.containsAnchorReference(rawFallback),
+                isLengthOrPercentage(rawFallback, allowNegative: allowNegativeFallback),
+                let normalizedFallback = CSSPropertyValue.normalized(
+                    rawFallback,
+                    for: allowNegativeFallback ? "top" : "width"
+                ),
                 normalizedFallback != "auto",
                 normalizedFallback != "none",
                 !CSSPropertyValue.cssWideKeywords.contains(normalizedFallback)
@@ -458,8 +471,279 @@ package struct CSSAnchorSizeFunction: Sendable, Equatable {
         return result
     }
 
-    package static func normalized(_ input: String) -> String? {
-        CSSAnchorSizeFunction(input)?.serialized
+    package static func normalized(_ input: String, allowNegativeFallback: Bool = false) -> String? {
+        CSSAnchorSizeFunction(input, allowNegativeFallback: allowNegativeFallback)?.serialized
+    }
+}
+
+/// Scans, validates, normalizes, and transforms `anchor()` and `anchor-size()`
+/// functional notations, both standalone and embedded inside CSS math functions.
+package enum CSSAnchorExpression {
+    package enum Call: Sendable, Equatable {
+        case anchor(CSSAnchorFunction)
+        case anchorSize(CSSAnchorSizeFunction)
+
+        package var serialized: String {
+            switch self {
+            case .anchor(let function): function.serialized
+            case .anchorSize(let function): function.serialized
+            }
+        }
+    }
+
+    private static let insetLonghands: Set<String> = [
+        "top", "right", "bottom", "left",
+        "inset-block-start", "inset-block-end", "inset-inline-start", "inset-inline-end",
+    ]
+    private static let insetShorthands: Set<String> = [
+        "inset", "inset-block", "inset-inline",
+    ]
+    private static let marginLonghands: Set<String> = [
+        "margin-top", "margin-right", "margin-bottom", "margin-left",
+        "margin-block-start", "margin-block-end", "margin-inline-start", "margin-inline-end",
+    ]
+    private static let marginShorthands: Set<String> = [
+        "margin", "margin-block", "margin-inline",
+    ]
+    private static let sizingProperties: Set<String> = [
+        "width", "height", "min-width", "max-width", "min-height", "max-height",
+        "inline-size", "block-size", "min-inline-size", "max-inline-size",
+        "min-block-size", "max-block-size",
+    ]
+
+    package static func allowsAnchor(for property: String) -> Bool {
+        insetLonghands.contains(property) || insetShorthands.contains(property)
+    }
+
+    package static func allowsAnchorSize(for property: String) -> Bool {
+        allowsAnchor(for: property)
+            || marginLonghands.contains(property)
+            || marginShorthands.contains(property)
+            || sizingProperties.contains(property)
+    }
+
+    package static func isSizingProperty(_ property: String) -> Bool {
+        sizingProperties.contains(property)
+    }
+
+    package static func isShorthand(_ property: String) -> Bool {
+        insetShorthands.contains(property) || marginShorthands.contains(property)
+    }
+
+    package static func containsAnchorReference(_ input: String) -> Bool {
+        guard input.utf8.contains(0x28) else { return false }
+        return containsFunction(in: input, matching: { $0 == "anchor" || $0 == "anchor-size" })
+    }
+
+    package static func containsAnchorSize(_ input: String) -> Bool {
+        guard input.utf8.contains(0x28) else { return false }
+        return containsFunction(in: input, matching: { $0 == "anchor-size" })
+    }
+
+    package static func forEachCall(
+        in input: String,
+        allowNegativeAnchorSizeFallback: Bool = true,
+        _ body: (Call) -> Void
+    ) {
+        guard input.utf8.contains(0x28) else { return }
+        _ = scan(
+            input,
+            allowAnchor: true,
+            allowAnchorSize: true,
+            allowNegativeAnchorSizeFallback: allowNegativeAnchorSizeFallback,
+            stopOnError: false
+        ) { call in
+            body(call)
+            return nil
+        }
+    }
+
+    /// Rewrites every `anchor()` and `anchor-size()` call in `input`. Returns `nil` if any
+    /// encountered call is disallowed, malformed, or `transform` returns `nil`.
+    package static func rewrite(
+        _ input: String,
+        allowAnchor: Bool = true,
+        allowAnchorSize: Bool = true,
+        allowNegativeAnchorSizeFallback: Bool = true,
+        _ transform: (Call) -> String?
+    ) -> String? {
+        guard input.utf8.contains(0x28) else { return input }
+        return scan(
+            input,
+            allowAnchor: allowAnchor,
+            allowAnchorSize: allowAnchorSize,
+            allowNegativeAnchorSizeFallback: allowNegativeAnchorSizeFallback,
+            stopOnError: true,
+            transform: transform
+        )
+    }
+
+    /// Validates all `anchor()` and `anchor-size()` calls in `input`, returning both the
+    /// canonically normalized expression and a math type-check probe where each anchor call
+    /// is replaced by a representative length (`1px`).
+    static func prepare(
+        _ input: String,
+        allowAnchor: Bool,
+        allowAnchorSize: Bool,
+        allowNegativeAnchorSizeFallback: Bool
+    ) -> (normalized: String, probe: String)? {
+        guard
+            let normalized = rewrite(
+                input,
+                allowAnchor: allowAnchor,
+                allowAnchorSize: allowAnchorSize,
+                allowNegativeAnchorSizeFallback: allowNegativeAnchorSizeFallback,
+                { $0.serialized }
+            ),
+            let probe = rewrite(
+                normalized,
+                allowAnchor: allowAnchor,
+                allowAnchorSize: allowAnchorSize,
+                allowNegativeAnchorSizeFallback: allowNegativeAnchorSizeFallback,
+                { _ in "1px" }
+            )
+        else { return nil }
+        return (normalized, probe)
+    }
+
+    private static func isIdentByte(_ byte: UInt8) -> Bool {
+        switch byte {
+        case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+            UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "-"), UInt8(ascii: "_"), 0x80...:
+            true
+        default: false
+        }
+    }
+
+    private static func skipString(_ bytes: [UInt8], from start: Int) -> Int {
+        let quote = bytes[start]
+        var i = start + 1
+        while i < bytes.count {
+            if bytes[i] == quote { return i + 1 }
+            i += bytes[i] == UInt8(ascii: "\\") ? 2 : 1
+        }
+        return bytes.count
+    }
+
+    private static func closingParen(_ bytes: [UInt8], from open: Int) -> Int? {
+        var depth = 0
+        var i = open
+        while i < bytes.count {
+            switch bytes[i] {
+            case UInt8(ascii: "("): depth += 1
+            case UInt8(ascii: ")"):
+                depth -= 1
+                if depth == 0 { return i }
+            case UInt8(ascii: "\""), UInt8(ascii: "'"):
+                i = skipString(bytes, from: i)
+                continue
+            case UInt8(ascii: "\\"): i += 1
+            default: break
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func containsFunction(in input: String, matching predicate: (String) -> Bool) -> Bool {
+        let bytes = Array(input.utf8)
+        var i = 0
+        while i < bytes.count {
+            let b = bytes[i]
+            switch b {
+            case UInt8(ascii: "\""), UInt8(ascii: "'"):
+                i = skipString(bytes, from: i)
+            case UInt8(ascii: "\\"):
+                i += 2
+            case _ where isIdentByte(b):
+                let start = i
+                while i < bytes.count, isIdentByte(bytes[i]) { i += 1 }
+                if i < bytes.count, bytes[i] == UInt8(ascii: "(") {
+                    let name = String(decoding: bytes[start..<i], as: UTF8.self).asciiLowercased
+                    if predicate(name) { return true }
+                }
+            default:
+                i += 1
+            }
+        }
+        return false
+    }
+
+    private static func scan(
+        _ input: String,
+        allowAnchor: Bool,
+        allowAnchorSize: Bool,
+        allowNegativeAnchorSizeFallback: Bool,
+        stopOnError: Bool,
+        transform: (Call) -> String?
+    ) -> String? {
+        let bytes = Array(input.utf8)
+        var i = 0
+        var copied = 0
+        var output: [UInt8] = []
+        var changed = false
+        while i < bytes.count {
+            let b = bytes[i]
+            switch b {
+            case UInt8(ascii: "\""), UInt8(ascii: "'"):
+                i = skipString(bytes, from: i)
+            case UInt8(ascii: "\\"):
+                i += 2
+            case _ where isIdentByte(b):
+                let start = i
+                while i < bytes.count, isIdentByte(bytes[i]) { i += 1 }
+                guard i < bytes.count, bytes[i] == UInt8(ascii: "(") else { continue }
+                let name = String(decoding: bytes[start..<i], as: UTF8.self).asciiLowercased
+                guard name == "anchor" || name == "anchor-size" else {
+                    i += 1
+                    continue
+                }
+                guard let close = closingParen(bytes, from: i) else {
+                    if stopOnError { return nil }
+                    i += 1
+                    continue
+                }
+                let rawCall = String(decoding: bytes[start...close], as: UTF8.self)
+                let call: Call?
+                if name == "anchor" {
+                    if !allowAnchor {
+                        if stopOnError { return nil }
+                        i = close + 1
+                        continue
+                    }
+                    call = CSSAnchorFunction(rawCall).map(Call.anchor)
+                } else {
+                    if !allowAnchorSize {
+                        if stopOnError { return nil }
+                        i = close + 1
+                        continue
+                    }
+                    call = CSSAnchorSizeFunction(
+                        rawCall,
+                        allowNegativeFallback: allowNegativeAnchorSizeFallback
+                    ).map(Call.anchorSize)
+                }
+                guard let call else {
+                    if stopOnError { return nil }
+                    i = close + 1
+                    continue
+                }
+                if let replacement = transform(call) {
+                    output += bytes[copied..<start]
+                    output += replacement.utf8
+                    copied = close + 1
+                    changed = true
+                } else if stopOnError {
+                    return nil
+                }
+                i = close + 1
+            default:
+                i += 1
+            }
+        }
+        guard changed else { return input }
+        output += bytes[copied...]
+        return String(decoding: output, as: UTF8.self)
     }
 }
 

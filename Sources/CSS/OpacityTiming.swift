@@ -32,6 +32,7 @@ package enum AnimationPhase: Sendable, Equatable {
 
 package struct CSSKeyframeStop: Equatable, Sendable {
     package let offset: Double
+    package let rangeName: ViewTimelineRangeName?
     package let value: String
     package var timing: TimingFunction?
     /// Nil represents `composite: "auto"`, inheriting the effect's composition mode.
@@ -39,11 +40,13 @@ package struct CSSKeyframeStop: Equatable, Sendable {
 
     package init(
         offset: Double,
+        rangeName: ViewTimelineRangeName? = nil,
         value: String,
         timing: TimingFunction? = nil,
         composite: AnimationComposition? = nil
     ) {
         self.offset = offset
+        self.rangeName = rangeName
         self.value = value
         self.timing = timing
         self.composite = composite
@@ -102,6 +105,7 @@ package struct CSSAnimationEffect: Equatable, Sendable {
     package var composition: AnimationComposition
     package var timeline: AnimationTimeline
     package var range: AnimationRange
+    package var viewKeyframeMapping: ViewTimelineKeyframeMapping?
 
     package init(
         name: String,
@@ -115,7 +119,8 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         paused: Bool = false,
         composition: AnimationComposition = .replace,
         timeline: AnimationTimeline = .auto,
-        range: AnimationRange = .normal
+        range: AnimationRange = .normal,
+        viewKeyframeMapping: ViewTimelineKeyframeMapping? = nil
     ) {
         self.name = name
         self.properties = properties
@@ -129,14 +134,70 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         self.composition = composition
         self.timeline = timeline
         self.range = range
+        self.viewKeyframeMapping = viewKeyframeMapping
+    }
+
+    /// Resolves `<timeline-range-name> <percentage>` stops against the active view timeline
+    /// mapping, ignoring range-named stops on non-view timelines or when out of `[0, 1]`.
+    package func resolvedStops(for property: String) -> [CSSKeyframeStop] {
+        let canonical = canonicalCSSProperty(property)
+        guard let rawStops = properties[canonical], !rawStops.isEmpty else { return [] }
+        guard rawStops.contains(where: { $0.rangeName != nil }) else { return rawStops }
+        var resolved: [(order: Int, stop: CSSKeyframeStop)] = []
+        resolved.reserveCapacity(rawStops.count)
+        for (index, stop) in rawStops.enumerated() {
+            if let rangeName = stop.rangeName {
+                guard let mapping = viewKeyframeMapping,
+                    let offset = mapping.resolveOffset(rangeName: rangeName, ratio: stop.offset)
+                else { continue }
+                resolved.append(
+                    (
+                        index,
+                        CSSKeyframeStop(
+                            offset: offset,
+                            rangeName: nil,
+                            value: stop.value,
+                            timing: stop.timing,
+                            composite: stop.composite
+                        )
+                    )
+                )
+            } else {
+                resolved.append((index, stop))
+            }
+        }
+        resolved.sort { lhs, rhs in
+            if lhs.stop.offset != rhs.stop.offset {
+                return lhs.stop.offset < rhs.stop.offset
+            }
+            return lhs.order < rhs.order
+        }
+        return resolved.map(\.stop)
     }
 
     /// A normalized copy used when sampling a scroll-driven animation directly at progress `0...1`.
-    /// Preserves `timing`, `direction`, `composition`, and keyframes without relying on wall-clock duration.
+    /// Preserves `timing`, `direction`, `composition`, and resolves named timeline-range keyframes.
     package func normalizedForScrollSampling() -> CSSAnimationEffect {
-        CSSAnimationEffect(
+        let needsResolution = properties.values.contains { stops in
+            stops.contains { $0.rangeName != nil }
+        }
+        let resolvedProperties: [String: [CSSKeyframeStop]]
+        if needsResolution {
+            var mapped: [String: [CSSKeyframeStop]] = [:]
+            mapped.reserveCapacity(properties.count)
+            for key in properties.keys {
+                let stops = resolvedStops(for: key)
+                if !stops.isEmpty {
+                    mapped[key] = stops
+                }
+            }
+            resolvedProperties = mapped
+        } else {
+            resolvedProperties = properties
+        }
+        return CSSAnimationEffect(
             name: name,
-            properties: properties,
+            properties: resolvedProperties,
             duration: 1,
             delay: 0,
             timing: timing,
@@ -146,7 +207,8 @@ package struct CSSAnimationEffect: Equatable, Sendable {
             paused: false,
             composition: composition,
             timeline: timeline,
-            range: range
+            range: range,
+            viewKeyframeMapping: viewKeyframeMapping
         )
     }
 
@@ -256,7 +318,8 @@ package struct CSSAnimationEffect: Equatable, Sendable {
     ) -> CSSPropertySample {
         let timingSample = self.timingSample(elapsed: elapsed)
         let canonical = canonicalCSSProperty(property)
-        guard let stops = properties[canonical], !stops.isEmpty, timingSample.isFilling else {
+        let stops = resolvedStops(for: canonical)
+        guard !stops.isEmpty, timingSample.isFilling else {
             return CSSPropertySample(value: nil, needsFrame: timingSample.needsFrame)
         }
         let interval = resolveInterval(
@@ -355,7 +418,8 @@ package struct CSSAnimationEffect: Equatable, Sendable {
     /// Fast numeric opacity path for composited rendering.
     package func sampleOpacity(elapsed: Double, underlying: Double) -> OpacitySample {
         let timingSample = self.timingSample(elapsed: elapsed)
-        guard let stops = properties["opacity"], !stops.isEmpty, timingSample.isFilling else {
+        let stops = resolvedStops(for: "opacity")
+        guard !stops.isEmpty, timingSample.isFilling else {
             return OpacitySample(opacity: nil, needsFrame: timingSample.needsFrame)
         }
         let underlyingText = CSSPropertyValue.serialize(underlying)
@@ -399,7 +463,8 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         context: CSSInterpolationContext = .init()
     ) -> (result: TransformInterpolation.Result?, text: String?, needsFrame: Bool, usesUnderlying: Bool) {
         let timingSample = self.timingSample(elapsed: elapsed)
-        guard let stops = properties["transform"], !stops.isEmpty, timingSample.isFilling else {
+        let stops = resolvedStops(for: "transform")
+        guard !stops.isEmpty, timingSample.isFilling else {
             return (nil, nil, timingSample.needsFrame, false)
         }
         let interval = resolveInterval(
@@ -495,6 +560,12 @@ package struct CSSAnimationEffect: Equatable, Sendable {
         eased: Double,
         usesUnderlying: Bool
     ) {
+        if progress >= 1, !before, let last = stops.last, last.offset == 1,
+            stops.count >= 2, stops[stops.count - 2].offset == 1
+        {
+            let composite = last.composite ?? composition
+            return (last.value, last.value, composite, composite, 1, false)
+        }
         let next = timingIntervalEnd(stops) { $0.offset > progress || $0.offset == 1 }
         let from = next == 0 ? CSSKeyframeStop(offset: 0, value: underlying) : stops[next - 1]
         let to = next == stops.count ? CSSKeyframeStop(offset: 1, value: underlying) : stops[next]

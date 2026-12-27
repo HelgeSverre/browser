@@ -10,6 +10,7 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
         case open = 3
         case close = 4
         case read = 5
+        case write = 6
         case lstat = 7
         case setStat = 9
         case openDirectory = 11
@@ -59,7 +60,9 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
 
     /// Every server answers a request of this size. Asking for several at once keeps a distant one busy.
     private static let readSize: UInt32 = 32 << 10
+    private static let writeSize: Int = 32 << 10
     private static let readsAhead = 32
+    private static let writesAhead = 16
 
     private let connection: SSHConnection
     private let usable = Mutex(true)
@@ -69,6 +72,7 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
     /// Replies that arrived before the one awaited.
     private var replies: [UInt32: (kind: Packet, body: SSHReader)] = [:]
     private var file: Data?
+    private var fileReadOffset: UInt64 = 0
     private(set) var capabilities = FileServerCapabilities(sftpVersion: 3, extensions: [:])
 
     var isUsable: Bool { usable.withLock { $0 } && !closed.withLock { $0 } }
@@ -147,8 +151,35 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
             as: .handle
         )
         file = try opened.string()
+        fileReadOffset = 0
         openTransfer.withLock { $0 = true }
         return .file(size: attributes.size)
+    }
+
+    func openForRead(at path: Data, offset: UInt64) async throws -> Int64? {
+        var resolved = path
+        if resolved.isEmpty {
+            var names = try await reply(to: request(.realPath) { $0.string(".") }, as: .name)
+            _ = try names.uint32()
+            resolved = try names.string()
+        }
+        var stat = try await reply(to: request(.stat) { $0.string(resolved) }, as: .attributes)
+        let attributes = try Self.attributes(&stat)
+        guard attributes.kind != .directory else {
+            throw URLError(.fileIsDirectory)
+        }
+        var opened = try await reply(
+            to: request(.open) {
+                $0.string(resolved)
+                $0.uint32(1)  // SSH_FXF_READ
+                $0.uint32(0)
+            },
+            as: .handle
+        )
+        file = try opened.string()
+        fileReadOffset = offset
+        openTransfer.withLock { $0 = true }
+        return attributes.size
     }
 
     func read(_ deliver: (Data) throws -> Void) async throws {
@@ -156,7 +187,9 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
             openTransfer.withLock { $0 = false }
             return
         }
+        let startOffset = fileReadOffset
         file = nil
+        fileReadOffset = 0
         defer { openTransfer.withLock { $0 = false } }
         func ask(_ offset: UInt64, _ size: UInt32) async throws -> UInt32 {
             try await request(.read) {
@@ -165,7 +198,7 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
                 $0.uint32(size)
             }
         }
-        var offset: UInt64 = 0
+        var offset: UInt64 = startOffset
         var waiting: [(request: UInt32, offset: UInt64, size: UInt32)] = []
         var failure: (any Error)?
         do {
@@ -201,6 +234,77 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
             await drainReplies(for: waiting.map(\.request))
         }
         if let failure { throw failure }
+    }
+
+    func writeFile(
+        at path: Data,
+        offset: UInt64,
+        source: @Sendable () async throws -> Data?
+    ) async throws {
+        // SSH_FXF_WRITE (0x2) | SSH_FXF_CREAT (0x8), adding SSH_FXF_TRUNC (0x10) only when starting at 0.
+        let flags: UInt32 = offset == 0 ? (0x2 | 0x8 | 0x10) : (0x2 | 0x8)
+        var opened = try await reply(
+            to: request(.open) {
+                $0.string(path)
+                $0.uint32(flags)
+                $0.uint32(0)
+            },
+            as: .handle
+        )
+        let handle = try opened.string()
+        openTransfer.withLock { $0 = true }
+        defer { openTransfer.withLock { $0 = false } }
+
+        var writeOffset = offset
+        var pending: [UInt32] = []
+        var failure: (any Error)?
+        do {
+            while let chunk = try await source() {
+                try Task.checkCancellation()
+                var cursor = chunk.startIndex
+                while cursor < chunk.endIndex {
+                    try Task.checkCancellation()
+                    let end =
+                        chunk.index(cursor, offsetBy: Self.writeSize, limitedBy: chunk.endIndex)
+                        ?? chunk.endIndex
+                    let slice = Data(chunk[cursor..<end])
+                    let reqID = try await request(.write) {
+                        $0.string(handle)
+                        $0.uint64(writeOffset)
+                        $0.string(slice)
+                    }
+                    pending.append(reqID)
+                    writeOffset += UInt64(slice.count)
+                    cursor = end
+                    if pending.count >= Self.writesAhead {
+                        try await expectOK(to: pending.removeFirst())
+                    }
+                }
+            }
+            while !pending.isEmpty {
+                try await expectOK(to: pending.removeFirst())
+            }
+        } catch {
+            failure = error
+        }
+        if Task.isCancelled {
+            markUnusable()
+        } else {
+            await drainReplies(for: pending)
+            await closeHandle(handle)
+        }
+        if let failure { throw failure }
+    }
+
+    func setModifiedTime(_ date: Date, at path: Data) async throws {
+        let epoch = UInt32(clamping: Int64(date.timeIntervalSince1970))
+        let id = try await request(.setStat) {
+            $0.string(path)
+            $0.uint32(0x8)  // SSH_FILEXFER_ATTR_ACMODTIME
+            $0.uint32(epoch)  // atime
+            $0.uint32(epoch)  // mtime
+        }
+        try await expectOK(to: id)
     }
 
     func availableSpace(at path: Data?) async throws -> Int64? {

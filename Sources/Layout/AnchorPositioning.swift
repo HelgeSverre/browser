@@ -3,18 +3,19 @@ import DOM
 import Foundation
 import Graphics
 
+/// Resolved anchor-positioning overrides and default anchor geometry for one placement attempt.
+struct AnchorResolution: Sendable, Equatable {
+    let override: AnchorLayoutOverride?
+    /// Resolved default anchor border-box in unscrolled page coordinates, when valid.
+    let defaultAnchor: CGRect?
+}
+
 /// Collects `anchor-name` border-boxes in unscrolled page coordinates and
 /// resolves CSS Anchor Positioning 1 `anchor()`, `anchor-size()`, and
 /// `position-area`.
 final class AnchorRegistry {
     /// CSS Anchor Positioning 1 §4.1 built-in flip tactics for `position-try-fallbacks`.
     typealias FlipTactic = CSSPositionTryTactic
-
-    private struct ResolvedAnchorSide {
-        let name: String?
-        var side: CSSAnchorFunction.Side
-        let fallback: String?
-    }
 
     private final class Entry {
         weak var box: Box?
@@ -174,15 +175,25 @@ final class AnchorRegistry {
             add(defaultName)
         }
         for property in insetProperties {
-            let raw = box[property]
-            if raw.asciiLowercased.hasPrefix("anchor("), let function = CSSAnchorFunction(raw) {
-                add(function.name ?? defaultName)
+            CSSAnchorExpression.forEachCall(in: box[property]) { call in
+                switch call {
+                case .anchor(let function): add(function.name ?? defaultName)
+                case .anchorSize(let function): add(function.name ?? defaultName)
+                }
+            }
+        }
+        for property in marginProperties {
+            CSSAnchorExpression.forEachCall(in: box[property]) { call in
+                if case .anchorSize(let function) = call {
+                    add(function.name ?? defaultName)
+                }
             }
         }
         for property in sizeProperties {
-            let raw = box[property]
-            if raw.asciiLowercased.hasPrefix("anchor-size("), let function = CSSAnchorSizeFunction(raw) {
-                add(function.name ?? defaultName)
+            CSSAnchorExpression.forEachCall(in: box[property]) { call in
+                if case .anchorSize(let function) = call {
+                    add(function.name ?? defaultName)
+                }
             }
         }
         return names
@@ -298,14 +309,20 @@ final class AnchorRegistry {
                 let positionArea = box["position-area"]
                 if !positionArea.isEmpty, positionArea != "none" {
                     needsAnchors = true
+                } else if CSSPositionAnchor.name(from: box["position-anchor"]) != nil {
+                    needsAnchors = true
                 } else if !parseTryFallbacks(box["position-try-fallbacks"]).isEmpty {
                     needsAnchors = true
                 } else if insetProperties.contains(where: {
-                    box[$0].asciiLowercased.hasPrefix("anchor(")
+                    CSSAnchorExpression.containsAnchorReference(box[$0])
+                }) {
+                    needsAnchors = true
+                } else if marginProperties.contains(where: {
+                    CSSAnchorExpression.containsAnchorSize(box[$0])
                 }) {
                     needsAnchors = true
                 } else if sizeProperties.contains(where: {
-                    box[$0].asciiLowercased.hasPrefix("anchor-size(")
+                    CSSAnchorExpression.containsAnchorSize(box[$0])
                 }) {
                     needsAnchors = true
                 }
@@ -351,18 +368,18 @@ final class AnchorRegistry {
         }
     }
 
-    /// Resolves `position-area`, `anchor()` insets, and `anchor-size()` sizing
-    /// values on `box` against `containingBlock` (in unscrolled page
-    /// coordinates), optionally applying a `position-try-fallbacks` flip-tactic
-    /// sequence. Returns an immutable `AnchorLayoutOverride` without mutating
-    /// `box.style`, so subsequent attempts and relayouts keep the original
-    /// specified expressions.
+    /// Resolves `position-area`, `anchor()` insets, `anchor-size()` sizing, and
+    /// the default anchor rect on `box` against `containingBlock` (in unscrolled
+    /// page coordinates), optionally applying a `position-try-fallbacks`
+    /// flip-tactic sequence. Returns an immutable `AnchorResolution` without
+    /// mutating `box.style`, so subsequent attempts and relayouts keep the
+    /// original specified expressions.
     func resolve(
         to box: Box,
         in containingBlock: CGRect,
         containerDirection: TextDirection,
         option: TryOption = TryOption()
-    ) -> AnchorLayoutOverride? {
+    ) -> AnchorResolution? {
         let tactics = option.tactics
         let tryRule = rule(named: option.rule)
         // A `<position-area>` fallback acts as a `@position-try` setting `position-area`,
@@ -374,6 +391,7 @@ final class AnchorRegistry {
             return tryRule?.declarations[property] ?? box.style[property]
         }
         let defaultAnchor = CSSPositionAnchor.name(from: specified("position-anchor") ?? "")
+        let resolvedDefaultAnchor = defaultAnchor.flatMap { acceptableAnchor(named: $0, for: box) }
         let containerRTL = containerDirection.isRTL
         let selfRTL = box.directionKind.isRTL
         var properties: [String: String?] = [:]
@@ -395,8 +413,7 @@ final class AnchorRegistry {
         let rawArea = specified("position-area") ?? ""
         if let positionArea = option.positionArea
             ?? (!rawArea.isEmpty && rawArea != "none" ? CSSPositionArea(rawArea) : nil),
-            let name = defaultAnchor,
-            let anchor = acceptableAnchor(named: name, for: box)
+            let anchor = resolvedDefaultAnchor
         {
             let baseRanges = Self.gridRanges(
                 for: positionArea,
@@ -414,56 +431,37 @@ final class AnchorRegistry {
                 in: containingBlock,
                 anchor: anchor
             )
-            let normalizedJustify = (justifySelf ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            if normalizedJustify.isEmpty || normalizedJustify == "auto" || normalizedJustify == "normal" {
+            let justifyAlignment = BoxAlignment(justifySelf ?? "")
+            if justifyAlignment.position.isEmpty
+                || (!justifyAlignment.isSafe && !justifyAlignment.isUnsafe
+                    && (justifyAlignment.kind == .auto || justifyAlignment.kind == .normal))
+            {
                 override("justify-self", with: Self.defaultAlignment(for: colRange, horizontal: true))
                 justifySelf = nil
             }
-            let normalizedAlign = (alignSelf ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            if normalizedAlign.isEmpty || normalizedAlign == "auto" || normalizedAlign == "normal" {
+            let alignAlignment = BoxAlignment(alignSelf ?? "")
+            if alignAlignment.position.isEmpty
+                || (!alignAlignment.isSafe && !alignAlignment.isUnsafe
+                    && (alignAlignment.kind == .auto || alignAlignment.kind == .normal))
+            {
                 override("align-self", with: Self.defaultAlignment(for: rowRange, horizontal: false))
                 alignSelf = nil
             }
         }
 
-        // Track insets and optional parsed anchor() functions so flip tactics transform both together.
+        // Capture specified inset, margin, and size expressions so flip tactics rewrite
+        // embedded anchor() and anchor-size() calls before final resolution.
         var insets: [String: String?] = [:]
-        var anchorInsets: [String: ResolvedAnchorSide] = [:]
-        for property in Self.insetProperties {
-            let raw = specified(property)
-            insets[property] = raw
-            if let text = raw, text.asciiLowercased.hasPrefix("anchor("),
-                let function = CSSAnchorFunction(text)
-            {
-                anchorInsets[property] = ResolvedAnchorSide(
-                    name: function.name,
-                    side: function.side,
-                    fallback: function.fallback
-                )
-            }
-        }
-
         var margins: [String: String?] = [:]
-        var resolvedSizes: [String: String?] = [:]
+        var sizes: [String: String?] = [:]
+        for property in Self.insetProperties {
+            insets[property] = specified(property)
+        }
         for property in Self.marginProperties {
             margins[property] = specified(property)
         }
         for property in Self.sizeProperties {
-            let raw = specified(property) ?? ""
-            if raw.asciiLowercased.hasPrefix("anchor-size("),
-                let function = CSSAnchorSizeFunction(raw)
-            {
-                resolvedSizes[property] = resolveSize(
-                    function,
-                    for: property,
-                    of: box,
-                    defaultAnchor: defaultAnchor
-                )
-            } else {
-                resolvedSizes[property] = specified(property)
-            }
+            sizes[property] = specified(property)
         }
 
         for tactic in tactics {
@@ -471,72 +469,78 @@ final class AnchorRegistry {
                 tactic,
                 containerRTL: containerRTL,
                 insets: &insets,
-                anchorInsets: &anchorInsets,
                 margins: &margins,
-                sizes: &resolvedSizes,
+                sizes: &sizes,
                 justifySelf: &justifySelf,
                 alignSelf: &alignSelf
             )
         }
 
         let insetArea = effectiveArea ?? containingBlock
-        if !tactics.isEmpty || tryRule != nil {
-            for property in Self.insetProperties {
-                if let side = anchorInsets[property] {
-                    override(
-                        property,
-                        with: resolve(
-                            name: side.name,
-                            side: side.side,
-                            fallback: side.fallback,
-                            for: property,
-                            of: box,
-                            defaultAnchor: defaultAnchor,
-                            in: insetArea,
-                            containerDirection: containerDirection
-                        )
-                    )
-                } else {
-                    override(property, with: insets[property] ?? nil)
-                }
-            }
-            for property in Self.marginProperties {
-                if margins[property] ?? nil != box.style[property] {
-                    override(property, with: margins[property] ?? nil)
-                }
-            }
-            for property in Self.sizeProperties {
-                if resolvedSizes[property] ?? nil != box.style[property] {
-                    override(property, with: resolvedSizes[property] ?? nil)
-                }
-            }
-            if let value = justifySelf, value != box.style["justify-self"] {
-                override("justify-self", with: value)
-            }
-            if let value = alignSelf, value != box.style["align-self"] {
-                override("align-self", with: value)
-            }
-        } else {
-            for property in Self.insetProperties {
-                guard let side = anchorInsets[property] else { continue }
+        let forceOverride = !tactics.isEmpty || tryRule != nil
+        for property in Self.insetProperties {
+            let raw = insets[property] ?? nil
+            if let text = raw, CSSAnchorExpression.containsAnchorReference(text) {
                 override(
                     property,
-                    with: resolve(
-                        name: side.name,
-                        side: side.side,
-                        fallback: side.fallback,
+                    with: resolveExpression(
+                        text,
                         for: property,
                         of: box,
                         defaultAnchor: defaultAnchor,
                         in: insetArea,
-                        containerDirection: containerDirection
+                        containerDirection: containerDirection,
+                        allowAnchor: true
                     )
                 )
+            } else if forceOverride {
+                override(property, with: raw)
             }
-            for property in Self.sizeProperties {
-                let raw = box[property]
-                guard raw.asciiLowercased.hasPrefix("anchor-size(") else { continue }
-                override(property, with: resolvedSizes[property] ?? nil)
+        }
+        for property in Self.marginProperties {
+            let raw = margins[property] ?? nil
+            if let text = raw, CSSAnchorExpression.containsAnchorSize(text) {
+                override(
+                    property,
+                    with: resolveExpression(
+                        text,
+                        for: property,
+                        of: box,
+                        defaultAnchor: defaultAnchor,
+                        in: insetArea,
+                        containerDirection: containerDirection,
+                        allowAnchor: false
+                    )
+                )
+            } else if forceOverride, raw != box.style[property] {
+                override(property, with: raw)
+            }
+        }
+        for property in Self.sizeProperties {
+            let raw = sizes[property] ?? nil
+            if let text = raw, CSSAnchorExpression.containsAnchorSize(text) {
+                override(
+                    property,
+                    with: resolveExpression(
+                        text,
+                        for: property,
+                        of: box,
+                        defaultAnchor: defaultAnchor,
+                        in: insetArea,
+                        containerDirection: containerDirection,
+                        allowAnchor: false
+                    )
+                )
+            } else if forceOverride, raw != box.style[property] {
+                override(property, with: raw)
+            }
+        }
+        if forceOverride {
+            if justifySelf != box.style["justify-self"] {
+                override("justify-self", with: justifySelf)
+            }
+            if alignSelf != box.style["align-self"] {
+                override("align-self", with: alignSelf)
             }
         }
 
@@ -549,8 +553,12 @@ final class AnchorRegistry {
             }
         }
 
-        guard !properties.isEmpty || effectiveArea != nil else { return nil }
-        return AnchorLayoutOverride(area: effectiveArea, properties: properties)
+        let hasOverride = !properties.isEmpty || effectiveArea != nil
+        guard hasOverride || resolvedDefaultAnchor != nil else { return nil }
+        return AnchorResolution(
+            override: hasOverride ? AnchorLayoutOverride(area: effectiveArea, properties: properties) : nil,
+            defaultAnchor: resolvedDefaultAnchor
+        )
     }
 
     private static func gridRanges(
@@ -587,58 +595,43 @@ final class AnchorRegistry {
         _ tactic: FlipTactic,
         containerRTL: Bool,
         insets: inout [String: String?],
-        anchorInsets: inout [String: ResolvedAnchorSide],
         margins: inout [String: String?],
         sizes: inout [String: String?],
         justifySelf: inout String?,
         alignSelf: inout String?
     ) {
-        func swapPair(_ dict: inout [String: String?], _ a: String, _ b: String) {
-            let tmp = dict[a] ?? nil
-            dict[a] = dict[b] ?? nil
-            dict[b] = tmp
-        }
-        func swapAnchorPair(_ a: String, _ b: String) {
-            var first = anchorInsets[b]
-            var second = anchorInsets[a]
-            if let side = first?.side {
-                first?.side = flipSide(side, tactic: tactic, containerRTL: containerRTL)
-            }
-            if let side = second?.side {
-                second?.side = flipSide(side, tactic: tactic, containerRTL: containerRTL)
-            }
-            anchorInsets[a] = first
-            anchorInsets[b] = second
+        func swapPair(_ dict: inout [String: String?], _ a: String, _ b: String, rewrite: Bool) {
+            let first = dict[b] ?? nil
+            let second = dict[a] ?? nil
+            dict[a] =
+                rewrite ? first.map { flipExpression($0, tactic: tactic, containerRTL: containerRTL) } : first
+            dict[b] =
+                rewrite
+                ? second.map { flipExpression($0, tactic: tactic, containerRTL: containerRTL) } : second
         }
         switch tactic {
         case .flipBlock:
-            swapPair(&insets, "top", "bottom")
-            swapAnchorPair("top", "bottom")
-            swapPair(&margins, "margin-top", "margin-bottom")
+            swapPair(&insets, "top", "bottom", rewrite: true)
+            swapPair(&margins, "margin-top", "margin-bottom", rewrite: false)
             alignSelf = alignSelf.map { flipAlignment($0, horizontal: false) }
         case .flipInline:
-            swapPair(&insets, "left", "right")
-            swapAnchorPair("left", "right")
-            swapPair(&margins, "margin-left", "margin-right")
+            swapPair(&insets, "left", "right", rewrite: true)
+            swapPair(&margins, "margin-left", "margin-right", rewrite: false)
             justifySelf = justifySelf.map { flipAlignment($0, horizontal: true) }
         case .flipStart:
             if containerRTL {
-                swapPair(&insets, "top", "right")
-                swapPair(&insets, "bottom", "left")
-                swapAnchorPair("top", "right")
-                swapAnchorPair("bottom", "left")
-                swapPair(&margins, "margin-top", "margin-right")
-                swapPair(&margins, "margin-bottom", "margin-left")
+                swapPair(&insets, "top", "right", rewrite: true)
+                swapPair(&insets, "bottom", "left", rewrite: true)
+                swapPair(&margins, "margin-top", "margin-right", rewrite: true)
+                swapPair(&margins, "margin-bottom", "margin-left", rewrite: true)
             } else {
-                swapPair(&insets, "top", "left")
-                swapPair(&insets, "bottom", "right")
-                swapAnchorPair("top", "left")
-                swapAnchorPair("bottom", "right")
-                swapPair(&margins, "margin-top", "margin-left")
-                swapPair(&margins, "margin-bottom", "margin-right")
+                swapPair(&insets, "top", "left", rewrite: true)
+                swapPair(&insets, "bottom", "right", rewrite: true)
+                swapPair(&margins, "margin-top", "margin-left", rewrite: true)
+                swapPair(&margins, "margin-bottom", "margin-right", rewrite: true)
             }
             for (w, h) in sizePairs {
-                swapPair(&sizes, w, h)
+                swapPair(&sizes, w, h, rewrite: true)
             }
             let oldJustify = justifySelf
             justifySelf = alignSelf.map {
@@ -647,6 +640,45 @@ final class AnchorRegistry {
             alignSelf = oldJustify.map {
                 transposeAlignment($0, toHorizontal: false, containerRTL: containerRTL)
             }
+        }
+    }
+
+    private static func flipExpression(
+        _ expression: String,
+        tactic: FlipTactic,
+        containerRTL: Bool
+    ) -> String {
+        guard CSSAnchorExpression.containsAnchorReference(expression) else { return expression }
+        return CSSAnchorExpression.rewrite(expression) { call in
+            switch call {
+            case .anchor(let function):
+                return CSSAnchorFunction(
+                    name: function.name,
+                    side: flipSide(function.side, tactic: tactic, containerRTL: containerRTL),
+                    fallback: function.fallback
+                ).serialized
+            case .anchorSize(let function):
+                return CSSAnchorSizeFunction(
+                    name: function.name,
+                    size: function.size.map { flipAnchorSize($0, tactic: tactic) },
+                    fallback: function.fallback
+                ).serialized
+            }
+        } ?? expression
+    }
+
+    private static func flipAnchorSize(
+        _ size: CSSAnchorSizeFunction.Size,
+        tactic: FlipTactic
+    ) -> CSSAnchorSizeFunction.Size {
+        guard tactic == .flipStart else { return size }
+        return switch size {
+        case .width: .height
+        case .height: .width
+        case .inline: .block
+        case .block: .inline
+        case .selfInline: .selfBlock
+        case .selfBlock: .selfInline
         }
     }
 
@@ -737,42 +769,108 @@ final class AnchorRegistry {
         }
     }
 
-    private func resolveSize(
+    private static func isHorizontalProperty(_ property: String) -> Bool {
+        property.hasSuffix("width")
+            || property == "left" || property == "right"
+            || property == "margin-left" || property == "margin-right"
+    }
+
+    private static func initialFallback(for property: String) -> String {
+        if property.hasPrefix("max-") { return "none" }
+        if property.hasPrefix("margin-") { return "0px" }
+        return "auto"
+    }
+
+    private func resolveExpression(
+        _ expression: String,
+        for property: String,
+        of box: Box,
+        defaultAnchor: String?,
+        in area: CGRect,
+        containerDirection: TextDirection,
+        allowAnchor: Bool
+    ) -> String {
+        let fallback = Self.initialFallback(for: property)
+        if allowAnchor, let function = CSSAnchorFunction(expression) {
+            return resolveAnchorValue(
+                function,
+                for: property,
+                of: box,
+                defaultAnchor: defaultAnchor,
+                in: area,
+                containerDirection: containerDirection
+            ) ?? fallback
+        }
+        if let function = CSSAnchorSizeFunction(expression, allowNegativeFallback: true) {
+            return resolveSizeValue(
+                function,
+                for: property,
+                of: box,
+                defaultAnchor: defaultAnchor
+            ) ?? fallback
+        }
+        return CSSAnchorExpression.rewrite(
+            expression,
+            allowAnchor: allowAnchor,
+            allowAnchorSize: true,
+            allowNegativeAnchorSizeFallback: true
+        ) { call in
+            let resolved: String? =
+                switch call {
+                case .anchor(let function):
+                    resolveAnchorValue(
+                        function,
+                        for: property,
+                        of: box,
+                        defaultAnchor: defaultAnchor,
+                        in: area,
+                        containerDirection: containerDirection
+                    )
+                case .anchorSize(let function):
+                    resolveSizeValue(
+                        function,
+                        for: property,
+                        of: box,
+                        defaultAnchor: defaultAnchor
+                    )
+                }
+            return resolved.map { "(\($0))" }
+        } ?? fallback
+    }
+
+    private func resolveSizeValue(
         _ function: CSSAnchorSizeFunction,
         for property: String,
         of box: Box,
         defaultAnchor: String?
-    ) -> String {
-        let fallback = function.fallback ?? (property.hasPrefix("max-") ? "none" : "auto")
+    ) -> String? {
         guard let name = function.name ?? defaultAnchor,
             let anchor = acceptableAnchor(named: name, for: box)
         else {
-            return fallback
+            return function.fallback
         }
         let dimension: Double =
             switch function.size {
             case .width, .inline, .selfInline: anchor.width
             case .height, .block, .selfBlock: anchor.height
-            case nil: property.hasSuffix("width") ? anchor.width : anchor.height
+            case nil: Self.isHorizontalProperty(property) ? anchor.width : anchor.height
             }
+        guard dimension.isFinite else { return function.fallback }
         return "\(cssOMNumber(dimension))px"
     }
 
-    private func resolve(
-        name functionName: String?,
-        side: CSSAnchorFunction.Side,
-        fallback rawFallback: String?,
+    private func resolveAnchorValue(
+        _ function: CSSAnchorFunction,
         for property: String,
         of box: Box,
         defaultAnchor: String?,
         in area: CGRect,
         containerDirection: TextDirection
-    ) -> String {
-        let fallback = rawFallback ?? "auto"
-        guard let name = functionName ?? defaultAnchor,
+    ) -> String? {
+        guard let name = function.name ?? defaultAnchor,
             let anchor = acceptableAnchor(named: name, for: box)
         else {
-            return fallback
+            return function.fallback
         }
         let isHorizontal = property == "left" || property == "right"
         let containerRTL = containerDirection.isRTL
@@ -780,9 +878,9 @@ final class AnchorRegistry {
 
         let coordinate: Double
         if isHorizontal {
-            switch side {
+            switch function.side {
             case .top, .bottom:
-                return fallback
+                return function.fallback
             case .left:
                 coordinate = anchor.minX
             case .right:
@@ -809,11 +907,12 @@ final class AnchorRegistry {
                     : anchor.minX + fraction * anchor.width
             }
             let offset = property == "left" ? coordinate - area.minX : area.maxX - coordinate
+            guard offset.isFinite else { return function.fallback }
             return "\(cssOMNumber(offset))px"
         } else {
-            switch side {
+            switch function.side {
             case .left, .right:
-                return fallback
+                return function.fallback
             case .top:
                 coordinate = anchor.minY
             case .bottom:
@@ -832,6 +931,7 @@ final class AnchorRegistry {
                 coordinate = anchor.minY + (percent / 100.0) * anchor.height
             }
             let offset = property == "top" ? coordinate - area.minY : area.maxY - coordinate
+            guard offset.isFinite else { return function.fallback }
             return "\(cssOMNumber(offset))px"
         }
     }

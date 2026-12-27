@@ -226,4 +226,301 @@ extension ViewportTests {
         model.applySearchEvent(.finished(foldersRead: 40, foldersSkipped: 2, wasCancelled: false))
         #expect(model.footerStatusText(selectedRows: []) == "1 result, 2 folders skipped")
     }
+
+    @Test func recursiveSearchRenameAndTrashTargetSubfolderRowOnlyAndRefresh() async throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appending(path: "search-mut-same-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let root = sandbox.appending(path: "root", directoryHint: .isDirectory)
+        let docs = root.appending(path: "docs", directoryHint: .isDirectory)
+        let trash = sandbox.appending(path: "trash", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+
+        let rootNotes = root.appending(path: "notes.txt")
+        let docsNotes = docs.appending(path: "notes.txt")
+        try Data("root-content".utf8).write(to: rootNotes)
+        try Data("docs-content".utf8).write(to: docsNotes)
+
+        let backend = LocalFileMutations(
+            hooks: LocalFileMutations.Hooks(
+                hasTrash: { _ in true },
+                trashItem: { url in
+                    let dest = LocalFileMutations.uniqueAvailableURL(
+                        for: trash.appendingPathComponent(url.lastPathComponent),
+                        isDirectory: false
+                    )
+                    try FileManager.default.moveItem(at: url, to: dest)
+                    return dest
+                }
+            )
+        )
+        let controller = FileMutationController(backend: backend)
+        let listing = try LocalFileListing.readDirectory(at: root)
+        let view = FileBrowserView(state: .loaded(url: root, listing: listing))
+        view.hooks.onStartRecursiveSearch = { url, query in LocalFileSearch.search(in: url, query: query) }
+        view.hooks.onLiveRefresh = { url in try? LocalFileListing.readDirectory(at: url) }
+        view.attachMutationController(controller)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 520),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.orderOut(nil) }
+        let rootView = ThemeRoot(accent: .blue, frame: NSRect(x: 0, y: 0, width: 960, height: 520))
+        view.frame = rootView.bounds
+        rootView.addSubview(view)
+        window.contentView = rootView
+        rootView.adopt(Theme.resolve(scheme: .dark, accent: .blue))
+        rootView.layoutSubtreeIfNeeded()
+
+        // Run real recursive search for "notes".
+        view.startRecursiveSearch(query: "notes")
+        await eventually { !view.model.searchState.isRunning && view.model.visibleCount == 2 }
+
+        let docsRow = try #require(
+            (0..<view.model.visibleCount).first {
+                FileMutationController.normalizedURLPath(view.model.record(at: $0).directoryURL)
+                    == FileMutationController.normalizedURLPath(docs)
+            }
+        )
+        let rootRow = try #require(
+            (0..<view.model.visibleCount).first {
+                FileMutationController.normalizedURLPath(view.model.record(at: $0).directoryURL)
+                    == FileMutationController.normalizedURLPath(root)
+            }
+        )
+        #expect(docsRow != rootRow)
+
+        // Select ONLY /root/docs/notes.txt and trigger Rename via hooks.onRename.
+        view.table.selectRow(docsRow)
+        let selectedBefore = try #require(view.table.selectedRecords.first)
+        view.hooks.onRename?(selectedBefore.directoryURL, selectedBefore.entry)
+
+        // Inline editor MUST open on the subfolder row, not the root row.
+        #expect(view.table.editingRow == docsRow)
+        #expect(view.table.activeRenameField?.stringValue == "notes.txt")
+
+        // Commit inline rename through table.onRenameCommit -> renames /root/docs/notes.txt ONLY.
+        let docsRenamed = docs.appending(path: "notes-renamed.txt")
+        view.table.endInlineRename()
+        view.table.onRenameCommit?(selectedBefore, "notes-renamed.txt")
+
+        await eventually {
+            FileManager.default.fileExists(atPath: docsRenamed.path)
+                && !FileManager.default.fileExists(atPath: docsNotes.path)
+        }
+        #expect(try Data(contentsOf: rootNotes) == Data("root-content".utf8))
+        #expect(try Data(contentsOf: docsRenamed) == Data("docs-content".utf8))
+
+        // Search results MUST refresh automatically to show the renamed file.
+        await eventually {
+            !view.model.searchState.isRunning
+                && (0..<view.model.visibleCount).contains {
+                    view.model.record(at: $0).displayName == "notes-renamed.txt"
+                }
+        }
+        #expect(view.model.visibleCount == 2)
+        #expect(
+            !(0..<view.model.visibleCount).contains {
+                FileMutationController.normalizedURLPath(view.model.record(at: $0).url)
+                    == FileMutationController.normalizedURLPath(docsNotes)
+            }
+        )
+
+        // Rename back to notes.txt so both files collide again, then test Cmd+Delete shortcut.
+        let renamedRecord = try #require(
+            (0..<view.model.visibleCount).first {
+                view.model.record(at: $0).displayName == "notes-renamed.txt"
+            }.map { view.model.record(at: $0) }
+        )
+        view.table.onRenameCommit?(renamedRecord, "notes.txt")
+        await eventually {
+            FileManager.default.fileExists(atPath: docsNotes.path)
+                && !view.model.searchState.isRunning
+                && view.model.visibleCount == 2
+        }
+
+        let docsRowAgain = try #require(
+            (0..<view.model.visibleCount).first {
+                FileMutationController.normalizedURLPath(view.model.record(at: $0).directoryURL)
+                    == FileMutationController.normalizedURLPath(docs)
+            }
+        )
+        view.table.selectRow(docsRowAgain)
+        let cmdDelete = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "\u{08}",
+                charactersIgnoringModifiers: "\u{08}",
+                isARepeat: false,
+                keyCode: 51
+            )
+        )
+        view.table.tableView.keyDown(with: cmdDelete)
+
+        // Only /root/docs/notes.txt is trashed; /root/notes.txt stays intact; search refreshes.
+        await eventually { !FileManager.default.fileExists(atPath: docsNotes.path) }
+        #expect(try Data(contentsOf: rootNotes) == Data("root-content".utf8))
+        await eventually { !view.model.searchState.isRunning && view.model.visibleCount == 1 }
+        #expect(
+            FileMutationController.normalizedURLPath(view.model.record(at: 0).url)
+                == FileMutationController.normalizedURLPath(rootNotes)
+        )
+    }
+
+    @Test func recursiveSearchMultiSelectAcrossSubfoldersMovesCopiesAndTrashesAll() async throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appending(path: "search-mut-multi-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let root = sandbox.appending(path: "root", directoryHint: .isDirectory)
+        let dirA = root.appending(path: "a", directoryHint: .isDirectory)
+        let dirB = root.appending(path: "b", directoryHint: .isDirectory)
+        let copyDest = root.appending(path: "copied", directoryHint: .isDirectory)
+        let moveDest = sandbox.appending(path: "moved", directoryHint: .isDirectory)
+        let trash = sandbox.appending(path: "trash", directoryHint: .isDirectory)
+        for dir in [dirA, dirB, copyDest, moveDest, trash] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+
+        let fileA = dirA.appending(path: "item-one.txt")
+        let fileB = dirB.appending(path: "item-two.txt")
+        try Data("from-a".utf8).write(to: fileA)
+        try Data("from-b".utf8).write(to: fileB)
+
+        // Pre-populate conflicting files in moveDest (outside root so initial search finds only a/ and b/).
+        try Data("old-a".utf8).write(to: moveDest.appending(path: "item-one.txt"))
+        try Data("old-b".utf8).write(to: moveDest.appending(path: "item-two.txt"))
+
+        let backend = LocalFileMutations(
+            hooks: LocalFileMutations.Hooks(
+                hasTrash: { _ in true },
+                trashItem: { url in
+                    let dest = LocalFileMutations.uniqueAvailableURL(
+                        for: trash.appendingPathComponent(url.lastPathComponent),
+                        isDirectory: false
+                    )
+                    try FileManager.default.moveItem(at: url, to: dest)
+                    return dest
+                }
+            )
+        )
+        let controller = FileMutationController(backend: backend)
+        let listing = try LocalFileListing.readDirectory(at: root)
+        let view = FileBrowserView(state: .loaded(url: root, listing: listing))
+        view.hooks.onStartRecursiveSearch = { url, query in LocalFileSearch.search(in: url, query: query) }
+        view.hooks.onLiveRefresh = { url in try? LocalFileListing.readDirectory(at: url) }
+        view.attachMutationController(controller)
+
+        var conflictPrompts = 0
+        controller.onConflict = { prompt in
+            conflictPrompts += 1
+            #expect(prompt.remainingCount == 1)
+            return .keepBoth(applyToAll: true)
+        }
+
+        func selectRecords(matching names: Set<String>) {
+            var indexes = IndexSet()
+            for row in 0..<view.model.visibleCount
+            where names.contains(view.model.record(at: row).displayName) {
+                indexes.insert(row)
+            }
+            view.table.tableView.selectRowIndexes(indexes, byExtendingSelection: false)
+        }
+
+        func menuItem(titled title: String) -> MenuItem? {
+            view.itemMenuElements(for: view.table.selectedRecords).compactMap { element -> MenuItem? in
+                if case .item(let item) = element, item.title == title { return item }
+                return nil
+            }.first
+        }
+
+        // Start real recursive search for "item-".
+        view.startRecursiveSearch(query: "item-")
+        await eventually { !view.model.searchState.isRunning && view.model.visibleCount == 2 }
+        #expect(view.model.visibleCount == 2)
+
+        // 1. Copy to… across two subfolders.
+        selectRecords(matching: ["item-one.txt", "item-two.txt"])
+        #expect(view.table.selectedRecords.count == 2)
+        try #require(menuItem(titled: "Copy to…")).action?()
+        let copySheet = try #require(view.activeOverlay as? FileMovePopoverView)
+        copySheet.onConfirm?(copyDest)
+        await eventually {
+            FileManager.default.fileExists(atPath: copyDest.appending(path: "item-one.txt").path)
+                && FileManager.default.fileExists(atPath: copyDest.appending(path: "item-two.txt").path)
+        }
+        #expect(FileManager.default.fileExists(atPath: fileA.path))
+        #expect(FileManager.default.fileExists(atPath: fileB.path))
+        #expect(try Data(contentsOf: copyDest.appending(path: "item-one.txt")) == Data("from-a".utf8))
+        #expect(try Data(contentsOf: copyDest.appending(path: "item-two.txt")) == Data("from-b".utf8))
+
+        // Wait for refresh, then select ONLY the originals in /a and /b.
+        await eventually { !view.model.searchState.isRunning && view.model.visibleCount == 4 }
+        #expect(view.model.visibleCount == 4)
+        var origIndexes = IndexSet()
+        for row in 0..<view.model.visibleCount {
+            let dir = FileMutationController.normalizedURLPath(view.model.record(at: row).directoryURL)
+            if dir == FileMutationController.normalizedURLPath(dirA)
+                || dir == FileMutationController.normalizedURLPath(dirB)
+            {
+                origIndexes.insert(row)
+            }
+        }
+        #expect(origIndexes.count == 2)
+        view.table.tableView.selectRowIndexes(origIndexes, byExtendingSelection: false)
+
+        // 2. Move to… across two subfolders with apply-to-all conflict resolution.
+        try #require(menuItem(titled: "Move to…")).action?()
+        let moveSheet = try #require(view.activeOverlay as? FileMovePopoverView)
+        moveSheet.onConfirm?(moveDest)
+        await eventually {
+            !FileManager.default.fileExists(atPath: fileA.path)
+                && !FileManager.default.fileExists(atPath: fileB.path)
+        }
+        #expect(conflictPrompts == 1)
+        #expect(try Data(contentsOf: moveDest.appending(path: "item-one.txt")) == Data("old-a".utf8))
+        #expect(try Data(contentsOf: moveDest.appending(path: "item-one 2.txt")) == Data("from-a".utf8))
+        #expect(try Data(contentsOf: moveDest.appending(path: "item-two.txt")) == Data("old-b".utf8))
+        #expect(try Data(contentsOf: moveDest.appending(path: "item-two 2.txt")) == Data("from-b".utf8))
+        await eventually { !view.model.searchState.isRunning && view.model.visibleCount == 2 }
+        #expect(view.model.visibleCount == 2)
+
+        // 3. Undo restores both files to /a and /b and refreshes search results.
+        let undone = await controller.undo()
+        #expect(undone)
+        #expect(try Data(contentsOf: fileA) == Data("from-a".utf8))
+        #expect(try Data(contentsOf: fileB) == Data("from-b".utf8))
+        await eventually { !view.model.searchState.isRunning && view.model.visibleCount == 4 }
+        #expect(view.model.visibleCount == 4)
+
+        // 4. Trash across two subfolders removes BOTH files and refreshes search results.
+        var trashIndexes = IndexSet()
+        for row in 0..<view.model.visibleCount {
+            let dir = FileMutationController.normalizedURLPath(view.model.record(at: row).directoryURL)
+            if dir == FileMutationController.normalizedURLPath(dirA)
+                || dir == FileMutationController.normalizedURLPath(dirB)
+            {
+                trashIndexes.insert(row)
+            }
+        }
+        #expect(trashIndexes.count == 2)
+        view.table.tableView.selectRowIndexes(trashIndexes, byExtendingSelection: false)
+        try #require(menuItem(titled: "Move to Trash")).action?()
+        await eventually {
+            !FileManager.default.fileExists(atPath: fileA.path)
+                && !FileManager.default.fileExists(atPath: fileB.path)
+        }
+        await eventually {
+            !view.model.searchState.isRunning && view.model.visibleCount == 2
+        }
+        #expect(view.model.visibleCount == 2)
+    }
 }

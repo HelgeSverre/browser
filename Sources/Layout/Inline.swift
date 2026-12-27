@@ -2074,26 +2074,32 @@ private struct InlineLineAccumulator {
                         let frame = box.frame.offsetBy(dx: offset.x, dy: offset.y)
                         container.interactionFragments.append((frame, owner))
                     }
-                    paintRubyRuns(
-                        rubyPair.base,
-                        totalWidth: rubyPair.width,
-                        runsWidth: rubyPair.baseWidth,
-                        align: rubyPair.baseAlign,
-                        startX: x + offset.x,
-                        baseline: outerTop + rubyPair.baseline + offset.y,
-                        owner: owner
-                    )
+                    for slot in rubyPair.baseSlots {
+                        paintRubyRuns(
+                            slot.runs,
+                            totalWidth: slot.slotWidth,
+                            runsWidth: slot.runsWidth,
+                            align: slot.align,
+                            startX: x + offset.x + slot.xOffset,
+                            baseline: outerTop + rubyPair.baseline + offset.y,
+                            owner: owner
+                        )
+                    }
                     separator = .block
-                    paintRubyRuns(
-                        rubyPair.annotation,
-                        totalWidth: rubyPair.width,
-                        runsWidth: rubyPair.annotationWidth,
-                        align: rubyPair.annotationAlign,
-                        startX: x + offset.x,
-                        baseline: outerTop + rubyPair.annotationBaseline + offset.y,
-                        owner: owner
-                    )
-                    separator = .block
+                    for track in rubyPair.annotationTracks {
+                        for slot in track.slots {
+                            paintRubyRuns(
+                                slot.runs,
+                                totalWidth: slot.slotWidth,
+                                runsWidth: slot.runsWidth,
+                                align: slot.align,
+                                startX: x + offset.x + slot.xOffset,
+                                baseline: outerTop + track.baseline + offset.y,
+                                owner: owner
+                            )
+                            separator = .block
+                        }
+                    }
                 } else {
                     var ancestor = clipsBackgroundsToText ? item.contextBefore : nil
                     while let inline = ancestor {

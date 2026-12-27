@@ -110,6 +110,215 @@ private struct ContainerLengthValue: Sendable {
     }
 }
 
+private enum StyleRangeValue: Equatable, Sendable {
+    case number(Double)
+    case length(Double)
+    case percentage(Double)
+    case angle(Double)
+
+    func compare(to other: Self, using comparison: MediaComparison) -> MediaTruth {
+        switch (self, other) {
+        case (.number(let a), .number(let b)),
+            (.length(let a), .length(let b)),
+            (.percentage(let a), .percentage(let b)),
+            (.angle(let a), .angle(let b)):
+            return comparison.matches(a, b) ? .true : .false
+        default:
+            return .unknown
+        }
+    }
+
+    static func evaluate(
+        _ raw: String,
+        fontSize: Double,
+        rootFontSize: Double,
+        width: Double?,
+        height: Double?
+    ) -> Self? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lengths = CSSLength(
+            fontSize: fontSize,
+            viewport: CGSize(width: Double.nan, height: Double.nan),
+            rootFontSize: rootFontSize,
+            containerWidth: width,
+            containerHeight: height
+        )
+        guard let value = CSSMathContext(lengths: lengths, percentageBasis: nil).evaluate(trimmed) else {
+            return nil
+        }
+        guard value.number.isFinite else { return nil }
+        if let plain = value.value(as: nil) { return .number(plain) }
+        if let pixels = value.value(as: .length) { return .length(pixels) }
+        if let percent = value.value(as: .percent) { return .percentage(percent) }
+        if let degrees = value.value(as: .angle) { return .angle(degrees) }
+        return nil
+    }
+}
+
+private enum StyleRangeOperand: Sendable {
+    case property(String)
+    case varReference(name: String, fallback: String?)
+    case expression(String)
+    case literal(String)
+
+    func resolve(
+        customProperties: [String: String],
+        fontSize: Double,
+        rootFontSize: Double,
+        width: Double?,
+        height: Double?
+    ) -> StyleRangeValue? {
+        let resolvedText: String
+        switch self {
+        case .property(let name):
+            guard let raw = customProperties[name] else { return nil }
+            var visited: Set<String> = [name]
+            guard
+                let expanded = Self.expandVars(in: raw, customProperties: customProperties, visited: &visited)
+            else { return nil }
+            resolvedText = expanded
+        case .varReference(let name, let fallback):
+            var visited: Set<String> = []
+            guard
+                let expanded = Self.resolveVar(
+                    name: name,
+                    fallback: fallback,
+                    customProperties: customProperties,
+                    visited: &visited
+                )
+            else { return nil }
+            resolvedText = expanded
+        case .expression(let source):
+            var visited: Set<String> = []
+            guard
+                let expanded = Self.expandVars(
+                    in: source,
+                    customProperties: customProperties,
+                    visited: &visited
+                )
+            else { return nil }
+            resolvedText = expanded
+        case .literal(let source):
+            resolvedText = source
+        }
+        return StyleRangeValue.evaluate(
+            resolvedText,
+            fontSize: fontSize,
+            rootFontSize: rootFontSize,
+            width: width,
+            height: height
+        )
+    }
+
+    static func parseVarCall(_ text: String) -> (name: String, fallback: String?)? {
+        guard text.count >= 5, String(text.prefix(4)).asciiLowercased == "var(" else { return nil }
+        let open = text.index(text.startIndex, offsetBy: 3)
+        guard let close = matchingParen(in: text, from: open),
+            text.index(after: close) == text.endIndex
+        else { return nil }
+        let body = String(text[text.index(after: open)..<close])
+        if let comma = firstTopLevelComma(in: body) {
+            let name = body[..<comma].trimmingCSSWhitespace()
+            let fallback = String(body[body.index(after: comma)...]).trimmingCSSWhitespace()
+            guard name.isCustomPropertyName, isSupportedProperty(name) else { return nil }
+            return (name, fallback)
+        }
+        let name = body.trimmingCSSWhitespace()
+        guard name.isCustomPropertyName, isSupportedProperty(name) else { return nil }
+        return (name, nil)
+    }
+
+    private static func resolveVar(
+        name: String,
+        fallback: String?,
+        customProperties: [String: String],
+        visited: inout Set<String>
+    ) -> String? {
+        if let raw = customProperties[name] {
+            guard visited.insert(name).inserted else { return nil }
+            defer { visited.remove(name) }
+            return expandVars(in: raw, customProperties: customProperties, visited: &visited)
+        }
+        guard let fallback, !fallback.isEmpty else { return nil }
+        return expandVars(in: fallback, customProperties: customProperties, visited: &visited)
+    }
+
+    private static func expandVars(
+        in source: String,
+        customProperties: [String: String],
+        visited: inout Set<String>
+    ) -> String? {
+        guard source.containsFunction({ $0 == "var" }) else { return source }
+        var result = ""
+        var index = source.startIndex
+        while index < source.endIndex {
+            let ch = source[index]
+            if ch == "\"" || ch == "'" {
+                if let quoted = quotedString(in: source, from: index) {
+                    result += source[index..<quoted.end]
+                    index = quoted.end
+                    continue
+                }
+            }
+            if ch == "v" || ch == "V",
+                String(source[index...].prefix(4)).asciiLowercased == "var(",
+                index == source.startIndex
+                    || !isStyleIdentChar(source[source.index(before: index)])
+            {
+                let open = source.index(index, offsetBy: 3)
+                guard let close = matchingParen(in: source, from: open) else { return nil }
+                let call = String(source[index...close])
+                guard let parsed = parseVarCall(call),
+                    let replacement = resolveVar(
+                        name: parsed.name,
+                        fallback: parsed.fallback,
+                        customProperties: customProperties,
+                        visited: &visited
+                    )
+                else { return nil }
+                result += replacement
+                index = source.index(after: close)
+                continue
+            }
+            result.append(ch)
+            index = source.index(after: index)
+        }
+        return result
+    }
+
+    private static func isStyleIdentChar(_ ch: Character) -> Bool {
+        ch.isLetter || ch.isNumber || ch == "-" || ch == "_"
+    }
+
+    private static func firstTopLevelComma(in text: String) -> String.Index? {
+        var depth = 0
+        var quote: Character?
+        var escaped = false
+        var index = text.startIndex
+        while index < text.endIndex {
+            let ch = text[index]
+            if escaped {
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if let q = quote {
+                if ch == q { quote = nil }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+            } else if ch == "(" || ch == "[" || ch == "{" {
+                depth += 1
+            } else if ch == ")" || ch == "]" || ch == "}" {
+                depth = max(0, depth - 1)
+            } else if ch == ",", depth == 0 {
+                return index
+            }
+            index = text.index(after: index)
+        }
+        return nil
+    }
+}
+
 private indirect enum ContainerConditionExpression: Sendable {
     case constant(MediaTruth)
     case width(ContainerLengthValue, MediaComparison, Bool)
@@ -119,13 +328,21 @@ private indirect enum ContainerConditionExpression: Sendable {
     case hasAspectRatio
     case styleExists(String)
     case styleEquals(name: String, value: String)
+    case styleRange(StyleRangeOperand, MediaComparison, StyleRangeOperand)
+    case styleChainedRange(
+        StyleRangeOperand,
+        MediaComparison,
+        StyleRangeOperand,
+        MediaComparison,
+        StyleRangeOperand
+    )
     case negated(ContainerConditionExpression)
     case conjunction(ContainerConditionExpression, ContainerConditionExpression)
     case disjunction(ContainerConditionExpression, ContainerConditionExpression)
 
     func hasAvailableAxis(width: Double?, height: Double?) -> Bool {
         switch self {
-        case .constant, .styleExists, .styleEquals:
+        case .constant, .styleExists, .styleEquals, .styleRange, .styleChainedRange:
             return false
         case .width:
             return width != nil
@@ -156,6 +373,52 @@ private indirect enum ContainerConditionExpression: Sendable {
         case .styleEquals(let name, let expected):
             guard let actual = customProperties[name] else { return .false }
             return actual.trimmingCSSWhitespace() == expected ? .true : .false
+        case .styleRange(let lhs, let comparison, let rhs):
+            guard
+                let leftValue = lhs.resolve(
+                    customProperties: customProperties,
+                    fontSize: fontSize,
+                    rootFontSize: rootFontSize,
+                    width: width,
+                    height: height
+                ),
+                let rightValue = rhs.resolve(
+                    customProperties: customProperties,
+                    fontSize: fontSize,
+                    rootFontSize: rootFontSize,
+                    width: width,
+                    height: height
+                )
+            else { return .unknown }
+            return leftValue.compare(to: rightValue, using: comparison)
+        case .styleChainedRange(let lower, let lowerOp, let middle, let upperOp, let upper):
+            guard
+                let lowerValue = lower.resolve(
+                    customProperties: customProperties,
+                    fontSize: fontSize,
+                    rootFontSize: rootFontSize,
+                    width: width,
+                    height: height
+                ),
+                let middleValue = middle.resolve(
+                    customProperties: customProperties,
+                    fontSize: fontSize,
+                    rootFontSize: rootFontSize,
+                    width: width,
+                    height: height
+                ),
+                let upperValue = upper.resolve(
+                    customProperties: customProperties,
+                    fontSize: fontSize,
+                    rootFontSize: rootFontSize,
+                    width: width,
+                    height: height
+                )
+            else { return .unknown }
+            let first = lowerValue.compare(to: middleValue, using: lowerOp)
+            let second = middleValue.compare(to: upperValue, using: upperOp)
+            if first == .unknown || second == .unknown { return .unknown }
+            return first.and(second)
         case .width(let length, let comparison, let reversed):
             guard let width, let target = length.resolve(fontSize: fontSize, rootFontSize: rootFontSize)
             else { return .unknown }
@@ -334,10 +597,43 @@ private struct ContainerQueryParser {
             }
             return .styleEquals(name: name, value: value)
         }
-        guard text.isCustomPropertyName, isSupportedProperty(text) else {
-            return .constant(.unknown)
+        guard let range = splitMediaRange(text) else { return .constant(.unknown) }
+        switch range {
+        case .single(let operand):
+            guard operand.isCustomPropertyName, isSupportedProperty(operand) else {
+                return .constant(.unknown)
+            }
+            return .styleExists(operand)
+        case .binary(let lhs, let op, let rhs):
+            guard let left = parseStyleRangeOperand(lhs),
+                let right = parseStyleRangeOperand(rhs)
+            else { return .constant(.unknown) }
+            return .styleRange(left, op, right)
+        case .chained(let lower, let lowerOp, let middle, let upperOp, let upper):
+            guard lowerOp.compatibleChain(with: upperOp),
+                let lowerOperand = parseStyleRangeOperand(lower),
+                let middleOperand = parseStyleRangeOperand(middle),
+                let upperOperand = parseStyleRangeOperand(upper)
+            else { return .constant(.unknown) }
+            return .styleChainedRange(lowerOperand, lowerOp, middleOperand, upperOp, upperOperand)
         }
-        return .styleExists(text)
+    }
+
+    private func parseStyleRangeOperand(_ raw: String) -> StyleRangeOperand? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if text.isCustomPropertyName, isSupportedProperty(text) {
+            return .property(text)
+        }
+        if let varCall = StyleRangeOperand.parseVarCall(text) {
+            return .varReference(name: varCall.name, fallback: varCall.fallback)
+        }
+        if text.containsFunction({ $0 == "var" }) {
+            return .expression(text)
+        }
+        guard StyleRangeValue.evaluate(text, fontSize: 16, rootFontSize: 16, width: 100, height: 100) != nil
+        else { return nil }
+        return .literal(text)
     }
 
     private mutating func parseFeature(_ source: String) -> ContainerConditionExpression? {

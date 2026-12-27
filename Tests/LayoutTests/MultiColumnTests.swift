@@ -425,4 +425,231 @@ struct MultiColumnTests {
         #expect(inlineFrags[1].destination.x == 0)
         #expect(inlineBox.columnRules.map(\.x) == [110])
     }
+
+    @Test("nested column-span: all inside in-flow block descendants splits columns and resumes siblings")
+    func nestedColumnSpanAllAndDeepWrappers() throws {
+        // 1. Nested spanner inside an in-flow block wrapper balances columns above & below and splits rules.
+        let (doc, result, layout) = render(
+            """
+            <div id="m">
+              <div id="wrap">
+                <div id="a"></div><div id="b"></div>
+                <div id="span"></div>
+                <div id="c"></div><div id="d"></div>
+              </div>
+            </div>
+            """,
+            css: """
+                #m { width: 220px; column-count: 2; column-gap: 20px; column-rule: 2px solid rgb(255, 0, 0); }
+                #a, #b, #c, #d { height: 20px; }
+                #span { column-span: all; height: 30px; }
+                """
+        )
+        #expect(try frame(of: "a", in: doc, result: result) == CGRect(x: 0, y: 0, width: 100, height: 20))
+        #expect(try frame(of: "b", in: doc, result: result) == CGRect(x: 120, y: 0, width: 100, height: 20))
+        #expect(try frame(of: "span", in: doc, result: result) == CGRect(x: 0, y: 20, width: 220, height: 30))
+        #expect(try frame(of: "c", in: doc, result: result) == CGRect(x: 0, y: 50, width: 100, height: 20))
+        #expect(try frame(of: "d", in: doc, result: result) == CGRect(x: 120, y: 50, width: 100, height: 20))
+        #expect(try frame(of: "m", in: doc, result: result).height == 70)
+        let rules = try box(of: "m", in: layout).columnRules
+        #expect(
+            rules == [
+                ColumnRuleSegment(x: 110, y: 0, height: 20), ColumnRuleSegment(x: 110, y: 50, height: 20),
+            ]
+        )
+
+        // 2. Deeply nested spanners (2 levels) + multiple spanners + resuming outer siblings below.
+        let (deepDoc, deepResult, _) = render(
+            """
+            <div id="m">
+              <div id="pre"></div>
+              <div id="outer">
+                <div id="inner">
+                  <div id="x1"></div>
+                  <div id="s1"></div>
+                  <div id="x2"></div>
+                  <div id="s2"></div>
+                  <div id="x3"></div>
+                </div>
+                <div id="after-inner"></div>
+              </div>
+              <div id="post"></div>
+            </div>
+            """,
+            css: """
+                #m { width: 200px; column-count: 2; column-gap: 0; }
+                #pre, #x1, #x2, #x3, #after-inner, #post { height: 20px; }
+                #s1, #s2 { column-span: all; height: 25px; }
+                """
+        )
+        #expect(
+            try frame(of: "pre", in: deepDoc, result: deepResult)
+                == CGRect(x: 0, y: 0, width: 100, height: 20)
+        )
+        #expect(
+            try frame(of: "x1", in: deepDoc, result: deepResult)
+                == CGRect(x: 100, y: 0, width: 100, height: 20)
+        )
+        #expect(
+            try frame(of: "s1", in: deepDoc, result: deepResult)
+                == CGRect(x: 0, y: 20, width: 200, height: 25)
+        )
+        #expect(
+            try frame(of: "x2", in: deepDoc, result: deepResult)
+                == CGRect(x: 0, y: 45, width: 100, height: 20)
+        )
+        #expect(
+            try frame(of: "s2", in: deepDoc, result: deepResult)
+                == CGRect(x: 0, y: 65, width: 200, height: 25)
+        )
+        // After s2: x3 (20), after-inner (20), post (20) balance into 2 columns (height 40).
+        #expect(
+            try frame(of: "x3", in: deepDoc, result: deepResult)
+                == CGRect(x: 0, y: 90, width: 100, height: 20)
+        )
+        #expect(
+            try frame(of: "after-inner", in: deepDoc, result: deepResult)
+                == CGRect(x: 0, y: 110, width: 100, height: 20)
+        )
+        #expect(
+            try frame(of: "post", in: deepDoc, result: deepResult)
+                == CGRect(x: 100, y: 90, width: 100, height: 20)
+        )
+        #expect(try frame(of: "m", in: deepDoc, result: deepResult).height == 130)
+    }
+
+    @Test("nested column-span: all honors RTL, margin collapsing, and wrapper padding")
+    func nestedColumnSpanRTLMarginsAndPadding() throws {
+        // 1. RTL ordering and explicit-width right-aligned nested spanner + margin collapsing.
+        let (rtlDoc, rtlResult, rtlLayout) = render(
+            """
+            <div id="m">
+              <div id="wrap">
+                <div id="a"></div><div id="b"></div>
+                <div id="s1"></div>
+                <div id="s2"></div>
+                <div id="c"></div><div id="d"></div>
+              </div>
+            </div>
+            """,
+            css: """
+                #m { direction: rtl; width: 220px; column-count: 2; column-gap: 20px; column-rule: 2px solid rgb(255, 0, 0); }
+                #a, #b, #c, #d { height: 20px; }
+                #s1 { column-span: all; height: 20px; margin-top: 10px; margin-bottom: 24px; }
+                #s2 { column-span: all; width: 150px; height: 20px; margin-top: 16px; margin-bottom: 12px; margin-right: 10px; }
+                """
+        )
+        #expect(
+            try frame(of: "a", in: rtlDoc, result: rtlResult) == CGRect(x: 120, y: 0, width: 100, height: 20)
+        )
+        #expect(
+            try frame(of: "b", in: rtlDoc, result: rtlResult) == CGRect(x: 0, y: 0, width: 100, height: 20)
+        )
+        // s1 starts at 20 + 10 = 30, ends at 50; max(24, 16) = 24 collapses with s2 -> s2 starts at 74, ends at 94.
+        #expect(
+            try frame(of: "s1", in: rtlDoc, result: rtlResult) == CGRect(x: 0, y: 30, width: 220, height: 20)
+        )
+        #expect(
+            try frame(of: "s2", in: rtlDoc, result: rtlResult)
+                == CGRect(x: 60, y: 74, width: 150, height: 20)
+        )
+        // s2 margin-bottom 12 -> c and d start at 94 + 12 = 106.
+        #expect(
+            try frame(of: "c", in: rtlDoc, result: rtlResult)
+                == CGRect(x: 120, y: 106, width: 100, height: 20)
+        )
+        #expect(
+            try frame(of: "d", in: rtlDoc, result: rtlResult) == CGRect(x: 0, y: 106, width: 100, height: 20)
+        )
+        #expect(try box(of: "m", in: rtlLayout).columnRules.map(\.x) == [110, 110])
+
+        // 2. Wrapper margins collapse with leading/trailing spanner, and horizontal padding insets column items
+        // while keeping the spanner full-width across the multicol content box.
+        let (padDoc, padResult, _) = render(
+            """
+            <div id="m">
+              <div id="wrap">
+                <div id="a"></div>
+                <div id="span"></div>
+                <div id="b"></div>
+              </div>
+            </div>
+            """,
+            css: """
+                #m { width: 200px; column-count: 2; column-gap: 0; }
+                #wrap { padding: 0 10px; }
+                #a, #b { height: 20px; }
+                #span { column-span: all; height: 30px; }
+                """
+        )
+        #expect(
+            try frame(of: "a", in: padDoc, result: padResult) == CGRect(x: 10, y: 0, width: 80, height: 20)
+        )
+        #expect(
+            try frame(of: "span", in: padDoc, result: padResult)
+                == CGRect(x: 0, y: 20, width: 200, height: 30)
+        )
+        #expect(
+            try frame(of: "b", in: padDoc, result: padResult) == CGRect(x: 10, y: 50, width: 80, height: 20)
+        )
+    }
+
+    @Test("column-span: all does not cross nested BFC boundaries")
+    func columnSpanStopsAtBFCBoundaries() throws {
+        for (label, bfcStyle) in [
+            ("overflow-hidden", "overflow: hidden;"),
+            ("flow-root", "display: flow-root;"),
+            ("flex", "display: flex; flex-direction: column;"),
+            ("grid", "display: grid;"),
+            ("table", "display: table; width: 100%;"),
+            ("nested-multicol", "column-count: 2; column-gap: 0;"),
+        ] {
+            let (doc, result, _) = render(
+                """
+                <div id="m">
+                  <div id="bfc"><div id="inner-span"></div></div>
+                  <div id="sib"></div>
+                </div>
+                """,
+                css: """
+                    #m { width: 200px; column-count: 2; column-gap: 0; }
+                    #bfc { \(bfcStyle) }
+                    #inner-span { column-span: all; height: 30px; }
+                    #sib { height: 30px; }
+                    """
+            )
+            // BFC boundary keeps inner-span confined to column 0 (width 100), with sib beside it in column 1.
+            #expect(
+                try frame(of: "inner-span", in: doc, result: result).width == 100,
+                "\(label) should keep spanner confined to column width"
+            )
+            #expect(
+                try frame(of: "sib", in: doc, result: result) == CGRect(x: 100, y: 0, width: 100, height: 30),
+                "\(label) should keep sibling in second column"
+            )
+        }
+
+        // Out-of-flow and floating boxes also stop nested spanners.
+        let (oofDoc, oofResult, _) = render(
+            """
+            <div id="m">
+              <div id="abs"><div id="abs-span"></div></div>
+              <div id="a"></div><div id="b"></div>
+            </div>
+            """,
+            css: """
+                #m { position: relative; width: 200px; column-count: 2; column-gap: 0; }
+                #abs { position: absolute; top: 0; left: 0; width: 80px; }
+                #abs-span { column-span: all; height: 25px; }
+                #a, #b { height: 20px; }
+                """
+        )
+        #expect(try frame(of: "abs-span", in: oofDoc, result: oofResult).width == 80)
+        #expect(
+            try frame(of: "a", in: oofDoc, result: oofResult) == CGRect(x: 0, y: 0, width: 100, height: 20)
+        )
+        #expect(
+            try frame(of: "b", in: oofDoc, result: oofResult) == CGRect(x: 100, y: 0, width: 100, height: 20)
+        )
+    }
 }

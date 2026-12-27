@@ -33,7 +33,8 @@ struct SVGForeignObjectTests {
         _ contents: String,
         css: String = "",
         size: CGSize = CGSize(width: 120, height: 60),
-        scale: Double = 1
+        scale: Double = 1,
+        images: [String: DecodedImage] = [:]
     ) throws -> Raster {
         let document = HTMLParser.parse(
             "<svg width='\(Int(size.width))' height='\(Int(size.height))'>\(contents)</svg>"
@@ -43,13 +44,41 @@ struct SVGForeignObjectTests {
         let engine = Engine(
             viewport: size,
             sheet: sheet,
-            images: [:],
+            images: images,
             fonts: FontBook(fonts: [:]),
             scale: scale
         )
         let box = engine.build(svg)
         engine.rasterizeSVG(box, size: size, scale: scale)
         return Raster(try #require(box.image?.bitmap))
+    }
+
+    private func solidTileImage(width: Int, height: Int, rgba: [UInt8]) throws -> DecodedImage {
+        var bytes = Data(capacity: width * height * 4)
+        for _ in 0..<(width * height) {
+            bytes.append(contentsOf: rgba)
+        }
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let provider = try #require(CGDataProvider(data: bytes as CFData))
+        let info = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        )
+        let cg = try #require(
+            CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: width * 4,
+                space: space,
+                bitmapInfo: info,
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            )
+        )
+        return DecodedImage(bitmap: cg, naturalSize: CGSize(width: width, height: height))
     }
 
     @Test("outer and inset box-shadow (crisp and blurred) render inside <foreignObject>")
@@ -295,5 +324,159 @@ struct SVGForeignObjectTests {
         // Above .blur-html (y=4): unblurred sharp red on left of seam, blue on right.
         #expect(img.matches(88, 4, [255, 0, 0, 255]))
         #expect(img.matches(92, 4, [0, 0, 255, 255]))
+    }
+
+    @Test("repeating and patterned linear/radial gradients render accurately inside <foreignObject>")
+    func repeatingAndPatternedLinearRadialGradients() throws {
+        let img = try raster(
+            """
+            <rect width="160" height="60" fill="white"/>
+            <foreignObject x="0" y="0" width="160" height="60">
+              <div xmlns="http://www.w3.org/1999/xhtml" class="rep-lin"></div>
+              <div xmlns="http://www.w3.org/1999/xhtml" class="rep-rad"></div>
+              <div xmlns="http://www.w3.org/1999/xhtml" class="tile-lin"></div>
+            </foreignObject>
+            """,
+            css: """
+                div { position: absolute; top: 10px; height: 40px; }
+                .rep-lin {
+                  left: 10px; width: 40px;
+                  background: repeating-linear-gradient(to right, rgb(255,0,0) 0 10px, rgb(0,0,255) 10px 20px);
+                }
+                .rep-rad {
+                  left: 60px; width: 40px;
+                  background: repeating-radial-gradient(circle at center, rgb(255,0,0) 0 6px, rgb(0,128,0) 6px 12px);
+                }
+                .tile-lin {
+                  left: 110px; width: 35px; height: 35px;
+                  background-image: linear-gradient(to right, rgb(255,0,0) 50%, rgb(0,0,255) 50%);
+                  background-size: 10px 10px;
+                  background-repeat: space;
+                }
+                """,
+            size: CGSize(width: 160, height: 60)
+        )
+        // Repeating linear stripes: [10..20] red, [20..30] blue, [30..40] red, [40..50] blue.
+        #expect(img.matches(15, 30, [255, 0, 0, 255]))
+        #expect(img.matches(25, 30, [0, 0, 255, 255]))
+        #expect(img.matches(35, 30, [255, 0, 0, 255]))
+        #expect(img.matches(45, 30, [0, 0, 255, 255]))
+
+        // Repeating radial rings around (80, 30): r=0..6 red, r=6..12 green, r=12..18 red.
+        #expect(img.matches(80, 30, [255, 0, 0, 255]))
+        #expect(img.matches(89, 30, [0, 128, 0, 255]))
+        #expect(img.matches(95, 30, [255, 0, 0, 255]))
+
+        // Patterned linear gradient (10x10 inside 35x35 with space -> tiles at [0..10], [12.5..22.5], [25..35], gaps at [10..12.5]):
+        #expect(img.matches(112, 15, [255, 0, 0, 255]))
+        #expect(img.matches(118, 15, [0, 0, 255, 255]))
+        #expect(img.matches(121, 15, [255, 255, 255, 255]))
+        #expect(img.matches(125, 15, [255, 0, 0, 255]))
+        #expect(img.matches(130, 15, [0, 0, 255, 255]))
+    }
+
+    @Test(
+        "tiled image patterns honor TilePattern spacing, origin offset, and repeat-x/repeat-y inside <foreignObject>"
+    )
+    func tiledImagePatternGeometryInsideForeignObject() throws {
+        let tile = try solidTileImage(width: 10, height: 10, rgba: [255, 0, 0, 255])
+        let img = try raster(
+            """
+            <rect width="160" height="60" fill="white"/>
+            <foreignObject x="0" y="0" width="160" height="60">
+              <div xmlns="http://www.w3.org/1999/xhtml" class="spaced"></div>
+              <div xmlns="http://www.w3.org/1999/xhtml" class="repx"></div>
+              <div xmlns="http://www.w3.org/1999/xhtml" class="repy"></div>
+            </foreignObject>
+            """,
+            css: """
+                div { position: absolute; top: 10px; height: 40px; }
+                .spaced {
+                  left: 10px; width: 35px; height: 35px;
+                  background-image: url("tile.png");
+                  background-size: 10px 10px;
+                  background-repeat: space;
+                }
+                .repx {
+                  left: 55px; width: 40px; height: 40px;
+                  background-image: url("tile.png");
+                  background-size: 10px 10px;
+                  background-position: 0 15px;
+                  background-repeat: repeat-x;
+                }
+                .repy {
+                  left: 105px; width: 40px; height: 40px;
+                  background-image: url("tile.png");
+                  background-size: 10px 10px;
+                  background-position: 15px 0;
+                  background-repeat: repeat-y;
+                }
+                """,
+            size: CGSize(width: 160, height: 60),
+            images: ["tile.png": tile]
+        )
+        // .spaced: 35px fits 3 tiles of 10px with 2.5px gaps -> tiles at [0..10], [12.5..22.5], [25..35].
+        // Relative to (10, 10): (15, 15) is red, (21, 15) is white gap, (27, 15) is red, (15, 21) is white gap.
+        #expect(img.matches(15, 15, [255, 0, 0, 255]))
+        #expect(img.matches(21, 15, [255, 255, 255, 255]))
+        #expect(img.matches(27, 15, [255, 0, 0, 255]))
+        #expect(img.matches(15, 21, [255, 255, 255, 255]))
+
+        // .repx: single horizontal band at y=[25..35], white above (y=15) and below (y=42).
+        #expect(img.matches(60, 30, [255, 0, 0, 255]))
+        #expect(img.matches(85, 30, [255, 0, 0, 255]))
+        #expect(img.matches(70, 15, [255, 255, 255, 255]))
+        #expect(img.matches(70, 42, [255, 255, 255, 255]))
+
+        // .repy: single vertical band at x=[120..130], white left (x=110) and right (x=138).
+        #expect(img.matches(125, 15, [255, 0, 0, 255]))
+        #expect(img.matches(125, 42, [255, 0, 0, 255]))
+        #expect(img.matches(110, 30, [255, 255, 255, 255]))
+        #expect(img.matches(138, 30, [255, 255, 255, 255]))
+    }
+
+    @Test(
+        "non-affine 3D projective transforms and backface-visibility render accurately inside <foreignObject>"
+    )
+    func projective3DTransformsInsideForeignObject() throws {
+        let img = try raster(
+            """
+            <rect width="160" height="80" fill="white"/>
+            <foreignObject x="0" y="0" width="160" height="80">
+              <div xmlns="http://www.w3.org/1999/xhtml" class="tilted"></div>
+              <div xmlns="http://www.w3.org/1999/xhtml" class="hidden-back"></div>
+            </foreignObject>
+            """,
+            css: """
+                div { position: absolute; }
+                .tilted {
+                  left: 20px; top: 20px; width: 40px; height: 40px;
+                  background: rgb(255, 0, 0);
+                  transform: perspective(100px) rotateY(45deg);
+                }
+                .hidden-back {
+                  left: 100px; top: 20px; width: 40px; height: 40px;
+                  background: rgb(0, 0, 255);
+                  transform: perspective(200px) rotateY(180deg);
+                  backface-visibility: hidden;
+                }
+                """,
+            size: CGSize(width: 160, height: 80)
+        )
+        // For rotateY(45deg) about center (40, 40) with perspective(100px):
+        // Left edge (x=20) rotates toward viewer (+z = +14.14 -> scale = 100/(100-14.14) ≈ 1.165),
+        // so left vertical span is taller (~46.6px) than right vertical span (x=60, -z = -14.14 -> scale ≈ 0.876, ~35px)!
+        var leftRedCount = 0
+        var rightRedCount = 0
+        for y in 0..<80 {
+            if img[28, y][0] > 200 && img[28, y][1] < 80 { leftRedCount += 1 }
+            if img[50, y][0] > 200 && img[50, y][1] < 80 { rightRedCount += 1 }
+        }
+        // Without projective warping (drawn flat), both columns would have identical height (40px).
+        #expect(leftRedCount > rightRedCount + 4)
+        #expect(rightRedCount >= 28)
+
+        // Backface-hidden 180deg rotated box renders nothing (remains white).
+        #expect(img.matches(120, 40, [255, 255, 255, 255]))
     }
 }

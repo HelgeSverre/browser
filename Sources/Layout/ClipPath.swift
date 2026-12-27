@@ -1,8 +1,10 @@
 import CSS
 import CoreGraphics
+import CoreText
 import DOM
 import Foundation
 import Graphics
+import Platform
 
 /// The used shape of a `clip-path`. Rounded rectangles and ellipses clip without an isolated surface.
 struct BoxClip {
@@ -116,6 +118,8 @@ extension Box {
         in reference: CGRect,
         visitedClipPaths: inout Set<ObjectIdentifier>
     ) -> (path: CGPath, evenOdd: Bool)? {
+        let stack = NativeStackLimit()
+        guard stack.hasSpace else { return nil }
         guard let clipElement = svgFragmentElement(url, tag: "clippath", from: originNode) else {
             return nil
         }
@@ -137,30 +141,77 @@ extension Box {
         let rootTransform = clipTransform.concatenating(referenceTransform)
         guard rootTransform.isFinite else { return (CGMutablePath(), false) }
 
-        let combined = CGMutablePath()
+        var accumulated: CGPath?
         var visitedElements: Set<ObjectIdentifier> = [clipID]
-        var evenOdd = false
         let baseLengths = SVGLengthContext(viewport: viewport, lengths: lengths)
+        let initialStyle = inheritedSVGClipStyle(for: clipElement, viewport: viewport)
 
-        func collectChildren(of parent: Node, transform: CGAffineTransform) {
-            for child in parent.renderedSVGChildren {
-                let childTransform = SVGImage.transform(of: child).concatenating(transform)
-                guard childTransform.isFinite else { continue }
-                collectElement(child, transform: childTransform)
+        func mergePath(_ path: CGPath, evenOdd: Bool, element: Node) {
+            guard !path.isEmpty else { return }
+            let contribution: CGPath
+            if let nestedURL = nestedClipPathURL(on: element),
+                let nested = resolveSVGClipPath(
+                    nestedURL,
+                    from: element,
+                    in: reference,
+                    visitedClipPaths: &visitedClipPaths
+                )
+            {
+                contribution = intersectClipPaths(
+                    path,
+                    evenOdd: evenOdd,
+                    with: nested.path,
+                    evenOdd: nested.evenOdd
+                )
+            } else {
+                contribution =
+                    evenOdd
+                    ? path.normalized(using: .evenOdd)
+                    : path.normalized(using: .winding)
+            }
+            guard !contribution.isEmpty else { return }
+            if let existing = accumulated {
+                accumulated = existing.union(contribution, using: .winding)
+            } else {
+                accumulated = contribution
             }
         }
 
-        func collectElement(_ element: Node, transform: CGAffineTransform) {
-            guard !svgClipChildIsHidden(element) else { return }
+        func collectChildren(
+            of parent: Node,
+            transform: CGAffineTransform,
+            inherited: SVGClipStyle
+        ) {
+            guard stack.hasSpace else { return }
+            for child in parent.renderedSVGChildren {
+                let childTransform = SVGImage.transform(of: child).concatenating(transform)
+                guard childTransform.isFinite else { continue }
+                collectElement(child, transform: childTransform, inherited: inherited)
+            }
+        }
+
+        func collectElement(
+            _ element: Node,
+            transform: CGAffineTransform,
+            inherited: SVGClipStyle
+        ) {
+            guard stack.hasSpace, element.passesSVGConditions, !svgClipChildIsDisplayNone(element) else {
+                return
+            }
+            let elementStyle = resolveSVGClipStyle(
+                on: element,
+                inheriting: inherited,
+                viewport: viewport
+            )
             let tag = SVGClipChildTag(element.tag)
             switch tag {
             case .group, .switchContainer:
                 let id = ObjectIdentifier(element)
                 guard visitedElements.insert(id).inserted else { return }
                 defer { visitedElements.remove(id) }
-                collectChildren(of: element, transform: transform)
+                collectChildren(of: element, transform: transform, inherited: elementStyle)
             case .use:
-                guard let href = element["href"] ?? element["xlink:href"],
+                guard let href = element.svgReference ?? element["xlink:href"],
                     let target = svgFragmentElement(href, tag: nil, from: element)
                 else { return }
                 let id = ObjectIdentifier(target)
@@ -171,13 +222,16 @@ extension Box {
                 let offsetTransform = CGAffineTransform(translationX: dx, y: dy).concatenating(transform)
                 let targetTransform = SVGImage.transform(of: target).concatenating(offsetTransform)
                 guard targetTransform.isFinite else { return }
-                collectElement(target, transform: targetTransform)
+                collectElement(target, transform: targetTransform, inherited: elementStyle)
+            case .text:
+                appendText(element, transform: transform, style: elementStyle)
             case .shape:
-                appendShape(element, transform: transform)
+                guard elementStyle.visible else { return }
+                appendShape(element, transform: transform, style: elementStyle)
             }
         }
 
-        func appendShape(_ element: Node, transform: CGAffineTransform) {
+        func appendShape(_ element: Node, transform: CGAffineTransform, style: SVGClipStyle) {
             guard
                 let rawPath = SVGImage.path(
                     for: element,
@@ -188,34 +242,30 @@ extension Box {
             else { return }
             var t = transform
             guard let transformed = rawPath.copy(using: &t), !transformed.isEmpty else { return }
-            let shapeEvenOdd = svgClipRuleIsEvenOdd(element)
-            if let nestedURL = nestedClipPathURL(on: element),
-                let nested = resolveSVGClipPath(
-                    nestedURL,
-                    from: element,
-                    in: reference,
-                    visitedClipPaths: &visitedClipPaths
-                )
-            {
-                let clipped = intersectClipPaths(
-                    transformed,
-                    evenOdd: shapeEvenOdd,
-                    with: nested.path,
-                    evenOdd: nested.evenOdd
-                )
-                if !clipped.isEmpty {
-                    combined.addPath(clipped)
-                }
-                return
-            }
-            if shapeEvenOdd { evenOdd = true }
-            combined.addPath(transformed)
+            mergePath(transformed, evenOdd: style.clipRule == .evenOdd, element: element)
         }
 
-        collectChildren(of: clipElement, transform: rootTransform)
+        func appendText(_ element: Node, transform: CGAffineTransform, style: SVGClipStyle) {
+            guard
+                let outline = svgClipTextOutline(
+                    of: element,
+                    style: style,
+                    transform: transform,
+                    viewport: viewport
+                ), !outline.isEmpty
+            else { return }
+            // `svgClipTextOutline` already normalizes each glyph with its own clip-rule and unions them.
+            mergePath(outline, evenOdd: false, element: element)
+        }
+
+        collectChildren(of: clipElement, transform: rootTransform, inherited: initialStyle)
+
+        guard let combined = accumulated, !combined.isEmpty else {
+            return (CGMutablePath(), false)
+        }
 
         // CSS Masking 1 §7.1: a `<clipPath>`'s own `clip-path="url(#...)"` intersects its clip region.
-        if !combined.isEmpty, let nestedURL = nestedClipPathURL(on: clipElement),
+        if let nestedURL = nestedClipPathURL(on: clipElement),
             let nested = resolveSVGClipPath(
                 nestedURL,
                 from: clipElement,
@@ -225,14 +275,14 @@ extension Box {
         {
             let intersected = intersectClipPaths(
                 combined,
-                evenOdd: evenOdd,
+                evenOdd: false,
                 with: nested.path,
                 evenOdd: nested.evenOdd
             )
             return (intersected, false)
         }
 
-        return (combined, evenOdd)
+        return (combined, false)
     }
 
     private func inlineStyleProperty(_ element: Node, _ property: String) -> String? {
@@ -249,30 +299,492 @@ extension Box {
         return matched
     }
 
-    private func svgClipChildIsHidden(_ element: Node) -> Bool {
-        if let displayRaw = inlineStyleProperty(element, "display") ?? svgAttribute(element, "display"),
+    private func svgPresentationProperty(_ element: Node, _ property: String) -> String? {
+        inlineStyleProperty(element, property) ?? svgAttribute(element, property)
+    }
+
+    private func svgClipChildIsDisplayNone(_ element: Node) -> Bool {
+        if let displayRaw = svgPresentationProperty(element, "display"),
             Display(displayRaw).isNone
         {
             return true
         }
-        if let visibilityRaw = inlineStyleProperty(element, "visibility")
-            ?? svgAttribute(element, "visibility"),
-            Visibility(visibilityRaw).isHidden
-        {
-            return true
-        }
         return false
     }
 
-    private func svgClipRuleIsEvenOdd(_ element: Node) -> Bool {
-        if let value = inlineStyleProperty(element, "clip-rule") ?? svgAttribute(element, "clip-rule") {
-            return SVGClipRule(value) == .evenOdd
+    private func inheritedSVGClipStyle(for clipElement: Node, viewport: CGSize) -> SVGClipStyle {
+        var ancestors: [Node] = []
+        var cursor: Node? = clipElement
+        while let current = cursor, current.isElement, current.namespace == .svg {
+            ancestors.append(current)
+            if current.tag.caseInsensitiveCompare("svg") == .orderedSame { break }
+            cursor = current.parent
         }
-        return false
+        var style = SVGClipStyle()
+        for ancestor in ancestors.reversed() {
+            style = resolveSVGClipStyle(
+                on: ancestor,
+                inheriting: style,
+                viewport: viewport,
+                inheritVisibility: ancestor === clipElement
+            )
+        }
+        return style
+    }
+
+    private func resolveSVGClipStyle(
+        on element: Node,
+        inheriting inherited: SVGClipStyle,
+        viewport: CGSize,
+        inheritVisibility: Bool = true
+    ) -> SVGClipStyle {
+        var resolved = inherited
+        if let family = svgPresentationProperty(element, "font-family")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !family.isEmpty,
+            family.caseInsensitiveCompare("inherit") != .orderedSame
+        {
+            resolved.fontFamily = family
+        }
+        if let rawSize = svgPresentationProperty(element, "font-size")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawSize.isEmpty,
+            rawSize.caseInsensitiveCompare("inherit") != .orderedSame,
+            let size = resolveSVGClipFontSize(
+                rawSize,
+                inherited: inherited.fontSize,
+                rootFontSize: rootFontSize,
+                viewport: viewport
+            )
+        {
+            resolved.fontSize = size
+        }
+        if let rawWeight = svgPresentationProperty(element, "font-weight")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawWeight.isEmpty,
+            rawWeight.caseInsensitiveCompare("inherit") != .orderedSame
+        {
+            if let keyword = SVGClipFontWeightKeyword(rawWeight) {
+                resolved.fontWeight = keyword.resolved(inherited: inherited.fontWeight)
+            } else if let numeric = cssNumber(rawWeight), (1...1000).contains(numeric) {
+                resolved.fontWeight = numeric
+            }
+        }
+        if let rawStyle = svgPresentationProperty(element, "font-style")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawStyle.isEmpty,
+            rawStyle.caseInsensitiveCompare("inherit") != .orderedSame,
+            let fontStyle = CSSFontStyle(rawStyle)
+        {
+            resolved.fontStyle = fontStyle
+        }
+        if let rawAnchor = svgPresentationProperty(element, "text-anchor")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawAnchor.isEmpty,
+            let anchor = SVGClipTextAnchor(rawAnchor)
+        {
+            resolved.textAnchor = anchor
+        }
+        if let rawRule = svgPresentationProperty(element, "clip-rule")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawRule.isEmpty,
+            let rule = SVGClipRule(rawRule)
+        {
+            resolved.clipRule = rule
+        }
+        if inheritVisibility,
+            let rawVisibility = svgPresentationProperty(element, "visibility")?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawVisibility.isEmpty,
+            rawVisibility.caseInsensitiveCompare("inherit") != .orderedSame
+        {
+            resolved.visible = !Visibility(rawVisibility).isHidden
+        }
+        return resolved
+    }
+
+    private func resolveSVGClipFontSize(
+        _ raw: String,
+        inherited: Double,
+        rootFontSize: Double,
+        viewport: CGSize
+    ) -> Double? {
+        if let keyword = SVGClipFontSizeKeyword(raw) {
+            return keyword.resolved(inherited: inherited)
+        }
+        let lengthContext = CSSLength(
+            fontSize: inherited,
+            viewport: viewport,
+            rootFontSize: rootFontSize
+        )
+        switch lengthContext.evaluate(raw, basis: inherited) {
+        case .number(let value), .length(let value):
+            return value.isFinite && value >= 0 ? value : nil
+        case nil:
+            return nil
+        }
+    }
+
+    /// Extracts transformed, unioned glyph outlines for an SVG `<text>` element (and nested `<tspan>` children)
+    /// inside `<clipPath>`, honoring positioning (`x`, `y`, `dx`, `dy`), typography (`font-size`, `font-family`,
+    /// `font-weight`, `font-style`), `text-anchor`, `transform`, and `clip-rule`.
+    private func svgClipTextOutline(
+        of textElement: Node,
+        style rootStyle: SVGClipStyle,
+        transform: CGAffineTransform,
+        viewport: CGSize
+    ) -> CGPath? {
+        struct Run {
+            var range: Range<Int>
+            let style: SVGClipStyle
+        }
+        struct ElementSpan {
+            let element: Node
+            let style: SVGClipStyle
+            var range: Range<Int>
+        }
+        struct OpenNode {
+            let element: Node
+            let style: SVGClipStyle
+            let preservesByAttribute: Bool
+            let preserves: Bool
+            let start: Int
+            var children: IndexingIterator<[Node]>
+        }
+
+        func preservesWhitespace(_ element: Node, inheritedAttribute: Bool) -> (attr: Bool, effective: Bool) {
+            let xmlSpace = element.attributeList[QualifiedName("space", namespace: QualifiedName.xml)]
+            let byAttr = xmlSpace.map { $0 == "preserve" } ?? inheritedAttribute
+            let cssSpace = svgPresentationProperty(element, "white-space")
+            let byCSS =
+                cssSpace.map { WhiteSpaceCollapse($0) == .preserve || WhiteSpaceCollapse($0) == .breakSpaces }
+                ?? false
+            return (byAttr, byAttr || byCSS)
+        }
+
+        var units: [UInt16] = []
+        var runs: [Run] = []
+        var elements: [ElementSpan] = []
+        var endsWithCollapsibleSpace = true
+
+        let rootSpace = preservesWhitespace(textElement, inheritedAttribute: false)
+        var open: [OpenNode] = [
+            OpenNode(
+                element: textElement,
+                style: rootStyle,
+                preservesByAttribute: rootSpace.attr,
+                preserves: rootSpace.effective,
+                start: 0,
+                children: textElement.children.makeIterator()
+            )
+        ]
+
+        while let parent = open.last {
+            guard let child = open[open.count - 1].children.next() else {
+                elements.append(
+                    ElementSpan(
+                        element: parent.element,
+                        style: parent.style,
+                        range: parent.start..<units.count
+                    )
+                )
+                open.removeLast()
+                continue
+            }
+            if child.tag == "#text" || child.tag == "#cdata-section" {
+                let start = units.count
+                for unit in child.data.utf16 {
+                    let isSpace = unit == 32 || unit == 9 || unit == 10 || unit == 13
+                    if isSpace, !parent.preserves {
+                        guard !endsWithCollapsibleSpace else { continue }
+                        endsWithCollapsibleSpace = true
+                    } else {
+                        endsWithCollapsibleSpace = false
+                    }
+                    units.append(isSpace ? 32 : unit)
+                }
+                if start < units.count {
+                    runs.append(Run(range: start..<units.count, style: parent.style))
+                }
+            } else if child.namespace == .svg,
+                child.tag.caseInsensitiveCompare("tspan") == .orderedSame
+                    || child.tag.caseInsensitiveCompare("a") == .orderedSame
+            {
+                guard child.passesSVGConditions, !svgClipChildIsDisplayNone(child) else { continue }
+                let childStyle = resolveSVGClipStyle(
+                    on: child,
+                    inheriting: parent.style,
+                    viewport: viewport
+                )
+                let childSpace = preservesWhitespace(
+                    child,
+                    inheritedAttribute: parent.preservesByAttribute
+                )
+                open.append(
+                    OpenNode(
+                        element: child,
+                        style: childStyle,
+                        preservesByAttribute: childSpace.attr,
+                        preserves: childSpace.effective,
+                        start: units.count,
+                        children: child.children.makeIterator()
+                    )
+                )
+            }
+        }
+
+        if endsWithCollapsibleSpace, !units.isEmpty {
+            units.removeLast()
+            let count = units.count
+            for index in runs.indices { runs[index].range = runs[index].range.clamped(to: 0..<count) }
+            runs.removeAll { $0.range.isEmpty }
+            for index in elements.indices {
+                elements[index].range = elements[index].range.clamped(to: 0..<count)
+            }
+        }
+
+        guard !units.isEmpty, !runs.isEmpty else { return nil }
+
+        // Scale up tiny font sizes (e.g. `clipPathUnits="objectBoundingBox"`) so CoreText
+        // avoids minimum-size clamping, then rescale glyph positions and outlines back.
+        let positiveSizes = runs.map(\.style.fontSize).filter { $0 > 0 && $0.isFinite }
+        guard let minPositiveSize = positiveSizes.min() else { return nil }
+        let shapeScale = minPositiveSize < 16 ? (16.0 / minPositiveSize) : 1.0
+        let invScale = 1.0 / shapeScale
+
+        let attributed = NSMutableAttributedString()
+        var shapedToOriginal: [Int] = []
+        shapedToOriginal.reserveCapacity(units.count)
+        for run in runs {
+            let runText = String(decoding: units[run.range], as: UTF16.self)
+            let effectiveSize = max(run.style.fontSize, 0) * shapeScale
+            let request = FontRequest(
+                family: run.style.fontFamily,
+                size: max(effectiveSize, 0.1),
+                weight: run.style.fontWeight,
+                style: run.style.fontStyle
+            )
+            let cascade = systemFontCascade(for: request)
+            var cursor = run.range.lowerBound
+            cascade.forEachRun(in: runText) { segmentText, font in
+                let segment = attributedText(
+                    segmentText,
+                    font: font,
+                    spacing: TextSpacing(letter: 0, word: 0),
+                    keepsLength: true
+                )
+                attributed.append(segment)
+                for offset in 0..<segment.length {
+                    shapedToOriginal.append(cursor + offset)
+                }
+                cursor += segment.length
+            }
+        }
+
+        guard attributed.length > 0 else { return nil }
+
+        struct CharacterCell {
+            var origin = CGPoint.zero
+            var advance = 0.0
+            var startsCluster = false
+            var isRightToLeft = false
+        }
+        struct PlacedGlyph {
+            let id: CGGlyph
+            let font: CTFont
+            let character: Int
+            var offset: CGPoint
+        }
+
+        let count = units.count
+        var characters = [CharacterCell](repeating: CharacterCell(), count: count)
+        var glyphs: [PlacedGlyph] = []
+
+        let line = CTLineCreateWithAttributedString(attributed)
+        for ctRun in CTLineGetGlyphRuns(line) as! [CTRun] {
+            let glyphCount = CTRunGetGlyphCount(ctRun)
+            guard glyphCount > 0 else { continue }
+            var positions = [CGPoint](repeating: .zero, count: glyphCount)
+            var indices = [CFIndex](repeating: 0, count: glyphCount)
+            var ids = [CGGlyph](repeating: 0, count: glyphCount)
+            CTRunGetGlyphs(ctRun, CFRange(), &ids)
+            CTRunGetPositions(ctRun, CFRange(), &positions)
+            CTRunGetStringIndices(ctRun, CFRange(), &indices)
+            let font = drawingFont(of: ctRun)
+            let isRTL = CTRunGetStatus(ctRun).contains(.rightToLeft)
+            for ((shapedIndex, position), id) in zip(zip(indices, positions), ids) {
+                guard shapedToOriginal.indices.contains(shapedIndex) else { continue }
+                let charIndex = shapedToOriginal[shapedIndex]
+                guard characters.indices.contains(charIndex) else { continue }
+                let scaledPos = CGPoint(x: position.x * invScale, y: position.y * invScale)
+                glyphs.append(PlacedGlyph(id: id, font: font, character: charIndex, offset: scaledPos))
+                let isFirst = !characters[charIndex].startsCluster
+                characters[charIndex].startsCluster = true
+                characters[charIndex].isRightToLeft = isRTL
+                if isFirst || scaledPos.x < characters[charIndex].origin.x {
+                    characters[charIndex].origin.x = scaledPos.x
+                }
+            }
+        }
+        characters[0].startsCluster = true
+        for index in glyphs.indices {
+            let glyph = glyphs[index]
+            glyphs[index].offset = CGPoint(
+                x: glyph.offset.x - characters[glyph.character].origin.x,
+                y: -glyph.offset.y
+            )
+        }
+        let visual = characters.indices.filter { characters[$0].startsCluster }.sorted {
+            (characters[$0].origin.x, $0) < (characters[$1].origin.x, $1)
+        }
+        let lineWidth = CTLineGetTypographicBounds(line, nil, nil, nil) * invScale
+        for (pos, charIndex) in visual.enumerated() {
+            let nextX = pos + 1 < visual.count ? characters[visual[pos + 1]].origin.x : lineWidth
+            characters[charIndex].advance = max(0, nextX - characters[charIndex].origin.x)
+        }
+
+        // Apply positioning attributes (`x`, `y`, `dx`, `dy`) from ancestors down to `<tspan>`s.
+        var x = [Double?](repeating: nil, count: count)
+        var y = [Double?](repeating: nil, count: count)
+        var dx = [Double?](repeating: nil, count: count)
+        var dy = [Double?](repeating: nil, count: count)
+
+        for span in elements.reversed() where !span.range.isEmpty {
+            guard span.element.tag.caseInsensitiveCompare("a") != .orderedSame else { continue }
+            let spanLengths = SVGLengthContext(
+                viewport: viewport,
+                lengths: CSSLength(
+                    fontSize: span.style.fontSize,
+                    viewport: viewport,
+                    rootFontSize: rootFontSize
+                )
+            )
+            func assign(_ attr: String, _ axis: SVGAxis, to target: inout [Double?]) {
+                for (charIndex, token) in zip(span.range, svgListTokens(span.element[attr])) {
+                    target[charIndex] = spanLengths.value(token, axis)
+                }
+            }
+            assign("x", .horizontal, to: &x)
+            assign("y", .vertical, to: &y)
+            assign("dx", .horizontal, to: &dx)
+            assign("dy", .vertical, to: &dy)
+        }
+
+        var shift = CGPoint.zero
+        for index in 0..<count {
+            shift.x += dx[index] ?? 0
+            shift.y += dy[index] ?? 0
+            characters[index].origin.x += shift.x
+            characters[index].origin.y += shift.y
+        }
+        if x[0] == nil { x[0] = 0 }
+        if y[0] == nil { y[0] = 0 }
+
+        var runOfChar = [Int](repeating: 0, count: count)
+        for (runIndex, run) in runs.enumerated() {
+            for charIndex in run.range { runOfChar[charIndex] = runIndex }
+        }
+
+        let chunkStarts = characters.indices.filter {
+            characters[$0].startsCluster && (x[$0] != nil || y[$0] != nil)
+        }
+        var baseline = 0.0
+        var pen = 0.0
+        for (pos, start) in chunkStarts.enumerated() {
+            let end = pos + 1 < chunkStarts.count ? chunkStarts[pos + 1] : count
+            let chunkClusters = (start..<end).filter { characters[$0].startsCluster }
+            guard !chunkClusters.isEmpty else { continue }
+            let (startEdge, endEdge) = chunkClusters.reduce((Double.infinity, -Double.infinity)) {
+                edges,
+                charIndex in
+                let left = characters[charIndex].origin.x
+                return (min(edges.0, left), max(edges.1, left + characters[charIndex].advance))
+            }
+            guard startEdge.isFinite, endEdge.isFinite else { continue }
+            let first = characters[start]
+            let anchor = runs[runOfChar[start]].style.textAnchor
+            let anchored: Double
+            switch anchor {
+            case .middle: anchored = (startEdge + endEdge) / 2
+            case .end: anchored = first.isRightToLeft ? startEdge : endEdge
+            case .start: anchored = first.isRightToLeft ? endEdge : startEdge
+            }
+            let naturalEdge = first.isRightToLeft ? first.origin.x + first.advance : first.origin.x
+            let referenceX = x[start].map { $0 + (dx[start] ?? 0) } ?? (naturalEdge + pen)
+            if let yStart = y[start] { baseline = yStart + (dy[start] ?? 0) - first.origin.y }
+            for charIndex in start..<end {
+                characters[charIndex].origin.x += referenceX - anchored
+                characters[charIndex].origin.y += baseline
+            }
+            pen = referenceX - anchored
+        }
+
+        // Propagate cluster positions to trailing code units of multi-unit clusters.
+        for index in 1..<count where !characters[index].startsCluster {
+            characters[index] = characters[index - 1]
+            characters[index].startsCluster = false
+        }
+
+        // Extract transformed glyph outlines via CoreText and accumulate via geometric union.
+        var combinedOutline: CGPath?
+        for glyph in glyphs {
+            let runStyle = runs[runOfChar[glyph.character]].style
+            guard runStyle.visible, runStyle.fontSize > 0 else { continue }
+            let cell = characters[glyph.character]
+            let placement = CGAffineTransform(
+                a: invScale,
+                b: 0,
+                c: 0,
+                d: -invScale,
+                tx: cell.origin.x + glyph.offset.x,
+                ty: cell.origin.y + glyph.offset.y
+            ).concatenating(transform)
+            guard placement.isFinite else { continue }
+            guard let glyphPath = svgClipGlyphOutline(id: glyph.id, font: glyph.font, transform: placement),
+                !glyphPath.isEmpty
+            else { continue }
+            let normalized =
+                runStyle.clipRule == .evenOdd
+                ? glyphPath.normalized(using: .evenOdd)
+                : glyphPath.normalized(using: .winding)
+            guard !normalized.isEmpty else { continue }
+            if let existing = combinedOutline {
+                combinedOutline = existing.union(normalized, using: .winding)
+            } else {
+                combinedOutline = normalized
+            }
+        }
+        return combinedOutline
+    }
+
+    private func svgClipGlyphOutline(
+        id: CGGlyph,
+        font: CTFont,
+        transform: CGAffineTransform
+    ) -> CGPath? {
+        let synthesis = GlyphStyle(font)
+        var skew = CGAffineTransform(a: 1, b: 0, c: synthesis.slant, d: 1, tx: 0, ty: 0)
+        guard
+            let raw = CTFontCreatePathForGlyph(font, id, &skew)
+        else { return nil }
+        let outlined: CGPath
+        if synthesis.boldness != 0 {
+            let stroke = raw.copy(
+                strokingWithWidth: synthesis.boldness,
+                lineCap: .butt,
+                lineJoin: .miter,
+                miterLimit: 4
+            )
+            outlined = raw.union(stroke, using: .winding)
+        } else {
+            outlined = raw
+        }
+        var placement = transform
+        return outlined.copy(using: &placement)
     }
 
     private func nestedClipPathURL(on element: Node) -> String? {
-        guard let raw = inlineStyleProperty(element, "clip-path") ?? svgAttribute(element, "clip-path"),
+        guard let raw = svgPresentationProperty(element, "clip-path"),
             let parsed = CSSClipPath(raw),
             case .url(let url) = parsed.shape
         else { return nil }
@@ -520,12 +1032,113 @@ private enum SVGClipRule: String, CaseIterable {
     case nonzero
     case evenOdd = "evenodd"
 
-    init(_ raw: String?) {
+    init?(_ raw: String?) {
         let keyword = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self =
-            Self.allCases.first { keyword.caseInsensitiveCompare($0.rawValue) == .orderedSame }
-            ?? .nonzero
+        guard
+            let match = Self.allCases.first(where: {
+                keyword.caseInsensitiveCompare($0.rawValue) == .orderedSame
+            })
+        else { return nil }
+        self = match
     }
+}
+
+/// Typed `text-anchor` keyword for `<text>` inside HTML `clip-path: url(#...)`.
+private enum SVGClipTextAnchor: String, CaseIterable {
+    case start
+    case middle
+    case end
+
+    init?(_ raw: String?) {
+        let keyword = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard
+            let match = Self.allCases.first(where: {
+                keyword.caseInsensitiveCompare($0.rawValue) == .orderedSame
+            })
+        else { return nil }
+        self = match
+    }
+}
+
+/// Typed `font-weight` keywords for `<text>` inside HTML `clip-path: url(#...)`.
+private enum SVGClipFontWeightKeyword: String, CaseIterable {
+    case normal
+    case bold
+    case bolder
+    case lighter
+
+    init?(_ raw: String) {
+        guard
+            let match = Self.allCases.first(where: {
+                raw.caseInsensitiveCompare($0.rawValue) == .orderedSame
+            })
+        else { return nil }
+        self = match
+    }
+
+    func resolved(inherited: Double) -> Double {
+        switch self {
+        case .normal: return CSSFontWeight.normal
+        case .bold: return 700
+        case .bolder:
+            if inherited < 350 { return 400 }
+            if inherited < 550 { return 700 }
+            return max(900, inherited)
+        case .lighter:
+            if inherited < 550 { return min(100, inherited) }
+            if inherited < 750 { return 400 }
+            return 700
+        }
+    }
+}
+
+/// Typed `font-size` keywords for `<text>` inside HTML `clip-path: url(#...)`.
+private enum SVGClipFontSizeKeyword: String, CaseIterable {
+    case xxSmall = "xx-small"
+    case xSmall = "x-small"
+    case small
+    case medium
+    case large
+    case xLarge = "x-large"
+    case xxLarge = "xx-large"
+    case xxxLarge = "xxx-large"
+    case smaller
+    case larger
+
+    init?(_ raw: String) {
+        guard
+            let match = Self.allCases.first(where: {
+                raw.caseInsensitiveCompare($0.rawValue) == .orderedSame
+            })
+        else { return nil }
+        self = match
+    }
+
+    func resolved(inherited: Double) -> Double {
+        switch self {
+        case .xxSmall: return 9.6
+        case .xSmall: return 12
+        case .small: return 13.333333333333334
+        case .medium: return 16
+        case .large: return 19.2
+        case .xLarge: return 24
+        case .xxLarge: return 32
+        case .xxxLarge: return 48
+        case .smaller: return inherited / 1.2
+        case .larger: return inherited * 1.2
+        }
+    }
+}
+
+/// Inherited presentation state inside an SVG `<clipPath>` subtree.
+private struct SVGClipStyle {
+    var fontFamily = "Times"
+    var fontSize = 16.0
+    var fontWeight = CSSFontWeight.normal
+    var fontStyle: CSSFontStyle = .normal
+    var textAnchor: SVGClipTextAnchor = .start
+    var clipRule: SVGClipRule = .nonzero
+    var visible = true
 }
 
 /// Element category inside an SVG `<clipPath>` subtree.
@@ -533,6 +1146,7 @@ private enum SVGClipChildTag {
     case group
     case switchContainer
     case use
+    case text
     case shape
 
     init(_ rawTag: String) {
@@ -542,6 +1156,8 @@ private enum SVGClipChildTag {
             self = .switchContainer
         } else if rawTag.caseInsensitiveCompare("use") == .orderedSame {
             self = .use
+        } else if rawTag.caseInsensitiveCompare("text") == .orderedSame {
+            self = .text
         } else {
             self = .shape
         }

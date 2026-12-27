@@ -25,6 +25,7 @@ final class WebAssemblyStorage {
         switch (item.descriptor, value) {
         case (.memory(let type), .memory(let memory))
         where type.limits.uses64BitAddresses == memory.uses64BitAddresses
+            && type.limits.isShared == memory.isShared
             && type.limits.matches(current: memory.pages, maximum: memory.maximum.map(UInt64.init)):
             guard memory.pages <= limits.maximumMemoryPages else { throw WebAssemblyLinkError.resourceLimit }
             memories.append(memory)
@@ -66,6 +67,7 @@ final class WebAssemblyStorage {
                 maximum: memory.limits.maximum.map(Int.init),
                 limits: limits,
                 uses64BitAddresses: memory.limits.uses64BitAddresses,
+                isShared: memory.limits.isShared,
                 budget: budget
             )
             memories.append(instance)
@@ -186,6 +188,9 @@ final class WebAssemblyStorage {
         switch instruction {
         case .vectorMemory(let opcode, let offset, let lane, let index):
             try memories[Int(index)].vectorAccess(opcode, offset: offset, lane: lane, stack: &stack)
+        case .atomic(let opcode, let offset, let index):
+            if opcode == 0x03 { return }
+            try memories[Int(index)].atomicAccess(opcode, offset: offset, stack: &stack)
         case .memoryAccess(let opcode, let offset, let index):
             try memories[Int(index)].access(opcode, offset: offset, stack: &stack)
         case .memorySize(let index):

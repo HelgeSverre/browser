@@ -4,18 +4,27 @@ import JavaScript
 
 private enum XPathItem {
     case node(Node)
-    case attribute(owner: Node, name: String, value: String)
+    case attribute(owner: Node, name: QualifiedName, value: String)
 
     var stringValue: String {
         switch self {
-        case .node(let node): return node.textContent
-        case .attribute(_, _, let value): return value
+        case .node(let node):
+            if node.processingInstructionTarget != nil || node.tag == "#comment" || node.tag == "#text"
+                || node.tag == "#cdata-section"
+            {
+                return node.domData.text
+            }
+            return node.textContent
+        case .attribute(_, _, let value):
+            return value
         }
     }
 
-    var node: Node? {
-        if case .node(let node) = self { return node }
-        return nil
+    var ownerOrSelf: Node {
+        switch self {
+        case .node(let node): return node
+        case .attribute(let owner, _, _): return owner
+        }
     }
 }
 
@@ -65,10 +74,12 @@ private enum XPathValue {
 private final class ScriptXPathResult {
     let resultType: UInt16
     let value: XPathValue
-    let nodes: [Node]
+    let items: [XPathItem]
+    let ownerDocument: Node
+    let initialRevision: UInt64
     var cursor = 0
 
-    init(requestedType: UInt16, value: XPathValue) throws {
+    init(requestedType: UInt16, value: XPathValue, ownerDocument: Node) throws {
         let resolved: UInt16
         if requestedType == 0 {
             switch value {
@@ -91,11 +102,18 @@ private final class ScriptXPathResult {
         }
         self.resultType = resolved
         self.value = value
-        if case .nodes(let items) = value {
-            self.nodes = items.compactMap(\.node)
+        self.ownerDocument = ownerDocument
+        self.initialRevision = ownerDocument.selectorRevision
+        if case .nodes(let list) = value {
+            self.items = list
         } else {
-            self.nodes = []
+            self.items = []
         }
+    }
+
+    var isInvalidIterator: Bool {
+        guard resultType == 4 || resultType == 5 else { return false }
+        return ownerDocument.selectorRevision != initialRevision
     }
 }
 
@@ -113,6 +131,7 @@ private struct XPathParser {
         case literalString(String)
         case literalNumber(Double)
         case path(absolute: Bool, steps: [Step])
+        case filter(base: Expr, predicates: [Expr], steps: [Step])
         case union(Expr, Expr)
         case binary(String, Expr, Expr)
         case unaryMinus(Expr)
@@ -133,10 +152,12 @@ private struct XPathParser {
 
     enum NodeTest {
         case any
-        case name(String)
+        case wildcardNamespace(prefix: String, namespaceURI: String?)
+        case name(prefix: String?, namespaceURI: String?, localName: String)
         case node
         case text
         case comment
+        case processingInstruction(target: String?)
     }
 
     struct Step {
@@ -271,7 +292,13 @@ private struct XPathParser {
                 } else if isNameStart(c) {
                     let start = i
                     while i < chars.count && isNameChar(chars[i]) {
-                        if chars[i] == ":" && i + 1 < chars.count && chars[i + 1] == ":" { break }
+                        if chars[i] == ":" {
+                            if i + 1 < chars.count && chars[i + 1] == ":" { break }
+                            if i + 1 < chars.count && chars[i + 1] == "*" {
+                                i += 2
+                                break
+                            }
+                        }
                         i += 1
                     }
                     result.append(.name(String(chars[start..<i])))
@@ -373,23 +400,24 @@ private struct XPathParser {
     }
 
     private mutating func parsePathOrPrimary() throws -> Expr {
+        let primary: Expr?
         switch current {
         case .string(let s)?:
             index += 1
-            return .literalString(s)
+            primary = .literalString(s)
         case .number(let n)?:
             index += 1
-            return .literalNumber(n)
+            primary = .literalNumber(n)
         case .lparen?:
             index += 1
             let inner = try parseOr()
             guard consume() == .rparen else {
                 throw JSHostException("SyntaxError", "Expected ')' in XPath")
             }
-            return inner
+            primary = inner
         case .name(let fn)?
         where index + 1 < tokens.count && tokens[index + 1] == .lparen
-            && !["node", "text", "comment"].contains(fn):
+            && !["node", "text", "comment", "processing-instruction"].contains(fn):
             index += 2
             var args: [Expr] = []
             if current != .rparen {
@@ -405,10 +433,50 @@ private struct XPathParser {
             guard consume() == .rparen else {
                 throw JSHostException("SyntaxError", "Expected ')' after XPath function arguments")
             }
-            return .call(fn, args)
+            primary = .call(fn, args)
         default:
+            primary = nil
+        }
+
+        guard let base = primary else {
             return try parsePath()
         }
+
+        let predicates = try parsePredicates()
+        let steps = try parseTrailingSteps()
+        if !predicates.isEmpty || !steps.isEmpty {
+            return .filter(base: base, predicates: predicates, steps: steps)
+        }
+        return base
+    }
+
+    private mutating func parsePredicates() throws -> [Expr] {
+        var predicates: [Expr] = []
+        while current == .lbracket {
+            index += 1
+            predicates.append(try parseOr())
+            guard consume() == .rbracket else {
+                throw JSHostException("SyntaxError", "Expected ']' in XPath predicate")
+            }
+        }
+        return predicates
+    }
+
+    private mutating func parseTrailingSteps() throws -> [Step] {
+        var steps: [Step] = []
+        while true {
+            if current == .slash {
+                index += 1
+                steps.append(try parseStep())
+            } else if current == .doubleSlash {
+                index += 1
+                steps.append(Step(axis: .descendantOrSelf, test: .node, predicates: []))
+                steps.append(try parseStep())
+            } else {
+                break
+            }
+        }
+        return steps
     }
 
     private mutating func parsePath() throws -> Expr {
@@ -424,18 +492,7 @@ private struct XPathParser {
             steps.append(Step(axis: .descendantOrSelf, test: .node, predicates: []))
         }
         steps.append(try parseStep())
-        while true {
-            if current == .slash {
-                index += 1
-                steps.append(try parseStep())
-            } else if current == .doubleSlash {
-                index += 1
-                steps.append(Step(axis: .descendantOrSelf, test: .node, predicates: []))
-                steps.append(try parseStep())
-            } else {
-                break
-            }
-        }
+        steps.append(contentsOf: try parseTrailingSteps())
         return .path(absolute: absolute, steps: steps)
     }
 
@@ -477,30 +534,117 @@ private struct XPathParser {
             index += 1
             if current == .lparen {
                 index += 1
-                guard consume() == .rparen else {
-                    throw JSHostException("SyntaxError", "Expected ')' in XPath node test")
-                }
-                switch name {
-                case "node": test = .node
-                case "text": test = .text
-                case "comment": test = .comment
-                default: throw JSHostException("SyntaxError", "Unknown XPath node test '\(name)()'")
+                if name == "processing-instruction" {
+                    if current == .rparen {
+                        index += 1
+                        test = .processingInstruction(target: nil)
+                    } else if case .string(let target)? = current {
+                        index += 1
+                        guard consume() == .rparen else {
+                            throw JSHostException(
+                                "SyntaxError",
+                                "Expected ')' in XPath processing-instruction() node test"
+                            )
+                        }
+                        test = .processingInstruction(target: target)
+                    } else {
+                        throw JSHostException(
+                            "SyntaxError",
+                            "Expected string literal or ')' in XPath processing-instruction() node test"
+                        )
+                    }
+                } else {
+                    guard consume() == .rparen else {
+                        throw JSHostException("SyntaxError", "Expected ')' in XPath node test")
+                    }
+                    switch name {
+                    case "node": test = .node
+                    case "text": test = .text
+                    case "comment": test = .comment
+                    default: throw JSHostException("SyntaxError", "Unknown XPath node test '\(name)()'")
+                    }
                 }
             } else {
-                test = .name(name)
+                test = try Self.parseNameTest(name)
             }
         default:
             throw JSHostException("SyntaxError", "Expected XPath node test")
         }
-        var predicates: [Expr] = []
-        while current == .lbracket {
-            index += 1
-            predicates.append(try parseOr())
-            guard consume() == .rbracket else {
-                throw JSHostException("SyntaxError", "Expected ']' in XPath predicate")
+        let predicates = try parsePredicates()
+        return Step(axis: axis, test: test, predicates: predicates)
+    }
+
+    private static func parseNameTest(_ name: String) throws -> NodeTest {
+        guard name.contains(":") else {
+            return .name(prefix: nil, namespaceURI: nil, localName: name)
+        }
+        let parts = name.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
+            throw JSHostException("SyntaxError", "Invalid qualified name '\(name)' in XPath")
+        }
+        let prefix = String(parts[0])
+        let local = String(parts[1])
+        if local == "*" {
+            return .wildcardNamespace(prefix: prefix, namespaceURI: nil)
+        }
+        return .name(prefix: prefix, namespaceURI: nil, localName: local)
+    }
+}
+
+extension XPathParser.Expr {
+    fileprivate func resolvingNamespaces(_ lookup: (String) throws -> String?) throws -> Self {
+        var cache: [String: String] = [:]
+        func resolvePrefix(_ prefix: String) throws -> String {
+            if let cached = cache[prefix] { return cached }
+            guard let uri = try lookup(prefix), !uri.isEmpty else {
+                throw JSHostException(
+                    "NamespaceError",
+                    "The namespace prefix '\(prefix)' could not be resolved"
+                )
+            }
+            cache[prefix] = uri
+            return uri
+        }
+        func resolveStep(_ step: XPathParser.Step) throws -> XPathParser.Step {
+            let resolvedTest: XPathParser.NodeTest
+            switch step.test {
+            case .wildcardNamespace(let prefix, _):
+                resolvedTest = .wildcardNamespace(prefix: prefix, namespaceURI: try resolvePrefix(prefix))
+            case .name(let prefix?, _, let local):
+                resolvedTest = .name(
+                    prefix: prefix,
+                    namespaceURI: try resolvePrefix(prefix),
+                    localName: local
+                )
+            default:
+                resolvedTest = step.test
+            }
+            let resolvedPredicates = try step.predicates.map(resolveExpr)
+            return XPathParser.Step(axis: step.axis, test: resolvedTest, predicates: resolvedPredicates)
+        }
+        func resolveExpr(_ expr: XPathParser.Expr) throws -> XPathParser.Expr {
+            switch expr {
+            case .literalString, .literalNumber:
+                return expr
+            case .unaryMinus(let inner):
+                return .unaryMinus(try resolveExpr(inner))
+            case .union(let lhs, let rhs):
+                return .union(try resolveExpr(lhs), try resolveExpr(rhs))
+            case .binary(let op, let lhs, let rhs):
+                return .binary(op, try resolveExpr(lhs), try resolveExpr(rhs))
+            case .call(let name, let args):
+                return .call(name, try args.map(resolveExpr))
+            case .path(let absolute, let steps):
+                return .path(absolute: absolute, steps: try steps.map(resolveStep))
+            case .filter(let base, let predicates, let steps):
+                return .filter(
+                    base: try resolveExpr(base),
+                    predicates: try predicates.map(resolveExpr),
+                    steps: try steps.map(resolveStep)
+                )
             }
         }
-        return Step(axis: axis, test: test, predicates: predicates)
+        return try resolveExpr(self)
     }
 }
 
@@ -509,38 +653,35 @@ private struct XPathEvaluatorEngine {
     let isHTML: Bool
 
     func evaluate(_ expr: XPathParser.Expr, context item: XPathItem, position: Int = 1, size: Int = 1)
-        -> XPathValue
+        throws -> XPathValue
     {
         switch expr {
         case .literalString(let s): return .string(s)
         case .literalNumber(let n): return .number(n)
         case .unaryMinus(let inner):
-            return .number(-evaluate(inner, context: item, position: position, size: size).asNumber)
+            return .number(-(try evaluate(inner, context: item, position: position, size: size)).asNumber)
         case .union(let lhs, let rhs):
-            let a =
-                if case .nodes(let list) = evaluate(lhs, context: item, position: position, size: size) {
-                    list
-                } else { [XPathItem]() }
-            let b =
-                if case .nodes(let list) = evaluate(rhs, context: item, position: position, size: size) {
-                    list
-                } else { [XPathItem]() }
-            return .nodes(deduplicated(a + b))
+            guard case .nodes(let a) = try evaluate(lhs, context: item, position: position, size: size),
+                case .nodes(let b) = try evaluate(rhs, context: item, position: position, size: size)
+            else {
+                throw JSHostException("TypeError", "XPath union operator requires node-set operands")
+            }
+            return .nodes(documentOrdered(a + b))
         case .binary(let op, let lhs, let rhs):
             if op == "and" {
-                return .boolean(
-                    evaluate(lhs, context: item, position: position, size: size).asBoolean
-                        && evaluate(rhs, context: item, position: position, size: size).asBoolean
-                )
+                guard try evaluate(lhs, context: item, position: position, size: size).asBoolean else {
+                    return .boolean(false)
+                }
+                return .boolean(try evaluate(rhs, context: item, position: position, size: size).asBoolean)
             }
             if op == "or" {
-                return .boolean(
-                    evaluate(lhs, context: item, position: position, size: size).asBoolean
-                        || evaluate(rhs, context: item, position: position, size: size).asBoolean
-                )
+                if try evaluate(lhs, context: item, position: position, size: size).asBoolean {
+                    return .boolean(true)
+                }
+                return .boolean(try evaluate(rhs, context: item, position: position, size: size).asBoolean)
             }
-            let l = evaluate(lhs, context: item, position: position, size: size)
-            let r = evaluate(rhs, context: item, position: position, size: size)
+            let l = try evaluate(lhs, context: item, position: position, size: size)
+            let r = try evaluate(rhs, context: item, position: position, size: size)
             switch op {
             case "=": return .boolean(compareEqual(l, r, equal: true))
             case "!=": return .boolean(compareEqual(l, r, equal: false))
@@ -556,36 +697,70 @@ private struct XPathEvaluatorEngine {
             default: return .boolean(false)
             }
         case .call(let name, let args):
-            return evaluateFunction(name, args: args, context: item, position: position, size: size)
+            return try evaluateFunction(name, args: args, context: item, position: position, size: size)
         case .path(let absolute, let steps):
-            var current: [XPathItem] = absolute ? [.node(rootNode(of: item))] : [item]
-            for step in steps {
-                var next: [XPathItem] = []
-                for entry in current {
-                    var candidates = selectAxis(step.axis, from: entry).filter {
-                        matches($0, test: step.test, axis: step.axis)
-                    }
-                    for predicate in step.predicates {
-                        let count = candidates.count
-                        candidates = candidates.enumerated().compactMap { offset, candidate in
-                            let val = evaluate(
-                                predicate,
-                                context: candidate,
-                                position: offset + 1,
-                                size: count
-                            )
-                            if case .number(let num) = val {
-                                return num == Double(offset + 1) ? candidate : nil
-                            }
-                            return val.asBoolean ? candidate : nil
-                        }
-                    }
-                    next.append(contentsOf: candidates)
-                }
-                current = deduplicated(next)
+            let initial: [XPathItem] = absolute ? [.node(rootNode(of: item))] : [item]
+            return .nodes(try evaluateSteps(steps, startingFrom: initial))
+        case .filter(let base, let predicates, let steps):
+            guard case .nodes(let list) = try evaluate(base, context: item, position: position, size: size)
+            else {
+                throw JSHostException("TypeError", "XPath filter expression requires a node-set")
+            }
+            // Per XPath 1.0 §3.3, predicates on a FilterExpr evaluate in document order.
+            var current = documentOrdered(list)
+            for predicate in predicates {
+                current = try applyPredicate(predicate, to: current)
+            }
+            if !steps.isEmpty {
+                current = try evaluateSteps(steps, startingFrom: current)
             }
             return .nodes(current)
         }
+    }
+
+    private func evaluateSteps(_ steps: [XPathParser.Step], startingFrom initial: [XPathItem]) throws
+        -> [XPathItem]
+    {
+        var current = initial
+        for step in steps {
+            var next: [XPathItem] = []
+            for entry in current {
+                // selectAxis returns candidates in axis order: reverse document (proximity) order
+                // for reverse axes and document order for forward axes.
+                var candidates = selectAxis(step.axis, from: entry).filter {
+                    matches($0, test: step.test, axis: step.axis)
+                }
+                for predicate in step.predicates {
+                    candidates = try applyPredicate(predicate, to: candidates)
+                }
+                next.append(contentsOf: candidates)
+            }
+            // XPath node-sets are unordered sets whose canonical / ordered sequence is document order.
+            current = documentOrdered(next)
+        }
+        return current
+    }
+
+    private func applyPredicate(_ predicate: XPathParser.Expr, to candidates: [XPathItem]) throws
+        -> [XPathItem]
+    {
+        let count = candidates.count
+        var kept: [XPathItem] = []
+        kept.reserveCapacity(count)
+        for (offset, candidate) in candidates.enumerated() {
+            let val = try evaluate(
+                predicate,
+                context: candidate,
+                position: offset + 1,
+                size: count
+            )
+            if case .number(let num) = val {
+                if num == Double(offset + 1) { kept.append(candidate) }
+            } else if val.asBoolean {
+                kept.append(candidate)
+            }
+        }
+        return kept
     }
 
     private func evaluateFunction(
@@ -594,43 +769,45 @@ private struct XPathEvaluatorEngine {
         context item: XPathItem,
         position: Int,
         size: Int
-    ) -> XPathValue {
-        func arg(_ i: Int) -> XPathValue? {
+    ) throws -> XPathValue {
+        func arg(_ i: Int) throws -> XPathValue? {
             guard i < args.count else { return nil }
-            return evaluate(args[i], context: item, position: position, size: size)
+            return try evaluate(args[i], context: item, position: position, size: size)
         }
         switch name {
-        case "not": return .boolean(!(arg(0)?.asBoolean ?? false))
+        case "not": return .boolean(!(try arg(0)?.asBoolean ?? false))
         case "true": return .boolean(true)
         case "false": return .boolean(false)
-        case "boolean": return .boolean(arg(0)?.asBoolean ?? false)
-        case "string": return .string(arg(0)?.asString ?? item.stringValue)
-        case "number": return .number(arg(0)?.asNumber ?? XPathValue.string(item.stringValue).asNumber)
+        case "boolean": return .boolean(try arg(0)?.asBoolean ?? false)
+        case "string": return .string(try arg(0)?.asString ?? item.stringValue)
+        case "number": return .number(try arg(0)?.asNumber ?? XPathValue.string(item.stringValue).asNumber)
         case "position": return .number(Double(position))
         case "last": return .number(Double(size))
         case "count":
-            if case .nodes(let list)? = arg(0) { return .number(Double(list.count)) }
+            if case .nodes(let list)? = try arg(0) { return .number(Double(list.count)) }
             return .number(0)
         case "contains":
-            return .boolean((arg(0)?.asString ?? "").contains(arg(1)?.asString ?? ""))
+            return .boolean((try arg(0)?.asString ?? "").contains(try arg(1)?.asString ?? ""))
         case "starts-with":
-            return .boolean((arg(0)?.asString ?? "").hasPrefix(arg(1)?.asString ?? ""))
+            return .boolean((try arg(0)?.asString ?? "").hasPrefix(try arg(1)?.asString ?? ""))
         case "string-length":
-            return .number(Double((arg(0)?.asString ?? item.stringValue).count))
+            return .number(Double((try arg(0)?.asString ?? item.stringValue).count))
         case "normalize-space":
-            let raw = arg(0)?.asString ?? item.stringValue
+            let raw = try arg(0)?.asString ?? item.stringValue
             let normalized = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             return .string(normalized)
         case "concat":
-            return .string(args.indices.map { arg($0)?.asString ?? "" }.joined())
+            var out = ""
+            for i in args.indices { out += try arg(i)?.asString ?? "" }
+            return .string(out)
         case "substring":
-            let scalars = Array((arg(0)?.asString ?? "").unicodeScalars)
-            guard let rawStart = arg(1)?.asNumber else { return .string("") }
+            let scalars = Array((try arg(0)?.asString ?? "").unicodeScalars)
+            guard let rawStart = try arg(1)?.asNumber else { return .string("") }
             let start = Self.xpathRound(rawStart)
             guard !start.isNaN else { return .string("") }
             let end: Double
             if args.count >= 3 {
-                guard let rawLength = arg(2)?.asNumber else { return .string("") }
+                guard let rawLength = try arg(2)?.asNumber else { return .string("") }
                 let length = Self.xpathRound(rawLength)
                 guard !length.isNaN else { return .string("") }
                 end = start + length
@@ -645,20 +822,20 @@ private struct XPathEvaluatorEngine {
             }
             return .string(String(out))
         case "substring-before":
-            let text = arg(0)?.asString ?? ""
-            let needle = arg(1)?.asString ?? ""
+            let text = try arg(0)?.asString ?? ""
+            let needle = try arg(1)?.asString ?? ""
             guard !needle.isEmpty, let range = text.range(of: needle) else { return .string("") }
             return .string(String(text[..<range.lowerBound]))
         case "substring-after":
-            let text = arg(0)?.asString ?? ""
-            let needle = arg(1)?.asString ?? ""
+            let text = try arg(0)?.asString ?? ""
+            let needle = try arg(1)?.asString ?? ""
             if needle.isEmpty { return .string(text) }
             guard let range = text.range(of: needle) else { return .string("") }
             return .string(String(text[range.upperBound...]))
         case "translate":
-            let text = arg(0)?.asString ?? ""
-            let from = Array((arg(1)?.asString ?? "").unicodeScalars)
-            let to = Array((arg(2)?.asString ?? "").unicodeScalars)
+            let text = try arg(0)?.asString ?? ""
+            let from = Array((try arg(1)?.asString ?? "").unicodeScalars)
+            let to = Array((try arg(2)?.asString ?? "").unicodeScalars)
             var mapping: [Unicode.Scalar: Unicode.Scalar?] = [:]
             for (index, scalar) in from.enumerated() where mapping[scalar] == nil {
                 mapping[scalar] = index < to.count ? to[index] : nil
@@ -673,32 +850,35 @@ private struct XPathEvaluatorEngine {
             }
             return .string(String(out))
         case "sum":
-            guard case .nodes(let list)? = arg(0) else { return .number(.nan) }
+            guard case .nodes(let list)? = try arg(0) else { return .number(.nan) }
             var total = 0.0
             for entry in list {
                 total += XPathValue.string(entry.stringValue).asNumber
             }
             return .number(total)
         case "floor":
-            guard let value = arg(0)?.asNumber else { return .number(.nan) }
+            guard let value = try arg(0)?.asNumber else { return .number(.nan) }
             if value.isNaN || value.isInfinite || value == 0 { return .number(value) }
             return .number(value.rounded(.down))
         case "ceiling":
-            guard let value = arg(0)?.asNumber else { return .number(.nan) }
+            guard let value = try arg(0)?.asNumber else { return .number(.nan) }
             if value.isNaN || value.isInfinite || value == 0 { return .number(value) }
             return .number(value.rounded(.up))
         case "round":
-            guard let value = arg(0)?.asNumber else { return .number(.nan) }
+            guard let value = try arg(0)?.asNumber else { return .number(.nan) }
             return .number(Self.xpathRound(value))
+        case "lang":
+            let target = (try arg(0)?.asString ?? "").lowercased()
+            return .boolean(matchesLanguage(target, on: item))
         case "id":
             var tokens = Set<String>()
-            if case .nodes(let list)? = arg(0) {
+            if case .nodes(let list)? = try arg(0) {
                 for entry in list {
                     for part in entry.stringValue.split(whereSeparator: \.isWhitespace) {
                         tokens.insert(String(part))
                     }
                 }
-            } else if let text = arg(0)?.asString {
+            } else if let text = try arg(0)?.asString {
                 for part in text.split(whereSeparator: \.isWhitespace) {
                     tokens.insert(String(part))
                 }
@@ -714,22 +894,77 @@ private struct XPathEvaluatorEngine {
             return .nodes(found)
         case "namespace-uri":
             let target: XPathItem? =
-                if case .nodes(let list)? = arg(0) { list.first } else if args.isEmpty { item } else { nil }
-            if case .node(let node) = target, node.isElement {
-                return .string(node.namespace.uri ?? "")
-            }
-            return .string("")
-        case "local-name", "name":
-            let target: XPathItem? =
-                if case .nodes(let list)? = arg(0) { list.first } else if args.isEmpty { item } else { nil }
+                if case .nodes(let list)? = try arg(0) { list.first } else if args.isEmpty { item } else {
+                    nil
+                }
             switch target {
-            case .attribute(_, let attrName, _): return .string(attrName)
+            case .node(let node) where node.isElement:
+                return .string(node.namespace.uri ?? "")
+            case .attribute(_, let attrName, _):
+                return .string(attrName.namespace ?? "")
+            default:
+                return .string("")
+            }
+        case "local-name":
+            let target: XPathItem? =
+                if case .nodes(let list)? = try arg(0) { list.first } else if args.isEmpty { item } else {
+                    nil
+                }
+            switch target {
+            case .attribute(_, let attrName, _): return .string(attrName.localName)
             case .node(let node) where node.isElement: return .string(node.tag)
+            case .node(let node): return .string(node.processingInstructionTarget ?? "")
+            default: return .string("")
+            }
+        case "name":
+            let target: XPathItem? =
+                if case .nodes(let list)? = try arg(0) { list.first } else if args.isEmpty { item } else {
+                    nil
+                }
+            switch target {
+            case .attribute(_, let attrName, _): return .string(attrName.qualified)
+            case .node(let node) where node.isElement: return .string(node.qualifiedName)
+            case .node(let node): return .string(node.processingInstructionTarget ?? "")
             default: return .string("")
             }
         default:
             return .string("")
         }
+    }
+
+    private func matchesLanguage(_ target: String, on item: XPathItem) -> Bool {
+        var current: Node? = item.ownerOrSelf
+        while let node = current {
+            if node.isElement, let declared = declaredLanguage(on: node) {
+                let normalized = declared.lowercased()
+                guard !target.isEmpty, !normalized.isEmpty else { return false }
+                return normalized == target || normalized.hasPrefix(target + "-")
+            }
+            current = node.parent
+        }
+        return false
+    }
+
+    private func declaredLanguage(on element: Node) -> String? {
+        // Prefer xml:lang (either XML-namespaced or literal HTML attribute) over HTML lang.
+        for entry in element.attributeList.entries {
+            if entry.name.namespace == QualifiedName.xml && entry.name.localName == "lang" {
+                return entry.value
+            }
+        }
+        for entry in element.attributeList.entries {
+            if entry.name.namespace == nil && entry.name.localName.lowercased() == "xml:lang" {
+                return entry.value
+            }
+        }
+        for entry in element.attributeList.entries {
+            if entry.name.namespace == nil
+                && (isHTML ? entry.name.localName.lowercased() == "lang" : entry.name.localName == "lang")
+            {
+                return entry.value
+            }
+        }
+        return nil
     }
 
     private static func xpathRound(_ value: Double) -> Double {
@@ -760,11 +995,7 @@ private struct XPathEvaluatorEngine {
     }
 
     private func rootNode(of item: XPathItem) -> Node {
-        var current: Node
-        switch item {
-        case .node(let n): current = n
-        case .attribute(let owner, _, _): current = owner
-        }
+        var current = item.ownerOrSelf
         while let parent = current.parent { current = parent }
         return current
     }
@@ -780,8 +1011,10 @@ private struct XPathEvaluatorEngine {
             }
         case .attribute:
             guard case .node(let node) = item, node.isElement else { return [] }
-            return node.attributeList.entries.map {
-                .attribute(owner: node, name: $0.name.qualified, value: $0.value)
+            return node.attributeList.entries.compactMap { entry in
+                // Per XPath 1.0 §5.3, namespace declarations are not attribute nodes.
+                guard entry.name.namespace != QualifiedName.xmlns else { return nil }
+                return .attribute(owner: node, name: entry.name, value: entry.value)
             }
         case .child:
             guard case .node(let node) = item else { return [] }
@@ -828,11 +1061,7 @@ private struct XPathEvaluatorEngine {
             return list
         case .preceding:
             var list: [XPathItem] = []
-            var cur: Node? =
-                switch item {
-                case .attribute(let owner, _, _): owner
-                case .node(let node): node
-                }
+            var cur: Node? = item.ownerOrSelf
             while let node = cur, let parent = node.parent,
                 let idx = parent.children.firstIndex(where: { $0 === node })
             {
@@ -860,43 +1089,125 @@ private struct XPathEvaluatorEngine {
         switch test {
         case .node: return true
         case .text:
-            if case .node(let n) = item { return n.tag == "#text" }
+            if case .node(let n) = item { return n.tag == "#text" || n.tag == "#cdata-section" }
             return false
         case .comment:
             if case .node(let n) = item { return n.tag == "#comment" }
             return false
+        case .processingInstruction(let expectedTarget):
+            guard case .node(let n) = item, let actualTarget = n.processingInstructionTarget else {
+                return false
+            }
+            return expectedTarget.map { actualTarget == $0 } ?? true
         case .any:
             switch item {
             case .attribute: return axis == .attribute
-            case .node(let n): return n.isElement
+            case .node(let n): return axis != .attribute && n.isElement
             }
-        case .name(let target):
+        case .wildcardNamespace(_, let uri):
             switch item {
             case .attribute(_, let name, _):
-                return isHTML ? name.lowercased() == target.lowercased() : name == target
+                return axis == .attribute && name.namespace == uri
             case .node(let n):
-                guard n.isElement else { return false }
-                return isHTML && n.namespace == .html
-                    ? n.tag.lowercased() == target.lowercased()
-                    : n.tag == target
+                return axis != .attribute && n.isElement && n.namespace.uri == uri
+            }
+        case .name(let prefix, let uri, let local):
+            switch item {
+            case .attribute(_, let name, _):
+                guard axis == .attribute else { return false }
+                if prefix != nil {
+                    return name.namespace == uri && name.localName == local
+                }
+                guard name.namespace == nil else { return false }
+                return isHTML ? name.localName.lowercased() == local.lowercased() : name.localName == local
+            case .node(let n):
+                guard axis != .attribute, n.isElement else { return false }
+                if prefix != nil {
+                    return n.namespace.uri == uri && n.tag == local
+                }
+                if isHTML {
+                    if n.namespace == .html {
+                        return n.tag.lowercased() == local.lowercased()
+                    }
+                    return n.namespace.uri == nil && n.tag == local
+                }
+                return n.namespace.uri == nil && n.tag == local
             }
         }
     }
 
-    private func deduplicated(_ items: [XPathItem]) -> [XPathItem] {
+    private func documentOrdered(_ items: [XPathItem]) -> [XPathItem] {
         var seenNodes = Set<ObjectIdentifier>()
-        var seenAttrs = Set<String>()
-        var result: [XPathItem] = []
+        var seenAttrs = Set<AttributeKey>()
+        var unique: [XPathItem] = []
+        unique.reserveCapacity(items.count)
         for item in items {
             switch item {
             case .node(let node):
-                if seenNodes.insert(ObjectIdentifier(node)).inserted { result.append(item) }
+                if seenNodes.insert(ObjectIdentifier(node)).inserted { unique.append(item) }
             case .attribute(let owner, let name, _):
-                let key = "\(ObjectIdentifier(owner)):\(name)"
-                if seenAttrs.insert(key).inserted { result.append(item) }
+                let key = AttributeKey(owner: ObjectIdentifier(owner), name: name)
+                if seenAttrs.insert(key).inserted { unique.append(item) }
             }
         }
-        return result
+        guard unique.count > 1 else { return unique }
+
+        var chains: [ObjectIdentifier: [Node]] = [:]
+        func chain(for node: Node) -> [Node] {
+            let id = ObjectIdentifier(node)
+            if let existing = chains[id] { return existing }
+            var reversed: [Node] = []
+            var cur: Node? = node
+            while let n = cur {
+                reversed.append(n)
+                cur = n.parent
+            }
+            let forward = Array(reversed.reversed())
+            chains[id] = forward
+            return forward
+        }
+
+        var childIndices: [ObjectIdentifier: Int] = [:]
+        func childIndex(of node: Node, in parent: Node) -> Int {
+            let id = ObjectIdentifier(node)
+            if let cached = childIndices[id] { return cached }
+            for (idx, child) in parent.children.enumerated() {
+                childIndices[ObjectIdentifier(child)] = idx
+            }
+            return childIndices[id] ?? 0
+        }
+
+        unique.sort { lhs, rhs in
+            let nodeA = lhs.ownerOrSelf
+            let nodeB = rhs.ownerOrSelf
+            if nodeA === nodeB {
+                switch (lhs, rhs) {
+                case (.node, .attribute): return true
+                case (.attribute, .node): return false
+                case (.attribute(let owner, let nameA, _), .attribute(_, let nameB, _)):
+                    let idxA = owner.attributeList.entries.firstIndex { $0.name == nameA } ?? 0
+                    let idxB = owner.attributeList.entries.firstIndex { $0.name == nameB } ?? 0
+                    return idxA < idxB
+                case (.node, .node): return false
+                }
+            }
+            let chainA = chain(for: nodeA)
+            let chainB = chain(for: nodeB)
+            let shared = min(chainA.count, chainB.count)
+            var i = 0
+            while i < shared && chainA[i] === chainB[i] { i += 1 }
+            if i == chainA.count { return true }
+            if i == chainB.count { return false }
+            if i == 0 { return ObjectIdentifier(chainA[0]) < ObjectIdentifier(chainB[0]) }
+            let lca = chainA[i - 1]
+            return childIndex(of: chainA[i], in: lca) < childIndex(of: chainB[i], in: lca)
+        }
+        return unique
+    }
+
+    private struct AttributeKey: Hashable {
+        let owner: ObjectIdentifier
+        let name: QualifiedName
     }
 }
 
@@ -938,6 +1249,75 @@ enum ScriptXPath {
         return UInt16(truncatingIfNeeded: try context.int32(value))
     }
 
+    private static func makeNamespaceLookup(
+        from resolverValue: JSValue?,
+        in context: JSContext
+    ) throws -> (String) throws -> String? {
+        guard let resolverValue else { return { _ in nil } }
+        switch resolverValue {
+        case .undefined, .null:
+            return { _ in nil }
+        case .object:
+            break
+        default:
+            throw JSError.type("XPathNSResolver must be an object or function")
+        }
+
+        let directCallback = try? context.callback(from: resolverValue)
+        return { prefix in
+            let result: JSValue
+            if let directCallback {
+                result = try context.invokeCallback(
+                    directCallback,
+                    this: .undefined,
+                    arguments: [.string(prefix)]
+                )
+            } else {
+                let methodValue = try context.property("lookupNamespaceURI", of: resolverValue)
+                let method = try context.callback(from: methodValue)
+                result = try context.invokeCallback(
+                    method,
+                    this: resolverValue,
+                    arguments: [.string(prefix)]
+                )
+            }
+            switch result {
+            case .null, .undefined: return nil
+            default:
+                let str = try context.string(result)
+                return str.isEmpty ? nil : str
+            }
+        }
+    }
+
+    private static func compileExpression(
+        _ source: String,
+        resolver: JSValue?,
+        in context: JSContext
+    ) throws -> XPathParser.Expr {
+        let parsed = try XPathParser.parse(source)
+        let lookup = try makeNamespaceLookup(from: resolver, in: context)
+        return try parsed.resolvingNamespaces(lookup)
+    }
+
+    private static func wrapItem(_ item: XPathItem, in bridge: ScriptBridge) throws -> JSValue {
+        switch item {
+        case .node(let node):
+            return bridge.wrap(node)
+        case .attribute(let owner, let name, _):
+            let wrappedOwner = bridge.wrap(owner)
+            let method = try bridge.context.callback(
+                from: bridge.context.property("getAttributeNodeNS", of: wrappedOwner)
+            )
+            let nsArg: JSValue = name.namespace.map(JSValue.string) ?? .null
+            return try bridge.context.invokeCallback(
+                method,
+                this: wrappedOwner,
+                arguments: [nsArg, .string(name.localName)]
+            )
+        }
+    }
+
     private static func runExpression(
         _ ast: XPathParser.Expr,
         contextNode: Node,
@@ -949,8 +1329,12 @@ enum ScriptXPath {
         let ownerDocument =
             contextNode.tag == "#document" ? contextNode : (contextNode.nodeDocument ?? document)
         let engine = XPathEvaluatorEngine(document: ownerDocument, isHTML: ownerDocument.isHTMLDocument)
-        let value = engine.evaluate(ast, context: .node(contextNode))
-        let result = try ScriptXPathResult(requestedType: requestedType, value: value)
+        let value = try engine.evaluate(ast, context: .node(contextNode))
+        let result = try ScriptXPathResult(
+            requestedType: requestedType,
+            value: value,
+            ownerDocument: ownerDocument
+        )
         let object = context.makeHostObject(prototype: resultPrototype)
         object.hostState = result
         return .object(object)
@@ -998,29 +1382,35 @@ enum ScriptXPath {
                 guard result.resultType == 8 || result.resultType == 9 else {
                     throw JSHostException("TypeError", "XPathResult is not a single node type")
                 }
-                guard let node = result.nodes.first, let bridge else { return .null }
-                return bridge.wrap(node)
+                guard let item = result.items.first, let bridge else { return .null }
+                return try wrapItem(item, in: bridge)
             }
             interface.getter("invalidIteratorState") { receiver in
-                _ = try requireResult(receiver)
-                return .boolean(false)
+                let result = try requireResult(receiver)
+                return .boolean(result.isInvalidIterator)
             }
             interface.getter("snapshotLength") { receiver in
                 let result = try requireResult(receiver)
                 guard result.resultType == 6 || result.resultType == 7 else {
                     throw JSHostException("TypeError", "XPathResult is not a snapshot type")
                 }
-                return .number(Double(result.nodes.count))
+                return .number(Double(result.items.count))
             }
             interface.method("iterateNext", length: 0) { [weak bridge] receiver, _ in
                 let result = try requireResult(receiver)
                 guard result.resultType == 4 || result.resultType == 5 else {
                     throw JSHostException("TypeError", "XPathResult is not an iterator type")
                 }
-                guard result.cursor < result.nodes.count, let bridge else { return .null }
-                let node = result.nodes[result.cursor]
+                if result.isInvalidIterator {
+                    throw JSHostException(
+                        "InvalidStateError",
+                        "The document has been mutated since the XPathResult was created"
+                    )
+                }
+                guard result.cursor < result.items.count, let bridge else { return .null }
+                let item = result.items[result.cursor]
                 result.cursor += 1
-                return bridge.wrap(node)
+                return try wrapItem(item, in: bridge)
             }
             interface.method("snapshotItem", length: 1) { [weak bridge] receiver, arguments in
                 guard let bridge else { return .null }
@@ -1029,8 +1419,8 @@ enum ScriptXPath {
                     throw JSHostException("TypeError", "XPathResult is not a snapshot type")
                 }
                 let index = Int(UInt32(bitPattern: try bridge.context.int32(arguments.first ?? .undefined)))
-                guard result.nodes.indices.contains(index) else { return .null }
-                return bridge.wrap(result.nodes[index])
+                guard result.items.indices.contains(index) else { return .null }
+                return try wrapItem(result.items[index], in: bridge)
             }
         }
 
@@ -1054,8 +1444,8 @@ enum ScriptXPath {
             }
         }
 
-        func makeExpression(_ source: String, in context: JSContext) throws -> JSValue {
-            let ast = try XPathParser.parse(source)
+        func makeExpression(_ source: String, resolver: JSValue?, in context: JSContext) throws -> JSValue {
+            let ast = try compileExpression(source, resolver: resolver, in: context)
             let object = context.makeHostObject(prototype: expressionPrototype)
             object.hostState = CompiledExpression(ast)
             return .object(object)
@@ -1078,7 +1468,11 @@ enum ScriptXPath {
             guard let first = arguments.first else {
                 throw JSError.type("XPathEvaluator.createExpression requires an expression")
             }
-            return try makeExpression(try bridge.context.string(first), in: bridge.context)
+            return try makeExpression(
+                try bridge.context.string(first),
+                resolver: arguments.dropFirst().first,
+                in: bridge.context
+            )
         }
         evaluatorInterface.method("createNSResolver", length: 1) { [weak bridge] receiver, arguments in
             guard let bridge else { return .undefined }
@@ -1093,8 +1487,9 @@ enum ScriptXPath {
             }
             let expression = try bridge.context.string(arguments[0])
             let contextNode = try bridge.wrappedNode(from: arguments[1])
+            let resolver = arguments.dropFirst(2).first
             let requestedType = try parseRequestedType(arguments.dropFirst(3).first, in: bridge.context)
-            let ast = try XPathParser.parse(expression)
+            let ast = try compileExpression(expression, resolver: resolver, in: bridge.context)
             return try runExpression(
                 ast,
                 contextNode: contextNode,
@@ -1112,7 +1507,11 @@ enum ScriptXPath {
             guard let first = arguments.first else {
                 throw JSError.type("Document.createExpression requires an expression")
             }
-            return try makeExpression(try bridge.context.string(first), in: bridge.context)
+            return try makeExpression(
+                try bridge.context.string(first),
+                resolver: arguments.dropFirst().first,
+                in: bridge.context
+            )
         }
         documentInterface.method("createNSResolver", length: 1) { [weak bridge] receiver, arguments in
             guard let bridge else { return .undefined }
@@ -1131,8 +1530,9 @@ enum ScriptXPath {
             }
             let expression = try bridge.context.string(arguments[0])
             let contextNode = try bridge.wrappedNode(from: arguments[1])
+            let resolver = arguments.dropFirst(2).first
             let requestedType = try parseRequestedType(arguments.dropFirst(3).first, in: bridge.context)
-            let ast = try XPathParser.parse(expression)
+            let ast = try compileExpression(expression, resolver: resolver, in: bridge.context)
             return try runExpression(
                 ast,
                 contextNode: contextNode,

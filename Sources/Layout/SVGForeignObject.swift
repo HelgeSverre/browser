@@ -192,11 +192,7 @@ private enum SVGDisplayListPlayer {
             case .tile(let image, let rect, let pattern, let sampling):
                 guard !rect.isEmpty, pattern.isValid else { continue }
                 hasImages = true
-                context.saveGState()
-                context.clip(to: rect)
-                let tileRect = CGRect(origin: rect.origin, size: pattern.size)
-                drawImage(image, in: tileRect, sampling: sampling, tiled: true, in: context)
-                context.restoreGState()
+                drawTile(image, in: rect, pattern: pattern, sampling: sampling, in: context)
 
             case .gradient(let gradient, let rect):
                 guard !rect.isEmpty else { continue }
@@ -224,45 +220,8 @@ private enum SVGDisplayListPlayer {
                     clipDepth -= 1
                 }
 
-            case .group(_, let effects, let children):
-                guard effects.opacity > 0 else { continue }
-                context.saveGState()
-                if let affine = effects.transform.affine {
-                    guard abs(affine.a * affine.d - affine.b * affine.c) > 1e-12 else {
-                        context.restoreGState()
-                        continue
-                    }
-                    if !affine.isIdentity { context.concatenate(affine) }
-                }
-                let blend = SVGRenderer.cgBlendMode(from: effects.blendMode.name)
-                let needsLayer = effects.opacity < 1 || blend != .normal
-                let needsOffscreen =
-                    !effects.filters.isEmpty || effects.mask != nil || effects.backdrop != nil
-                    || (effects.readsBackdrop && needsLayer)
-                if needsOffscreen {
-                    drawEffectGroup(
-                        children,
-                        effects: effects,
-                        blend: blend,
-                        in: context,
-                        hasImages: &hasImages
-                    )
-                } else {
-                    if let clipShape = effects.clipShape {
-                        context.addPath(clipShape.path)
-                        context.clip(using: clipShape.evenOdd ? .evenOdd : .winding)
-                    }
-                    if needsLayer {
-                        context.setBlendMode(blend)
-                        context.setAlpha(CGFloat(effects.opacity))
-                        context.beginTransparencyLayer(auxiliaryInfo: nil)
-                    }
-                    draw(children, in: context, hasImages: &hasImages)
-                    if needsLayer {
-                        context.endTransparencyLayer()
-                    }
-                }
-                context.restoreGState()
+            case .group(let bounds, let effects, let children):
+                drawGroup(children, bounds: bounds, effects: effects, in: context, hasImages: &hasImages)
             }
         }
         while clipDepth > 0 {
@@ -331,6 +290,348 @@ private enum SVGDisplayListPlayer {
         }
     }
 
+    private static func drawGroup(
+        _ children: [DrawCommand],
+        bounds: CGRect,
+        effects: GroupEffects,
+        in context: CGContext,
+        hasImages: inout Bool
+    ) {
+        guard effects.opacity > 0 else { return }
+        if effects.preserves3D {
+            let planes = Plane3D.depthSorted(Plane3D.collect(from: children, effects: effects))
+            for plane in planes {
+                var planeEffects = plane.effects
+                planeEffects.transform = plane.transform
+                drawGroup(
+                    plane.commands,
+                    bounds: plane.bounds,
+                    effects: planeEffects,
+                    in: context,
+                    hasImages: &hasImages
+                )
+            }
+            return
+        }
+        guard !effects.transform.isSingular else { return }
+        if effects.hidesBackface, effects.transform.facesBackward { return }
+
+        let blend = SVGRenderer.cgBlendMode(from: effects.blendMode.name)
+        guard let affine = effects.transform.affine else {
+            drawProjectiveGroup(
+                children,
+                groupBounds: bounds,
+                effects: effects,
+                blend: blend,
+                in: context,
+                hasImages: &hasImages
+            )
+            return
+        }
+        guard abs(affine.a * affine.d - affine.b * affine.c) > 1e-12 else { return }
+
+        context.saveGState()
+        defer { context.restoreGState() }
+        if !affine.isIdentity { context.concatenate(affine) }
+        let needsLayer = effects.opacity < 1 || blend != .normal
+        let needsOffscreen =
+            !effects.filters.isEmpty || effects.mask != nil || effects.backdrop != nil
+            || (effects.readsBackdrop && needsLayer)
+        if needsOffscreen {
+            drawEffectGroup(
+                children,
+                effects: effects,
+                blend: blend,
+                in: context,
+                hasImages: &hasImages
+            )
+        } else {
+            if let clipShape = effects.clipShape {
+                context.addPath(clipShape.path)
+                context.clip(using: clipShape.evenOdd ? .evenOdd : .winding)
+            }
+            if needsLayer {
+                context.setBlendMode(blend)
+                context.setAlpha(CGFloat(effects.opacity))
+                context.beginTransparencyLayer(auxiliaryInfo: nil)
+            }
+            draw(children, in: context, hasImages: &hasImages)
+            if needsLayer {
+                context.endTransparencyLayer()
+            }
+        }
+    }
+
+    private static func drawProjectiveGroup(
+        _ children: [DrawCommand],
+        groupBounds: CGRect,
+        effects: GroupEffects,
+        blend: CGBlendMode,
+        in context: CGContext,
+        hasImages: inout Bool
+    ) {
+        let clipRect = context.boundingBoxOfClipPath
+        var localBounds = DrawCommand.paintBounds(of: children) ?? effects.localBounds
+        if let backdropArea = effects.backdrop?.area, isFiniteRect(backdropArea) {
+            localBounds = localBounds.map { $0.union(backdropArea) } ?? backdropArea
+        }
+        guard var localRect = localBounds, isFiniteRect(localRect) else { return }
+        localRect = effects.filterOutputBounds(for: localRect)
+        if !effects.hasSpatialFilters {
+            if let mask = effects.mask {
+                localRect = localRect.intersection(mask.bounds).intersection(mask.clip)
+                guard isFiniteRect(localRect) else { return }
+            }
+            if let clipShape = effects.clipShape {
+                localRect = localRect.intersection(clipShape.path.boundingBoxOfPath)
+                guard isFiniteRect(localRect) else { return }
+            }
+        }
+        // Pad by 1 CSS pixel so bilinear edge antialiasing has transparent border samples.
+        let paddedLocal = localRect.insetBy(dx: -1, dy: -1)
+
+        var targetRect: CGRect
+        if let projected = effects.transform.projectedBounds(of: paddedLocal), isFiniteRect(projected) {
+            targetRect = projected
+        } else if isFiniteRect(groupBounds) {
+            targetRect = groupBounds
+        } else if isFiniteRect(clipRect) {
+            targetRect = clipRect
+        } else {
+            return
+        }
+        if isFiniteRect(clipRect) {
+            targetRect = targetRect.intersection(clipRect)
+        }
+        guard isFiniteRect(targetRect) else { return }
+
+        let targetScale = effectivePixelScale(in: context)
+        let centerScale = effects.transform.scale(at: CGPoint(x: localRect.midX, y: localRect.midY))
+        let sourceScale = min(
+            8,
+            max(targetScale, targetScale * min(4, max(1, centerScale.isFinite ? centerScale : 1)))
+        )
+
+        guard let targetGrid = rasterGrid(for: targetRect, preferredScale: targetScale),
+            let sourceGrid = rasterGrid(for: paddedLocal, preferredScale: sourceScale),
+            let space = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return }
+
+        let srcW = sourceGrid.width
+        let srcH = sourceGrid.height
+        let srcCount = srcW * srcH
+        var sourceBytes = [SIMD4<UInt8>](repeating: .zero, count: srcCount)
+        let renderedSource = sourceBytes.withUnsafeMutableBytes { raw -> Bool in
+            guard
+                let offscreen = CGContext(
+                    data: raw.baseAddress,
+                    width: srcW,
+                    height: srcH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: srcW * 4,
+                    space: space,
+                    bitmapInfo: rgbaBitmapInfo.rawValue
+                )
+            else { return false }
+            offscreen.translateBy(x: 0, y: CGFloat(srcH))
+            offscreen.scaleBy(x: 1, y: -1)
+            offscreen.translateBy(x: -sourceGrid.pixelBounds.minX, y: -sourceGrid.pixelBounds.minY)
+            offscreen.scaleBy(x: sourceGrid.scale, y: sourceGrid.scale)
+            if !effects.filters.isEmpty || effects.mask != nil {
+                var localEffects = GroupEffects(opacity: 1, filters: effects.filters)
+                localEffects.mask = effects.mask
+                localEffects.clipShape = effects.clipShape
+                localEffects.localBounds = effects.localBounds
+                drawEffectGroup(
+                    children,
+                    effects: localEffects,
+                    blend: .normal,
+                    in: offscreen,
+                    hasImages: &hasImages
+                )
+            } else {
+                if let clipShape = effects.clipShape {
+                    offscreen.addPath(clipShape.path)
+                    offscreen.clip(using: clipShape.evenOdd ? .evenOdd : .winding)
+                }
+                draw(children, in: offscreen, hasImages: &hasImages)
+            }
+            offscreen.flush()
+            return true
+        }
+        guard renderedSource else { return }
+
+        let h = effects.transform.homography
+        guard abs(h.determinant) > 1e-12 else { return }
+        let toCSS = simd_double3x3(diagonal: SIMD3(1 / targetGrid.scale, 1 / targetGrid.scale, 1))
+        var toSource = simd_double3x3(diagonal: SIMD3(sourceGrid.scale, sourceGrid.scale, 1))
+        toSource[2] = SIMD3(-sourceGrid.pixelBounds.minX - 0.5, -sourceGrid.pixelBounds.minY - 0.5, 1)
+        let inverse = toSource * h.inverse * toCSS
+        let stepX = inverse[0]
+        let stepY = inverse[1]
+        let start = inverse * SIMD3(targetGrid.pixelBounds.minX + 0.5, targetGrid.pixelBounds.minY + 0.5, 1)
+
+        let dstW = targetGrid.width
+        let dstH = targetGrid.height
+        let maxX = Double(srcW)
+        let maxY = Double(srcH)
+        var targetData = Data(count: dstW * dstH * 4)
+        targetData.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+            let out = raw.bindMemory(to: SIMD4<UInt8>.self)
+            var rowStart = start
+            for row in 0..<dstH {
+                var mapped = rowStart
+                let rowOffset = row * dstW
+                for column in 0..<dstW {
+                    if mapped.z > 1e-12 {
+                        let invZ = 1 / mapped.z
+                        let u = mapped.x * invZ
+                        let v = mapped.y * invZ
+                        if u > -1 && v > -1 && u < maxX && v < maxY {
+                            let x0 = Int(floor(u))
+                            let y0 = Int(floor(v))
+                            let fx = Float(u - Double(x0))
+                            let fy = Float(v - Double(y0))
+                            let x1 = x0 + 1
+                            let y1 = y0 + 1
+                            let tl =
+                                (x0 >= 0 && y0 >= 0 && x0 < srcW && y0 < srcH)
+                                ? SIMD4<Float>(sourceBytes[y0 * srcW + x0]) : .zero
+                            let tr =
+                                (x1 >= 0 && y0 >= 0 && x1 < srcW && y0 < srcH)
+                                ? SIMD4<Float>(sourceBytes[y0 * srcW + x1]) : .zero
+                            let bl =
+                                (x0 >= 0 && y1 >= 0 && x0 < srcW && y1 < srcH)
+                                ? SIMD4<Float>(sourceBytes[y1 * srcW + x0]) : .zero
+                            let br =
+                                (x1 >= 0 && y1 >= 0 && x1 < srcW && y1 < srcH)
+                                ? SIMD4<Float>(sourceBytes[y1 * srcW + x1]) : .zero
+                            let top = tl + (tr - tl) * fx
+                            let bottom = bl + (br - bl) * fx
+                            let color = top + (bottom - top) * fy
+                            if color.w > 0 {
+                                out[rowOffset + column] = SIMD4<UInt8>(
+                                    simd_clamp(color, .zero, SIMD4(repeating: 255))
+                                        .rounded(.toNearestOrAwayFromZero)
+                                )
+                            }
+                        }
+                    }
+                    mapped += stepX
+                }
+                rowStart += stepY
+            }
+        }
+        guard let warped = makeImage(bytes: targetData, width: dstW, height: dstH) else { return }
+        context.saveGState()
+        context.setBlendMode(blend)
+        context.setAlpha(CGFloat(effects.opacity))
+        drawImage(warped, in: targetGrid.cssBounds, sampling: .auto, tiled: false, in: context)
+        context.restoreGState()
+    }
+
+    private static func drawTile(
+        _ image: CGImage,
+        in rect: CGRect,
+        pattern: TilePattern,
+        sampling: BitmapSampling,
+        in context: CGContext
+    ) {
+        guard !rect.isEmpty, pattern.isValid, image.width > 0, image.height > 0 else { return }
+        var area = rect
+        let clipRect = context.boundingBoxOfClipPath
+        if isFiniteRect(clipRect) {
+            area = area.intersection(clipRect)
+        }
+        guard let grid = rasterGrid(for: area, preferredScale: effectivePixelScale(in: context)),
+            let space = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return }
+
+        let srcW = image.width
+        let srcH = image.height
+        let srcCount = srcW * srcH
+        guard srcCount > 0, srcW <= maximumRasterDimension, srcH <= maximumRasterDimension else { return }
+        var srcBytes = [SIMD4<UInt8>](repeating: .zero, count: srcCount)
+        let decoded = srcBytes.withUnsafeMutableBytes { raw -> Bool in
+            guard
+                let srcCtx = CGContext(
+                    data: raw.baseAddress,
+                    width: srcW,
+                    height: srcH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: srcW * 4,
+                    space: space,
+                    bitmapInfo: rgbaBitmapInfo.rawValue
+                )
+            else { return false }
+            srcCtx.interpolationQuality = .none
+            srcCtx.draw(image, in: CGRect(x: 0, y: 0, width: srcW, height: srcH))
+            srcCtx.flush()
+            return true
+        }
+        guard decoded else { return }
+
+        let useNearest: Bool
+        switch sampling {
+        case .pixelated, .crispEdges: useNearest = true
+        case .auto, .cropped, .linear, .video: useNearest = false
+        }
+        let s = grid.scale
+        let dstW = grid.width
+        let dstH = grid.height
+        var rgba = Data(count: dstW * dstH * 4)
+        rgba.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+            let out = raw.bindMemory(to: SIMD4<UInt8>.self)
+            for py in 0..<dstH {
+                let row = py * dstW
+                let y = (grid.pixelBounds.minY + Double(py) + 0.5) / s
+                let dy = y - rect.minY
+                let ly = dy - floor(dy / pattern.step.height) * pattern.step.height
+                if ly >= pattern.size.height { continue }
+                let v = ly / pattern.size.height
+                for px in 0..<dstW {
+                    let x = (grid.pixelBounds.minX + Double(px) + 0.5) / s
+                    let dx = x - rect.minX
+                    let lx = dx - floor(dx / pattern.step.width) * pattern.step.width
+                    if lx >= pattern.size.width { continue }
+                    let u = lx / pattern.size.width
+                    if useNearest {
+                        let ix = min(srcW - 1, max(0, Int(floor(u * Double(srcW)))))
+                        let iy = min(srcH - 1, max(0, Int(floor(v * Double(srcH)))))
+                        out[row + px] = srcBytes[iy * srcW + ix]
+                    } else {
+                        let fx = u * Double(srcW) - 0.5
+                        let fy = v * Double(srcH) - 0.5
+                        let x0 = Int(floor(fx))
+                        let y0 = Int(floor(fy))
+                        let tx = Float(fx - Double(x0))
+                        let ty = Float(fy - Double(y0))
+                        let cx0 = min(max(x0, 0), srcW - 1)
+                        let cx1 = min(max(x0 + 1, 0), srcW - 1)
+                        let cy0 = min(max(y0, 0), srcH - 1)
+                        let cy1 = min(max(y0 + 1, 0), srcH - 1)
+                        let c00 = SIMD4<Float>(srcBytes[cy0 * srcW + cx0])
+                        let c10 = SIMD4<Float>(srcBytes[cy0 * srcW + cx1])
+                        let c01 = SIMD4<Float>(srcBytes[cy1 * srcW + cx0])
+                        let c11 = SIMD4<Float>(srcBytes[cy1 * srcW + cx1])
+                        let top = c00 + (c10 - c00) * tx
+                        let bottom = c01 + (c11 - c01) * tx
+                        let color = top + (bottom - top) * ty
+                        out[row + px] = SIMD4<UInt8>(
+                            simd_clamp(color, .zero, SIMD4(repeating: 255))
+                                .rounded(.toNearestOrAwayFromZero)
+                        )
+                    }
+                }
+            }
+        }
+        guard let tiledImage = makeImage(bytes: rgba, width: dstW, height: dstH) else { return }
+        context.saveGState()
+        context.clip(to: rect)
+        drawImage(tiledImage, in: grid.cssBounds, sampling: .auto, tiled: false, in: context)
+        context.restoreGState()
+    }
+
     private static func drawImage(
         _ image: CGImage,
         in rect: CGRect,
@@ -356,8 +657,10 @@ private enum SVGDisplayListPlayer {
             let lastStop = gradient.stops.last,
             let space = CGColorSpace(name: CGColorSpace.sRGB)
         else { return }
-        if gradient.conicStartAngle != nil {
-            drawConicGradient(gradient, in: rect, in: context)
+        if gradient.conicStartAngle != nil || gradient.repeating || gradient.pattern != nil
+            || gradient.aspectRatio != 1
+        {
+            drawRasterizedGradient(gradient, in: rect, in: context)
             return
         }
         let first = firstStop.offset
@@ -396,27 +699,14 @@ private enum SVGDisplayListPlayer {
         } else {
             let startRadius = max(0, first)
             let endRadius = span > 0 ? max(startRadius, last) : startRadius + 1e-3
-            if gradient.aspectRatio != 1 {
-                context.translateBy(x: origin.x, y: origin.y)
-                context.scaleBy(x: gradient.aspectRatio, y: 1)
-                context.drawRadialGradient(
-                    cgGradient,
-                    startCenter: .zero,
-                    startRadius: startRadius,
-                    endCenter: .zero,
-                    endRadius: endRadius,
-                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-                )
-            } else {
-                context.drawRadialGradient(
-                    cgGradient,
-                    startCenter: origin,
-                    startRadius: startRadius,
-                    endCenter: origin,
-                    endRadius: endRadius,
-                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-                )
-            }
+            context.drawRadialGradient(
+                cgGradient,
+                startCenter: origin,
+                startRadius: startRadius,
+                endCenter: origin,
+                endRadius: endRadius,
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
         }
         context.restoreGState()
     }
@@ -638,9 +928,12 @@ private enum SVGDisplayListPlayer {
         drawImage(image, in: grid.cssBounds, sampling: .auto, tiled: false, in: context)
     }
 
-    private static func drawConicGradient(_ gradient: Gradient, in rect: CGRect, in context: CGContext) {
-        guard let startAngle = gradient.conicStartAngle,
-            gradient.stops.count >= 2,
+    private static func drawRasterizedGradient(
+        _ gradient: Gradient,
+        in rect: CGRect,
+        in context: CGContext
+    ) {
+        guard gradient.stops.count >= 2,
             let firstOffset = gradient.stops.first?.offset,
             let lastOffset = gradient.stops.last?.offset
         else { return }
@@ -657,6 +950,9 @@ private enum SVGDisplayListPlayer {
         let period = lastOffset - firstOffset
         let stops = gradient.stops
         let pattern = gradient.pattern
+        let axis = gradient.direction
+        let startAngle = gradient.conicStartAngle
+        let aspectRatio = gradient.aspectRatio
 
         var rgba = Data(count: grid.width * grid.height * 4)
         rgba.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
@@ -678,12 +974,19 @@ private enum SVGDisplayListPlayer {
                         if lx >= pattern.size.width { continue }
                     }
                     let vx = lx - gradient.origin.x
-                    var distance = 0.0
-                    if vx != 0 || vy != 0 {
-                        // CSS Images 4: 0 turns is north (12 o'clock), increasing clockwise.
-                        var turns = atan2(vx, -vy) * (0.5 / .pi) - startAngle
-                        turns -= floor(turns)
-                        distance = turns >= 1 ? 0 : turns
+                    var distance: Double
+                    if let startAngle {
+                        distance = 0
+                        if vx != 0 || vy != 0 {
+                            // CSS Images 4: 0 turns is north (12 o'clock), increasing clockwise.
+                            var turns = atan2(vx, -vy) * (0.5 / .pi) - startAngle
+                            turns -= floor(turns)
+                            distance = turns >= 1 ? 0 : turns
+                        }
+                    } else if let axis {
+                        distance = vx * axis.x + vy * axis.y
+                    } else {
+                        distance = hypot(vx, vy * aspectRatio)
                     }
                     if gradient.repeating, period > 0 {
                         distance -= floor((distance - firstOffset) / period) * period
@@ -708,7 +1011,10 @@ private enum SVGDisplayListPlayer {
             }
         }
         guard let image = makeImage(bytes: rgba, width: grid.width, height: grid.height) else { return }
+        context.saveGState()
+        context.clip(to: rect)
         drawImage(image, in: grid.cssBounds, sampling: .auto, tiled: false, in: context)
+        context.restoreGState()
     }
 
     private static func drawEffectGroup(

@@ -168,10 +168,12 @@ final class ScriptBridge {
         didSet {
             if documentHidden && !oldValue {
                 wakeLock?.documentDidBecomeHidden()
+                viewTransitions.documentDidBecomeHidden()
             }
         }
     }
     var wakeLock: ScriptWakeLock?
+    let viewTransitions = ScriptViewTransitions()
     let documentReferrer: String
     var titleChanged = false
     /// HTML §7.4.6.1, a document's "page showing".
@@ -512,6 +514,7 @@ final class ScriptBridge {
         )
         history.install(in: self)
         navigation.install(in: self)
+        viewTransitions.install(in: self)
         _ = styleDeclarationPrototype
         _ = ruleInterfaces
         _ = sheetPrototype
@@ -1049,6 +1052,7 @@ final class ScriptBridge {
         resizeObservers.close()
         wakeLock?.close()
         wakeLock = nil
+        viewTransitions.close()
         automation.releaseAll()
     }
 
