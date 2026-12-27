@@ -1,5 +1,78 @@
 import Foundation
 
+/// A fixed-cap, non-ARC LIFO pool backed by raw `Unmanaged` storage so push/pop avoid Swift Array
+/// copy-on-write checks, bridging checks, and per-element retain/release traffic.
+struct RawObjectPool<Value: AnyObject>: ~Copyable {
+    private var entries: UnsafeMutablePointer<Unmanaged<Value>>?
+    private var capacity = 0
+    private(set) var count = 0
+    private let maxCount: Int
+
+    init(maxCount: Int) {
+        self.maxCount = maxCount
+    }
+
+    deinit {
+        guard let entries else { return }
+        for index in 0..<count {
+            (entries + index).pointee.release()
+        }
+        entries.deallocate()
+    }
+
+    @inline(__always)
+    var isFull: Bool { count >= maxCount }
+
+    @inline(__always)
+    mutating func pop() -> Value? {
+        popUnmanaged()?.takeRetainedValue()
+    }
+
+    @inline(__always)
+    mutating func popUnmanaged() -> Unmanaged<Value>? {
+        guard count > 0 else { return nil }
+        count &-= 1
+        return (entries.unsafelyUnwrapped + count).pointee
+    }
+
+    @inline(__always)
+    mutating func push(_ value: consuming Value) {
+        pushUnmanaged(.passRetained(value))
+    }
+
+    @inline(__always)
+    mutating func pushUnmanaged(_ value: Unmanaged<Value>) {
+        guard count < maxCount else { return value.release() }
+        if count == capacity { grow() }
+        (entries.unsafelyUnwrapped + count).initialize(to: value)
+        count &+= 1
+    }
+
+    @inline(never)
+    private mutating func grow() {
+        let newCapacity = min(maxCount, max(64, capacity * 2))
+        let buffer = UnsafeMutablePointer<Unmanaged<Value>>.allocate(capacity: newCapacity)
+        if let entries {
+            buffer.moveInitialize(from: entries, count: count)
+            entries.deallocate()
+        }
+        entries = buffer
+        capacity = newCapacity
+    }
+
+    mutating func clear() {
+        guard let taken = entries else { return }
+        let takenCount = count
+        entries = nil
+        capacity = 0
+        count = 0
+        for index in 0..<takenCount {
+            (taken + index).pointee.release()
+        }
+        taken.deallocate()
+    }
+}
+
 /// Releases a graph of script objects without one native stack frame per link.
 ///
 /// Swift destroys a stored property by releasing its contents, so dropping the head of a chain
@@ -17,8 +90,9 @@ final class JSThreadHeap {
     private var targets: [JSFunction.Target] = []
     private var extras: [JSObjectExtra] = []
     private var builtins: [JSObject.BuiltinSlots] = []
-    private var scopePool: [JSScope] = []
+    private var scopePool = RawObjectPool<JSScope>(maxCount: 4096)
     private var isDraining = false
+    private var hasDiscarded = false
 
     /// The entries that the queues keep room for between two uses.
     private static let keptCapacity = 256
@@ -59,7 +133,7 @@ final class JSThreadHeap {
 
     /// The same heap without a reference count, for access to its free slots.
     @inline(__always)
-    private static var unretained: Unmanaged<JSThreadHeap> {
+    static var unretained: Unmanaged<JSThreadHeap> {
         if let key, let raw = pthread_getspecific(key) { return .fromOpaque(raw) }
         return .passUnretained(current)
     }
@@ -110,19 +184,44 @@ final class JSThreadHeap {
     /// A recycled, empty `JSScope`, or nil if the pool is empty.
     @inline(__always)
     static func takeScope() -> JSScope? {
-        unretained._withUnsafeGuaranteedRef { $0.scopePool.popLast() }
+        unretained._withUnsafeGuaranteedRef { $0.scopePool.pop() }
+    }
+
+    @inline(__always)
+    static func takeScopeUnmanaged() -> Unmanaged<JSScope>? {
+        unretained._withUnsafeGuaranteedRef { $0.scopePool.popUnmanaged() }
     }
 
     /// Resets and keeps a uniquely referenced `JSScope` for reuse instead of freeing it.
-    static func keepScope(_ scope: JSScope) {
-        let heap = current
-        guard heap.scopePool.count < 1024 else { return }
-        let parent = scope.takeParent()
-        scope.takeReferences(heap)
-        scope.reset(keepingNames: false)
-        if heap.scopePool.count < 1024 { heap.scopePool.append(scope) }
-        if let parent { heap.discard(parent) }
-        heap.drain()
+    @inline(__always)
+    static func keepScope(_ scope: consuming JSScope) {
+        keepScopeUnmanaged(.passRetained(scope))
+    }
+
+    /// Zero-ARC version taking ownership of `scope` directly.
+    @inline(__always)
+    static func keepScopeUnmanaged(_ scope: Unmanaged<JSScope>) {
+        let heap = unretained.takeUnretainedValue()
+        guard !heap.scopePool.isFull else { return scope.release() }
+        let parent = scope._withUnsafeGuaranteedRef { $0.resetForPool(heap) }
+        let parentWasOnly: Bool
+        if let parent {
+            if parent.isOnlyReference {
+                heap.discard(parent)
+                parentWasOnly = true
+            } else {
+                parent.release()
+                parentWasOnly = false
+            }
+        } else {
+            parentWasOnly = false
+        }
+        if !heap.scopePool.isFull {
+            heap.scopePool.pushUnmanaged(scope)
+        } else {
+            scope.release()
+        }
+        if parentWasOnly || heap.hasDiscarded { heap.drainIfNeeded() }
     }
 
     @inline(__always)
@@ -149,22 +248,46 @@ final class JSThreadHeap {
 
     /// Releases an object now or in `drain`. The caller gives up its reference.
     func discard(_ object: Unmanaged<JSObject>) {
-        if object.isOnlyReference { objects.append(object) } else { object.release() }
+        if object.isOnlyReference {
+            objects.append(object)
+            hasDiscarded = true
+        } else {
+            object.release()
+        }
     }
 
     func discard(_ symbol: Unmanaged<JSSymbol>) {
-        if symbol.isOnlyReference { symbols.append(symbol) } else { symbol.release() }
+        if symbol.isOnlyReference {
+            symbols.append(symbol)
+            hasDiscarded = true
+        } else {
+            symbol.release()
+        }
     }
 
     func discard(_ scope: Unmanaged<JSScope>) {
-        if scope.isOnlyReference { scopes.append(scope) } else { scope.release() }
+        if scope.isOnlyReference {
+            scopes.append(scope)
+            hasDiscarded = true
+        } else {
+            scope.release()
+        }
     }
 
-    func discard(_ target: consuming JSFunction.Target) { targets.append(target) }
+    func discard(_ target: consuming JSFunction.Target) {
+        targets.append(target)
+        hasDiscarded = true
+    }
 
-    func discard(_ extra: consuming JSObjectExtra) { extras.append(extra) }
+    func discard(_ extra: consuming JSObjectExtra) {
+        extras.append(extra)
+        hasDiscarded = true
+    }
 
-    func discard(_ builtin: consuming JSObject.BuiltinSlots) { builtins.append(builtin) }
+    func discard(_ builtin: consuming JSObject.BuiltinSlots) {
+        builtins.append(builtin)
+        hasDiscarded = true
+    }
 
     /// Takes an object out of a value that is about to be released, if releasing it there could nest. The
     /// value of a weak collection can itself be a key that ends another value.
@@ -218,6 +341,13 @@ final class JSThreadHeap {
         heap.drain()
     }
 
+    /// Drains queued discards only if any exist.
+    @inline(__always)
+    func drainIfNeeded() {
+        guard hasDiscarded else { return }
+        drain()
+    }
+
     /// Releases what was passed on, unless a caller of this one does so.
     func drain() {
         guard !isDraining else { return }
@@ -241,6 +371,7 @@ final class JSThreadHeap {
         if targets.capacity > Self.keptCapacity { targets = [] }
         if extras.capacity > Self.keptCapacity { extras = [] }
         if builtins.capacity > Self.keptCapacity { builtins = [] }
+        hasDiscarded = false
         isDraining = false
     }
 }

@@ -348,7 +348,7 @@ extension JSInterpreter {
             try defineProperty(frame, pc)
             length = 5
         case .newFunction:
-            try newFunction(frame, pc)
+            newPooledFunction(frame, pc)
             length = 3
         case .newRegExp:
             try newRegExp(frame, pc)
@@ -615,7 +615,7 @@ private func runFastLiteralOrScope(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c
                     interpreter.newObjectFromPlanFast(frame(f), pc)
                     return 5
                 case .newFunction:
-                    try interpreter.newFunction(frame(f), pc)
+                    interpreter.newPooledFunction(frame(f), pc)
                     return 3
                 case .appendSpread:
                     try interpreter.appendSpreadFast(frame(f), pc)
@@ -781,12 +781,10 @@ private func runClearingTarget(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C,
 @inline(__always)
 private func releaseOrRecycle(_ object: Unmanaged<JSObject>) {
     if object.isOnlyReference,
-        object._withUnsafeGuaranteedRef({ $0.isPoolable && $0.realm?.allowsObjectPooling == true })
+        let realm = object._withUnsafeGuaranteedRef({ $0.isPoolable ? $0.realm : nil }),
+        realm.allowsObjectPooling
     {
-        let owned = object.takeRetainedValue()
-        if let realm = owned.realm {
-            realm.recycle(owned)
-        }
+        realm.recycleUnmanaged(object)
         return
     }
     object.release()

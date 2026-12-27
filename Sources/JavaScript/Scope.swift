@@ -533,6 +533,36 @@ final class JSScope {
         return parentRef
     }
 
+    /// Resets a uniquely owned record for `JSThreadHeap.scopePool` and returns its parent reference.
+    @inline(__always)
+    func resetForPool(_ heap: JSThreadHeap) -> Unmanaged<JSScope>? {
+        let takenParent = takeParent()
+        if !bindings.isEmpty {
+            bindings.forEachStoredValue { heap.takeObject(from: &$0) }
+            bindings.removeAll()
+        }
+        if let activation {
+            heap.takeObject(from: &activation.function)
+            heap.takeObject(from: &activation.newTarget)
+            if var value = activation.thisValue {
+                activation.thisValue = nil
+                heap.takeObject(from: &value)
+            }
+            activation.function = nil
+            activation.newTarget = nil
+        }
+        if extra != nil {
+            takeExtraReferences(heap)
+            extra = nil
+        }
+        varScopeRaw = nil
+        layoutID = nil
+        depth = 0
+        graphPosition = 0
+        flags = .hasDynamicLayout
+        return takenParent
+    }
+
     /// Passes on what the bindings and the private records hold, for the destruction of the record.
     func takeReferences(_ heap: JSThreadHeap) {
         bindings.forEachStoredValue { heap.takeObject(from: &$0) }
@@ -544,6 +574,10 @@ final class JSScope {
                 heap.takeObject(from: &value)
             }
         }
+        if extra != nil { takeExtraReferences(heap) }
+    }
+
+    private func takeExtraReferences(_ heap: JSThreadHeap) {
         guard let extra else { return }
         heap.takeObject(from: &extra.object)
         heap.takeObject(from: &extra.importMeta)

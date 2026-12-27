@@ -58,23 +58,124 @@ final class JSRealm {
     /// Per-realm pools of reset, uniquely owned objects. Cleared on `finishRegistration`, `collectCycles`,
     /// and `releaseReferences` so no pooled object outlives a top-level call or keeps the realm alive.
     private static let maximumPoolSize = 4096
-    private var ordinaryPool: [JSObject] = []
-    private var arrayPool: [JSObject] = []
+    private var ordinaryPool = RawObjectPool<JSObject>(maxCount: maximumPoolSize)
+    private var arrayPool = RawObjectPool<JSObject>(maxCount: maximumPoolSize)
+    private var functionPool = RawObjectPool<JSFunction>(maxCount: maximumPoolSize)
+    /// Cached 1-step shapes for class `prototype` (with `"constructor"`) and `constructor` (with
+    /// `"prototype"`), valid while `shapes.generation.pointee == classShapesGeneration`.
+    private var classShapesGeneration: UInt32 = 0
+    private var cachedClassPrototypeShape: JSShape?
+    private var cachedClassConstructorShape: JSShape?
+    private var cachedClassPrototypeSlotClass: UInt8 = 0
+    private var cachedClassConstructorSlotClass: UInt8 = 0
 
-    /// Recycles a uniquely owned, resettable ordinary or array object into this realm's pool.
-    /// Must only be called when the caller holds the sole strong reference (never from `deinit`).
+    @inline(__always)
+    func classPrototypeShape() -> (shape: JSShape, slotClass: UInt8)? {
+        guard classShapesGeneration == shapes.generation.pointee, let shape = cachedClassPrototypeShape else {
+            return nil
+        }
+        return (shape, cachedClassPrototypeSlotClass)
+    }
+
+    @inline(__always)
+    func classConstructorShape() -> (shape: JSShape, slotClass: UInt8)? {
+        guard classShapesGeneration == shapes.generation.pointee, let shape = cachedClassConstructorShape
+        else {
+            return nil
+        }
+        return (shape, cachedClassConstructorSlotClass)
+    }
+
+    func cacheClassPrototypeShape(_ shape: JSShape, slotClass: UInt8) {
+        guard !shape.isDictionary else { return }
+        if classShapesGeneration != shapes.generation.pointee {
+            classShapesGeneration = shapes.generation.pointee
+            cachedClassConstructorShape = nil
+        }
+        cachedClassPrototypeShape = shape
+        cachedClassPrototypeSlotClass = slotClass
+    }
+
+    func cacheClassConstructorShape(_ shape: JSShape, slotClass: UInt8) {
+        guard !shape.isDictionary else { return }
+        if classShapesGeneration != shapes.generation.pointee {
+            classShapesGeneration = shapes.generation.pointee
+            cachedClassPrototypeShape = nil
+        }
+        cachedClassConstructorShape = shape
+        cachedClassConstructorSlotClass = slotClass
+    }
+
+    private func clearClassShapeCache() {
+        cachedClassPrototypeShape = nil
+        cachedClassConstructorShape = nil
+    }
+
+    /// Recycles a uniquely owned, resettable ordinary, array, or non-native script function object into
+    /// this realm's pool. Must only be called when the caller holds the sole strong reference (never from
+    /// `deinit`).
     @inline(__always)
     func recycle(_ object: consuming JSObject) {
-        guard allowsObjectPooling, object.isPoolable else { return }
-        let isArray = object.kind == .array
-        if (isArray ? arrayPool.count : ordinaryPool.count) >= Self.maximumPoolSize { return }
-        let heap = JSThreadHeap.current
-        object.resetForPool(heap)
-        guard allowsObjectPooling else { return }
-        if isArray {
-            if arrayPool.count < Self.maximumPoolSize { arrayPool.append(object) }
-        } else if ordinaryPool.count < Self.maximumPoolSize {
-            ordinaryPool.append(object)
+        recycleUnmanaged(.passRetained(object))
+    }
+
+    /// Zero-ARC version that takes ownership of `object` directly.
+    @inline(__always)
+    func recycleUnmanaged(_ object: Unmanaged<JSObject>) {
+        guard allowsObjectPooling, object._withUnsafeGuaranteedRef({ $0.isPoolable }) else {
+            return object.release()
+        }
+        let kind = object._withUnsafeGuaranteedRef { $0.kind }
+        switch kind {
+        case .ordinary:
+            guard !ordinaryPool.isFull else { return object.release() }
+            let heap = JSThreadHeap.unretained.takeUnretainedValue()
+            object._withUnsafeGuaranteedRef { $0.resetForPool(heap, recycleInto: self) }
+            guard allowsObjectPooling, !ordinaryPool.isFull else { return object.release() }
+            ordinaryPool.pushUnmanaged(object)
+        case .array:
+            guard !arrayPool.isFull else { return object.release() }
+            let heap = JSThreadHeap.unretained.takeUnretainedValue()
+            object._withUnsafeGuaranteedRef { $0.resetForPool(heap, recycleInto: self) }
+            guard allowsObjectPooling, !arrayPool.isFull else { return object.release() }
+            arrayPool.pushUnmanaged(object)
+        case .function:
+            guard !functionPool.isFull else { return object.release() }
+            let function = Unmanaged<JSFunction>.fromOpaque(object.toOpaque())
+            let heap = JSThreadHeap.unretained.takeUnretainedValue()
+            function._withUnsafeGuaranteedRef { $0.resetFunctionForPool(heap) }
+            guard allowsObjectPooling, !functionPool.isFull else { return function.release() }
+            functionPool.pushUnmanaged(function)
+        default:
+            object.release()
+        }
+    }
+
+    /// Recycles a uniquely owned shallow poolable object without draining `heap`, for nested reuse
+    /// while resetting a container object's slots. Caller must ensure `object.isShallow &&
+    /// object.hasNoStoredValues && object.isPoolable && object.realm === self`.
+    @inline(__always)
+    func recycleShallow(_ object: Unmanaged<JSObject>, in heap: JSThreadHeap) {
+        let kind = object._withUnsafeGuaranteedRef { $0.kind }
+        switch kind {
+        case .ordinary:
+            guard !ordinaryPool.isFull else { return object.release() }
+            object._withUnsafeGuaranteedRef { $0.resetObjectFieldsForPool(heap) }
+            guard allowsObjectPooling, !ordinaryPool.isFull else { return object.release() }
+            ordinaryPool.pushUnmanaged(object)
+        case .array:
+            guard !arrayPool.isFull else { return object.release() }
+            object._withUnsafeGuaranteedRef { $0.resetObjectFieldsForPool(heap) }
+            guard allowsObjectPooling, !arrayPool.isFull else { return object.release() }
+            arrayPool.pushUnmanaged(object)
+        case .function:
+            guard !functionPool.isFull else { return object.release() }
+            let function = Unmanaged<JSFunction>.fromOpaque(object.toOpaque())
+            function._withUnsafeGuaranteedRef { $0.resetFunctionFieldsForPool(heap) }
+            guard allowsObjectPooling, !functionPool.isFull else { return function.release() }
+            functionPool.pushUnmanaged(function)
+        default:
+            object.release()
         }
     }
 
@@ -85,21 +186,34 @@ final class JSRealm {
         slots: UnsafeMutablePointer<JSValue>? = nil,
         slotClass: UInt8 = 0
     ) -> JSObject? {
-        guard let object = ordinaryPool.popLast() else { return nil }
+        guard let object = ordinaryPool.pop() else { return nil }
         object.reinitFromPool(prototype: prototype, shape: shape, slots: slots, slotClass: slotClass)
         return object
     }
 
     @inline(__always)
     func takeArrayObject(prototype: JSObject, shape: JSShape) -> JSObject? {
-        guard let object = arrayPool.popLast() else { return nil }
+        guard let object = arrayPool.pop() else { return nil }
         object.reinitFromPool(prototype: prototype, shape: shape)
         return object
     }
 
+    @inline(__always)
+    func takeFunction(
+        _ node: JSFunctionNode,
+        closure: JSScope,
+        prototype: JSObject,
+        shapes: JSShapeTable
+    ) -> JSFunction? {
+        guard let function = functionPool.pop() else { return nil }
+        function.reinitFromPool(node, closure: closure, prototype: prototype, shapes: shapes)
+        return function
+    }
+
     func clearObjectPools() {
-        if !ordinaryPool.isEmpty { ordinaryPool.removeAll(keepingCapacity: false) }
-        if !arrayPool.isEmpty { arrayPool.removeAll(keepingCapacity: false) }
+        ordinaryPool.clear()
+        arrayPool.clear()
+        functionPool.clear()
     }
 
     /// Whether enough has been allocated since the last cycle pass to justify another. Only what is
@@ -245,6 +359,7 @@ final class JSRealm {
         for part in parts { part.restore(from: &graph) }
         graph.releaseHolders()
         for part in parts {
+            part.realm.clearClassShapeCache()
             part.realm.shapes.prune()
             if !graph.isOpen(part.region) { part.held?.close() }
         }
@@ -322,6 +437,7 @@ final class JSRealm {
     func releaseReferences() {
         isClosed = true
         clearObjectPools()
+        clearClassShapeCache()
         finalizationRegistries.removeAll()
         var liveObjects = ContiguousArray<Unmanaged<JSObject>>()
         var liveScopes = ContiguousArray<Unmanaged<JSScope>>()

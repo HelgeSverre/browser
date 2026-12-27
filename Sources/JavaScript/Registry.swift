@@ -87,7 +87,8 @@ final class JSRegistry<Value: AnyObject> {
             let entry = entries.baseAddress.unsafelyUnwrapped + index
             if isKnownUniquelyReferenced(&entry.pointee) {
                 hole = index..<first
-                Self.releaseDead(entry.move())
+                let dead = UnsafeRawPointer(entry).load(as: Unmanaged<Value>.self)
+                Self.releaseDead(dead)
                 // Whoever has taken all entries has left nothing to search.
                 guard hole != nil else { return }
             } else {
@@ -108,17 +109,23 @@ final class JSRegistry<Value: AnyObject> {
     /// Releases or recycles a dead entry before `search(from:)` checks whether `hole` was cleared by
     /// re-entrant host code.
     @inline(__always)
-    private static func releaseDead(_ dead: consuming Value) {
-        if Value.self == JSScope.self,
-            let scope = dead as? JSScope, scope.resources.isEmpty
-        {
-            JSThreadHeap.keepScope(scope)
-        } else if Value.self == JSObject.self,
-            let object = dead as? JSObject, object.isPoolable,
-            let realm = object.realm, realm.allowsObjectPooling
-        {
-            realm.recycle(object)
+    private static func releaseDead(_ dead: Unmanaged<Value>) {
+        if Value.self == JSScope.self {
+            let scope = Unmanaged<JSScope>.fromOpaque(dead.toOpaque())
+            if scope._withUnsafeGuaranteedRef({ $0.resources.isEmpty }) {
+                JSThreadHeap.keepScopeUnmanaged(scope)
+                return
+            }
+        } else if Value.self == JSObject.self {
+            let object = Unmanaged<JSObject>.fromOpaque(dead.toOpaque())
+            if let realm = object._withUnsafeGuaranteedRef({ $0.isPoolable ? $0.realm : nil }),
+                realm.allowsObjectPooling
+            {
+                realm.recycleUnmanaged(object)
+                return
+            }
         }
+        dead.release()
     }
 
     /// Passes on every reference. A search that is running ends with this.
