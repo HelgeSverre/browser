@@ -747,6 +747,35 @@ package enum CSSAnchorExpression {
     }
 }
 
+/// Physical axis mapping derived from CSS `writing-mode` and `direction`
+/// (CSS Writing Modes 3/4 §6.1).
+package struct CSSWritingModeAxes: Sendable, Equatable {
+    /// True when the block flow axis is horizontal (`vertical-rl`, `vertical-lr`, `sideways-rl`, `sideways-lr`).
+    package let isVertical: Bool
+    /// True when `block-start` is at the physical max edge (`right` in `vertical-rl` / `sideways-rl`).
+    package let isBlockReversed: Bool
+    /// True when `inline-start` is at the physical max edge (`right` in horizontal RTL,
+    /// `bottom` in vertical RTL or `sideways-lr` LTR).
+    package let isInlineReversed: Bool
+
+    package static let horizontalLTR = CSSWritingModeAxes(
+        isVertical: false,
+        isBlockReversed: false,
+        isInlineReversed: false
+    )
+
+    package init(isVertical: Bool, isBlockReversed: Bool, isInlineReversed: Bool) {
+        self.isVertical = isVertical
+        self.isBlockReversed = isBlockReversed
+        self.isInlineReversed = isInlineReversed
+    }
+
+    /// True when the start of the physical horizontal axis is the right edge (`maxX`).
+    package var isXReversed: Bool { isVertical ? isBlockReversed : isInlineReversed }
+    /// True when the start of the physical vertical axis is the bottom edge (`maxY`).
+    package var isYReversed: Bool { isVertical ? isInlineReversed : isBlockReversed }
+}
+
 /// CSS Anchor Positioning 1 §3: `position-area: none | <position-area>`.
 package struct CSSPositionArea: Sendable, Equatable {
     package enum Track: Sendable, Equatable {
@@ -777,16 +806,21 @@ package struct CSSPositionArea: Sendable, Equatable {
         }
     }
 
-    private enum ColumnDirection: Sendable, Equatable {
+    private enum AxisDirection: Sendable, Equatable {
         case physical
         case container
         case selfBox
     }
 
+    private enum Spec: Sendable, Equatable {
+        case physical(x: Track, xDir: AxisDirection, y: Track, yDir: AxisDirection)
+        case logical(block: Track, inline: Track, useSelf: Bool)
+    }
+
     private enum TokenKind {
         case shared(Track)
-        case physicalX(Track, ColumnDirection)
-        case physicalY(Track)
+        case physicalX(Track, AxisDirection)
+        case physicalY(Track, AxisDirection)
         case logicalBlock(Track)
         case logicalInline(Track)
         case selfLogicalBlock(Track)
@@ -810,10 +844,18 @@ package struct CSSPositionArea: Sendable, Equatable {
             case "self-x-end": .physicalX(.end, .selfBox)
             case "span-self-x-start": .physicalX(.spanStart, .selfBox)
             case "span-self-x-end": .physicalX(.spanEnd, .selfBox)
-            case "top", "y-start", "self-y-start": .physicalY(.start)
-            case "bottom", "y-end", "self-y-end": .physicalY(.end)
-            case "span-top", "span-y-start", "span-self-y-start": .physicalY(.spanStart)
-            case "span-bottom", "span-y-end", "span-self-y-end": .physicalY(.spanEnd)
+            case "top": .physicalY(.start, .physical)
+            case "bottom": .physicalY(.end, .physical)
+            case "span-top": .physicalY(.spanStart, .physical)
+            case "span-bottom": .physicalY(.spanEnd, .physical)
+            case "y-start": .physicalY(.start, .container)
+            case "y-end": .physicalY(.end, .container)
+            case "span-y-start": .physicalY(.spanStart, .container)
+            case "span-y-end": .physicalY(.spanEnd, .container)
+            case "self-y-start": .physicalY(.start, .selfBox)
+            case "self-y-end": .physicalY(.end, .selfBox)
+            case "span-self-y-start": .physicalY(.spanStart, .selfBox)
+            case "span-self-y-end": .physicalY(.spanEnd, .selfBox)
             case "block-start": .logicalBlock(.start)
             case "block-end": .logicalBlock(.end)
             case "span-block-start": .logicalBlock(.spanStart)
@@ -843,9 +885,7 @@ package struct CSSPositionArea: Sendable, Equatable {
         }
     }
 
-    package let row: Track
-    package let column: Track
-    private let columnDirection: ColumnDirection
+    private let spec: Spec
     package let serialized: String
 
     package init?(_ input: String) {
@@ -854,112 +894,90 @@ package struct CSSPositionArea: Sendable, Equatable {
         let kinds = tokens.compactMap(TokenKind.parse)
         guard kinds.count == tokens.count else { return nil }
 
-        let parsedRow: Track
-        let parsedColumn: Track
-        let parsedDirection: ColumnDirection
+        let parsedSpec: Spec
         let canonical: String
 
         if kinds.count == 1 {
             switch kinds[0] {
             case .shared(let track):
-                parsedRow = track
-                parsedColumn = track
-                parsedDirection = .physical
+                parsedSpec = .logical(block: track, inline: track, useSelf: false)
             case .physicalX(let track, let direction):
-                parsedRow = .spanAll
-                parsedColumn = track
-                parsedDirection = direction
-            case .physicalY(let track), .logicalBlock(let track), .selfLogicalBlock(let track):
-                parsedRow = track
-                parsedColumn = .spanAll
-                parsedDirection = .physical
+                parsedSpec = .physical(x: track, xDir: direction, y: .spanAll, yDir: .physical)
+            case .physicalY(let track, let direction):
+                parsedSpec = .physical(x: .spanAll, xDir: .physical, y: track, yDir: direction)
+            case .logicalBlock(let track):
+                parsedSpec = .logical(block: track, inline: .spanAll, useSelf: false)
+            case .selfLogicalBlock(let track):
+                parsedSpec = .logical(block: track, inline: .spanAll, useSelf: true)
             case .logicalInline(let track):
-                parsedRow = .spanAll
-                parsedColumn = track
-                parsedDirection = .container
+                parsedSpec = .logical(block: .spanAll, inline: track, useSelf: false)
             case .selfLogicalInline(let track):
-                parsedRow = .spanAll
-                parsedColumn = track
-                parsedDirection = .selfBox
+                parsedSpec = .logical(block: .spanAll, inline: track, useSelf: true)
             case .logicalBoth(let track):
-                parsedRow = track
-                parsedColumn = track
-                parsedDirection = .container
+                parsedSpec = .logical(block: track, inline: track, useSelf: false)
             case .selfLogicalBoth(let track):
-                parsedRow = track
-                parsedColumn = track
-                parsedDirection = .selfBox
+                parsedSpec = .logical(block: track, inline: track, useSelf: true)
             }
             canonical = tokens[0]
         } else {
             switch (kinds[0], kinds[1]) {
             case (.shared(let first), .shared(let second)):
-                parsedRow = first
-                parsedColumn = second
-                parsedDirection = .physical
+                parsedSpec = .logical(block: first, inline: second, useSelf: false)
                 canonical = first == second ? tokens[0] : "\(tokens[0]) \(tokens[1])"
-            case (.physicalY(let y), .physicalX(let x, let dir)),
-                (.physicalX(let x, let dir), .physicalY(let y)):
-                parsedRow = y
-                parsedColumn = x
-                parsedDirection = dir
+            case (.physicalY(let y, let yDir), .physicalX(let x, let xDir)),
+                (.physicalX(let x, let xDir), .physicalY(let y, let yDir)):
+                parsedSpec = .physical(x: x, xDir: xDir, y: y, yDir: yDir)
                 canonical = "\(tokens[0]) \(tokens[1])"
             case (.logicalBlock(let b), .logicalInline(let i)),
                 (.logicalInline(let i), .logicalBlock(let b)):
-                parsedRow = b
-                parsedColumn = i
-                parsedDirection = .container
+                parsedSpec = .logical(block: b, inline: i, useSelf: false)
                 canonical = "\(tokens[0]) \(tokens[1])"
             case (.selfLogicalBlock(let b), .selfLogicalInline(let i)),
                 (.selfLogicalInline(let i), .selfLogicalBlock(let b)):
-                parsedRow = b
-                parsedColumn = i
-                parsedDirection = .selfBox
+                parsedSpec = .logical(block: b, inline: i, useSelf: true)
                 canonical = "\(tokens[0]) \(tokens[1])"
             case (.logicalBoth(let b), .logicalBoth(let i)):
-                parsedRow = b
-                parsedColumn = i
-                parsedDirection = .container
+                parsedSpec = .logical(block: b, inline: i, useSelf: false)
                 canonical = b == i ? tokens[0] : "\(tokens[0]) \(tokens[1])"
             case (.selfLogicalBoth(let b), .selfLogicalBoth(let i)):
-                parsedRow = b
-                parsedColumn = i
-                parsedDirection = .selfBox
+                parsedSpec = .logical(block: b, inline: i, useSelf: true)
                 canonical = b == i ? tokens[0] : "\(tokens[0]) \(tokens[1])"
             case (.shared(let s), let other), (let other, .shared(let s)):
                 let otherIsFirst: Bool
                 if case .shared = kinds[0] { otherIsFirst = false } else { otherIsFirst = true }
                 let otherToken = otherIsFirst ? tokens[0] : tokens[1]
                 switch other {
-                case .physicalX(let x, let dir):
-                    parsedRow = s
-                    parsedColumn = x
-                    parsedDirection = dir
+                case .physicalX(let x, let xDir):
+                    parsedSpec = .physical(x: x, xDir: xDir, y: s, yDir: .physical)
                     canonical = s == .spanAll ? otherToken : "\(tokens[0]) \(tokens[1])"
-                case .physicalY(let y), .logicalBlock(let y), .selfLogicalBlock(let y):
-                    parsedRow = y
-                    parsedColumn = s
-                    parsedDirection = .physical
+                case .physicalY(let y, let yDir):
+                    parsedSpec = .physical(x: s, xDir: .physical, y: y, yDir: yDir)
+                    canonical = s == .spanAll ? otherToken : "\(tokens[0]) \(tokens[1])"
+                case .logicalBlock(let b):
+                    parsedSpec = .logical(block: b, inline: s, useSelf: false)
+                    canonical = s == .spanAll ? otherToken : "\(tokens[0]) \(tokens[1])"
+                case .selfLogicalBlock(let b):
+                    parsedSpec = .logical(block: b, inline: s, useSelf: true)
                     canonical = s == .spanAll ? otherToken : "\(tokens[0]) \(tokens[1])"
                 case .logicalInline(let i):
-                    parsedRow = s
-                    parsedColumn = i
-                    parsedDirection = .container
+                    parsedSpec = .logical(block: s, inline: i, useSelf: false)
                     canonical = s == .spanAll ? otherToken : "\(tokens[0]) \(tokens[1])"
                 case .selfLogicalInline(let i):
-                    parsedRow = s
-                    parsedColumn = i
-                    parsedDirection = .selfBox
+                    parsedSpec = .logical(block: s, inline: i, useSelf: true)
                     canonical = s == .spanAll ? otherToken : "\(tokens[0]) \(tokens[1])"
                 case .logicalBoth(let t):
-                    parsedRow = otherIsFirst ? t : s
-                    parsedColumn = otherIsFirst ? s : t
-                    parsedDirection = .container
+                    parsedSpec = .logical(
+                        block: otherIsFirst ? t : s,
+                        inline: otherIsFirst ? s : t,
+                        useSelf: false
+                    )
                     canonical = "\(tokens[0]) \(tokens[1])"
                 case .selfLogicalBoth(let t):
-                    parsedRow = otherIsFirst ? t : s
-                    parsedColumn = otherIsFirst ? s : t
-                    parsedDirection = .selfBox
+                    parsedSpec = .logical(
+                        block: otherIsFirst ? t : s,
+                        inline: otherIsFirst ? s : t,
+                        useSelf: true
+                    )
                     canonical = "\(tokens[0]) \(tokens[1])"
                 case .shared:
                     return nil
@@ -969,9 +987,7 @@ package struct CSSPositionArea: Sendable, Equatable {
             }
         }
 
-        self.row = parsedRow
-        self.column = parsedColumn
-        self.columnDirection = parsedDirection
+        self.spec = parsedSpec
         self.serialized = canonical
     }
 
@@ -982,23 +998,46 @@ package struct CSSPositionArea: Sendable, Equatable {
         return CSSPositionArea(trimmed)?.serialized
     }
 
+    /// Resolves this `position-area` to physical `(row, column)` track ranges (`0...3`)
+    /// for the given containing-block and self writing-mode axes.
+    package func gridRanges(
+        containerAxes: CSSWritingModeAxes,
+        selfAxes: CSSWritingModeAxes
+    ) -> (row: ClosedRange<Int>, column: ClosedRange<Int>) {
+        switch spec {
+        case .physical(let x, let xDir, let y, let yDir):
+            let reverseX =
+                switch xDir {
+                case .physical: false
+                case .container: containerAxes.isXReversed
+                case .selfBox: selfAxes.isXReversed
+                }
+            let reverseY =
+                switch yDir {
+                case .physical: false
+                case .container: containerAxes.isYReversed
+                case .selfBox: selfAxes.isYReversed
+                }
+            return (row: y.range(reversed: reverseY), column: x.range(reversed: reverseX))
+        case .logical(let block, let inline, let useSelf):
+            let axes = useSelf ? selfAxes : containerAxes
+            let blockRange = block.range(reversed: axes.isBlockReversed)
+            let inlineRange = inline.range(reversed: axes.isInlineReversed)
+            return axes.isVertical
+                ? (row: inlineRange, column: blockRange)
+                : (row: blockRange, column: inlineRange)
+        }
+    }
+
     /// Computes the position-area modified containing block and anchor-facing
-    /// default alignment inside `containingBlock` for `anchor` (both in the
-    /// same coordinate space, horizontal writing mode).
+    /// default alignment inside `containingBlock` for `anchor`.
     package func resolve(
         in containingBlock: CGRect,
         anchor: CGRect,
-        containerRTL: Bool,
-        selfRTL: Bool
+        containerAxes: CSSWritingModeAxes,
+        selfAxes: CSSWritingModeAxes
     ) -> (area: CGRect, justifySelf: String, alignSelf: String) {
-        let reverseColumn =
-            switch columnDirection {
-            case .physical: false
-            case .container: containerRTL
-            case .selfBox: selfRTL
-            }
-        let rowRange = row.range()
-        let colRange = column.range(reversed: reverseColumn)
+        let (rowRange, colRange) = gridRanges(containerAxes: containerAxes, selfAxes: selfAxes)
         let xs = [containingBlock.minX, anchor.minX, anchor.maxX, containingBlock.maxX]
         let ys = [containingBlock.minY, anchor.minY, anchor.maxY, containingBlock.maxY]
         let minX = xs[colRange.lowerBound]
@@ -1017,13 +1056,39 @@ package struct CSSPositionArea: Sendable, Equatable {
             alignSelf: Track.defaultAlignment(for: rowRange, horizontal: false)
         )
     }
+
+    /// Horizontal-writing-mode convenience overload.
+    package func resolve(
+        in containingBlock: CGRect,
+        anchor: CGRect,
+        containerRTL: Bool,
+        selfRTL: Bool
+    ) -> (area: CGRect, justifySelf: String, alignSelf: String) {
+        resolve(
+            in: containingBlock,
+            anchor: anchor,
+            containerAxes: CSSWritingModeAxes(
+                isVertical: false,
+                isBlockReversed: false,
+                isInlineReversed: containerRTL
+            ),
+            selfAxes: CSSWritingModeAxes(
+                isVertical: false,
+                isBlockReversed: false,
+                isInlineReversed: selfRTL
+            )
+        )
+    }
 }
 
-/// CSS Anchor Positioning 1 §4.1 `<try-tactic>`: `flip-block || flip-inline || flip-start`.
+/// CSS Anchor Positioning 1 §4.1 `<try-tactic>`:
+/// `flip-block || flip-inline || flip-start || flip-x || flip-y`.
 package enum CSSPositionTryTactic: String, Sendable, Equatable {
     case flipBlock = "flip-block"
     case flipInline = "flip-inline"
     case flipStart = "flip-start"
+    case flipX = "flip-x"
+    case flipY = "flip-y"
 }
 
 /// One comma-separated option in CSS Anchor Positioning 1 §4.1 `position-try-fallbacks`:
@@ -1232,12 +1297,68 @@ package struct CSSPositionVisibility: OptionSet, Sendable, Equatable {
 
 /// CSS Anchor Positioning 1 §4.1.1 `@position-try --name { <declaration-list> }`.
 ///
-/// Only the descriptors in `allowedProperties` are kept. Declarations marked
-/// `!important` are invalid in this rule and ignored. Logical sizes and insets
-/// are stored as the physical longhands the cascade uses.
+/// Only the descriptors in `allowedProperties` (plus their logical and shorthand
+/// equivalents: `inset`, `inset-block*`, `inset-inline*`, `margin`, `margin-block*`,
+/// `margin-inline*`, logical sizes, and `place-self`) are kept. Declarations marked
+/// `!important` are invalid in this rule and ignored.
 package struct PositionTryRule: Sendable {
+    private enum EntryKey: Sendable, Equatable {
+        case physical(String)
+        case insetBlockStart
+        case insetBlockEnd
+        case insetInlineStart
+        case insetInlineEnd
+        case marginBlockStart
+        case marginBlockEnd
+        case marginInlineStart
+        case marginInlineEnd
+        case inlineSize
+        case blockSize
+        case minInlineSize
+        case maxInlineSize
+        case minBlockSize
+        case maxBlockSize
+
+        func physicalName(containerAxes: CSSWritingModeAxes, selfAxes: CSSWritingModeAxes) -> String {
+            func side(isBlock: Bool, isStart: Bool, axes: CSSWritingModeAxes) -> String {
+                let isHorizontal = isBlock ? axes.isVertical : !axes.isVertical
+                let reversed = isBlock ? axes.isBlockReversed : axes.isInlineReversed
+                let atMin = isStart != reversed
+                if isHorizontal {
+                    return atMin ? "left" : "right"
+                } else {
+                    return atMin ? "top" : "bottom"
+                }
+            }
+            switch self {
+            case .physical(let name): return name
+            case .insetBlockStart: return side(isBlock: true, isStart: true, axes: containerAxes)
+            case .insetBlockEnd: return side(isBlock: true, isStart: false, axes: containerAxes)
+            case .insetInlineStart: return side(isBlock: false, isStart: true, axes: containerAxes)
+            case .insetInlineEnd: return side(isBlock: false, isStart: false, axes: containerAxes)
+            case .marginBlockStart: return "margin-" + side(isBlock: true, isStart: true, axes: selfAxes)
+            case .marginBlockEnd: return "margin-" + side(isBlock: true, isStart: false, axes: selfAxes)
+            case .marginInlineStart: return "margin-" + side(isBlock: false, isStart: true, axes: selfAxes)
+            case .marginInlineEnd: return "margin-" + side(isBlock: false, isStart: false, axes: selfAxes)
+            case .inlineSize: return selfAxes.isVertical ? "height" : "width"
+            case .blockSize: return selfAxes.isVertical ? "width" : "height"
+            case .minInlineSize: return selfAxes.isVertical ? "min-height" : "min-width"
+            case .maxInlineSize: return selfAxes.isVertical ? "max-height" : "max-width"
+            case .minBlockSize: return selfAxes.isVertical ? "min-width" : "min-height"
+            case .maxBlockSize: return selfAxes.isVertical ? "max-width" : "max-height"
+            }
+        }
+    }
+
+    private struct Entry: Sendable, Equatable {
+        let key: EntryKey
+        let value: String
+    }
+
     package let name: String
+    /// Physical longhand declarations materialized in horizontal-tb LTR (for default inspection).
     package let declarations: [String: String]
+    private let entries: [Entry]
     var media: MediaQuery?
 
     /// The properties that a `@position-try` rule accepts, as physical longhands.
@@ -1248,16 +1369,62 @@ package struct PositionTryRule: Sendable {
         "align-self", "justify-self", "position-anchor", "position-area",
     ]
 
-    private static let logicalSizes = [
-        "inline-size": "width", "block-size": "height",
-        "min-inline-size": "min-width", "max-inline-size": "max-width",
-        "min-block-size": "min-height", "max-block-size": "max-height",
+    private static let logicalKeyMap: [String: EntryKey] = [
+        "inset-block-start": .insetBlockStart,
+        "inset-block-end": .insetBlockEnd,
+        "inset-inline-start": .insetInlineStart,
+        "inset-inline-end": .insetInlineEnd,
+        "margin-block-start": .marginBlockStart,
+        "margin-block-end": .marginBlockEnd,
+        "margin-inline-start": .marginInlineStart,
+        "margin-inline-end": .marginInlineEnd,
+        "inline-size": .inlineSize,
+        "block-size": .blockSize,
+        "min-inline-size": .minInlineSize,
+        "max-inline-size": .maxInlineSize,
+        "min-block-size": .minBlockSize,
+        "max-block-size": .maxBlockSize,
     ]
 
     package init(name: String, declarations: [String: String]) {
         self.name = name
         self.declarations = declarations
+        self.entries = declarations.map { Entry(key: .physical($0.key), value: $0.value) }
         self.media = nil
+    }
+
+    private init(name: String, entries: [Entry], media: MediaQuery?) {
+        self.name = name
+        self.entries = entries
+        self.declarations = Self.materialize(
+            entries,
+            containerAxes: .horizontalLTR,
+            selfAxes: .horizontalLTR
+        )
+        self.media = media
+    }
+
+    /// Resolves this rule's physical and logical declarations for the given
+    /// containing-block and self writing modes, preserving source order.
+    package func resolvedDeclarations(
+        containerAxes: CSSWritingModeAxes,
+        selfAxes: CSSWritingModeAxes
+    ) -> [String: String] {
+        Self.materialize(entries, containerAxes: containerAxes, selfAxes: selfAxes)
+    }
+
+    private static func materialize(
+        _ entries: [Entry],
+        containerAxes: CSSWritingModeAxes,
+        selfAxes: CSSWritingModeAxes
+    ) -> [String: String] {
+        var result: [String: String] = [:]
+        result.reserveCapacity(entries.count)
+        for entry in entries {
+            let physical = entry.key.physicalName(containerAxes: containerAxes, selfAxes: selfAxes)
+            result[physical] = entry.value
+        }
+        return result
     }
 
     func mediaMatches(_ width: Double, height: Double?) -> Bool {
@@ -1271,24 +1438,122 @@ package struct PositionTryRule: Sendable {
         guard rest.first?.isWhitespace == true else { return nil }
         let name = String(rest.trimmingCSSWhitespace())
         guard CSSAnchorName.isDashedIdent(name) else { return nil }
-        var declarations: [String: String] = [:]
-        for declaration in CSSParser.declarations(String(body)) where !declaration.important {
-            let property = logicalSizes[declaration.name] ?? declaration.name
-            guard allowedProperties.contains(property) else { continue }
-            let value = declaration.value.trimmingCSSWhitespace()
-            guard !value.isEmpty, validates(value, for: property) else { continue }
-            declarations[property] = value
+
+        var entries: [Entry] = []
+        for slice in CSSComponentScanner.declarationItems(in: body) {
+            guard let colon = CSSComponentScanner.firstTopLevelColon(in: slice) else { continue }
+            let rawName = CSSComponentScanner.strippingComments(slice[..<colon])
+                .trimmingASCIIWhitespaceSlice()
+            guard let unescaped = cssUnescapeIdentifier(rawName) else { continue }
+            let property = canonicalCSSProperty(unescaped)
+            let raw = CSSComponentScanner.strippingComments(slice[slice.index(after: colon)...])
+                .trimmingASCIIWhitespaceSlice()
+            guard let parsed = CSSComponentScanner.declarationValue(raw, custom: false),
+                !parsed.important
+            else { continue }
+            let value = parsed.text.trimmingCSSWhitespace()
+            guard !value.isEmpty else { continue }
+            if let expanded = expandDescriptor(name: property, value: value) {
+                entries.append(contentsOf: expanded)
+            }
         }
-        var rule = PositionTryRule(name: name, declarations: declarations)
-        rule.media = media
-        return rule
+        return PositionTryRule(name: name, entries: entries, media: media)
     }
 
-    private static func validates(_ value: String, for property: String) -> Bool {
-        switch property {
-        case "position-area": CSSPositionArea.normalized(value) != nil
-        case "position-anchor": CSSPositionAnchor.normalized(value) != nil
-        default: true
+    private static func expandDescriptor(name: String, value: String) -> [Entry]? {
+        let isWide = CSSWideKeyword(value) != nil
+
+        func prepareSingle(_ raw: String, for physicalProperty: String) -> String? {
+            if CSSWideKeyword(raw) != nil { return raw.asciiLowercased }
+            guard CSSPropertyValue.normalized(raw, for: physicalProperty) != nil else { return nil }
+            if raw.utf8.contains(UInt8(ascii: "(")), !containsSubstitutionFunction(raw) {
+                guard let cascaded = CSSCascadedValue(raw, for: physicalProperty) else { return nil }
+                return cascaded.text
+            }
+            return raw
+        }
+
+        func expandQuad(_ keys: [EntryKey], validationProperty: String) -> [Entry]? {
+            if isWide {
+                let kw = value.asciiLowercased
+                return keys.map { Entry(key: $0, value: kw) }
+            }
+            let tokens = splitWhitespace(value)
+            guard (1...4).contains(tokens.count) else { return nil }
+            var prepared: [String] = []
+            prepared.reserveCapacity(tokens.count)
+            for token in tokens {
+                guard let valid = prepareSingle(token, for: validationProperty) else { return nil }
+                prepared.append(valid)
+            }
+            return zip(keys, expandedQuad(prepared)).map { Entry(key: $0.0, value: $0.1) }
+        }
+
+        func expandTwoAxis(_ start: EntryKey, _ end: EntryKey, validationProperty: String) -> [Entry]? {
+            if isWide {
+                let kw = value.asciiLowercased
+                return [Entry(key: start, value: kw), Entry(key: end, value: kw)]
+            }
+            let tokens = splitWhitespace(value)
+            guard (1...2).contains(tokens.count) else { return nil }
+            guard let first = prepareSingle(tokens[0], for: validationProperty) else { return nil }
+            let second: String
+            if tokens.count == 2 {
+                guard let parsedSecond = prepareSingle(tokens[1], for: validationProperty) else { return nil }
+                second = parsedSecond
+            } else {
+                second = first
+            }
+            return [Entry(key: start, value: first), Entry(key: end, value: second)]
+        }
+
+        switch name {
+        case "inset":
+            return expandQuad(
+                [.physical("top"), .physical("right"), .physical("bottom"), .physical("left")],
+                validationProperty: "top"
+            )
+        case "inset-block":
+            return expandTwoAxis(.insetBlockStart, .insetBlockEnd, validationProperty: "top")
+        case "inset-inline":
+            return expandTwoAxis(.insetInlineStart, .insetInlineEnd, validationProperty: "left")
+        case "margin":
+            return expandQuad(
+                [
+                    .physical("margin-top"), .physical("margin-right"),
+                    .physical("margin-bottom"), .physical("margin-left"),
+                ],
+                validationProperty: "margin-top"
+            )
+        case "margin-block":
+            return expandTwoAxis(.marginBlockStart, .marginBlockEnd, validationProperty: "margin-top")
+        case "margin-inline":
+            return expandTwoAxis(.marginInlineStart, .marginInlineEnd, validationProperty: "margin-left")
+        case "place-self":
+            if isWide {
+                let kw = value.asciiLowercased
+                return [
+                    Entry(key: .physical("align-self"), value: kw),
+                    Entry(key: .physical("justify-self"), value: kw),
+                ]
+            }
+            guard let pair = alignmentValues("place-self", value) else { return nil }
+            return [
+                Entry(key: .physical("align-self"), value: pair.align),
+                Entry(key: .physical("justify-self"), value: pair.justify),
+            ]
+        default:
+            if let logicalKey = logicalKeyMap[name] {
+                let validationProperty = logicalKey.physicalName(
+                    containerAxes: .horizontalLTR,
+                    selfAxes: .horizontalLTR
+                )
+                guard let prepared = prepareSingle(value, for: validationProperty) else { return nil }
+                return [Entry(key: logicalKey, value: prepared)]
+            }
+            guard allowedProperties.contains(name) else { return nil }
+            guard let prepared = prepareSingle(value, for: name) else { return nil }
+            return [Entry(key: .physical(name), value: prepared)]
         }
     }
 
