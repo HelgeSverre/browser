@@ -318,8 +318,18 @@ struct JSBindings: ~Copyable {
             }
             let target = values.unsafelyUnwrapped
             let source = other.values.unsafelyUnwrapped
-            // Records are small, and copying a range costs a call for each value.
-            for slot in 0..<count { (target + slot).initialize(to: source[slot]) }
+            // Copy all 16 bytes (JSValue + Binding.Flags) directly when the slot holds no reference.
+            for slot in 0..<count {
+                let src = source + slot
+                if src.valueStorage.holdsPlainData {
+                    UnsafeMutableRawPointer(target + slot).copyMemory(
+                        from: UnsafeRawPointer(src),
+                        byteCount: MemoryLayout<Binding>.stride
+                    )
+                } else {
+                    (target + slot).initialize(to: src.pointee)
+                }
+            }
         }
         names = other.names
         slotCount = other.slotCount

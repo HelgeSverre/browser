@@ -150,6 +150,24 @@ extension JSInterpreter {
     func iteratorRest(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
         let registers = register(2, frame, pc)
+        if case .object(let iterator) = registers.pointee, case .number(let position) = registers[1],
+            iterator.kind == .array, !iterator.isProxy, iterator.elements.isComplete
+        {
+            let index = Int(truncatingIfNeeded: position.bitPattern)
+            let length = iterator.arrayLength
+            let remaining = length > index ? length - index : 0
+            do {
+                try step(count: remaining + 1)
+            } catch {
+                registers.store(.undefined)
+                throw error
+            }
+            let rest = makeArray()
+            if remaining > 0 { rest.appendElements(of: iterator, from: index, count: remaining) }
+            registers.store(.undefined)
+            register(1, frame, pc).store(.object(rest))
+            return
+        }
         var values: [JSValue] = []
         while let value = try nextValue(of: registers) { values.append(value) }
         register(1, frame, pc).store(.object(makeArray(values)))

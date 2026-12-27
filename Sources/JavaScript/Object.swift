@@ -1616,6 +1616,34 @@ extension JSObject {
         for element in elements.mutableBuffer.indices { body(&elements.mutableBuffer[element]) }
     }
 
+    @inline(__always)
+    func passOnAndDestroyStoredValues(_ heap: JSThreadHeap) {
+        if let slots {
+            self.slots = nil
+            let count = Int(shape.slotCount)
+            for index in 0..<count {
+                let slot = slots + index
+                if slot.holdsPlainData { continue }
+                if slot.isObject {
+                    let taken = slot.knownObject
+                    if taken._withUnsafeGuaranteedRef({ !$0.isShallow }) {
+                        slot.setUndefined()
+                        heap.discard(taken)
+                        continue
+                    }
+                }
+                slot.deinitialize(count: 1)
+            }
+            JSSlotBuffer.free(slots, slotClass, in: heap)
+        }
+        if !elements.isEmpty {
+            for element in elements.mutableBuffer.indices {
+                heap.takeObject(from: &elements.mutableBuffer[element])
+            }
+        }
+        elements.destroy()
+    }
+
     /// Releases the values of the slots and the elements, for the destruction of the object.
     @inline(__always)
     func destroyStoredValues() {
@@ -1624,6 +1652,66 @@ extension JSObject {
             JSSlotBuffer.destroy(slots, slotClass, initialized: Int(shape.slotCount))
         }
         elements.destroy()
+    }
+
+    /// Whether this object holds only ordinary or array state and can be safely reset and recycled
+    /// inside its realm's object pool when uniquely referenced.
+    @inline(__always)
+    final var isPoolable: Bool {
+        (kind == .ordinary || kind == .array) && extra == nil && builtinSlots == nil
+            && (flags.rawValue
+                & (Flags.weakKey.rawValue | Flags.permanent.rawValue
+                    | Flags.usesIntrinsicPrototype.rawValue | Flags.htmlDDA.rawValue
+                    | Flags.refusesPrivateElements.rawValue))
+                == 0
+    }
+
+    /// Resets every field so a uniquely owned object can enter its realm's pool without retaining
+    /// the realm, prototype, slots, or elements.
+    @inline(__always)
+    final func resetForPool(_ heap: JSThreadHeap) {
+        if holdsObjects {
+            passOnAndDestroyStoredValues(heap)
+        } else {
+            assertHoldsNoObject()
+            destroyStoredValues()
+        }
+        elements = JSDenseElements(holes: 0)
+        slots = nil
+        slotClass = 0
+        shape = JSShapeTable.detachedRoot(kind.shapeClass)
+        shapeID = 0
+        flags = .lengthWritable
+        graphPosition = 0
+        if let prototype = takePrototype() {
+            if prototype._withUnsafeGuaranteedRef({ $0.isIntrinsicPrototype }) || !prototype.isOnlyReference {
+                prototype.release()
+            } else {
+                heap.discard(prototype)
+            }
+        }
+        heap.drain()
+    }
+
+    /// Reinitializes a pooled object for immediate reuse within its realm.
+    @inline(__always)
+    final func reinitFromPool(
+        prototype: JSObject,
+        shape: JSShape,
+        slots: UnsafeMutablePointer<JSValue>? = nil,
+        slotClass: UInt8 = 0
+    ) {
+        assert(self.slots == nil && self.slotClass == 0 && self.prototypeRef == nil)
+        assert(self.extra == nil && self.builtinSlots == nil && self.elements.isEmpty)
+        self.shape = shape
+        self.shapeID = shape.id
+        self.prototypeRef = .passRetained(prototype)
+        self.flags = .lengthWritable
+        if let slots {
+            self.slots = slots
+            self.slotClass = slotClass
+            if storedValues.containObject { self.flags.set(.holdsObjects) }
+        }
     }
 
     /// Takes the prototype, for the destruction of the object. The caller owns its reference.

@@ -49,8 +49,9 @@ extension JSInterpreter {
     /// Returns `1` for true, `0` for false, or `-1` when the general slow path must run.
     @inline(__always)
     func tryOrdinaryInstanceOf(_ value: JSObject, _ constructor: JSObject) -> Int8 {
+        // Lazy properties are strictly string keys (length/name/prototype/stack), never symbols.
         guard !constructor.isProxy, constructor.isCallable, constructor.hostProperties?.value == nil,
-            !constructor.shape.flags.contains(.hasSymbols), !constructor.shape.flags.contains(.hasLazy)
+            !constructor.shape.flags.contains(.hasSymbols)
         else { return -1 }
         if let native = constructor.asFunction?.native, case .bound = native.callee { return -1 }
         // Verify prototype chain up to Function.prototype has no Symbol.hasInstance override or proxy.
@@ -59,7 +60,7 @@ extension JSInterpreter {
         while let current = meta {
             if current === functionPrototype { break }
             guard metaRemaining > 0, !current.isProxy, current.hostProperties?.value == nil,
-                !current.shape.flags.contains(.hasSymbols), !current.shape.flags.contains(.hasLazy)
+                !current.shape.flags.contains(.hasSymbols)
             else { return -1 }
             metaRemaining -= 1
             meta = current.prototypeRef?.takeUnretainedValue()
@@ -150,6 +151,106 @@ extension JSInterpreter {
             throw JSError.type("assignment to constant variable '\(name.text)'")
         }
         throw JSError.reference("cannot access '\(name.text)' before initialization")
+    }
+
+    @inline(never)
+    func newObjectFast(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) {
+        _ = begin(frame, pc)
+        let object: JSObject
+        if let pooled = realm.takeOrdinaryObject(
+            prototype: objectPrototype,
+            shape: realm.shapes.root(.ordinary)
+        ) {
+            realm.add(pooled)
+            object = pooled
+        } else {
+            object = makeObject()
+        }
+        let reserved = Int(pc[2])
+        if reserved > 0 { object.reserveSlots(reserved) }
+        let target = register(1, frame, pc)
+        if !target.isPlain { target.end() }
+        target.initialize(to: .object(object))
+    }
+
+    @inline(never)
+    func newArrayFast(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) {
+        _ = begin(frame, pc)
+        let array: JSObject
+        if let pooled = realm.takeArrayObject(
+            prototype: arrayPrototype,
+            shape: realm.shapes.root(.array)
+        ) {
+            realm.add(pooled)
+            array = pooled
+        } else {
+            array = makeArray()
+        }
+        let count = Int(pc[3])
+        if count > 0 {
+            let window = register(2, frame, pc)
+            array.moveElements(from: window, count: count)
+            for index in 0..<count { (window + index).setUndefined() }
+        }
+        let target = register(1, frame, pc)
+        if !target.isPlain { target.end() }
+        target.initialize(to: .object(array))
+    }
+
+    @inline(never)
+    func newObjectFromPlanFast(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) {
+        _ = begin(frame, pc)
+        let plan = bytecode(of: frame).plans[pc[4]]
+        let window = register(2, frame, pc)
+        let count = plan.pointee.count
+        let slotClass = plan.pointee.slotClass
+        let slots = JSSlotBuffer.allocate(slotClass)
+        slots.moveInitialize(from: window, count: count)
+        for index in 0..<count { (window + index).setUndefined() }
+        let object: JSObject
+        if let shape = plan.pointee.shape.shape(in: realm.shapes) {
+            if let pooled = realm.takeOrdinaryObject(
+                prototype: objectPrototype,
+                shape: shape,
+                slots: slots,
+                slotClass: slotClass
+            ) {
+                realm.add(pooled)
+                object = pooled
+            } else {
+                object = makeObject(shape: shape, slots, slotClass)
+            }
+        } else {
+            object = makeObject()
+            plan.pointee.shape.define(slots, on: object)
+            JSSlotBuffer.free(slots, slotClass)
+        }
+        if !plan.pointee.methods.isEmpty {
+            for index in plan.pointee.methods {
+                if case .object(let method) = object.storedValues[index] { method.homeObject = object }
+            }
+        }
+        let target = register(1, frame, pc)
+        if !target.isPlain { target.end() }
+        target.initialize(to: .object(object))
+    }
+
+    @inline(never)
+    func appendSpreadFast(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        let target = register(1, frame, pc)
+        let source = register(2, frame, pc)
+        if target.isObject, source.isObject,
+            let array = pristineArray(source.pointee, reading: 0),
+            array.elements.isComplete
+        {
+            let copied = target.knownObject._withUnsafeGuaranteedRef { literal -> Bool in
+                guard literal.kind == .array, literal.elements.isComplete else { return false }
+                literal.appendElements(of: array, from: 0, count: array.elements.count)
+                return true
+            }
+            if copied { return }
+        }
+        try appendSpread(frame, pc)
     }
 }
 

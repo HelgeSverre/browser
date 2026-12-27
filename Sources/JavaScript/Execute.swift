@@ -593,6 +593,52 @@ private func runFrequentSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C,
     resume(s, next, target)
 }
 
+/// Handles the common literal and scope-management instructions directly without entering `perform`'s
+/// large dispatch switch or exception frame.
+@inline(never)
+private func runFastLiteralOrScope(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
+    var target: JSFramePointer? = frame(f)
+    var next = pc
+    do {
+        next =
+            pc
+            + (try interpreter._withUnsafeGuaranteedRef { interpreter in
+                switch unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self) {
+                case .newObject:
+                    interpreter.newObjectFast(frame(f), pc)
+                    return 3
+                case .newArray:
+                    interpreter.newArrayFast(frame(f), pc)
+                    return 4
+                case .newObjectFromPlan:
+                    interpreter.newObjectFromPlanFast(frame(f), pc)
+                    return 5
+                case .newFunction:
+                    try interpreter.newFunction(frame(f), pc)
+                    return 3
+                case .appendSpread:
+                    try interpreter.appendSpreadFast(frame(f), pc)
+                    return 3
+                case .pushScope:
+                    try interpreter.pushScope(frame(f), pc)
+                    return 2
+                case .popScope:
+                    try interpreter.popScope(frame(f))
+                    return 1
+                default:
+                    try interpreter.copyScope(frame(f))
+                    return 1
+                }
+            })
+    } catch {
+        target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame(f), pc) }
+        if let target { next = target.pointee.instruction.unsafelyUnwrapped }
+    }
+    guard let target else { return }
+    resume(s, next, target)
+}
+
 /// The same for the instructions that use a private name, which all have the same length.
 @inline(never)
 private func runPrivateSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
@@ -731,6 +777,21 @@ private func runClearingTarget(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C,
     resume(s, pc, frame(f))
 }
 
+/// Releases an object, recycling it into its realm's pool when uniquely referenced and poolable.
+@inline(__always)
+private func releaseOrRecycle(_ object: Unmanaged<JSObject>) {
+    if object.isOnlyReference,
+        object._withUnsafeGuaranteedRef({ $0.isPoolable && $0.realm?.allowsObjectPooling == true })
+    {
+        let owned = object.takeRetainedValue()
+        if let realm = owned.realm {
+            realm.recycle(owned)
+        }
+        return
+    }
+    object.release()
+}
+
 /// Copies a value that is not plain, or over one that is not, and goes on at `pc`.
 @inline(never)
 private func runCopy(
@@ -749,7 +810,7 @@ private func runCopy(
         if target.isObject {
             let old = target.knownObject
             target.words.pointee = source.words.pointee
-            old.release()
+            releaseOrRecycle(old)
         } else {
             target.words.pointee = source.words.pointee
         }
@@ -792,7 +853,7 @@ private func runCopyOverObject(
     } else {
         target.words.pointee = source.words.pointee
     }
-    old.release()
+    releaseOrRecycle(old)
     resume(s, pc, frame(f))
 }
 
@@ -1498,7 +1559,7 @@ private func runInstanceOf(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
     let left = pc.register(2, r)
     let right = pc.register(3, r)
     let target = pc.register(1, r)
-    guard left.isObject, right.isObject, target.isPlain else {
+    guard left.isObject, right.isObject else {
         return runSlowly(s, pc, r, f, k, c, v, t)
     }
     let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
@@ -1510,8 +1571,22 @@ private func runInstanceOf(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
         }
     }
     guard hit >= 0 else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    guard target.isPlain else { return runStoreBoolean4(s, pc, f, target, hit != 0) }
     target.setBoolean(hit != 0)
     next(s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(never)
+private func runStoreBoolean4(
+    _ s: S,
+    _ pc: PC,
+    _ f: F,
+    _ target: UnsafeMutablePointer<JSValue>,
+    _ value: Bool
+) {
+    target.end()
+    target.setBoolean(value)
+    resume(s, pc + 4, frame(f))
 }
 
 @inline(__always)
@@ -1864,9 +1939,9 @@ private func runHasPrivate(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
 private func runGetElement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let object = pc.register(2, r)
     let key = pc.register(3, r)
-    guard object.isObject, key.isNumber, let element = object.arrayElement(at: key.number) else {
-        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
-    }
+    guard object.isObject, key.isNumber else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    guard let element = object.arrayElement(at: key.number) ?? object.argumentsElement(at: key.number)
+    else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
     copy(element, to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
 }
 
@@ -2376,16 +2451,18 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .endFinally: runEndFinally
     case .checkThis: runCheckThis
     case .bindThis: runBindThis
+    case .newObject, .newArray, .newObjectFromPlan, .newFunction, .appendSpread, .pushScope, .popScope,
+        .copyScope:
+        runFastLiteralOrScope
     case .throwUninitialized, .throwConstantAssignment, .throwReferenceError, .power, .isIn,
         .typeOf, .looselyEqual,
         .looselyNotEqual, .typeOfVariable, .decrementVariable, .postDecrementVariable, .hoistFunction,
         .hoistGlobalFunction,
-        .deleteVariable, .getOuterThis, .getOuterNewTarget, .importMeta, .pushScope, .pushWith, .popScope,
-        .copyScope,
+        .deleteVariable, .getOuterThis, .getOuterNewTarget, .importMeta, .pushWith,
         .beginClass, .classKey, .finishClass, .setStrict, .getSuperBase,
         .getSuperNamed, .getSuper, .setSuper, .deleteMember,
-        .toPropertyKey, .newArray, .appendElements, .appendSpread, .appendHoles, .newObject,
-        .newObjectFromPlan, .defineProperty, .defineComputedProperty, .newFunction, .newRegExp,
+        .toPropertyKey, .appendElements, .appendHoles,
+        .defineProperty, .defineComputedProperty, .newRegExp,
         .appendSubstitution, .templateObject, .dynamicImport, .callWithSpread, .applyElements,
         .applyElementsTo, .construct,
         .constructWithSpread, .superCall, .superCallWithSpread, .getSuperConstructor, .bindOuterThis,
@@ -2639,6 +2716,22 @@ extension UnsafeMutablePointer<JSValue> {
         }
     }
 
+    /// The storage of an own data element of an unmapped `arguments` object, or nil.
+    @inline(__always)
+    func argumentsElement(at number: Double) -> UnsafePointer<JSValue>? {
+        knownObject._withUnsafeGuaranteedRef { object in
+            guard object.kind == .arguments, object.extra == nil, !object.isProxy else { return nil }
+            let index = Int(JSNumber.toInt32(number))
+            guard Double(index) == number, index >= 0,
+                let packed = PackedASCII.integer(index),
+                let propertyIndex = object.shape.index(packed: packed)
+            else { return nil }
+            let property = object.shape.property(at: propertyIndex)
+            guard property.attributes.isData else { return nil }
+            return UnsafePointer(object.cachedStorage(at: property.slot))
+        }
+    }
+
     /// Replaces an element of a dense array. Returns false if there is no such element.
     @inline(never)
     func storeArrayElement(at number: Double, _ value: UnsafePointer<JSValue>) -> Bool {
@@ -2667,7 +2760,7 @@ extension UnsafeMutablePointer<JSValue> {
         if isObject {
             let object = knownObject
             setUndefined()
-            object.release()
+            releaseOrRecycle(object)
         } else if !isPlain {
             clear()
         }

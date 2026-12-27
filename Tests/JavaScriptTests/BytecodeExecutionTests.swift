@@ -2678,4 +2678,126 @@ struct BytecodeExecutionTests {
         let collected = context.collectCycles()
         #expect(collected.reclaimed >= 64)
     }
+
+    @Test("fast paths preserve semantics for instanceof, spread, iteratorRest, arguments, and loop captures")
+    func allocAndCallFastPathEdgeCases() throws {
+        let result = try JSContext().evaluate(
+            #"""
+            (() => {
+                // instanceof with lazy length/name/prototype and object-valued destination register.
+                function Base(n) { this.n = n; }
+                function Sub(n) { Base.call(this, n); }
+                Sub.prototype = Object.create(Base.prototype, { constructor: { value: Sub } });
+                let instHits = 0;
+                for (let i = 0; i < 20; i++) {
+                    const s = new Sub(i);
+                    instHits += (s instanceof Base ? 1 : 0);
+                }
+                // Overridden Symbol.hasInstance on a constructor subclass must bypass fast path.
+                class Custom {
+                    static [Symbol.hasInstance](x) { return x === 'yes'; }
+                }
+                const customOk = ('yes' instanceof Custom) && !(new Custom() instanceof Custom);
+
+                // Single-spread call with dense array, non-array Set, and patched Array.prototype[Symbol.iterator].
+                const nums = [3, 9, 2];
+                const denseMax = Math.max(...nums);
+                const setMax = Math.max(...new Set([4, 11, 7]));
+                const origIter = Array.prototype[Symbol.iterator];
+                Array.prototype[Symbol.iterator] = function* () {
+                    for (let i = 0; i < this.length; i++) yield this[i] * 10;
+                };
+                const patchedCall = Math.max(...nums);
+                const patchedSpread = [...nums].join(',');
+                const [px, , ...pr] = [1, 2, 3, 4];
+                Array.prototype[Symbol.iterator] = origIter;
+
+                // Single-spread call must evaluate ArgumentListEvaluation before IsCallable.
+                let spreadErr;
+                try {
+                    const x = 1;
+                    x(...{ [Symbol.iterator]() { throw "iter"; } });
+                } catch (e) {
+                    spreadErr = e;
+                }
+
+                // Multi-arg spread with patched Array.prototype[Symbol.iterator] must invoke the
+                // iterator only once (for `[2, 3]`, never on the compiler's internal temp array).
+                let iterCalls = 0;
+                Array.prototype[Symbol.iterator] = function* () {
+                    iterCalls++;
+                    for (let i = 0; i < this.length; i++) yield this[i] * 10;
+                };
+                const foo = (...args) => args.join(',');
+                const multiSpread = foo(1, ...[2, 3]) + ':' + iterCalls;
+                Array.prototype[Symbol.iterator] = origIter;
+
+                // Dense array iteratorRest including empty rest and sparse array with inherited hole.
+                const [dx, , ...dr] = [10, 20, 30, 40];
+                const [, , ...emptyRest] = [1, 2];
+                const protoHole = [1, , 3];
+                Object.setPrototypeOf(protoHole, { 1: 99, __proto__: Array.prototype });
+                const [hx, ...hr] = protoHole;
+
+                // Unmapped arguments[i], strict arguments, mapped aliasing, deleted and getter arguments[i].
+                function unmapped() {
+                    let s = 0;
+                    for (let i = 0; i < arguments.length; i++) s += arguments[i];
+                    return s + (arguments[99] === undefined ? 0 : 1000);
+                }
+                function strictArgs(a, b) {
+                    "use strict";
+                    a = 100;
+                    return arguments[0] + arguments[1];
+                }
+                function mappedArgs(a) {
+                    a = 42;
+                    const before = arguments[0];
+                    arguments[0] = 77;
+                    return before + ':' + a;
+                }
+                function mutatedArgs(a, b) {
+                    delete arguments[0];
+                    Object.defineProperty(arguments, 1, { get: () => 55 });
+                    return String(arguments[0]) + ':' + arguments[1];
+                }
+
+                // Loop-capture scope pooling with closures mutating captured `i`.
+                const readers = [];
+                const writers = [];
+                for (let i = 0; i < 600; i++) {
+                    readers.push(() => i);
+                    writers.push(() => ++i);
+                }
+                const readBefore = readers[0]() + readers[599]();
+                const writeRes = writers[0]() + writers[599]();
+                const readAfter = readers[0]() + readers[599]();
+
+                return [
+                    instHits,
+                    customOk,
+                    denseMax,
+                    setMax,
+                    patchedCall,
+                    patchedSpread,
+                    spreadErr,
+                    multiSpread,
+                    px + ':' + pr.join(','),
+                    dx + ':' + dr.join(','),
+                    emptyRest.length,
+                    hx + ':' + hr.join(','),
+                    unmapped(1, 2, 3, 4),
+                    strictArgs(1, 2),
+                    mappedArgs(5),
+                    mutatedArgs(1, 2),
+                    readBefore + ':' + writeRes + ':' + readAfter,
+                ].join('|');
+            })();
+            """#
+        )
+        #expect(
+            result.description
+                == "20|true|9|11|90|30,90,20|iter|1,20,30:1|10:30,40|10:30,40|0|1:99,3|10|3|42:77|undefined:55|599:601:601"
+        )
+    }
 }

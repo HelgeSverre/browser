@@ -87,7 +87,7 @@ final class JSRegistry<Value: AnyObject> {
             let entry = entries.baseAddress.unsafelyUnwrapped + index
             if isKnownUniquelyReferenced(&entry.pointee) {
                 hole = index..<first
-                withExtendedLifetime(entry.move()) {}
+                Self.releaseDead(entry.move())
                 // Whoever has taken all entries has left nothing to search.
                 guard hole != nil else { return }
             } else {
@@ -103,6 +103,22 @@ final class JSRegistry<Value: AnyObject> {
             count -= first - start
         }
         hole = nil
+    }
+
+    /// Releases or recycles a dead entry before `search(from:)` checks whether `hole` was cleared by
+    /// re-entrant host code.
+    @inline(__always)
+    private static func releaseDead(_ dead: consuming Value) {
+        if Value.self == JSScope.self,
+            let scope = dead as? JSScope, scope.resources.isEmpty
+        {
+            JSThreadHeap.keepScope(scope)
+        } else if Value.self == JSObject.self,
+            let object = dead as? JSObject, object.isPoolable,
+            let realm = object.realm, realm.allowsObjectPooling
+        {
+            realm.recycle(object)
+        }
     }
 
     /// Passes on every reference. A search that is running ends with this.

@@ -844,23 +844,51 @@ extension JSInterpreter {
     func callWithSpread(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer {
         _ = begin(frame, pc)
         let window = register(2, frame, pc)
-        guard window.pointee.isCallable else { throw notCallable(frame, pc) }
-        try charge(2)
         let first = window - JSBytecode.functionRegister
-        if case .object(let array) = first.pointee, array.kind == .array, !array.isProxy,
-            array.elements.isComplete
-        {
-            let count = array.elements.count
-            try executionState.pointee.frameStack.grow(to: first + max(count, 1))
-            // Keep `array` alive while copying into registers, then clear its slot before calling.
-            let held = first.take()
-            if count > 0, case .object(let source) = held {
-                let elements = source.elements.buffer
+        let isRawSingleSpread = pc[3] == 0
+        let array: JSObject?
+        if isRawSingleSpread {
+            array = pristineArray(first.pointee, reading: 0)
+            guard let array, array.elements.isComplete else {
+                let values = try iterate(first.take())
+                guard window.pointee.isCallable else { throw notCallable(frame, pc) }
+                try charge(2)
+                return try call(window, values, frame, pc)
+            }
+            guard window.pointee.isCallable else { throw notCallable(frame, pc) }
+            try charge(2)
+        } else {
+            guard window.pointee.isCallable else { throw notCallable(frame, pc) }
+            try charge(2)
+            if case .object(let built) = first.pointee, built.kind == .array, !built.isProxy,
+                built.elements.isComplete
+            {
+                array = built
+            } else {
+                return try call(window, takeSpread(window), frame, pc)
+            }
+        }
+        let count = array.unsafelyUnwrapped.elements.count
+        try executionState.pointee.frameStack.grow(to: first + max(count, 1))
+        // Keep `array` alive while copying into registers, then clear its slot before calling.
+        let held = first.take()
+        if count > 0, case .object(let source) = held {
+            let elements = source.elements.buffer
+            if !source.holdsObjects {
+                for index in 0..<count {
+                    let destination = first + index
+                    let element = elements.baseAddress.unsafelyUnwrapped + index
+                    if element.holdsPlainData, destination.isPlain {
+                        destination.words.pointee = element.words.pointee
+                    } else {
+                        destination.store(element.pointee)
+                    }
+                }
+            } else {
                 for index in 0..<count { (first + index).store(elements[index]) }
             }
-            return try enter(window, count, frame, pc, steps: 0)
         }
-        return try call(window, takeSpread(window), frame, pc)
+        return try enter(window, count, frame, pc, steps: 0)
     }
 
     @inline(never)
@@ -1013,12 +1041,29 @@ extension JSInterpreter {
                     ConstructorKeys.prototype,
                     &executionState.pointee.constructorPrototype
                 )
-                let instance =
-                    if case .object(let prototype)? = known {
-                        makeObject(prototype: prototype)
+                let instance: JSObject
+                if case .object(let prototype)? = known {
+                    if let pooled = realm.takeOrdinaryObject(
+                        prototype: prototype,
+                        shape: realm.shapes.root(.ordinary)
+                    ) {
+                        realm.add(pooled)
+                        instance = pooled
                     } else {
-                        makeObject(prototype: try prototype(forNew: target, default: objectPrototype))
+                        instance = makeObject(prototype: prototype)
                     }
+                } else {
+                    let proto = try prototype(forNew: target, default: objectPrototype)
+                    if let pooled = realm.takeOrdinaryObject(
+                        prototype: proto,
+                        shape: realm.shapes.root(.ordinary)
+                    ) {
+                        realm.add(pooled)
+                        instance = pooled
+                    } else {
+                        instance = makeObject(prototype: proto)
+                    }
+                }
                 instance.reserveSlots(target.instanceSlots)
                 (window + 1).store(.object(instance))
                 if object.classElements != nil { try initializeInstance(instance, of: object) }

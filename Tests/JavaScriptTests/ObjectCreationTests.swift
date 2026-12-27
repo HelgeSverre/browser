@@ -642,4 +642,68 @@ struct ObjectCreationTests {
         context.collectCycles()
         #expect(restWeak == nil)
     }
+
+    @Test(
+        "object and array pooling resets state cleanly and disables when WeakRef or FinalizationRegistry exist"
+    )
+    func objectPoolingInvariants() throws {
+        // Repeated allocation and release must not leak prior properties, elements, or prototypes.
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            (() => {
+                let lastObj = null;
+                let lastArr = null;
+                for (let i = 0; i < 600; i++) {
+                    const o = { a: i, next: i % 5 ? lastObj : null };
+                    const a = [i, i + 1];
+                    if (i === 599) {
+                        lastObj = o;
+                        lastArr = a;
+                    } else {
+                        lastObj = i % 5 === 0 ? null : o;
+                        lastArr = null;
+                    }
+                }
+                const freshObj = {};
+                const freshArr = [];
+                const protoCheck = Object.getPrototypeOf(freshObj) === Object.prototype
+                    && Object.getPrototypeOf(freshArr) === Array.prototype;
+                const emptyCheck = Object.keys(freshObj).length === 0
+                    && freshArr.length === 0
+                    && !('a' in freshObj)
+                    && freshArr[0] === undefined;
+                const shapeCheck = lastObj.a === 599 && lastArr[0] === 599 && lastArr[1] === 600;
+                return [protoCheck, emptyCheck, shapeCheck].join('|');
+            })();
+            """
+        )
+        #expect(result.description == "true|true|true")
+
+        // WeakMap/WeakSet keys and WeakRef targets must keep distinct identities and release cleanly.
+        let weakContext = JSContext()
+        let weakCheck = try weakContext.evaluate(
+            """
+            (() => {
+                const wm = new WeakMap();
+                const ws = new WeakSet();
+                let seen = 0;
+                for (let i = 0; i < 400; i++) {
+                    const k = { i };
+                    if (wm.has(k) || ws.has(k)) seen++;
+                    wm.set(k, i);
+                    ws.add(k);
+                }
+                const wr = new WeakRef({ tag: 42 });
+                const fr = new FinalizationRegistry(() => {});
+                const target = { t: 1 };
+                fr.register(target, 'tok');
+                const after = [];
+                for (let i = 0; i < 400; i++) after.push({ v: i });
+                return [seen, wr.deref()?.tag ?? 'gone', after.length, after[399].v].join('|');
+            })();
+            """
+        )
+        #expect(weakCheck.description == "0|42|400|399")
+    }
 }
