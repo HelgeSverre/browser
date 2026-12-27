@@ -493,8 +493,8 @@ Step 4:
 
 | Topic | Finished code | Reason |
 |---|---|---|
-| Which engine runs a function | `node.compiled` is a `JSCode`. `compile` tries `JSBytecodeCompiler` first, and the tree compiler takes the function if that throws `unsupportedSyntax`. If the native stack is too short to compile, the call throws a RangeError and a later call tries again. `JS_BYTECODE=0` in the environment turns the bytecode compiler off | |
-| Supported so far | Every function except async functions, generators, derived constructors and functions with a direct `eval`, `with`, `using`, `for await` or a parameter list that needs records of its own (step 8). Expressions of steps 4 to 8 | #1659 removes the rest. |
+| Which engine runs a function | `node.compiled` is a `JSCode`. `compile` tries `JSBytecodeCompiler` first, and the tree compiler takes the function if that throws `unsupportedSyntax`. If the native stack is too short to compile, 4.0 step 5 says what happens. `JS_BYTECODE=0` in the environment turns the bytecode compiler off | |
+| Supported so far | Every function except async functions, generators and functions with a direct `eval` or `with`. Derived constructors, `using` and the rest of the expressions came with 4.0 | #1659 removes the rest. |
 | Constant operands | A distance in bytes, as for registers | The loop adds it without a multiplication. |
 | `JSFrame.instruction` | The loop stores it only in the functions of `ExecuteSlowPaths.swift`, before anything that can throw, call or take a trace. `JSBytecode.sites` maps it to a source position | Number instructions store nothing in the frame. |
 | `JSValueWords` in `ValueStorage.swift` | The payload and tag of a `JSValue`, which the loop reads and writes directly. A tag that is not exactly the one of a number goes to the slow path, which looks at the value itself. A test checks the layout | Reading the enum costs one instruction more for each operand, and storing it became a call. |
@@ -542,7 +542,7 @@ Step 6:
 | Record of a function | `JSBytecode.environment`. It holds `this` only if a closure or evaluated syntax reads it, and the function object only if the function uses `super` or `new.target` | A record without them needs no second object. |
 | Leaving blocks | `break` and `continue` pop the records entered since their target. The verifier checks that all ways to an instruction have entered equally many | |
 | `copyScope` | Does nothing if no closure holds the record | Nothing can tell the copy from the original. |
-| Evaluated syntax | `evaluate` runs the expressions that `staysEvaluated` lists, and class declarations, in the current record | Their names are all in records. |
+| Evaluated syntax | Gone since 4.0, with `evaluate` and `staysEvaluated` | Every expression has instructions. |
 
 The release build of `execute` still has a native frame of 128 bytes and calls no reference counting. The debug build needs 12.5 KB. Reads and writes of captured names in loops take 0.35 to 0.6 of the instructions of the tree, and a loop whose names a closure can capture takes a quarter if none is created. Calls of small functions still took about 10% more instructions than in the tree, until step 7.
 
@@ -554,7 +554,7 @@ Step 7:
 | Window | `[function][this][arguments]`, and register 0 of the callee is the first argument. All registers below `frameStack.top` are initialized. A frame notes where its caller's registers ended (`callerTop`) | Arguments never move. A callee may overlap registers that its caller has used, which it sets to undefined. |
 | Outer catch | `run` pushes a frame marked `isEntry`, calls `execute` and catches around it. On an error it notes the trace, unwinds to the frame of its caller and throws again | Step 8 finds the handlers of functions before the error gets here. |
 | `execute` | Takes a frame and returns nothing: the result is in the register that the frame names. After every call and return it reads the frame, the registers and the tables again | The native frame of the release build is still 128 bytes. |
-| Instructions | `call`, `callMethod`, `callWithSpread`, `applyElements`, `applyElementsTo` (for `Reflect.apply`), `construct`, `constructWithSpread`, `matchPattern`, `evaluateCallee`. Every instruction that can enter a function has four words (`JSBytecode.callLength`) | `leave` moves the caller to the next instruction without reading its opcode. |
+| Instructions | `call`, `callMethod`, `callWithSpread`, `applyElements`, `applyElementsTo` (for `Reflect.apply`), `construct`, `constructWithSpread`, `matchPattern`. Every instruction that can enter a function has four words (`JSBytecode.callLength`) | `leave` moves the caller to the next instruction without reading its opcode. |
 | Plain entry | A `JSBytecode` knows when a call has only to fill registers: no record, no `arguments`, and strict or without `this`. `pushFrame` does that, and `prepareFrame` does the rest out of line | The common call has one test for all of it. |
 | Function to code | `JSFunction.code` holds the bytecode after the first call | A call reads one field instead of function, syntax and compiled code. |
 | Steps | The charge of the call and that of the function are one | Totals are the same as in the tree, except that `o.f?.()` and `match` with a literal pattern take one or two steps less. |
@@ -562,8 +562,8 @@ Step 7:
 | Built-ins | Get their arguments in a pooled list, as before. `JSNativeFunction.body` is a field of its own, because reading it out of `Callee` copied the whole case. `array.push` of one value and `Math.max` of numbers need no list | |
 | Callbacks | `callBack` calls a function from native code through a window, without a list. The iteration methods of arrays, `reduce` and `sort` use it, and read elements of dense arrays directly | These calls took most of their time to build lists. |
 | `arguments` | The object is made from the window before the parameters are cleared. The shape for each small count is remembered, so all properties are stored at once | Defining each property took over 80% of such a call. |
-| Derived constructors | Still run in the evaluator, and `super()` with them. A bytecode function constructs them through `construct` | They belong to #1659 (4.3). |
-| `super.m()` and tagged templates | `evaluateCallee` asks the evaluator for the function and its receiver, and the call itself is an instruction | |
+| Derived constructors | See 4.0, step 4 | |
+| `super.m()` and tagged templates | Instructions of their own since 4.0 | |
 | Traces | A `JSTrace` holds one `JSCodeSites` and one instruction index for each function. The `stack` of an error is a lazy property (`JSErrorStack`), and its text is made on the first read | With a trace, runaway recursion took 180 ms and made a text of 12.5 MB. Now it takes 36 ms. `new Error()` below 100 calls takes 10 µs instead of 146 µs. |
 | `ExecutionState.sourceDepth` | Not next to `frame` | A frame stores both next to each other. The compiler read them with one load, which had to wait for the store of `frame` before it. |
 | Private names | Looked up by the string of the code, without a conversion to `String` | |
@@ -639,8 +639,8 @@ Step 9:
 | `JSCode` | Gone. `JSBytecode` has its fields, and `JSFrame.code` and `JSFunctionNode.compiled` have that type | One kind of compiled code is left. |
 | `JSFrame` | Without `site`, `label` and `arguments`, 72 bytes instead of 96 | The tree alone used them. Recursion of plain functions now ends after 233,016 calls instead of 174,762. |
 | What stays | `JSEnvironmentLayout` and `JSBlockEnvironment` (`EnvironmentLayout.swift`), `receiver`, `compiledCode(for:)` and `JSArgumentLists` (`ExecuteCalls.swift`) | Bytecode uses them. |
-| A function that bytecode refuses | Runs in the evaluator of the syntax tree: async functions, generators, derived constructors, and functions with a direct `eval`, `with`, `using` or `for await` | #1659 compiles them. |
-| Position of evaluated syntax in a trace | The instruction that runs the syntax (`evaluate`, `evaluateCallee`) gives the position of a function that runs as bytecode | A frame has no site any more. This is what traces showed before, because they never read the site of a bytecode frame. |
+| A function that bytecode refuses | Runs in the evaluator of the syntax tree: async functions, generators, and functions with a direct `eval` or `with` | #1659 compiles them. |
+| Position of evaluated syntax in a trace | The instruction that ran the syntax (`evaluate`, gone since 4.0) gave the position of a function that runs as bytecode | A frame has no site any more. This is what traces showed before, because they never read the site of a bytecode frame. |
 
 Step 10:
 
@@ -890,6 +890,237 @@ Keep the period with two compilers (steps 4 to 9) short: a language fix in that 
 ---
 
 ## 4. #1659 Coverage
+
+### 4.0 Finished code
+
+Steps 1 to 10 of 4.3 are done, and step 13 with them. This section says how the code works where it differs from 4.1 to 4.4, and replaces older statements there.
+
+Steps 1 and 2, benchmarks and expressions:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Benchmarks | `collections/yield-star-chain`, `async/async-no-await`, `calls/top-level-loop` and `classes/fields-and-super` in `agent/js-bench/language.js`. The generator loop and the await loop are `collections/generators` and `async/await-loop` | Those two existed. |
+| Outcome of a function | `JSBytecodeCompiler.compile` throws `Failure.unsupported(JSEvaluatorReason)`, and `JSFunctionNode.evaluatorReason` keeps it. The cases left after step 8 are `directEval` and `with`. The test `forms` lists every form of a function with its reason, or none | The plan names only the cases that remain after step 12. Each step takes one away. |
+| `staysEvaluated` | Gone since step 4, with the opcode `evaluate` | `super()` was the last expression without instructions. |
+| `new.target` | A constructor that uses it has a register for it (`JSBytecodeEntry.newTargetRegister`), filled after the frame is entered. An arrow function reads it from the function around it with `getOuterNewTarget` | A register costs a function without it nothing. |
+| `super.a` and `super[k]` | `getSuperBase` finds the prototype of the home object after the key and before the value. `getSuperNamed` reads through a cache like `getNamed`, with the receiver in an operand of its own. `getSuper` and `setSuper` are the general functions | The standard fixes this order. Methods read far more names of `super` than they assign. |
+| Tagged templates | A template is a link in a chain of members and calls. `templateObject` puts the array of strings in the first argument, from the table `templates` | They need no call instruction of their own. |
+| Assignment to a call | Runs the call and throws with `throwReferenceError` | The evaluator did this. |
+| Compile time | The instructions for `super` are emitted by functions of their own (`readSuper`, `superReference`) | In the functions that all members go through, the list of operands no longer fitted on the stack: 1,500 machine instructions for each member that is compiled. |
+
+Step 3, classes and private names:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| `JSPrivateName` | A struct around a `JSSymbol` that no script can get hold of | A record can hold it as a value, so a private name is a binding like any other. |
+| Names of the bindings | `#x`, and a short number instead of a name that is not ASCII or too long for a slot (`JSIdentifier(privateName:)`) | Every private name has a fixed slot, and none can meet a name of a script. |
+| Record of a class | `JSClassNode.environment` describes the name of the class and the private names. Each record gets new private names when it is made (`JSScope.install`). A class whose members use none of these names has no record | Both engines make the same record, so the methods of an evaluated class find the names by distance and index too. |
+| Class definition | A window with the constructor, the prototype and the computed keys. `beginClass` takes the superclass from the first register, `classKey` converts a key, and `finishClass` makes the members in native code for both engines | `finishClass` needs all keys, and the registers keep them alive. |
+| Strict code | `setStrict` stands around a superclass or a key that calls or assigns, in a function that is not strict. A handler of the function sets the mode of the function again | The mode is state of the interpreter. Most classes have only literal keys and a name as the superclass. |
+| Private elements | Slots under `.privateName` keys: a field is writable, a method is not, an accessor has two slots. None is enumerable, so `allPlain` is gone and listing, copying, freezing and `hasStoredNames` pass over them | |
+| Access | `getPrivate`, `setPrivate` and `hasPrivate` find the name through the environment cache, compare it with the name that the site saw last and the shape with the one the object had last, and use the slot. Accessors, methods as targets and missing names take the general function | One site can serve several evaluations of a class, and one object can have the names of two of them, so the shape alone does not say which slot is meant. |
+| Fields | A field whose initializer is a literal has a value instead of a function. Every field and private method remembers the shape before and after it (`JSRememberedAddition`), like the cache of an assignment that adds a property | Each new object looked up a transition for each field, and called a function for each. |
+| Names of methods | `JSFunctionNode.memberName` has the name of a method whose key is not computed, and the constructor's name. The `name` property stays lazy | Naming a method took a record on the heap for each function. |
+| Direct `eval` | Looks through the names of a record only if the record holds a symbol | It asked every name of every record around it. |
+
+Step 4, derived constructors and `super()`:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| `super()` | `getSuperConstructor` reads the superclass before the arguments, `superCall` and `superCallWithSpread` construct for the `new.target` in the second register of the window, and `bindThis` stores the object and initializes the fields of the class. In an arrow function `bindOuterThis` does it for the constructor around it | The object stays in a register that a handler cannot see until `this` has it. The standard reads the superclass first. V8 reads it after the arguments, which shows if an argument changes the prototype of the class. |
+| Entering | `construct` enters a derived constructor like any other, without an object. The frame flag `isDerived` says so, and `isNewTarget` that the constructor is its own `new.target` | A chain of classes takes no native stack. |
+| `this` | In the register of the receiver, or in the record of the function if an arrow function uses it. `checkThis` stands before a use only where `canLackThis` holds: until a `super()` that is a statement of the body itself | Most constructors start with it, so their code has no checks. |
+| Default constructor | `forwardingConstructor`: one `superCall`. `forward` moves the arguments behind the window of the superclass and enters both | They need no list and no iteration, as the standard says. |
+| Returning | `leaveConstructor` moves `this` into the result without counting a reference. `constructed` handles a derived constructor with other results. Its errors belong to the caller, so the frame flag `ignoresHandlers` hides the handlers of the constructor | |
+| Adding a property | `setNamed` tries the first entry of its site in place (`addProperty`), before the general assignment | Constructors mostly add properties, and with the general path each one took a function with its own frame. |
+| The evaluator | Keeps its own path for a derived constructor with a direct `eval` or `with` | Step 11. |
+
+Step 5, environments, arguments, `using` and nesting:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Parameter and body environments | Finished in 3.0 | |
+| Mapped arguments | The object mirrors parameters only if the difference can show: a parameter is assigned or declared again, or the object is used in another way than `arguments[k]` and `arguments.length` as values (`JSFunctionNames.exposesArguments`). `JSFunctionNode.mirroredParameters` keeps the list of names for all calls | A mirrored parameter needs a record and a lookup by name. Reading arguments is what most functions do. One case differs from the standard: an accessor that a script puts on `Object.prototype` under an index and that `arguments[k]` reaches gets an object whose parameters are not mirrored. |
+| `Object.freeze(arguments)` | A mapped object takes the general path of `setIntegrity` | It froze the value that the parameter had at the call. This is older than the bytecode. |
+| `using` | Each resource has two registers, for the value and its method. `getDisposer` finds the method. The scope is compiled like a `try` with a `finally` block whose code is `dispose`, which calls the methods from the last to the first and joins their errors | Every way out of the scope goes through the block already. `Resources.swift` serves evaluated code. |
+| Nesting | `compile` tries the stack of the thread first. If that is too short, `compileWithLargeStack` compiles the function again on a thread with 64 MB while the caller waits (`withNativeStack`). Chains of operators with the nesting on the left stay iterative | The plan wanted an explicit stack for lists. Expressions, patterns, statements and classes all nest in each other, so every function of the compiler would need that stack, and all code would pay for the few functions that nest deeply. Now the parser decides alone what is accepted: 7,680 nested arrays on 8 MB instead of 4,224, 9,344 calls instead of 2,016, 7,808 operators with the nesting on the right instead of 1,472. On the 512 KB of a worker it is 376, 464 and 384 instead of 204, 98 and 70. |
+
+Step 6, generators:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Registers | `JSCoroutine` keeps the registers in a buffer only while the function is stopped. `suspend` moves the live ones out as plain memory, and `enter` moves them back to the top of the frame stack. `yield` and `await` say how many are live | The plan let the frame run on heap registers. Then every call would have to move its window to the stack, and the frame would need two kinds of register addresses. Moving a handful of registers costs less than the rest of a resumption. |
+| Frame | Has a field for the coroutine, which counts a reference, and the flag `isCoroutine`. There is no `JSFrameExtras`. Pending errors of `finally` blocks move with `take` and `restorePendingErrors` | |
+| `createGenerator` | Stands behind the initialization of the parameters. It makes the generator object, moves the registers to the coroutine and returns the object to the caller | Errors in the parameters belong to the call. |
+| Ways to go on | `yield` has the distance to the way out for `return`, where the compiler has emitted an ordinary `return`. `next` goes on behind the instruction, and `throw` raises the value at the instruction itself | `finally` blocks, scopes and iterators are left by the code that any `return` uses. |
+| `yield*` | One instruction, `yieldStar`, which runs again for each resumption with the operation in `JSCoroutine.operation`. `getIterator` opens the iteration, so an array has none of its own until `return` or `throw` looks for its methods | |
+| Resumption without a native call (step 13) | A call of the intrinsic `next`, `for-of`, a pattern and `yield*` enter the generator as a frame of the same run. `return` and `throw` do so too when a `yield*` passes them on. The instruction of the caller says what `deliver` does with the value: a loop gets it directly, `next()` gets a result object, and an outer `yield*` passes it on | A generator loop makes no result objects, and a chain of `yield*` takes no native stack in any direction. |
+| Opening the iteration of a generator | `plainNext` finds that a generator, its prototype and the intrinsic ones have only the intrinsic methods, and remembers the four shapes | The two lookups and the call of `[Symbol.iterator]` were a fifth of the time of a loop over a new generator. |
+| Leaving a pattern | A `return` through a `yield` in a pattern closes the iterations of the patterns around it (enclosure `pattern`) | Before generators, no `return` could start inside a pattern. |
+| Functions in blocks | Reach the variable of the function around them at the declaration instead of at the start of the block | The standard says so. It was the only known difference from node in this area. |
+
+Step 7, async functions:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Start | An async function runs in an ordinary frame. The first `await` makes the coroutine and the promise. Without one `returnAsync` makes a settled promise, and `reject` a rejected one | |
+| `await` | `resume(coroutine, when:)` adds one reaction whose handler is `.resume(coroutine)`, or for a settled promise the job `JSJob.resume` at once. A value that is no object takes the job without a promise. The job goes on through `settle`. The order of the jobs is that of the standard | No function objects, and no promise for the result of `then`. |
+| The constructor of a promise | `promiseResolve` reads `constructor` from a remembered slot of the intrinsic prototype, if the promise has no properties and inherits from it | |
+| Errors | `handlerFrame` rejects the promise of an async function when none of its handlers applies, and goes on with the caller if the function has never stopped. Errors that no script can catch end the coroutine and leave through every frame | |
+| Unhandled rejections | The list of the host is searched from the end | A promise is mostly handled right after its rejection. |
+| `awaitValue` for native code | In `Intrinsics+Promise.swift`. The evaluator and `Array.fromAsync` use it | |
+| Cycles | A coroutine reports what it holds in every state except `running`, where the frame has it. Coroutines and scopes pass on what they release, so a chain of 300,000 waiting functions is freed without deep recursion | |
+
+Step 8, async generators, `for await` and `await using`:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Async generators | A `JSCoroutine` with `requests`, the calls of `next`, `return` and `throw` that have no answer yet. While it runs, a request only joins the list. `yieldAsync` settles the promise of the oldest one and goes on with the next, or stops the generator | Settling a promise can run a script that makes another request, so the generator counts as running until it has stopped. |
+| A generator that has ended | State `draining`: it answers what is left one by one. For a `return` it waits for the value and goes on in a job, without a frame | |
+| `return` into a stopped generator | The compiler emits an `await` of the value on the way out behind the `yield`, in the same handler ranges, as 4.2 says | |
+| `yield*` in an async generator | A loop of `delegate`, `await`, `iteratorResult` and `yieldAsync`. The register of the operation says which method `delegate` calls | Each of its waits is an ordinary `await`. |
+| `for await` | `getAsyncIterator`, `asyncNext`, `await`, `iteratorResult`, and on the way out `asyncClose`, `await`, `checkClosed` | |
+| A synchronous source of `for await` | `JSObject.synchronousIterator` marks the wrapper around it. The loop waits for the value itself and makes no result object and no function | The value of the source is what the promise of the wrapper would settle with. The order of the jobs stays the same. |
+| `await using` | A `finally` block with a loop: `disposeNext` disposes of resources until there is something to wait for. Each resource has a third register that says whether its method returns that. An error in the `await` arrives at a handler with `disposalFailed`, which joins it to an earlier one | |
+| Closing a synchronous source | It is closed when the promise of one of its values rejects, which node does not do yet | The current standard says so. |
+
+Steps 9 and 10, scripts, indirect `eval` and modules:
+
+| Topic | Finished code | Reason |
+|---|---|---|
+| Form of a program | `JSProgramNode.function` makes an arrow function of the statements, with `JSProgramCode`: whether the last value is wanted, the names that the record of a module already has, and the functions that an `eval` puts on the global object. It is compiled and called like any other function | One path for code. `this` comes from the record around it. |
+| Variables | `var` and functions of a script stay properties of the global object, and top-level `let`, `const` and classes are in the record of the global scope. Names of blocks and loops are in registers | Other scripts see the first two. |
+| Layout of the global scope | Fixed again after each script has added its names, with `JSScope.fixLayout`. Slots stay where they are | Reads of a top-level `let` in functions and scripts take the direct path of `getVariable`. |
+| Value of the last statement | A register (`completion`), only if the caller wants it. A statement with a body starts with `undefined`, a `finally` block keeps the value of the `try` unless a jump leaves it, and a jump out of a labelled statement keeps the value from before it. `JSContext.evaluate` has `wantsValue`, which script elements and nested scripts turn off. A module returns the value only to `JSModuleGraph.evaluate` | |
+| Functions that an `eval` declares in blocks | `hoistGlobalFunction` | There is no local variable for them. |
+| Modules | The record gets its layout at the end of linking, when all names and imports are there. Top-level `await` makes the module an async function, whose promise the graph observes | |
+| Imports | `JSEnvironmentCache` remembers the record and the slot of the module that has the variable, for the layout from which it was read. The importing module holds that record | An import is an entry without a value in its own record, and following it by name took most of the time of a call to an imported function. |
+| Known difference | A script that only mentions the name `eval` counts as one with a direct `eval` and stays with the evaluator until step 11 | |
+| Constants and names of a function | The assembler compares the first twelve one by one and makes a table only for more. Its lists get their buffers when they are first used, and `finish` does not copy them | Most of the time of compiling a short script was dictionaries and copies. |
+
+Kernels, best of five runs, million cycles (million instructions). `Before` is the shell before this change:
+
+| Kernel | Now | Before | qjs |
+|---|---:|---:|---:|
+| `super.a` | 447 (2424) | 730 (3867) | 490 (1753) |
+| `super[k]` | 403 (2092) | 493 (2698) | 329 (1122) |
+| `super.m()` | 652 (3376) | 1444 (6882) | 679 (2740) |
+| `super.a = v` | 1271 (6390) | 1565 (7992) | 421 (1643) |
+| `new.target` in a constructor | 1391 (6812) | 2091 (9587) | 793 (3739) |
+| `new.target` in an arrow function | 404 (2315) | 1479 (6760) | 619 (2018) |
+| Tagged template | 235 (1384) | 2695 (14287) | 426 (1375) |
+| Read of `this.#x` | 120 (682) | 1228 (5651) | 582 (1569) |
+| `this.#x = v` with a number | 107 (557) | 3343 (19312) | 586 (1480) |
+| `this.#x++` | 163 (897) | 4563 (24371) | 691 (1990) |
+| Call of a private method | 205 (1126) | 1554 (7301) | 582 (2186) |
+| Read of a private getter | 694 (4150) | 1279 (6208) | 395 (1464) |
+| `#x in o` | 121 (627) | 1759 (8215) | 703 (1820) |
+| New object with two public fields | 804 (3761) | 1498 (6873) | 673 (3055) |
+| New object with two private fields | 798 (3806) | 3303 (15660) | 622 (2990) |
+| The same, assigned by the constructor too | 830 (3965) | 4984 (23059) | 734 (3306) |
+| New object with a private method | 1029 (5079) | 2914 (14171) | 634 (3127) |
+| Class with a constructor and two methods | 966 (4515) | 1643 (7231) | 391 (2110) |
+| Class with a private field, and an object of it | 2223 (9933) | 2531 (11015) | 498 (2592) |
+| Class with computed keys | 1393 (6210) | 1502 (6755) | 432 (2325) |
+| Class with a superclass | 826 (3916) | 1369 (6178) | 290 (1533) |
+| `new` with `super()` and an assignment | 925 (4747) | 3299 (16186) | 658 (2888) |
+| `new` with default constructors | 794 (4058) | 1245 (6350) | 499 (2278) |
+| `new` with `super()` and fields | 1081 (5318) | 3738 (17775) | 954 (4095) |
+| `new` with a default constructor and fields | 1040 (5057) | 2111 (10132) | 849 (3866) |
+| Four classes that extend each other | 1261 (6670) | 6384 (30735) | 1055 (3884) |
+| `super(...list)` | 2398 (12239) | 4489 (22179) | 1105 (5906) |
+| `super()` in an arrow function | 2586 (12751) | 5098 (22979) | 1106 (5695) |
+| Class that extends `Array` | 481 (2305) | 1358 (6347) | 289 (1325) |
+| Class that extends none | 705 (3566) | 795 (3803) | 451 (2188) |
+| `using` in a block | 471 (2494) | 1747 (8120) | none |
+| `for (using x of list)` | 305 (1603) | 2703 (12387) | none |
+| `arguments.length` | 817 (3830) | 3919 (19013) | 353 (1717) |
+| `arguments[k]` | 904 (4251) | 4047 (19611) | 366 (1765) |
+| `arguments[k] = v` with parameters | 2838 (13258) | 5125 (24202) | 378 (1788) |
+| `arguments` and an assigned parameter | 2003 (9283) | 4081 (19640) | 377 (1781) |
+| Default value of a parameter | 486 (2226) | 489 (2224) | 562 (2094) |
+| Parameter list and body with scopes of their own | 1180 (5664) | 1174 (5639) | 742 (3406) |
+| `for-of` over a generator, 5 million values | 720 (3942) | 58141 (287052) | 925 (3264) |
+| `g.next().value`, 2 million calls | 1126 (5507) | 24246 (110952) | 929 (4434) |
+| Pipeline of four generators | 602 (2971) | 31203 (137732) | 491 (2000) |
+| `yield*` over generators | 538 (2983) | 16068 (71183) | 753 (3613) |
+| `yield*` over arrays | 529 (2555) | 2920 (12473) | 544 (3007) |
+| `[Symbol.iterator]` as a generator method, four values per loop | 2235 (11460) | 66212 (293975) | 1392 (5483) |
+| A new generator with one value, 1 million | 1366 (6799) | 9232 (40584) | 641 (3099) |
+| A new generator that delegates and is left by `break` | 3666 (17538) | 27555 (113776) | 1951 (10407) |
+| `[...g()]` and `const [a, b] = g()` | 1297 (6156) | 24741 (109815) | 621 (2849) |
+| Async function that never awaits, 1 million calls | 1022 (4987) | 7693 (32807) | 1072 (6579) |
+| `await` of a number | 258 (1414) | 22021 (99897) | 1366 (8324) |
+| `await` of a settled promise | 361 (1928) | 18194 (83341) | 423 (2469) |
+| `await` of the call of an async function that awaits too, 500,000 | 1472 (7282) | 19486 (86364) | 1428 (8546) |
+| `await` of the call of an async function that does not await | 1292 (6118) | 25639 (115957) | 1525 (8981) |
+| `await` of a call that throws, in `try` | 1676 (5516) | 16722 (73713) | 920 (5274) |
+| `for await` over an async generator, 300,000 values | 1035 (5129) | 10749 (45935) | 1054 (6324) |
+| `await g.next()` on an async generator | 1052 (5182) | 13537 (59652) | 1060 (6331) |
+| `for await` over an array | 1162 (5783) | 7188 (32311) | 1036 (6173) |
+| `yield*` in an async generator, 150,000 values | 1095 (5372) | 6660 (29717) | 843 (5056) |
+| `for await` over an object with an async `next` | 617 (2976) | 5347 (24240) | 577 (3214) |
+| A new async generator with one value, 100,000 | 964 (4661) | 7043 (30399) | 699 (4148) |
+| `await using` in a block, 200,000 | 351 (1648) | 6248 (29668) | none |
+| Loop at the top level, `let` in a block, 20 million rounds | 827 (2738) | 9985 (53784) | 2612 (6222) |
+| Loop at the top level, top-level `let`, 6 million | 359 (1695) | 2858 (16115) | 798 (1947) |
+| Loop at the top level, top-level `var`, 6 million | 463 (2426) | 6510 (32517) | 772 (1961) |
+| `for-of` at the top level | 236 (1380) | 3266 (14999) | 345 (1178) |
+| Indirect `eval` of a loop | 2373 (10589) | 2587 (12778) | 895 (3075) |
+| Indirect `eval` of `1 + n`, 150,000 | 2313 (11257) | 1460 (7274) | 439 (2204) |
+| Indirect `eval` of three declarations and a call, 60,000 | 6773 (22407) | 4308 (15455) | 925 (3306) |
+| Calls of a function of a module that changes its `let`, 4 million | 534 (2259) | 2789 (12970) | 767 (2378) |
+| Calls of imported functions at the top level, 2 million | 451 (2295) | 3872 (16625) | 529 (1511) |
+| The same with a class, in a function | 1631 (6688) | 2740 (11202) | 1308 (4372) |
+| `await` at the top level of a module, 1 million | 356 (1564) | 25279 (110642) | 1665 (8893) |
+
+300,000 async calls that wait at the same time, each with an array, take 306 MB instead of 772 MB, and 2,668 instead of 12,159 million cycles.
+
+What limits the rest:
+
+- **Defining a class** takes 2.5 to 4.5 times as long as in qjs. In a loop that defines a class with a private field and drops it, 43% of the time goes to the cycle pass, because the constructor and the prototype hold each other, and 17% to new shapes: a private name is new for each evaluation, so no shape is found again. A class with a static private element takes 14% longer to define than before for this reason, and accesses are 7 to 31 times as fast.
+- **Creating an instance** takes 1.1 to 1.6 times as long as in qjs. An empty instance is already 1.6 times as slow, which is the object itself, and an initializer that is not a literal is a call through native code.
+- **Constructors with `super()`** take 1.1 to 1.6 times as long as in qjs. A class that extends none already takes 1.6 times as long, and a profile of it shows reference counting and allocation at the top. `super(...list)` and `super()` in an arrow function take 2.2 to 2.3 times as long: one makes a list, the other a function and a record.
+- **Arguments objects** take 2.3 to 2.5 times as long as in qjs if nothing is mirrored, and 5 to 7.5 times if it is. The mirrored case also makes a record for the parameters.
+- **Private accessors** call their function through native code, like accessors of properties.
+- **Assignments to `super.a`** take the general path with a receiver. They are rare.
+- **Creating a generator** takes twice as long as in qjs. It is three allocations, for the object, the coroutine and the registers, and an entry in the list of the realm, because a stopped function can be part of a cycle. A profile shows reference counting and `malloc` at the top. This also decides spread, patterns and short loops over new generators.
+- **`next()` called by a script** takes 1.2 times as long, for the result object. A loop makes none.
+- **A pipeline of generators** takes 1.2 times as long. About a quarter of the time is the two copies of the registers and the code that enters and leaves a frame. Resuming on registers in the heap would save the copies.
+- **Async generators** take 1.0 to 1.4 times as long as in qjs with fewer instructions. A new one is the slowest, for the same reason as a generator.
+- **An indirect `eval` of a line or two** takes 1.5 to 1.6 times as long as before this change, 2 to 5 microseconds more, because its code is compiled and then runs once. A third of the time of the call is the compiler, and the profile of that has only small allocations left. An `eval` with a loop, or with functions that are called more than once, is faster than before.
+- **Errors that go through `await`** take 1.8 times as long, with the same number of instructions. The list of unhandled rejections holds promises weakly, and the functions of the Swift runtime for weak references are at the top of a profile.
+
+Sections of `agent/js-bench` that changed, best of six rounds at two positions of the native stack after step 10, thousand cycles (thousand instructions):
+
+| Section | Now | Before | qjs |
+|---|---:|---:|---:|
+| `classes/private-fields` | 620 (3119) | 3424 (14868) | 764 (2771) |
+| `classes/fields-and-super` | 741 (3218) | 2864 (11436) | 635 (2828) |
+| `classes/construct-derived` | 1251 (5311) | 3083 (13360) | 799 (3417) |
+| `classes/super-methods` | 627 (3357) | 1283 (6182) | 734 (3042) |
+| `newer/using-declarations` | 347 (1559) | 772 (3253) | none |
+| `calls/tagged-templates` | 1367 (6567) | 2816 (12946) | 858 (3987) |
+| `classes/method-calls` | 329 (1631) | 414 (1987) | 448 (1750) |
+| `classes/define-classes` | 1490 (5944) | 1811 (7017) | 478 (2359) |
+| `classes/prototypes` | 1333 (6669) | 1397 (6819) | 548 (2687) |
+| `calls/top-level-loop` | 284 (1279) | 2496 (11730) | 815 (1932) |
+| `collections/generators` | 227 (1180) | 9761 (44838) | 237 (964) |
+| `collections/generator-pipeline` | 183 (790) | 7497 (30639) | 200 (684) |
+| `collections/yield-star-chain` | 636 (2726) | 4947 (18526) | 463 (1660) |
+| `async/async-sync-body` | 204 (690) | 50381 (249675) | 825 (2273) |
+| `async/async-no-await` | 1045 (4936) | 8609 (35939) | 1194 (6841) |
+| `async/await-loop` | 495 (2438) | 10691 (45501) | 613 (3621) |
+| `async/await-values` | 154 (844) | 13257 (59100) | 869 (5034) |
+| `async/async-errors` | 714 (2618) | 9264 (33429) | 664 (3208) |
+| `async/async-generators` | 631 (2866) | 8386 (33158) | 830 (4845) |
+| `async/promise-chains` | 2866 (12106) | 2981 (12472) | 580 (3283) |
+
+The other sections are within 5% of the shell before this change. `numbers/math-library` and `strings/library` took 11% and 7% more cycles in this round and were level in a repeat. Over all sections we take 1.28 times the cycles of qjs, 2.1 times before this change, and 2.5 times those of node --jitless. 37 of 83 sections are at least level with qjs. `async/promise-chains` is the time of `then` itself, whose reactions are calls through native code. `yield-star-chain` is the copies of the registers for each `yield`.
+
+Scripts that run once, whole load, million instructions, now and before: 6,000 functions in a function 6026 and 6439, the same at the top level 5885 and 6213, 3,000 classes in functions 3489 and 3666, the same at the top level 2874 and 2945, 6,000 async functions that are called once 7182 and 7478. Cycles follow the instructions within the noise.
+
+6,000 generators that run once take 6311 instead of 5660 million instructions. Compiling one takes about three times the instructions of running its body once in the tree, and it takes a few more runs to pay for that. The evaluator would have to stay to avoid this. About a quarter of the time of the compiler goes to `JSFunctionNames`, which hashes every name of a function.
 
 ### 4.1 Data structures
 

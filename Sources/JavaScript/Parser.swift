@@ -215,6 +215,7 @@ final class JSParser {
         try checkLexer()
         try checkDeferredErrors()
         program.strict = state.strict
+        program.usesDirectEval = state.usesDirectEval
         program.varNames = state.varNames.map { names[$0] }
         program.declarations = blocks[0].declarations ?? JSDeclarations()
         if goal == .module {

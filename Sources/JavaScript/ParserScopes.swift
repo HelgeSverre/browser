@@ -219,6 +219,7 @@ extension JSParser {
         var isOpen = false
         var usesThis = false
         var usesFunctionObject = false
+        var callsSuper = false
         /// The body has its own `"use strict"` directive.
         var hasStrictDirective = false
         /// `super.name` is valid in methods and in arrow functions inside them.
@@ -267,6 +268,7 @@ extension JSParser {
             if usesDirectEval || isOpen { flags.insert(.isOpen) }
             if usesThis { flags.insert(.usesThis) }
             if usesFunctionObject { flags.insert(.usesFunctionObject) }
+            if callsSuper { flags.insert(.callsSuper) }
             if hasSimpleParameters { flags.insert(.hasSimpleParameters) }
             return flags
         }
@@ -277,6 +279,7 @@ extension JSParser {
             if flags.contains(.usesDirectEval) { usesDirectEval = true }
             if flags.contains(.usesThis) { usesThis = true }
             if flags.contains(.usesFunctionObject) { usesFunctionObject = true }
+            if flags.contains(.callsSuper) { callsSuper = true }
         }
     }
 

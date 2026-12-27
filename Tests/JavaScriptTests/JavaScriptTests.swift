@@ -748,20 +748,52 @@ struct JavaScriptTests {
         #expect(try evaluate(source, stackSize: 2 * 1024 * 1024) == "7,7,7,7")
     }
 
-    private func evaluate(_ source: String, stackSize: Int) throws -> String {
-        let result = Mutex<Result<String, Error>?>(nil)
-        let done = DispatchSemaphore(value: 0)
-        let thread = Thread {
-            defer { done.signal() }
-            let context = JSContext()
-            context.enableSourceTracking()
-            let evaluation = Result { try context.evaluate(source, sourceName: "nested.js").description }
-            result.withLock { $0 = evaluation }
+    @Test("a function runs on a small stack whatever nesting the parser has accepted")
+    func nestedExpressionsOnSmallStack() throws {
+        func nest(_ open: String, _ inner: String, _ close: String) -> String {
+            String(repeating: open, count: 250) + inner + String(repeating: close, count: 250)
         }
-        thread.stackSize = stackSize
-        thread.start()
-        try #require(done.wait(timeout: .now() + 5) == .success)
-        return try result.withLock { try #require($0).get() }
+        let definitions = """
+            const id = value => value, x = 2;
+            var results = [
+                () => { let n = 0; for (let l = \(nest("[", "x", "]")); Array.isArray(l); l = l[0]) n++; return n; },
+                () => \(nest("id(", "x", ")")),
+                () => \(nest("1 + x * (", "1", ")")) > 2 ** 250,
+                () => \(nest("x ? (", "9", ") : 0")),
+            ];
+            """
+        let calls = "results.map(result => result()).join()"
+        #expect(try evaluate(definitions, calls, stackSizes: 16 << 20, 512 << 10) == "250,2,true,9")
+    }
+
+    private func evaluate(_ source: String, stackSize: Int) throws -> String {
+        try evaluate(source, stackSizes: stackSize)
+    }
+
+    /// Evaluates each source on a thread with a stack of its own size, one after the other in one context.
+    private func evaluate(_ sources: String..., stackSizes: Int...) throws -> String {
+        nonisolated(unsafe) var context: JSContext?
+        var last = ""
+        for (source, stackSize) in zip(sources, stackSizes) {
+            let result = Mutex<Result<String, Error>?>(nil)
+            let done = DispatchSemaphore(value: 0)
+            let thread = Thread {
+                defer { done.signal() }
+                if context == nil {
+                    context = JSContext()
+                    context?.enableSourceTracking()
+                }
+                let evaluation = Result {
+                    try context?.evaluate(source, sourceName: "nested.js").description ?? ""
+                }
+                result.withLock { $0 = evaluation }
+            }
+            thread.stackSize = stackSize
+            thread.start()
+            try #require(done.wait(timeout: .now() + 5) == .success)
+            last = try result.withLock { try #require($0).get() }
+        }
+        return last
     }
 
     @Test("ordinary scripts and jobs have no implicit host quotas")
@@ -1747,6 +1779,7 @@ struct JavaScriptTests {
             "try { throw local } finally { await never }",
             "try { throw local } catch (error) { await error.never }",
             "await (async item => { await item.never })(local)",
+            "const own = local, block = new Promise(() => {}); await block; own",
         ]
     )
     func cyclePassFreesSuspendedAsyncBody(statement: String) throws {
@@ -1771,6 +1804,118 @@ struct JavaScriptTests {
         #expect(cyclic != nil)
         context.collectCycles()
         #expect(cyclic == nil)
+    }
+
+    @Test(
+        "a cycle pass frees a stopped generator with everything that it holds",
+        arguments: [
+            "yield", "local + (yield)", "local.call(local, yield)", "[local, yield]", "yield* [local, local]",
+            "yield* (function* () { const inner = local; yield; return inner; })()",
+            "for (const item of [local, local]) yield item", "try { throw local } finally { yield }",
+            "try { throw local } catch (error) { let own = () => error; yield own }",
+            "try { null.x } finally { local.pending = local; yield }", "class A { static [yield] = local }",
+        ]
+    )
+    func cyclePassFreesStoppedGenerator(statement: String) throws {
+        let context = JSContext()
+        for steps in ["", "local.generator.next();"] {
+            weak var cyclic: JSObject?
+            do {
+                let result = try context.evaluate(
+                    """
+                    (() => {
+                        const local = {};
+                        local.generator = (function* (parameter) { \(statement) })(local);
+                        \(steps)
+                        return local;
+                    })()
+                    """
+                )
+                guard case .object(let object) = result else {
+                    Issue.record("expected an object")
+                    return
+                }
+                cyclic = object
+            }
+            #expect(cyclic != nil)
+            context.collectCycles()
+            #expect(cyclic == nil)
+        }
+    }
+
+    @Test(
+        "a cycle pass frees a stopped async generator with its body and its requests",
+        arguments: [
+            "yield; await never",
+            "yield; yield* { [Symbol.asyncIterator]() { return this }, next: () => never }",
+            "yield; yield* [local, never]", "yield; for await (const item of [never, local]);",
+            "yield; await using held = { value: local, [Symbol.asyncDispose]: () => never };",
+            "yield; yield; yield", "try { yield; throw local } finally { await never }",
+            "yield; return never",
+        ]
+    )
+    func cyclePassFreesStoppedAsyncGenerator(statement: String) throws {
+        let context = JSContext()
+        weak var cyclic: JSObject?
+        do {
+            let result = try context.evaluate(
+                """
+                (() => {
+                    const never = new Promise(() => {}), local = { never };
+                    local.generator = (async function* (parameter) { \(statement) })(local);
+                    local.first = local.generator.next();
+                    local.second = local.generator.next({ local });
+                    local.third = local.generator.return({ local });
+                    return local;
+                })()
+                """
+            )
+            guard case .object(let object) = result else {
+                Issue.record("expected an object")
+                return
+            }
+            cyclic = object
+        }
+        try context.performMicrotaskCheckpoint()
+        #expect(cyclic != nil)
+        context.collectCycles()
+        #expect(cyclic == nil)
+    }
+
+    @Test("a cycle pass leaves what running and stopped generators hold")
+    func cyclePassKeepsNestedGenerators() throws {
+        let context = JSContext()
+        let collect = context.interpreter.makeBuiltin("collect", 0) { interpreter, _, _, _ in
+            _ = interpreter.realm.collectCycles(in: interpreter, cache: nil)
+            return .undefined
+        }
+        context.setGlobal("collect", value: .object(collect))
+        let result = try context.evaluate(
+            """
+            (() => {
+                const log = [];
+                function* inner(tag) {
+                    const own = { tag };
+                    own.self = own;
+                    try {
+                        collect();
+                        for (const item of [{ n: 1 }, { n: 2 }]) { collect(); yield own.self.tag + item.n; collect(); }
+                    } finally { collect(); log.push(own.self.tag); }
+                }
+                function* outer() {
+                    const kept = [{ tag: 'k' }];
+                    kept.push(kept);
+                    yield* inner('a');
+                    collect();
+                    for (const item of inner('b')) { collect(); yield item + kept[1][0].tag; }
+                }
+                const stream = outer();
+                for (const item of stream) { collect(); log.push(item); if (item === 'b1k') break; }
+                return log.join();
+            })()
+            """
+        )
+        #expect(result.description == "a1,a2,a,b1k,b")
     }
 
     @Test("a pending key keeps its source only until destructuring completes")
@@ -1840,6 +1985,38 @@ struct JavaScriptTests {
         #expect(
             try context.evaluate("log.join('|')").description
                 == "local,first,held gate 0|0 gate 1|local,second,held gate 2|0 gate 3|last gate 4|returned"
+        )
+    }
+
+    @Test("a stopped async generator keeps its queue of requests over each cycle pass")
+    func cyclePassKeepsAsyncGenerator() throws {
+        let context = JSContext()
+        let gates = try (0..<3).map { _ in try context.makePromise() }
+        context.setGlobal("gates", value: try context.makeArray(gates.map(\.value)))
+        try context.evaluate(
+            """
+            var log = [];
+            (() => {
+                const note = async request => { const { value, done } = await request; log.push(value.label + done); };
+                const stream = (async function* () {
+                    const local = { label: 'local' };
+                    try { yield await gates[0]; } finally { log.push((await gates[1]).label); yield local; }
+                })();
+                note(stream.next({}));
+                note(stream.return({ label: 'returned' }));
+                note(stream.next({}));
+                note(stream.return({ then: resolve => gates[2].then(resolve) }));
+            })();
+            """
+        )
+        for (index, gate) in gates.enumerated() {
+            context.collectCycles()
+            try context.resolve(gate, with: context.evaluate("({ label: 'gate \(index)' })"))
+            try context.performMicrotaskCheckpoint()
+        }
+        #expect(
+            try context.evaluate("log.join()").description
+                == "gate 0false,gate 1,localfalse,returnedtrue,gate 2true"
         )
     }
 

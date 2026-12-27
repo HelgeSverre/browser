@@ -91,6 +91,15 @@ final class JSInterpreter {
         /// long as none of them has a `return`.
         var returnlessIterators: (receiver: UInt32, hops: JSShapeHops) = (.max, (0, 0, 0, 0, 0))
         var constructorPrototype = JSRememberedSlot()
+        var generatorPrototype = JSRememberedSlot()
+        var promiseConstructor = JSRememberedSlot()
+        /// Where the prototype of generators has `next` and where the one behind it has the method that
+        /// returns the generator itself.
+        var generatorNext = JSRememberedSlot()
+        var generatorIterator = JSRememberedSlot()
+        /// The shapes of a generator and of the three objects that it inherits from, if it inherits both
+        /// methods from the intrinsic ones.
+        var plainGenerator: (receiver: UInt32, hops: JSShapeHops) = (.max, (0, 0, 0, 0, 0))
         var frameStack = JSFrameStack()
         var bindingEpoch: UInt64 = 0
         /// The innermost compiled function.
@@ -129,6 +138,8 @@ final class JSInterpreter {
     /// The errors that have entered `finally` blocks of bytecode that are still running, the outermost
     /// first.
     var pendingErrors: [PendingError] = []
+    /// What the coroutine that has just handed a value to other code has done.
+    var deliveredOutcome = JSCoroutine.Outcome.returned
     var activations = 0
     var callDepth: Int {
         @inline(__always) get { executionState.pointee.callDepth }
@@ -206,6 +217,8 @@ final class JSInterpreter {
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
     /// `%Iterator.prototype%`, and the prototypes of iterator helpers and of `Iterator.from` wrappers.
     var iteratorPrototype = JSObject(prototype: nil)
+    /// The method of `iteratorPrototype` that makes an iterator iterable.
+    var iteratorIdentity: JSObject?
     var iteratorHelperPrototype = JSObject(prototype: nil)
     var wrappedIteratorPrototype = JSObject(prototype: nil)
     var iteratorConstructor: JSObject?
@@ -424,6 +437,8 @@ final class JSInterpreter {
             realm.isReleaseDue = true
             return
         }
+        clearKeptObjects()
+        discardJobs()
         realm.prototypeBases = nil
         realm.releaseReferences()
         for object in permanentObjects { object.releaseReferences() }
@@ -435,8 +450,6 @@ final class JSInterpreter {
         dynamicImportHandler = nil
         getCodeForEval = nil
         allowsEval = nil
-        clearKeptObjects()
-        discardJobs()
         evalFunction = nil
         throwTypeError = nil
         arrayValues = nil
@@ -444,6 +457,7 @@ final class JSInterpreter {
         argumentsShapes = []
         argumentLists.removeAll()
         promiseConstructor = nil
+        iteratorIdentity = nil
         iteratorConstructor = nil
         regExpConstructor = nil
         legacyMatch = JSRegExpLegacyMatch()
@@ -497,18 +511,26 @@ final class JSInterpreter {
     }
 
     /// Runs a script in the global scope. Uncaught exceptions surface as `JSThrow` or `JSError`.
-    func run(_ program: JSProgramNode) throws -> JSValue {
+    func run(_ program: JSProgramNode, wantsValue: Bool = true) throws -> JSValue {
         beginActivation()
-        let saved = beginCode(strict: program.strict, referrer: program.dynamicImportReferrer)
-        defer {
-            endCode(saved)
-            endActivation()
-        }
+        defer { endActivation() }
         try instantiateGlobalDeclarations(of: program)
+        if let value = try run(program.function(JSProgramCode(keepsValue: wantsValue)), in: globalScope) {
+            return value
+        }
+        let saved = beginCode(strict: program.strict, referrer: program.dynamicImportReferrer)
+        defer { endCode(saved) }
         if case .normal(let value) = try executeList(program.body, in: globalScope) {
             return value ?? .undefined
         }
         return .undefined
+    }
+
+    /// Runs the code of a program in a record that has its names. Returns nil if the evaluator has to do it.
+    func run(_ program: JSFunctionNode, in scope: JSScope) throws -> JSValue? {
+        guard let code = try compiledCode(for: program) else { return nil }
+        let function = makeFunction(program, scope: scope)
+        return try run(code, function, this: .undefined, [], newTarget: nil)
     }
 
     /// Calls a host-retained callback. The outermost invocation starts an execution
@@ -686,6 +708,15 @@ final class JSInterpreter {
 
     func enqueuePromiseReaction(_ reaction: JSPromiseReaction, argument: JSValue) throws {
         try enqueueJob(.promiseReaction(reaction, argument))
+    }
+
+    /// Enqueues the job of a handler that one reaction carries out for both ways to settle.
+    func enqueue(_ handler: JSReactionHandler, _ operation: JSIteratorOperation, _ value: JSValue) throws {
+        switch handler {
+        case .resume(let coroutine): try enqueueJob(.resume(coroutine, operation, value))
+        case .unwrap(let step): try enqueueJob(.unwrap(step, operation, value))
+        case .none, .function: assertionFailure("these take a reaction for each way")
+        }
     }
 
     func enqueuePromiseResolveThenable(_ promise: JSObject, thenable: JSObject, then: JSObject) throws {
@@ -1552,7 +1583,7 @@ final class JSInterpreter {
             return index < object.elements.count ? object.elements[index] : nil
         case .arguments:
             if let name = object.mappedParameters[index] {
-                return object.parameterScope?.binding(named: name)?.value
+                return object.parameterScope?.bindings[name]?.value
             }
             if let packed = PackedASCII.integer(index),
                 let value = object.storedData(packed: packed)
@@ -1935,8 +1966,19 @@ final class JSInterpreter {
                     defer { callDepth -= 1 }
                     let result = try construct(parent, arguments, newTarget: target)
                     if case .object(let object) = result { try initializeInstance(object, of: constructor) }
-                    if target === constructor { node.noteInstance(result) }
+                    if target === constructor, case .object(let object) = result { node.noteInstance(object) }
                     return result
+                }
+                if !closure.hasWith, let code = try compiledCode(for: node) {
+                    let flags = JSFrame.Flags.constructs.union(.isDerived)
+                    return try run(
+                        code,
+                        constructor,
+                        this: .undefined,
+                        arguments,
+                        newTarget: target,
+                        flags: target === constructor ? flags.union(.isNewTarget) : flags
+                    )
                 }
                 let (result, scope) = try runUserWithScope(
                     node,
@@ -1953,7 +1995,7 @@ final class JSInterpreter {
                 guard let this = scope.thisValue else {
                     throw JSError.reference("'super' must be called before a derived constructor returns")
                 }
-                if target === constructor { node.noteInstance(this) }
+                if target === constructor, case .object(let object) = this { node.noteInstance(object) }
                 return this
             }
             // An ordinary constructor has a non-configurable data prototype.
@@ -1982,7 +2024,7 @@ final class JSInterpreter {
                 newTarget: target
             )
             if case .object = result { return result }
-            if target === constructor { node.noteInstance(.object(object)) }
+            if target === constructor { node.noteInstance(object) }
             return .object(object)
         }
         guard let native = function.native else { throw JSError.type("value is not a constructor") }
@@ -2070,6 +2112,9 @@ final class JSInterpreter {
         _ arguments: [JSValue]
     ) throws -> JSValue {
         if node.isAsync && !node.isGenerator {
+            if !closure.hasWith, let code = try compiledCode(for: node) {
+                return try run(code, function, this: this, arguments, newTarget: nil)
+            }
             return .object(
                 try startAsyncUser(node, closure: closure, function: function, this: this, arguments)
             )
@@ -2516,7 +2561,7 @@ final class JSInterpreter {
             let object = arguments.withUnsafeBufferPointer {
                 makeArguments($0, callee: isMapped ? function : nil)
             }
-            if isMapped { mirror(node.parameters, of: scope, in: object, count: arguments.count) }
+            if isMapped { mirror(node, in: scope, object, count: arguments.count) }
             scope.declare("arguments", .object(object))
         }
         var bodyScope = scope
@@ -2604,16 +2649,12 @@ final class JSInterpreter {
     }
 
     /// Makes the first `count` elements of an arguments object stand for the parameters in `scope`.
-    func mirror(_ parameters: [String], of scope: JSScope, in object: JSObject, count: Int) {
-        guard count > 0, !parameters.isEmpty else { return }
-        object.parameterScope = scope
+    func mirror(_ node: JSFunctionNode, in scope: JSScope, _ object: JSObject, count: Int) {
+        guard count > 0, !node.parameters.isEmpty else { return }
+        let extra = object.ensureExtra()
+        extra.parameterScope = scope
+        extra.mappedParameters = JSMappedParameters(node.mirroredParameters, count: count)
         registerScope(scope)
-        // A repeated name mirrors only its last parameter, even if that argument was omitted.
-        var mapped: Set<JSString> = []
-        for index in parameters.indices.reversed() {
-            let name = parameters[index]
-            if mapped.insert(JSString(name)).inserted, index < count { object.mappedParameters[index] = name }
-        }
     }
 
     // MARK: Declarations
@@ -2677,9 +2718,14 @@ final class JSInterpreter {
                 mutable: !lexical.isConstant
             )
         }
+        globalScope.fixLayout()
         for node in program.declarations.functions {
             guard let name = node.name else { continue }
-            createGlobalFunctionBinding(name, makeFunction(node, scope: globalScope), deletable: false)
+            createGlobalFunctionBinding(
+                name,
+                .object(makeFunction(node, scope: globalScope)),
+                deletable: false
+            )
         }
         for name in program.varNames where globalObject.ownProperty(name) == nil {
             globalObject.defineOwn(name, JSProperty(slot: .data(.undefined), configurable: false))
@@ -2695,14 +2741,14 @@ final class JSInterpreter {
     }
 
     /// `CreateGlobalFunctionBinding`.
-    private func createGlobalFunctionBinding(_ name: String, _ function: JSObject, deletable: Bool) {
+    private func createGlobalFunctionBinding(_ name: String, _ function: JSValue, deletable: Bool) {
         if let existing = globalObject.ownProperty(name), !existing.configurable {
             // A non-configurable global keeps its attributes and takes the new function as its value.
             var updated = existing
-            updated.slot = .data(.object(function))
+            updated.slot = .data(function)
             globalObject.defineOwn(name, updated)
         } else {
-            globalObject.defineOwn(name, JSProperty(slot: .data(.object(function)), configurable: deletable))
+            globalObject.defineOwn(name, JSProperty(slot: .data(function), configurable: deletable))
         }
     }
 
@@ -3194,12 +3240,14 @@ final class JSInterpreter {
         try writeBinding(JSIdentifier(name), value, in: holder)
     }
 
+    static var missingThis: JSError { .reference("'super' must be called before 'this' is used") }
+
     func thisValue(in scope: JSScope) throws -> JSValue {
         var current: JSScope? = scope
         while let candidate = current {
             if let value = candidate.thisValue { return value }
             if candidate.awaitsSuper {
-                throw JSError.reference("'super' must be called before 'this' is used")
+                throw JSInterpreter.missingThis
             }
             current = candidate.parent
         }
@@ -3257,13 +3305,16 @@ final class JSInterpreter {
             }
             var enclosing = callerScope
             while let scope = enclosing {
-                if let names = scope.privateNames { context.privateNames.formUnion(names.keys) }
+                if scope.object == nil {
+                    for name in scope.privateNames { context.privateNames.insert(JSString(name.name)) }
+                }
                 enclosing = scope.parent
             }
             program = try parse(source.text, strict: isDirect && strict, context: context)
         } catch let failure as JSSyntaxFailure {
             throw JSThrow(value: .object(makeError("SyntaxError", failure.message)))
         }
+        if !isDirect, let value = try runIndirectly(program) { return value }
         let outer = callerScope ?? globalScope
         let scope = makeScope(parent: outer)
         let variables: JSScope
@@ -3278,7 +3329,72 @@ final class JSInterpreter {
             variables.hasDynamicLayout = true
             bindingEpoch &+= 1
         }
-        // `EvalDeclarationInstantiation`.
+        try checkEvalDeclarations(of: program, from: outer, to: variables)
+        let isGlobal = variables === globalObjectScope
+        instantiate(JSDeclarations(lexicals: program.declarations.lexicals), in: scope)
+        for node in program.declarations.functions {
+            guard let name = node.name else { continue }
+            let function = makeFunction(node, scope: scope)
+            if isGlobal {
+                createGlobalFunctionBinding(name, .object(function), deletable: true)
+            } else if let object = variables.object {
+                object.defineOwn(name, JSProperty(slot: .data(.object(function))))
+            } else if variables.bindings[name] != nil {
+                variables.bindings[name]?.value = .object(function)
+            } else {
+                variables.bindings[name] = JSScope.Binding(
+                    value: .object(function),
+                    deletable: !program.strict
+                )
+            }
+        }
+        if let object = variables.object {
+            for name in program.varNames where object.ownProperty(name) == nil {
+                object.defineOwn(name, JSProperty(slot: .data(.undefined)))
+            }
+        } else {
+            for name in program.varNames where variables.bindings[name] == nil {
+                variables.bindings[name] = JSScope.Binding(value: .undefined, deletable: !program.strict)
+            }
+        }
+        let savedStrict = strict
+        strict = program.strict
+        defer { strict = savedStrict }
+        if case .normal(let value) = try executeList(program.body, in: scope) { return value ?? .undefined }
+        return .undefined
+    }
+
+    /// Runs the source of an indirect `eval`. Returns nil, with nothing done, if the evaluator has to do it.
+    private func runIndirectly(_ program: JSProgramNode) throws -> JSValue? {
+        var code = JSProgramCode(keepsValue: true)
+        if !program.strict { code.functions = program.declarations.functions }
+        let node = program.function(code)
+        if program.strict {
+            node.varNames = program.varNames
+            node.declarations = program.declarations
+        } else {
+            node.declarations = JSDeclarations(lexicals: program.declarations.lexicals)
+        }
+        guard try compiledCode(for: node) != nil else { return nil }
+        if !program.strict {
+            try checkEvalDeclarations(of: program, from: globalScope, to: globalObjectScope)
+            // The code gives them their values.
+            for function in code.functions {
+                createGlobalFunctionBinding(function.declarationName, .undefined, deletable: true)
+            }
+            for name in program.varNames where globalObject.ownProperty(name) == nil {
+                globalObject.defineOwn(name, JSProperty(slot: .data(.undefined)))
+            }
+        }
+        return try run(node, in: globalScope)
+    }
+
+    /// The part of `EvalDeclarationInstantiation` that can fail, for code whose variables go to `variables`.
+    private func checkEvalDeclarations(
+        of program: JSProgramNode,
+        from outer: JSScope,
+        to variables: JSScope
+    ) throws {
         let functionNames = program.declarations.functions.compactMap(\.name)
         if !program.strict {
             let declared = program.varNames + functionNames
@@ -3308,36 +3424,5 @@ final class JSInterpreter {
                 throw JSError.type("cannot declare global variable '\(name)'")
             }
         }
-        instantiate(JSDeclarations(lexicals: program.declarations.lexicals), in: scope)
-        for node in program.declarations.functions {
-            guard let name = node.name else { continue }
-            let function = makeFunction(node, scope: scope)
-            if isGlobal {
-                createGlobalFunctionBinding(name, function, deletable: true)
-            } else if let object = variables.object {
-                object.defineOwn(name, JSProperty(slot: .data(.object(function))))
-            } else if variables.bindings[name] != nil {
-                variables.bindings[name]?.value = .object(function)
-            } else {
-                variables.bindings[name] = JSScope.Binding(
-                    value: .object(function),
-                    deletable: !program.strict
-                )
-            }
-        }
-        if let object = variables.object {
-            for name in program.varNames where object.ownProperty(name) == nil {
-                object.defineOwn(name, JSProperty(slot: .data(.undefined)))
-            }
-        } else {
-            for name in program.varNames where variables.bindings[name] == nil {
-                variables.bindings[name] = JSScope.Binding(value: .undefined, deletable: !program.strict)
-            }
-        }
-        let savedStrict = strict
-        strict = program.strict
-        defer { strict = savedStrict }
-        if case .normal(let value) = try executeList(program.body, in: scope) { return value ?? .undefined }
-        return .undefined
     }
 }

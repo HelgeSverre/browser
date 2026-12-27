@@ -239,7 +239,7 @@ extension JSParser {
                         advance()
                     }
                 }
-                var key = PropertyKey()
+                var key = PropertyKey(tree: .fixed(""))
                 var privateName: JSName?
                 if kind == .privateName {
                     guard current.name != .constructor else {
@@ -278,7 +278,7 @@ extension JSParser {
                         members.append(
                             JSClassMember(
                                 key: key.tree,
-                                privateName: privateName.map { names[$0] },
+                                privateName: privateName.map { JSIdentifier(privateName: names[$0]) },
                                 kind: .field,
                                 isStatic: isStatic,
                                 function: initializer
@@ -320,10 +320,14 @@ extension JSParser {
                 )
                 if let privateName { try privateNames.declare(privateName, memberKind, isStatic: isStatic) }
                 if let node {
+                    if let name = privateName.map({ "#" + names[$0] }) ?? key.text {
+                        node.memberName =
+                            (memberKind == .getter ? "get " : memberKind == .setter ? "set " : "") + name
+                    }
                     members.append(
                         JSClassMember(
                             key: key.tree,
-                            privateName: privateName.map { names[$0] },
+                            privateName: privateName.map { JSIdentifier(privateName: names[$0]) },
                             kind: memberKind,
                             isStatic: isStatic,
                             function: node

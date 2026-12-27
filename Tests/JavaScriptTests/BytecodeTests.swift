@@ -5,7 +5,8 @@ import Testing
 @Suite("Bytecode")
 struct BytecodeTests {
     private func finish(_ assembler: JSBytecodeAssembler, registerCount: Int) -> JSBytecode {
-        assembler.finish(
+        var assembler = assembler
+        return assembler.finish(
             name: nil,
             strict: true,
             referrer: nil,
@@ -97,6 +98,7 @@ struct BytecodeTests {
             functions: [node],
             patterns: [pattern],
             expressions: [.newTarget],
+            templates: [JSTemplateSite(cooked: ["a"], raw: ["a"])],
             blocks: [JSBlockEnvironment(names: JSEnvironmentLayout(), layout: JSLayoutToken())],
             variables: [JSEnvironmentSite(cache: JSEnvironmentCache(nil), identifier: JSIdentifier("a"))],
             // A table of each kind without entries, which sends every value to the next instruction.
@@ -112,13 +114,14 @@ struct BytecodeTests {
             switch kind {
             case .source, .destination, .update, .window, .pair: JSBytecode.operand(ofValue: 0)
             case .constant, .number, .name, .property, .plan, .function, .pattern, .readCache, .writeCache,
-                .variable, .block, .expression:
+                .variable, .block, .expression, .template:
                 0
             case .table: opcode == .switchInteger ? 0 : 3
             case .arguments: 1
             case .jump: length
             case .backJump: -2
-            case .cost, .count: 1
+            // A delegation keeps the two registers of its iterator.
+            case .cost, .count: opcode == .yieldStar ? 2 : 1
             }
         }
         let code = code(

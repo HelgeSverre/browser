@@ -222,6 +222,10 @@
         for (let i = 0; i < 1000; i++) sum += f.call(holder, i, 2) + f.apply(holder, [i, 3]) + bound(i);
         return sum;
     });
+    section("calls", "top-level-loop", function () {
+        // Code outside of all functions, which is parsed for each run.
+        return (0, eval)("var total = 0; for (let i = 0; i < 4000; i++) { if (i % 3) total = (total * 31 + i) | 0; } total;");
+    });
     section("calls", "tagged-templates", function () {
         function tag(strings, ...values) { return strings.raw.length + strings[0].length + values[0]; }
         let sum = 0;
@@ -341,6 +345,18 @@
     section("classes", "construct-derived", function () {
         let sum = 0;
         for (let i = 0; i < 500; i++) sum += new Square(i).size + new Circle(i).diameter;
+        return sum;
+    });
+    section("classes", "fields-and-super", function () {
+        class Base { x = 1; y = 2; constructor(n) { this.n = n; } }
+        class Point extends Base {
+            z = this.x + this.y;
+            #w = 4;
+            constructor(n) { super(n + 1); this.n += this.z; }
+            sum() { return this.n + this.#w; }
+        }
+        let sum = 0;
+        for (let i = 0; i < 400; i++) sum += new Point(i).sum();
         return sum;
     });
     section("classes", "super-methods", function () {
@@ -544,6 +560,21 @@
         for (const x of filter(map(source(250), x => x % 1000), x => x & 1)) sum += x;
         return sum + closed;
     });
+    section("collections", "yield-star-chain", function () {
+        // Each value of a deep node passes through one delegation for each level above it.
+        function* walk(low, high) {
+            if (low > high) return 0;
+            const middle = (low + high) >> 1;
+            const below = yield* walk(low, middle - 1);
+            yield middle;
+            return below + 1 + (yield* walk(middle + 1, high));
+        }
+        let sum = 0;
+        const g = walk(1, 127);
+        let step = g.next();
+        for (; !step.done; step = g.next()) sum += step.value;
+        return sum + step.value;
+    });
 
     // MARK: Asynchronous code
 
@@ -563,6 +594,12 @@
         let sum = 0;
         for (let i = 0; i < 4000; i++) { sum = (sum * 31 + i) | 0; if (i % 1000 === 0) await null; }
         return sum;
+    });
+    section("async", "async-no-await", async function () {
+        async function clamp(v, max) { if (v < 0) return 0; return v > max ? max : v; }
+        let last;
+        for (let i = 0; i < 1000; i++) last = clamp(i, 700);
+        return last;
     });
     section("async", "promise-chains", function () {
         let p = Promise.resolve(0);

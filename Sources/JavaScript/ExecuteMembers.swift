@@ -67,7 +67,7 @@ extension JSInterpreter {
         try object._withUnsafeGuaranteedRef { object in
             if object.shapeID == cache.pointee.ownShape {
                 object.replaceCachedData(at: cache.pointee.ownSlot, of: name.pointee.text, value.pointee)
-            } else {
+            } else if !object.addProperty(value.pointee, by: cache, realm.shapes.generation.pointee) {
                 try writeNamed(object, name.pointee.text, name.pointee.packed, value.pointee, cache)
             }
         }
@@ -160,15 +160,173 @@ extension JSInterpreter {
 
     // MARK: Private names
 
+    /// The private name of an operand.
+    private func privateName(_ variable: UnsafeMutablePointer<JSEnvironmentSite>, _ frame: JSFramePointer)
+        throws -> JSPrivateName
+    {
+        if let binding = variable.cache.binding(from: frame.pointee.scope, self),
+            case .symbol(let symbol) = binding.pointee.value
+        {
+            return JSPrivateName(of: symbol)
+        }
+        return try privateName(variable.pointee.identifier, in: frame.pointee.environment)
+    }
+
+    /// Finds data that belongs to a private name, for the next use of the name in this function too.
+    private func privateData(
+        _ name: JSPrivateName,
+        of object: JSObject,
+        _ variable: UnsafeMutablePointer<JSEnvironmentSite>
+    ) -> JSShapeProperty? {
+        guard let element = object.privateElement(name), element.attributes.isData else { return nil }
+        if let shape = object.observedShapeID(absence: false) {
+            variable.cache.remember(
+                JSRememberedSlot(shape: shape, slot: element.slot),
+                of: name,
+                isField: element.attributes.contains(.writable)
+            )
+        }
+        return element
+    }
+
     @inline(never)
-    func accessPrivate(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
-        if begin(frame, pc) == .getPrivate {
-            let name = try privateName(text(3, frame, pc), in: frame.pointee.environment)
-            let value = try privateGet(register(2, frame, pc).pointee, name)
-            register(1, frame, pc).store(value)
+    func getPrivate(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let variable = bytecode(of: frame).variables.element(at: pc[3])
+        let name = try privateName(variable, frame)
+        let base = register(2, frame, pc).pointee
+        let value: JSValue
+        if case .object(let object) = base, let element = privateData(name, of: object, variable) {
+            value = object.cachedValue(at: element.slot)
         } else {
-            let name = try privateName(text(2, frame, pc), in: frame.pointee.environment)
-            try privateSet(register(1, frame, pc).pointee, name, register(3, frame, pc).pointee)
+            value = try privateGet(base, name)
+        }
+        register(1, frame, pc).store(value)
+    }
+
+    @inline(never)
+    func setPrivate(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let variable = bytecode(of: frame).variables.element(at: pc[2])
+        let name = try privateName(variable, frame)
+        let base = register(1, frame, pc).pointee
+        let value = register(3, frame, pc).pointee
+        if case .object(let object) = base, let element = privateData(name, of: object, variable),
+            element.attributes.contains(.writable)
+        {
+            object.replacePrivateField(at: element.slot, value)
+        } else {
+            try privateSet(base, name, value)
+        }
+    }
+
+    @inline(never)
+    func hasPrivate(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let variable = bytecode(of: frame).variables.element(at: pc[3])
+        let name = try privateName(variable, frame)
+        let value = register(2, frame, pc).pointee
+        if case .object(let object) = value { _ = privateData(name, of: object, variable) }
+        register(1, frame, pc).store(try hasPrivate(name, in: value))
+    }
+
+    // MARK: Classes
+
+    // The code of a class is strict, whatever the function around it is.
+
+    @inline(never)
+    func beginClass(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        guard case .class(let node) = bytecode(of: frame).expressions[pc[3]].pointee else { return }
+        let window = register(1, frame, pc)
+        let (constructor, prototype) = try beginClass(
+            node,
+            in: frame.pointee.environment,
+            heritage: node.heritage == nil ? nil : window.pointee
+        )
+        window.store(.object(constructor))
+        (window + 1).store(.object(prototype))
+    }
+
+    @inline(never)
+    func classKey(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let key = try withStrictCode {
+            try classKey(register(2, frame, pc).pointee, isStatic: pc[3] != 0)
+        }
+        register(1, frame, pc).store(key.value)
+    }
+
+    @inline(never)
+    func finishClass(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let window = register(2, frame, pc)
+        guard case .class(let node) = bytecode(of: frame).expressions[pc[4]].pointee,
+            case .object(let constructor) = window.pointee, case .object(let prototype) = window[1]
+        else { return }
+        let keys = try (2..<Int(pc[3])).map { try toPropertyKey(window[$0]) }
+        try withStrictCode {
+            try finishClass(
+                node,
+                in: frame.pointee.environment,
+                constructor: constructor,
+                prototype: prototype,
+                keys: keys
+            )
+        }
+        register(1, frame, pc).store(.object(constructor))
+    }
+
+    // MARK: Super properties
+
+    private func object(_ value: JSValue) -> JSObject? {
+        if case .object(let object) = value { return object }
+        return nil
+    }
+
+    @inline(never)
+    func getSuperBase(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        var method = object(frame.pointee.registers[JSBytecode.functionRegister])
+        if method?.asFunction?.node?.isArrow == true {
+            method = functionScope(of: frame.pointee.environment)?.function
+        }
+        register(1, frame, pc).store(try superBase(of: method).map(JSValue.object) ?? .null)
+    }
+
+    @inline(never)
+    func getSuperNamed(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        guard case .object(let base) = register(2, frame, pc).pointee else {
+            throw JSError.type("cannot read a 'super' property of null")
+        }
+        let name = name(3, frame, pc)
+        let value = try readNamed(
+            of: register(4, frame, pc).pointee,
+            from: base,
+            name.pointee.text,
+            name.pointee.packed,
+            bytecode(of: frame).readCaches.element(at: pc[5])
+        )
+        register(1, frame, pc).store(value)
+    }
+
+    /// Reads or assigns a `super` property whose key is in a register.
+    @inline(never)
+    func accessSuper(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        let isRead = begin(frame, pc) == .getSuper
+        // An assignment has the value where a read has nothing: behind the others.
+        let first = isRead ? 2 : 1
+        let reference = JSSuperReference(
+            base: object(register(first, frame, pc).pointee),
+            receiver: register(first + 2, frame, pc).pointee,
+            key: register(first + 1, frame, pc).pointee
+        )
+        let key = reference.base == nil ? "" : try toPropertyKey(reference.key)
+        if isRead {
+            register(1, frame, pc).store(try getSuper(reference, key))
+        } else {
+            try putSuper(reference, key, register(4, frame, pc).pointee)
         }
     }
 
@@ -303,7 +461,23 @@ extension JSInterpreter {
         register(1, frame, pc).store(.object(makeRegExp(pattern)))
     }
 
+    @inline(never)
+    func dynamicImport(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let values = takeWindow(register(2, frame, pc), Int(pc[3]))
+        register(1, frame, pc).store(
+            try dynamicImport(values[0], options: values.count > 1 ? values[1] : nil)
+        )
+    }
+
     // MARK: Templates
+
+    @inline(never)
+    func templateObject(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        let site = bytecode(of: frame).templates[pc[2]].pointee
+        register(1, frame, pc).store(.object(templateObject(for: site)))
+    }
 
     @inline(never)
     func appendSubstitution(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {

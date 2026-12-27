@@ -655,7 +655,8 @@ extension JSInterpreter {
         guard try preventExtensions(object) else {
             throw JSError.type("cannot prevent extensions of this object")
         }
-        if object.isProxy {
+        // An element of an arguments object that becomes read-only keeps the value of its parameter.
+        if object.isProxy || object.mappedParameters.count > 0 {
             for key in try ownPropertyKeys(object) {
                 try step()
                 var descriptor = JSPropertyDescriptor(configurable: false)

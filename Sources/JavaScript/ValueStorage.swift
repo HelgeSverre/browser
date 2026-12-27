@@ -64,6 +64,10 @@ struct JSValueWords {
     @_transparent
     var isPlain: Bool { Int16(bitPattern: tag &+ JSValueWords.otherTags) >= 0 }
 
+    /// Whether the value is `undefined`. A value whose bits differ from the usual ones can be, too.
+    @_transparent
+    var isUndefined: Bool { tag == JSValueWords.undefinedTag && payload.bitPattern == 0 }
+
     /// Whether the two are the same value with the same references: the same object, or the same bits
     /// throughout. Equal values can differ in bits that their kind leaves unused.
     @inline(__always)

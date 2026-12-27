@@ -17,6 +17,9 @@ extension JSInterpreter {
         if let binding = variable.cache.binding(from: frame.pointee.scope, self) {
             return register(1, frame, pc).store(binding.pointee.value)
         }
+        if let binding = variable.cache.importedBinding(from: frame.pointee.scope) {
+            return register(1, frame, pc).store(binding.pointee.value)
+        }
         if let value = variable.cache.globalValue(from: frame.pointee.scope, self) {
             return register(1, frame, pc).store(value)
         }
@@ -187,16 +190,40 @@ extension JSInterpreter {
     }
 
     @inline(never)
-    func getOuterThis(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+    func hoistGlobalFunction(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
-        register(1, frame, pc).store(try thisValue(in: frame.pointee.environment))
+        let name = JSPropertyKey.string(bytecode(of: frame).names[pc[1]].pointee.text)
+        _ = try set(globalObject, name, register(2, frame, pc).pointee, receiver: .object(globalObject))
     }
 
     @inline(never)
-    func evaluate(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+    func deleteVariable(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
-        let expression = bytecode(of: frame).expressions[pc[2]].pointee
-        register(1, frame, pc).store(try evaluate(expression, in: frame.pointee.environment))
+        let identifier = variable(2, frame, pc).pointee.identifier
+        let deleted = try deleteIdentifier(identifier, in: frame.pointee.environment)
+        register(1, frame, pc).store(.boolean(deleted))
+    }
+
+    /// An instruction that reads what an outer function or the module provides.
+    @inline(never)
+    func getOuterValue(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        let opcode = begin(frame, pc)
+        let scope = frame.pointee.environment
+        let value: JSValue
+        switch opcode {
+        case .getOuterThis: value = try thisValue(in: scope)
+        case .getOuterNewTarget: value = newTarget(in: scope)
+        default: value = try importMeta(in: scope)
+        }
+        register(1, frame, pc).store(value)
+    }
+
+    /// Fails where a derived constructor uses `this` that it does not have yet.
+    @inline(never)
+    func checkThis(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
+        _ = begin(frame, pc)
+        guard !(frame.pointee.registers + JSBytecode.thisRegister).isObject else { return }
+        throw JSInterpreter.missingThis
     }
 
     // MARK: Records
@@ -211,7 +238,9 @@ extension JSInterpreter {
         let scope = makeScope(environment.pointee.block, parent: frame.pointee.environment)
         scope.isVarScope = true
         scope.varScopeRaw = scope.reference
-        if environment.pointee.holdsReceiver {
+        if bytecode(of: frame).entry.isDerived {
+            scope.awaitsSuper = true
+        } else if environment.pointee.holdsReceiver {
             scope.thisValue = frame.pointee.registers[JSBytecode.thisRegister]
         }
         if environment.pointee.holdsFunction {
@@ -274,7 +303,7 @@ extension JSInterpreter {
 
 extension UnsafeMutablePointer<JSEnvironmentSite> {
     @inline(__always)
-    fileprivate var cache: UnsafeMutablePointer<JSEnvironmentCache> {
+    var cache: UnsafeMutablePointer<JSEnvironmentCache> {
         UnsafeMutableRawPointer(self).assumingMemoryBound(to: JSEnvironmentCache.self)
     }
 }

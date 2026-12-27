@@ -9,9 +9,8 @@ final class JSObjectExtra {
     /// The values of `JSHostSlot` and the attributes of host exceptions, which scripts cannot reach
     /// through a private name.
     var hostSlots: [JSPrivateName: JSValue] = [:]
-    var privateElements: [JSPrivateName: JSProperty] = [:]
     var parameterScope: JSScope?
-    var mappedParameters: [Int: String] = [:]
+    var mappedParameters = JSMappedParameters()
     var homeObject: JSObject?
     /// The value of a lazy `name` property, if it is not the name in the source text.
     var functionName: JSString?
@@ -22,7 +21,7 @@ final class JSObjectExtra {
     /// Whether releasing the record can release no script value.
     var holdsNoReferences: Bool {
         if case .object = primitive { return false }
-        return hostProperties == nil && hostState == nil && hostSlots.isEmpty && privateElements.isEmpty
+        return hostProperties == nil && hostState == nil && hostSlots.isEmpty
             && parameterScope == nil && homeObject == nil
     }
 
@@ -43,11 +42,28 @@ final class JSObjectExtra {
             hostSlots.claimStorage()
             for value in hostSlots.values { graph.visit(value) }
         }
-        if !privateElements.isEmpty {
-            privateElements.claimStorage()
-            for property in privateElements.values { graph.visit(property) }
-        }
         if let hostState, let record = hostState as? any JSReferenceHolder { graph.visit(record: record) }
+    }
+}
+
+/// The parameters that the elements of a non-strict arguments object stand for. The object shares the
+/// list of its function until an element loses its parameter.
+struct JSMappedParameters {
+    private var names: [JSIdentifier?] = []
+    /// The number of elements that can have one.
+    private(set) var count = 0
+
+    init() {}
+
+    init(_ names: [JSIdentifier?], count: Int) {
+        self.names = names
+        self.count = min(count, names.count)
+    }
+
+    subscript(index: Int) -> JSIdentifier? { index < count ? names[index] : nil }
+
+    mutating func remove(at index: Int) {
+        if index < count { names[index] = nil }
     }
 }
 
@@ -94,19 +110,11 @@ extension JSObject {
     }
 
     /// Maps an index key of a non-strict arguments object to the parameter it mirrors.
-    var mappedParameters: [Int: String] {
+    var mappedParameters: JSMappedParameters {
         _read {
-            if let extra { yield extra.mappedParameters } else { yield Dictionary() }
+            if let extra { yield extra.mappedParameters } else { yield JSMappedParameters() }
         }
         _modify { yield &ensureExtra().mappedParameters }
-    }
-
-    /// Private fields, methods and accessors. Methods are data properties that are not writable.
-    var privateElements: [JSPrivateName: JSProperty] {
-        _read {
-            if let extra { yield extra.privateElements } else { yield Dictionary() }
-        }
-        _modify { yield &ensureExtra().privateElements }
     }
 
     /// A value that the embedding application keeps for the object.

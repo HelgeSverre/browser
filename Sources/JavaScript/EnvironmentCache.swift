@@ -26,6 +26,15 @@ struct JSEnvironmentCache {
     /// Where the global object has the property as writable data, for an assignment.
     fileprivate var globalWritePlace = JSRememberedSlot()
     fileprivate var isGlobal = false
+    /// The starting layout from which the name is an import. A layout below a module belongs to that
+    /// module alone.
+    fileprivate var importLayout: UnsafeMutableRawPointer?
+    /// The record of the module that has the variable, which the importing one holds, and the slot there.
+    fileprivate var importedRecord: UnsafeMutableRawPointer?
+    fileprivate var importedSlot: Int32 = 0
+    /// The payload of the private name for which the places below apply, if the name is one. The shapes
+    /// of these places hold the private name, so its address belongs to no other.
+    fileprivate var privateName = UInt64.max
 
     init(_ name: PackedASCII?) { self.name = name ?? PackedASCII() }
 
@@ -69,6 +78,33 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
         return checkedBinding(from: scope, interpreter)
     }
 
+    /// The variable that an import stands for, if it is known and has a value, after `binding` has returned
+    /// nil. It is only for reading, because an import cannot be assigned.
+    func importedBinding(from scope: UnsafeMutableRawPointer) -> UnsafeMutablePointer<JSScope.Binding>? {
+        guard let layout = pointee.importLayout, JSScope.layoutID(of: scope) == layout,
+            let record = pointee.importedRecord
+        else { return nil }
+        return Unmanaged<JSScope>.fromOpaque(record)._withUnsafeGuaranteedRef {
+            guard $0.hasFixedLayout else { return nil }
+            let binding = $0.bindings.fixedBinding(at: Int(pointee.importedSlot))
+            return binding.pointee.isReadable ? binding : nil
+        }
+    }
+
+    private func rememberImport(from start: JSScope, in module: JSScope) {
+        guard var target = module.importedBinding(named: JSString.unpackPackedASCII(pointee.name).text)
+        else { return }
+        // An imported name can be exported again under another one.
+        while let next = target.scope.importedBinding(named: target.name) { target = next }
+        let record = target.scope
+        guard record.hasFixedLayout, let packed = target.name.packedASCII,
+            let slot = record.bindings.slotIndex(for: packed), let known = Int32(exactly: slot)
+        else { return }
+        pointee.importLayout = start.layoutID
+        pointee.importedRecord = Unmanaged.passUnretained(record).toOpaque()
+        pointee.importedSlot = known
+    }
+
     /// Whether the cached slot of the cached record holds this name at `binding`.
     private func isInFixedSlot(
         _ binding: UnsafeMutablePointer<JSScope.Binding>,
@@ -86,6 +122,7 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
     private func checkedBinding(from scope: UnsafeMutableRawPointer, _ interpreter: JSInterpreter)
         -> UnsafeMutablePointer<JSScope.Binding>?
     {
+        if let layout = pointee.importLayout, JSScope.layoutID(of: scope) == layout { return nil }
         var current = Unmanaged<JSScope>.fromOpaque(scope)
         guard let startLayout = pointee.startLayout, pointee.epoch == interpreter.bindingEpoch,
             current._withUnsafeGuaranteedRef({ $0.layoutID }) == startLayout
@@ -159,6 +196,33 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
         return true
     }
 
+    // For a private name the places are those of its element on the object that had it last. No private
+    // name is a property of the global object.
+
+    /// Where objects of one shape have the data that belongs to the private name in `binding`. It matches
+    /// no object if other names were in the record before.
+    @_transparent
+    func privatePlace(_ binding: UnsafeMutablePointer<JSScope.Binding>) -> JSRememberedSlot {
+        guard binding.privateName == pointee.privateName else { return JSRememberedSlot() }
+        return pointee.globalPlace
+    }
+
+    /// The same for a private field, which an assignment can change.
+    @_transparent
+    func privateFieldPlace(_ binding: UnsafeMutablePointer<JSScope.Binding>) -> JSRememberedSlot {
+        guard binding.privateName == pointee.privateName else { return JSRememberedSlot() }
+        return pointee.globalWritePlace
+    }
+
+    /// Remembers where an object has the data that belongs to a private name.
+    func remember(_ place: JSRememberedSlot, of name: JSPrivateName, isField: Bool) {
+        withUnsafePointer(to: JSValue.symbol(name.symbol)) {
+            pointee.privateName = $0.words.pointee.payload.bitPattern
+        }
+        pointee.globalPlace = place
+        pointee.globalWritePlace = isField ? place : JSRememberedSlot()
+    }
+
     /// Whether the name refers to an own data property of the global object, after `binding` has returned
     /// nil.
     @inline(__always)
@@ -217,7 +281,10 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
             } else if let index = current.bindings.slotIndex(for: pointee.name) {
                 guard let target = current.layoutID, let slot = Int32(exactly: index),
                     let binding = current.bindings.readableBinding(at: index, expecting: pointee.name)
-                else { return nil }
+                else {
+                    rememberImport(from: start, in: current)
+                    return nil
+                }
                 pointee.startLayout = layout
                 pointee.targetLayout = target
                 pointee.distance = steps
@@ -240,5 +307,11 @@ extension UnsafeMutablePointer<JSScope.Binding> {
     var valueStorage: UnsafeMutablePointer<JSValue> {
         assert(MemoryLayout<JSScope.Binding>.offset(of: \.value) == 0)
         return UnsafeMutableRawPointer(self).assumingMemoryBound(to: JSValue.self)
+    }
+
+    /// The payload of the value, which is a private name once the record has its names.
+    @_transparent
+    fileprivate var privateName: UInt64 {
+        UnsafePointer(valueStorage).words.pointee.payload.bitPattern
     }
 }

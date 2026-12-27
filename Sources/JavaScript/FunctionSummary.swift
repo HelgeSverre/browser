@@ -3,7 +3,7 @@
 /// Nested functions come right behind the function around them, in the order of the source.
 struct JSFunctionSummary {
     struct Flags: OptionSet {
-        let rawValue: UInt8
+        let rawValue: UInt16
         static let strict = Flags(rawValue: 1)
         static let usesArguments = Flags(rawValue: 2)
         static let usesDirectEval = Flags(rawValue: 4)
@@ -15,6 +15,8 @@ struct JSFunctionSummary {
         static let forbidsIn = Flags(rawValue: 64)
         /// The function or one nested in it calls `eval` directly, which can reach every name.
         static let isOpen = Flags(rawValue: 128)
+        /// The function or an arrow function nested in it calls `super()`.
+        static let callsSuper = Flags(rawValue: 256)
     }
 
     /// The offsets of the parameters and behind the body.
@@ -87,7 +89,12 @@ struct JSUnparsedFunction {
             }
             free.insert(source.names.string(mention.name))
         }
-        return JSFunctionNames(free: free, isOpen: summary.flags.contains(.isOpen))
+        return JSFunctionNames(
+            free: free,
+            isOpen: summary.flags.contains(.isOpen),
+            callsSuper: summary.flags.contains(.callsSuper),
+            assigned: free
+        )
     }
 }
 

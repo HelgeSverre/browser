@@ -152,24 +152,26 @@ extension JSInterpreter {
         )
         defineTag(generatorFunctionPrototype, isAsync ? "AsyncGeneratorFunction" : "GeneratorFunction")
         defineTag(generatorPrototype, isAsync ? "AsyncGenerator" : "Generator")
-        method(generatorPrototype, "next", 1) { interpreter, this, arguments, _ in
+        let next = method(generatorPrototype, "next", 1) { interpreter, this, arguments, _ in
             try interpreter.resumeGenerator(this, kind: .next, arguments: arguments, isAsync: isAsync)
         }
-        method(generatorPrototype, "return", 1) { interpreter, this, arguments, _ in
+        let end = method(generatorPrototype, "return", 1) { interpreter, this, arguments, _ in
             try interpreter.resumeGenerator(this, kind: .return, arguments: arguments, isAsync: isAsync)
         }
-        method(generatorPrototype, "throw", 1) { interpreter, this, arguments, _ in
+        let fail = method(generatorPrototype, "throw", 1) { interpreter, this, arguments, _ in
             try interpreter.resumeGenerator(this, kind: .throw, arguments: arguments, isAsync: isAsync)
         }
+        if isAsync { return }
+        next.forwarding = .resume
+        end.forwarding = .resumeWithReturn
+        fail.forwarding = .resumeWithThrow
     }
 
     func installIteration() {
         iteratorPrototype = makeObject()
-        symbolMethod(
-            iteratorPrototype,
-            symbols.iterator,
-            makeBuiltin("[Symbol.iterator]", 0) { _, this, _, _ in this }
-        )
+        let identity = makeBuiltin("[Symbol.iterator]", 0) { _, this, _, _ in this }
+        symbolMethod(iteratorPrototype, symbols.iterator, identity)
+        iteratorIdentity = identity
         symbolMethod(
             iteratorPrototype,
             symbols.dispose,

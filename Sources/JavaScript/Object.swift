@@ -96,31 +96,76 @@ public final class JSSymbol: Hashable, CustomStringConvertible, Sendable {
 }
 
 /// A private name. Each evaluation of a class body creates its own.
-final class JSPrivateName: Hashable, Sendable {
-    let name: String
+///
+/// It is a symbol that no script can get hold of, so that an environment record can hold it as a value.
+struct JSPrivateName: Hashable, Sendable {
+    let symbol: JSSymbol
 
-    init(_ name: String) { self.name = name }
+    init(_ name: String) { symbol = JSSymbol(name) }
+    /// The name that a record of a class holds as `symbol`.
+    init(of symbol: JSSymbol) { self.symbol = symbol }
 
-    static func == (left: JSPrivateName, right: JSPrivateName) -> Bool { left === right }
-    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+    var name: String { symbol.label ?? "" }
+
+    static func == (left: JSPrivateName, right: JSPrivateName) -> Bool { left.symbol === right.symbol }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(symbol)) }
 }
 
 /// The elements a class constructor installs on each instance.
 final class JSClassElements {
+    var privateMethods: [PrivateMethod] = []
+    var fields: [Field] = []
+
     enum FieldKey {
         case property(JSPropertyKey)
         case `private`(JSPrivateName)
     }
 
-    var privateMethods: [(JSPrivateName, JSProperty)] = []
-    var fields: [Field] = []
+    /// A private method or accessor.
+    final class PrivateMethod {
+        let name: JSPrivateName
+        fileprivate(set) var slot: JSProperty.Slot
+        fileprivate var addition = JSRememberedAddition()
 
-    struct Field {
+        init(_ name: JSPrivateName, _ slot: JSProperty.Slot) {
+            self.name = name
+            self.slot = slot
+        }
+
+        /// Adds the other half of an accessor, or returns false if `other` is no such half.
+        func merge(_ other: JSProperty.Slot) -> Bool {
+            guard case .accessor(let getter, let setter) = slot,
+                case .accessor(let newGetter, let newSetter) = other
+            else { return false }
+            slot = .accessor(getter: newGetter ?? getter, setter: newSetter ?? setter)
+            return true
+        }
+    }
+
+    final class Field {
         let key: FieldKey
+        /// Nil if the field starts with `constant`.
         let initializer: JSObject?
+        let constant: JSValue
         /// The initializer is an anonymous function, which takes the name of a computed key.
         let namesFunction: Bool
+        fileprivate var addition = JSRememberedAddition()
+
+        init(key: FieldKey, initializer: JSObject?, constant: JSValue, namesFunction: Bool = false) {
+            self.key = key
+            self.initializer = initializer
+            self.constant = constant
+            self.namesFunction = namesFunction
+        }
     }
+}
+
+/// What the last object that got an element of a class had for a shape before and after.
+private struct JSRememberedAddition {
+    var before: UInt32 = .max
+    /// The shape afterwards is alive while this is still the generation of the shape table.
+    var generation: UInt32 = 0
+    var after: Unmanaged<JSShape>?
 }
 
 /// A property key: a string or a symbol.
@@ -462,6 +507,7 @@ public class JSObject: CustomStringConvertible {
         case classElements(JSClassElements)
         case iteration(JSIterationState)
         case generator(JSGeneratorExecution)
+        case coroutine(JSCoroutine)
         case collection(JSCollection)
         case weakCollection(JSWeakCollection)
         case weakRef(JSWeakRef)
@@ -469,6 +515,7 @@ public class JSObject: CustomStringConvertible {
         case promise(JSPromise)
         case iteratorHelper(JSIteratorHelper)
         case wrappedIterator(JSIteratorRecord)
+        case synchronousIterator(JSIteratorRecord)
         case enumeration(JSPropertyEnumeration)
         case regExp(JSRegExpState)
         case typedArray(JSTypedArray)
@@ -525,6 +572,15 @@ public class JSObject: CustomStringConvertible {
             return nil
         }
         set { builtinSlots = newValue.map(BuiltinSlots.wrappedIterator) }
+    }
+    /// The iterator behind an object that lets a loop wait for the values of a synchronous source. No
+    /// script gets the object.
+    final var synchronousIterator: JSIteratorRecord? {
+        get {
+            if case .synchronousIterator(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.synchronousIterator) }
     }
     /// Owned bytes and detachment state for an ArrayBuffer object.
     final var arrayBuffer: JSArrayBuffer? {
@@ -595,7 +651,9 @@ public class JSObject: CustomStringConvertible {
 
     private final func lazyNameValue(of function: JSFunction) -> JSString? {
         if let override = extra?.functionName { return override }
-        if let node = function.node { return JSString(node.name ?? node.inferredName ?? "") }
+        if let node = function.node {
+            return JSString(node.name ?? node.inferredName ?? node.memberName ?? "")
+        }
         return function.native.map { JSString($0.callee.initialName) }
     }
 
@@ -772,6 +830,15 @@ public class JSObject: CustomStringConvertible {
         set { builtinSlots = newValue.map(BuiltinSlots.iteration) }
     }
     /// The internal slots of a synchronous generator iterator.
+    /// The body of a generator that runs as bytecode.
+    final var coroutine: JSCoroutine? {
+        get {
+            if case .coroutine(let record) = builtinSlots { return record }
+            return nil
+        }
+        set { builtinSlots = newValue.map(BuiltinSlots.coroutine) }
+    }
+    /// The body of a generator that the evaluator runs.
     final var generator: JSGeneratorExecution? {
         get {
             if case .generator(let record) = builtinSlots { return record }
@@ -1142,7 +1209,7 @@ public class JSObject: CustomStringConvertible {
             }
         case .arguments:
             guard let index = JSObject.arrayIndex(key), let name = mappedParameters[index],
-                let binding = parameterScope?.binding(named: name),
+                let binding = parameterScope?.bindings[name],
                 var property = storedProperty(.string(key))
             else { break }
             property.slot = .data(binding.value)
@@ -1235,13 +1302,13 @@ public class JSObject: CustomStringConvertible {
             arrayLength = max(arrayLength, index + 1)
         }
         setStored(.string(key), property, origin: origin)
-        if extra != nil, !mappedParameters.isEmpty, let index = JSObject.arrayIndex(key),
+        if extra != nil, mappedParameters.count > 0, let index = JSObject.arrayIndex(key),
             let name = mappedParameters[index]
         {
             if case .data(let value) = property.slot {
-                _ = parameterScope?.withBinding(packed: name.packedASCII, name: name) { $0.value = value }
+                _ = parameterScope?.withBinding(named: name) { $0.value = value }
             }
-            if property.isAccessor || !property.writable { mappedParameters[index] = nil }
+            if property.isAccessor || !property.writable { mappedParameters.remove(at: index) }
         }
     }
 
@@ -1261,7 +1328,9 @@ public class JSObject: CustomStringConvertible {
             return
         }
         removeStored(.string(key))
-        if extra != nil, let index = JSObject.arrayIndex(key) { mappedParameters[index] = nil }
+        if extra != nil, mappedParameters.count > 0, let index = JSObject.arrayIndex(key) {
+            mappedParameters.remove(at: index)
+        }
     }
 
     /// Moves dense elements from `index` onwards into stored properties.
@@ -1997,7 +2066,14 @@ extension JSObject {
     /// Adds a plain property that turned an object of the same shape into one of the shape `next`.
     @inline(__always)
     func appendCachedData(_ name: JSString, _ value: JSValue, reaching next: JSShape) {
-        assert(next.parent === shape && next.transition == .add(.string(name), .plain), "another property")
+        assert(next.transition == .add(.string(name), .plain), "another property")
+        appendCached(value, reaching: next)
+    }
+
+    /// Adds the value of a property that turned an object of the same shape into one of the shape `next`.
+    @inline(__always)
+    func appendCached(_ value: JSValue, reaching next: JSShape) {
+        assert(next.parent === shape && next.slotCount == shape.slotCount + 1, "another shape")
         noteStored(value)
         let count = Int(shape.slotCount)
         growSlots(from: count, toHold: count + 1)
@@ -2164,6 +2240,100 @@ extension JSObject {
         refreshShapeID()
         withExtendedLifetime((source, values)) {}
     }
+
+    // MARK: Class elements
+
+    /// Gives the object a field of its class, or returns false if that takes a definition that can fail.
+    func addField(_ field: JSClassElements.Field, _ value: JSValue, _ realm: JSRealm) -> Bool {
+        add(value, &field.addition, realm) {
+            switch field.key {
+            case .property(.string(let name)):
+                let packed = name.packedASCII
+                guard canAppendData(name, packed) else { return false }
+                appendData(name, value)
+            case .property(.symbol): return false
+            case .private(let name):
+                guard privateElement(name) == nil else { return false }
+                addPrivateElement(name, .data(value), isWritable: true)
+            }
+            return true
+        }
+    }
+
+    /// Gives the object a private method of its class, or returns false if it has it already.
+    func addPrivateMethod(_ method: JSClassElements.PrivateMethod, _ realm: JSRealm) -> Bool {
+        func add() -> Bool {
+            guard privateElement(method.name) == nil else { return false }
+            addPrivateElement(method.name, method.slot, isWritable: false)
+            return true
+        }
+        guard case .data(let value) = method.slot else { return add() }
+        return self.add(value, &method.addition, realm, add)
+    }
+
+    /// Adds a value as the last object with this shape got it, or with `body`.
+    @inline(__always)
+    private func add(
+        _ value: JSValue,
+        _ addition: inout JSRememberedAddition,
+        _ realm: JSRealm,
+        _ body: () -> Bool
+    ) -> Bool {
+        if shapeID == addition.before, addition.generation == realm.shapes.generation.pointee,
+            let next = addition.after
+        {
+            next._withUnsafeGuaranteedRef { appendCached(value, reaching: $0) }
+            return true
+        }
+        // Another realm can free the shapes of its objects while the generation of this one stays.
+        guard self.realm === realm, !shape.isDictionary, let before = observedShapeID(absence: true) else {
+            return body()
+        }
+        guard body() else { return false }
+        // Adding can free shapes, so the number is read afterwards. An element of an array adds nothing
+        // to its shape.
+        let generation = realm.shapes.generation.pointee
+        if generation != 0, !shape.isDictionary, shapeID != before {
+            addition = JSRememberedAddition(
+                before: before,
+                generation: generation,
+                after: .passUnretained(shape)
+            )
+        }
+        return true
+    }
+
+    // MARK: Private elements
+
+    // Private fields, methods and accessors have slots like properties, under keys that only the code of
+    // their class finds. Methods are data that is not writable. None of them is enumerable, so an object
+    // that has one is not taken for one whose properties are all plain.
+
+    /// Where the object has a private element.
+    func privateElement(_ name: JSPrivateName) -> JSShapeProperty? {
+        shape.index(of: .privateName(name)).map(shape.property)
+    }
+
+    /// Adds a private element that the object lacks. Every kind of object can gain one, also one that is
+    /// not extensible.
+    func addPrivateElement(_ name: JSPrivateName, _ slot: JSProperty.Slot, isWritable: Bool) {
+        switch slot {
+        case .data(let value):
+            addStored(.privateName(name), isWritable ? .writable : [], origin: .fixed, value)
+        case .accessor(let getter, let setter):
+            addStored(
+                .privateName(name),
+                .accessor,
+                origin: .fixed,
+                getter.map(JSValue.object) ?? .undefined,
+                setter.map(JSValue.object) ?? .undefined
+            )
+        case .host: preconditionFailure("a class has no elements of the embedding application")
+        }
+    }
+
+    /// Changes the value of a private field whose slot `privateElement` has returned.
+    func replacePrivateField(at slot: UInt32, _ value: JSValue) { storeSlot(slot, value) }
 
     // MARK: Enumeration
 

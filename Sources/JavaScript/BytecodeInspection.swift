@@ -73,6 +73,7 @@ extension JSBytecode {
         case .function: return text(ofIndex: word, "function", in: functions)
         case .pattern: return text(ofIndex: word, "pattern", in: patterns)
         case .expression: return text(ofIndex: word, "expression", in: expressions)
+        case .template: return text(ofIndex: word, "template", in: templates)
         case .block: return text(ofIndex: word, "block", in: blocks)
         case .variable:
             guard let index = variables.index(ofDistance: word) else { return "invalid \(word)" }
@@ -140,6 +141,10 @@ extension JSBytecode {
                     if Self.value(ofOperand: operand.word)! + count > registerCount {
                         return "word \(word): the window of \(instruction.opcode) ends after the registers"
                     }
+                case .count
+                where instruction.opcode.stopsFunction
+                    && (Int(operand.word) > registerCount || !instruction.keepsOperands):
+                    return "word \(word): \(instruction.opcode) keeps registers behind the last one"
                 case .plan where plans[operand.word].pointee.count != Int(words[word + index]):
                     return "word \(word): the window of \(instruction.opcode) does not fit its plan"
                 default: break
@@ -257,12 +262,38 @@ extension JSBytecode {
         case .function: if !functions.holds(word) { return "is not a function" }
         case .pattern: if !patterns.holds(word) { return "is not a pattern" }
         case .expression: if !expressions.holds(word) { return "is not an expression" }
+        case .template: if !templates.holds(word) { return "is not a template" }
         case .block: if !blocks.holds(word) { return "is not a block" }
         case .variable: if variables.index(ofDistance: word) == nil { return "is not a variable" }
         case .readCache: if readCaches.index(ofDistance: word) == nil { return "is not a cache" }
         case .writeCache: if writeCaches.index(ofDistance: word) == nil { return "is not a cache" }
         }
         return nil
+    }
+}
+
+extension JSInstruction {
+    /// Whether the operands of an instruction that stops the function are in the registers it keeps.
+    fileprivate var keepsOperands: Bool {
+        guard let live = operands.first(where: { $0.kind == .count })?.word else { return true }
+        return operands.allSatisfy { kind, word in
+            guard let index = JSBytecode.value(ofOperand: word) else { return true }
+            return switch kind {
+            case .update: index < live
+            case .pair: index + 1 < live
+            default: true
+            }
+        }
+    }
+}
+
+extension JSOpcode {
+    /// Whether the function can go on at the instruction after its frame has ended.
+    fileprivate var stopsFunction: Bool {
+        switch self {
+        case .createGenerator, .yield, .yieldStar, .yieldAsync, .await: true
+        default: false
+        }
     }
 }
 

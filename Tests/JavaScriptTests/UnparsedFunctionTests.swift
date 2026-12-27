@@ -275,4 +275,85 @@ struct UnparsedFunctionTests {
             """
         #expect(try evaluate(calls) == "4")
     }
+
+    @Test("unparsed nested arrows calling super and functions assigning outer names keep semantics")
+    func unparsedSuperAndAssigned() throws {
+        let context = JSContext()
+        let derived = """
+            class Base { constructor(x) { this.x = x; } }
+            class Derived extends Base {
+                constructor(x) {
+                    const make = () => () => super(x);
+                    make()();
+                    this.y = x + 1;
+                }
+            }
+            const d = new Derived(41);
+            d.x === 41 && d.y === 42
+            """
+        #expect(try context.evaluate(derived).description == "true")
+
+        let assigned = """
+            function outer() {
+                let count = 0;
+                function inc() { count += 1; return count; }
+                inc();
+                inc();
+                return count;
+            }
+            outer()
+            """
+        #expect(try context.evaluate(assigned).description == "2")
+
+        let disposeOrder = """
+            const log = [];
+            async function f() {
+                using a = { [Symbol.dispose]() { log.push("a"); } };
+                using b = null;
+                if (false) {
+                    await using c = null;
+                }
+            }
+            const p = f();
+            Promise.resolve().then(() => log.push("microtask"));
+            p.then(() => { log.push("done"); });
+            """
+        try context.evaluate(disposeOrder)
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("log.join()").description == "a,microtask,done")
+    }
+
+    @Test("await wraps foreign-realm promises instead of attaching a coroutine to them")
+    func crossRealmAwait() throws {
+        let first = JSContext()
+        let second = JSContext()
+        let foreign = try second.evaluate("Promise.resolve(7)")
+        first.setGlobal("foreign", value: foreign)
+        if case .object(let foreignPromise) = foreign,
+            case .object(let firstCtor) = try first.evaluate("Promise")
+        {
+            foreignPromise["constructor"] = .object(firstCtor)
+        }
+        let script = """
+            let result = 0;
+            (async () => { result = await foreign; })();
+            """
+        try first.evaluate(script)
+        _ = try first.performMicrotaskCheckpoint()
+        #expect(try first.evaluate("result").description == "7")
+
+        // Pending foreign-realm promise whose constructor matches first.Promise must NOT attach first's coroutine.
+        let expiring = JSContext()
+        let pending = try second.evaluate("let resolvePending; new Promise(r => { resolvePending = r; })")
+        expiring.setGlobal("pending", value: pending)
+        if case .object(let pendingPromise) = pending,
+            case .object(let expiringCtor) = try expiring.evaluate("Promise")
+        {
+            pendingPromise["constructor"] = .object(expiringCtor)
+        }
+        try expiring.evaluate("(async () => { await pending; })()")
+        expiring.invalidate()
+        _ = try second.evaluate("resolvePending(99)")
+        _ = try second.performMicrotaskCheckpoint()
+    }
 }

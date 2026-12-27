@@ -132,7 +132,8 @@ extension JSInterpreter {
         case .move:
             register(1, frame, pc).store(register(2, frame, pc).pointee)
             length = 3
-        case .throwUninitialized, .throwConstantAssignment: try throwNameError(frame, pc)
+        case .throwUninitialized, .throwConstantAssignment, .throwReferenceError:
+            try throwNameError(frame, pc)
 
         // MARK: Operators
         case .add, .subtract, .multiply, .divide, .remainder, .bitwiseAnd, .bitwiseOr, .bitwiseXor,
@@ -232,8 +233,14 @@ extension JSInterpreter {
         case .hoistFunction:
             try hoistFunction(frame, pc)
             length = 3
-        case .getOuterThis:
-            try getOuterThis(frame, pc)
+        case .hoistGlobalFunction:
+            try hoistGlobalFunction(frame, pc)
+            length = 3
+        case .deleteVariable:
+            try deleteVariable(frame, pc)
+            length = 3
+        case .getOuterThis, .getOuterNewTarget, .importMeta:
+            try getOuterValue(frame, pc)
             length = 2
 
         // MARK: Environment records
@@ -263,9 +270,45 @@ extension JSInterpreter {
         case .setElement:
             try setElement(frame, pc)
             length = 4
-        case .getPrivate, .setPrivate:
-            try accessPrivate(frame, pc)
+        case .getPrivate:
+            try getPrivate(frame, pc)
             length = 4
+        case .setPrivate:
+            try setPrivate(frame, pc)
+            length = 4
+        case .hasPrivate:
+            try hasPrivate(frame, pc)
+            length = 4
+        case .beginClass:
+            try beginClass(frame, pc)
+            length = 4
+        case .classKey:
+            try classKey(frame, pc)
+            length = 4
+        case .finishClass:
+            try finishClass(frame, pc)
+            length = 5
+        case .setStrict:
+            strict = pc[1] != 0
+            length = 2
+        case .getSuperBase:
+            try getSuperBase(frame, pc)
+            length = 2
+        case .getSuperConstructor:
+            try getSuperConstructor(frame, pc)
+            length = 2
+        case .bindThis, .bindOuterThis:
+            try bindThis(frame, pc)
+            length = 2
+        case .checkThis:
+            try checkThis(frame, pc)
+            length = 1
+        case .getSuperNamed:
+            try getSuperNamed(frame, pc)
+            length = 6
+        case .getSuper, .setSuper:
+            try accessSuper(frame, pc)
+            length = 5
         case .deleteMember:
             try deleteMember(frame, pc)
             length = 4
@@ -307,9 +350,12 @@ extension JSInterpreter {
         case .appendSubstitution:
             try appendSubstitution(frame, pc)
             length = 4
-        case .evaluate:
-            try evaluate(frame, pc)
+        case .templateObject:
+            try templateObject(frame, pc)
             length = 3
+        case .dynamicImport:
+            try dynamicImport(frame, pc)
+            length = 4
 
         // MARK: Calls
         // Each of these functions returns the frame to go on in, with its next instruction.
@@ -317,20 +363,15 @@ extension JSInterpreter {
         case .callMethod: return started(try callMethod(frame, pc))
         case .callWithSpread: return started(try callWithSpread(frame, pc))
         case .applyElements, .applyElementsTo: return started(try applyElements(frame, pc))
-        case .construct, .constructWithSpread: return started(try construct(frame, pc))
+        case .construct, .constructWithSpread, .superCall, .superCallWithSpread:
+            return started(try construct(frame, pc))
         case .matchPattern: length = try matchPattern(frame, pc) ? Int(pc[5]) : 6
-        case .evaluateCallee:
-            try evaluateCallee(frame, pc)
-            length = 4
 
         // MARK: Iteration and patterns
         case .getIterator:
             try getIterator(frame, pc)
             length = 3
-        case .iteratorNext: length = try iteratorNext(frame, pc) ? 4 : Int(pc[3])
-        case .iteratorValue:
-            try iteratorValue(frame, pc)
-            length = 3
+        case .iteratorNext, .iteratorValue: return started(try iteratorNext(frame, pc))
         case .iteratorRest:
             try iteratorRest(frame, pc)
             length = 3
@@ -341,12 +382,52 @@ extension JSInterpreter {
             try forInStart(frame, pc)
             length = 3
         case .forInNext: length = try forInNext(frame, pc) ? 4 : Int(pc[3])
+        case .getAsyncIterator:
+            try getAsyncIterator(frame, pc)
+            length = 3
+        case .asyncNext:
+            try asyncNext(frame, pc)
+            length = 3
+        case .iteratorResult: length = try iteratorResult(frame, pc) ? 4 : Int(pc[3])
+        case .asyncClose: length = try asyncClose(frame, pc) ? 4 : Int(pc[3])
+        case .checkClosed:
+            try checkClosed(frame, pc)
+            length = 3
         case .requireObject:
             try requireObject(frame, pc)
             length = 3
         case .restObject:
             try restObject(frame, pc)
             length = 5
+
+        // MARK: Coroutines
+        // Each of these functions returns no frame if other code goes on.
+        case .createGenerator:
+            guard let caller = try createGenerator(frame, pc) else { return (nil, pc) }
+            return started(caller)
+        case .yield:
+            guard let target = yieldValue(frame, pc) else { return (nil, pc) }
+            return started(target)
+        case .yieldStar:
+            guard let target = try yieldStar(frame, pc) else { return (nil, pc) }
+            return started(target)
+        case .await:
+            guard let caller = try awaitValue(frame, pc) else { return (nil, pc) }
+            return started(caller)
+        case .returnAsync:
+            guard let caller = try returnFromAsync(frame, pc) else { return (nil, pc) }
+            return started(caller)
+        case .returnGenerator:
+            guard let target = returnFromGenerator(frame, pc) else { return (nil, pc) }
+            return started(target)
+
+        case .yieldAsync:
+            guard let target = try yieldAsync(frame, pc) else { return (nil, pc) }
+            return started(target)
+        case .delegate: length = try delegate(frame, pc) ? 5 : Int(pc[4])
+        case .returnAsyncGenerator:
+            try returnFromAsyncGenerator(frame, pc)
+            return (nil, pc)
 
         // MARK: Completion
         case .return:
@@ -358,6 +439,19 @@ extension JSInterpreter {
         case .endFinally:
             try endFinally(frame, pc)
             length = 2
+        case .getDisposer:
+            try getDisposer(frame, pc)
+            length = 2
+        case .dispose:
+            try dispose(frame, pc)
+            length = 4
+        case .getAsyncDisposer:
+            try getAsyncDisposer(frame, pc)
+            length = 4
+        case .disposeNext: length = try disposeNext(frame, pc) ? 6 : Int(pc[5])
+        case .disposalFailed:
+            disposalFailed(frame, pc)
+            length = 3
         }
         return (frame, pc + length)
     }
@@ -484,6 +578,28 @@ private func runFrequentSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C,
                     return 4
                 }
             })
+    } catch {
+        target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame(f), pc) }
+        if let target { next = target.pointee.instruction.unsafelyUnwrapped }
+    }
+    guard let target else { return }
+    resume(s, next, target)
+}
+
+/// The same for the instructions that use a private name, which all have the same length.
+@inline(never)
+private func runPrivateSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
+    var target: JSFramePointer? = frame(f)
+    var next = pc + 4
+    do {
+        try interpreter._withUnsafeGuaranteedRef { interpreter in
+            switch unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self) {
+            case .getPrivate: try interpreter.getPrivate(frame(f), pc)
+            case .setPrivate: try interpreter.setPrivate(frame(f), pc)
+            default: try interpreter.hasPrivate(frame(f), pc)
+            }
+        }
     } catch {
         target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame(f), pc) }
         if let target { next = target.pointee.instruction.unsafelyUnwrapped }
@@ -1450,6 +1566,51 @@ private func runSetNamed(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: 
     next(s, pc + 5, r, f, k, c, v, t)
 }
 
+/// The storage of the data that belongs to a private name, if the object has the shape of the last one.
+@_transparent
+private func privateStorage(
+    _ object: UnsafeMutablePointer<JSValue>,
+    _ place: JSRememberedSlot
+) -> UnsafeMutablePointer<JSValue>? {
+    object.shapeID == place.shape ? object.cachedStorage(at: place.slot) : nil
+}
+
+@inline(__always)
+private func runGetPrivate(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(2, r)
+    let cache = pc.environmentCache(3, v)
+    guard object.isObject, let binding = cache.fixedBinding(from: frame(f)),
+        let source = privateStorage(object, cache.privatePlace(binding))
+    else { return runPrivateSlowly(s, pc, r, f, k, c, v, t) }
+    copy(UnsafePointer(source), to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runSetPrivate(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(1, r)
+    let source = pc.register(3, r)
+    let cache = pc.environmentCache(2, v)
+    // A store of plain data over plain data counts no reference and registers nothing.
+    guard object.isObject, source.isPlain, let binding = cache.fixedBinding(from: frame(f)),
+        let target = privateStorage(object, cache.privateFieldPlace(binding)), target.isPlain
+    else { return runPrivateSlowly(s, pc, r, f, k, c, v, t) }
+    target.words.pointee = source.words.pointee
+    next(s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runHasPrivate(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(2, r)
+    let target = pc.register(1, r)
+    let cache = pc.environmentCache(3, v)
+    guard object.isObject, target.isPlain, let binding = cache.fixedBinding(from: frame(f)),
+        privateStorage(object, cache.privatePlace(binding)) != nil
+    else { return runPrivateSlowly(s, pc, r, f, k, c, v, t) }
+    target.setBoolean(true)
+    next(s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(__always)
 private func runGetElement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let object = pc.register(2, r)
     let key = pc.register(3, r)
@@ -1513,6 +1674,30 @@ private func runEndFinally(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
         return runSlowly(s, pc, r, f, k, c, v, t)
     }
     next(s, pc + 2, r, f, k, c, v, t)
+}
+
+@inline(__always)
+private func runCheckThis(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    guard thisRegister(r).isObject else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    next(s, pc + 1, r, f, k, c, v, t)
+}
+
+/// A constructor without a record and of a class without fields only has to move the object.
+@inline(__always)
+private func runBindThis(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let source = pc.register(1, r)
+    let this = thisRegister(r)
+    guard frame(f).pointee.scopeDepth == 0, this.isPlain, source.isObject,
+        (this - 1).knownObject._withUnsafeGuaranteedRef({ $0.hasNoClassElements })
+    else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    this.words.pointee = source.words.pointee
+    source.setUndefined()
+    next(s, pc + 2, r, f, k, c, v, t)
+}
+
+@_transparent
+private func thisRegister(_ registers: UnsafeMutableRawPointer) -> UnsafeMutablePointer<JSValue> {
+    registers.assumingMemoryBound(to: JSValue.self) + JSBytecode.thisRegister
 }
 
 // MARK: Calls
@@ -1780,6 +1965,9 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .getNamed: runGetNamed
     case .getLength: runGetLength
     case .setNamed: runSetNamed
+    case .getPrivate: runGetPrivate
+    case .setPrivate: runSetPrivate
+    case .hasPrivate: runHasPrivate
     case .getElement: runGetElement
     case .setElement: runSetElement
     case .call: runCall
@@ -1834,14 +2022,27 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .iteratorValue: runIteratorValue
     case .requireObject: runRequireObject
     case .endFinally: runEndFinally
-    case .throwUninitialized, .throwConstantAssignment, .power, .instanceOf, .isIn, .typeOf, .looselyEqual,
+    case .checkThis: runCheckThis
+    case .bindThis: runBindThis
+    case .throwUninitialized, .throwConstantAssignment, .throwReferenceError, .power, .instanceOf, .isIn,
+        .typeOf, .looselyEqual,
         .looselyNotEqual, .typeOfVariable, .decrementVariable, .postDecrementVariable, .hoistFunction,
-        .getOuterThis, .pushScope, .popScope, .copyScope, .getPrivate, .setPrivate, .deleteMember,
+        .hoistGlobalFunction,
+        .deleteVariable, .getOuterThis, .getOuterNewTarget, .importMeta, .pushScope, .popScope, .copyScope,
+        .beginClass, .classKey, .finishClass, .setStrict, .getSuperBase,
+        .getSuperNamed, .getSuper, .setSuper, .deleteMember,
         .toPropertyKey, .newArray, .appendElements, .appendSpread, .appendHoles, .newObject,
         .newObjectFromPlan, .defineProperty, .defineComputedProperty, .newFunction, .newRegExp,
-        .appendSubstitution, .evaluate, .callWithSpread, .applyElements, .applyElementsTo, .construct,
-        .constructWithSpread, .matchPattern, .evaluateCallee, .throw, .getIterator, .iteratorRest,
-        .iteratorClose, .forInStart, .forInNext, .restObject:
+        .appendSubstitution, .templateObject, .dynamicImport, .callWithSpread, .applyElements,
+        .applyElementsTo, .construct,
+        .constructWithSpread, .superCall, .superCallWithSpread, .getSuperConstructor, .bindOuterThis,
+        .matchPattern, .throw, .getIterator, .iteratorRest,
+        .iteratorClose, .forInStart, .forInNext, .restObject, .getDisposer, .dispose, .createGenerator,
+        .yield,
+        .yieldStar, .returnGenerator, .await, .returnAsync, .getAsyncIterator, .asyncNext, .iteratorResult,
+        .asyncClose, .checkClosed, .yieldAsync, .delegate, .returnAsyncGenerator, .getAsyncDisposer,
+        .disposeNext,
+        .disposalFailed:
         runSlowly
     }
 }

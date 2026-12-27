@@ -108,6 +108,7 @@ extension JSInterpreter {
     func throwNameError(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> Never {
         let opcode = begin(frame, pc)
         let name = text(1, frame, pc)
+        if opcode == .throwReferenceError { throw JSError.reference(name.text) }
         if opcode == .throwConstantAssignment {
             throw JSError.type("assignment to constant variable '\(name.text)'")
         }

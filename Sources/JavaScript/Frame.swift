@@ -10,8 +10,13 @@ struct JSFrame {
         static let isEntry = Flags(rawValue: 1)
         /// `new` has started the function.
         static let constructs = Flags(rawValue: 2)
-        /// The call that entered the function has failed before its first instruction.
-        static let hasNotStarted = Flags(rawValue: 4)
+        /// No handler of the function applies: the call that entered it has failed before its first
+        /// instruction, or it is a constructor that has returned what it may not return.
+        static let ignoresHandlers = Flags(rawValue: 4)
+        /// The function is a constructor of a class that extends another one.
+        static let isDerived = Flags(rawValue: 8)
+        /// The function is also the `new.target` of its construction.
+        static let isNewTarget = Flags(rawValue: 16)
 
         @inline(__always)
         func contains(_ flag: Flags) -> Bool { rawValue & flag.rawValue != 0 }
@@ -41,6 +46,8 @@ struct JSFrame {
     var caller: JSFramePointer?
     /// The number of evaluated functions below this one.
     var sourceDepth: Int
+    /// The coroutine that the function goes on for. Without the flag `isCoroutine` this has no value.
+    var coroutine: Unmanaged<JSCoroutine>
 
     @inline(__always) var environment: JSScope { JSScope.record(of: scope) }
 }

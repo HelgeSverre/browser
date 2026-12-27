@@ -51,6 +51,24 @@ private enum JSAssignmentOutcome {
 }
 
 extension JSObject {
+    /// Adds a property if the first entry of a site does that for the shape of this object.
+    @inline(__always)
+    func addProperty(
+        _ value: JSValue,
+        by cache: UnsafeMutablePointer<JSWriteCache>,
+        _ generation: UInt32
+    ) -> Bool {
+        JSWriteCache.whenFirst(cache, isOf: shapeID) { entry in
+            guard entry.pointee.kind == .add,
+                entry.pointee.generation == generation, let next = entry.pointee.next,
+                let end = end(of: JSWriteEntry.hops(of: entry), depth: entry.pointee.depth),
+                !entry.pointee.endsChain || end._withUnsafeGuaranteedRef({ $0.prototypeRef == nil })
+            else { return false }
+            next._withUnsafeGuaranteedRef { appendCached(value, reaching: $0) }
+            return true
+        }
+    }
+
     /// Assigns a property as an entry for the shape of this object says, or returns nil if the entry
     /// does not apply.
     @inline(__always)

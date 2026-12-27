@@ -28,6 +28,10 @@ class JSFunction: JSObject {
         case apply
         /// `Reflect.apply`.
         case reflectApply
+        /// `next` of a generator.
+        case resume
+        /// `return` and `throw` of a generator. Only a `yield*` calls them in a way of its own.
+        case resumeWithReturn, resumeWithThrow
     }
 
     /// A function that a script defines. The caller registers it with the realm of `shapes`.
@@ -234,6 +238,10 @@ extension JSObject {
     var codeToEnter: Unmanaged<JSBytecode>? {
         kind == .function ? unsafeDowncast(self, to: JSFunction.self).code : nil
     }
+
+    /// Whether an object that this function constructs gets no fields and no private methods.
+    @_transparent
+    var hasNoClassElements: Bool { builtinSlots == nil }
 
     /// The scope that a function with code was created in.
     @_transparent

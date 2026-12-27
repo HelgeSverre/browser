@@ -117,7 +117,6 @@ final class JSScope {
         var object: JSObject?
         var resources: [JSDisposableResource] = []
         var importMeta: JSObject?
-        var privateNames: [JSString: JSPrivateName]?
         var imports: [JSString: ImportTarget] = [:]
     }
 
@@ -275,11 +274,6 @@ final class JSScope {
         get { extra?.importMeta }
         set { extra(toStore: newValue != nil)?.importMeta = newValue }
     }
-    /// The private names of a class body, set on the scope of its class definition.
-    var privateNames: [JSString: JSPrivateName]? {
-        get { extra?.privateNames }
-        set { extra(toStore: newValue != nil)?.privateNames = newValue }
-    }
 
     private func extra(toStore isPresent: Bool) -> Extra? { isPresent ? ensureExtra() : extra }
 
@@ -420,7 +414,35 @@ final class JSScope {
     /// Declares the bindings of `layout` in this record, which holds none yet. A layout with fixed slots
     /// has to be the one that `layoutID` stands for.
     @inline(__always)
-    func install(_ layout: JSEnvironmentLayout) { bindings.copy(layout.bindings) }
+    func install(_ layout: JSEnvironmentLayout) {
+        bindings.copy(layout.bindings)
+        // They have the first slots of the layout.
+        for (slot, name) in layout.privateNames.enumerated() {
+            bindings.fixedBinding(at: slot).pointee =
+                Binding(value: .symbol(JSPrivateName(name.text).symbol), mutable: false)
+        }
+    }
+
+    /// The private name that this record of a class body holds under an identifier for one.
+    func privateName(_ identifier: JSIdentifier) -> JSPrivateName? {
+        guard case .symbol(let symbol)? = bindings[identifier]?.value else { return nil }
+        return JSPrivateName(of: symbol)
+    }
+
+    /// The private names of this record of a class body.
+    var privateNames: [JSPrivateName] {
+        guard bindings.holdsSymbol else { return [] }
+        return bindings.keys.compactMap { key in
+            guard key.text.hasPrefix(JSIdentifier.privatePrefix),
+                case .symbol(let symbol)? = bindings[key.text]?.value
+            else { return nil }
+            return JSPrivateName(of: symbol)
+        }
+    }
+
+    /// Makes the layout stand for the names that the record has now. Only a record that shares its layout
+    /// with no other one can do this again after it has got more names, which leave the others in place.
+    func fixLayout() { bindings.fix() }
 
     /// Whether the bindings are those of the layout, each in the slot that the layout gives it.
     var hasFixedLayout: Bool { bindings.isFixed }

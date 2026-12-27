@@ -314,8 +314,8 @@ package struct JSReferenceGraph {
         if let value { visit(value) }
     }
 
-    mutating func visit(_ property: JSProperty) {
-        switch property.slot {
+    mutating func visit(_ slot: JSProperty.Slot) {
+        switch slot {
         case .data(let value): visit(value)
         case .accessor(let getter, let setter):
             visit(getter)
@@ -541,6 +541,7 @@ extension JSObject: JSReferenceHolder {
         case .classElements(let state): graph.visit(record: state)
         case .iteration(let state): graph.visit(record: state)
         case .generator(let state): graph.visit(record: state)
+        case .coroutine(let state): graph.visit(record: state)
         case .regExpIteration(let state): graph.visit(record: state)
         case .collection(let state): graph.visit(record: state)
         case .weakCollection(let state): graph.visit(record: state)
@@ -548,7 +549,7 @@ extension JSObject: JSReferenceHolder {
         case .promise(let state): graph.visit(record: state)
         case .dataView(let state): graph.visit(record: state)
         case .iteratorHelper(let state): graph.visit(record: state)
-        case .wrappedIterator(let state): graph.visit(record: state)
+        case .wrappedIterator(let state), .synchronousIterator(let state): graph.visit(record: state)
         case .enumeration(let state): graph.visit(record: state)
         case .typedArray(let state): graph.visit(record: state)
         case .proxy(let state): graph.visit(record: state)
@@ -569,7 +570,7 @@ extension JSClassElements: JSReferenceHolder {
     func visitReferences(_ graph: inout JSReferenceGraph) {
         privateMethods.claimStorage()
         fields.claimStorage()
-        for (_, property) in privateMethods { graph.visit(property) }
+        for method in privateMethods { graph.visit(method.slot) }
         for field in fields { graph.visit(field.initializer) }
     }
 }
@@ -608,7 +609,12 @@ extension JSPromise: JSReferenceHolder {
 
 extension JSPromiseReaction: JSReferenceHolder {
     func visitReferences(_ graph: inout JSReferenceGraph) {
-        graph.visit(handler)
+        switch handler {
+        case .none: break
+        case .function(let function): graph.visit(function)
+        case .resume(let coroutine): graph.visit(record: coroutine)
+        case .unwrap(let step): graph.visit(record: step)
+        }
         graph.visit(record: capability)
     }
 }

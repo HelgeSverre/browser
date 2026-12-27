@@ -18,6 +18,8 @@ enum JSOpcode: UInt8, CaseIterable {
     case throwUninitialized
     /// Throws the TypeError for the assignment of a constant.
     case throwConstantAssignment
+    /// Throws a ReferenceError with a message.
+    case throwReferenceError
 
     // MARK: Arithmetic
     case add
@@ -136,8 +138,16 @@ enum JSOpcode: UInt8, CaseIterable {
     case postDecrementVariable
     /// Assigns the function of a block to the `var` of the function around it.
     case hoistFunction
+    /// The same for the property of the global object that is the variable of a script.
+    case hoistGlobalFunction
+    /// `delete name` for a name that the function does not declare.
+    case deleteVariable
     /// The `this` of the function around an arrow function.
     case getOuterThis
+    /// The `new.target` of the function around an arrow function.
+    case getOuterNewTarget
+    /// `import.meta` of the module around the function.
+    case importMeta
 
     // MARK: Environment records
     case pushScope
@@ -155,6 +165,33 @@ enum JSOpcode: UInt8, CaseIterable {
     case setElement
     case getPrivate
     case setPrivate
+    /// `#name in object`.
+    case hasPrivate
+    /// Makes the constructor and the prototype of a class, which take the first two registers of the
+    /// window. The first one has the superclass before, if the class extends one.
+    case beginClass
+    /// Converts the computed key of a member of a class. The count is 1 for a static one.
+    case classKey
+    /// Gives the class its members. Behind the constructor and the prototype the window has the computed
+    /// keys. The value is the constructor.
+    case finishClass
+    /// Whether assignments that fail throw, for an expression that is stricter than its function.
+    case setStrict
+    /// Where the lookup of a `super` property starts: the prototype of the home object, which can be null.
+    case getSuperBase
+    // The object with the property and the receiver of a getter or setter are in two registers.
+    case getSuperNamed
+    case getSuper
+    case setSuper
+    /// The superclass of the derived constructor that runs, which `super()` calls, or null.
+    case getSuperConstructor
+    /// Moves the object that the superclass has made to `this`, and gives it the fields of the class.
+    /// Throws if there is a `this` already.
+    case bindThis
+    /// The same in an arrow function, for the constructor around it. The register keeps the object.
+    case bindOuterThis
+    /// Throws unless the derived constructor has got its `this`.
+    case checkThis
     /// `delete object[key]`.
     case deleteMember
     /// The property key for a value, if several instructions use it. Throws if the first operand has no
@@ -181,9 +218,10 @@ enum JSOpcode: UInt8, CaseIterable {
     case newRegExp
     /// Adds a substitution of a template and the text behind it to a string.
     case appendSubstitution
-
-    /// Leaves an expression to the evaluator of the syntax tree. All names in it are in records.
-    case evaluate
+    /// The array of strings that a tagged template passes to its function.
+    case templateObject
+    /// The promise of `import()`. The window has the specifier, and the options if there are any.
+    case dynamicImport
 
     // MARK: Calls
     // The window of a call has the function, the receiver and the arguments. The function that is called
@@ -202,11 +240,13 @@ enum JSOpcode: UInt8, CaseIterable {
     /// The window has the constructor, a free register and the arguments.
     case construct
     case constructWithSpread
+    /// Constructs an object of the superclass for a derived constructor. The window has the superclass,
+    /// `new.target` and the arguments.
+    case superCall
+    case superCallWithSpread
     /// Calls `match` with a pattern of the source, without creating an object for the pattern, and jumps.
     /// Goes on if the window has another function or receiver.
     case matchPattern
-    /// Leaves a callee to the evaluator, which puts the function and the receiver in a window.
-    case evaluateCallee
 
     // MARK: Iteration
     // An iteration lives in two registers: the iterator and its `next` method, or an array that nothing
@@ -221,6 +261,19 @@ enum JSOpcode: UInt8, CaseIterable {
     case iteratorRest
     /// Calls `return` of an iterator that code leaves before its end.
     case iteratorClose
+    // The code of an iteration that waits for each result has an `await` between these instructions.
+    /// Opens an iteration that waits, also of a value that only has an iterator which does not.
+    case getAsyncIterator
+    /// Calls `next` for a loop and stores what it returns.
+    case asyncNext
+    /// Replaces the result of an iterator by its value, or jumps if there is none. The count says whether
+    /// it then has the value of the end.
+    case iteratorResult
+    /// Calls `return` of an iterator and stores what it returns, or jumps if there is no such method.
+    case asyncClose
+    /// Throws if the result of `return` is no object. With the count 1 it always throws, because an
+    /// iterator that a generator delegates to has no `throw`.
+    case checkClosed
     /// Stores what enumerates the property names of a value for `for…in`.
     case forInStart
     /// Stores the next name, or jumps if there is none.
@@ -233,12 +286,56 @@ enum JSOpcode: UInt8, CaseIterable {
     /// An object with the enumerable properties of a value, except those whose keys are in a window.
     case restObject
 
+    // MARK: Coroutines
+    // Each instruction that stops the function names the first register that has only temporaries which
+    // nothing reads again.
+    /// Stops a generator function in front of its statements and returns the generator to the caller.
+    case createGenerator
+    /// Stops the generator and hands the value of the register over. The register gets the value that the
+    /// generator is resumed with. For `next` it goes on at the jump, for `return` behind this
+    /// instruction, where it leaves its statements, and `throw` throws the value here.
+    case yield
+    /// Resumes the iterator of a delegation and stops the generator with its result. It runs again each
+    /// time that the generator is resumed. After the last result it goes on as `yield` does.
+    case yieldStar
+    case returnGenerator
+    /// Stops an async function until the value of the register has settled. The register gets the result,
+    /// or the instruction throws the reason of a rejection. The first `await` returns to the caller.
+    case await
+    /// Resolves the promise of an async function.
+    case returnAsync
+    /// Settles the promise of the oldest request to an async generator with the value of the register,
+    /// which has settled itself. Goes on with the next request the way `yield` does, or stops the
+    /// generator until there is one.
+    case yieldAsync
+    /// Calls the method of a delegation that the number in the second register stands for, with the value
+    /// of the first one, and stores the result there. Jumps if the iterator has no such method.
+    case delegate
+    case returnAsyncGenerator
+
     // MARK: Completion
     case `return`
     case `throw`
     /// Ends a `finally` block. Its registers hold how the block was entered and a value. It throws the
     /// error again that entered it, and otherwise goes on, where jumps compare the first register.
     case endFinally
+    // A resource lives in two registers: the value and the method that disposes of it, which is
+    // `undefined` if there is nothing to do.
+    /// Finds the method for the value of a resource.
+    case getDisposer
+    /// Disposes of the resources in a window, the last one first, at the start of a `finally` block with
+    /// the registers of the first operand. An error replaces the way in which the block was entered.
+    case dispose
+    // In a scope with resources whose disposal takes an `await`, each has a third register: whether its
+    // method returns something to wait for, or `undefined` if there is no resource.
+    /// Finds the method for the value of such a resource. The second count is 1 for `await using`.
+    case getAsyncDisposer
+    /// Disposes of the resources in a window until there is something to wait for, and stores that. Jumps
+    /// after the last one. The window starts with two registers that keep whether a wait is still due and
+    /// whether there has been one.
+    case disposeNext
+    /// Makes the value in a register an error that a disposal has thrown.
+    case disposalFailed
 }
 
 /// What the word of an operand means.
@@ -285,6 +382,8 @@ enum JSOperandKind {
     case block
     /// An index into `JSBytecode.expressions`.
     case expression
+    /// An index into `JSBytecode.templates`.
+    case template
     /// The first of two registers that follow each other, which the instruction reads and writes.
     case pair
     /// The first word of a table in `JSBytecode.jumpTables`.
@@ -315,7 +414,8 @@ extension JSOpcode {
         case .loadConstant: Format(.destination, .constant)
         case .loadUndefined, .loadNull, .loadTrue, .loadFalse: Format(.destination)
         case .move: Format(.destination, .source)
-        case .throwUninitialized, .throwConstantAssignment: Format(.constant, continues: false)
+        case .throwUninitialized, .throwConstantAssignment, .throwReferenceError:
+            Format(.constant, continues: false)
         case .add, .subtract, .multiply, .divide, .remainder, .power, .bitwiseAnd, .bitwiseOr, .bitwiseXor,
             .leftShift, .rightShift, .unsignedRightShift, .less, .greater, .lessOrEqual, .greaterOrEqual,
             .strictlyEqual, .strictlyNotEqual, .looselyEqual, .looselyNotEqual, .instanceOf, .isIn:
@@ -331,10 +431,18 @@ extension JSOpcode {
         case .jumpIfTrue, .jumpIfFalse, .jumpIfNullish, .jumpIfNotNullish, .jumpIfNotUndefined:
             Format(.source, .jump)
         case .switchInteger, .switchNumber: Format(.source, .table, continues: false)
-        case .getIterator: Format(.pair, .source)
+        case .getIterator, .getAsyncIterator: Format(.pair, .source)
+        case .asyncNext: Format(.destination, .pair)
+        case .iteratorResult: Format(.update, .count, .jump)
+        case .asyncClose: Format(.destination, .pair, .jump)
+        case .checkClosed: Format(.source, .count)
         case .iteratorNext: Format(.destination, .pair, .jump)
         case .iteratorValue, .iteratorRest: Format(.destination, .pair)
-        case .iteratorClose, .endFinally: Format(.pair)
+        case .iteratorClose, .endFinally, .getDisposer: Format(.pair)
+        case .dispose: Format(.pair, .window, .count)
+        case .getAsyncDisposer: Format(.window, .count, .count)
+        case .disposeNext: Format(.destination, .pair, .window, .count, .jump)
+        case .disposalFailed: Format(.pair, .source)
         case .forInStart: Format(.destination, .source)
         case .forInNext: Format(.destination, .source, .jump)
         case .requireObject: Format(.source, .count)
@@ -351,8 +459,20 @@ extension JSOpcode {
         case .setNamed: Format(.source, .name, .source, .writeCache)
         case .getElement, .deleteMember, .toPropertyKey: Format(.destination, .source, .source)
         case .setElement: Format(.source, .source, .source)
-        case .getPrivate: Format(.destination, .source, .constant)
-        case .setPrivate: Format(.source, .constant, .source)
+        case .getPrivate: Format(.destination, .source, .variable)
+        case .setPrivate: Format(.source, .variable, .source)
+        case .hasPrivate: Format(.destination, .source, .variable)
+        case .beginClass: Format(.window, .count, .expression)
+        case .classKey: Format(.destination, .source, .count)
+        case .finishClass: Format(.destination, .window, .count, .expression)
+        case .setStrict: Format(.count)
+        case .getSuperBase, .getSuperConstructor: Format(.destination)
+        case .bindThis: Format(.update)
+        case .bindOuterThis: Format(.source)
+        case .checkThis: Format()
+        case .getSuperNamed: Format(.destination, .source, .name, .source, .readCache)
+        case .getSuper: Format(.destination, .source, .source, .source)
+        case .setSuper: Format(.source, .source, .source, .source)
         case .newArray: Format(.destination, .window, .count)
         case .appendElements: Format(.source, .window, .count)
         case .appendSpread: Format(.source, .source)
@@ -364,24 +484,30 @@ extension JSOpcode {
         case .newFunction: Format(.destination, .function)
         case .newRegExp: Format(.destination, .pattern)
         case .appendSubstitution: Format(.update, .source, .constant)
+        case .templateObject: Format(.destination, .template)
+        case .dynamicImport: Format(.destination, .window, .count)
         case .loop: Format(.backJump, .cost, continues: false)
         case .getVariable, .typeOfVariable, .resolveVariable, .incrementVariable, .decrementVariable,
-            .postIncrementVariable, .postDecrementVariable:
+            .postIncrementVariable, .postDecrementVariable, .deleteVariable:
             Format(.destination, .variable)
         case .setVariable, .initializeVariable: Format(.variable, .source)
         case .resolveAndGetVariable: Format(.destination, .destination, .variable)
         case .setResolvedVariable: Format(.variable, .source, .source)
-        case .hoistFunction: Format(.name, .source)
-        case .getOuterThis: Format(.destination)
+        case .hoistFunction, .hoistGlobalFunction: Format(.name, .source)
+        case .getOuterThis, .getOuterNewTarget, .importMeta: Format(.destination)
         case .pushScope: Format(.block)
         case .popScope, .copyScope: Format()
-        case .evaluate: Format(.destination, .expression)
         case .call, .callMethod, .callWithSpread, .applyElements, .applyElementsTo, .construct,
-            .constructWithSpread:
+            .constructWithSpread, .superCall, .superCallWithSpread:
             Format(.destination, .window, .arguments)
         case .matchPattern: Format(.destination, .window, .count, .pattern, .jump)
-        case .evaluateCallee: Format(.window, .count, .expression)
-        case .return, .throw: Format(.source, continues: false)
+        case .createGenerator: Format(.count)
+        case .yield, .yieldAsync: Format(.update, .count, .jump)
+        case .delegate: Format(.update, .pair, .source, .jump)
+        case .yieldStar: Format(.update, .pair, .count, .jump)
+        case .await: Format(.update, .count)
+        case .return, .throw, .returnGenerator, .returnAsync, .returnAsyncGenerator:
+            Format(.source, continues: false)
         }
     }
 }
@@ -421,6 +547,7 @@ struct JSCodeTables {
     var functions: [JSFunctionNode] = []
     var patterns: [JSRegExpState] = []
     var expressions: [JSExpression] = []
+    var templates: [JSTemplateSite] = []
     var blocks: [JSBlockEnvironment] = []
     var variables: [JSEnvironmentSite] = []
     var callees: [JSCallee] = []
@@ -471,10 +598,19 @@ struct JSExceptionHandler {
 struct JSBytecodeEntry {
     /// Whether a call can enter it. A class only takes `new`.
     var isCallable = true
-    /// Whether `new` can enter it, with a new object as the receiver.
+    /// Whether `new` can enter it.
     var isConstructor = false
+    /// Whether `new` leaves it to the superclass to make the object. The receiver is `undefined` until then.
+    var isDerived = false
+    /// The constructor of a class that extends another one and declares none. A call moves the arguments
+    /// into the window of the `superCall` that its code starts with.
+    var forwardsArguments = false
     /// Every call returns an object and uses no receiver.
     var returnsObject = false
+    /// A call returns a promise, also when the function throws.
+    var isAsync = false
+    /// A call returns an async generator.
+    var isAsyncGenerator = false
     /// The register behind the parameters, and behind the array of `takesRest`, receives an object with all
     /// arguments.
     var takesArguments = false
@@ -482,6 +618,8 @@ struct JSBytecodeEntry {
     var mirrorsParameters = false
     /// The register behind the parameters receives an array of the arguments without a parameter.
     var takesRest = false
+    /// The register that receives the `new.target` of a function that `new` has entered.
+    var newTargetRegister: Int?
 
     /// Whether a call has to pass the arguments that have no parameter.
     var takesEveryArgument: Bool { takesArguments || takesRest }
@@ -490,7 +628,7 @@ struct JSBytecodeEntry {
 /// The record that a call of a function enters before its first instruction.
 struct JSFunctionEnvironment {
     let block: JSBlockEnvironment
-    /// Whether closures or evaluated syntax read `this` there.
+    /// Whether closures read `this` there.
     let holdsReceiver: Bool
     /// Whether they read the function object or `new.target` there.
     let holdsFunction: Bool
@@ -504,7 +642,10 @@ struct JSCodeTable<Element> {
     fileprivate init(_ elements: [Element]) {
         count = elements.count
         start = Self.allocate(count)
-        for index in elements.indices { (start + index).initialize(to: elements[index]) }
+        guard count > 0 else { return }
+        elements.withUnsafeBufferPointer {
+            start.initialize(from: $0.baseAddress.unsafelyUnwrapped, count: $0.count)
+        }
     }
 
     fileprivate init(repeating element: Element, count: Int) {
@@ -567,6 +708,7 @@ final class JSBytecode {
     let functions: JSCodeTable<JSFunctionNode>
     let patterns: JSCodeTable<JSRegExpState>
     let expressions: JSCodeTable<JSExpression>
+    let templates: JSCodeTable<JSTemplateSite>
     let blocks: JSCodeTable<JSBlockEnvironment>
     let variables: JSCodeTable<JSEnvironmentSite>
     let readCaches: JSCodeTable<JSReadCache>
@@ -582,6 +724,7 @@ final class JSBytecode {
     /// Nil if no name or `this` value has to outlive the frame.
     let environment: UnsafeMutablePointer<JSFunctionEnvironment>?
     let entry: JSBytecodeEntry
+    var isAsync: Bool { entry.isAsync }
     /// Whether a call only has to fill the registers.
     let isCalledPlainly: Bool
     /// The same if the receiver is an object.
@@ -596,6 +739,14 @@ final class JSBytecode {
     /// The words of an instruction that enters a function.
     @inline(__always)
     static var callLength: Int { 4 }
+    @inline(__always)
+    static var createGeneratorLength: Int { 2 }
+    @inline(__always)
+    static var yieldLength: Int { 4 }
+    @inline(__always)
+    static var yieldStarLength: Int { 5 }
+    @inline(__always)
+    static var awaitLength: Int { 3 }
 
     init(
         name: String?,
@@ -613,11 +764,9 @@ final class JSBytecode {
         entrySteps: Int = 1
     ) {
         wordCount = words.count
-        self.words = .allocate(capacity: max(words.count, 1))
-        for index in words.indices { (self.words + index).initialize(to: words[index]) }
+        self.words = Self.copy(words)
         constantCount = constants.count
-        self.constants = .allocate(capacity: max(constants.count, 1))
-        for index in constants.indices { (self.constants + index).initialize(to: constants[index]) }
+        self.constants = Self.copy(constants)
         sites = JSCodeSites(name: name, positions)
         names = JSCodeTable(tables.names)
         properties = JSCodeTable(tables.properties)
@@ -625,6 +774,7 @@ final class JSBytecode {
         functions = JSCodeTable(tables.functions)
         patterns = JSCodeTable(tables.patterns)
         expressions = JSCodeTable(tables.expressions)
+        templates = JSCodeTable(tables.templates)
         blocks = JSCodeTable(tables.blocks)
         variables = JSCodeTable(tables.variables)
         handlers = JSCodeTable(tables.handlers)
@@ -651,6 +801,14 @@ final class JSBytecode {
         self.entrySteps = entrySteps
     }
 
+    private static func copy<Element>(_ elements: [Element]) -> UnsafeMutablePointer<Element> {
+        let start = UnsafeMutablePointer<Element>.allocate(capacity: max(elements.count, 1))
+        elements.withUnsafeBufferPointer {
+            if let first = $0.baseAddress { start.initialize(from: first, count: $0.count) }
+        }
+        return start
+    }
+
     deinit {
         words.deallocate()
         constants.deinitialize(count: constantCount)
@@ -661,6 +819,7 @@ final class JSBytecode {
         functions.deallocate()
         patterns.deallocate()
         expressions.deallocate()
+        templates.deallocate()
         blocks.deallocate()
         variables.deallocate()
         handlers.deallocate()

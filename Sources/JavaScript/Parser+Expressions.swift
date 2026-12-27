@@ -265,7 +265,7 @@ extension JSParser {
             advance()
             advance()
             let object = try recursing { try binary(minimumPrecedence: 9, allowIn: allowIn) }
-            return operand(.privateIn(names[name], object.tree))
+            return operand(.privateIn(JSIdentifier(privateName: names[name]), object.tree))
         }
         return try unary()
     }
@@ -341,6 +341,7 @@ extension JSParser {
             }
             guard state.allowsNewTarget else { throw JSSyntaxFailure("'new.target' outside a function") }
             state.usesFunctionObject = true
+            state.callsSuper = true
             advance()
             return operand(.newTarget)
         }
@@ -372,9 +373,10 @@ extension JSParser {
             let name = current.name
             try privateNames.use(name)
             advance()
+            let identifier = isBuilding ? JSIdentifier(privateName: names[name]) : JSIdentifier("")
             return optional
-                ? operand(.optionalPrivateMember, .optionalPrivateMember(object.tree, names[name]))
-                : operand(.privateMember, .privateMember(object.tree, names[name]))
+                ? operand(.optionalPrivateMember, .optionalPrivateMember(object.tree, identifier))
+                : operand(.privateMember, .privateMember(object.tree, identifier))
         }
         let name = try propertyName()
         guard isBuilding else { return Operand(shape: optional ? .other : .member, tree: .this) }
@@ -403,6 +405,7 @@ extension JSParser {
                 throw JSSyntaxFailure("'super' call outside a derived constructor")
             }
             state.usesFunctionObject = true
+            state.callsSuper = true
             advance()
             advance()
             let values = try arguments()
