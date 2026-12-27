@@ -558,7 +558,7 @@ extension JSInterpreter {
         let coroutine = JSCoroutine(frame)
         let result = frame.pointee.result
         let isEntry = frame.pointee.flags.contains(.isEntry)
-        suspend(frame, to: coroutine, .start, live: Int(pc[1]), at: pc + JSBytecode.createGeneratorLength)
+        _ = suspend(frame, to: coroutine, .start, live: Int(pc[1]), at: pc + JSBytecode.createGeneratorLength)
         iterator.coroutine = coroutine
         return returned(iterator, to: result, isEntry: isEntry)
     }
