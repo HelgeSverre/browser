@@ -215,17 +215,38 @@ extension JSInterpreter {
             try withUnsafeTemporaryAllocation(of: UInt32.self, capacity: 2 * count) { orderScratch in
                 let moved = scratch.baseAddress.unsafelyUnwrapped
                 let numbers = orderScratch.baseAddress.unsafelyUnwrapped
-                let order = JSOrderSort(order: numbers, spare: numbers + count, count: count)
                 if case .undefined = comparator {
+                    let order = JSOrderSort(order: numbers, spare: numbers + count, count: count)
                     try sortByText(first, order)
                 } else {
-                    try order.sort { left, right in
-                        try step()
-                        let result = try callBack(comparator, this: .undefined, count: 2) {
-                            first[$0 == 0 ? left : right]
+                    try withCallback(comparator, this: .undefined, maxArguments: 2) { invoke in
+                        @inline(__always)
+                        func precedes(_ left: Int, _ right: Int) throws -> Bool {
+                            try step()
+                            let result = try invoke(2) { args, used in
+                                if used > 0 { args.store(first[left]) }
+                                if used > 1 { (args + 1).store(first[right]) }
+                            }
+                            if case .number(let number) = result { return number < 0 }
+                            return try toNumber(result) < 0
                         }
-                        if case .number(let number) = result { return number < 0 }
-                        return try toNumber(result) < 0
+                        if count <= 8 {
+                            for index in 0..<count {
+                                (numbers + index).initialize(to: UInt32(truncatingIfNeeded: index))
+                            }
+                            for index in 1..<count {
+                                let item = numbers[index]
+                                var place = index
+                                while place > 0, try precedes(Int(item), Int(numbers[place - 1])) {
+                                    numbers[place] = numbers[place - 1]
+                                    place -= 1
+                                }
+                                numbers[place] = item
+                            }
+                        } else {
+                            let order = JSOrderSort(order: numbers, spare: numbers + count, count: count)
+                            try order.sort(precedes)
+                        }
                     }
                 }
                 for index in 0..<count {

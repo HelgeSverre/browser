@@ -370,7 +370,8 @@ final class JSCollection {
     /// The entries of two sets, with those of this one first.
     func union(_ other: JSCollection) -> JSCollection {
         let result = JSCollection(isSet: true)
-        result.reserveCapacity(max(count, other.count))
+        let combined = count &+ other.count
+        result.reserveCapacity(combined <= Self.smallSetCapacities.two ? combined : max(count, other.count))
         forEach { key, hash in
             _ = result.append(key, hash)
             return true
@@ -386,6 +387,9 @@ final class JSCollection {
     func intersection(_ other: JSCollection) -> JSCollection {
         let (smaller, larger) = count <= other.count ? (self, other) : (other, self)
         let result = JSCollection(isSet: true)
+        if smaller.count <= Self.smallSetCapacities.two, smaller.count > 0 {
+            result.reserveCapacity(smaller.count)
+        }
         smaller.forEach { key, hash in
             if larger.find(key, hash) >= 0 { _ = result.append(key, hash) }
             return true
@@ -396,6 +400,7 @@ final class JSCollection {
     /// The entries of this set that the other one lacks.
     func difference(_ other: JSCollection) -> JSCollection {
         let result = JSCollection(isSet: true)
+        if count <= Self.smallSetCapacities.two, count > 0 { result.reserveCapacity(count) }
         forEach { key, hash in
             if other.find(key, hash) < 0 { _ = result.append(key, hash) }
             return true

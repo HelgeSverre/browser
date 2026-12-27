@@ -599,23 +599,40 @@ extension JSInterpreter {
         }
         for (name, returnsIndex) in [("findLast", false), ("findLastIndex", true)] {
             method(arrayPrototype, name, 1) { interpreter, this, arguments, _ in
-                let object = try interpreter.toObject(this)
-                var index = try interpreter.lengthOfArrayLike(object) - 1
-                let callback = try interpreter.requireCallable(arguments.at(0), "Array.prototype.\(name)")
-                while index >= 0 {
-                    try interpreter.step()
-                    let value = try interpreter.element(of: object, at: index)
-                    let result = try interpreter.callBack(
-                        callback,
-                        this: arguments.at(1),
-                        value,
-                        index,
-                        object
-                    )
-                    if JSInterpreter.toBoolean(result) { return returnsIndex ? .number(index) : value }
-                    index -= 1
+                let object: JSObject
+                let length: Double
+                if case .object(let array) = this, array.kind == .array, !array.isProxy,
+                    array.elements.isComplete
+                {
+                    object = array
+                    length = Double(array.elements.count)
+                } else {
+                    object = try interpreter.toObject(this)
+                    length = try interpreter.lengthOfArrayLike(object)
                 }
-                return returnsIndex ? .number(-1) : .undefined
+                var index = length - 1
+                let callback = try interpreter.requireCallable(arguments.at(0), "Array.prototype.\(name)")
+                var found: JSValue?
+                try interpreter.withCallback(callback, this: arguments.at(1), maxArguments: 3) { invoke in
+                    while index >= 0 {
+                        try interpreter.step()
+                        let value =
+                            object.hasDenseElements(upTo: index + 1)
+                            ? object.elements[Int(index)]
+                            : try interpreter.element(of: object, at: index)
+                        let result = try invoke(3) { args, used in
+                            if used > 0 { args.store(value) }
+                            if used > 1 { (args + 1).store(.number(index)) }
+                            if used > 2 { (args + 2).store(.object(object)) }
+                        }
+                        if JSInterpreter.toBoolean(result) {
+                            found = returnsIndex ? .number(index) : value
+                            return
+                        }
+                        index -= 1
+                    }
+                }
+                return found ?? (returnsIndex ? .number(-1) : .undefined)
             }
         }
         method(arrayPrototype, "toLocaleString", 0) { interpreter, this, _, _ in
@@ -650,19 +667,68 @@ extension JSInterpreter {
         }
         method(arrayPrototype, "toSorted", 1) { interpreter, this, arguments, _ in
             let comparator = arguments.at(0)
+            let hasComparator: Bool
             if case .undefined = comparator {
+                hasComparator = false
             } else {
                 _ = try interpreter.requireCallable(comparator, "Array.prototype.toSorted")
+                hasComparator = true
             }
-            let object = try interpreter.toObject(this)
-            let length = try interpreter.lengthOfArrayLike(object)
             let sorted = interpreter.makeArray()
-            if object.hasDenseElements(upTo: length) {
-                try interpreter.step(count: Int(length))
-                sorted.appendElements(of: object, from: 0, count: Int(length))
+            if case .object(let array) = this, array.kind == .array, !array.isProxy,
+                array.elements.isComplete
+            {
+                let count = array.elements.count
+                try interpreter.step(count: count)
+                sorted.appendElements(of: array, from: 0, count: count)
+                if hasComparator, count > 1, count <= 8 {
+                    let buffer = sorted.elements.mutableBuffer
+                    var hasUndefined = false
+                    for index in 0..<count {
+                        if case .undefined = buffer[index] {
+                            hasUndefined = true
+                            break
+                        }
+                    }
+                    if !hasUndefined {
+                        try interpreter.withCallback(comparator, this: .undefined, maxArguments: 2) {
+                            invoke in
+                            for index in 1..<count {
+                                let item = buffer[index]
+                                var place = index
+                                while place > 0 {
+                                    try interpreter.step()
+                                    let left = buffer[place - 1]
+                                    let result = try invoke(2) { args, used in
+                                        if used > 0 { args.store(item) }
+                                        if used > 1 { (args + 1).store(left) }
+                                    }
+                                    let precedes =
+                                        if case .number(let number) = result {
+                                            number < 0
+                                        } else {
+                                            try interpreter.toNumber(result) < 0
+                                        }
+                                    guard precedes else { break }
+                                    buffer[place] = left
+                                    place -= 1
+                                }
+                                buffer[place] = item
+                            }
+                        }
+                        return .object(sorted)
+                    }
+                }
             } else {
-                var values = try interpreter.elements(of: object, length: length)
-                sorted.moveElements(from: &values)
+                let object = try interpreter.toObject(this)
+                let length = try interpreter.lengthOfArrayLike(object)
+                if object.hasDenseElements(upTo: length) {
+                    try interpreter.step(count: Int(length))
+                    sorted.appendElements(of: object, from: 0, count: Int(length))
+                } else {
+                    var values = try interpreter.elements(of: object, length: length)
+                    sorted.moveElements(from: &values)
+                }
             }
             // No script can reach the array yet.
             try interpreter.sort(sorted.elements.mutableBuffer, comparator: comparator)
@@ -749,40 +815,128 @@ extension JSInterpreter {
         let callback = try requireCallable(arguments.at(1), operation)
         let groups = JSCollection(isSet: false)
         var index = 0.0
-        try forEachValue(of: items) { value in
-            let group = try key(
-                try callBack(callback, this: .undefined, count: 2) { $0 == 0 ? value : .number(index) }
-            )
-            if case .object(let values)? = groups.value(for: group) {
-                values.appendElement(value)
-            } else {
-                groups.set(group, .object(makeArray(count: 1) { _ in value }))
+        try withCallback(callback, this: .undefined, maxArguments: 2) { invoke in
+            if let array = pristineArray(items, reading: .max), array.elements.isComplete {
+                var offset = 0
+                while offset < array.arrayLength {
+                    try step()
+                    let value =
+                        offset < array.elements.count && array.elements.isComplete && !array.isProxy
+                        ? array.elements[offset]
+                        : try element(of: array, at: Double(offset))
+                    let group = try key(
+                        try invoke(2) { args, used in
+                            if used > 0 { args.store(value) }
+                            if used > 1 { (args + 1).store(.number(Double(offset))) }
+                        }
+                    )
+                    if case .object(let values)? = groups.value(for: group) {
+                        values.appendElement(value)
+                    } else {
+                        let bucket = makeArray()
+                        bucket.appendElement(value)
+                        groups.set(group, .object(bucket))
+                    }
+                    offset += 1
+                }
+                return
             }
-            index += 1
+            try forEachValue(of: items) { value in
+                let group = try key(
+                    try invoke(2) { args, used in
+                        if used > 0 { args.store(value) }
+                        if used > 1 { (args + 1).store(.number(index)) }
+                    }
+                )
+                if case .object(let values)? = groups.value(for: group) {
+                    values.appendElement(value)
+                } else {
+                    let bucket = makeArray()
+                    bucket.appendElement(value)
+                    groups.set(group, .object(bucket))
+                }
+                index += 1
+            }
         }
         return groups
+    }
+
+    /// Direct `Object.groupBy` fast path that populates the null-prototype result object without an
+    /// intermediate `JSCollection` or second key conversion pass.
+    private func objectGroups(_ arguments: UnsafeBufferPointer<JSValue>) throws -> JSObject {
+        let items = arguments.at(0)
+        if JSInterpreter.isNullish(items) { throw JSError.type("Object.groupBy requires an iterable") }
+        let callback = try requireCallable(arguments.at(1), "Object.groupBy")
+        guard let array = pristineArray(items, reading: .max), array.elements.isComplete else {
+            let groups = try groups(arguments, "Object.groupBy") { value in
+                switch try toPropertyKey(value) {
+                case .string(let name): return .string(name)
+                case .symbol(let symbol): return .symbol(symbol)
+                }
+            }
+            let result = makeObject(prototype: nil)
+            var position = 0
+            while let group = groups.next(&position) {
+                result.defineOwn(
+                    try toPropertyKey(groups.key(at: group).pointee),
+                    JSProperty(slot: .data(groups.value(at: group).pointee)),
+                    origin: .data
+                )
+            }
+            return result
+        }
+        let result = makeObject(prototype: nil)
+        try withCallback(callback, this: .undefined, maxArguments: 2) { invoke in
+            var offset = 0
+            while offset < array.arrayLength {
+                try step()
+                let value =
+                    offset < array.elements.count && array.elements.isComplete && !array.isProxy
+                    ? array.elements[offset]
+                    : try element(of: array, at: Double(offset))
+                let rawKey = try invoke(2) { args, used in
+                    if used > 0 { args.store(value) }
+                    if used > 1 { (args + 1).store(.number(Double(offset))) }
+                }
+                let key: JSPropertyKey
+                let packed: PackedASCII?
+                if case .string(let name) = rawKey {
+                    key = .string(name)
+                    packed = name.packedASCII
+                } else {
+                    key = try toPropertyKey(rawKey)
+                    packed = if case .string(let name) = key { name.packedASCII } else { nil }
+                }
+                if let packed, let existingIndex = result.shape.index(packed: packed) {
+                    let slot = result.shape.property(at: existingIndex).slot
+                    if case .object(let bucket) = result.cachedValue(at: slot) {
+                        bucket.appendElement(value)
+                    }
+                } else if case .string(let name) = key,
+                    result.canAppendData(name, packed),
+                    JSObject.arrayIndex(name) == nil
+                {
+                    let bucket = makeArray()
+                    bucket.appendElement(value)
+                    result.appendData(name, .object(bucket), origin: .data)
+                } else if case .data(.object(let bucket))? = result.ownProperty(key)?.slot {
+                    bucket.appendElement(value)
+                } else {
+                    let bucket = makeArray()
+                    bucket.appendElement(value)
+                    result.defineOwn(key, JSProperty(slot: .data(.object(bucket))), origin: .data)
+                }
+                offset += 1
+            }
+        }
+        return result
     }
 
     /// `Object.groupBy` and `Map.groupBy`.
     func installGrouping() {
         if case .object(let object) = try? get(globalObject, "Object") {
             method(object, "groupBy", 2) { interpreter, _, arguments, _ in
-                let groups = try interpreter.groups(arguments, "Object.groupBy") { value in
-                    switch try interpreter.toPropertyKey(value) {
-                    case .string(let name): return .string(name)
-                    case .symbol(let symbol): return .symbol(symbol)
-                    }
-                }
-                let result = interpreter.makeObject(prototype: nil)
-                var position = 0
-                while let group = groups.next(&position) {
-                    result.defineOwn(
-                        try interpreter.toPropertyKey(groups.key(at: group).pointee),
-                        JSProperty(slot: .data(groups.value(at: group).pointee)),
-                        origin: .data
-                    )
-                }
-                return .object(result)
+                .object(try interpreter.objectGroups(arguments))
             }
         }
         if case .object(let map) = try? get(globalObject, "Map") {

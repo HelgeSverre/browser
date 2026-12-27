@@ -148,9 +148,12 @@ extension JSInterpreter {
         try addPrivate(method.name, method.slot, to: object)
     }
 
+    private static let prototypeKey = JSPropertyKey.string(JSString("prototype"))
+    private static let constructorKey = JSPropertyKey.string(JSString("constructor"))
+
     private func defineField(_ field: JSClassElements.Field, on object: JSObject) throws {
         let value =
-            try field.initializer.map { try call(.object($0), this: .object(object), []) } ?? field.constant
+            try field.initializer.map { try callAccessor($0, receiver: .object(object)) } ?? field.constant
         if !field.namesFunction, object.allowsPrivateElements, object.addField(field, value, realm) { return }
         try defineFieldValue(key: field.key, value: value, namesFunction: field.namesFunction, on: object)
     }
@@ -163,6 +166,13 @@ extension JSInterpreter {
     ) throws {
         switch key {
         case .property(let key):
+            if !namesFunction, case .string(let name) = key,
+                object.canAppendData(name, name.packedASCII),
+                object.kind == .function || object.kind == .ordinary
+            {
+                object.appendData(name, value)
+                return
+            }
             if namesFunction, case .object(let function) = value,
                 case .data(.string("")) = function.ownProperty("name")?.slot
             {
@@ -243,8 +253,8 @@ extension JSInterpreter {
         let constructor = makeFunction(node.constructor, scope: classScope)
         constructor.prototype = constructorParent
         if node.constructor.needsHomeObject { constructor.homeObject = prototype }
-        constructor.defineOwn("prototype", .constant(.object(prototype)))
-        prototype.defineOwn("constructor", .hidden(.object(constructor)))
+        constructor.defineOwn(Self.prototypeKey, .constant(.object(prototype)))
+        prototype.defineOwn(Self.constructorKey, .hidden(.object(constructor)))
 
         return (constructor, prototype)
     }
@@ -266,19 +276,36 @@ extension JSInterpreter {
         prototype: JSObject,
         keys: [JSPropertyKey]
     ) throws {
-        enum StaticElement {
-            case field(
-                key: JSClassElements.FieldKey,
-                initializer: JSObject?,
-                constant: JSValue,
-                namesFunction: Bool
-            )
-            case block(JSObject)
-        }
         var elements: JSClassElements?
         var keys = keys[...]
         var staticPrivateMethods: [JSClassElements.PrivateMethod] = []
-        var staticElements: [StaticElement] = []
+        var staticCount = 0
+        var staticSlot0: JSObject?
+        var staticSlot1: JSObject?
+        var staticOverflow: [JSObject]?
+        var staticComputedKeys: [JSPropertyKey] = []
+
+        func recordStaticFunction(_ function: JSObject) {
+            if staticSlot0 == nil {
+                staticSlot0 = function
+            } else if staticSlot1 == nil {
+                staticSlot1 = function
+            } else {
+                if staticOverflow == nil { staticOverflow = [] }
+                staticOverflow?.append(function)
+            }
+        }
+
+        func memberNamesFunction(_ member: JSClassMember) -> Bool {
+            guard case .computed = member.key, case .return(let value?)? = member.function?.body.first else {
+                return false
+            }
+            switch value {
+            case .function(let node): return node.name == nil
+            case .class(let node): return node.name == nil
+            default: return false
+            }
+        }
 
         for member in node.members {
             let target = member.isStatic ? constructor : prototype
@@ -290,30 +317,20 @@ extension JSInterpreter {
                 function = created
             }
             if member.kind == .staticBlock {
-                if let function { staticElements.append(.block(function)) }
+                if let function {
+                    recordStaticFunction(function)
+                    staticCount += 1
+                }
                 continue
             }
-            var namesFunction = false
-            if case .computed = member.key, case .return(let value?)? = member.function?.body.first {
-                switch value {
-                case .function(let node): namesFunction = node.name == nil
-                case .class(let node): namesFunction = node.name == nil
-                default: break
-                }
-            }
+            let namesFunction = memberNamesFunction(member)
 
             if let privateName = member.privateName, let name = classScope.privateName(privateName) {
                 switch member.kind {
                 case .field:
                     if member.isStatic {
-                        staticElements.append(
-                            .field(
-                                key: .private(name),
-                                initializer: function,
-                                constant: constant ?? .undefined,
-                                namesFunction: false
-                            )
-                        )
+                        if let function { recordStaticFunction(function) }
+                        staticCount += 1
                     } else {
                         let targetElements = elements ?? JSClassElements()
                         elements = targetElements
@@ -356,14 +373,9 @@ extension JSInterpreter {
             }
             if member.kind == .field {
                 if member.isStatic {
-                    staticElements.append(
-                        .field(
-                            key: .property(key),
-                            initializer: function,
-                            constant: constant ?? .undefined,
-                            namesFunction: namesFunction
-                        )
-                    )
+                    if case .computed = member.key { staticComputedKeys.append(key) }
+                    if let function { recordStaticFunction(function) }
+                    staticCount += 1
                 } else {
                     let targetElements = elements ?? JSClassElements()
                     elements = targetElements
@@ -406,20 +418,46 @@ extension JSInterpreter {
             constructor.classElements = elements
         }
         for method in staticPrivateMethods { try addPrivateMethod(method, to: constructor) }
-        for index in 0..<staticElements.count {
-            switch staticElements[index] {
-            case .field(let key, let initializer, let constant, let namesFunction):
-                let value =
-                    try initializer.map { try call(.object($0), this: .object(constructor), []) } ?? constant
-                try defineFieldValue(
-                    key: key,
-                    value: value,
-                    namesFunction: namesFunction,
-                    on: constructor
-                )
-            case .block(let block):
-                _ = try call(.object(block), this: .object(constructor), [])
+        guard staticCount > 0 else { return }
+        var staticFunctionIndex = 0
+        var staticKeyIndex = 0
+        func nextStaticFunction() -> JSObject {
+            let index = staticFunctionIndex
+            staticFunctionIndex += 1
+            if index == 0, let first = staticSlot0 { return first }
+            if index == 1, let second = staticSlot1 { return second }
+            return staticOverflow.unsafelyUnwrapped[index - 2]
+        }
+        for member in node.members where member.isStatic {
+            if member.kind == .staticBlock {
+                if member.fieldConstant == nil, member.function != nil {
+                    _ = try callAccessor(nextStaticFunction(), receiver: .object(constructor))
+                }
+                continue
             }
+            guard member.kind == .field else { continue }
+            let constant = member.fieldConstant
+            let initializer = (constant == nil && member.function != nil) ? nextStaticFunction() : nil
+            let value =
+                try initializer.map { try callAccessor($0, receiver: .object(constructor)) }
+                ?? (constant ?? .undefined)
+            let fieldKey: JSClassElements.FieldKey
+            if let privateName = member.privateName, let name = classScope.privateName(privateName) {
+                fieldKey = .private(name)
+            } else {
+                switch member.key {
+                case .fixed(let name): fieldKey = .property(.string(name))
+                case .computed:
+                    fieldKey = .property(staticComputedKeys[staticKeyIndex])
+                    staticKeyIndex += 1
+                }
+            }
+            try defineFieldValue(
+                key: fieldKey,
+                value: value,
+                namesFunction: memberNamesFunction(member),
+                on: constructor
+            )
         }
     }
 }

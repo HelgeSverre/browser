@@ -314,7 +314,17 @@ final class JSWeakCollection {
     }
 
     @inline(__always)
+    private static func isMarkedWeakKey(_ key: UnsafePointer<JSValue>) -> Bool {
+        if key.isObject {
+            return key.knownObject._withUnsafeGuaranteedRef { $0.isWeakKey }
+        }
+        guard case .symbol(let symbol) = key.pointee else { return false }
+        return symbol.isWeakKey.load(ordering: .relaxed)
+    }
+
+    @inline(__always)
     func contains(_ key: UnsafePointer<JSValue>) -> Bool {
+        guard Self.isMarkedWeakKey(key) else { return false }
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
         return find(Self.address(key)) >= 0
@@ -323,6 +333,7 @@ final class JSWeakCollection {
     /// Stores a copy of the value of a `WeakMap` in memory without one. Returns false if there is none.
     @inline(__always)
     func copyValue(for key: UnsafePointer<JSValue>, to result: UnsafeMutablePointer<JSValue>) -> Bool {
+        guard Self.isMarkedWeakKey(key) else { return false }
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
         let place = find(Self.address(key))
@@ -405,12 +416,21 @@ final class JSWeakCollection {
 
     private func grow() {
         let (oldKeys, oldValues, oldCapacity) = (keys, values, capacity)
-        capacity = max(8, capacity * 2)
-        guard let allocated = calloc(capacity, MemoryLayout<UInt>.stride) else {
-            fatalError("no memory for weak collection keys")
+        capacity = max(16, capacity * 2)
+        if isSet {
+            guard let allocated = calloc(capacity, MemoryLayout<UInt>.stride) else {
+                fatalError("no memory for weak collection keys")
+            }
+            keys = allocated.assumingMemoryBound(to: UInt.self)
+        } else {
+            // Single allocation: values first (16-byte aligned), zeroed keys immediately after.
+            let bytesPerEntry = MemoryLayout<JSValue>.stride + MemoryLayout<UInt>.stride
+            guard let allocated = calloc(capacity, bytesPerEntry) else {
+                fatalError("no memory for weak collection storage")
+            }
+            values = allocated.assumingMemoryBound(to: JSValue.self)
+            keys = (allocated + capacity * MemoryLayout<JSValue>.stride).assumingMemoryBound(to: UInt.self)
         }
-        keys = allocated.assumingMemoryBound(to: UInt.self)
-        if !isSet { values = .allocate(capacity: capacity) }
         let mask = capacity &- 1
         for old in 0..<oldCapacity where oldKeys[old] != 0 {
             var place = JSWeakKeys.place(oldKeys[old], in: capacity)
@@ -419,8 +439,7 @@ final class JSWeakCollection {
             if !isSet { (values + place).moveInitialize(from: oldValues + old, count: 1) }
         }
         if oldCapacity > 0 {
-            Darwin.free(oldKeys)
-            if !isSet { oldValues.deallocate() }
+            Darwin.free(isSet ? UnsafeMutableRawPointer(oldKeys) : UnsafeMutableRawPointer(oldValues))
         }
     }
 
@@ -499,10 +518,11 @@ final class JSWeakCollection {
                 heap.takeObject(from: &value.pointee, ofWeakCollection: true)
                 value.deinitialize(count: 1)
             }
-            values.deallocate()
+            Darwin.free(values)
             heap.drain()
+        } else {
+            Darwin.free(keys)
         }
-        Darwin.free(keys)
     }
 }
 

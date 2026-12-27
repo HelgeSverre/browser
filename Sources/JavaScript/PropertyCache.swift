@@ -286,6 +286,49 @@ enum JSFoundProperty {
 }
 
 extension JSObject {
+    /// Raw result of looking up a symbol property directly in `shape.table` without copying
+    /// `JSShapeKey` or constructing `JSProperty` or retaining `JSValue`.
+    struct SymbolSlot {
+        enum Kind: UInt8 { case absent, data, getter, undecided }
+        let kind: Kind
+        let slot: UInt32
+        static let absent = SymbolSlot(kind: .absent, slot: 0)
+        static let undecided = SymbolSlot(kind: .undecided, slot: 0)
+    }
+
+    /// Looks up an own symbol property directly in `shape.table`, avoiding `JSShapeKey` enum copies,
+    /// ARC churn, and `JSProperty` construction.
+    @inline(__always)
+    func ownSymbolSlot(_ symbol: JSSymbol) -> SymbolSlot {
+        guard hasStoredSymbols else { return .absent }
+        guard !isProxy else { return .undecided }
+        let visible = Int(shape.count)
+        let target = Unmanaged.passUnretained(symbol).toOpaque()
+        let table = shape.table
+        return table.keys.withUnsafeBufferPointer { keys in
+            table.properties.withUnsafeBufferPointer { properties in
+                let count = min(visible, keys.count)
+                var index = 0
+                while index < count {
+                    if case .symbol(let candidate) = keys[index],
+                        Unmanaged.passUnretained(candidate).toOpaque() == target
+                    {
+                        let property = properties[index]
+                        let attributes = property.attributes
+                        if attributes.contains(.removed) { return .absent }
+                        if attributes.isData { return SymbolSlot(kind: .data, slot: property.slot) }
+                        if attributes.contains(.accessor) {
+                            return SymbolSlot(kind: .getter, slot: property.slot)
+                        }
+                        return .undecided
+                    }
+                    index &+= 1
+                }
+                return .absent
+            }
+        }
+    }
+
     /// The object that `depth` prototypes with the identities `hops` lead to, or nil if the chain is
     /// another one.
     @inline(__always)
@@ -392,6 +435,60 @@ extension JSInterpreter {
         case .getter(let getter): return try callGetter(getter, receiver: receiver)
         case .undecided(let holder):
             return try get(holder.takeUnretainedValue(), .string(name), receiver: receiver, packed: packed)
+        }
+    }
+
+    struct SymbolChainSlot {
+        let kind: JSObject.SymbolSlot.Kind
+        let holder: Unmanaged<JSObject>?
+        let slot: UInt32
+        static var absent: SymbolChainSlot { SymbolChainSlot(kind: .absent, holder: nil, slot: 0) }
+    }
+
+    /// Walks `object` and its prototype chain looking for `symbol` without retaining `JSObject` or
+    /// copying `JSValue`. Caller keeps `object` alive until reading `holder`'s slot.
+    @inline(__always)
+    func lookupSymbolSlot(_ object: JSObject, _ symbol: JSSymbol) -> SymbolChainSlot {
+        var current = Unmanaged.passUnretained(object)
+        while true {
+            let result = current._withUnsafeGuaranteedRef {
+                holder -> (JSObject.SymbolSlot, Unmanaged<JSObject>?) in
+                if holder.isProxy { return (.undecided, nil) }
+                let found = holder.ownSymbolSlot(symbol)
+                if found.kind != .absent { return (found, nil) }
+                if let next = holder.prototypeRef { return (found, next) }
+                return (found, nil)
+            }
+            switch result.0.kind {
+            case .absent:
+                guard let next = result.1 else { return .absent }
+                current = next
+            case .data, .getter, .undecided:
+                return SymbolChainSlot(kind: result.0.kind, holder: current, slot: result.0.slot)
+            }
+        }
+    }
+
+    /// Reads a symbol property of an object and its prototype chain without `JSShapeKey` / `JSProperty`
+    /// overhead. Falls back to `get` for proxies, host accessors, or lazy properties.
+    @inline(__always)
+    func readSymbol(_ object: JSObject, _ symbol: JSSymbol, receiver: JSValue) throws -> JSValue {
+        let found = lookupSymbolSlot(object, symbol)
+        switch found.kind {
+        case .absent: return .undefined
+        case .data:
+            return found.holder.unsafelyUnwrapped._withUnsafeGuaranteedRef { $0.cachedValue(at: found.slot) }
+        case .getter:
+            let getter = found.holder.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+                $0.cachedValue(at: found.slot)
+            }
+            return try callGetter(getter, receiver: receiver)
+        case .undecided:
+            return try get(
+                found.holder.unsafelyUnwrapped.takeUnretainedValue(),
+                .symbol(symbol),
+                receiver: receiver
+            )
         }
     }
 

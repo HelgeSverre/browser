@@ -647,8 +647,38 @@ extension JSInterpreter {
         method(objectPrototype, "valueOf", 0) { interpreter, this, _, _ in
             .object(try interpreter.toObject(this))
         }
-        method(objectPrototype, "toString", 0) { interpreter, this, _, _ in
-            .string(try interpreter.objectTag(of: this))
+        let objectToStringDirect: JSDirectBody = { arguments, _, result, interpreter in
+            let this = (arguments.assumingMemoryBound(to: JSValue.self) - 1).pointee
+            let tag: JSString
+            switch this {
+            case .undefined: tag = JSObjectTags.undefined
+            case .null: tag = JSObjectTags.null
+            case .object(let object):
+                guard !object.isProxy else { return false }
+                let resolved = Unmanaged<JSInterpreter>.fromOpaque(interpreter)._withUnsafeGuaranteedRef {
+                    interpreter -> JSString? in
+                    let found = interpreter.lookupSymbolSlot(object, interpreter.symbols.toStringTag)
+                    switch found.kind {
+                    case .absent: return JSObjectTags.builtIn(object)
+                    case .data:
+                        let storage = found.holder.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+                            $0.cachedStorage(at: found.slot)
+                        }
+                        if case .string(let custom) = storage.pointee {
+                            return interpreter.formatObjectTag(custom)
+                        }
+                        return JSObjectTags.builtIn(object)
+                    case .getter, .undecided: return nil
+                    }
+                }
+                guard let resolved else { return false }
+                tag = resolved
+            default: return false
+            }
+            return JSDirect.store(.string(tag), in: result)
+        }
+        method(objectPrototype, "toString", 0, direct: objectToStringDirect) { interpreter, this, _, _ in
+            .string(try interpreter.objectTagString(of: this))
         }
         method(objectPrototype, "toLocaleString", 0) { interpreter, this, _, _ in
             try interpreter.call(try interpreter.getValue(this, "toString"), this: this, [])
@@ -768,31 +798,115 @@ extension JSInterpreter {
         return true
     }
 
-    func objectTag(of value: JSValue) throws -> String {
-        switch value {
-        case .undefined: return "[object Undefined]"
-        case .null: return "[object Null]"
-        default: break
+    private enum JSObjectTags {
+        static let undefined = JSString("[object Undefined]")
+        static let null = JSString("[object Null]")
+        static let object = JSString("[object Object]")
+        static let array = JSString("[object Array]")
+        static let function = JSString("[object Function]")
+        static let error = JSString("[object Error]")
+        static let boolean = JSString("[object Boolean]")
+        static let number = JSString("[object Number]")
+        static let string = JSString("[object String]")
+        static let arguments = JSString("[object Arguments]")
+        static let date = JSString("[object Date]")
+        static let regExp = JSString("[object RegExp]")
+        static let arrayBuffer = JSString("[object ArrayBuffer]")
+        static let dataView = JSString("[object DataView]")
+        private static let prefix: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (
+            0x5B, 0x6F, 0x62, 0x6A, 0x65, 0x63, 0x74, 0x20  // "[object "
+        )
+
+        @inline(__always)
+        static func builtIn(_ object: JSObject) -> JSString {
+            if object.kind == .array { return array }
+            if object.isCallable { return function }
+            switch object.kind {
+            case .array: return array
+            case .error: return error
+            case .boolean: return boolean
+            case .number: return number
+            case .string: return string
+            case .arguments: return arguments
+            case .date: return date
+            case .regExp: return regExp
+            case .arrayBuffer: return arrayBuffer
+            case .dataView: return dataView
+            case .function, .ordinary, .symbol, .bigInt, .promise, .typedArray: return self.object
+            }
         }
-        let object = try toObject(value)
+
+        @inline(__always)
+        static func format(_ tag: JSString) -> JSString {
+            guard tag.isASCII else { return JSString("[object \(tag.text)]") }
+            return JSString(asciiCapacity: 9 + tag.length) { writer in
+                writer.append(prefix.0)
+                writer.append(prefix.1)
+                writer.append(prefix.2)
+                writer.append(prefix.3)
+                writer.append(prefix.4)
+                writer.append(prefix.5)
+                writer.append(prefix.6)
+                writer.append(prefix.7)
+                tag.withUTF8 { bytes in
+                    for byte in bytes { writer.append(byte) }
+                }
+                writer.append(0x5D)  // "]"
+            }
+        }
+    }
+
+    @inline(__always)
+    func formatObjectTag(_ tag: JSString) -> JSString {
+        if let cached = lastObjectTag, cached.tag == tag { return cached.formatted }
+        let formatted = JSObjectTags.format(tag)
+        lastObjectTag = (tag, formatted)
+        return formatted
+    }
+
+    func objectTagString(of value: JSValue) throws -> JSString {
+        let object: JSObject
+        switch value {
+        case .undefined: return JSObjectTags.undefined
+        case .null: return JSObjectTags.null
+        case .object(let existing): object = existing
+        default: object = try toObject(value)
+        }
         // The built-in tag is fixed before the tag property is read, which may revoke a proxy.
         let isArray = object.isProxy ? try isArray(.object(object)) : object.kind == .array
-        if case .string(let tag) = try get(object, .symbol(symbols.toStringTag)) { return "[object \(tag)]" }
-        if isArray { return "[object Array]" }
-        if object.isCallable { return "[object Function]" }
-        switch object.kind {
-        case .array: return "[object Array]"
-        case .error: return "[object Error]"
-        case .boolean: return "[object Boolean]"
-        case .number: return "[object Number]"
-        case .string: return "[object String]"
-        case .arguments: return "[object Arguments]"
-        case .date: return "[object Date]"
-        case .regExp: return "[object RegExp]"
-        case .arrayBuffer: return "[object ArrayBuffer]"
-        case .dataView: return "[object DataView]"
-        case .function, .ordinary, .symbol, .bigInt, .promise, .typedArray: return "[object Object]"
+        let found = lookupSymbolSlot(object, symbols.toStringTag)
+        let tagValue: JSValue
+        switch found.kind {
+        case .absent: return isArray ? JSObjectTags.array : JSObjectTags.builtIn(object)
+        case .data:
+            let storage = found.holder.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+                $0.cachedStorage(at: found.slot)
+            }
+            if case .string(let tag) = storage.pointee { return formatObjectTag(tag) }
+            return isArray ? JSObjectTags.array : JSObjectTags.builtIn(object)
+        case .getter:
+            let getter = found.holder.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+                $0.cachedValue(at: found.slot)
+            }
+            if case .object(let fn) = getter {
+                tagValue = try callAccessor(fn, receiver: .object(object))
+            } else {
+                tagValue = .undefined
+            }
+        case .undecided:
+            tagValue = try get(
+                found.holder.unsafelyUnwrapped.takeUnretainedValue(),
+                .symbol(symbols.toStringTag),
+                receiver: .object(object)
+            )
         }
+        if case .string(let tag) = tagValue { return formatObjectTag(tag) }
+        if isArray { return JSObjectTags.array }
+        return JSObjectTags.builtIn(object)
+    }
+
+    func objectTag(of value: JSValue) throws -> String {
+        try objectTagString(of: value).text
     }
 
     // MARK: Function
