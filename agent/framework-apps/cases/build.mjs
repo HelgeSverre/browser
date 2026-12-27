@@ -6,6 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {build} from 'esbuild';
 import {compile} from 'svelte/compiler';
 import {cases,platform} from './cases.mjs';
+import {buildAlpineWorkbench} from './alpine-workbench.mjs';
 
 const root=path.resolve(process.argv[2]);
 const pages=[];
@@ -13,9 +14,9 @@ const put=(name,data)=>{
   fs.mkdirSync(path.dirname(name),{recursive:true});
   fs.writeFileSync(name,data);
 };
-function page(id,group,text) {
+function page(id,group,text,selector) {
   if(pages.some(p=>p.id===id)) throw Error('duplicate '+id);
-  pages.push({id,group,expected:[text]});
+  pages.push({id,group,expected:[text],...(selector?{selector}:{})});
   return root+'/'+id;
 }
 const html=(body='',script='app.js',type='text/javascript')=>
@@ -35,6 +36,7 @@ for(let [id,group,text,contents,body] of entries) {
     bundle:true,minify:true,format:'iife',outfile:dir+'/app.js',define:{'process.env.NODE_ENV':'"production"'}});
 }
 put(root+'/fragment/news.html','<article>Loaded fragment</article>');
+await buildAlpineWorkbench(page, put);
 put(root+'/tag-manager/tag.js',`
   for(const entry of window.dataLayer)document.getElementById('root').textContent=entry.event+':'+entry.id;`);
 

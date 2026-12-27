@@ -54,7 +54,7 @@ function build() {
         mkdirSync(folder, { recursive: true });
         const installed = existsSync(join(folder, "node_modules")) && existsSync(lock)
             && readFileSync(lock, "utf8") === readFileSync(join(source, "package-lock.json"), "utf8");
-        for (const name of ["package.json", "package-lock.json", "build.mjs", "cases.mjs"]) {
+        for (const name of ["package.json", "package-lock.json", "build.mjs", "cases.mjs", "alpine-workbench.mjs"]) {
             if (existsSync(join(source, name))) copyFileSync(join(source, name), join(folder, name));
         }
         // Install scripts stay off: a package only provides files here.
@@ -96,7 +96,7 @@ function pages() {
             return title + body + (["next", "astro"].includes(name) ? "" : author);
         }),
     })));
-    const cases = read("cases").map((page) => ({ ...page, id: `cases/${page.id}`, path: `/cases/${page.id}/`, hash: "", selector: "#root", width: 1280 }));
+    const cases = read("cases").map((page) => ({ ...page, id: `cases/${page.id}`, path: `/cases/${page.id}/`, hash: "", selector: page.selector ?? "#root", width: 1280 }));
     return [...journal, ...cases].filter((page) => page.id.includes(filter) || page.group.toLowerCase().includes(filter.toLowerCase()));
 }
 

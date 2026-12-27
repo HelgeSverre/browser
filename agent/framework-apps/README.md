@@ -3,7 +3,7 @@
 Small apps made with common web frameworks, opened in this browser and in Chrome. Use them to find framework code that breaks here and to see how long a page takes until its content is there.
 
 - **`journal/`** builds the same feed with 13 frameworks: React 19, Preact, Vue 3, Svelte 5, Solid, Lit, Angular, Alpine, jQuery, htmx, Next.js, Nuxt and Astro. Each feed fetches six posts and opens on two routes.
-- **`cases/`** builds 66 smaller pages: routers, state and UI libraries, charts, maps, bundlers, and browser APIs that frameworks rely on.
+- **`cases/`** builds 67 smaller pages: routers, state and UI libraries, charts, maps, bundlers, and browser APIs that frameworks rely on.
 
 ```sh
 node agent/framework-apps/run.mjs build                    # needs Node 24 and about 1 GB
