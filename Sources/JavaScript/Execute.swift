@@ -1879,14 +1879,89 @@ private func runGetLengthOver(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, 
 private func runSetNamed(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let object = pc.register(1, r)
     let source = pc.register(3, r)
-    guard object.isObject, source.isPlain else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    guard object.isObject else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
     let cache = pc.writeCache(4, writeCaches(of: frame(f)))
-    guard object.shapeID == cache.pointee.ownShape else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    guard source.isPlain, object.shapeID == cache.pointee.ownShape else {
+        if cache.pointee.hasEntries { return runSetNamedOther(s, pc, r, f, k, c, v, t) }
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    }
     let target = object.cachedStorage(at: cache.pointee.ownSlot)
     // A store of plain data over plain data counts no reference and registers nothing.
     guard target.isPlain else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
     target.words.pointee = source.words.pointee
     next(s, pc + 5, r, f, k, c, v, t)
+}
+
+@inline(never)
+private func runSetNamedOther(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(1, r)
+    let source = pc.register(3, r)
+    let cache = pc.writeCache(4, writeCaches(of: frame(f)))
+    guard let setter = JSWriteCache.findSetter(cache, of: object.knownObject),
+        let code = setter._withUnsafeGuaranteedRef({ $0.codeToEnter }),
+        code.isPlainGetter
+    else {
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    }
+    let state = state(s)
+    let depth = state.pointee.callDepth
+    let remaining = state.pointee.stepsRemaining
+    let steps = code.entrySteps &+ 2
+    let window = state.pointee.frameStack.top
+    let registers = window - JSBytecode.functionRegister
+    let end = registers + code.registerCount
+    guard depth < state.pointee.maximumCallDepth, remaining & 63 >= steps,
+        state.pointee.frameStack.holdsRegisters(upTo: end),
+        let entered = state.pointee.frameStack.openFrame
+    else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    // Nothing can fail from here on.
+    state.pointee.stepsRemaining = remaining &- steps
+    frame(f).pointee.instruction = pc
+    window.initialize(to: .object(setter.takeUnretainedValue()))
+    _ = object.knownObject.retain()
+    (window + 1).words.pointee = object.words.pointee
+    var register = registers
+    if code.parameterCount > 0 {
+        if source.isPlain {
+            register.words.pointee = source.words.pointee
+        } else {
+            register.initialize(to: source.pointee)
+        }
+        register += 1
+    }
+    while register < end {
+        register.setUndefined()
+        register += 1
+    }
+    state.pointee.frameStack.top = end
+    entered.start(
+        code,
+        at: code.words,
+        registers: registers,
+        scope: setter._withUnsafeGuaranteedRef { $0.closureToEnter },
+        flags: .isSetter,
+        callerIsStrict: state.pointee.strict,
+        callerStep: 5,
+        callerTop: window,
+        result: window,
+        caller: frame(f),
+        sourceDepth: state.pointee.sourceDepth
+    )
+    state.pointee.frameStack.enter(entered)
+    state.pointee.callDepth = depth &+ 1
+    state.pointee.strict = code.strict
+    state.pointee.frame = entered
+    let (constants, readCaches, variables, first) = code.tables
+    return next(
+        s,
+        first,
+        UnsafeMutableRawPointer(registers),
+        UnsafeMutableRawPointer(entered),
+        constants,
+        readCaches,
+        variables,
+        t
+    )
 }
 
 /// The storage of the data that belongs to a private name, if the object has the shape of the last one.
@@ -2287,6 +2362,7 @@ private func runLeaving(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V
     let flags = frame.pointee.flags.rawValue
     guard frame.pointee.scopeDepth == 0,
         flags <= JSFrame.Flags.isEntry.rawValue || flags == JSFrame.Flags.isGetter.rawValue
+            || flags == JSFrame.Flags.isSetter.rawValue
     else {
         return runSlowly(s, pc, r, f, k, c, v, t)
     }
@@ -2295,15 +2371,21 @@ private func runLeaving(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V
     // The register for the value can hold the last reference to this function, and with it to the code.
     let end = register + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
     let step = Int(frame.pointee.callerStep)
-    result.end()
-    result.words.pointee = pc.register(1, r).words.pointee
-    pc.register(1, r).setUndefined()
-    // A getter owns its whole window above the caller's registers; code that started `execute` owns `this`.
-    if flags == JSFrame.Flags.isGetter.rawValue {
+    if flags == JSFrame.Flags.isSetter.rawValue {
+        pc.register(1, r).end()
         (register + JSBytecode.functionRegister).end()
         (register + JSBytecode.thisRegister).end()
-    } else if flags != 0 {
-        (register + JSBytecode.thisRegister).end()
+    } else {
+        result.end()
+        result.words.pointee = pc.register(1, r).words.pointee
+        pc.register(1, r).setUndefined()
+        // A getter owns its whole window above the caller's registers; code that started `execute` owns `this`.
+        if flags == JSFrame.Flags.isGetter.rawValue {
+            (register + JSBytecode.functionRegister).end()
+            (register + JSBytecode.thisRegister).end()
+        } else if flags != 0 {
+            (register + JSBytecode.thisRegister).end()
+        }
     }
     while register < end {
         if !register.isPlain { register.end() }

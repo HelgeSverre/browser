@@ -4,7 +4,7 @@ import Darwin
 /// plain memory, so entering and leaving a function counts no references for the frame itself.
 struct JSFrame {
     struct Flags {
-        let rawValue: UInt8
+        let rawValue: UInt16
         static let none = Flags(rawValue: 0)
         /// Code outside of the loop has started the function and receives its result.
         static let isEntry = Flags(rawValue: 1)
@@ -19,6 +19,8 @@ struct JSFrame {
         static let isNewTarget = Flags(rawValue: 16)
         /// A property read has entered this getter with a window above its caller's registers.
         static let isGetter = Flags(rawValue: 128)
+        /// A property write has entered this setter with a window above its caller's registers.
+        static let isSetter = Flags(rawValue: 256)
 
         @inline(__always)
         func contains(_ flag: Flags) -> Bool { rawValue & flag.rawValue != 0 }
