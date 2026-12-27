@@ -9,7 +9,7 @@
 // allocated. The same script that keeps numbers is subtracted. This includes everything that exists
 // for each object, such as slots, elements and the entry in the registry of the realm.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -34,6 +34,30 @@ if (!engines.length || engines.some(({ path }) => !path)) {
 
 const folder = mkdtempSync(join(tmpdir(), "js-objects-"));
 let files = 0;
+let activeChild = null;
+const cleanup = () => {
+    if (activeChild && activeChild.exitCode === null && activeChild.signalCode === null) {
+        activeChild.kill("SIGKILL");
+        activeChild = null;
+    }
+    rmSync(folder, { recursive: true, force: true });
+};
+for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.on(signal, () => {
+        cleanup();
+        process.exit(128 + (signal === "SIGINT" ? 2 : 15));
+    });
+}
+function stop(child) {
+    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    return new Promise((resolve) => {
+        const killTimer = setTimeout(() => { child.kill("SIGKILL"); }, 500);
+        killTimer.unref();
+        child.once("close", () => { clearTimeout(killTimer); resolve(); });
+        child.stdin?.end();
+        child.kill("SIGTERM");
+    });
+}
 function script(source) {
     const file = join(folder, `${files++}.js`);
     writeFileSync(file, source);
@@ -67,19 +91,31 @@ function bytes(engine, value) {
     return new Promise((resolve, reject) => {
         // The interactive shell keeps the realm alive until its input ends.
         const child = spawn(engine.path, ["-i", file], { stdio: ["pipe", "pipe", "inherit"] });
-        child.on("error", reject);
+        activeChild = child;
         let measured = false;
+        let out = "";
+        child.on("error", (error) => {
+            if (activeChild === child) activeChild = null;
+            if (!measured) reject(error);
+        });
         child.stdout.on("data", (data) => {
-            if (measured || !data.toString().includes("ready")) return;
+            if (measured) return;
+            out += data.toString();
+            if (!out.includes("ready")) return;
             measured = true;
             const { stdout, stderr } = spawnSync("/usr/bin/heap", [String(child.pid)], {
                 encoding: "utf8", maxBuffer: 1 << 28,
             });
-            child.stdin.end();
             const total = stdout.match(/^All zones: \d+ nodes \((\d+) bytes\)/m)?.[1];
-            if (total) resolve(Number(total)); else reject(new Error(`${engine.name}: ${stderr}`));
+            stop(child).then(() => {
+                if (total) resolve(Number(total));
+                else reject(new Error(`${engine.name}: ${stderr}`));
+            });
         });
-        child.on("close", () => { if (!measured) reject(new Error(`${engine.name} ended early`)); });
+        child.on("close", () => {
+            if (activeChild === child) activeChild = null;
+            if (!measured) reject(new Error(`${engine.name} ended early`));
+        });
     });
 }
 
@@ -96,5 +132,9 @@ async function table(title, count, measure) {
         console.log(`| ${name} | ${cells.join(" | ")} |`);
     }
 }
-await table("Instructions to create and drop one", created, instructions);
-await table("Bytes that one keeps allocated", kept, bytes);
+try {
+    await table("Instructions to create and drop one", created, instructions);
+    await table("Bytes that one keeps allocated", kept, bytes);
+} finally {
+    cleanup();
+}
