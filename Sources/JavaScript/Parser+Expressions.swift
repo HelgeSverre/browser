@@ -619,8 +619,8 @@ extension JSParser {
                     return operand(.regExp(expression))
                 }
                 let source = JSString(pattern)
-                let program = try JSInterpreter.compileRegExp(source, flags)
-                let expression = JSRegExpState(source: source, program: program)
+                let parsedFlags = try JSInterpreter.validateRegExpLiteral(source, flags)
+                let expression = JSRegExpState(source: source, flags: parsedFlags)
                 if !isBuilding { checked.regularExpressions[offset] = expression }
                 return operand(.regExp(expression))
             } catch var failure as JSSyntaxFailure {

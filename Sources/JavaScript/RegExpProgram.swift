@@ -94,9 +94,10 @@ final class JSRegExpProgram: @unchecked Sendable {
     /// The members of class strings. A node has the words `accepts` and `count`, then a character and
     /// the offset of a node for each child, sorted by character.
     let trie: UnsafePointer<Int32>
-    private let codeCount: Int
-    private let setCount: Int
-    private let trieCount: Int
+    let codeCount: Int
+    let setCount: Int
+    let trieCount: Int
+    let estimatedByteSize: Int
 
     let registerCount: Int
     /// The number of capturing groups, not counting the whole match.
@@ -168,6 +169,17 @@ final class JSRegExpProgram: @unchecked Sendable {
             }
         }
         namedGroups = named
+
+        var lookupTableCount = 0
+        for set in compiler.sets where set.rest == .lookup { lookupTableCount += 1 }
+        estimatedByteSize =
+            compiler.code.count * MemoryLayout<Int32>.stride
+            + compiler.sets.count * MemoryLayout<JSRegExpSet>.stride
+            + compiler.trie.count * MemoryLayout<Int32>.stride
+            + lookupTableCount * 512
+            + pattern.groupNames.count * 16
+            + named.count * 64
+            + 128
     }
 
     deinit {
