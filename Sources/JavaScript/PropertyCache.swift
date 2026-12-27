@@ -504,6 +504,7 @@ extension JSInterpreter {
         _ packed: PackedASCII?,
         _ cache: UnsafeMutablePointer<JSReadCache>
     ) -> JSFoundProperty {
+        if object.isProxy { return .undecided(.passUnretained(object)) }
         let match = JSReadCache.firstMatch(cache, object.shapeID) { object.found(by: $0, name) }
         return match ?? lookUpUncached(object, name, packed, cache)
     }

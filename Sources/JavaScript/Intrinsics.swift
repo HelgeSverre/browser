@@ -130,8 +130,179 @@ extension JSInterpreter {
 
     // MARK: Property descriptors
 
+    private enum JSDescriptorKeys {
+        static let enumerable = JSString("enumerable")
+        static let configurable = JSString("configurable")
+        static let value = JSString("value")
+        static let writable = JSString("writable")
+        static let get = JSString("get")
+        static let set = JSString("set")
+        static let enumerableKey = JSShapeKey.string(enumerable)
+        static let configurableKey = JSShapeKey.string(configurable)
+        static let valueKey = JSShapeKey.string(value)
+        static let writableKey = JSShapeKey.string(writable)
+        static let getKey = JSShapeKey.string(get)
+        static let setKey = JSShapeKey.string(set)
+        static let valuePacked = "value".packedASCII.unsafelyUnwrapped
+        static let writablePacked = "writable".packedASCII.unsafelyUnwrapped
+        static let getPacked = "get".packedASCII.unsafelyUnwrapped
+        static let setPacked = "set".packedASCII.unsafelyUnwrapped
+    }
+
+    /// True if no object in the prototype chain starting at `start` can supply or intercept any of the
+    /// six property descriptor keys.
+    private static func descriptorChainIsClear(from start: JSObject?, in interpreter: JSInterpreter) -> Bool {
+        if let proto = start, proto === interpreter.objectPrototype {
+            let shapeID = proto.shapeID
+            if shapeID != 0, shapeID == interpreter.safeDescriptorPrototypeShapeID,
+                proto.prototype == nil, !proto.isProxy, proto.hostProperties == nil
+            {
+                return true
+            }
+            guard !proto.isProxy, proto.hostProperties == nil, proto.prototype == nil,
+                descriptorProtoHasNoKeys(proto)
+            else { return false }
+            if shapeID != 0 { interpreter.safeDescriptorPrototypeShapeID = shapeID }
+            return true
+        }
+        var current = start
+        while let proto = current {
+            if proto.isProxy || proto.hostProperties != nil || !descriptorProtoHasNoKeys(proto) {
+                return false
+            }
+            current = proto.prototype
+        }
+        return true
+    }
+
+    private static func descriptorProtoHasNoKeys(_ proto: JSObject) -> Bool {
+        let shape = proto.shape
+        guard shape.count > 0 else { return true }
+        return shape.index(of: JSDescriptorKeys.enumerableKey) == nil
+            && shape.index(of: JSDescriptorKeys.configurableKey) == nil
+            && shape.index(packed: JSDescriptorKeys.valuePacked) == nil
+            && shape.index(packed: JSDescriptorKeys.writablePacked) == nil
+            && shape.index(packed: JSDescriptorKeys.getPacked) == nil
+            && shape.index(packed: JSDescriptorKeys.setPacked) == nil
+    }
+
+    /// True if `objectPrototype` currently has only writable data properties and no prototype, proxy,
+    /// host properties, or intrinsic prototype dispatch.
+    private static func objectPrototypeAllowsAssignShadowing(_ interpreter: JSInterpreter) -> Bool {
+        let proto = interpreter.objectPrototype
+        let shapeID = proto.shapeID
+        if shapeID != 0, shapeID == interpreter.safeAssignPrototypeShapeID,
+            proto.prototype == nil, !proto.isProxy, proto.hostProperties == nil,
+            !proto.usesIntrinsicPrototype
+        {
+            return true
+        }
+        guard proto.prototype == nil, !proto.isProxy, proto.hostProperties == nil,
+            !proto.usesIntrinsicPrototype, proto.shape.kindClass == .ordinary
+        else { return false }
+        let properties = proto.shape.table.properties
+        let visible = Int(proto.shape.count)
+        for index in 0..<visible {
+            let attributes = properties[index].attributes
+            if attributes.contains(.removed) { continue }
+            guard attributes.isData, attributes.contains(.writable) else { return false }
+        }
+        if shapeID != 0 { interpreter.safeAssignPrototypeShapeID = shapeID }
+        return true
+    }
+
+    /// Fast-parses a plain ordinary data-descriptor object without running scripts. Returns nil if the
+    /// descriptor needs the general path (proxies, accessors, inherited keys, or invalid values).
+    private static func plainDataDescriptor(_ object: JSObject, in interpreter: JSInterpreter) -> JSProperty?
+    {
+        guard object.kind == .ordinary, !object.isProxy, object.hostProperties == nil,
+            !object.shape.isDictionary,
+            object.shape.flags.contains(.allPlain),
+            object.shape.flags.isDisjoint(with: [.hasSymbols, .hasPrivateNames, .mayHoldIndexKeys]),
+            descriptorChainIsClear(from: object.prototype, in: interpreter)
+        else { return nil }
+        let count = Int(object.shape.count)
+        let keys = object.shape.table.keys
+        let properties = object.shape.table.properties
+        var value: JSValue = .undefined
+        var writable = false
+        var enumerable = false
+        var configurable = false
+        for index in 0..<count {
+            guard case .string(let name) = keys[index] else { return nil }
+            let slotValue = object.cachedValue(at: properties[index].slot)
+            if name == JSDescriptorKeys.value {
+                value = slotValue
+            } else if name == JSDescriptorKeys.writable {
+                writable = JSInterpreter.toBoolean(slotValue)
+            } else if name == JSDescriptorKeys.enumerable {
+                enumerable = JSInterpreter.toBoolean(slotValue)
+            } else if name == JSDescriptorKeys.configurable {
+                configurable = JSInterpreter.toBoolean(slotValue)
+            } else if name == JSDescriptorKeys.get || name == JSDescriptorKeys.set {
+                return nil
+            }
+        }
+        return JSProperty(
+            slot: .data(value),
+            writable: writable,
+            enumerable: enumerable,
+            configurable: configurable
+        )
+    }
+
+    /// Fast-parses a plain ordinary descriptor object without running `hasProperty`/`get` per field.
+    private func plainPropertyDescriptor(_ object: JSObject) throws -> JSPropertyDescriptor? {
+        guard object.kind == .ordinary, !object.isProxy, object.hostProperties == nil,
+            !object.shape.isDictionary,
+            object.shape.flags.contains(.allPlain),
+            object.shape.flags.isDisjoint(with: [.hasSymbols, .hasPrivateNames, .mayHoldIndexKeys]),
+            JSInterpreter.descriptorChainIsClear(from: object.prototype, in: self)
+        else { return nil }
+        let count = Int(object.shape.count)
+        let keys = object.shape.table.keys
+        let properties = object.shape.table.properties
+        var descriptor = JSPropertyDescriptor()
+        for index in 0..<count {
+            guard case .string(let name) = keys[index] else { return nil }
+            let slotValue = object.cachedValue(at: properties[index].slot)
+            if name == JSDescriptorKeys.enumerable {
+                descriptor.enumerable = JSInterpreter.toBoolean(slotValue)
+            } else if name == JSDescriptorKeys.configurable {
+                descriptor.configurable = JSInterpreter.toBoolean(slotValue)
+            } else if name == JSDescriptorKeys.value {
+                descriptor.value = slotValue
+            } else if name == JSDescriptorKeys.writable {
+                descriptor.writable = JSInterpreter.toBoolean(slotValue)
+            } else if name == JSDescriptorKeys.get {
+                descriptor.hasGetter = true
+                if case .undefined = slotValue {
+                } else {
+                    descriptor.getter = try requireObject(
+                        try requireCallable(slotValue, "a getter"),
+                        "a getter"
+                    )
+                }
+            } else if name == JSDescriptorKeys.set {
+                descriptor.hasSetter = true
+                if case .undefined = slotValue {
+                } else {
+                    descriptor.setter = try requireObject(
+                        try requireCallable(slotValue, "a setter"),
+                        "a setter"
+                    )
+                }
+            }
+        }
+        if descriptor.isAccessor, descriptor.isData {
+            throw JSError.type("a property descriptor cannot be both an accessor and a data descriptor")
+        }
+        return descriptor
+    }
+
     func toPropertyDescriptor(_ value: JSValue) throws -> JSPropertyDescriptor {
         let object = try requireObject(value, "a property descriptor")
+        if let fast = try plainPropertyDescriptor(object) { return fast }
         var descriptor = JSPropertyDescriptor()
         if try hasProperty(object, "enumerable") {
             descriptor.enumerable = JSInterpreter.toBoolean(try get(object, "enumerable"))
@@ -351,7 +522,26 @@ extension JSInterpreter {
             }
             return .object(result)
         }
-        method(object, "defineProperty", 3) { interpreter, _, arguments, _ in
+        let definePropertyDirect: JSDirectBody = { arguments, count, result, rawInterpreter in
+            guard count >= 3 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let target) = args[0],
+                case .string(let name) = args[1],
+                case .object(let descriptorObject) = args[2],
+                target.kind == .ordinary, !target.isProxy, target.hostProperties == nil,
+                target.extensible, !target.shape.flags.contains(.hasLazy),
+                let packed = name.packedASCII, target.storesName(packed),
+                target.shape.index(packed: packed) == nil
+            else { return false }
+            return Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter)._withUnsafeGuaranteedRef {
+                interpreter in
+                guard let property = JSInterpreter.plainDataDescriptor(descriptorObject, in: interpreter)
+                else { return false }
+                target.defineOwn(.string(name), property, origin: .data)
+                return JSDirect.store(args[0], in: result)
+            }
+        }
+        method(object, "defineProperty", 3, direct: definePropertyDirect) { interpreter, _, arguments, _ in
             let target = try interpreter.requireObject(arguments.at(0), "Object.defineProperty")
             let key = try interpreter.toPropertyKey(arguments.at(1))
             let descriptor = try interpreter.toPropertyDescriptor(arguments.at(2))
@@ -371,7 +561,24 @@ extension JSInterpreter {
             return try interpreter.getOwnProperty(target, key).map(interpreter.fromPropertyDescriptor)
                 ?? .undefined
         }
-        method(object, "getOwnPropertyNames", 1) { interpreter, _, arguments, _ in
+        let getOwnPropertyNamesDirect: JSDirectBody = { arguments, count, result, rawInterpreter in
+            guard count >= 1 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let target) = args[0],
+                let keyCount = target.countOrdinaryStringKeys(enumerableOnly: false)
+            else { return false }
+            return Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter)._withUnsafeGuaranteedRef {
+                interpreter in
+                let array = interpreter.makePooledArray()
+                array.fillStringKeys(of: target, count: keyCount, enumerableOnly: false)
+                return JSDirect.store(.object(array), in: result)
+            }
+        }
+        method(object, "getOwnPropertyNames", 1, direct: getOwnPropertyNamesDirect) {
+            interpreter,
+            _,
+            arguments,
+            _ in
             let target = try interpreter.toObject(arguments.at(0))
             if let count = target.countOrdinaryStringKeys(enumerableOnly: false) {
                 let result = interpreter.makeArray()
@@ -387,7 +594,23 @@ extension JSInterpreter {
             }
             return .object(interpreter.makeArray(symbols.map(\.value)))
         }
-        method(object, "keys", 1) { interpreter, _, arguments, _ in
+        let keysDirect: JSDirectBody = { arguments, count, result, rawInterpreter in
+            guard count >= 1 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let target) = args[0],
+                let keyCount = target.countOrdinaryStringKeys(enumerableOnly: true)
+            else { return false }
+            return Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter)._withUnsafeGuaranteedRef {
+                interpreter in
+                let remaining = interpreter.executionState.pointee.stepsRemaining
+                guard keyCount <= 62, remaining & 63 >= 2 + keyCount else { return false }
+                let array = interpreter.makePooledArray()
+                array.fillStringKeys(of: target, count: keyCount, enumerableOnly: true)
+                interpreter.executionState.pointee.stepsRemaining = remaining &- keyCount
+                return JSDirect.store(.object(array), in: result)
+            }
+        }
+        method(object, "keys", 1, direct: keysDirect) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
             if let count = target.countOrdinaryStringKeys(enumerableOnly: true) {
                 try interpreter.step(count: count)
@@ -399,7 +622,23 @@ extension JSInterpreter {
                 interpreter.makeArray(try interpreter.enumerableKeys(of: target).map(JSValue.string))
             )
         }
-        method(object, "values", 1) { interpreter, _, arguments, _ in
+        let valuesDirect: JSDirectBody = { arguments, count, result, rawInterpreter in
+            guard count >= 1 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let target) = args[0],
+                let (stringCount, valueCount) = target.countEnumerableDataStringKeys()
+            else { return false }
+            return Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter)._withUnsafeGuaranteedRef {
+                interpreter in
+                let remaining = interpreter.executionState.pointee.stepsRemaining
+                guard stringCount <= 62, remaining & 63 >= 2 + stringCount else { return false }
+                let array = interpreter.makePooledArray()
+                array.fillValues(of: target, count: valueCount)
+                interpreter.executionState.pointee.stepsRemaining = remaining &- stringCount
+                return JSDirect.store(.object(array), in: result)
+            }
+        }
+        method(object, "values", 1, direct: valuesDirect) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
             if let (stringCount, valueCount) = target.countEnumerableDataStringKeys() {
                 try interpreter.step(count: stringCount)
@@ -417,7 +656,36 @@ extension JSInterpreter {
             }
             return .object(interpreter.makeArray(values))
         }
-        method(object, "entries", 1) { interpreter, _, arguments, _ in
+        let entriesDirect: JSDirectBody = { arguments, count, result, rawInterpreter in
+            guard count >= 1 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let target) = args[0],
+                let (stringCount, entryCount) = target.countEnumerableDataStringKeys()
+            else { return false }
+            return Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter)._withUnsafeGuaranteedRef {
+                interpreter in
+                let remaining = interpreter.executionState.pointee.stepsRemaining
+                guard stringCount <= 62, remaining & 63 >= 2 + stringCount else { return false }
+                let array = interpreter.makePooledArray()
+                if entryCount > 0 {
+                    withUnsafeTemporaryAllocation(of: JSValue.self, capacity: entryCount) { buffer in
+                        let start = buffer.baseAddress.unsafelyUnwrapped
+                        var written = 0
+                        target.forEachEnumerableDataEntry { key, value in
+                            let pair = interpreter.makePooledArray()
+                            pair.initializePair(.string(key), value)
+                            (start + written).initialize(to: .object(pair))
+                            written += 1
+                        }
+                        assert(written == entryCount)
+                        array.moveElements(from: start, count: written)
+                    }
+                }
+                interpreter.executionState.pointee.stepsRemaining = remaining &- stringCount
+                return JSDirect.store(.object(array), in: result)
+            }
+        }
+        method(object, "entries", 1, direct: entriesDirect) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
             if let (stringCount, entryCount) = target.countEnumerableDataStringKeys() {
                 try interpreter.step(count: stringCount)
@@ -450,7 +718,66 @@ extension JSInterpreter {
             }
             return .object(interpreter.makeArray(entries))
         }
-        method(object, "assign", 2) { interpreter, _, arguments, _ in
+        let assignDirect: JSDirectBody = { arguments, count, result, rawInterpreter in
+            guard count >= 2, count <= 4 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let target) = args[0],
+                target.shape.kindClass == .ordinary, !target.isProxy, target.hostProperties == nil,
+                target.extensible, !target.usesIntrinsicPrototype
+            else { return false }
+            return Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter)._withUnsafeGuaranteedRef {
+                interpreter in
+                if count == 2 {
+                    let raw = args[1]
+                    if JSInterpreter.isNullish(raw) { return JSDirect.store(args[0], in: result) }
+                    guard case .object(let source) = raw else { return false }
+                    let sourceCount = Int(source.shape.count)
+                    let remaining = interpreter.executionState.pointee.stepsRemaining
+                    guard sourceCount <= 62, remaining & 63 >= 2 + sourceCount else { return false }
+                    guard target.assignPlainData(from: source, charge: { _ in }) else { return false }
+                    interpreter.executionState.pointee.stepsRemaining = remaining &- sourceCount
+                    return JSDirect.store(args[0], in: result)
+                }
+                guard let proto = target.prototype, proto === interpreter.objectPrototype,
+                    JSInterpreter.objectPrototypeAllowsAssignShadowing(interpreter)
+                else { return false }
+                let targetHasOwn = target.shape.count > 0
+                var totalSteps = 0
+                for index in 1..<count {
+                    let raw = args[index]
+                    if JSInterpreter.isNullish(raw) { continue }
+                    guard case .object(let source) = raw else { return false }
+                    let sourceShape = source.shape
+                    guard sourceShape.kindClass == .ordinary, !sourceShape.isDictionary,
+                        sourceShape.flags.contains(.allPlain),
+                        sourceShape.flags.isDisjoint(with: [.mayHoldIndexKeys, .hasSymbols]),
+                        source.shapeID != 0, source.hostProperties == nil
+                    else { return false }
+                    let sourceCount = Int(sourceShape.count)
+                    totalSteps += sourceCount
+                    if targetHasOwn, source !== target {
+                        let keys = sourceShape.table.keys
+                        for keyIndex in 0..<sourceCount {
+                            if let existing = target.shape.index(of: keys[keyIndex]) {
+                                let attributes = target.shape.property(at: existing).attributes
+                                guard attributes.isData, attributes.contains(.writable) else { return false }
+                            }
+                        }
+                    }
+                }
+                let remaining = interpreter.executionState.pointee.stepsRemaining
+                guard totalSteps <= 62, remaining & 63 >= 2 + totalSteps else { return false }
+                for index in 1..<count {
+                    let raw = args[index]
+                    if JSInterpreter.isNullish(raw) { continue }
+                    guard case .object(let source) = raw else { return false }
+                    _ = target.assignPlainData(from: source, charge: { _ in })
+                }
+                interpreter.executionState.pointee.stepsRemaining = remaining &- totalSteps
+                return JSDirect.store(args[0], in: result)
+            }
+        }
+        method(object, "assign", 2, direct: assignDirect) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
             for source in arguments.dropFirst() where !JSInterpreter.isNullish(source) {
                 let from = try interpreter.toObject(source)
@@ -483,7 +810,48 @@ extension JSInterpreter {
             }
             return .object(result)
         }
-        method(object, "fromEntries", 1) { interpreter, _, arguments, _ in
+        let fromEntriesDirect: JSDirectBody = { arguments, count, result, rawInterpreter in
+            guard count >= 1 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            return Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter)._withUnsafeGuaranteedRef {
+                interpreter in
+                guard let array = interpreter.pristineArray(args[0], reading: .max),
+                    array.hostProperties == nil
+                else { return false }
+                let entryCount = array.elements.count
+                let remaining = interpreter.executionState.pointee.stepsRemaining
+                guard entryCount <= 62, remaining & 63 >= 2 + entryCount else { return false }
+                for index in 0..<entryCount {
+                    guard case .object(let pair) = array.elements[index],
+                        pair.kind == .array, !pair.isProxy, pair.hostProperties == nil,
+                        !pair.hasStoredNames, pair.elements.isComplete, pair.elements.count >= 2,
+                        case .string = pair.elements[0]
+                    else { return false }
+                }
+                let object = interpreter.makePooledObject()
+                if entryCount == 1 {
+                    guard case .object(let pair) = array.elements[0],
+                        case .string(let key) = pair.elements[0]
+                    else { return false }
+                    object.appendData(key, pair.elements[1], origin: .data)
+                } else if entryCount > 1 {
+                    object.reserveSlots(entryCount)
+                    for index in 0..<entryCount {
+                        guard case .object(let pair) = array.elements[index],
+                            case .string(let key) = pair.elements[0]
+                        else { return false }
+                        object.defineOwn(
+                            .string(key),
+                            JSProperty(slot: .data(pair.elements[1])),
+                            origin: .data
+                        )
+                    }
+                }
+                interpreter.executionState.pointee.stepsRemaining = remaining &- entryCount
+                return JSDirect.store(.object(object), in: result)
+            }
+        }
+        method(object, "fromEntries", 1, direct: fromEntriesDirect) { interpreter, _, arguments, _ in
             if JSInterpreter.isNullish(arguments.at(0)) {
                 throw JSError.type("Object.fromEntries requires an iterable")
             }
@@ -547,9 +915,26 @@ extension JSInterpreter {
         method(object, "is", 2) { _, _, arguments, _ in
             .boolean(JSInterpreter.sameValue(arguments.at(0), arguments.at(1)))
         }
-        method(object, "hasOwn", 2) { interpreter, _, arguments, _ in
+        let hasOwnDirect: JSDirectBody = { arguments, count, result, _ in
+            guard count >= 2 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let target) = args[0],
+                case .string(let name) = args[1],
+                let packed = name.packedASCII,
+                target.hostProperties?.lazy == nil,
+                target.storesName(packed)
+            else { return false }
+            return JSDirect.store(.boolean(target.shape.index(packed: packed) != nil), in: result)
+        }
+        method(object, "hasOwn", 2, direct: hasOwnDirect) { interpreter, _, arguments, _ in
             let target = try interpreter.toObject(arguments.at(0))
-            let key = try interpreter.toPropertyKey(arguments.at(1))
+            let rawKey = arguments.at(1)
+            if case .string(let name) = rawKey, let packed = name.packedASCII,
+                target.hostProperties?.lazy == nil, target.storesName(packed)
+            {
+                return .boolean(target.shape.index(packed: packed) != nil)
+            }
+            let key = try interpreter.toPropertyKey(rawKey)
             return .boolean(try interpreter.getOwnProperty(target, key) != nil)
         }
         method(object, "preventExtensions", 1) { interpreter, _, arguments, _ in
@@ -566,7 +951,27 @@ extension JSInterpreter {
             }
             return .boolean(false)
         }
-        method(object, "freeze", 1) { interpreter, _, arguments, _ in
+        let freezeDirect: JSDirectBody = { arguments, count, result, rawInterpreter in
+            guard count >= 1 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let target) = args[0] else {
+                return JSDirect.store(args[0], in: result)
+            }
+            guard !target.isProxy, target.hostProperties == nil, target.hostOperations == nil,
+                target.shape.kindClass == .ordinary, target.elements.isEmpty,
+                !target.shape.flags.contains(.hasLazy), target.mappedParameters.count == 0
+            else { return false }
+            let propCount = Int(target.shape.count)
+            return Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter)._withUnsafeGuaranteedRef {
+                interpreter in
+                let remaining = interpreter.executionState.pointee.stepsRemaining
+                guard propCount <= 62, remaining & 63 >= 2 + propCount else { return false }
+                target.restrictStored(.freeze)
+                interpreter.executionState.pointee.stepsRemaining = remaining &- propCount
+                return JSDirect.store(args[0], in: result)
+            }
+        }
+        method(object, "freeze", 1, direct: freezeDirect) { interpreter, _, arguments, _ in
             if case .object(let target) = arguments.at(0) {
                 try interpreter.setIntegrity(of: target, frozen: true)
             }
@@ -578,11 +983,65 @@ extension JSInterpreter {
             }
             return arguments.at(0)
         }
-        method(object, "isFrozen", 1) { interpreter, _, arguments, _ in
+        @inline(__always)
+        func checkIntegrityDirect(
+            _ arguments: UnsafeRawPointer,
+            _ count: Int,
+            _ result: UnsafeMutableRawPointer,
+            _ rawInterpreter: UnsafeRawPointer,
+            frozen: Bool
+        ) -> Bool {
+            guard count >= 1 else { return false }
+            let args = arguments.assumingMemoryBound(to: JSValue.self)
+            guard case .object(let target) = args[0] else {
+                return JSDirect.store(.boolean(true), in: result)
+            }
+            guard !target.isProxy, target.hostProperties == nil,
+                target.shape.kindClass == .ordinary, target.elements.isEmpty,
+                !target.shape.flags.contains(.hasLazy),
+                !target.shape.flags.contains(.hasPrivateNames)
+            else { return false }
+            if target.extensible { return JSDirect.store(.boolean(false), in: result) }
+            let propCount = Int(target.shape.count)
+            return Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter)._withUnsafeGuaranteedRef {
+                interpreter in
+                let remaining = interpreter.executionState.pointee.stepsRemaining
+                guard propCount <= 62, remaining & 63 >= 2 + propCount else { return false }
+                let properties = target.shape.table.properties
+                var ok = true
+                for index in 0..<propCount {
+                    let attributes = properties[index].attributes
+                    if attributes.contains(.removed) { continue }
+                    if attributes.contains(.configurable)
+                        || (frozen && attributes.isData && attributes.contains(.writable))
+                    {
+                        ok = false
+                        break
+                    }
+                }
+                interpreter.executionState.pointee.stepsRemaining = remaining &- propCount
+                return JSDirect.store(.boolean(ok), in: result)
+            }
+        }
+        let isFrozenDirect: JSDirectBody = { arguments, count, result, rawInterpreter in
+            checkIntegrityDirect(arguments, count, result, rawInterpreter, frozen: true)
+        }
+        let isSealedDirect: JSDirectBody = { arguments, count, result, rawInterpreter in
+            checkIntegrityDirect(arguments, count, result, rawInterpreter, frozen: false)
+        }
+        method(object, "isFrozen", 1, direct: isFrozenDirect) {
+            interpreter,
+            _,
+            arguments,
+            _ in
             guard case .object(let target) = arguments.at(0) else { return .boolean(true) }
             return .boolean(try interpreter.hasIntegrity(target, frozen: true))
         }
-        method(object, "isSealed", 1) { interpreter, _, arguments, _ in
+        method(object, "isSealed", 1, direct: isSealedDirect) {
+            interpreter,
+            _,
+            arguments,
+            _ in
             guard case .object(let target) = arguments.at(0) else { return .boolean(true) }
             return .boolean(try interpreter.hasIntegrity(target, frozen: false))
         }
@@ -778,6 +1237,19 @@ extension JSInterpreter {
             }
             return
         }
+        if object.hostProperties == nil, object.shape.kindClass == .ordinary, object.elements.isEmpty,
+            !object.shape.flags.contains(.hasLazy)
+        {
+            var stringCount = 0
+            let keys = object.shape.table.keys
+            let visible = Int(object.shape.count)
+            for index in 0..<visible {
+                if case .string = keys[index] { stringCount += 1 }
+            }
+            if stringCount > 0 { try step(count: stringCount) }
+            object.restrictStored(frozen ? .freeze : .seal)
+            return
+        }
         object.materializeLazyProperties()
         object.sparsify(from: 0)
         if object.kind == .array, frozen { object.lengthWritable = false }
@@ -789,6 +1261,21 @@ extension JSInterpreter {
 
     func hasIntegrity(_ object: JSObject, frozen: Bool) throws -> Bool {
         if try isExtensible(object) { return false }
+        if !object.isProxy, object.hostProperties == nil, object.shape.kindClass == .ordinary,
+            object.elements.isEmpty, !object.shape.flags.contains(.hasLazy),
+            !object.shape.flags.contains(.hasPrivateNames)
+        {
+            let properties = object.shape.table.properties
+            let visible = Int(object.shape.count)
+            for index in 0..<visible {
+                try step()
+                let attributes = properties[index].attributes
+                if attributes.contains(.removed) { continue }
+                if attributes.contains(.configurable) { return false }
+                if frozen, attributes.isData, attributes.contains(.writable) { return false }
+            }
+            return true
+        }
         for key in try ownPropertyKeys(object) {
             try step()
             guard let property = try getOwnProperty(object, key) else { continue }

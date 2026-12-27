@@ -7,6 +7,13 @@ final class JSProxy {
     let isView: Bool
     /// What a view holds in another realm.
     var foreign: JSForeignReference?
+    /// Cached own-data trap slots on `handler`, keyed by `handler.shapeID` (0 = uncached).
+    var getTrapShape: UInt32 = 0
+    var getTrapSlot: UInt32 = 0
+    var setTrapShape: UInt32 = 0
+    var setTrapSlot: UInt32 = 0
+    var hasTrapShape: UInt32 = 0
+    var hasTrapSlot: UInt32 = 0
     /// The object of another realm behind a view. Built-ins find its internal slots here.
     var viewed: JSObject? { foreign?.object }
 
@@ -291,40 +298,144 @@ extension JSInterpreter {
         }
     }
 
+    /// Calls a trap function with 2–4 arguments, invoking entered bytecode directly without building a
+    /// closure or retaining intermediate trap records.
     @inline(__always)
-    private func resolveTrap(
+    private func callTrap2(
+        _ trap: JSObject,
+        handler: JSObject,
+        _ first: JSObject,
+        _ second: JSValue
+    ) throws -> JSValue {
+        if let code = trap.enteredCode {
+            return try code._withUnsafeGuaranteedRef { code in
+                let count = code.entry.takesEveryArgument ? 2 : min(2, code.parameterCount)
+                return try run(code, trap, count: count) { registers in
+                    if count > 0 { registers.initialize(to: .object(first)) }
+                    if count > 1 { (registers + 1).initialize(to: second) }
+                    return .object(handler)
+                }
+            }
+        }
+        return try callBack(.object(trap), this: .object(handler), count: 2) {
+            $0 == 0 ? .object(first) : second
+        }
+    }
+
+    @inline(__always)
+    private func callTrap3(
+        _ trap: JSObject,
+        handler: JSObject,
+        _ first: JSObject,
+        _ second: JSValue,
+        _ third: JSValue
+    ) throws -> JSValue {
+        if let code = trap.enteredCode {
+            return try code._withUnsafeGuaranteedRef { code in
+                let count = code.entry.takesEveryArgument ? 3 : min(3, code.parameterCount)
+                return try run(code, trap, count: count) { registers in
+                    if count > 0 { registers.initialize(to: .object(first)) }
+                    if count > 1 { (registers + 1).initialize(to: second) }
+                    if count > 2 { (registers + 2).initialize(to: third) }
+                    return .object(handler)
+                }
+            }
+        }
+        return try callBack(.object(trap), this: .object(handler), count: 3) {
+            switch $0 {
+            case 0: .object(first)
+            case 1: second
+            default: third
+            }
+        }
+    }
+
+    @inline(__always)
+    private func callTrap4(
+        _ trap: JSObject,
+        handler: JSObject,
+        _ first: JSObject,
+        _ second: JSValue,
+        _ third: JSValue,
+        _ fourth: JSValue
+    ) throws -> JSValue {
+        if let code = trap.enteredCode {
+            return try code._withUnsafeGuaranteedRef { code in
+                let count = code.entry.takesEveryArgument ? 4 : min(4, code.parameterCount)
+                return try run(code, trap, count: count) { registers in
+                    if count > 0 { registers.initialize(to: .object(first)) }
+                    if count > 1 { (registers + 1).initialize(to: second) }
+                    if count > 2 { (registers + 2).initialize(to: third) }
+                    if count > 3 { (registers + 3).initialize(to: fourth) }
+                    return .object(handler)
+                }
+            }
+        }
+        return try callBack(.object(trap), this: .object(handler), count: 4) {
+            switch $0 {
+            case 0: .object(first)
+            case 1: second
+            case 2: third
+            default: fourth
+            }
+        }
+    }
+
+    @inline(__always)
+    private func resolveTrapFunction(
         _ proxy: JSProxy,
         _ name: StaticString,
-        packed: PackedASCII
-    ) throws -> ProxyTrap {
+        packed: PackedASCII,
+        cachedShape: ReferenceWritableKeyPath<JSProxy, UInt32>,
+        cachedSlot: ReferenceWritableKeyPath<JSProxy, UInt32>
+    ) throws -> (target: JSObject, handler: JSObject, trap: JSObject?) {
         guard let target = proxy.target, let handler = proxy.handler else {
             throw JSError.type("cannot perform '\(name)' on a revoked proxy")
         }
         try step()
-        let function: JSValue
-        if handler.hostProperties?.value == nil, let own = handler.ownData(packed: packed) {
-            function = own
+        let raw: JSValue
+        if handler.hostProperties == nil, !handler.isProxy {
+            let shapeID = handler.shapeID
+            if shapeID != 0, shapeID == proxy[keyPath: cachedShape] {
+                raw = handler.cachedValue(at: proxy[keyPath: cachedSlot])
+            } else if let index = handler.shape.index(packed: packed),
+                case let property = handler.shape.property(at: index),
+                property.attributes.isData,
+                property.attributes.isDisjoint(with: [.host, .lazy])
+            {
+                if shapeID != 0 {
+                    proxy[keyPath: cachedShape] = shapeID
+                    proxy[keyPath: cachedSlot] = property.slot
+                }
+                raw = handler.cachedValue(at: property.slot)
+            } else {
+                raw = try get(handler, String(describing: name))
+            }
         } else {
-            function = try get(handler, String(describing: name))
+            raw = try get(handler, String(describing: name))
         }
-        if JSInterpreter.isNullish(function) {
-            return ProxyTrap(target: target, handler: handler, function: nil)
+        switch raw {
+        case .object(let fn) where fn.isCallable: return (target, handler, fn)
+        case .undefined, .null: return (target, handler, nil)
+        default: throw JSError.type("the proxy trap '\(name)' is not a function")
         }
-        guard JSInterpreter.isCallable(function) else {
-            throw JSError.type("the proxy trap '\(name)' is not a function")
-        }
-        return ProxyTrap(target: target, handler: handler, function: function)
     }
 
     /// `[[HasProperty]]` of a proxy.
     func hasProperty(proxy: JSProxy, _ key: JSPropertyKey) throws -> Bool {
-        let trap = try resolveTrap(proxy, "has", packed: Self.hasTrapPacked)
-        guard trap.function != nil else { return try hasProperty(trap.target, key) }
-        let result = JSInterpreter.toBoolean(try trap.call(self, key.value))
-        if !result, !hasNoFixedOwnProperty(trap.target, key, requiresExtensible: true),
-            let current = try getOwnProperty(trap.target, key)
+        let (target, handler, trap) = try resolveTrapFunction(
+            proxy,
+            "has",
+            packed: Self.hasTrapPacked,
+            cachedShape: \.hasTrapShape,
+            cachedSlot: \.hasTrapSlot
+        )
+        guard let trap else { return try hasProperty(target, key) }
+        let result = JSInterpreter.toBoolean(try callTrap2(trap, handler: handler, target, key.value))
+        if !result, !hasNoFixedOwnProperty(target, key, requiresExtensible: true),
+            let current = try getOwnProperty(target, key)
         {
-            guard current.configurable, try isExtensible(trap.target) else {
+            guard current.configurable, try isExtensible(target) else {
                 throw JSError.type("the 'has' trap hid the property '\(key)'")
             }
         }
@@ -333,11 +444,17 @@ extension JSInterpreter {
 
     /// `[[Get]]` of a proxy.
     func get(proxy: JSProxy, _ key: JSPropertyKey, receiver: JSValue) throws -> JSValue {
-        let trap = try resolveTrap(proxy, "get", packed: Self.getTrapPacked)
-        guard trap.function != nil else { return try get(trap.target, key, receiver: receiver) }
-        let result = try trap.call(self, key.value, receiver)
-        if !hasNoFixedOwnProperty(trap.target, key),
-            let current = try getOwnProperty(trap.target, key), !current.configurable
+        let (target, handler, trap) = try resolveTrapFunction(
+            proxy,
+            "get",
+            packed: Self.getTrapPacked,
+            cachedShape: \.getTrapShape,
+            cachedSlot: \.getTrapSlot
+        )
+        guard let trap else { return try get(target, key, receiver: receiver) }
+        let result = try callTrap3(trap, handler: handler, target, key.value, receiver)
+        if !hasNoFixedOwnProperty(target, key),
+            let current = try getOwnProperty(target, key), !current.configurable
         {
             switch current.slot {
             case .data(let value) where !current.writable:
@@ -358,15 +475,23 @@ extension JSInterpreter {
 
     /// `[[Set]]` of a proxy.
     func set(proxy: JSProxy, _ key: JSPropertyKey, _ value: JSValue, receiver: JSValue) throws -> Bool {
-        let trap = try resolveTrap(proxy, "set", packed: Self.setTrapPacked)
-        guard trap.function != nil else {
-            return try set(trap.target, key, value, receiver: receiver, origin: .data)
+        let (target, handler, trap) = try resolveTrapFunction(
+            proxy,
+            "set",
+            packed: Self.setTrapPacked,
+            cachedShape: \.setTrapShape,
+            cachedSlot: \.setTrapSlot
+        )
+        guard let trap else {
+            return try set(target, key, value, receiver: receiver, origin: .data)
         }
-        guard JSInterpreter.toBoolean(try trap.call(self, key.value, value, receiver)) else {
+        guard
+            JSInterpreter.toBoolean(try callTrap4(trap, handler: handler, target, key.value, value, receiver))
+        else {
             return false
         }
-        if !hasNoFixedOwnProperty(trap.target, key),
-            let current = try getOwnProperty(trap.target, key), !current.configurable
+        if !hasNoFixedOwnProperty(target, key),
+            let current = try getOwnProperty(target, key), !current.configurable
         {
             switch current.slot {
             case .data(let existing) where !current.writable:
