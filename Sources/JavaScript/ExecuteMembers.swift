@@ -28,7 +28,7 @@ extension JSInterpreter {
     }
 
     @inline(__always)
-    private func readNamed(
+    func readNamed(
         _ base: UnsafeMutablePointer<JSValue>,
         _ name: UnsafeMutablePointer<JSPropertyName>,
         _ cache: UnsafeMutablePointer<JSReadCache>

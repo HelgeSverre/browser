@@ -528,14 +528,17 @@ package final class JSModuleGraph {
         var visited: Set<ObjectIdentifier> = []
         let names = try exportedNames(from: record, visited: &visited)
         for name in names.map(\.text).sorted(by: { $0.utf16.lexicographicallyPrecedes($1.utf16) }) {
-            guard let target = try resolved(name, from: record) else { continue }
-            let getter = interpreter.makeBuiltin(
-                "get \(name)",
-                0,
-                capturing: JSModuleNamespaceBinding(scope: target.scope, name: target.name)
-            ) { binding, interpreter, _ in
-                try interpreter.readBinding(binding.name, in: binding.scope)
+            guard var target = try resolved(name, from: record) else { continue }
+            while let next = target.scope.importedBinding(named: target.name) { target = next }
+            let binding = JSModuleNamespaceBinding(scope: target.scope, name: target.name)
+            let getter = interpreter.makeBuiltin("get \(name)", 0, capturing: binding) {
+                binding,
+                interpreter,
+                _ in
+                if let storage = binding.readableStorage() { return storage.pointee }
+                return try interpreter.readBinding(binding.name, in: binding.scope)
             }
+            getter.native?.direct = JSModuleNamespaceBinding.readDirect
             namespace.defineOwn(
                 name,
                 JSProperty(slot: .accessor(getter: getter, setter: nil), configurable: false)
@@ -547,17 +550,52 @@ package final class JSModuleGraph {
     }
 }
 
-/// Keeps a module namespace getter's target scope visible to cycle collection.
+/// Keeps a module namespace getter's target scope visible to cycle collection and caches its fixed slot.
 private final class JSModuleNamespaceBinding: JSReferenceHolder {
-    let scope: JSScope
-    let name: String
+    private(set) var scope: JSScope
+    private(set) var name: String
+    private var slot: Int32 = -1
 
     init(scope: JSScope, name: String) {
         self.scope = scope
         self.name = name
+        resolveSlot()
     }
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         graph.visit(scope)
+    }
+
+    @inline(__always)
+    func readableStorage() -> UnsafePointer<JSValue>? {
+        if slot < 0 { resolveSlot() }
+        guard slot >= 0, scope.hasFixedLayout else { return nil }
+        let binding = scope.bindings.fixedBinding(at: Int(slot))
+        return binding.pointee.isReadable ? UnsafePointer(binding.valueStorage) : nil
+    }
+
+    private func resolveSlot() {
+        while let next = scope.importedBinding(named: name) {
+            scope = next.scope
+            name = next.name
+        }
+        guard scope.hasFixedLayout,
+            let index = scope.bindings.slotIndex(for: JSString(name), packed: name.packedASCII),
+            let known = Int32(exactly: index)
+        else { return }
+        slot = known
+    }
+
+    static let readDirect: JSDirectBody = { arguments, _, result, _ in
+        let callee = arguments.assumingMemoryBound(to: JSValue.self) - 2
+        guard callee.isObject else { return false }
+        return callee.knownObject._withUnsafeGuaranteedRef { object in
+            guard let captures = unsafeDowncast(object, to: JSNativeFunction.self).captures,
+                let binding = captures as? JSModuleNamespaceBinding,
+                let storage = binding.readableStorage()
+            else { return false }
+            result.assumingMemoryBound(to: JSValue.self).initializeCopy(of: storage)
+            return true
+        }
     }
 }

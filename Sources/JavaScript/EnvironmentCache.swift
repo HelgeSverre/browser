@@ -80,6 +80,7 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
 
     /// The variable that an import stands for, if it is known and has a value, after `binding` has returned
     /// nil. It is only for reading, because an import cannot be assigned.
+    @inline(__always)
     func importedBinding(from scope: UnsafeMutableRawPointer) -> UnsafeMutablePointer<JSScope.Binding>? {
         guard let layout = pointee.importLayout, JSScope.layoutID(of: scope) == layout,
             let record = pointee.importedRecord
@@ -91,14 +92,20 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
         }
     }
 
-    private func rememberImport(from start: JSScope, in module: JSScope) {
-        guard var target = module.importedBinding(named: JSString.unpackPackedASCII(pointee.name).text)
-        else { return }
+    /// Storage of the live value of a cached import binding, for `JSInterpreter.execute`.
+    @_transparent
+    func importedStorage(from scope: UnsafeMutableRawPointer) -> UnsafePointer<JSValue>? {
+        importedBinding(from: scope).map { UnsafePointer($0.valueStorage) }
+    }
+
+    private func rememberImport(from start: JSScope, in module: JSScope, named localName: String) {
+        guard var target = module.importedBinding(named: localName) else { return }
         // An imported name can be exported again under another one.
         while let next = target.scope.importedBinding(named: target.name) { target = next }
         let record = target.scope
-        guard record.hasFixedLayout, let packed = target.name.packedASCII,
-            let slot = record.bindings.slotIndex(for: packed), let known = Int32(exactly: slot)
+        guard record.hasFixedLayout,
+            let slot = record.bindings.slotIndex(for: JSString(target.name), packed: target.name.packedASCII),
+            let known = Int32(exactly: slot)
         else { return }
         pointee.importLayout = start.layoutID
         pointee.importedRecord = Unmanaged.passUnretained(record).toOpaque()
@@ -277,12 +284,23 @@ extension UnsafeMutablePointer<JSEnvironmentCache> {
                 return nil
             }
             if pointee.name.length == 0 {
-                guard case .missing = current.bindingLookup(named: identifier) else { return nil }
+                switch current.bindingLookup(named: identifier) {
+                case .missing: break
+                case .imported:
+                    rememberImport(from: start, in: current, named: identifier.name)
+                    return nil
+                case .value, .uninitialized:
+                    return nil
+                }
             } else if let index = current.bindings.slotIndex(for: pointee.name) {
                 guard let target = current.layoutID, let slot = Int32(exactly: index),
                     let binding = current.bindings.readableBinding(at: index, expecting: pointee.name)
                 else {
-                    rememberImport(from: start, in: current)
+                    rememberImport(
+                        from: start,
+                        in: current,
+                        named: JSString.unpackPackedASCII(pointee.name).text
+                    )
                     return nil
                 }
                 pointee.startLayout = layout

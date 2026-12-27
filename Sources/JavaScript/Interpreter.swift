@@ -881,8 +881,14 @@ final class JSInterpreter {
     func callAccessor(_ getter: JSObject, receiver: JSValue) throws -> JSValue {
         if let direct = getter.directBody {
             var result = JSValue.undefined
-            let isDone = withUnsafePointer(to: receiver) {
-                direct($0 + 1, 0, &result, Unmanaged.passUnretained(self).toOpaque())
+            var window = (JSValue.object(getter), receiver)
+            let isDone = withUnsafePointer(to: &window) {
+                direct(
+                    UnsafeRawPointer($0) + 2 * MemoryLayout<JSValue>.stride,
+                    0,
+                    &result,
+                    Unmanaged.passUnretained(self).toOpaque()
+                )
             }
             if isDone { return result }
         }
@@ -940,8 +946,12 @@ final class JSInterpreter {
     func fastPutElement(_ base: JSValue, _ key: JSValue, _ value: JSValue) throws -> Bool? {
         guard let index = integerElementIndex(key), case .object(let object) = base, !object.isProxy
         else { return nil }
-        if object.kind == .array, object.replaceElement(at: index, with: value) {
-            return true
+        if object.kind == .array {
+            if object.replaceElement(at: index, with: value) { return true }
+            if index == object.elements.count, appendsPlainly(1, to: object) {
+                object.appendElement(value)
+                return true
+            }
         }
         if object.kind == .typedArray, let view = object.typedArray, !view.isOutOfBounds, index < view.length
         {
@@ -2113,6 +2123,9 @@ final class JSInterpreter {
     ) throws -> JSValue {
         if node.isAsync && !node.isGenerator {
             if !closure.hasWith, let code = try compiledCode(for: node) {
+                if let script = function.asFunction, script.code == nil {
+                    script.code = Unmanaged.passUnretained(code)
+                }
                 return try run(code, function, this: this, arguments, newTarget: nil)
             }
             return .object(
@@ -2230,6 +2243,9 @@ final class JSInterpreter {
         scopeOut: UnsafeMutablePointer<JSScope?>?
     ) throws -> JSValue {
         if recycleScopes, let this, !closure.hasWith, let code = try compiledCode(for: node) {
+            if let script = function.asFunction, script.code == nil {
+                script.code = Unmanaged.passUnretained(code)
+            }
             return try run(code, function, this: this, arguments, newTarget: newTarget)
         }
         try requireTree(of: node)

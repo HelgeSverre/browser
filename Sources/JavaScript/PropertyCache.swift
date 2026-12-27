@@ -70,6 +70,10 @@ struct JSSiteCache<Entry: JSCacheEntry> {
     private var misses: UInt8 = 0
 
     var isFull: Bool { Int(count) == Self.maximumEntries }
+    /// Whether the cache holds any entry beyond the fast monomorphic own-data slot.
+    @_transparent var hasEntries: Bool { count > 0 }
+    /// Whether the cache has allocated overflow entries beyond `first`.
+    @_transparent var hasMore: Bool { more != nil }
 
     /// The result of `body` for the entry that was added first, if it is one of a shape.
     @inline(__always)
@@ -145,6 +149,13 @@ struct JSSiteCache<Entry: JSCacheEntry> {
 /// goes through `JSLookupCache`.
 typealias JSReadCache = JSSiteCache<JSReadEntry>
 
+/// The result of matching an object against a `JSReadCache` entry without falling back to a lookup.
+struct JSReadHit {
+    let kind: JSReadEntry.Kind
+    let holder: Unmanaged<JSObject>
+    let slot: UInt32
+}
+
 extension JSSiteCache<JSReadEntry> {
     /// The storage of the data property that the first entry of a cache finds for an object, on the
     /// object or on one of its prototypes, for a use that ends before any other code runs. Nil if the
@@ -160,6 +171,71 @@ extension JSSiteCache<JSReadEntry> {
             return withUnsafePointer(to: &cache.pointee.first) { entry in
                 object.end(of: JSReadEntry.hops(of: entry), depth: entry.pointee.depth)?
                     ._withUnsafeGuaranteedRef { $0.cachedStorage(at: entry.pointee.slot) }
+            }
+        }
+    }
+
+    /// Whether the first entry of a cache proves that the property is absent on `object` and its chain.
+    @inline(__always)
+    static func isFirstAbsent(_ cache: UnsafeMutablePointer<Self>, of object: Unmanaged<JSObject>) -> Bool {
+        object._withUnsafeGuaranteedRef { object in
+            guard cache.pointee.first.receiver == object.shapeID, cache.pointee.first.kind == .absent else {
+                return false
+            }
+            return withUnsafePointer(to: &cache.pointee.first) { entry in
+                guard let end = object.end(of: JSReadEntry.hops(of: entry), depth: entry.pointee.depth) else {
+                    return false
+                }
+                return end._withUnsafeGuaranteedRef { $0.prototypeRef == nil }
+            }
+        }
+    }
+
+    /// Matches `object` against `first` and any polymorphic overflow entries in `more`.
+    @inline(__always)
+    static func findEntry(_ cache: UnsafeMutablePointer<Self>, of object: Unmanaged<JSObject>) -> JSReadHit? {
+        object._withUnsafeGuaranteedRef { object in
+            let shapeID = object.shapeID
+            return firstMatch(cache, shapeID) { entry in
+                let kind = entry.pointee.kind
+                guard kind != .none else { return nil }
+                let depth = entry.pointee.depth
+                let end: Unmanaged<JSObject>
+                if depth == 0 {
+                    end = Unmanaged.passUnretained(object)
+                } else {
+                    guard let reached = object.end(of: JSReadEntry.hops(of: entry), depth: depth) else {
+                        return nil
+                    }
+                    end = reached
+                }
+                if kind == .absent, end._withUnsafeGuaranteedRef({ $0.prototypeRef != nil }) { return nil }
+                return JSReadHit(kind: kind, holder: end, slot: entry.pointee.slot)
+            }
+        }
+    }
+
+    /// The storage of a cached data property across `ownShape`, `first`, and polymorphic overflow entries.
+    @inline(__always)
+    static func findData(_ cache: UnsafeMutablePointer<Self>, of object: Unmanaged<JSObject>)
+        -> UnsafeMutablePointer<JSValue>?
+    {
+        object._withUnsafeGuaranteedRef { object in
+            let shapeID = object.shapeID
+            if shapeID == cache.pointee.ownShape { return object.cachedStorage(at: cache.pointee.ownSlot) }
+            return firstMatch(cache, shapeID) { entry in
+                guard entry.pointee.kind == .data else { return nil }
+                let depth = entry.pointee.depth
+                let end: Unmanaged<JSObject>
+                if depth == 0 {
+                    end = Unmanaged.passUnretained(object)
+                } else {
+                    guard let reached = object.end(of: JSReadEntry.hops(of: entry), depth: depth) else {
+                        return nil
+                    }
+                    end = reached
+                }
+                return end._withUnsafeGuaranteedRef { $0.cachedStorage(at: entry.pointee.slot) }
             }
         }
     }

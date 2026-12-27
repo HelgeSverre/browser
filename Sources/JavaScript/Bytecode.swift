@@ -230,6 +230,8 @@ enum JSOpcode: UInt8, CaseIterable {
     /// Calls a function without a receiver.
     case call
     case callMethod
+    /// Reads a named property of the receiver in the window and calls it with the arguments behind it.
+    case callNamed
     /// Calls a function with the elements of an array, which the window has instead of the arguments.
     case callWithSpread
     /// Calls `apply` with an array literal. The window has the elements instead of the array, which is
@@ -500,6 +502,7 @@ extension JSOpcode {
         case .call, .callMethod, .callWithSpread, .applyElements, .applyElementsTo, .construct,
             .constructWithSpread, .superCall, .superCallWithSpread:
             Format(.destination, .window, .arguments)
+        case .callNamed: Format(.destination, .window, .arguments, .name, .readCache)
         case .matchPattern: Format(.destination, .window, .count, .pattern, .jump)
         case .createGenerator: Format(.count)
         case .yield, .yieldAsync: Format(.update, .count, .jump)
@@ -609,6 +612,8 @@ struct JSBytecodeEntry {
     var returnsObject = false
     /// A call returns a promise, also when the function throws.
     var isAsync = false
+    /// A call creates a generator before running its body.
+    var isGenerator = false
     /// A call returns an async generator.
     var isAsyncGenerator = false
     /// The register behind the parameters, and behind the array of `takesRest`, receives an object with all
@@ -729,6 +734,8 @@ final class JSBytecode {
     let isCalledPlainly: Bool
     /// The same if the receiver is an object.
     let isCalledPlainlyOnObjects: Bool
+    /// The same for a getter that runs to completion without suspending.
+    let isPlainGetter: Bool
     /// The same for `new`.
     let isConstructedPlainly: Bool
     private let callees: [JSCallee]
@@ -739,6 +746,10 @@ final class JSBytecode {
     /// The words of an instruction that enters a function.
     @inline(__always)
     static var callLength: Int { 4 }
+    @inline(__always)
+    static var getNamedLength: Int { 5 }
+    @inline(__always)
+    static var callNamedLength: Int { 6 }
     @inline(__always)
     static var createGeneratorLength: Int { 2 }
     @inline(__always)
@@ -788,6 +799,7 @@ final class JSBytecode {
         let fillsRegistersOnly = !entry.takesEveryArgument && environment == nil
         isCalledPlainlyOnObjects = fillsRegistersOnly && entry.isCallable
         isCalledPlainly = isCalledPlainlyOnObjects && (strict || !needsReceiver)
+        isPlainGetter = isCalledPlainlyOnObjects && !entry.isAsync && !entry.isGenerator
         isConstructedPlainly = fillsRegistersOnly && entry.isConstructor
         callees = tables.callees
         readCaches = JSCodeTable(repeating: JSReadCache(), count: tables.readCacheCount)

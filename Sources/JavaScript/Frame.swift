@@ -17,6 +17,8 @@ struct JSFrame {
         static let isDerived = Flags(rawValue: 8)
         /// The function is also the `new.target` of its construction.
         static let isNewTarget = Flags(rawValue: 16)
+        /// A property read has entered this getter with a window above its caller's registers.
+        static let isGetter = Flags(rawValue: 128)
 
         @inline(__always)
         func contains(_ flag: Flags) -> Bool { rawValue & flag.rawValue != 0 }
@@ -37,6 +39,8 @@ struct JSFrame {
     var flags = Flags.none
     /// `ExecutionState.strict` before the call.
     var callerIsStrict = false
+    /// Words to advance the caller's instruction pointer when this frame returns.
+    var callerStep: UInt8 = 4
     /// Where the registers in use ended before the call.
     var callerTop: UnsafeMutablePointer<JSValue>?
     /// The register of the caller that receives the value of a `return`.
@@ -65,6 +69,7 @@ extension UnsafeMutablePointer<JSFrame> {
         scope: UnsafeMutableRawPointer,
         flags: JSFrame.Flags,
         callerIsStrict: Bool,
+        callerStep: UInt8 = 4,
         callerTop: UnsafeMutablePointer<JSValue>,
         result: UnsafeMutablePointer<JSValue>,
         caller: JSFramePointer?,
@@ -76,6 +81,7 @@ extension UnsafeMutablePointer<JSFrame> {
         pointee.scopeDepth = 0
         pointee.flags = flags
         pointee.callerIsStrict = callerIsStrict
+        pointee.callerStep = callerStep
         pointee.callerTop = callerTop
         pointee.result = result
         pointee.code = code

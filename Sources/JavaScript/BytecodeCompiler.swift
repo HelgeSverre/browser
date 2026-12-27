@@ -255,6 +255,7 @@ struct JSBytecodeCompiler {
         canLackThis = entry.isDerived
         entry.returnsObject = node.returnsObjectWithoutReceiver
         entry.isAsync = node.isAsync && !node.isGenerator
+        entry.isGenerator = node.isGenerator
         entry.isAsyncGenerator = node.isAsync && node.isGenerator
         // With parameter expressions the object exists even if the body declares the name again.
         entry.takesArguments =
@@ -2952,6 +2953,45 @@ struct JSBytecodeCompiler {
         into result: Destination
     ) throws {
         let receiver = function + 1
+        if !isOptional, template == nil, !arguments.contains(where: \.isSpread),
+            case .member(let object, .literal(.string(let name)), let packed) = callee,
+            name != "length"
+        {
+            let resolvedPacked = packed ?? name.packedASCII
+            let isSpecialApply =
+                (arguments.count == 2 || arguments.count == 3) && name == "apply"
+                && {
+                    if case .array(let elements)? = arguments.last {
+                        return elements.allSatisfy({ $0?.isSpread == false })
+                    }
+                    return false
+                }()
+            let isSpecialMatch =
+                arguments.count == 1 && name == "match"
+                && {
+                    if case .regExp = arguments[0] { return true }
+                    return false
+                }()
+            if !isSpecialApply, !isSpecialMatch, !JSObject.isCanonicalNumber(name, resolvedPacked),
+                arguments.allSatisfy(isPureCallArgument)
+            {
+                if !isStarted {
+                    try value(object, into: Destination(register: receiver, isScratch: true))
+                }
+                nextRegister = receiver + 1
+                _ = try window(arguments)
+                assembler.describeCallee(callee)
+                assembler.emit(
+                    .callNamed,
+                    .register(result.register),
+                    .register(function),
+                    .arguments(arguments.count),
+                    .name(name, resolvedPacked),
+                    .cache
+                )
+                return
+            }
+        }
         let hasReceiver =
             if isStarted {
                 try method(callee, function, receiver)
@@ -3036,6 +3076,23 @@ struct JSBytecodeCompiler {
     ) {
         assembler.describeCallee(callee)
         assembler.emit(opcode, .register(result.register), .register(window), .arguments(count))
+    }
+
+    /// Whether `expression` evaluates without throwing, mutating state, or observing any getter side effects,
+    /// so it may be loaded into the argument window before reading the called method property.
+    private func isPureCallArgument(_ expression: JSExpression) -> Bool {
+        switch expression {
+        case .literal: return true
+        case .this: return !readsThisFromRecord && !canLackThis
+        case .identifier(let identifier):
+            guard let id = localNames.lookup(identifier.name),
+                let name = resolve(id), name.register != nil, name.isInitialized
+            else {
+                return false
+            }
+            return true
+        default: return false
+        }
     }
 
     /// Stores the function of a call and its receiver. Returns false if it has no receiver, and then leaves
