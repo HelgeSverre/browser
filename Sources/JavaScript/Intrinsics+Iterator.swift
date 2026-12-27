@@ -714,12 +714,13 @@ extension JSInterpreter {
                     parts.append(part)
                 }
             }
-            var units: [UInt16] = []
-            for (index, part) in parts.enumerated() {
-                if index > 0 { units += separator.utf16 }
-                units += part.utf16
+            return JSTextBuffer.build { result in
+                for (index, part) in parts.enumerated() {
+                    if index > 0 { result.append(contentsOf: separator) }
+                    result.append(contentsOf: part)
+                }
+                return .string(result.string)
             }
-            return JSInterpreter.text(units)
         }
     }
 }

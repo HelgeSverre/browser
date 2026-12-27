@@ -519,7 +519,7 @@ final class JSLexer {
             if bytes[index] == 0x0A { index += 1 }
         case "\n", "\u{2028}", "\u{2029}": break
         case "x": value.append(Unicode.Scalar(try readHexDigits(2)) ?? "\u{FFFD}")
-        case "u": value.appendEscape(try readUnicodeEscapeValue())
+        case "u": value.appendCodePoint(try readUnicodeEscapeValue())
         case "0"..."7":
             if escaped == "0", !isDigit(at: index) {
                 value.append("\0")

@@ -181,13 +181,19 @@ final class JSInterpreter {
     let globalScope: JSScope
     var evalFunction: JSObject?
     let regExpIntrinsics = JSRegExpIntrinsics()
+    let stringIteration = JSStringIteration()
+    let collectionIntrinsics = JSCollectionIntrinsics()
+    let arrayIntrinsics = JSArrayIntrinsics()
+    let enumerationCache = JSEnumerationCache()
+    /// Nil while a text is read or written.
+    var jsonWorkspace: JSONWorkspace?
     /// `%ThrowTypeError%`.
     var throwTypeError: JSObject?
     /// `%Array.prototype.values%`, which arguments objects share as their iterator method.
     var arrayValues: JSObject?
     var arrayPush: JSObject?
-    /// The string that a script indexes repeatedly.
-    var codeUnits = JSCodeUnitCache()
+    /// `%TypedArray.prototype.values%`.
+    var typedArrayValues: JSObject?
     let argumentLists = JSArgumentLists()
     /// Empty tables of the last parser that built a function, for the next one.
     var spareParserScopes = JSParser.Scopes()
@@ -375,9 +381,27 @@ final class JSInterpreter {
         }
     }
 
-    func makeArray(_ values: [JSValue] = []) -> JSObject {
-        let array = makeObject(prototype: arrayPrototype, kind: .array)
-        array.setElements(values)
+    func makeArray(_ values: [JSValue]) -> JSObject {
+        let array = makeArray()
+        array.appendElements(values)
+        return array
+    }
+
+    func makeArray() -> JSObject { makeObject(prototype: arrayPrototype, kind: .array) }
+
+    /// An array of the results of `value`, which must not run a script, for the numbers below `count`.
+    @inline(__always)
+    func makeArray(count: Int, _ value: (Int) -> JSValue) -> JSObject {
+        let array = makeArray()
+        array.addElements(count, value)
+        return array
+    }
+
+    /// An array of `count` values that it takes out of registers.
+    func makeArray(taking values: UnsafeMutablePointer<JSValue>, count: Int) -> JSObject {
+        let array = makeArray()
+        array.moveElements(from: values, count: count)
+        values.initialize(repeating: .undefined, count: count)
         return array
     }
 
@@ -418,12 +442,18 @@ final class JSInterpreter {
         arrayValues = nil
         arrayPush = nil
         argumentsShapes = []
-        codeUnits.removeAll()
         argumentLists.removeAll()
         promiseConstructor = nil
         iteratorConstructor = nil
         regExpConstructor = nil
         legacyMatch = JSRegExpLegacyMatch()
+        regExpIntrinsics.release()
+        stringIteration.release()
+        collectionIntrinsics.release()
+        arrayIntrinsics.release()
+        enumerationCache.release()
+        typedArrayValues = nil
+        jsonWorkspace = nil
         realm.shapes.close()
     }
 
@@ -818,6 +848,13 @@ final class JSInterpreter {
     }
 
     func callAccessor(_ getter: JSObject, receiver: JSValue) throws -> JSValue {
+        if let direct = getter.directBody {
+            var result = JSValue.undefined
+            let isDone = withUnsafePointer(to: receiver) {
+                direct($0 + 1, 0, &result, Unmanaged.passUnretained(self).toOpaque())
+            }
+            if isDone { return result }
+        }
         if let body = getter.builtinBody {
             try checkStack()
             return try body(self, receiver, [], nil)
@@ -861,7 +898,7 @@ final class JSInterpreter {
             }
             return nil
         case .string(let text):
-            guard let character = text.character(at: index, cache: &codeUnits) else { return nil }
+            guard let character = text.character(at: index) else { return nil }
             return .string(character)
         default:
             return nil
@@ -1428,7 +1465,7 @@ final class JSInterpreter {
 
     func toJSString(_ value: JSValue) throws -> JSString {
         switch value {
-        case .bigInt(let integer): return JSString(try bigIntString(integer))
+        case .bigInt(let integer): return try bigIntString(integer)
         case .string(let value): return value
         case .object: return try toJSString(try toPrimitive(value, hint: .string))
         case .symbol: throw JSError.type("cannot convert a Symbol to a string")
@@ -1614,7 +1651,7 @@ final class JSInterpreter {
         case (.undefined, .null), (.null, .undefined): return true
         case (.number, .string), (.string, .number): return try toNumber(left) == toNumber(right)
         case (.bigInt(let n), .string(let text)), (.string(let text), .bigInt(let n)):
-            return try stringToBigInt(text.text) == .integer(n)
+            return try stringToBigInt(text) == .integer(n)
         case (.bigInt(let n), .number(let x)), (.number(let x), .bigInt(let n)):
             return (try? JSBigInt(x)) == n
         case (.boolean, _): return try isLooselyEqual(.number(try toNumber(left)), right)
@@ -1635,12 +1672,12 @@ final class JSInterpreter {
     /// to preserve strict ordering without ever rounding the BigInt.
     func isLessThan(_ left: JSValue, _ right: JSValue) throws -> Bool? {
         switch (left, right) {
-        case (.string(let a), .string(let b)): return a.utf16.lexicographicallyPrecedes(b.utf16)
+        case (.string(let a), .string(let b)): return a.precedes(b)
         case (.bigInt(let a), .bigInt(let b)): return a < b
         case (.bigInt(let a), .string(let text)):
-            return try stringToBigInt(text.text).map { .integer(a) < $0 }
+            return try stringToBigInt(text).map { .integer(a) < $0 }
         case (.string(let text), .bigInt(let b)):
-            return try stringToBigInt(text.text).map { $0 < .integer(b) }
+            return try stringToBigInt(text).map { $0 < .integer(b) }
         case (.bigInt(let a), _):
             let b = try toNumber(right)
             if b.isNaN { return nil }
@@ -1725,6 +1762,18 @@ final class JSInterpreter {
             default: break
             }
         }
+        if case .bigInt(let x) = left, case .bigInt(let y) = right {
+            switch operation {
+            case .lessThan: return .boolean(x < y)
+            case .greaterThan: return .boolean(y < x)
+            case .lessThanOrEqual: return .boolean(!(y < x))
+            case .greaterThanOrEqual: return .boolean(!(x < y))
+            case .add, .subtract, .multiply, .divide, .remainder, .bitwiseAnd, .bitwiseOr, .bitwiseXor,
+                .leftShift, .rightShift:
+                return .bigInt(try applyBigInt(operation, x, y))
+            default: break
+            }
+        }
         switch operation {
         case .add:
             if case .string(let text) = left, case .number(let number) = right {
@@ -1767,7 +1816,7 @@ final class JSInterpreter {
         let a = try toNumeric(left)
         let b = try toNumeric(right)
         if case .bigInt(let x) = a, case .bigInt(let y) = b {
-            return .bigInt(try applyBigInt(operation.rawValue, x, y))
+            return .bigInt(try applyBigInt(operation, x, y))
         }
         guard case .number(let x) = a, case .number(let y) = b else {
             throw JSError.type("cannot mix BigInt and Number")

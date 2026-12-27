@@ -1,8 +1,8 @@
 /// The body of a built-in for a call whose arguments are numbers or strings in registers, which is most
 /// calls of the built-ins that have one.
 ///
-/// It gets the first argument, whose predecessor is the receiver, the number of arguments, a register
-/// with plain data for the value, and the interpreter. It stores the value and returns true, or returns
+/// It gets the first argument, whose predecessor is the receiver, the number of arguments, a place that
+/// holds plain data for the value, and the interpreter. It stores the value and returns true, or returns
 /// false and has done nothing, and then the call takes the general body. It runs no script, fails in no
 /// way, keeps none of its arguments and leaves them in their registers.
 ///
@@ -25,7 +25,7 @@ enum JSDirect {
 
     @inline(__always)
     static func store(_ value: JSValue, in result: UnsafeMutableRawPointer) -> Bool {
-        // The register holds plain data, which needs no release.
+        // The place holds plain data, which needs no release.
         result.assumingMemoryBound(to: JSValue.self).initialize(to: value)
         return true
     }
@@ -56,18 +56,21 @@ enum JSDirect {
         return store(.number(operation(left, right)), in: result)
     }
 
-    /// The code unit of a string receiver at the position that the first argument names, if the string
-    /// has it and finds it in constant time, on its own or because the interpreter holds its code units.
+    /// The number that no other one comes before, or NaN if one is not a number.
     @inline(__always)
-    static func codeUnit(_ arguments: UnsafeRawPointer, _ count: Int, _ interpreter: UnsafeRawPointer)
-        -> UInt16?
-    {
-        guard let position = number(arguments, 0, of: count), let index = Int(exactly: position),
-            case .string(let text) = (arguments.assumingMemoryBound(to: JSValue.self) - 1).pointee
-        else { return nil }
-        if text.isIndexed { return text.codeUnit(at: index) }
-        return Unmanaged<JSInterpreter>.fromOpaque(interpreter)._withUnsafeGuaranteedRef {
-            text.heldCodeUnit(at: index, in: $0.codeUnits)
+    static func extreme(
+        _ arguments: UnsafeRawPointer,
+        _ count: Int,
+        _ result: UnsafeMutableRawPointer,
+        prefersFirst: (Double, Double) -> Bool
+    ) -> Bool {
+        guard var best = number(arguments, 0, of: count) else { return false }
+        var index = 1
+        while index < count {
+            guard let number = number(arguments, index, of: count) else { return false }
+            if number.isNaN || prefersFirst(number, best) { best = number }
+            index += 1
         }
+        return store(.number(best), in: result)
     }
 }

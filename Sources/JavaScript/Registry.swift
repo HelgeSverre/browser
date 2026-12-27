@@ -4,8 +4,8 @@
 /// host on another thread can release its own reference at any time, and the next look at the entry on
 /// the script thread finds that it is the last one and drops it.
 ///
-/// Most entries die young. The latest ones form a window, which is searched for dead entries each time
-/// that it is full. Those that survive it are searched again when their number has doubled.
+/// Most entries die young. The latest ones form a window, which is searched for dead entries now and
+/// then. Those that survive a search of a full window are searched again when their number has doubled.
 final class JSRegistry<Value: AnyObject> {
     private static var windowSize: Int { 64 }
     private static var minimumCompactionThreshold: Int { 4096 }
@@ -49,7 +49,9 @@ final class JSRegistry<Value: AnyObject> {
     /// Drops the entries of the window that nothing else keeps alive.
     func dropRecent() {
         guard hole == nil else { return }
+        let wasFull = isWindowFull
         search(from: settledCount)
+        guard wasFull else { return }
         settledCount = count
         if count >= compactionThreshold { compact() }
     }

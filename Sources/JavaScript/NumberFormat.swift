@@ -124,7 +124,7 @@ extension JSNumberFormat {
         var decimal: IntlDecimal?
         var number: Double
         if case .bigInt(let integer) = primitive {
-            let text = try interpreter.bigIntString(integer)
+            let text = try interpreter.bigIntString(integer).text
             decimal = IntlDecimal(text)
             number = Double(text) ?? .infinity
         } else {

@@ -95,7 +95,8 @@ extension JSInterpreter {
 
     @inline(never)
     private func updatedSlowly(_ value: JSValue, by delta: Double) throws -> (old: JSValue, new: JSValue) {
-        let old = try toNumeric(value)
+        let old: JSValue
+        if case .bigInt = value { old = value } else { old = try toNumeric(value) }
         if case .bigInt(let integer) = old {
             return (old, .bigInt(try integer.adding(delta > 0 ? .one : -.one)))
         }

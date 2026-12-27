@@ -57,58 +57,8 @@ extension JSInterpreter {
         return .object(target)
     }
 
-    /// Default numeric order for `%TypedArray%.prototype.sort` and `toSorted`:
-    /// `-0 < +0`, `NaN` sorts last, and BigInt elements compare numerically.
-    private static func compareTypedArrayValues(_ left: JSValue, _ right: JSValue) -> Int {
-        switch (left, right) {
-        case (.number(let x), .number(let y)):
-            if x.isNaN && y.isNaN { return 0 }
-            if x.isNaN { return 1 }
-            if y.isNaN { return -1 }
-            if x < y { return -1 }
-            if x > y { return 1 }
-            if x == 0 && y == 0 {
-                if x.sign == .minus && y.sign == .plus { return -1 }
-                if x.sign == .plus && y.sign == .minus { return 1 }
-            }
-            return 0
-        case (.bigInt(let x), .bigInt(let y)):
-            if x < y { return -1 }
-            if x > y { return 1 }
-            return 0
-        default:
-            return 0
-        }
-    }
-
-    /// Stable merge sort passing `(left, right)` in original index order.
-    private func stableSortTypedArray(
-        _ values: [JSValue],
-        compare: (JSValue, JSValue) throws -> Double
-    ) throws -> [JSValue] {
-        guard values.count > 1 else { return values }
-        let middle = values.count / 2
-        let left = try stableSortTypedArray(Array(values[..<middle]), compare: compare)
-        let right = try stableSortTypedArray(Array(values[middle...]), compare: compare)
-        var result: [JSValue] = []
-        result.reserveCapacity(values.count)
-        var i = 0
-        var j = 0
-        while i < left.count, j < right.count {
-            try step()
-            if try compare(left[i], right[j]) > 0 {
-                result.append(right[j])
-                j += 1
-            } else {
-                result.append(left[i])
-                i += 1
-            }
-        }
-        result.append(contentsOf: left[i...])
-        result.append(contentsOf: right[j...])
-        return result
-    }
-
+    /// The elements in the order of `sort` and `toSorted`. Without a comparator that is the numeric order,
+    /// with `-0` before `+0` and `NaN` last.
     private func sortedTypedArrayValues(
         _ view: JSTypedArray,
         comparator: JSValue
@@ -119,15 +69,51 @@ extension JSInterpreter {
             try step()
             values.append(try view.element(at: index) ?? .undefined)
         }
-        if case .undefined = comparator {
-            return try stableSortTypedArray(values) { left, right in
-                Double(Self.compareTypedArrayValues(left, right))
+        guard case .undefined = comparator else {
+            try sort(&values, comparator: comparator)
+            return values
+        }
+        guard !view.elementKind.isBigInt else {
+            let order = UnsafeMutablePointer<UInt32>.allocate(capacity: 2 * values.count)
+            defer { order.deallocate() }
+            JSOrderSort(order: order, spare: order + values.count, count: values.count).sort {
+                first,
+                second in
+                guard case .bigInt(let left) = values[first], case .bigInt(let right) = values[second] else {
+                    return false
+                }
+                return left < right
             }
+            return (0..<values.count).map { values[Int(order[$0])] }
         }
-        return try stableSortTypedArray(values) { left, right in
-            let result = try toNumber(try call(comparator, this: .undefined, [left, right]))
-            return result.isNaN ? 0 : result
+        // Only numbers that are not in memory of the engine come here.
+        let keys = values.map { value -> UInt64 in
+            guard case .number(let number) = value else { return .max }
+            return JSNumberSort.key(number)
         }
+        return JSNumberSort.sorted(keys).map { .number(JSNumberSort.number($0)) }
+    }
+
+    /// Stores the numbers of a typed array in their order in one of the same kind and length. Returns false
+    /// if they are BigInts or not in memory of the engine.
+    private func sortNumbers(of view: JSTypedArray, into target: JSTypedArray) throws -> Bool {
+        let (kind, width, count) = (view.elementKind, view.elementKind.byteWidth, view.length)
+        guard !kind.isBigInt, let source = view.start, let start = target.start, target.length == count
+        else { return false }
+        try step(count: count)
+        let keys = [UInt64](unsafeUninitializedCapacity: count) { keys, initialized in
+            for index in 0..<count {
+                keys.initializeElement(
+                    at: index,
+                    to: JSNumberSort.key(kind.number(at: source + index &* width))
+                )
+            }
+            initialized = count
+        }
+        for (index, key) in JSNumberSort.sorted(keys).enumerated() {
+            kind.store(JSNumberSort.number(key), at: start + index &* width)
+        }
+        return true
     }
 
     private static func reversedElementBytes(
@@ -297,7 +283,11 @@ extension JSInterpreter {
         }
 
         // Search & indexing.
-        method(typedArrayPrototype, "indexOf", 1) { interpreter, this, arguments, _ in
+        method(typedArrayPrototype, "indexOf", 1, direct: JSTypedDirect.indexOf) {
+            interpreter,
+            this,
+            arguments,
+            _ in
             let (_, view) = try interpreter.validateTypedArray(
                 this,
                 operation: "TypedArray.prototype.indexOf"
@@ -350,7 +340,11 @@ extension JSInterpreter {
             return .number(-1)
         }
 
-        method(typedArrayPrototype, "includes", 1) { interpreter, this, arguments, _ in
+        method(typedArrayPrototype, "includes", 1, direct: JSTypedDirect.includes) {
+            interpreter,
+            this,
+            arguments,
+            _ in
             let (_, view) = try interpreter.validateTypedArray(
                 this,
                 operation: "TypedArray.prototype.includes"
@@ -370,7 +364,7 @@ extension JSInterpreter {
             return .boolean(false)
         }
 
-        method(typedArrayPrototype, "at", 1) { interpreter, this, arguments, _ in
+        method(typedArrayPrototype, "at", 1, direct: JSTypedDirect.at) { interpreter, this, arguments, _ in
             let (_, view) = try interpreter.validateTypedArray(this, operation: "TypedArray.prototype.at")
             let length = Double(view.length)
             let relative = try interpreter.toIntegerOrInfinity(arguments.at(0))
@@ -401,19 +395,20 @@ extension JSInterpreter {
             } else {
                 separator = try interpreter.toJSString(arguments.at(0))
             }
-            var result = JSString.Builder()
-            for index in 0..<length {
-                try interpreter.step()
-                if index > 0 { result.append(contentsOf: separator) }
-                let element = try view.element(at: index) ?? .undefined
-                if !JSInterpreter.isNullish(element) {
-                    result.append(contentsOf: try interpreter.toJSString(element))
+            return try JSTextBuffer.build { result in
+                for index in 0..<length {
+                    try interpreter.step()
+                    if index > 0 { result.append(contentsOf: separator) }
+                    let element = try view.element(at: index) ?? .undefined
+                    if !JSInterpreter.isNullish(element) {
+                        result.append(contentsOf: try interpreter.toJSString(element))
+                    }
+                    guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
+                        throw JSError.range("invalid string length")
+                    }
                 }
-                guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
-                    throw JSError.range("invalid string length")
-                }
+                return .string(result.string)
             }
-            return .string(result.string)
         }
 
         // ECMA-262 §23.2.3.32: `%TypedArray%.prototype.toString` is the same function object as
@@ -428,21 +423,22 @@ extension JSInterpreter {
                 operation: "TypedArray.prototype.toLocaleString"
             )
             let length = view.length
-            var result = JSString.Builder()
-            for index in 0..<length {
-                try interpreter.step()
-                if index > 0 { result.append(contentsOf: ",") }
-                let element = try view.element(at: index) ?? .undefined
-                if !JSInterpreter.isNullish(element) {
-                    let convert = try interpreter.getValue(element, "toLocaleString")
-                    let formatted = try interpreter.call(convert, this: element, arguments)
-                    result.append(contentsOf: try interpreter.toJSString(formatted))
+            return try JSTextBuffer.build { result in
+                for index in 0..<length {
+                    try interpreter.step()
+                    if index > 0 { result.append(contentsOf: ",") }
+                    let element = try view.element(at: index) ?? .undefined
+                    if !JSInterpreter.isNullish(element) {
+                        let convert = try interpreter.getValue(element, "toLocaleString")
+                        let formatted = try interpreter.call(convert, this: element, arguments)
+                        result.append(contentsOf: try interpreter.toJSString(formatted))
+                    }
+                    guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
+                        throw JSError.range("invalid string length")
+                    }
                 }
-                guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
-                    throw JSError.range("invalid string length")
-                }
+                return .string(result.string)
             }
-            return .string(result.string)
         }
 
         // In-place mutation.
@@ -478,6 +474,7 @@ extension JSInterpreter {
                 // Argument conversion can shrink the view. Copy the part that remains.
                 try view.requireInBounds()
                 let count = max(min(end - start, view.length - start, view.length - target), 0)
+                guard count > 0 else { return .object(object) }
                 let width = view.elementKind.byteWidth
                 let fromByte = view.byteOffset + start * width
                 let toByte = view.byteOffset + target * width
@@ -497,6 +494,9 @@ extension JSInterpreter {
                 this,
                 operation: "TypedArray.prototype.sort"
             )
+            if case .undefined = comparator, try interpreter.sortNumbers(of: view, into: view) {
+                return .object(object)
+            }
             let sorted = try interpreter.sortedTypedArrayValues(
                 view,
                 comparator: comparator
@@ -541,6 +541,11 @@ extension JSInterpreter {
                 operation: "TypedArray.prototype.toSorted"
             )
             let result = try interpreter.typedArrayCreateSameType(view.elementKind, length: view.length)
+            if case .undefined = comparator, let target = result.typedArray,
+                try interpreter.sortNumbers(of: view, into: target)
+            {
+                return .object(result)
+            }
             let sorted = try interpreter.sortedTypedArrayValues(
                 view,
                 comparator: comparator

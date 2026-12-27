@@ -1,3 +1,5 @@
+import Darwin
+
 /// Raw storage for the property values of one object.
 ///
 /// An object keeps a buffer pointer, a size class and the count of its slots. Every counted slot of a
@@ -5,8 +7,15 @@
 /// no buffer.
 enum JSSlotBuffer {
     /// The class of the smallest buffer that holds `count` values. Class 0 has no buffer.
+    @inline(__always)
     static func sizeClass(for count: Int) -> UInt8 {
-        var sizeClass: UInt8 = 0
+        // The classes for up to 12 values, 4 bits each.
+        if count <= 12 { return UInt8(truncatingIfNeeded: 0x6_6665_5443_2110 >> UInt64(count &* 4)) & 15 }
+        return largeSizeClass(for: count)
+    }
+
+    private static func largeSizeClass(for count: Int) -> UInt8 {
+        var sizeClass = largestKeptClass
         while capacity(of: sizeClass) < count { sizeClass += 1 }
         return sizeClass
     }
@@ -42,14 +51,23 @@ enum JSSlotBuffer {
         if sizeClass <= largestKeptClass, let buffer = JSThreadHeap.takeSlots(sizeClass) {
             return buffer
         }
-        return .allocate(capacity: capacity(of: sizeClass))
+        return allocateBytes(capacity(of: sizeClass) * MemoryLayout<JSValue>.stride)
+            .assumingMemoryBound(to: JSValue.self)
+    }
+
+    /// Memory from the system, which gives it back to `free`. Swift asks for the alignment of the values
+    /// with a slower function, although any memory has it.
+    @inline(never)
+    static func allocateBytes(_ count: Int) -> UnsafeMutableRawPointer {
+        guard let memory = malloc(count) else { fatalError("no memory for values") }
+        return memory
     }
 
     /// Frees a buffer whose values have been moved out or released.
     static func free(_ slots: UnsafeMutablePointer<JSValue>, _ sizeClass: UInt8) {
         assert(sizeClass != 0, "class 0 has no buffer")
         if sizeClass <= largestKeptClass, JSThreadHeap.keepSlots(slots, sizeClass) { return }
-        slots.deallocate()
+        Darwin.free(slots)
     }
 
     /// Moves the first `count` values to a buffer with room for `needed`, unless they fit already.

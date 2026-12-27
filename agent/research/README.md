@@ -11,6 +11,7 @@ The [brief](brief.md) separates data extraction, browser behavior and visual ver
 | [HTML](html.md) | WHATWG entities | State transitions, insertion modes, tree recovery | 🟢 |
 | [ECMA-262](ecma.md) | Grammar references and Test262 pilot | Parse and evaluate with host-defined bindings | 🟢 |
 | [Script engine speed](js-engine-speed.md) | Cycles per benchmark section in eight engines | Object shapes, smaller objects, flat bytecode and full compile coverage, in that order | 🟢 measurements, 🟡 predicted gains |
+| [Script library speed](js-library-speed.md) | Cycles of regular expressions, strings, dates, JSON, BigInt, arrays and collections next to QuickJS | Flat bytecode, texts and values read where they are and one buffer per result; the rest is object allocation and reference counts | 🟢 measurements |
 | [JavaScript parser speed](js-parser-speed.md) | Page loads and parsing alone before and after | Numbered tokens and names; functions are checked first and get a syntax tree on their first call | 🟢 measurements |
 | [CSS values](values.md) | Unit and color grammar | Resolve per element and containing block | 🟢 |
 | [CSS Fonts](fonts.md), [Text](inline.md), [metrics](font-metrics.md), [coverage](text-coverage.md) and [individual glyphs](glyph-coverage.md) | Page font bytes, advances | Shape with CoreText and place lines in Swift | 🟡 raster parity |
