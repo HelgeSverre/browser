@@ -600,23 +600,8 @@ extension JSProxy: JSReferenceHolder {
 
 extension JSPromise: JSReferenceHolder {
     func visitReferences(_ graph: inout JSReferenceGraph) {
-        fulfillReactions.claimStorage()
-        rejectReactions.claimStorage()
         graph.visit(result)
-        for reaction in fulfillReactions { graph.visit(record: reaction) }
-        for reaction in rejectReactions { graph.visit(record: reaction) }
-    }
-}
-
-extension JSPromiseReaction: JSReferenceHolder {
-    func visitReferences(_ graph: inout JSReferenceGraph) {
-        switch handler {
-        case .none: break
-        case .function(let function): graph.visit(function)
-        case .resume(let coroutine): graph.visit(record: coroutine)
-        case .unwrap(let step): graph.visit(record: step)
-        }
-        graph.visit(record: capability)
+        visitReactions(&graph)
     }
 }
 

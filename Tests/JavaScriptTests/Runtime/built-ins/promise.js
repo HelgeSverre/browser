@@ -162,3 +162,170 @@ test("static Promise methods use the constructor they are called on", async () =
     expect(reason instanceof RangeError).toBe(true);
     expect(() => Promise.try.call(undefined, () => 1)).toThrow(TypeError);
 });
+
+describe("Promise fast paths preserve spec behavior", () => {
+    test("patched Promise.prototype.then is observed by native combinators", async () => {
+        const originalThen = Promise.prototype.then;
+        const calls = [];
+        Promise.prototype.then = function (onFulfilled, onRejected) {
+            calls.push("then");
+            return originalThen.call(this, onFulfilled, onRejected);
+        };
+        try {
+            const values = await Promise.all([Promise.resolve(1), 2]);
+            expect(values).toEqual([1, 2]);
+            expect(calls.length > 0).toBe(true);
+        } finally {
+            Promise.prototype.then = originalThen;
+        }
+    });
+
+    test("own then property on a native Promise bypasses the combinator fast path", async () => {
+        const p = Promise.resolve(1);
+        let sawOwnThen = false;
+        p.then = function (onFulfilled, onRejected) {
+            sawOwnThen = true;
+            return Promise.prototype.then.call(this, () => onFulfilled(42), onRejected);
+        };
+        const values = await Promise.all([p, 2]);
+        expect(sawOwnThen).toBe(true);
+        expect(values).toEqual([42, 2]);
+    });
+
+    test("patched Promise.resolve is observed by native combinators", async () => {
+        const originalResolve = Promise.resolve;
+        const seen = [];
+        let allPromise;
+        let settledPromise;
+        Promise.resolve = function (value) {
+            seen.push(value);
+            return originalResolve.call(this, typeof value === "number" ? value * 10 : value);
+        };
+        try {
+            allPromise = Promise.all([1, 2]);
+            settledPromise = Promise.allSettled([3]);
+        } finally {
+            Promise.resolve = originalResolve;
+        }
+        expect(await allPromise).toEqual([10, 20]);
+        expect(await settledPromise).toEqual([{ status: "fulfilled", value: 30 }]);
+        expect(seen).toEqual([1, 2, 3]);
+    });
+
+    test("subclassed Promise works across reject, try, and combinators", async () => {
+        class Sub extends Promise {}
+        const rejected = Sub.reject("boom");
+        expect(rejected instanceof Sub).toBe(true);
+        expect(await rejected.catch(r => "caught:" + r)).toBe("caught:boom");
+
+        const all = Sub.all([1, Promise.resolve(2)]);
+        // Sub.resolve wraps base Promise (extra tick), while Sub.resolve(8) settles immediately.
+        const race = Sub.race([Promise.resolve(7), 8]);
+        const settled = Sub.allSettled([Sub.reject("e"), 4]);
+        const any = Sub.any([Promise.reject("x"), 9]);
+        expect(all instanceof Sub).toBe(true);
+        expect(race instanceof Sub).toBe(true);
+        expect(settled instanceof Sub).toBe(true);
+        expect(any instanceof Sub).toBe(true);
+        expect(await all).toEqual([1, 2]);
+        expect(await race).toBe(8);
+        expect(await settled).toEqual([
+            { status: "rejected", reason: "e" },
+            { status: "fulfilled", value: 4 },
+        ]);
+        expect(await any).toBe(9);
+    });
+
+    test("combinators handle empty iterables, double-resolving thenables, and iterator close on throw", async () => {
+        expect(await Promise.all([])).toEqual([]);
+        expect(await Promise.allSettled([])).toEqual([]);
+        const emptyAny = await Promise.any([]).catch(error => error);
+        expect(emptyAny instanceof AggregateError).toBe(true);
+        expect(emptyAny.errors).toEqual([]);
+
+        const doubleThenable = {
+            then(resolve) {
+                resolve("first");
+                resolve("second");
+            }
+        };
+        expect(await Promise.all([doubleThenable, 2])).toEqual(["first", 2]);
+        expect(await Promise.allSettled([doubleThenable, Promise.reject("r")])).toEqual([
+            { status: "fulfilled", value: "first" },
+            { status: "rejected", reason: "r" },
+        ]);
+
+        // Throwing inside a patched Promise.resolve closes the iterator and rejects the returned promise.
+        const originalResolve = Promise.resolve;
+        let closed = 0;
+        const badIterable = {
+            [Symbol.iterator]() {
+                return {
+                    next() { return { value: 1, done: false }; },
+                    return() { closed++; return {}; }
+                };
+            }
+        };
+        Promise.resolve = function () { throw "resolver-boom"; };
+        let closePromise;
+        try {
+            closePromise = Promise.all(badIterable);
+        } finally {
+            Promise.resolve = originalResolve;
+        }
+        expect(await closePromise.catch(r => r)).toBe("resolver-boom");
+        expect(closed).toBe(1);
+
+        // Overflowing multiple observers on the same pending promise preserves FIFO order.
+        let release;
+        const gate = new Promise(r => { release = r; });
+        const order = [];
+        const p1 = gate.then(v => { order.push("a:" + v); return v + 1; });
+        const p2 = gate.then(v => { order.push("b:" + v); return v + 2; });
+        const p3 = gate.then(v => { order.push("c:" + v); return v + 3; });
+        release(10);
+        expect(await Promise.all([p1, p2, p3])).toEqual([11, 12, 13]);
+        expect(order).toEqual(["a:10", "b:10", "c:10"]);
+
+        // Native Promise.any preserves index order even when later element rejects first.
+        let rejectFirst, rejectSecond;
+        const first = new Promise((_, r) => { rejectFirst = r; });
+        const second = new Promise((_, r) => { rejectSecond = r; });
+        const anyResult = Promise.any([first, second]).catch(e => e.errors);
+        rejectSecond("second");
+        rejectFirst("first");
+        expect(await anyResult).toEqual(["first", "second"]);
+
+        // Native Promise.all rejects with the first rejection to settle.
+        const allReject = Promise.all([Promise.reject("r1"), Promise.reject("r2")]).catch(r => r);
+        expect(await allReject).toBe("r1");
+    });
+
+    test("Promise.all respects patched Array.prototype.then when resolving", async () => {
+        const original = Array.prototype.then;
+        let saw = false;
+        let p;
+        Object.defineProperty(Array.prototype, "then", {
+            configurable: true,
+            value(resolve) {
+                saw = true;
+                resolve("intercepted");
+            }
+        });
+        try {
+            // Empty Promise.all resolves its result array immediately while Array.prototype.then is active.
+            p = Promise.all([]);
+            expect(saw).toBe(false);
+        } finally {
+            // Keep the cleanup synchronous once the thenable job has captured the `then` property.
+            const restore = () => {
+                if (original === undefined) delete Array.prototype.then;
+                else Array.prototype.then = original;
+            };
+            Promise.resolve().then(restore);
+        }
+        const result = await p;
+        expect(result).toBe("intercepted");
+        expect(saw).toBe(true);
+    });
+});
