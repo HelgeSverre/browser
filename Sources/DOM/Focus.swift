@@ -71,8 +71,11 @@ extension Node {
             return parent?.tag == "details" && parent?.children.first(where: { $0.tag == "summary" }) === self
         default:
             if namespace == .html, isElement, nodeDocument?.designMode == true { return true }
-            guard let editable = self["contenteditable"]?.lowercased() else { return false }
-            return ["", "true", "plaintext-only"].contains(editable)
+            guard let editable = self["contenteditable"]?.asciiLowercased else { return false }
+            switch editable {
+            case "", "true", "plaintext-only": return true
+            default: return false
+            }
         }
     }
 
@@ -82,8 +85,10 @@ extension Node {
     }
 
     package var isDisabledFormControl: Bool {
-        guard ["button", "input", "select", "textarea"].contains(tag) || isFormAssociatedCustomElement else {
-            return false
+        switch tag {
+        case "button", "input", "select", "textarea": break
+        default:
+            if !isFormAssociatedCustomElement { return false }
         }
         if self["disabled"] != nil { return true }
         var child = self
@@ -99,7 +104,7 @@ extension Node {
     }
 
     package var excludedFromInteraction: Bool {
-        if tag == "input", self["type"]?.lowercased() == "hidden" { return true }
+        if tag == "input", self["type"]?.asciiLowercased == "hidden" { return true }
         if isDisabledFormControl { return true }
         if isBlockedByModalDialog { return true }
         var current: Node? = self

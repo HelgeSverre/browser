@@ -223,9 +223,16 @@ struct InteractionGeometry {
         var activePlaneIndex: Int?
     }
 
+    private enum FragmentOwners {
+        case none
+        case single(Node)
+        case multiple([Node])
+    }
+
     var textLines: [FocusTarget.TextInput.Line] = []
     var textOrigin = CGPoint.zero
     private var fragments: [ObjectIdentifier: [CGRect]] = [:]
+    private var fragmentOwners: [ObjectIdentifier: FragmentOwners] = [:]
     private var rendered: [ObjectIdentifier: Rendered] = [:]
     private var paintOrder: [ObjectIdentifier] = []
     private var painted = Set<ObjectIdentifier>()
@@ -362,14 +369,46 @@ struct InteractionGeometry {
         guard !fragment.isEmpty else { return }
         // The inline formatter supplies the real element, including for
         // generated text. Outlines and keyboard focus use the same line boxes.
-        var current: Node? = node
-        while let owner = current {
-            current = owner.flatTreeParent
+        let nodeID = ObjectIdentifier(node)
+        let owners: FragmentOwners
+        if let cached = fragmentOwners[nodeID] {
+            owners = cached
+        } else {
+            var list: [Node] = []
+            var current: Node? = node
+            while let owner = current {
+                let id = ObjectIdentifier(owner)
+                if let cachedAncestor = fragmentOwners[id] {
+                    switch cachedAncestor {
+                    case .none: break
+                    case .single(let item): list.append(item)
+                    case .multiple(let items): list.append(contentsOf: items)
+                    }
+                    break
+                }
+                if candidates.contains(id) || inlineOutlines.contains(id) {
+                    list.append(owner)
+                }
+                current = owner.flatTreeParent
+            }
+            owners = list.isEmpty ? .none : list.count == 1 ? .single(list[0]) : .multiple(list)
+            fragmentOwners[nodeID] = owners
+        }
+        switch owners {
+        case .none:
+            return
+        case .single(let owner):
             let id = ObjectIdentifier(owner)
-            if owner !== node, decoratedAncestors.contains(id) { continue }
-            guard candidates.contains(id) || inlineOutlines.contains(id) else { continue }
+            if owner !== node, !decoratedAncestors.isEmpty, decoratedAncestors.contains(id) { return }
             fragments[id, default: []].appendFragment(fragment)
             if painted.insert(id).inserted { paintOrder.append(id) }
+        case .multiple(let list):
+            for owner in list {
+                let id = ObjectIdentifier(owner)
+                if owner !== node, !decoratedAncestors.isEmpty, decoratedAncestors.contains(id) { continue }
+                fragments[id, default: []].appendFragment(fragment)
+                if painted.insert(id).inserted { paintOrder.append(id) }
+            }
         }
     }
 
@@ -403,11 +442,15 @@ struct InteractionGeometry {
     }
 
     @discardableResult
-    func apply(to result: inout LayoutResult, candidates: [Node]) -> ScrollGeometry.CachedInteractions {
+    mutating func apply(to result: inout LayoutResult, candidates: [Node])
+        -> ScrollGeometry.CachedInteractions
+    {
+        fragmentOwners.removeAll()
+        var cache = ActionCache(expectedNodeCount: styles.count)
         var links: [ObjectIdentifier: [LinkRegion]] = [:]
         var focusOrder: [Int] = []
         var textInputs: [(index: Int, node: Node)] = []
-        for node in candidates where !node.excludedFromInteraction && !isHidden(node) {
+        for node in candidates where !cache.isExcluded(node) && !isHidden(node) {
             let id = ObjectIdentifier(node)
             let rects = rectangles(for: node)
             guard !rects.isEmpty else { continue }
@@ -459,7 +502,7 @@ struct InteractionGeometry {
         for index in focusOrder {
             result.focusTargets.append(result.programmaticFocusTargets[index])
         }
-        applyHitRegions(to: &result)
+        applyHitRegions(to: &result, cache: &cache)
         return ScrollGeometry.CachedInteractions(
             links: result.links,
             programmaticFocusTargets: result.programmaticFocusTargets,
@@ -516,24 +559,55 @@ struct InteractionGeometry {
         }
         result.programmaticFocusTargets = programmatic
         result.focusTargets = focusTargets
-        applyHitRegions(to: &result)
+        var cache = ActionCache(expectedNodeCount: styles.count)
+        applyHitRegions(to: &result, cache: &cache)
     }
 
-    private func applyHitRegions(to result: inout LayoutResult) {
-        result.hitRegions = hits.compactMap { hit in
+    private func applyHitRegions(to result: inout LayoutResult, cache: inout ActionCache) {
+        var regions: [HitRegion] = []
+        regions.reserveCapacity(hits.count)
+        let hasScrollPorts = !result.scrollPorts.isEmpty
+        var lastStyleID: ObjectIdentifier?
+        var lastStyle: InteractionStyle?
+        var lastActionID: ObjectIdentifier?
+        var lastAction: (linkHref: String?, focusID: ObjectIdentifier?)?
+        var lastWheelID: ObjectIdentifier?
+        var lastWheel = false
+        for hit in hits {
             let id = ObjectIdentifier(hit.node)
             let isBackdrop = hit.pseudoElement == "backdrop"
             // Inline text and pseudo-element boxes have the computed style of their own box,
             // which may differ from the element's.
-            let style = hit.selectableText == nil && hit.pseudoElement == nil ? styles[id] : nil
+            let style: InteractionStyle?
+            let visibility: String?
+            if hit.pseudoElement != nil {
+                style = nil
+                visibility = nil
+            } else {
+                let elementStyle: InteractionStyle?
+                if lastStyleID == id {
+                    elementStyle = lastStyle
+                } else {
+                    elementStyle = styles[id]
+                    lastStyleID = id
+                    lastStyle = elementStyle
+                }
+                style = hit.selectableText == nil ? elementStyle : nil
+                visibility = elementStyle?.visibility
+            }
             // Paint already skipped a hidden pseudo-element. A visible one takes hits for a hidden element.
-            guard hit.pseudoElement != nil || !isHidden(hit.node),
-                !PointerEvents(style?.pointerEvents ?? hit.pointerEvents).isNone
-            else { return nil }
-            guard let action = action(for: hit.node) else { return nil }
-            let value = style?.cursor ?? hit.cursor
-            let start = value.lastIndex(of: ",").map { value.index(after: $0) } ?? value.startIndex
-            let fallback = value[start...].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if let visibility, Self.isVisibilityHidden(visibility) { continue }
+            if Self.isPointerEventsNone(style?.pointerEvents ?? hit.pointerEvents) { continue }
+            let action: (linkHref: String?, focusID: ObjectIdentifier?)?
+            if lastActionID == id {
+                action = lastAction
+            } else {
+                action = cache.action(for: hit.node)
+                lastActionID = id
+                lastAction = action
+            }
+            guard let action else { continue }
+            let fallback = cache.resolvedCursorFallback(style?.cursor ?? hit.cursor)
             let cursor =
                 if !fallback.isEmpty, fallback != "auto" {
                     fallback
@@ -544,19 +618,32 @@ struct InteractionGeometry {
                 } else {
                     "auto"
                 }
-            return HitRegion(
-                nodeID: id,
-                clip: hit.clip,
-                rect: hit.rect,
-                linkHref: action.linkHref,
-                focusID: action.focusID,
-                cursor: cursor,
-                containsEmbeddedContent: hit.containsEmbeddedContent,
-                // The element's scroll container and media area do not include its ::backdrop.
-                hasWheelTarget: !isBackdrop && result.scrollPorts[id]?.acceptsWheel == true,
-                isVideo: !isBackdrop && hit.node.namespace == .html && hit.node.tag == "video"
+            let hasWheelTarget: Bool
+            if isBackdrop || !hasScrollPorts {
+                hasWheelTarget = false
+            } else if lastWheelID == id {
+                hasWheelTarget = lastWheel
+            } else {
+                hasWheelTarget = result.scrollPorts[id]?.acceptsWheel == true
+                lastWheelID = id
+                lastWheel = hasWheelTarget
+            }
+            regions.append(
+                HitRegion(
+                    nodeID: id,
+                    clip: hit.clip,
+                    rect: hit.rect,
+                    linkHref: action.linkHref,
+                    focusID: action.focusID,
+                    cursor: cursor,
+                    containsEmbeddedContent: hit.containsEmbeddedContent,
+                    // The element's scroll container and media area do not include its ::backdrop.
+                    hasWheelTarget: hasWheelTarget,
+                    isVideo: !isBackdrop && hit.node.namespace == .html && hit.node.tag == "video"
+                )
             )
         }
+        result.hitRegions = regions
     }
 
     private func rectangles(for target: Node) -> [CGRect] {
@@ -579,26 +666,324 @@ struct InteractionGeometry {
         return [bounds]
     }
 
-    private func action(for node: Node) -> (linkHref: String?, focusID: ObjectIdentifier?)? {
-        if node.isBlockedByModalDialog { return nil }
-        var linkHref: String?
-        var focusID: ObjectIdentifier?
-        var current: Node? = node
-        while let candidate = current {
-            if candidate["inert"] != nil { return nil }
-            if linkHref == nil, candidate.tag == "a", !candidate.isBlockedByModalDialog {
-                linkHref = candidate["href"]
-            }
-            if focusID == nil, candidate.canReceiveInteraction, !candidate.excludedFromInteraction {
-                focusID = ObjectIdentifier(candidate)
-            }
-            current = candidate.flatTreeParent
+    private struct ActionCache {
+        struct NodeState {
+            let isInert: Bool
+            let inClosedDetails: Bool
+            let linkHref: String?
+            let focusID: ObjectIdentifier?
         }
-        return (linkHref, focusID)
+
+        private var states: [ObjectIdentifier: NodeState] = [:]
+        private var modalByDocument: [ObjectIdentifier: Node?] = [:]
+        private var modalBlocked: [ObjectIdentifier: Bool] = [:]
+        private var inDisabledFieldset: [ObjectIdentifier: Bool] = [:]
+        private var firstSummaries: [ObjectIdentifier: ObjectIdentifier?] = [:]
+        private var firstLegends: [ObjectIdentifier: ObjectIdentifier?] = [:]
+        private var cursorFallbacks: [String: String] = [:]
+        private var walkStack: [Node] = []
+        private var parentStack: [Node?] = []
+        private var modalStack: [Node] = []
+        private var fieldsetStack: [Node] = []
+        private var lastDocID: ObjectIdentifier?
+        private var lastDocTopModal: Node?
+
+        init(expectedNodeCount: Int) {
+            if expectedNodeCount > 0 {
+                states.reserveCapacity(expectedNodeCount)
+            }
+        }
+
+        mutating func action(for node: Node) -> (linkHref: String?, focusID: ObjectIdentifier?)? {
+            if isBlockedByModal(node) { return nil }
+            let state = resolve(node)
+            if state.isInert { return nil }
+            return (state.linkHref, state.focusID)
+        }
+
+        mutating func isExcluded(_ node: Node) -> Bool {
+            if node.tag == "input", node["type"]?.asciiLowercased == "hidden" { return true }
+            let state = resolve(node)
+            if state.isInert || state.inClosedDetails { return true }
+            if isBlockedByModal(node) { return true }
+            return isDisabledFormControl(node)
+        }
+
+        mutating func resolvedCursorFallback(_ value: String) -> String {
+            switch value {
+            case "auto", "pointer", "text", "default", "move", "grab", "grabbing", "not-allowed", "crosshair",
+                "help", "wait", "progress", "col-resize", "row-resize", "ew-resize", "ns-resize",
+                "none", "cell", "copy", "alias", "context-menu", "zoom-in", "zoom-out":
+                return value
+            default:
+                if let cached = cursorFallbacks[value] { return cached }
+                let start = value.lastIndex(of: ",").map { value.index(after: $0) } ?? value.startIndex
+                let fallback = value[start...].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                cursorFallbacks[value] = fallback
+                return fallback
+            }
+        }
+
+        private mutating func computeState(
+            for candidate: Node,
+            id: ObjectIdentifier,
+            parent: Node?,
+            parentState: NodeState
+        ) -> NodeState {
+            if parentState.isInert { return parentState }
+            let inClosedDetails =
+                parentState.inClosedDetails
+                || (parent.map {
+                    $0.tag == "details" && $0["open"] == nil && firstSummaryID(of: $0) != id
+                } ?? false)
+            let blocked = isBlockedByModal(candidate)
+            let anchorHref = !blocked && candidate.tag == "a" ? candidate["href"] : nil
+            let linkHref = anchorHref ?? parentState.linkHref
+            let focusID: ObjectIdentifier?
+            if (anchorHref != nil || candidate.canReceiveInteraction)
+                && !isExcludedKnownNotInert(
+                    candidate,
+                    inClosedDetails: inClosedDetails,
+                    isBlocked: blocked
+                )
+            {
+                focusID = id
+            } else {
+                focusID = parentState.focusID
+            }
+            return NodeState(
+                isInert: false,
+                inClosedDetails: inClosedDetails,
+                linkHref: linkHref,
+                focusID: focusID
+            )
+        }
+
+        private mutating func resolve(_ node: Node) -> NodeState {
+            let startID = ObjectIdentifier(node)
+            if let cached = states[startID] { return cached }
+            if node["inert"] != nil {
+                let inertState = NodeState(
+                    isInert: true,
+                    inClosedDetails: false,
+                    linkHref: nil,
+                    focusID: nil
+                )
+                states[startID] = inertState
+                return inertState
+            }
+            // Fast path: paint order is mostly top-down, so the flat-tree parent is usually cached.
+            let firstParent = node.flatTreeParent
+            if firstParent == nil {
+                let state = computeState(
+                    for: node,
+                    id: startID,
+                    parent: nil,
+                    parentState: NodeState(
+                        isInert: false,
+                        inClosedDetails: false,
+                        linkHref: nil,
+                        focusID: nil
+                    )
+                )
+                states[startID] = state
+                return state
+            }
+            if let firstParent, let parentState = states[ObjectIdentifier(firstParent)] {
+                let state = computeState(
+                    for: node,
+                    id: startID,
+                    parent: firstParent,
+                    parentState: parentState
+                )
+                states[startID] = state
+                return state
+            }
+
+            walkStack.removeAll(keepingCapacity: true)
+            parentStack.removeAll(keepingCapacity: true)
+            walkStack.append(node)
+            parentStack.append(firstParent)
+            var current = firstParent
+            var base: NodeState?
+            while let candidate = current {
+                let id = ObjectIdentifier(candidate)
+                if let cached = states[id] {
+                    base = cached
+                    break
+                }
+                if candidate["inert"] != nil {
+                    let inertState = NodeState(
+                        isInert: true,
+                        inClosedDetails: false,
+                        linkHref: nil,
+                        focusID: nil
+                    )
+                    states[id] = inertState
+                    base = inertState
+                    break
+                }
+                let parent = candidate.flatTreeParent
+                walkStack.append(candidate)
+                parentStack.append(parent)
+                current = parent
+            }
+
+            var parentState =
+                base ?? NodeState(isInert: false, inClosedDetails: false, linkHref: nil, focusID: nil)
+            while let candidate = walkStack.popLast() {
+                let parent = parentStack.popLast() ?? nil
+                let id = ObjectIdentifier(candidate)
+                let state = computeState(
+                    for: candidate,
+                    id: id,
+                    parent: parent,
+                    parentState: parentState
+                )
+                states[id] = state
+                parentState = state
+            }
+            return parentState
+        }
+
+        private mutating func isExcludedKnownNotInert(
+            _ node: Node,
+            inClosedDetails: Bool,
+            isBlocked: Bool
+        ) -> Bool {
+            if node.tag == "input", node["type"]?.asciiLowercased == "hidden" { return true }
+            if isBlocked || inClosedDetails { return true }
+            return isDisabledFormControl(node)
+        }
+
+        private mutating func isBlockedByModal(_ node: Node) -> Bool {
+            guard let document = node.nodeDocument else { return false }
+            let docID = ObjectIdentifier(document)
+            let top: Node?
+            if lastDocID == docID {
+                top = lastDocTopModal
+            } else {
+                if let cached = modalByDocument[docID] {
+                    top = cached
+                } else {
+                    let found = document.topModalDialog
+                    modalByDocument[docID] = found
+                    top = found
+                }
+                lastDocID = docID
+                lastDocTopModal = top
+            }
+            guard let top else { return false }
+
+            let startID = ObjectIdentifier(node)
+            if let cached = modalBlocked[startID] { return cached }
+
+            modalStack.removeAll(keepingCapacity: true)
+            var current: Node? = node
+            var base = false
+            while let candidate = current {
+                if candidate === top {
+                    base = false
+                    break
+                }
+                let id = ObjectIdentifier(candidate)
+                let sameDocument = candidate.nodeDocument === document
+                if sameDocument, let cached = modalBlocked[id] {
+                    base = cached
+                    break
+                }
+                let parent = candidate.flatTreeParent
+                if parent == nil {
+                    base = candidate.root(composed: true) === document
+                    if sameDocument { modalBlocked[id] = base }
+                    break
+                }
+                if sameDocument { modalStack.append(candidate) }
+                current = parent
+            }
+
+            while let candidate = modalStack.popLast() {
+                modalBlocked[ObjectIdentifier(candidate)] = base
+            }
+            return base
+        }
+
+        private mutating func isDisabledFormControl(_ node: Node) -> Bool {
+            switch node.tag {
+            case "button", "input", "select", "textarea": break
+            default:
+                if !node.isFormAssociatedCustomElement { return false }
+            }
+            if node["disabled"] != nil { return true }
+            return isInDisabledFieldset(node)
+        }
+
+        private mutating func isInDisabledFieldset(_ node: Node) -> Bool {
+            fieldsetStack.removeAll(keepingCapacity: true)
+            var current = node
+            var base = false
+            while let parent = current.parent {
+                let childID = ObjectIdentifier(current)
+                if parent.tag == "fieldset", parent["disabled"] != nil,
+                    firstLegendID(of: parent) != childID
+                {
+                    base = true
+                    break
+                }
+                let parentID = ObjectIdentifier(parent)
+                if let cached = inDisabledFieldset[parentID] {
+                    base = cached
+                    break
+                }
+                fieldsetStack.append(parent)
+                current = parent
+            }
+            for ancestor in fieldsetStack.reversed() {
+                inDisabledFieldset[ObjectIdentifier(ancestor)] = base
+            }
+            return base
+        }
+
+        private mutating func firstSummaryID(of node: Node) -> ObjectIdentifier? {
+            let id = ObjectIdentifier(node)
+            if let cached = firstSummaries[id] { return cached }
+            let found = node.children.first(where: { $0.tag == "summary" }).map(ObjectIdentifier.init)
+            firstSummaries[id] = found
+            return found
+        }
+
+        private mutating func firstLegendID(of node: Node) -> ObjectIdentifier? {
+            let id = ObjectIdentifier(node)
+            if let cached = firstLegends[id] { return cached }
+            let found = node.children.first(where: { $0.tag == "legend" }).map(ObjectIdentifier.init)
+            firstLegends[id] = found
+            return found
+        }
+    }
+
+    private static func isVisibilityHidden(_ raw: String) -> Bool {
+        switch raw {
+        case "", "visible": false
+        case "hidden", "collapse": true
+        default: Visibility(raw).isHidden
+        }
+    }
+
+    private static func isPointerEventsNone(_ raw: String) -> Bool {
+        switch raw {
+        case "", "auto", "all", "visible", "painted", "fill", "stroke", "visiblepainted", "visiblefill",
+            "visiblestroke", "bounding-box":
+            false
+        case "none":
+            true
+        default:
+            PointerEvents(raw).isNone
+        }
     }
 
     private func isHidden(_ node: Node) -> Bool {
-        Visibility(styles[ObjectIdentifier(node)]?.visibility ?? "").isHidden
+        guard let visibility = styles[ObjectIdentifier(node)]?.visibility else { return false }
+        return Self.isVisibilityHidden(visibility)
     }
 }
 

@@ -991,6 +991,225 @@ struct FocusTargetTests {
         #expect(flip.hitRegions.last { $0.contains(CGPoint(x: 50, y: 50)) }?.nodeID == backID)
     }
 
+    @Test func nestedControlsShadowHostsFieldsetsDetailsAndModalDialogs() throws {
+        let document = parse(
+            """
+            <a id="outer-link" href="/outer">
+              <span id="outer-span">Outer</span>
+              <a id="bare-inner">Bare</a>
+              <a id="inner-link" href="/inner"><span id="inner-span">Inner</span></a>
+              <button id="nested-btn"><span id="nested-btn-span">Btn</span></button>
+            </a>
+            <div id="tab-wrap" tabindex="0">
+              <a id="tab-link" href="/tab"><span>TabLink</span></a>
+            </div>
+            <fieldset id="fs-outer" disabled>
+              <legend id="fs-leg1"><button id="leg1-btn">Leg1</button></legend>
+              <legend id="fs-leg2"><button id="leg2-btn">Leg2</button></legend>
+              <div id="fs-body"><button id="fs-btn">Blocked</button></div>
+              <fieldset id="fs-inner">
+                <legend><button id="fs-inner-leg-btn">NestedLeg</button></legend>
+              </fieldset>
+            </fieldset>
+            <details id="closed-details">
+              <summary id="summary-ok"><span>Open</span></summary>
+              <div id="details-body"><button id="details-btn">Hidden</button><a id="details-link" href="/d">Link</a></div>
+            </details>
+            <details id="open-details" open>
+              <div id="open-details-body"><button id="open-details-btn">Shown</button></div>
+            </details>
+            <div id="inert-wrap" inert>
+              <a id="inert-link" href="/inert"><button id="inert-btn">Inert</button></a>
+            </div>
+            <label id="for-label" for="labeled-input">Name</label>
+            <input id="labeled-input" type="text">
+            <label id="wrap-label"><input id="wrapped-check" type="checkbox"><span id="wrap-span">Agree</span></label>
+            <div id="shadow-host">
+              <a id="slotted-link" href="/slot"><span>Slotted</span></a>
+              <button id="slotted-btn">SlottedBtn</button>
+            </div>
+            <div id="inert-shadow-host" inert>
+              <a id="inert-slotted-link" href="/inert-slot">InertSlotted</a>
+            </div>
+            <div id="edit-box" contenteditable="TRUE"><span id="edit-span">Edit</span></div>
+            <div id="cursor-list" style="cursor:url(missing.cur), POINTER">Cursor</div>
+            <a id="outside-modal-link" href="/outside"><span id="outside-modal-span">Outside</span></a>
+            <div id="modal-container">
+              <dialog id="modal-dlg"><a id="modal-link" href="/modal"><span id="modal-span">Modal</span></a></dialog>
+            </div>
+            <div id="inert-modal-host" inert>
+              <dialog id="inert-modal-dlg"><span id="inert-modal-span">InertModal</span></dialog>
+            </div>
+            """
+        )
+
+        func node(_ id: String) throws -> Node {
+            try #require(document.descendants.first { $0["id"] == id })
+        }
+        func nodeID(_ id: String) throws -> ObjectIdentifier {
+            ObjectIdentifier(try node(id))
+        }
+
+        // Attach open shadow roots with default slots.
+        for hostName in ["shadow-host", "inert-shadow-host"] {
+            let host = try node(hostName)
+            let shadow = try #require(host.attachShadow(.init(mode: .open)))
+            let slot = Node(tag: "slot")
+            shadow.append(slot)
+        }
+
+        let css = """
+            body { margin:0; font:12px/16px monospace }
+            a, button, span, div, fieldset, legend, details, summary, label, input, dialog { display:block; height:16px }
+            """
+        let result = LayoutEngine.render(
+            document,
+            css: css,
+            viewport: CGSize(width: 400, height: 1200)
+        )
+
+        func region(_ id: String) throws -> HitRegion? {
+            let target = try nodeID(id)
+            return result.hitRegions.last { $0.nodeID == target }
+        }
+
+        // Nested links and buttons.
+        #expect(try region("outer-span")?.linkHref == "/outer")
+        #expect(try region("outer-span")?.focusID == nodeID("outer-link"))
+        #expect(try region("bare-inner")?.linkHref == "/outer")
+        #expect(try region("bare-inner")?.focusID == nodeID("outer-link"))
+        #expect(try region("inner-span")?.linkHref == "/inner")
+        #expect(try region("inner-span")?.focusID == nodeID("inner-link"))
+        #expect(try region("nested-btn-span")?.linkHref == "/outer")
+        #expect(try region("nested-btn-span")?.focusID == nodeID("nested-btn"))
+        #expect(try region("tab-link")?.linkHref == "/tab")
+        #expect(try region("tab-link")?.focusID == nodeID("tab-link"))
+
+        // Disabled fieldset: first legend exempt, second legend and descendants blocked,
+        // nested fieldset's legend still blocked by outer disabled fieldset.
+        #expect(try region("leg1-btn")?.focusID == nodeID("leg1-btn"))
+        #expect(try region("leg2-btn")?.focusID == nil)
+        #expect(try region("fs-btn")?.focusID == nil)
+        #expect(try region("fs-inner-leg-btn")?.focusID == nil)
+
+        // Closed vs open details: first summary stays focusable; body controls are omitted
+        // from hit regions and excluded from interaction.
+        #expect(try region("summary-ok")?.focusID == nodeID("summary-ok"))
+        #expect(try region("details-btn") == nil)
+        #expect(try region("details-link") == nil)
+        #expect(try node("details-btn").excludedFromInteraction)
+        #expect(try node("details-link").excludedFromInteraction)
+        #expect(try region("open-details-btn")?.focusID == nodeID("open-details-btn"))
+
+        // Inert subtree produces no hit regions.
+        #expect(try region("inert-link") == nil)
+        #expect(try region("inert-btn") == nil)
+
+        // Labels preserve their own nodeID / focusID.
+        #expect(try region("for-label")?.nodeID == nodeID("for-label"))
+        #expect(try region("for-label")?.focusID == nil)
+        #expect(try region("labeled-input")?.focusID == nodeID("labeled-input"))
+        #expect(try region("wrap-span")?.nodeID == nodeID("wrap-span"))
+        #expect(try region("wrap-span")?.focusID == nil)
+        #expect(try region("wrapped-check")?.focusID == nodeID("wrapped-check"))
+
+        // Shadow DOM slots preserve link/focus propagation and host inertness.
+        #expect(try region("slotted-link")?.linkHref == "/slot")
+        #expect(try region("slotted-link")?.focusID == nodeID("slotted-link"))
+        #expect(try region("slotted-btn")?.focusID == nodeID("slotted-btn"))
+        #expect(try region("inert-slotted-link") == nil)
+
+        // Case-insensitive contenteditable and cursor fallback list.
+        #expect(try region("edit-span")?.focusID == nodeID("edit-box"))
+        #expect(try region("cursor-list")?.cursor == "pointer")
+
+        // Modal dialog inside an outer ancestor: outside link/focus blocked,
+        // inside modal link/focus active, and inert ancestor outside modal still blocks.
+        let outsideLink = try node("outside-modal-link")
+        let modalDlg = try node("modal-dlg")
+        outsideLink.append(modalDlg)
+        modalDlg.setAttribute("open", value: "")
+        modalDlg.setModalDialog(true)
+        let modalResult = LayoutEngine.render(
+            document,
+            css: css,
+            viewport: CGSize(width: 400, height: 1200)
+        )
+        let outsideID = try nodeID("outside-modal-span")
+        let modalSpanID = try nodeID("modal-span")
+        let modalLinkID = try nodeID("modal-link")
+        #expect(!modalResult.hitRegions.contains { $0.nodeID == outsideID })
+        let modalHit = try #require(modalResult.hitRegions.last { $0.nodeID == modalSpanID })
+        #expect(modalHit.linkHref == "/modal")
+        #expect(modalHit.focusID == modalLinkID)
+
+        modalDlg.clearModalState()
+        modalDlg.removeAttribute("open")
+        let inertModal = try node("inert-modal-dlg")
+        inertModal.setAttribute("open", value: "")
+        inertModal.setModalDialog(true)
+        let inertModalResult = LayoutEngine.render(
+            document,
+            css: css,
+            viewport: CGSize(width: 400, height: 1200)
+        )
+        let inertModalSpanID = try nodeID("inert-modal-span")
+        #expect(!inertModalResult.hitRegions.contains { $0.nodeID == inertModalSpanID })
+    }
+
+    @Test func denseTableHitRegionsStayConsistentAndMeasure() throws {
+        let rowCount = 2_000
+        var rows = String()
+        rows.reserveCapacity(rowCount * 160)
+        for i in 0..<rowCount {
+            rows +=
+                "<tr><td><span>Row \(i)</span></td><td><a href=\"/r/\(i)\"><span>Link \(i)</span></a></td><td><button><span>Act</span></button></td><td><label>Tag \(i)</label></td></tr>"
+        }
+        let html = "<table><tbody>\(rows)</tbody></table>"
+        let css = """
+            body { margin:0; font:12px/16px monospace }
+            table { border-collapse:collapse }
+            td { padding:2px 4px }
+            """
+        let document = parse(html)
+        let engine = LayoutEngine(
+            document,
+            css: css,
+            viewport: CGSize(width: 800, height: 40_000),
+            images: [:],
+            fonts: [:]
+        )
+
+        let clock = ContinuousClock()
+        let firstStart = clock.now
+        let first = engine.paint(scroll: 0)
+        let firstElapsed = firstStart.duration(to: clock.now)
+
+        let cachedStart = clock.now
+        let second = engine.paint(scroll: 200)
+        let cachedElapsed = cachedStart.duration(to: clock.now)
+
+        let firstMS =
+            Double(firstElapsed.components.seconds) * 1000
+            + Double(firstElapsed.components.attoseconds) / 1e15
+        let cachedMS =
+            Double(cachedElapsed.components.seconds) * 1000
+            + Double(cachedElapsed.components.attoseconds) / 1e15
+        print(
+            "DENSE_TABLE_BENCH rows=\(rowCount) hits=\(first.hitRegions.count) focusTargets=\(first.focusTargets.count) first_ms=\(String(format: "%.2f", firstMS)) cached_scroll_ms=\(String(format: "%.2f", cachedMS))"
+        )
+
+        #expect(first.focusTargets.count == rowCount * 2)
+        #expect(first.links.count == rowCount)
+        #expect(first.hitRegions.count == second.hitRegions.count)
+        let linked = first.hitRegions.filter { $0.linkHref != nil }
+        #expect(linked.count >= rowCount)
+        #expect(linked.allSatisfy { $0.cursor == "pointer" && $0.focusID != nil })
+        let sampleLink = try #require(first.hitRegions.first { $0.linkHref == "/r/1234" })
+        #expect(sampleLink.cursor == "pointer")
+        #expect(sampleLink.focusID != nil)
+    }
+
     private func parse(_ body: String) -> Node {
         HTMLParser.parse("<!doctype html><body>" + body + "</body>")
     }
