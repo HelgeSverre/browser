@@ -805,17 +805,58 @@ extension JSInterpreter {
     ) throws
         -> JSValue
     {
-        let parameters = try arguments.dropLast().map { try toString($0) }.joined(separator: ",")
-        let body = try arguments.last.map { try toString($0) } ?? ""
+        let parameters: String
+        let body: String
+        switch arguments.count {
+        case 0:
+            parameters = ""
+            body = ""
+        case 1:
+            parameters = ""
+            body = try toString(arguments[0])
+        case 2:
+            parameters = try toString(arguments[0])
+            body = try toString(arguments[1])
+        default:
+            var parts: [String] = []
+            parts.reserveCapacity(arguments.count - 1)
+            for index in 0..<(arguments.count - 1) { parts.append(try toString(arguments[index])) }
+            parameters = parts.joined(separator: ",")
+            body = try toString(arguments[arguments.count - 1])
+        }
         do {
-            let node = try JSParser.parseDynamicFunction(
+            let referrer = activeReferrer
+            let cacheKey = DynamicCodeCache.FunctionKey(
                 parameters: parameters,
                 body: body,
                 isAsync: isAsync,
                 isGenerator: isGenerator,
-                referrer: activeReferrer,
-                limits: limits
+                referrer: DynamicCodeCache.ReferrerKey(referrer)
             )
+            let node: JSFunctionNode
+            if let cached = dynamicCodeCache.function(for: cacheKey) {
+                node = cached
+            } else {
+                var hasTaggedTemplate = false
+                let parsed = try JSParser.parseDynamicFunction(
+                    parameters: parameters,
+                    body: body,
+                    isAsync: isAsync,
+                    isGenerator: isGenerator,
+                    referrer: referrer,
+                    limits: limits,
+                    reusing: &spareParserScopes,
+                    hasTaggedTemplate: &hasTaggedTemplate
+                )
+                if !hasTaggedTemplate {
+                    dynamicCodeCache.storeFunction(
+                        parsed,
+                        for: cacheKey,
+                        byteCount: parameters.utf8.count + body.utf8.count
+                    )
+                }
+                node = parsed
+            }
             let function = makeFunction(node, scope: globalScope)
             function.prototype = try prototype(
                 forNew: newTarget,

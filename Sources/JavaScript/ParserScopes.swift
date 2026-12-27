@@ -16,6 +16,7 @@ struct JSDeclaredNames<Use: OptionSet> {
     private var innermost: [Int32] = []
 
     var count: Int { entries.count }
+    var innermostCount: Int { innermost.count }
 
     /// The index of the innermost entry of a name, or -1.
     @inline(__always)
@@ -79,6 +80,15 @@ struct JSDeclaredNames<Use: OptionSet> {
         entries.removeLast(entries.count - start)
     }
 
+    /// Clears all open entries while keeping the backing buffers for reuse.
+    mutating func clear() {
+        for entry in entries {
+            let number = Int(entry.name.number)
+            if number < innermost.count { innermost[number] = 0 }
+        }
+        entries.removeAll(keepingCapacity: true)
+    }
+
     private mutating func setInnermost(_ name: JSName, to index: Int) {
         let number = Int(name.number)
         if number >= innermost.count {
@@ -86,7 +96,7 @@ struct JSDeclaredNames<Use: OptionSet> {
             innermost.append(
                 contentsOf: repeatElement(
                     0,
-                    count: max(256, number + 1, innermost.count * 2) - innermost.count
+                    count: max(128, number + 1, innermost.count * 2) - innermost.count
                 )
             )
         }
@@ -110,6 +120,7 @@ struct JSOpenMentions {
     private var links: [Link] = []
     /// The number of the last open mention of each name plus one, by the number of the name.
     private var last: [Int32] = []
+    var lastCount: Int { last.count }
 
     /// Notes a mention of a name in a function at `depth`, whose mentions start at `start`, unless the
     /// function has an open one already.
@@ -146,6 +157,17 @@ struct JSOpenMentions {
         }
         links.removeSubrange(start...)
         source.mentions.removeSubrange(start...)
+    }
+
+    /// Clears open mention links while keeping the backing buffers for reuse.
+    mutating func clear(in source: JSCheckedSource) {
+        guard !links.isEmpty else { return }
+        let count = min(links.count, source.mentions.count)
+        for index in 0..<count {
+            let number = Int(source.mentions[index].name.number)
+            if number < last.count { last[number] = 0 }
+        }
+        links.removeAll(keepingCapacity: true)
     }
 }
 
