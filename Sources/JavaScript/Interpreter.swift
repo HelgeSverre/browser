@@ -213,6 +213,8 @@ final class JSInterpreter {
     var typedArrayValues: JSObject?
     /// Empty tables of the last parser that built a function, for the next one.
     var spareParserScopes = JSParser.Scopes()
+    /// Bounded cache of parsed dynamic functions and `eval` sources for this interpreter.
+    let dynamicCodeCache = DynamicCodeCache()
     /// Initial `%ArrayIteratorPrototype%.next`, used to guard fast array destructuring.
     var initialArrayIteratorNext: JSObject?
     var generatorPrototypeObject = JSObject(prototype: nil)
@@ -470,6 +472,7 @@ final class JSInterpreter {
         collectionIntrinsics.release()
         arrayIntrinsics.release()
         enumerationCache.release()
+        dynamicCodeCache.clear()
         typedArrayValues = nil
         jsonWorkspace = nil
         realm.shapes.close()
@@ -484,6 +487,27 @@ final class JSInterpreter {
         goal: JSParser.Goal = .script,
         strict: Bool = false,
         context: JSParser.EvalContext? = nil
+    ) throws -> JSProgramNode {
+        var hasTaggedTemplate = false
+        return try parse(
+            source,
+            sourceName: sourceName,
+            sourceStart: sourceStart,
+            goal: goal,
+            strict: strict,
+            context: context,
+            hasTaggedTemplate: &hasTaggedTemplate
+        )
+    }
+
+    private func parse(
+        _ source: String,
+        sourceName: String? = nil,
+        sourceStart: JSSourcePosition? = nil,
+        goal: JSParser.Goal = .script,
+        strict: Bool = false,
+        context: JSParser.EvalContext? = nil,
+        hasTaggedTemplate: inout Bool
     ) throws -> JSProgramNode {
         guard source.utf8.count <= limits.maximumSourceLength else {
             throw JSError.budgetExceeded("source is larger than maximumSourceLength")
@@ -501,11 +525,17 @@ final class JSInterpreter {
                 sourceName: sourceName,
                 context: context
             )
+            swap(&parser.scopes, &spareParserScopes)
+            defer {
+                parser.scopes.clear(in: parser.checked)
+                if parser.scopes.isSmallEnoughToReuse { swap(&parser.scopes, &spareParserScopes) }
+            }
             if sourceStack != nil {
                 text.locations = locations
                 parser.sourcePositions = locations
             }
             let program = try parser.parseProgram()
+            hasTaggedTemplate = parser.hasTaggedTemplate
             program.sourceName = sourceName
             return program
         } catch let failure as JSSyntaxFailure {
@@ -3322,31 +3352,67 @@ final class JSInterpreter {
             throw JSThrow(value: .object(makeError("EvalError", "String compilation blocked by policy")))
         }
         let isDirect = callerScope != nil
-        let program: JSProgramNode
-        do {
-            var context = JSParser.EvalContext()
-            // Both forms of eval keep the ScriptOrModule of the running code.
-            context.dynamicImportReferrer = activeReferrer
-            if let callerScope, let function = functionScope(of: callerScope)?.function {
-                context.allowsNewTarget = true
-                context.allowsSuperProperty = function.homeObject != nil
-                if let node = function.asFunction?.node {
-                    context.allowsSuperCall = node.kind == .derivedConstructor
-                    context.forbidsArguments = node.forbidsArguments
-                }
+        var context = JSParser.EvalContext()
+        // Both forms of eval keep the ScriptOrModule of the running code.
+        let referrer = activeReferrer
+        context.dynamicImportReferrer = referrer
+        if let callerScope, let function = functionScope(of: callerScope)?.function {
+            context.allowsNewTarget = true
+            context.allowsSuperProperty = function.homeObject != nil
+            if let node = function.asFunction?.node {
+                context.allowsSuperCall = node.kind == .derivedConstructor
+                context.forbidsArguments = node.forbidsArguments
             }
-            var enclosing = callerScope
-            while let scope = enclosing {
-                if scope.object == nil {
-                    for name in scope.privateNames { context.privateNames.insert(JSString(name.name)) }
-                }
-                enclosing = scope.parent
-            }
-            program = try parse(source.text, strict: isDirect && strict, context: context)
-        } catch let failure as JSSyntaxFailure {
-            throw JSThrow(value: .object(makeError("SyntaxError", failure.message)))
         }
-        if !isDirect, let value = try runIndirectly(program) { return value }
+        var hasEnclosingPrivateNames = false
+        var enclosing = callerScope
+        while let scope = enclosing {
+            if scope.object == nil, !scope.privateNames.isEmpty {
+                hasEnclosingPrivateNames = true
+                for name in scope.privateNames { context.privateNames.insert(JSString(name.name)) }
+            }
+            enclosing = scope.parent
+        }
+        let evalStrict = isDirect && strict
+        let cacheKey: DynamicCodeCache.EvalKey? =
+            hasEnclosingPrivateNames
+            ? nil
+            : DynamicCodeCache.EvalKey(
+                source: source,
+                strict: evalStrict,
+                isDirect: isDirect,
+                allowsNewTarget: context.allowsNewTarget,
+                allowsSuperProperty: context.allowsSuperProperty,
+                allowsSuperCall: context.allowsSuperCall,
+                forbidsArguments: context.forbidsArguments,
+                referrer: DynamicCodeCache.ReferrerKey(referrer)
+            )
+        let entry: DynamicCodeCache.EvalEntry?
+        let program: JSProgramNode
+        if let cacheKey, let cached = dynamicCodeCache.evalEntry(for: cacheKey) {
+            entry = cached
+            program = cached.program
+        } else {
+            do {
+                var hasTaggedTemplate = false
+                program = try parse(
+                    source.text,
+                    strict: evalStrict,
+                    context: context,
+                    hasTaggedTemplate: &hasTaggedTemplate
+                )
+                if let cacheKey, !hasTaggedTemplate {
+                    let created = DynamicCodeCache.EvalEntry(program: program, byteCount: source.byteCount)
+                    dynamicCodeCache.storeEval(created, for: cacheKey)
+                    entry = created
+                } else {
+                    entry = nil
+                }
+            } catch let failure as JSSyntaxFailure {
+                throw JSThrow(value: .object(makeError("SyntaxError", failure.message)))
+            }
+        }
+        if !isDirect, let value = try runIndirectly(program, entry: entry) { return value }
         let outer = callerScope ?? globalScope
         let scope = makeScope(parent: outer)
         let variables: JSScope
@@ -3396,22 +3462,53 @@ final class JSInterpreter {
         return .undefined
     }
 
-    /// Runs the source of an indirect `eval`. Returns nil, with nothing done, if the evaluator has to do it.
-    private func runIndirectly(_ program: JSProgramNode) throws -> JSValue? {
-        var code = JSProgramCode(keepsValue: true)
-        if !program.strict { code.functions = program.declarations.functions }
-        let node = program.function(code)
-        if program.strict {
-            node.varNames = program.varNames
-            node.declarations = program.declarations
-        } else {
-            node.declarations = JSDeclarations(lexicals: program.declarations.lexicals)
+    private static func isSimpleIndirectEval(_ body: [JSStatement]) -> Bool {
+        guard body.count <= 4 else { return false }
+        for statement in body {
+            var current = statement
+            if case .located(_, let inner) = current { current = inner }
+            switch current {
+            case .expression, .variable, .function, .classDeclaration: continue
+            default: return false
+            }
         }
-        guard try compiledCode(for: node) != nil else { return nil }
+        return true
+    }
+
+    /// Runs the source of an indirect `eval`. Returns nil, with nothing done, if the evaluator has to do it.
+    private func runIndirectly(
+        _ program: JSProgramNode,
+        entry: DynamicCodeCache.EvalEntry?
+    ) throws -> JSValue? {
+        let node: JSFunctionNode
+        if let entry, entry.indirectPrepared {
+            guard let cachedNode = entry.indirectNode else { return nil }
+            node = cachedNode
+        } else if let entry, !entry.indirectSeen, Self.isSimpleIndirectEval(program.body) {
+            entry.indirectSeen = true
+            return nil
+        } else {
+            var code = JSProgramCode(keepsValue: true)
+            if !program.strict { code.functions = program.declarations.functions }
+            let created = program.function(code)
+            if program.strict {
+                created.varNames = program.varNames
+                created.declarations = program.declarations
+            } else {
+                created.declarations = JSDeclarations(lexicals: program.declarations.lexicals)
+            }
+            guard try compiledCode(for: created) != nil else {
+                entry?.indirectPrepared = true
+                return nil
+            }
+            entry?.indirectNode = created
+            entry?.indirectPrepared = true
+            node = created
+        }
         if !program.strict {
             try checkEvalDeclarations(of: program, from: globalScope, to: globalObjectScope)
             // The code gives them their values.
-            for function in code.functions {
+            for function in node.program?.functions ?? [] {
                 createGlobalFunctionBinding(function.declarationName, .undefined, deletable: true)
             }
             for name in program.varNames where globalObject.ownProperty(name) == nil {
