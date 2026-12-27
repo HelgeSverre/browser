@@ -373,20 +373,35 @@ private final class MediaQueryParser {
         isRatio: Bool,
         reversed: Bool
     ) -> MediaConditionExpression {
-        var number = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        var factor = 1.0
-        if !isRatio {
-            let units: [(String, Double)] = [("dppx", 1), ("dpcm", 2.54 / 96), ("dpi", 1.0 / 96), ("x", 1)]
-            guard let (unit, size) = units.first(where: { number.hasSuffix($0.0) }) else {
-                return .constant(.unknown)
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .constant(.unknown) }
+        let resolved: Double?
+        if isRatio {
+            resolved = mediaNumber(trimmed)
+        } else if trimmed.utf8.contains(0x28) {
+            if let evaluated = CSSMathContext().evaluate(trimmed),
+                !evaluated.isRelative,
+                let dppx = evaluated.value(as: .resolution),
+                dppx.isFinite
+            {
+                resolved = dppx
+            } else {
+                resolved = nil
             }
-            number.removeLast(unit.count)
-            factor = size
+        } else {
+            let units: [(String, Double)] = [("dppx", 1), ("dpcm", 2.54 / 96), ("dpi", 1.0 / 96), ("x", 1)]
+            if let (unit, size) = units.first(where: { trimmed.hasSuffix($0.0) }),
+                let parsed = cssNumber(String(trimmed.dropLast(unit.count)))
+            {
+                resolved = parsed * size
+            } else {
+                resolved = nil
+            }
         }
-        guard let parsed = cssNumber(number) else { return .constant(.unknown) }
+        guard let target = resolved, target.isFinite, target >= 0 else { return .constant(.unknown) }
         return .capability(
             actual: preferences.scale,
-            value: parsed * factor,
+            value: target,
             comparison,
             reversed: reversed
         )
@@ -419,8 +434,21 @@ private final class MediaQueryParser {
     }
 
     private func mediaInteger(_ source: String) -> Double? {
-        guard let number = cssNumber(source.trimmingCharacters(in: .whitespacesAndNewlines)),
-            number >= 0, number == number.rounded()
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.utf8.contains(0x28) {
+            guard let evaluated = CSSMathContext().evaluate(trimmed),
+                !evaluated.isRelative,
+                let number = evaluated.value(as: nil),
+                number.isFinite
+            else { return nil }
+            let rounded = CSSMathValue.integer(number)
+            guard rounded >= 0 else { return nil }
+            return Double(rounded)
+        }
+        guard CSSPropertyValue.isASCIIInteger(trimmed),
+            let number = cssNumber(trimmed),
+            number >= 0
         else { return nil }
         return number
     }
@@ -844,17 +872,28 @@ func splitMediaRange(_ source: String) -> MediaRange? {
     }
 }
 
+private func mediaNumber(_ source: String) -> Double? {
+    let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if let literal = cssNumber(trimmed) { return literal }
+    guard trimmed.utf8.contains(0x28),
+        let evaluated = CSSMathContext().evaluate(trimmed),
+        !evaluated.isRelative,
+        let number = evaluated.value(as: nil),
+        number.isFinite
+    else { return nil }
+    return number
+}
+
 func parseMediaRatio(_ source: String) -> (Double, Double)? {
     let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
-    let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+    let parts = CSSComponentScanner.splitTopLevel(trimmed, separator: "/", keepEmptyLast: true)
     guard (1...2).contains(parts.count) else { return nil }
-    let first = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let numerator = cssNumber(first), numerator >= 0 else { return nil }
+    guard let numerator = mediaNumber(parts[0]), numerator >= 0 else { return nil }
     if parts.count == 1 {
         return numerator > 0 ? (numerator, 1) : nil
     }
-    let second = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let denominator = cssNumber(second), denominator >= 0, numerator > 0 || denominator > 0 else {
+    guard let denominator = mediaNumber(parts[1]), denominator >= 0, numerator > 0 || denominator > 0 else {
         return nil
     }
     return (numerator, denominator)
