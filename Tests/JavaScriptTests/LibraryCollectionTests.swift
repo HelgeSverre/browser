@@ -88,6 +88,19 @@ struct LibraryCollectionTests {
             values.sort((a, b) => { values.length = 0; return a - b; });
             values.join() === "1,2,3"
             """,
+            """
+            const orig = [4, undefined, 2, 1, 3];
+            const copy = orig.toSorted((a, b) => a - b);
+            let threw = false;
+            try { orig.toSorted((a, b) => { if (a === 1) throw "stop"; return a - b; }); } catch (e) { threw = e === "stop"; }
+            orig.join() === "4,,2,1,3" && copy.slice(0, 4).join() === "1,2,3,4" && copy[4] === undefined && threw
+            """,
+            """
+            const dense = [3, 1, 2, 4];
+            dense.findLast(x => x > 1) === 4 && dense.findLastIndex(x => x === 2) === 2
+                && [1, , 3].findLastIndex(x => x === undefined) === 1
+                && dense.findLast((x, i) => { if (i === 3) dense.length = 2; return x === 2; }) === undefined
+            """,
         ])
     }
 
@@ -172,7 +185,22 @@ struct LibraryCollectionTests {
             const byName = Object.groupBy("cabca", (c, i) => i === 4 ? 1 : c), odd = Map.groupBy([1, 2, 3], x => x & 1);
             Object.keys(byName).join() === "1,c,a,b" && byName.c.length === 2
                 && Object.getPrototypeOf(byName) === null && odd.get(1).join() === "1,3" && odd.size === 2
+            """,
             """
+            const sym = Symbol("g"), src = [1, 2, 3, 4];
+            const grouped = Object.groupBy(src, x => x === 1 ? "__proto__" : x === 2 ? sym : x === 3 ? 0 : "label");
+            Object.getPrototypeOf(grouped) === null && grouped["__proto__"].join() === "1"
+                && grouped[sym].join() === "2" && grouped["0"].join() === "3" && grouped.label.join() === "4"
+            """,
+            """
+            const list = [1, 2, 3, 4];
+            const shrunk = Object.groupBy(list, (x, i) => { if (i === 0) list.length = 2; return x & 1 ? "odd" : "even"; });
+            const origIter = Array.prototype[Symbol.iterator];
+            Array.prototype[Symbol.iterator] = function* () { yield 10; yield 20; };
+            const patched = Object.groupBy([1, 2], x => x > 10 ? "hi" : "lo");
+            Array.prototype[Symbol.iterator] = origIter;
+            shrunk.odd.join() === "1" && shrunk.even.join() === "2" && patched.lo.join() === "10" && patched.hi.join() === "20"
+            """,
         ])
     }
 
@@ -229,6 +257,14 @@ struct LibraryCollectionTests {
             let mapFailed = false;
             try { new Map([,]); } catch (e) { mapFailed = e instanceof TypeError; }
             new Set([,]).size === 1 && new Set([,]).has(undefined) && new Set(new Array(3)).size === 1 && mapFailed
+            """,
+            """
+            const map = new WeakMap(), set = new WeakSet(), keys = [];
+            for (let i = 0; i < 64; i++) { const k = { i }; keys.push(k); map.set(k, i); if (i & 1) set.add(k); }
+            map.set(keys[0], { replaced: true });
+            const untouched = {};
+            map.get(untouched) === undefined && !set.has(untouched) && map.get(keys[0]).replaced === true
+                && keys.slice(1).every((k, i) => map.get(k) === i + 1 && set.has(k) === Boolean((i + 1) & 1))
             """,
         ])
     }

@@ -1173,4 +1173,59 @@ struct LanguageSemanticsTests {
         #expect(try context.evaluate("host.added = [1, 2]; host.added").description == "[1,2]")
         #expect(host["added"] != nil)
     }
+
+    @Test(
+        "symbol property, toPrimitive, toStringTag, and class static element paths obey getters and proxies"
+    )
+    func symbolsAndClassDefinitions() throws {
+        let context = JSContext()
+        #expect(
+            try context.evaluate(
+                """
+                const id = Symbol("id"), toStr = Object.prototype.toString;
+                const proto = { [Symbol.toStringTag]: "Proto" };
+                const obj = Object.create(proto);
+                obj[id] = 4;
+                Object.defineProperty(obj, Symbol.toStringTag, { get() { return "Box"; }, configurable: true });
+                obj[Symbol.toPrimitive] = function (hint) { return hint === "number" ? 3 : "s"; };
+                const t1 = toStr.call(obj);
+                const t2 = toStr.call({ [Symbol.toStringTag]: "caf\\u00e9" });
+                const t3 = toStr.call({ [Symbol.toStringTag]: "VeryLongTagNameExceedsInline" });
+                const t4 = toStr.call({ [Symbol.toStringTag]: 99 });
+                const t5 = toStr.call(proto);
+                const t6 = toStr.call(obj);
+                const p = new Proxy({ [id]: 7 }, {
+                    get(t, k) {
+                        if (k === Symbol.toStringTag) return "Proxied";
+                        if (k === Symbol.toPrimitive) return () => 5;
+                        return t[k];
+                    }
+                });
+                const okSymbols = obj[id] === 4 && obj * 2 === 6 && 2 * obj === 6 && ("" + obj) === "s"
+                    && t1 === "[object Box]" && t2 === "[object caf\\u00e9]"
+                    && t3 === "[object VeryLongTagNameExceedsInline]" && t4 === "[object Object]"
+                    && t5 === "[object Proto]" && t6 === "[object Box]"
+                    && p[id] === 7 && p * 2 === 10 && toStr.call(p) === "[object Proxied]";
+                delete obj[Symbol.toStringTag];
+                const afterDelete = toStr.call(obj) === "[object Proto]";
+                let order = [];
+                const keyName = "dyn";
+                const C = class Local {
+                    static a = (order.push("a"), 1);
+                    static { order.push("b:" + this.a + ":" + (this === Local)); this.a += 10; }
+                    static [keyName] = (order.push("c"), 5);
+                    static #p = (order.push("d"), 2);
+                    #v = 3;
+                    static get p() { return this.#p; }
+                    get x() { return this.#v; }
+                    set x(n) { this.#v = n; }
+                };
+                const inst = new C();
+                inst.x = 9;
+                okSymbols && afterDelete && order.join(",") === "a,b:1:true,c,d"
+                    && C.a === 11 && C.dyn === 5 && C.p === 2 && inst.x === 9;
+                """
+            ).description == "true"
+        )
+    }
 }

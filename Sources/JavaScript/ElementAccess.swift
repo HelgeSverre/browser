@@ -11,6 +11,9 @@ extension JSInterpreter {
 
     @inline(never)
     private func readElementSlowly(_ base: JSValue, _ key: JSValue) throws -> JSValue {
+        if case .symbol(let symbol) = key, case .object(let object) = base {
+            return try readSymbol(object, symbol, receiver: base)
+        }
         if let value = try fastGetElement(base, key) { return value }
         return try getValue(base, try propertyKey(key, of: base))
     }

@@ -264,7 +264,8 @@ extension JSInterpreter {
         guard case .class(let node) = bytecode(of: frame).expressions[pc[4]].pointee,
             case .object(let constructor) = window.pointee, case .object(let prototype) = window[1]
         else { return }
-        let keys = try (2..<Int(pc[3])).map { try toPropertyKey(window[$0]) }
+        let keys: [JSPropertyKey] =
+            pc[3] <= 2 ? [] : try (2..<Int(pc[3])).map { try toPropertyKey(window[$0]) }
         try withStrictCode {
             try finishClass(
                 node,

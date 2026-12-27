@@ -131,6 +131,7 @@ final class JSInterpreter {
     let realm = JSRealm()
     let executionState: UnsafeMutablePointer<ExecutionState>
     let lookupCache = JSLookupCache()
+    var lastObjectTag: (tag: JSString, formatted: JSString)?
     var stepsRemaining: Int {
         @inline(__always) get { executionState.pointee.stepsRemaining }
         @inline(__always) set { executionState.pointee.stepsRemaining = newValue }
@@ -1331,7 +1332,7 @@ final class JSInterpreter {
     }
 
     func setFunctionName(_ function: JSObject, key: JSPropertyKey, prefix: String = "") {
-        let name = JSString(prefix + key.functionName)
+        let name = JSString(prefix.isEmpty ? key.functionName : prefix + key.functionName)
         if function.overrideLazyFunctionName(name) { return }
         function.defineOwn(
             "name",
@@ -1352,7 +1353,19 @@ final class JSInterpreter {
     ) {
         var getter: JSObject?
         var setter: JSObject?
-        if case .accessor(let existingGetter, let existingSetter) = target.ownProperty(key)?.slot {
+        if target.kind == .ordinary, !target.isProxy, target.hostProperties == nil {
+            if let index = target.shape.index(of: JSShapeKey(key)) {
+                let stored = target.shape.property(at: index)
+                if stored.attributes.contains(.accessor) {
+                    if case .object(let existingGetter) = target.cachedValue(at: stored.slot) {
+                        getter = existingGetter
+                    }
+                    if case .object(let existingSetter) = target.cachedValue(at: stored.slot + 1) {
+                        setter = existingSetter
+                    }
+                }
+            }
+        } else if case .accessor(let existingGetter, let existingSetter) = target.ownProperty(key)?.slot {
             (getter, setter) = (existingGetter, existingSetter)
         }
         if isGetter { getter = function } else { setter = function }
@@ -1489,14 +1502,43 @@ final class JSInterpreter {
         }
     }
 
+    private static let hintString = JSString("string")
+    private static let hintNumber = JSString("number")
+    private static let hintDefault = JSString("default")
+
     func toPrimitive(_ value: JSValue, hint: JSPrimitiveHint = .none) throws -> JSValue {
         guard case .object(let object) = value else { return value }
-        let exotic = try get(object, .symbol(symbols.toPrimitive))
+        let found = lookupSymbolSlot(object, symbols.toPrimitive)
+        let exotic: JSValue
+        switch found.kind {
+        case .absent: return try ordinaryToPrimitive(object, hint: hint)
+        case .data:
+            exotic = found.holder.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+                $0.cachedValue(at: found.slot)
+            }
+        case .getter:
+            let getter = found.holder.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+                $0.cachedValue(at: found.slot)
+            }
+            if case .object(let fn) = getter {
+                exotic = try callAccessor(fn, receiver: value)
+            } else {
+                exotic = .undefined
+            }
+        case .undecided:
+            exotic = try get(
+                found.holder.unsafelyUnwrapped.takeUnretainedValue(),
+                .symbol(symbols.toPrimitive),
+                receiver: value
+            )
+        }
         if !JSInterpreter.isNullish(exotic) {
             guard JSInterpreter.isCallable(exotic) else {
                 throw JSError.type("Symbol.toPrimitive is not a function")
             }
-            let name = hint == .string ? "string" : hint == .number ? "number" : "default"
+            let name =
+                hint == .string
+                ? Self.hintString : hint == .number ? Self.hintNumber : Self.hintDefault
             let result = try callBack(exotic, this: value, count: 1) { _ in .string(name) }
             if case .object = result { throw JSError.type("cannot convert an object to a primitive value") }
             return result
@@ -1888,8 +1930,10 @@ final class JSInterpreter {
     private func applyNumeric(_ operation: JSBinaryOperator, _ left: JSValue, _ right: JSValue) throws
         -> JSValue
     {
-        let a = try toNumeric(left)
-        let b = try toNumeric(right)
+        let a: JSValue
+        if case .number = left { a = left } else { a = try toNumeric(left) }
+        let b: JSValue
+        if case .number = right { b = right } else { b = try toNumeric(right) }
         if case .bigInt(let x) = a, case .bigInt(let y) = b {
             return .bigInt(try applyBigInt(operation, x, y))
         }
