@@ -596,4 +596,50 @@ struct ObjectCreationTests {
         )
         #expect(result.description == "0|7|x|a,b|3,2|true|5|true|9|11|1")
     }
+
+    @Test("reconfigured accessor-to-data objects copy and enumerate live slots and collect cycles")
+    func reconfiguredAccessorToDataFastPaths() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            const o = { get a() { return 1; }, b: 2 };
+            Object.defineProperty(o, 'a', { value: 10, writable: true, enumerable: true, configurable: true });
+            const { missing, ...rAll } = o;
+            const { b, ...rOnlyA } = o;
+            const assigned = Object.assign({ x: 0 }, o);
+            const assignedEmpty = Object.assign({}, o);
+            const shared = { ...o };
+            [
+                Object.values(o).join(),
+                Object.entries(o).map(([k, v]) => k + ':' + v).join(),
+                rAll.a + ',' + rAll.b,
+                rOnlyA.a + ',' + Object.keys(rOnlyA).join(),
+                assigned.x + ',' + assigned.a + ',' + assigned.b,
+                assignedEmpty.a + ',' + assignedEmpty.b,
+                shared.a + ',' + shared.b,
+            ].join('|');
+            """
+        )
+        #expect(result.description == "10,2|a:10,b:2|10,2|10,a|0,10,2|10,2|10,2")
+
+        // Verify `copyStored` checks the actual slot of `a` (not abandoned accessor slot 0) for `holdsObjects`.
+        weak var restWeak: JSObject?
+        do {
+            let made = try context.evaluate(
+                """
+                (() => {
+                    const src = { get a() { return 1; }, b: 2 };
+                    Object.defineProperty(src, 'a', { value: {}, writable: true, enumerable: true, configurable: true });
+                    const { b, ...rest } = src;
+                    rest.a.back = rest;
+                    return rest;
+                })();
+                """
+            )
+            if case .object(let r) = made { restWeak = r }
+        }
+        #expect(restWeak != nil)
+        context.collectCycles()
+        #expect(restWeak == nil)
+    }
 }

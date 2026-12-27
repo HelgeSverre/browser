@@ -1755,6 +1755,7 @@ extension JSObject {
         let added = elements.extend(by: 2)
         added.initialize(to: first)
         (added + 1).initialize(to: second)
+        if case .object = first { noteStored(first) }
         if case .object = second { noteStored(second) }
     }
 
@@ -1904,9 +1905,10 @@ extension JSObject {
         }
         let keptCount = sourceCount - skippedCount
         if keptCount == 0 { return sourceCount }
+        let properties = sourceShape.table.properties
         if source.holdsObjects {
             for index in 0..<sourceCount where (skippedMask & (1 << UInt64(index))) == 0 {
-                if (sourceSlots + index).isObject {
+                if (sourceSlots + Int(properties[index].slot)).isObject {
                     beginHoldingObjects()
                     break
                 }
@@ -1916,7 +1918,7 @@ extension JSObject {
         let destSlots = slots.unsafelyUnwrapped
         var written = 0
         for index in 0..<sourceCount where (skippedMask & (1 << UInt64(index))) == 0 {
-            (destSlots + written).initializeCopy(of: sourceSlots + index)
+            (destSlots + written).initializeCopy(of: sourceSlots + Int(properties[index].slot))
             written += 1
         }
         assert(written == keptCount)
@@ -1983,16 +1985,17 @@ extension JSObject {
             return true
         }
         guard let sourceSlots = source.slots else { return true }
+        let sourceProperties = sourceShape.table.properties
         if absentCount > 1 { reserveSlots(absentCount) }
         if absentCount == sourceCount {
             for index in 0..<sourceCount {
                 guard case .string(let name) = keys[index] else { continue }
-                appendData(name, sourceSlots[index], origin: .data)
+                appendData(name, sourceSlots[Int(sourceProperties[index].slot)], origin: .data)
             }
         } else {
             for index in 0..<sourceCount {
                 guard case .string(let name) = keys[index] else { continue }
-                let value = sourceSlots[index]
+                let value = sourceSlots[Int(sourceProperties[index].slot)]
                 if let existing = shape.index(of: keys[index]) {
                     storeSlot(shape.property(at: existing).slot, value)
                 } else {
@@ -2536,7 +2539,7 @@ extension JSObject {
 
     @inline(__always)
     private var isAllPlainStringShape: Bool {
-        !shape.isDictionary && shape.flags.contains(.allPlain)
+        !shape.isDictionary && shape.slotCount == shape.count && shape.flags.contains(.allPlain)
             && shape.flags.isDisjoint(with: [.hasSymbols, .hasPrivateNames])
     }
 

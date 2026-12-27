@@ -488,7 +488,9 @@ extension JSInterpreter {
                 throw JSError.type("Object.fromEntries requires an iterable")
             }
             let result = interpreter.makeObject()
-            if let array = interpreter.pristineArray(arguments.at(0), reading: .max) {
+            if let array = interpreter.pristineArray(arguments.at(0), reading: .max),
+                array.hostProperties == nil
+            {
                 let count = array.elements.count
                 var isPlain = true
                 for index in 0..<count {
