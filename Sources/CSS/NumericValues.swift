@@ -703,6 +703,8 @@ enum CSSPropertyValue {
             return normalizedListStyle(input, for: name)
         case "counter-reset", "counter-increment", "counter-set":
             return CounterChange.normalized(input, for: name)
+        case "grid-template-columns", "grid-template-rows":
+            return normalizedGridTemplateTracks(input)
         default:
             if name.hasPrefix("font-"), CSSFontProperties.validates(name) {
                 return CSSFontProperties.normalized(input, for: name)
