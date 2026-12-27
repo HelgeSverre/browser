@@ -1,6 +1,7 @@
 import CSS
 import DOM
 import Foundation
+import Platform
 
 /// The parts of CSS Generated Content: text, counters, quotes, and images/gradients.
 package enum GeneratedContent {
@@ -237,6 +238,8 @@ package enum GeneratedContent {
 
         private static let imageFunctionPrefixes = [
             "url(",
+            "image(",
+            "cross-fade(",
             "image-set(", "-webkit-image-set(",
             "linear-gradient(", "repeating-linear-gradient(",
             "radial-gradient(", "repeating-radial-gradient(",
@@ -280,6 +283,10 @@ package enum GeneratedContent {
             switch prefix {
             case "url(":
                 valid = !cssResourceURLs(in: token).isEmpty
+            case "image(":
+                valid = CSSImageFunction.parse(token) != nil
+            case "cross-fade(":
+                valid = CSSCrossFade.parse(token) != nil
             case "image-set(", "-webkit-image-set(":
                 valid = CSSImageSet.parse(token) != nil
             default:
@@ -496,22 +503,53 @@ extension Engine {
         }
     }
 
-    private static let gradientFunctionPrefixes = [
-        "linear-gradient(", "repeating-linear-gradient(",
-        "radial-gradient(", "repeating-radial-gradient(",
-        "conic-gradient(", "repeating-conic-gradient(",
-        "-webkit-linear-gradient(", "-webkit-repeating-linear-gradient(",
-        "-webkit-radial-gradient(", "-webkit-repeating-radial-gradient(",
-        "-webkit-gradient(",
-    ]
+    private func hasResolvableCrossFadeItem(
+        _ fade: CSSCrossFade,
+        box: Box,
+        stack: NativeStackLimit
+    ) -> Bool {
+        guard stack.hasSpace else { return false }
+        for (item, weight) in zip(fade.items, fade.normalizedWeights()) where weight > 0 {
+            if item.isColor {
+                if parseColor(item.value, currentColor: box.color) != nil { return true }
+            } else if let nested = CSSCrossFade.parse(item.value) {
+                if hasResolvableCrossFadeItem(nested, box: box, stack: stack) { return true }
+            } else if let imageFunction = CSSImageFunction.parse(item.value) {
+                let resolved = resolveCSSImageFunction(imageFunction, box: box, images: images)
+                if resolved.image != nil || resolved.color != nil { return true }
+            } else if let resolved = resolveImageLayer(item.value, box: box, images: images, scale: scale) {
+                switch resolved {
+                case .image, .gradient: return true
+                case .empty: break
+                }
+            } else if GradientFunctionKind(layer: item.value) != nil {
+                return true
+            }
+        }
+        return false
+    }
 
     private func resolveContentImage(_ source: String, for box: Box) -> ResolvedImageLayer {
-        if let resolved = resolveImageLayer(source, box: box, images: images, scale: scale) {
+        let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let crossFade = CSSCrossFade.parse(trimmed) {
+            return hasResolvableCrossFadeItem(crossFade, box: box, stack: NativeStackLimit())
+                ? .gradient(trimmed) : .empty
+        }
+        if let imageFunction = CSSImageFunction.parse(trimmed) {
+            let resolved = resolveCSSImageFunction(imageFunction, box: box, images: images)
+            if let decoded = resolved.image {
+                return .image(decoded)
+            }
+            if resolved.color != nil {
+                return .gradient(trimmed)
+            }
+            return .empty
+        }
+        if let resolved = resolveImageLayer(trimmed, box: box, images: images, scale: scale) {
             return resolved
         }
-        let lower = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if Self.gradientFunctionPrefixes.contains(where: { lower.hasPrefix($0) }) {
-            return .gradient(lower)
+        if GradientFunctionKind(layer: trimmed) != nil {
+            return .gradient(trimmed.asciiLowercased)
         }
         return .empty
     }
