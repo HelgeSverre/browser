@@ -247,7 +247,7 @@ extension PaintPass {
                     clippedTo: drawClip
                 )
             }
-        } else if let gradientString = box.generatedGradient {
+        } else if let generatedImage = box.generatedGradient {
             let clip = space.snapped(content)
             guard !clip.isEmpty,
                 let geometry = BackgroundGeometry(
@@ -260,14 +260,46 @@ extension PaintPass {
                     positionX: "0%",
                     positionY: "0%",
                     repeatValue: "no-repeat"
-                ),
-                let gradient = Gradient(gradientString, box: box, geometry: geometry)
+                )
             else { return }
-            result.displayList.commands.append(
-                .gradient(gradient, geometry.bounds),
-                bounds: geometry.bounds,
-                clippedTo: clip
-            )
+            if let crossFade = CSSCrossFade.parse(generatedImage) {
+                var built = engine.crossFadeCommands(
+                    crossFade,
+                    box: box,
+                    geometry: geometry,
+                    repeatValue: "no-repeat",
+                    images: engine.images,
+                    scale: scale
+                )
+                guard !built.isEmpty else { return }
+                built.isolate(GroupEffects(opacity: 1), from: 0)
+                result.displayList.commands.append(contentsOf: built)
+            } else if let imageFunction = CSSImageFunction.parse(generatedImage) {
+                let resolved = resolveCSSImageFunction(imageFunction, box: box, images: engine.images)
+                if let decoded = resolved.image {
+                    result.displayList.commands.append(
+                        .image(
+                            decoded.bitmap(for: geometry.bounds.size, scale: scale),
+                            geometry.bounds,
+                            sampling: box.imageSampling
+                        ),
+                        bounds: geometry.bounds,
+                        clippedTo: clip
+                    )
+                } else if let fillColor = resolved.color, fillColor.w > 0 {
+                    result.displayList.commands.append(
+                        .fill(geometry.bounds, fillColor, radii: .zero),
+                        bounds: geometry.bounds,
+                        clippedTo: clip
+                    )
+                }
+            } else if let gradient = Gradient(generatedImage.asciiLowercased, box: box, geometry: geometry) {
+                result.displayList.commands.append(
+                    .gradient(gradient, geometry.bounds),
+                    bounds: geometry.bounds,
+                    clippedTo: clip
+                )
+            }
         } else if let image = box.image {
             let viewBox = box.objectViewBox(for: image.naturalSize)
             if let viewBox, viewBox.isEmpty { return }
