@@ -1192,6 +1192,110 @@ struct JavaScriptTests {
                 == "all-empty:0|empty:AggregateError:0|broken:broken|all-reject:blocked|settled:fulfilled:no|race:winner|any:any|all:first,second|errors:left,right|thenable:adopted",
             "got \(trace)"
         )
+
+        // Mid-loop Promise.prototype.then mutation must be observed on subsequent primitive and Promise items.
+        _ = try context.evaluate(
+            """
+            var edgeLog = [];
+            (function () {
+                const origThen = Promise.prototype.then;
+                const origResolve = Promise.resolve;
+                let step = 0;
+                const iter = {
+                    [Symbol.iterator]() {
+                        return {
+                            next() {
+                                step++;
+                                if (step === 1) return { value: 1, done: false };
+                                if (step === 2) {
+                                    Promise.prototype.then = function (onF, onR) {
+                                        edgeLog.push('patched-then:' + step);
+                                        return origThen.call(this, onF, onR);
+                                    };
+                                    Promise.resolve = function () {
+                                        edgeLog.push('patched-resolve');
+                                        return origResolve.call(this, 99);
+                                    };
+                                    return { value: 2, done: false };
+                                }
+                                if (step === 3) return { value: origResolve.call(Promise, 3), done: false };
+                                return { value: undefined, done: true };
+                            }
+                        };
+                    }
+                };
+                try {
+                    Promise.all(iter).then(v => edgeLog.push('res:' + v.join(',')));
+                } finally {
+                    Promise.prototype.then = origThen;
+                    Promise.resolve = origResolve;
+                }
+                // Subclassed Promise and non-Promise receivers exercise direct-body fallbacks.
+                class SubPromise extends Promise {}
+                const sub = SubPromise.resolve('sub');
+                edgeLog.push('sub-is:' + (sub instanceof SubPromise));
+                SubPromise.resolve(1).then(x => edgeLog.push('sub-then:' + x));
+                Promise.reject('handled-direct').catch(e => edgeLog.push('catch:' + e));
+                let nonPromiseErr = '';
+                try { Promise.prototype.then.call({}, () => {}); } catch (e) { nonPromiseErr = e.name; }
+                let nonPromiseCatchErr = '';
+                try { Promise.prototype.catch.call(42, () => {}); } catch (e) { nonPromiseCatchErr = e.name; }
+                edgeLog.push('err:' + nonPromiseErr + ',' + nonPromiseCatchErr);
+                // Custom iterator with getters, Proxy, shape change, and non-object result.
+                let i = 0;
+                const getterIter = {
+                    [Symbol.iterator]() {
+                        return {
+                            next() {
+                                i++;
+                                if (i === 1) return { get done() { return false; }, get value() { return 'g1'; } };
+                                if (i === 2) return new Proxy({ value: 'p2', done: false }, { get: (t, k) => t[k] });
+                                if (i === 3) return { done: false, extra: 1, value: 's3' };
+                                return { done: true, value: undefined };
+                            }
+                        };
+                    }
+                };
+                const collected = [];
+                for (const v of getterIter) collected.push(v);
+                edgeLog.push('iter:' + collected.join(','));
+                let badIterErr = '';
+                try {
+                    for (const _ of { [Symbol.iterator]() { return { next() { return 123; } }; } }) {}
+                } catch (e) { badIterErr = e.name; }
+                edgeLog.push('bad-iter:' + badIterErr);
+                // Recursive yield* with custom next/return/throw.
+                const delegateLog = [];
+                function makeDelegate() {
+                    let n = 0;
+                    return {
+                        [Symbol.iterator]() { return this; },
+                        next(v) { delegateLog.push('n:' + v); n++; return n === 1 ? { value: 'd1', done: false } : { value: 'd-end', done: true }; },
+                        return(v) { delegateLog.push('r:' + v); return { value: 'r-end', done: true }; },
+                        throw(e) { delegateLog.push('t:' + e); return { value: 't-end', done: true }; }
+                    };
+                }
+                function* inner(d) { return yield* d; }
+                function* outer(d) { return yield* inner(d); }
+                const g1 = outer(makeDelegate());
+                edgeLog.push('y1:' + g1.next().value + ',' + g1.next('a').value);
+                const g2 = outer(makeDelegate());
+                g2.next();
+                edgeLog.push('y2:' + g2.return('b').value);
+                const g3 = outer(makeDelegate());
+                g3.next();
+                edgeLog.push('y3:' + g3.throw('c').value);
+                edgeLog.push('dlog:' + delegateLog.join(','));
+            })();
+            """
+        )
+        _ = try context.performMicrotaskCheckpoint()
+        let edgeSummary = try context.evaluate("edgeLog.join('|')").description
+        #expect(
+            edgeSummary
+                == "patched-then:2|patched-then:3|patched-then:4|sub-is:true|err:TypeError,TypeError|iter:g1,p2,s3|bad-iter:TypeError|y1:d1,d-end|y2:r-end|y3:t-end|dlog:n:undefined,n:a,n:undefined,r:b,n:undefined,t:c|sub-then:1|catch:handled-direct|res:1,2,3",
+            "got \(edgeSummary)"
+        )
     }
 
     @Test("Promise combinators bound unending synchronous iterators")

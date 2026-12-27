@@ -252,10 +252,12 @@ extension JSInterpreter {
             if !register.isPlain { register.clear() }
             register += 1
         }
-        UnsafeMutableRawPointer(coroutine.registers.unsafelyUnwrapped).copyMemory(
-            from: start,
-            byteCount: count &* MemoryLayout<JSValue>.stride
-        )
+        if count > 0 {
+            UnsafeMutableRawPointer(coroutine.registers.unsafelyUnwrapped).copyMemory(
+                from: start,
+                byteCount: count &* MemoryLayout<JSValue>.stride
+            )
+        }
         // The function was entered with the registers of its caller, which stay in use.
         let top = frame.pointee.callerTop.unsafelyUnwrapped
         register = start
@@ -344,10 +346,12 @@ extension JSInterpreter {
         let end = registers + registerCount
         try state.pointee.frameStack.reach(end)
         let frame = try state.pointee.frameStack.push()
-        UnsafeMutableRawPointer(start).copyMemory(
-            from: coroutine.registers.unsafelyUnwrapped,
-            byteCount: coroutine.count &* MemoryLayout<JSValue>.stride
-        )
+        if coroutine.count > 0 {
+            UnsafeMutableRawPointer(start).copyMemory(
+                from: coroutine.registers.unsafelyUnwrapped,
+                byteCount: coroutine.count &* MemoryLayout<JSValue>.stride
+            )
+        }
         var register = start + coroutine.count
         while register < end {
             register.setUndefined()
@@ -643,14 +647,19 @@ extension JSInterpreter {
         let window = frame.pointee.registers + JSBytecode.functionRegister
         guard case .object(let function) = window.pointee else { return frame }
         let known = data(of: function, .string("prototype"), &executionState.pointee.generatorPrototype)
-        let iterator: JSObject
+        let proto: JSObject
         if case .object(let prototype)? = known {
-            iterator = makeObject(prototype: prototype)
+            proto = prototype
         } else {
             let isAsync = bytecode(of: frame).entry.isAsyncGenerator
-            iterator = makeObject(
-                prototype: try prototype(forNew: function, default: generatorPrototype(isAsync: isAsync))
-            )
+            proto = try prototype(forNew: function, default: generatorPrototype(isAsync: isAsync))
+        }
+        let iterator: JSObject
+        if let pooled = realm.takeOrdinaryObject(prototype: proto, shape: realm.shapes.root(.ordinary)) {
+            realm.add(pooled)
+            iterator = pooled
+        } else {
+            iterator = makeObject(prototype: proto)
         }
         let coroutine = JSCoroutine(frame)
         let result = frame.pointee.result
