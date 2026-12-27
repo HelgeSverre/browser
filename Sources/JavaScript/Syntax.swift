@@ -237,7 +237,7 @@ final class JSFunctionNode {
         guard checksOwnName, let name else { return }
         checksOwnName = false
         guard let names = JSFunctionNames.names(of: self, stackLimit: stackLimit) else { return }
-        if !names.isOpen, !names.free.contains(JSString(name)) { bindsOwnName = false }
+        if !names.isOpen, !names.containsFree(name) { bindsOwnName = false }
     }
 
     func ownNameScopeLayout() -> JSLayoutToken {

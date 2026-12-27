@@ -356,4 +356,63 @@ struct UnparsedFunctionTests {
         _ = try second.evaluate("resolvePending(99)")
         _ = try second.performMicrotaskCheckpoint()
     }
+
+    @Test(
+        "integer-ID analysis preserves long/non-ASCII captures, formal-body scopes, and assembler deduplication"
+    )
+    func internedNamesAndAssemblerEdgeCases() throws {
+        // Long (>16 ASCII), non-ASCII, repeated mentions, and own-name shadowing inside unparsed inner functions.
+        let longAndUnicode = """
+            function outer() {
+                let veryLongIdentifierName = 10;
+                let caf\u{00E9}Value = 3;
+                const inner = function inner() {
+                    veryLongIdentifierName += 2;
+                    caf\u{00E9}Value += 4;
+                    return [typeof inner, veryLongIdentifierName, caf\u{00E9}Value].join();
+                };
+                return inner();
+            }
+            outer()
+            """
+        #expect(try evaluate(longAndUnicode) == "function,12,7")
+
+        // Parameter expression with merged scope vs separated body scope.
+        let formalScopes = """
+            function merged(a, b = () => a) {
+                var c = 5;
+                return () => b() + c;
+            }
+            function separated(a, b = () => a) {
+                var a = 9;
+                return [b(), (() => a)()].join();
+            }
+            [merged(2)(), separated(1)].join('|')
+            """
+        #expect(try evaluate(formalScopes) == "7|1,9")
+
+        // Cross JSBytecodeAssembler.searchLimit (12) for both property names and string constants,
+        // including long ASCII, non-ASCII, and empty strings.
+        let manyNamesAndStrings = """
+            const obj = {
+                a0: 's0', a1: 's1', a2: 's2', a3: 's3', a4: 's4', a5: 's5',
+                a6: 's6', a7: 's7', a8: 's8', a9: 's9', a10: 's10', a11: 's11',
+                veryLongPropertyName: 'longConstValue01234', 'caf\u{00E9}': 'caf\u{00E9}Const', '': 'emptyKey'
+            };
+            function read(o) {
+                return [
+                    o.a0, o.a1, o.a2, o.a3, o.a4, o.a5,
+                    o.a6, o.a7, o.a8, o.a9, o.a10, o.a11,
+                    o.veryLongPropertyName, o['caf\u{00E9}'], o[''],
+                    o.a0, o.veryLongPropertyName, o['caf\u{00E9}'], o[''],
+                    's0', 'longConstValue01234', 'caf\u{00E9}Const', ''
+                ].join(',');
+            }
+            read(obj)
+            """
+        let expected =
+            "s0,s1,s2,s3,s4,s5,s6,s7,s8,s9,s10,s11,longConstValue01234,caf\u{00E9}Const,emptyKey,"
+            + "s0,longConstValue01234,caf\u{00E9}Const,emptyKey,s0,longConstValue01234,caf\u{00E9}Const,"
+        #expect(try evaluate(manyNamesAndStrings) == expected)
+    }
 }
