@@ -119,11 +119,24 @@ Putting the key and the text of a name into one array element made parsing 15 to
 
 ## What is left
 
-Compiling is now the largest part. These changes belong in files that `claude/js-coverage` rewrites, so they are not made here:
+- Exact `assigned` flags per free name in `JSFunctionSummary` require recording assignment, update, destructuring and `for-in`/`for-of` targets inside `Parser+Expressions.swift` and `Parser+Statements.swift` (deferred while #2264 modifies the parser). The safe `assigned: free` fallback remains in place.
+- The `sample` profile of Vue now shows parsing and ARC (`JSParser.parseProgram()`, `JSLexer`, `JSNameTable.intern`, `swift_release`/`swift_retain`) dominating over bytecode compilation.
 
-- `BytecodeCompiler.swift` keeps names in dictionaries and sets of `JSString` per function and scope, and hashes the text each time. Interned names would make the key an integer. `JSIdentifier` could carry the number.
-- `JSFunctionNames.captured` makes a set for each scope. The mentions of a source are already in one array of numbers, so ranges of it would do.
-- `JSUnparsedFunction.names` makes a `Set<JSString>` for each unbuilt function that the analysis meets. The analysis could walk the range in `source.mentions`.
-- The arrays of the assembler grow step by step for each function.
+## Compiler speed pass (`agy/js-compiler-speed-2231`)
 
-When the two branches meet, `JSFunctionNames` of an unbuilt function needs two more facts. `assigned` can be all free names, which is safe but keeps some of them out of registers; a flag per free name is exact. `callsSuper` needs a flag in `JSFunctionSummary`, as `super()` in an arrow function belongs to the constructor around it.
+Measured on 27 December 2026 with release `Benchmarks --page` (interleaved 2 rounds, 10 samples + 2 warmups for React/Vue/Next and 4 samples + 1 warmup for Angular) against commit `10f0962ea`. Instructions and peak MB are the mean total process values of the 2 rounds; load ms is the lower median.
+
+Changes:
+
+- Added `JSNameID` (`Int32`) and `JSLocalNameTable` (open-addressed `PackedASCII` table with `JSString` fallback for long/non-ASCII names and pre-registered `argumentsID = 0`) in `FunctionNames.swift`.
+- Replaced per-scope `Set<JSString>` allocations in `JSNameAnalysis` with a single flat stack (`ScopeEntry` + `innermost` array) and packed `JSFunctionNames.captured` into `capturedRanges: [ObjectIdentifier: Range<Int>]` + `capturedIDs: [JSNameID]`. `free` and `assigned` materialize lazily; `Syntax.swift` calls `containsFree(_:)`.
+- Walked `source.mentions` directly for unparsed nested functions in `JSNameAnalysis.visit(unparsed:node:)` using a generation-stamped deduplication array and cached `JSName` -> `JSNameID` mapping per `JSCheckedSource`, avoiding `JSFunctionNames` and `Set<JSString>` allocations.
+- Replaced per-scope `[JSString: Name]` and per-record `[JSString: Variable]` dictionaries in `JSBytecodeCompiler` with flat stacks indexed by `JSNameID`, generation-stamped `capturedMarks`, and `[JSNameID]` loop labels.
+- Added fixed-arity `emit` overloads (0–5 operands) in `JSBytecodeAssembler` to avoid variadic array overhead and switched `strings`/`names` deduplication past `searchLimit` to `FastStringMap` (with `PackedASCII` comparison before `searchLimit`).
+
+| Page | `10f0962ea` M ins | Branch M ins | Delta | `10f0962ea` peak MB | Branch peak MB | `10f0962ea` load ms | Branch load ms | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| react | 2879.3 | 2703.7 | -6.10% | 98.0 | 95.6 | 17.15 | 15.84 | 1.08× |
+| vue | 4133.8 | 3926.5 | -5.02% | 111.4 | 102.3 | 26.08 | 24.80 | 1.05× |
+| next | 4960.1 | 4693.7 | -5.37% | 104.4 | 102.9 | 31.21 | 29.24 | 1.07× |
+| angular | 10775.3 | 10496.9 | -2.58% | 146.6 | 148.7 | 169.83 | 167.88 | 1.01× |
