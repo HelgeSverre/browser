@@ -566,9 +566,9 @@ struct WorkerLoadingTests {
             })}).headers;
             guarded.delete("content-type");
             const requests = [
-              new Request("detail", {method:"put", integrity:"unsupported"}),
+              new Request("detail", {method:"POST", body:"x".repeat(65537), keepalive:true}),
               new Request("https://other.example.test/dir/public.txt", {method:"POST", body:"x", mode:"same-origin"}),
-              new Request("leave", {method:"POST", body:"x", redirect:"manual"})
+              new Request("ftp://example.test/detail")
             ];
             Promise.all([fetch("detail", options).catch(e => e === token),
               ...requests.map(r => fetch(r).catch(e => e instanceof TypeError))])
