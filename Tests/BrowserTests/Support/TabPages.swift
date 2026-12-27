@@ -414,6 +414,8 @@ final class TabPages: URLProtocol, @unchecked Sendable {
                   });
                 </script>
                 """
+            case "/text-field":
+                "<title>Field</title><input type=text value='alpha beta'>"
             case "/viewport":
                 """
                 <style>body { margin:0 }</style><body>

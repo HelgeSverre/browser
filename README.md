@@ -64,7 +64,7 @@ just dev --profile="$HOME/Browser Profiles/Testing"
 | Action | Shortcut |
 | --- | --- |
 | Focus address bar · Reload | ⌘L · ⌘R |
-| Back · Forward | ⌘[ · ⌘] |
+| Back · Forward | ⌘← · ⌘→ |
 | New window · New tab · Close tab | ⌘N · ⌘T · ⌘W |
 | Next tab · Previous tab | ⌃Tab · ⌃⇧Tab |
 | Select tab by position · Last tab | ⌘1–8 · ⌘9 |

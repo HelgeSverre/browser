@@ -1252,6 +1252,17 @@ final class Viewport: NSView, NSMenuItemValidation {
         onLink(url, disposition ?? (link.opensNewTab ? blank : .currentTab), link.source)
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self,
+            focusedTextControl != nil,
+            KeyboardNavigation.isCommandHorizontalArrow(event)
+        {
+            keyDown(with: event)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func keyDown(with event: NSEvent) {
         guard frameData?.hasScripts == true || handlesKeyboardActivation(event) else {
             performKeyDefault(event)

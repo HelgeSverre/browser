@@ -37,6 +37,17 @@ enum KeyboardNavigation {
         case scroll(ScrollCommand)
     }
 
+    /// Whether `event` is ⌘← or ⌘→, which move to the start or end of a line in text fields and
+    /// navigate Back/Forward everywhere else.
+    static func isCommandHorizontalArrow(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown,
+            event.modifierFlags.intersection([.control, .option, .command, .shift]) == .command
+        else { return false }
+        if event.specialKey == .leftArrow || event.specialKey == .rightArrow { return true }
+        let key = Int(event.keyCode)
+        return key == kVK_LeftArrow || key == kVK_RightArrow
+    }
+
     static func command(for event: NSEvent) -> Command? {
         let modifiers = event.modifierFlags.intersection([.control, .option, .command, .shift])
         let key = Int(event.keyCode)
@@ -47,8 +58,8 @@ enum KeyboardNavigation {
             default: break
             }
             switch key {
-            case kVK_LeftArrow, kVK_ANSI_LeftBracket: return .back
-            case kVK_RightArrow, kVK_ANSI_RightBracket: return .forward
+            case kVK_LeftArrow: return .back
+            case kVK_RightArrow: return .forward
             case kVK_UpArrow: return .scroll(.home)
             case kVK_DownArrow: return .scroll(.end)
             default: return nil
