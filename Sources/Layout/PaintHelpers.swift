@@ -165,8 +165,7 @@ extension Box {
     }
 
     func groupEffects(images: [String: DecodedImage]) -> GroupEffects? {
-        let value = self["opacity"]
-        let opacity = value.isEmpty || value == "1" ? 1 : normalizedComponent(value) ?? 1
+        let opacity = style.opacityValue
         let operations = operations(ofFilter: "filter", images: images) ?? []
         let blendMode = blendMode
         guard opacity < 1 || !operations.isEmpty || opacityEffect != nil || blendMode != .normal else {

@@ -10,6 +10,7 @@ enum DocumentBenchmarks {
             propertyNames(),
             authorSheet(),
             generatedContent(),
+            styledElements(),
             resizeText("layout.resize.text-block", layout: "display:block"),
             resizeText("layout.resize.text-grid", layout: "display:grid;grid-template-columns:1fr 1fr 1fr"),
             parse("html.parse.plain", text: "North and south."),
@@ -113,6 +114,62 @@ enum DocumentBenchmarks {
                 candidates.filter { selector.matches($0, scope: list) }
             } check: { matches in
                 matches.elementsEqual(expected, by: { $0 === $1 })
+            }
+        }
+    }
+
+    private static func styledElements() -> Benchmark {
+        let cardCount = 600
+        // 600 cards × 7 elements each (article, header, h3, span.badge, p, ul, 2×li) = 4,800+ styled elements.
+        let cards = (0..<cardCount).map { index in
+            let kind = index.isMultiple(of: 3) ? "accent" : (index.isMultiple(of: 2) ? "muted" : "plain")
+            return """
+                <article class="card \(kind)">
+                  <header class="head"><h3 class="title">Item \(index)</h3><span class="badge">tag</span></header>
+                  <p class="body">Short neutral summary line for card \(index) with styled text.</p>
+                  <ul class="meta"><li>alpha</li><li>beta</li></ul>
+                </article>
+                """
+        }.joined()
+        let html = "<!doctype html><html><body><main class=\"grid\">\(cards)</main></body></html>"
+        let css = """
+            body { margin: 0; font-family: sans-serif; font-size: 14px; line-height: 1.4; color: #222; background-color: #f6f7f9; }
+            .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; row-gap: 12px; column-gap: 12px; padding: 16px; }
+            .card { display: flex; flex-direction: column; padding: 12px 14px; border: 1px solid #d0d7de; border-radius: 6px; background-color: #ffffff; box-sizing: border-box; }
+            .card.accent { border-left-width: 4px; border-left-color: #0969da; }
+            .card.muted { background-color: #f0f2f5; color: #57606a; }
+            .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+            .title { margin: 0; font-size: 16px; font-weight: 600; color: #1f2328; }
+            .badge { display: inline-block; padding: 2px 6px; font-size: 12px; background-color: #ddf4ff; color: #0969da; border-radius: 4px; }
+            .body { margin: 0 0 8px 0; overflow: hidden; }
+            .meta { display: flex; column-gap: 8px; margin: 0; padding: 0; list-style-type: none; font-size: 12px; color: #6e7781; }
+            """
+        let viewport = CGSize(width: 1200, height: 900)
+        return Benchmark("layout.style.styled-elements", units: cardCount * 8, unit: "elements") {
+            let document = HTMLParser.parse(html)
+            let sheet = LayoutEngine.styleSheet(css: css, scriptingEnabled: true, viewport: viewport)
+            let targets = [0, cardCount / 2, cardCount - 1].compactMap { idx -> ObjectIdentifier? in
+                document.descendants.filter { $0.tag == "article" }.dropFirst(idx).first.map(
+                    ObjectIdentifier.init
+                )
+            }
+            guard targets.count == 3 else { throw BenchmarkError.invalidResult("missing cards") }
+            return Trial {
+                let prepared = PreparedLayout(
+                    document,
+                    sheet: sheet,
+                    viewport: viewport,
+                    fontSources: [],
+                    scale: 1,
+                    scrollbarStyle: .overlay,
+                    scrollOffsets: ElementScrollOffsets()
+                )
+                return LayoutEngine(prepared).paint(scroll: 0)
+            } check: { result in
+                targets.allSatisfy { id in
+                    guard let frame = result.frames[id] else { return false }
+                    return frame.width > 300 && frame.height > 40
+                }
             }
         }
     }

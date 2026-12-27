@@ -34,11 +34,11 @@ package struct FontRequest: Hashable {
 
     init(style: ComputedStyle, size: Double, language: String? = nil) {
         self.init(
-            family: style["font-family"] ?? "Times",
+            family: style.fontFamilyValue ?? "Times",
             size: max(0.01, size),
-            weight: style["font-weight"].flatMap(Double.init) ?? CSSFontWeight.normal,
-            width: style["font-width"].flatMap { Double($0.dropLast()) } ?? CSSFontWidth.normal,
-            style: style["font-style"].flatMap(CSSFontStyle.init) ?? .normal,
+            weight: style.fontWeightValue,
+            width: style.fontWidthValue,
+            style: style.fontStyleValue,
             details: FontDetails(style: style),
             language: language
         )
@@ -139,7 +139,7 @@ package struct FontDetails: Hashable {
     package init() {}
 
     init?(style: ComputedStyle) {
-        guard CSSFontProperties.details.contains(where: { style[$0] != nil }) else { return nil }
+        guard style.hasFontDetails else { return nil }
         for name in CSSFontProperties.details {
             guard let value = style[name] else { continue }
             switch name {

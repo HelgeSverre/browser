@@ -44,7 +44,7 @@ extension Engine {
         if box.node.tag == "svg" { return !visibleShapes(in: box).isEmpty }
         return box.children.contains { child in
             !child.isCollapsedTrack
-                && (child.style["visibility"].map { !Visibility($0).isHidden } == true
+                && ((child.style.hasDeclaredVisibility && !child.style.visibilityKind.isHidden)
                     || hasVisibleDescendant(child))
         }
     }

@@ -10,13 +10,16 @@ final class ScriptHistory {
     }
 
     private let location: DocumentLocation
-    private let popPrototype: JSObject
+    private weak var context: JSContext?
+    private weak var events: EventInterfaces?
+    private var popPrototype: JSObject?
     private let popState: EventAttribute
     /// This browser shows no transition of its own while it traverses the history.
     private let hasTransition: EventAttribute
     private var cached: (revision: UInt64, value: JSValue)?
     private let now: @Sendable () -> ContinuousClock.Instant
     private var tasks: [(deadline: ContinuousClock.Instant, task: Task)] = []
+    private var isInstalled = false
     var nextDeadline: ContinuousClock.Instant? { tasks.first?.deadline }
 
     init(
@@ -26,11 +29,27 @@ final class ScriptHistory {
         now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
         self.location = location
+        self.context = context
+        self.events = events
         self.now = now
         let popState = EventAttribute("state")
         let hasTransition = EventAttribute("hasUAVisualTransition")
         self.popState = popState
         self.hasTransition = hasTransition
+        location.fragmentChanged = { [weak self] old, new in
+            self?.enqueue(.notify(old, new, pop: false))
+        }
+        context.defineLazyGlobals(schema: LazyWebAPIs.popStateEvent) { [weak self] _ in
+            _ = self?.ensurePopStateEvent()
+        }
+    }
+
+    @discardableResult
+    private func ensurePopStateEvent() -> JSObject? {
+        if let popPrototype { return popPrototype }
+        guard let context, let events else { return nil }
+        let popState = self.popState
+        let hasTransition = self.hasTransition
         let popInterface = context.installHostInterface(
             "PopStateEvent",
             length: 1,
@@ -51,12 +70,22 @@ final class ScriptHistory {
         popState.install(on: popInterface)
         hasTransition.install(on: popInterface)
         popPrototype = popInterface.prototype
-        location.fragmentChanged = { [weak self] old, new in
-            self?.enqueue(.notify(old, new, pop: false))
+        return popPrototype
+    }
+
+    func installLazy(in bridge: ScriptBridge) {
+        bridge.context.defineLazyGlobals(schema: LazyWebAPIs.history) { [weak self, weak bridge] _ in
+            guard let self, let bridge else { return }
+            self.install(in: bridge)
+        }
+        for type in ["popstate", "hashchange"] {
+            bridge.eventListeners.installHandler(type, on: bridge.window, target: bridge.windowTarget)
         }
     }
 
     func install(in bridge: ScriptBridge) {
+        guard !isInstalled else { return }
+        isInstalled = true
         let context = bridge.context
         _ = context.installHostInterface("History") { interface in
             let history = context.makeHostObject(prototype: interface.prototype)
@@ -111,9 +140,6 @@ final class ScriptHistory {
                     return .undefined
                 }
             }
-        }
-        for type in ["popstate", "hashchange"] {
-            bridge.eventListeners.installHandler(type, on: bridge.window, target: bridge.windowTarget)
         }
     }
 
@@ -185,6 +211,7 @@ final class ScriptHistory {
 
     private func notify(from old: URL, to new: URL, pop: Bool, in bridge: ScriptBridge) throws {
         if pop {
+            guard let popPrototype = ensurePopStateEvent() else { return }
             let state = try state(in: bridge.context)
             let event = DOMEvent(type: "popstate", bubbles: true)
             try bridge.events.dispatch(event, on: bridge.window, prototype: popPrototype) { object in

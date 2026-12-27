@@ -2733,6 +2733,86 @@ struct StyleSheetTests {
         )
         #expect(StyleSheet.cssRule("@position-try bad { top: 1px; }", viewportWidth: 800) == nil)
     }
+
+    @Test func pseudoElementContentIndexSkipsResetRulesAndTracksAll() {
+        let css = """
+            *, ::before, ::after { box-sizing: border-box; border-width: 0; }
+            .badge::before { content: "!"; color: green; }
+            .reset::after { all: inherit; }
+            @media (min-width: 900px) { .wide::before { content: "W"; } }
+            """
+        let narrow = StyleSheet(css, viewportWidth: 400)
+        #expect(narrow.pseudoElementsWithContent == Set(["before", "after"]))
+
+        let plain = Node(tag: "div")
+        let badge = Node(tag: "div", attributes: ["class": "badge"])
+        let reset = Node(tag: "div", attributes: ["class": "reset"])
+        let wide = Node(tag: "div", attributes: ["class": "wide"])
+
+        // No content-setting rule matches `plain`, so box generation skips it,
+        // while full pseudo-element matching for CSSOM still sees reset rules.
+        #expect(narrow.matchGeneratedContent(plain, pseudoElement: "before") == nil)
+        #expect(narrow.matchGeneratedContent(plain, pseudoElement: "after") == nil)
+        #expect(narrow.matchGeneratedContent(plain, pseudoElement: "marker") == nil)
+        #expect(
+            narrow.style(for: narrow.match(plain, pseudoElement: "before"), inheriting: [:])["box-sizing"]
+                == "border-box"
+        )
+
+        // A matching `content` rule returns the full matched rule set including resets.
+        let badgeBefore = narrow.matchGeneratedContent(badge, pseudoElement: "before")
+        #expect(badgeBefore != nil)
+        if let badgeBefore {
+            let computed = narrow.style(for: badgeBefore, inheriting: [:])
+            #expect(computed["content"] == "\"!\"")
+            #expect(computed["box-sizing"] == "border-box")
+        }
+
+        // `all: inherit` can set `content`, so it stays indexed as content-capable.
+        #expect(narrow.matchGeneratedContent(reset, pseudoElement: "after") != nil)
+
+        // Media-gated content rule activates across resize without reparsing.
+        #expect(narrow.matchGeneratedContent(wide, pseudoElement: "before") == nil)
+        let expanded = narrow.resized(to: 1000)
+        #expect(expanded.matchGeneratedContent(wide, pseudoElement: "before") != nil)
+    }
+
+    @Test func incrementalRuleInsertAndDeleteUpdateBucketsAndContentIndex() throws {
+        var sheet = StyleSheet("p { color: black; }", viewportWidth: 400)
+        let paragraph = Node(tag: "p")
+        let plain = Node(tag: "div")
+        let tag = Node(tag: "div", attributes: ["class": "tag"])
+
+        #expect(sheet.style(for: paragraph)["color"] == "black")
+        #expect(!sheet.pseudoElementsWithContent.contains("before"))
+
+        let maybeRedID = sheet.appendAuthorRule("p { color: red; }")
+        let redID = try #require(maybeRedID)
+        #expect(sheet.style(for: paragraph)["color"] == "red")
+
+        let maybeBeforeID = sheet.appendAuthorRule(".tag::before { content: 'ok'; }")
+        let beforeID = try #require(maybeBeforeID)
+        #expect(sheet.pseudoElementsWithContent.contains("before"))
+        #expect(sheet.matchGeneratedContent(plain, pseudoElement: "before") == nil)
+        #expect(sheet.matchGeneratedContent(tag, pseudoElement: "before") != nil)
+
+        let deletedBefore = sheet.deleteAuthorRule(id: beforeID)
+        #expect(deletedBefore)
+        #expect(!sheet.pseudoElementsWithContent.contains("before"))
+        #expect(sheet.matchGeneratedContent(tag, pseudoElement: "before") == nil)
+        let deletedBeforeAgain = sheet.deleteAuthorRule(id: beforeID)
+        #expect(!deletedBeforeAgain)
+
+        let deletedRed = sheet.deleteAuthorRule(id: redID)
+        #expect(deletedRed)
+        #expect(sheet.style(for: paragraph)["color"] == "black")
+
+        // Rules with media or layers fall back to full rebuild.
+        let mediaRuleID = sheet.appendAuthorRule("@media (min-width: 500px) { p { color: blue; } }")
+        #expect(mediaRuleID == nil)
+        let layerRuleID = sheet.appendAuthorRule("@layer base { p { color: blue; } }")
+        #expect(layerRuleID == nil)
+    }
 }
 
 @Test func zeroWeightAndScopeOfWhere() {
@@ -2744,4 +2824,82 @@ struct StyleSheetTests {
     let sheet = StyleSheet(".inner{padding:24px}.page :where(h2,p){padding:0}", viewportWidth: 1280)
     #expect(sheet.style(for: body)["padding-top"] == "24px")
     #expect(sheet.style(for: title)["padding-top"] == "0")
+}
+
+@Test func typedComputedStyleSharesInheritedRecordsAndRoundTripsValues() {
+    let sheet = StyleSheet(
+        """
+        section { color: #336699; font-size: 14px; font-weight: 600; line-height: 1.5; --accent: teal; }
+        div { display: block; margin: 8px 0; padding: 4px 12px; background-color: rgb(240, 244, 248); border: 1px solid #ccc; }
+        span { display: inline; }
+        """,
+        viewportWidth: 800
+    )
+    let parent = sheet.style(for: Node(tag: "section"))
+    let childA = sheet.style(for: Node(tag: "div"), inheriting: parent)
+    let childB = sheet.style(for: Node(tag: "div"), inheriting: parent)
+    let plainBlockA = StyleSheet("div { display: block }", viewportWidth: 800).style(for: Node(tag: "div"))
+    let plainBlockB = StyleSheet("div { display: block }", viewportWidth: 800).style(for: Node(tag: "div"))
+
+    // Non-inherited declarations keep parent inherited storage and custom properties shared by pointer.
+    #expect(childA.sharesInheritedStorage(with: parent))
+    #expect(childB.sharesInheritedStorage(with: parent))
+    #expect(plainBlockA.sharesNonInheritedStorage(with: plainBlockB))
+
+    // StylePool deduplicates identical non-inherited records across unrelated elements.
+    var pooledA = childA
+    var pooledB = childB
+    let pool = StylePool()
+    pooledA.intern(in: pool)
+    pooledB.intern(in: pool)
+    #expect(pooledA.sharesNonInheritedStorage(with: pooledB))
+    #expect(pooledA == pooledB)
+
+    // Copy-on-write mutation isolates mutated child from parent and sibling.
+    var mutated = pooledA
+    mutated["color"] = "crimson"
+    mutated["margin-top"] = "16px"
+    #expect(!mutated.sharesInheritedStorage(with: parent))
+    #expect(!mutated.sharesNonInheritedStorage(with: pooledB))
+    #expect(parent["color"] == "#336699")
+    #expect(pooledB["margin-top"] == "8px")
+    #expect(mutated.changedNames(from: pooledA) == ["color", "margin-top"])
+
+    // Exact CSS text round-trip for canonical typed values and non-canonical / complex fallbacks.
+    var probe: ComputedStyle = [
+        "display": "flex",
+        "margin-top": "0",
+        "margin-bottom": "0px",
+        "padding-left": "13.333333333333329px",
+        "padding-right": "10.0px",
+        "width": "calc(100% - 12px)",
+        "color": "currentColor",
+        "background-color": "#fff",
+        "border-top-color": "rgb(10, 20, 30)",
+        "border-bottom-color": "rgba(10, 20, 30, 0.5)",
+        "opacity": "0.5",
+        "z-index": "-3",
+        "order": "2",
+        "background-clip": "border-box, content-box",
+    ]
+    #expect(probe["display"] == "flex")
+    #expect(probe["margin-top"] == "0")
+    #expect(probe["margin-bottom"] == "0px")
+    #expect(probe["padding-left"] == "13.333333333333329px")
+    #expect(probe["padding-right"] == "10.0px")
+    #expect(probe["width"] == "calc(100% - 12px)")
+    #expect(probe["color"] == "currentColor")
+    #expect(probe["background-color"] == "#fff")
+    #expect(probe["border-top-color"] == "rgb(10, 20, 30)")
+    #expect(probe["border-bottom-color"] == "rgba(10, 20, 30, 0.5)")
+    #expect(probe["opacity"] == "0.5")
+    #expect(probe["z-index"] == "-3")
+    #expect(probe["order"] == "2")
+    #expect(probe["background-clip"] == "border-box, content-box")
+    probe.setFontSizePixels(13.333333333333329)
+    let serializedFontSize = probe["font-size"]
+    var roundTripped = ComputedStyle()
+    roundTripped["font-size"] = serializedFontSize
+    #expect(roundTripped["font-size"] == "13.333333333333329px")
+    #expect(roundTripped.fontSizeDimension == probe.fontSizeDimension)
 }

@@ -2,20 +2,9 @@ import CSS
 import DOM
 import Foundation
 
-/// CSS Containment 2 §4.1 `content-visibility` keyword.
-enum ContentVisibility: Equatable {
-    case visible
-    case hidden
-    case auto
+typealias ContentVisibility = CSSContentVisibility
 
-    init(_ raw: String?) {
-        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).asciiLowercased {
-        case "hidden": self = .hidden
-        case "auto": self = .auto
-        default: self = .visible
-        }
-    }
-
+extension ContentVisibility {
     static func applies(display: Display, isGenerated: Bool) -> Bool {
         !isGenerated && !display.isNone && !display.isContents && !display.isTable && !display.isTablePart
     }
@@ -42,7 +31,7 @@ enum SizeContainment {
             return
         }
         // CSS Containment 2 §4.1: `content-visibility: hidden` skips contents and applies size containment.
-        if !isGenerated && ContentVisibility(style["content-visibility"]) == .hidden {
+        if !isGenerated && style.contentVisibilityValue == .hidden {
             self = .both
             return
         }
