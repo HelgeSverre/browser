@@ -462,11 +462,13 @@ extension JSInterpreter {
         }
         if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
         guard let caller = pop(frame) else {
-            target.store(result)
+            if !flags.contains(.isSetter) { target.store(result) }
             return nil
         }
-        if !target.isPlain { target.end() }
-        target.initialize(to: result)
+        if !flags.contains(.isSetter) {
+            if !target.isPlain { target.end() }
+            target.initialize(to: result)
+        }
         if flags.contains(.isEntry) { return nil }
         caller.pointee.instruction = caller.pointee.instruction.unsafelyUnwrapped + step
         return caller
