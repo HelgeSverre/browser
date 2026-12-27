@@ -103,12 +103,13 @@ enum ScriptNotifications {
         fetches: ScriptFetches? = nil,
         timers: ScriptTimers,
         isWindow: Bool,
-        permissions gate: ScriptPermissionGate? = nil
+        permissions gate: ScriptPermissionGate? = nil,
+        objectFreeze: Result<JSCallback, Error>? = nil
     ) {
         let gate = isWindow ? gate : nil
         let realm = RealmState()
         timers.onCancelAll { realm.closed = true }
-        let freeze = context.objectFreeze()
+        let freeze = objectFreeze ?? context.objectFreeze()
 
         let interface = context.installHostInterface(
             "Notification",

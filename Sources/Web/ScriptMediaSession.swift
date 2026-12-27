@@ -234,7 +234,31 @@ final class ScriptMediaSession: ScriptMediaRequestQueue, JSReferenceHolder {
 
     // MARK: Interfaces
 
-    func install(on navigator: Navigator.Installed, in bridge: ScriptBridge) {
+    private var isInstalled = false
+    private var installedObject: JSObject?
+    private var initialFreeze: Result<JSCallback, Error>?
+
+    func installLazy(
+        on navigator: Navigator.Installed,
+        in bridge: ScriptBridge,
+        objectFreeze: Result<JSCallback, Error>? = nil
+    ) {
+        self.bridge = bridge
+        self.initialFreeze = objectFreeze
+        bridge.context.defineLazyGlobals(schema: LazyWebAPIs.mediaSession) { [weak self, weak bridge] _ in
+            guard let self, let bridge else { return }
+            _ = self.ensureInstalled(in: bridge)
+        }
+        navigator.defineGetter("mediaSession") { [weak self, weak bridge] in
+            guard let self, let bridge else { return .undefined }
+            return .object(self.ensureInstalled(in: bridge))
+        }
+    }
+
+    @discardableResult
+    private func ensureInstalled(in bridge: ScriptBridge) -> JSObject {
+        if let installedObject { return installedObject }
+        isInstalled = true
         self.bridge = bridge
         let context = bridge.context
         installMetadata(in: context)
@@ -290,6 +314,12 @@ final class ScriptMediaSession: ScriptMediaRequestQueue, JSReferenceHolder {
         }
         let object = context.makeHostObject(prototype: prototype)
         object.hostState = self
+        installedObject = object
+        return object
+    }
+
+    func install(on navigator: Navigator.Installed, in bridge: ScriptBridge) {
+        let object = ensureInstalled(in: bridge)
         JSHostSlot("mediaSession")[navigator.object] = .object(object)
         navigator.defineGetter("mediaSession") { [weak object] in object.map(JSValue.object) ?? .undefined }
     }
@@ -328,7 +358,7 @@ final class ScriptMediaSession: ScriptMediaRequestQueue, JSReferenceHolder {
 
     private func installMetadata(in context: JSContext) {
         // Use the realm's intrinsic before any script can replace Object.freeze.
-        freeze = try? context.objectFreeze().get()
+        freeze = try? (initialFreeze ?? context.objectFreeze()).get()
         let interface = context.installHostInterface("MediaMetadata", length: 0) {
             [weak self] object, arguments in
             guard let self, let context = bridge?.context else {
