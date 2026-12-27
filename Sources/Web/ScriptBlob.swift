@@ -199,6 +199,12 @@ final class ScriptBlob: JSImmutableClone {
 
     @discardableResult
     static func install(in context: JSContext, streams: ScriptStreams.Readable) -> Prototypes {
+        install(in: context) { streams }
+    }
+
+    @discardableResult
+    static func install(in context: JSContext, streams: @escaping () -> ScriptStreams.Readable) -> Prototypes
+    {
         let interface = context.installHostInterface("Blob", length: 0) { [weak context] object, args in
             guard let context else { throw JSError.host("Context closed") }
             object.hostState = try ScriptBlob(args, in: context)
@@ -228,12 +234,12 @@ final class ScriptBlob: JSImmutableClone {
         }
         interface.method("stream", length: 0) { [weak context] receiver, _ in
             guard let context else { throw JSError.host("Context closed") }
-            return try streams.buffered(require(receiver).bytes, in: context).0
+            return try streams().buffered(require(receiver).bytes, in: context).0
         }
         interface.method("textStream", length: 0) { [weak context] receiver, _ in
             guard let context else { throw JSError.host("Context closed") }
             let text = ScriptBodyInit.decodeText(try require(receiver).bytes)
-            return try streams.buffered(chunk: text.isEmpty ? nil : .string(text), in: context).0
+            return try streams().buffered(chunk: text.isEmpty ? nil : .string(text), in: context).0
         }
         let formData = ScriptFormData.install(in: context, filePrototype: file.prototype)
         ScriptFileList.install(in: context)

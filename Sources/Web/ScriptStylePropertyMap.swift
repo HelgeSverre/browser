@@ -89,8 +89,9 @@ private enum StyleValueArgument {
 
 extension ScriptBridge {
     /// `prototype` is the interface that also changes the declarations.
-    func installStylePropertyMaps() -> (readOnly: JSObject, prototype: JSObject) {
-        let readOnly = context.installHostInterface("StylePropertyMapReadOnly") { interface in
+    func installStylePropertyMaps(staged: Bool = false) -> (readOnly: JSObject, prototype: JSObject) {
+        let context = self.context
+        let configureReadOnly: (JSHostInterface) -> Void = { interface in
             for name in ["get", "getAll", "has"] {
                 interface.method(name, length: 1) { [weak self] receiver, arguments in
                     let state = try StylePropertyMapState.from(receiver)
@@ -126,10 +127,11 @@ extension ScriptBridge {
                 return (names[index], list)
             }
         }
-        let writable = context.installHostInterface(
-            "StylePropertyMap",
-            inheriting: readOnly
-        ) { interface in
+        let readOnly =
+            staged
+            ? context.makeLazyHostInterface("StylePropertyMapReadOnly", configure: configureReadOnly)
+            : context.installHostInterface("StylePropertyMapReadOnly", configure: configureReadOnly)
+        let configureWritable: (JSHostInterface) -> Void = { interface in
             for name in ["set", "append"] {
                 interface.method(name, length: 1) { [weak self] receiver, arguments in
                     let binding = try StylePropertyMapState.writable(receiver)
@@ -175,6 +177,18 @@ extension ScriptBridge {
                 return .undefined
             }
         }
+        let writable =
+            staged
+            ? context.makeLazyHostInterface(
+                "StylePropertyMap",
+                inheriting: readOnly,
+                configure: configureWritable
+            )
+            : context.installHostInterface(
+                "StylePropertyMap",
+                inheriting: readOnly,
+                configure: configureWritable
+            )
         return (readOnly, writable)
     }
 

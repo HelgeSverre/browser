@@ -5,11 +5,43 @@ import simd
 enum DOMMatrix {
     private typealias Snapshot = GeometrySnapshot<DOMMatrixValue>
 
-    static func install(in context: JSContext, isWindow: Bool, pointPrototype: JSObject) -> JSObject {
+    static func installLazy(in context: JSContext, isWindow: Bool, pointPrototype: JSObject)
+        -> () -> (readOnly: JSObject, mutable: JSObject)
+    {
+        var installed: (readOnly: JSObject, mutable: JSObject)?
+        let ensure: () -> (readOnly: JSObject, mutable: JSObject) = { [weak context, weak pointPrototype] in
+            if let installed { return installed }
+            guard let context, let pointPrototype else {
+                preconditionFailure("Realm closed during DOMMatrix initialization")
+            }
+            let pair = install(in: context, isWindow: isWindow, pointPrototype: pointPrototype, staged: true)
+            installed = pair
+            return pair
+        }
+        context.registerClonePrototype(for: Snapshot.self) { snapshot in
+            let pair = ensure()
+            return snapshot.readOnly ? pair.readOnly : pair.mutable
+        }
+        let group = isWindow ? LazyWebAPIs.domMatrixWindow : LazyWebAPIs.domMatrixWorker
+        context.defineLazyGlobals(schema: group.schema) { [weak context] index in
+            guard let context else { return }
+            let pair = ensure()
+            let name = group[index]
+            context.exposeLazyGlobal(name, for: name == "DOMMatrixReadOnly" ? pair.readOnly : pair.mutable)
+        }
+        return ensure
+    }
+
+    @discardableResult
+    static func install(
+        in context: JSContext,
+        isWindow: Bool,
+        pointPrototype: JSObject,
+        staged: Bool = false
+    ) -> (readOnly: JSObject, mutable: JSObject) {
         func interface(_ name: String, parent: JSObject? = nil) -> JSHostInterface {
             let readOnly = parent == nil
-            let binding = context.installHostInterface(name, length: 0, inheriting: parent) {
-                [weak context] object, args in
+            let initialize: (JSObject, [JSValue]) throws -> Void = { [weak context] object, args in
                 guard let context else { return }
                 let input = args.first ?? .undefined
                 let matrix: DOMMatrixValue
@@ -27,6 +59,20 @@ enum DOMMatrix {
                 }
                 object.hostState = Snapshot(matrix, readOnly: readOnly)
             }
+            let binding =
+                staged
+                ? context.makeLazyHostInterface(
+                    name,
+                    length: 0,
+                    inheriting: parent,
+                    initialize: initialize
+                )
+                : context.installHostInterface(
+                    name,
+                    length: 0,
+                    inheriting: parent,
+                    initialize: initialize
+                )
             let prototype = binding.prototype
             if case .object(let constructor) = prototype["constructor"] {
                 func factory(_ name: String, kind: JSTypedElementKind? = nil) {
@@ -58,10 +104,14 @@ enum DOMMatrix {
         let derived = interface("DOMMatrix", parent: base.prototype)
         let immutable = base.prototype
         let mutable = derived.prototype
-        context.registerClonePrototype(for: Snapshot.self) { $0.readOnly ? immutable : mutable }
+        if !staged {
+            context.registerClonePrototype(for: Snapshot.self) { $0.readOnly ? immutable : mutable }
+        }
         if isWindow {
-            context.installGlobalAlias("SVGMatrix", for: mutable)
-            context.installGlobalAlias("WebKitCSSMatrix", for: mutable)
+            if !staged {
+                context.installGlobalAlias("SVGMatrix", for: mutable)
+                context.installGlobalAlias("WebKitCSSMatrix", for: mutable)
+            }
             base.method("toString", length: 0) { receiver, _ in
                 .string(try Snapshot.from(receiver).serialized())
             }
@@ -153,7 +203,7 @@ enum DOMMatrix {
                 }
             }
         }
-        return mutable
+        return (immutable, mutable)
     }
 
     static func snapshot(_ transform: CGAffineTransform, in context: JSContext, prototype: JSObject) throws

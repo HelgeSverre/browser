@@ -64,25 +64,37 @@ struct CSPViolation: Sendable {
 }
 
 extension EventInterfaces {
-    func installPageTransitionEvent() -> JSObject {
-        let interface = context.installHostInterface(
-            "PageTransitionEvent",
-            length: 1,
-            inheriting: eventPrototype
-        ) { [weak self] object, arguments in
+    func installPageTransitionEvent(staged: Bool = false) -> JSObject {
+        let initEvent: (JSObject, [JSValue]) throws -> Void = { [weak self] object, arguments in
             guard let self else { throw JSError.host("Context closed") }
             let options = try initializeConstructedEvent(object, arguments: arguments)
             let persisted = try optionalMember("persisted", of: options).isTruthy
             documentFields.persisted.slot[object] = .boolean(persisted)
         }
+        let interface =
+            staged
+            ? context.makeLazyHostInterface(
+                "PageTransitionEvent",
+                length: 1,
+                inheriting: eventPrototype,
+                initialize: initEvent
+            )
+            : context.installHostInterface(
+                "PageTransitionEvent",
+                length: 1,
+                inheriting: eventPrototype,
+                initialize: initEvent
+            )
         documentFields.persisted.install(on: interface)
         return interface.prototype
     }
 
     /// Scripts can only create this event with `document.createEvent()`.
-    func installBeforeUnloadEvent() -> JSObject {
-        context.installHostInterface("BeforeUnloadEvent", inheriting: eventPrototype) { interface in
-            let slot = documentFields.returnValue
+    func installBeforeUnloadEvent(staged: Bool = false) -> JSObject {
+        let configure: (JSHostInterface) -> Void = { [weak self] interface in
+            guard let self else { return }
+            let slot = self.documentFields.returnValue
+            let context = self.context
             func require(_ receiver: JSValue) throws -> JSObject {
                 guard case .object(let object) = receiver, slot[object] != nil else {
                     throw JSError.type("Expected a BeforeUnloadEvent")
@@ -99,6 +111,18 @@ extension EventInterfaces {
                 }
             )
         }
+        if staged {
+            return context.makeLazyHostInterface(
+                "BeforeUnloadEvent",
+                inheriting: eventPrototype,
+                configure: configure
+            )
+        }
+        return context.installHostInterface(
+            "BeforeUnloadEvent",
+            inheriting: eventPrototype,
+            configure: configure
+        )
     }
 
     func installSecurityPolicyViolationEvent() -> JSObject {

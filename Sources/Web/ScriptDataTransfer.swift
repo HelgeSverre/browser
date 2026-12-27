@@ -40,12 +40,16 @@ enum ScriptDataTransfer {
         return object
     }
 
-    static func install(in context: JSContext) -> JSObject {
-        ScriptDataTransferItem.install(in: context)
-        ScriptDataTransferItemList.install(in: context)
-        let interface = context.installHostInterface("DataTransfer", length: 0) { object, _ in
+    static func install(in context: JSContext, staged: Bool = false) -> JSObject {
+        ScriptDataTransferItem.install(in: context, staged: staged)
+        ScriptDataTransferItemList.install(in: context, staged: staged)
+        let initTransfer: (JSObject, [JSValue]) throws -> Void = { object, _ in
             object.hostState = DataTransfer()
         }
+        let interface =
+            staged
+            ? context.makeLazyHostInterface("DataTransfer", length: 0, initialize: initTransfer)
+            : context.installHostInterface("DataTransfer", length: 0, initialize: initTransfer)
         let freeze = Result {
             let object = context.globalObject["Object"] ?? .undefined
             return try context.callback(from: context.property("freeze", of: object))

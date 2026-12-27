@@ -14,11 +14,11 @@ final class ScriptDataTransferItem {
     }
 
     @discardableResult
-    static func install(in context: JSContext) -> JSObject {
+    static func install(in context: JSContext, staged: Bool = false) -> JSObject {
         if case .object(let existing) = prototypeSlot[context.globalObject] {
             return existing
         }
-        let prototype = context.installHostInterface("DataTransferItem") { interface in
+        let configure: (JSHostInterface) -> Void = { interface in
             interface.getter("kind") { receiver in
                 let item = try require(receiver)
                 guard let entry = item.store.entry(forItemID: item.itemID) else { return .string("") }
@@ -61,8 +61,17 @@ final class ScriptDataTransferItem {
                 return .object(try ScriptDataTransfer.makeFile(file, in: context))
             }
         }
+        let prototype =
+            staged
+            ? context.makeLazyHostInterface("DataTransferItem", configure: configure)
+            : context.installHostInterface("DataTransferItem", configure: configure)
         prototypeSlot[context.globalObject] = .object(prototype)
         return prototype
+    }
+
+    static func installedPrototype(in context: JSContext) -> JSObject? {
+        if case .object(let existing) = prototypeSlot[context.globalObject] { return existing }
+        return nil
     }
 
     static func make(store: DataTransfer, itemID: Int, in context: JSContext) -> JSObject {
@@ -104,11 +113,11 @@ final class ScriptDataTransferItemList {
     }
 
     @discardableResult
-    static func install(in context: JSContext) -> JSObject {
+    static func install(in context: JSContext, staged: Bool = false) -> JSObject {
         if case .object(let existing) = prototypeSlot[context.globalObject] {
             return existing
         }
-        let prototype = context.installHostInterface("DataTransferItemList") { interface in
+        let configure: (JSHostInterface) -> Void = { interface in
             interface.getter("length") { receiver in
                 .number(Double(try require(receiver).store.itemCount))
             }
@@ -163,9 +172,18 @@ final class ScriptDataTransferItemList {
                 return .undefined
             }
         }
+        let prototype =
+            staged
+            ? context.makeLazyHostInterface("DataTransferItemList", configure: configure)
+            : context.installHostInterface("DataTransferItemList", configure: configure)
         context.installArrayLikeIterator(on: prototype)
         prototypeSlot[context.globalObject] = .object(prototype)
         return prototype
+    }
+
+    static func installedPrototype(in context: JSContext) -> JSObject? {
+        if case .object(let existing) = prototypeSlot[context.globalObject] { return existing }
+        return nil
     }
 
     static func make(store: DataTransfer, in context: JSContext) -> JSObject {

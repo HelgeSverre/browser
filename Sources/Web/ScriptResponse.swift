@@ -277,7 +277,7 @@ final class ScriptResponse {
 
     init(
         in context: JSContext,
-        streams: ScriptStreams.Readable,
+        streams: @escaping () -> ScriptStreams.Readable,
         headers headerPrototype: JSObject,
         bodyPrototypes: ScriptBlob.Prototypes,
         settings: @escaping () -> ScriptRequest.Settings
@@ -285,17 +285,17 @@ final class ScriptResponse {
         let interface = context.installHostInterface("Response", length: 0) {
             [weak context] object, arguments in
             guard let context else { throw JSError.host("Context closed") }
-            object.hostState = try State(arguments, streams: streams, in: context)
+            object.hostState = try State(arguments, streams: streams(), in: context)
         }
         prototype = interface.prototype
         interface.getter("body") { [weak context] receiver in
             guard let context else { throw JSError.host("Context closed") }
-            return try Self.require(receiver).readable(using: streams, in: context)?.value ?? .null
+            return try Self.require(receiver).readable(using: streams(), in: context)?.value ?? .null
         }
         interface.method("clone", length: 0) { [weak context, weak prototype] receiver, _ in
             guard let context, let prototype else { throw JSError.host("Context closed") }
             let copy = context.makeHostObject(prototype: prototype)
-            copy.hostState = try State(cloning: Self.require(receiver), streams: streams, in: context)
+            copy.hostState = try State(cloning: Self.require(receiver), streams: streams(), in: context)
             return .object(copy)
         }
         interface.getter("statusText") { .string(try Self.require($0).statusText) }

@@ -5,6 +5,8 @@ import JavaScript
 
 struct RuleInterfaces {
     private let rule: JSObject
+    private let group: JSObject
+    private let condition: JSObject
     private let style: JSObject
     private let importRule: JSObject
     private let declarations: JSObject
@@ -34,7 +36,7 @@ struct RuleInterfaces {
 
     init(_ bridge: ScriptBridge) {
         let context = bridge.context
-        let rule = context.installHostInterface("CSSRule") { interface in
+        let rule = context.makeLazyHostInterface("CSSRule") { interface in
             interface.defineConstants([
                 ("STYLE_RULE", .number(1)),
                 ("IMPORT_RULE", .number(3)),
@@ -56,14 +58,14 @@ struct RuleInterfaces {
         }
         self.rule = rule
         func declarationRule(_ name: String, kind: CSSRule.Kind) -> JSObject {
-            context.installHostInterface(name, inheriting: rule) { interface in
+            context.makeLazyHostInterface(name, inheriting: rule) { interface in
                 bridge.installStyle(on: interface) { try RuleBinding.from($0, kind: kind).declarations }
             }
         }
-        let group = context.installHostInterface("CSSGroupingRule", inheriting: rule) { interface in
+        let group = context.makeLazyHostInterface("CSSGroupingRule", inheriting: rule) { interface in
             bridge.installRuleListMembers(on: interface) { _ = try RuleBinding.from($0) }
         }
-        style = context.installHostInterface("CSSStyleRule", inheriting: group) { interface in
+        style = context.makeLazyHostInterface("CSSStyleRule", inheriting: group) { interface in
             interface.accessor(
                 "selectorText",
                 get: { .string(try RuleBinding.from($0, kind: .style).rule.selectorText) },
@@ -91,7 +93,7 @@ struct RuleInterfaces {
             mapPrototype: fontFeatureValuesMap
         )
         counterStyle = Self.installCounterStyleRule(in: context, rule: rule)
-        page = context.installHostInterface("CSSPageRule", inheriting: rule) { interface in
+        page = context.makeLazyHostInterface("CSSPageRule", inheriting: rule) { interface in
             interface.accessor(
                 "selectorText",
                 get: { .string(try RuleBinding.from($0, kind: .page).rule.selectorText) },
@@ -105,12 +107,12 @@ struct RuleInterfaces {
             )
             bridge.installStyle(on: interface) { try RuleBinding.from($0, kind: .page).declarations }
         }
-        layerBlock = context.installHostInterface("CSSLayerBlockRule", inheriting: group) { interface in
+        layerBlock = context.makeLazyHostInterface("CSSLayerBlockRule", inheriting: group) { interface in
             interface.getter("name") {
                 .string(try RuleBinding.from($0, kind: .layerBlock).rule.selectorText)
             }
         }
-        scope = context.installHostInterface("CSSScopeRule", inheriting: group) { interface in
+        scope = context.makeLazyHostInterface("CSSScopeRule", inheriting: group) { interface in
             interface.getter("start") {
                 try RuleBinding.from($0, kind: .scope).rule.scopeStart.map(JSValue.string) ?? .null
             }
@@ -118,9 +120,9 @@ struct RuleInterfaces {
                 try RuleBinding.from($0, kind: .scope).rule.scopeEnd.map(JSValue.string) ?? .null
             }
         }
-        startingStyle = context.installHostInterface("CSSStartingStyleRule", inheriting: group) { _ in }
+        startingStyle = context.makeLazyHostInterface("CSSStartingStyleRule", inheriting: group) { _ in }
         positionTryDescriptors = bridge.installPositionTryDescriptors()
-        positionTry = context.installHostInterface("CSSPositionTryRule", inheriting: rule) { interface in
+        positionTry = context.makeLazyHostInterface("CSSPositionTryRule", inheriting: rule) { interface in
             interface.getter("name") {
                 .string(try RuleBinding.from($0, kind: .positionTry).rule.selectorText)
             }
@@ -130,7 +132,7 @@ struct RuleInterfaces {
         layerStatement = Self.installLayerStatementRule(in: context, rule: rule)
         property = Self.installPropertyRule(in: context, rule: rule)
         mediaList = Self.installMediaList(in: context)
-        let condition = context.installHostInterface("CSSConditionRule", inheriting: group) { interface in
+        let condition = context.makeLazyHostInterface("CSSConditionRule", inheriting: group) { interface in
             interface.getter("conditionText") { receiver in
                 let binding = try RuleBinding.from(receiver)
                 switch binding.kind {
@@ -139,7 +141,7 @@ struct RuleInterfaces {
                 }
             }
         }
-        supports = context.installHostInterface("CSSSupportsRule", inheriting: condition) { interface in
+        supports = context.makeLazyHostInterface("CSSSupportsRule", inheriting: condition) { interface in
             interface.getter("matches") {
                 let condition = try RuleBinding.from($0, kind: .supports).rule.conditionText
                 return .boolean(StyleSheet.supportsCondition(condition) == true)
@@ -150,8 +152,44 @@ struct RuleInterfaces {
         container = Self.installContainerRule(in: context, condition: condition)
         keyframe = Self.installKeyframeRule(in: bridge, rule: rule)
         keyframes = Self.installKeyframesRule(in: context, rule: rule)
+        self.group = group
+        self.condition = condition
         ruleList = Self.installList("CSSRuleList", in: context)
         styleSheetList = Self.installList("StyleSheetList", in: context)
+    }
+
+    func prototype(named name: String) -> JSObject? {
+        switch name {
+        case "CSSRule": rule
+        case "CSSGroupingRule": group
+        case "CSSStyleRule": style
+        case "CSSNestedDeclarations": declarations
+        case "CSSFontFaceDescriptors": fontFaceDescriptors
+        case "CSSFontFaceRule": fontFace
+        case "CSSFontFeatureValuesMap": fontFeatureValuesMap
+        case "CSSFontFeatureValuesRule": fontFeatureValues
+        case "CSSCounterStyleRule": counterStyle
+        case "CSSPageRule": page
+        case "CSSLayerBlockRule": layerBlock
+        case "CSSScopeRule": scope
+        case "CSSStartingStyleRule": startingStyle
+        case "CSSPositionTryDescriptors": positionTryDescriptors
+        case "CSSPositionTryRule": positionTry
+        case "CSSNamespaceRule": namespace
+        case "CSSLayerStatementRule": layerStatement
+        case "CSSPropertyRule": property
+        case "MediaList": mediaList
+        case "CSSConditionRule": condition
+        case "CSSSupportsRule": supports
+        case "CSSMediaRule": media
+        case "CSSImportRule": importRule
+        case "CSSContainerRule": container
+        case "CSSKeyframeRule": keyframe
+        case "CSSKeyframesRule": keyframes
+        case "CSSRuleList": ruleList
+        case "StyleSheetList": styleSheetList
+        default: nil
+        }
     }
 
     /// CSS Namespaces 3 / CSSOM §6.4.8.
@@ -162,7 +200,7 @@ struct RuleInterfaces {
             }
             return rule
         }
-        return context.installHostInterface("CSSNamespaceRule", inheriting: rule) { interface in
+        return context.makeLazyHostInterface("CSSNamespaceRule", inheriting: rule) { interface in
             interface.getter("namespaceURI") { .string(try value($0).namespaceURI) }
             interface.getter("prefix") { .string(try value($0).prefix) }
         }
@@ -172,7 +210,7 @@ struct RuleInterfaces {
     private static func installLayerStatementRule(in context: JSContext, rule: JSObject) -> JSObject {
         let names = JSHostSlot("nameList")
         let freeze = context.objectFreeze()
-        return context.installHostInterface("CSSLayerStatementRule", inheriting: rule) { interface in
+        return context.makeLazyHostInterface("CSSLayerStatementRule", inheriting: rule) { interface in
             interface.getter("nameList") { [weak context] receiver in
                 let binding = try RuleBinding.from(receiver, kind: .layerStatement)
                 guard let context, case .object(let object) = receiver else { return .undefined }
@@ -217,7 +255,7 @@ struct RuleInterfaces {
         func arrayValue(_ values: [UInt32], in context: JSContext) -> JSValue? {
             try? context.makeArray(values.map { .number(Double($0)) })
         }
-        return context.installHostInterface("CSSFontFeatureValuesMap") { interface in
+        return context.makeLazyHostInterface("CSSFontFeatureValuesMap") { interface in
             interface.getter("size") { receiver in
                 let state = try mapState(receiver)
                 let count = state.binding.rule.fontFeatureValuesRule?.entries(in: state.block).count ?? 0
@@ -328,7 +366,7 @@ struct RuleInterfaces {
                 ($0, JSHostSlot("fontFeatureValues.\($0.propertyName)"))
             }
         )
-        return context.installHostInterface("CSSFontFeatureValuesRule", inheriting: rule) { interface in
+        return context.makeLazyHostInterface("CSSFontFeatureValuesRule", inheriting: rule) { interface in
             interface.accessor(
                 "fontFamily",
                 get: { receiver in
@@ -362,7 +400,7 @@ struct RuleInterfaces {
 
     /// CSS Counter Styles 3 §5.1.
     private static func installCounterStyleRule(in context: JSContext, rule: JSObject) -> JSObject {
-        context.installHostInterface("CSSCounterStyleRule", inheriting: rule) { interface in
+        context.makeLazyHostInterface("CSSCounterStyleRule", inheriting: rule) { interface in
             for descriptor in CSSCounterStyleRuleValue.Descriptor.allCases {
                 interface.accessor(
                     descriptor.rawValue,
@@ -391,7 +429,7 @@ struct RuleInterfaces {
             }
             return value
         }
-        return context.installHostInterface("CSSPropertyRule", inheriting: rule) { interface in
+        return context.makeLazyHostInterface("CSSPropertyRule", inheriting: rule) { interface in
             interface.getter("name") { .string(try definition($0).name) }
             interface.getter("syntax") { .string(try definition($0).syntax) }
             interface.getter("inherits") { .boolean(try definition($0).inherits) }
@@ -402,7 +440,7 @@ struct RuleInterfaces {
     }
 
     private static func installList(_ name: String, in context: JSContext) -> JSObject {
-        context.installHostInterface(name) { interface in
+        context.makeLazyHostInterface(name) { interface in
             interface.getter("length") { .number(Double(try ObjectList.from($0).count())) }
             interface.method("item", length: 1) { [weak context] receiver, arguments in
                 let list = try ObjectList.from(receiver)
@@ -417,7 +455,7 @@ struct RuleInterfaces {
 
     private static func installKeyframeRule(in bridge: ScriptBridge, rule: JSObject) -> JSObject {
         let context = bridge.context
-        return context.installHostInterface("CSSKeyframeRule", inheriting: rule) { interface in
+        return context.makeLazyHostInterface("CSSKeyframeRule", inheriting: rule) { interface in
             bridge.installStyle(on: interface) { receiver in
                 let binding = try KeyframeRuleBinding.from(receiver)
                 return StyleDeclarationBinding(
@@ -443,7 +481,7 @@ struct RuleInterfaces {
     }
 
     private static func installKeyframesRule(in context: JSContext, rule: JSObject) -> JSObject {
-        context.installHostInterface("CSSKeyframesRule", inheriting: rule) { interface in
+        context.makeLazyHostInterface("CSSKeyframesRule", inheriting: rule) { interface in
             interface.accessor(
                 "name",
                 get: { .string(try KeyframesRuleBinding.from($0).name) },
@@ -483,7 +521,7 @@ struct RuleInterfaces {
     }
 
     private static func installMediaList(in context: JSContext) -> JSObject {
-        context.installHostInterface("MediaList") { interface in
+        context.makeLazyHostInterface("MediaList") { interface in
             interface.accessor(
                 "mediaText",
                 get: { try .string(RuleBinding.mediaList($0).rule.mediaText) },
@@ -532,7 +570,7 @@ struct RuleInterfaces {
     private static func installMediaRule(in context: JSContext, condition: JSObject, slot: JSHostSlot)
         -> JSObject
     {
-        context.installHostInterface("CSSMediaRule", inheriting: condition) { interface in
+        context.makeLazyHostInterface("CSSMediaRule", inheriting: condition) { interface in
             installMediaAccessor(on: interface, in: context, kind: .media, slot: slot)
         }
     }
@@ -570,7 +608,7 @@ struct RuleInterfaces {
             else { throw JSError.type("Expected a CSSImportRule") }
             return (binding, rule)
         }
-        return context.installHostInterface("CSSImportRule", inheriting: rule) { interface in
+        return context.makeLazyHostInterface("CSSImportRule", inheriting: rule) { interface in
             installMediaAccessor(on: interface, in: context, kind: .import, slot: slot)
             interface.getter("href") { .string(try binding($0).1.url) }
             interface.getter("layerName") { try binding($0).1.layer.map(JSValue.string) ?? .null }
@@ -580,7 +618,7 @@ struct RuleInterfaces {
     }
 
     private static func installContainerRule(in context: JSContext, condition: JSObject) -> JSObject {
-        context.installHostInterface("CSSContainerRule", inheriting: condition) { interface in
+        context.makeLazyHostInterface("CSSContainerRule", inheriting: condition) { interface in
             interface.getter("containerName") { receiver in
                 guard case .object(let object) = receiver, let binding = object.hostState as? RuleBinding
                 else { throw JSError.type("Expected a CSSContainerRule") }
@@ -1024,7 +1062,7 @@ private final class SheetBinding {
 }
 
 extension ScriptBridge {
-    func installStyleSheets() -> JSObject {
+    func installCSSNamespaceObject() -> JSObject {
         let css = context.installHostNamespace("CSS")
         css["supports"] = .object(
             context.makeHostFunction("supports", length: 1) { [weak self] arguments in
@@ -1131,9 +1169,11 @@ extension ScriptBridge {
             }
         )
         typedOM.installFactories(on: css)
-        installHighlights(on: css)
+        return css
+    }
 
-        let base = context.installHostInterface("StyleSheet") { interface in
+    func installStyleSheetBase(staged: Bool = false) -> JSObject {
+        let configure: (JSHostInterface) -> Void = { interface in
             interface.getter("type") { receiver in
                 _ = try SheetBinding.from(receiver)
                 return .string("text/css")
@@ -1157,10 +1197,30 @@ extension ScriptBridge {
                 }
             )
         }
-        let sheet = context.installHostInterface("CSSStyleSheet", length: 0, inheriting: base) {
-            [weak self] object, arguments in
+        return staged
+            ? context.makeLazyHostInterface("StyleSheet", configure: configure)
+            : context.installHostInterface("StyleSheet", configure: configure)
+    }
+
+    func installStyleSheets(staged: Bool = false) -> JSObject {
+        let base = staged ? styleSheetBasePrototype : installStyleSheetBase(staged: false)
+        let initSheet: (JSObject, [JSValue]) throws -> Void = { [weak self] object, arguments in
             try self?.constructStyleSheet(object, options: arguments.first ?? .undefined)
         }
+        let sheet =
+            staged
+            ? context.makeLazyHostInterface(
+                "CSSStyleSheet",
+                length: 0,
+                inheriting: base,
+                initialize: initSheet
+            )
+            : context.installHostInterface(
+                "CSSStyleSheet",
+                length: 0,
+                inheriting: base,
+                initialize: initSheet
+            )
         sheet.getter("ownerRule") { try SheetBinding.from($0).owner.rule.map(JSValue.object) ?? .null }
         installRuleListMembers(on: sheet, legacyRules: true) { _ = try SheetBinding.from($0) }
         sheet.method("replaceSync", length: 1) { [weak self] receiver, arguments in

@@ -9,19 +9,37 @@ extension ScriptFetches {
         referrerPolicy: ReferrerPolicy? = nil,
         settings: @escaping () -> ScriptRequest.Settings
     ) {
-        guard let events, let streams, let bodyPrototypes else {
+        guard let events, let bodyPrototypes else {
             preconditionFailure("Install the realm's streams and Blob before fetch")
         }
         blobURLs = settings().policy.blobURLs
-        ScriptWebSocket.install(in: context, events: events, fetches: self, settings: settings)
-        ScriptEventSource.install(in: context, events: events, fetches: self, settings: settings)
-        ScriptXMLHttpRequest.install(
-            in: context,
-            events: events,
-            fetches: self,
-            isWindow: isWindow,
-            settings: settings
-        )
+        var webSocketInstalled = false
+        var eventSourceInstalled = false
+        var xhrInstalled = false
+        context.defineLazyGlobals(schema: LazyWebAPIs.fetchExtras.schema) {
+            [weak self, weak context, weak events] index in
+            guard let self, let context, let events else { return }
+            switch LazyWebAPIs.fetchExtras[index] {
+            case "WebSocket":
+                guard !webSocketInstalled else { return }
+                webSocketInstalled = true
+                ScriptWebSocket.install(in: context, events: events, fetches: self, settings: settings)
+            case "EventSource":
+                guard !eventSourceInstalled else { return }
+                eventSourceInstalled = true
+                ScriptEventSource.install(in: context, events: events, fetches: self, settings: settings)
+            default:
+                guard !xhrInstalled else { return }
+                xhrInstalled = true
+                ScriptXMLHttpRequest.install(
+                    in: context,
+                    events: events,
+                    fetches: self,
+                    isWindow: isWindow,
+                    settings: settings
+                )
+            }
+        }
         let headers = ScriptHeaders.install(in: context)
         installResponse(in: context, headers: headers, bodyPrototypes: bodyPrototypes, settings: settings)
         requestSettings = settings
@@ -29,7 +47,10 @@ extension ScriptFetches {
         requestPrototype = ScriptRequest.install(
             in: context,
             events: events,
-            streams: streams,
+            streams: { [weak self] in
+                guard let self else { preconditionFailure("Stream realm closed") }
+                return self.ensureStreams()
+            },
             headers: headers,
             bodyPrototypes: bodyPrototypes,
             settings: settings
@@ -48,7 +69,8 @@ extension ScriptFetches {
     ) -> JSObject {
         context.makeHostFunction("fetch", length: 1) {
             [weak self, weak events, weak context] arguments in
-            guard let self, let context, let events, let streams else { return .undefined }
+            guard let self, let context, let events else { return .undefined }
+            let streams = self.ensureStreams()
             let promise = try context.makePromise()
             do {
                 if let client, !client.isActive { throw JSError.type("The document is no longer active") }

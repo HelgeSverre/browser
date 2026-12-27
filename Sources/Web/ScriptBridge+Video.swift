@@ -121,14 +121,14 @@ final class ScriptVideoFrameCallbacks {
 }
 
 extension ScriptBridge {
-    func installMediaErrorPrototype() -> JSObject {
+    func installMediaErrorPrototype(staged: Bool = false) -> JSObject {
         let constants: [(String, JSValue)] = [
             ("MEDIA_ERR_ABORTED", .number(1)),
             ("MEDIA_ERR_NETWORK", .number(2)),
             ("MEDIA_ERR_DECODE", .number(3)),
             ("MEDIA_ERR_SRC_NOT_SUPPORTED", .number(4)),
         ]
-        let prototype = context.installHostInterface("MediaError") { interface in
+        let configure: (JSHostInterface) -> Void = { interface in
             interface.defineConstants(constants)
             interface.getter("code") { receiver in
                 guard case .object(let object) = receiver,
@@ -143,11 +143,13 @@ extension ScriptBridge {
                 return .string(state.message)
             }
         }
-        return prototype
+        return staged
+            ? context.makeLazyHostInterface("MediaError", configure: configure)
+            : context.installHostInterface("MediaError", configure: configure)
     }
 
-    func installVideoPlaybackQualityPrototype() -> JSObject {
-        context.installHostInterface("VideoPlaybackQuality") { interface in
+    func installVideoPlaybackQualityPrototype(staged: Bool = false) -> JSObject {
+        let configure: (JSHostInterface) -> Void = { interface in
             interface.getter("creationTime") { receiver in
                 guard case .object(let object) = receiver,
                     let state = object.hostState as? ScriptVideoPlaybackQuality
@@ -173,15 +175,15 @@ extension ScriptBridge {
                 return .number(Double(state.corruptedVideoFrames))
             }
         }
+        return staged
+            ? context.makeLazyHostInterface("VideoPlaybackQuality", configure: configure)
+            : context.installHostInterface("VideoPlaybackQuality", configure: configure)
     }
 
     private static let pipWindowSlot = JSHostSlot("pictureInPictureWindow")
 
-    func installPictureInPictureInterfaces() -> (window: JSObject, event: JSObject) {
-        let windowProto = context.installHostInterface(
-            "PictureInPictureWindow",
-            inheriting: events.targetPrototype
-        ) { interface in
+    func installPictureInPictureInterfaces(staged: Bool = false) -> (window: JSObject, event: JSObject) {
+        let configureWindow: (JSHostInterface) -> Void = { interface in
             interface.getter("width") { receiver in
                 guard case .object(let object) = receiver,
                     let state = object.hostState as? ScriptPictureInPictureWindow
@@ -210,12 +212,20 @@ extension ScriptBridge {
                 }
             )
         }
+        let windowProto =
+            staged
+            ? context.makeLazyHostInterface(
+                "PictureInPictureWindow",
+                inheriting: events.targetPrototype,
+                configure: configureWindow
+            )
+            : context.installHostInterface(
+                "PictureInPictureWindow",
+                inheriting: events.targetPrototype,
+                configure: configureWindow
+            )
         let pipWindowSlot = Self.pipWindowSlot
-        let eventInterface = context.installHostInterface(
-            "PictureInPictureEvent",
-            length: 2,
-            inheriting: events.eventPrototype
-        ) { [weak self] object, arguments in
+        let initEvent: (JSObject, [JSValue]) throws -> Void = { [weak self] object, arguments in
             guard let self else { throw JSError.host("Context closed") }
             let options = try events.initializeConstructedEvent(object, arguments: arguments)
             guard case .object = options else {
@@ -229,6 +239,20 @@ extension ScriptBridge {
             }
             pipWindowSlot[object] = .object(winObj)
         }
+        let eventInterface =
+            staged
+            ? context.makeLazyHostInterface(
+                "PictureInPictureEvent",
+                length: 2,
+                inheriting: events.eventPrototype,
+                initialize: initEvent
+            )
+            : context.installHostInterface(
+                "PictureInPictureEvent",
+                length: 2,
+                inheriting: events.eventPrototype,
+                initialize: initEvent
+            )
         eventInterface.getter("pictureInPictureWindow") { receiver in
             guard case .object(let object) = receiver,
                 let value = pipWindowSlot[object]
@@ -289,8 +313,8 @@ extension ScriptBridge {
         }
     }
 
-    func installAudioPrototype(_ prototype: JSHostInterface) {
-        context.installHostFactory("Audio", prototype: prototype.prototype) { [weak self] arguments in
+    func installAudioFactory(for prototype: JSObject) {
+        context.installHostFactory("Audio", prototype: prototype) { [weak self] arguments in
             guard let self else { return .undefined }
             let node = Node(tag: "audio", namespace: .html)
             node.setAttribute("preload", value: "auto")
@@ -302,6 +326,10 @@ extension ScriptBridge {
             }
             return wrapNewNode(node)
         }
+    }
+
+    func installAudioPrototype(_ prototype: JSHostInterface, installFactory: Bool = true) {
+        if installFactory { installAudioFactory(for: prototype.prototype) }
     }
 
     private func videoElement(_ receiver: JSValue) throws -> VideoElement {

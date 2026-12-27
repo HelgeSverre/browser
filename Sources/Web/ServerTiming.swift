@@ -82,14 +82,14 @@ struct ServerTiming: Sendable, Equatable {
 
 /// `PerformanceServerTiming` objects of one realm.
 struct ServerTimingInterface {
-    private let prototype: JSObject
+    let prototype: JSObject
     private let fields = [EventAttribute("name"), EventAttribute("duration"), EventAttribute("description")]
     private let entries = JSHostSlot("serverTiming")
     private let freeze: Result<JSCallback, Error>
 
     init(in context: JSContext) {
         freeze = context.objectFreeze()
-        prototype = context.installHostInterface("PerformanceServerTiming") { [fields] interface in
+        prototype = context.makeLazyHostInterface("PerformanceServerTiming") { [fields] interface in
             for field in fields { field.install(on: interface) }
             interface.method("toJSON", length: 0) { [weak context] receiver, _ in
                 guard case .object(let object) = receiver, fields[0].slot[object] != nil else {

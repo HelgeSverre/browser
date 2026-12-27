@@ -863,7 +863,7 @@ public final class Page {
             self?.location.history.scroll = viewport.scroll
             self?.scrollAnchor = layout.scrollAnchor(in: viewport)
             self?.clientGeometry?.didPresent(layout, viewport: viewport)
-            self?.scripts?.canvases.didPresentFrame()
+            self?.scripts?.loadedCanvases?.didPresentFrame()
             self?.scripts?.performance.didPresent(result) {
                 layout.contentRegions(in: result, scroll: viewport.scroll)
             }
@@ -905,7 +905,9 @@ public final class Page {
     private var canvasProvider: LayoutEngine.CanvasProvider? {
         guard permitsScripting else { return nil }
         return { [weak self] node in
-            guard let canvases = self?.scripts?.canvases else { return (CanvasDimensions(node).size, nil) }
+            guard let canvases = self?.scripts?.loadedCanvases else {
+                return (CanvasDimensions(node).size, nil)
+            }
             return (canvases.dimensions(of: node).size, canvases.image(for: node))
         }
     }
@@ -2586,7 +2588,7 @@ public final class Page {
             scripts.navigatorChanges.observe { wake.yield() }
             scripts.mediaSources.observe(wake)
             scripts.workers?.observe(wake)
-            scripts.canvases.observe { wake.yield() }
+            scripts.loadedCanvases?.observe { wake.yield() }
             let hasAudio = audio.observeTasks(wake)
             let hasVideo = scripts.video.observeTasks(wake)
             let hasTracks = scripts.textTracks.observeTasks(wake)

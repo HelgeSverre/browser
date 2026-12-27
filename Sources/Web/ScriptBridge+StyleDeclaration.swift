@@ -119,8 +119,9 @@ extension ScriptBridge {
         return names
     }()
 
-    func installStyleDeclarationPrototype() -> JSObject {
-        context.installHostInterface("CSSStyleDeclaration") { interface in
+    func installStyleDeclarationPrototype(staged: Bool = false) -> JSObject {
+        let context = self.context
+        let configure: (JSHostInterface) -> Void = { interface in
             interface.getter("length") {
                 .number(Double(try StyleDeclarationState.from($0).names.count))
             }
@@ -197,6 +198,10 @@ extension ScriptBridge {
                 }
             )
         }
+        if staged {
+            return context.makeLazyHostInterface("CSSStyleDeclaration", configure: configure)
+        }
+        return context.installHostInterface("CSSStyleDeclaration", configure: configure)
     }
 
     private static let fontFaceDescriptors: [(idl: JSString, css: String)] = [
@@ -220,7 +225,7 @@ extension ScriptBridge {
             else { throw JSError.type("Expected a CSSFontFaceDescriptors") }
             return binding
         }
-        return context.installHostInterface(
+        return context.makeLazyHostInterface(
             "CSSFontFaceDescriptors",
             inheriting: styleDeclarationPrototype
         ) { interface in
@@ -258,7 +263,7 @@ extension ScriptBridge {
             else { throw JSError.type("Expected a CSSPositionTryDescriptors") }
             return binding
         }
-        return context.installHostInterface(
+        return context.makeLazyHostInterface(
             "CSSPositionTryDescriptors",
             inheriting: styleDeclarationPrototype
         ) { interface in

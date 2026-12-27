@@ -255,6 +255,7 @@ final class ScriptFetches {
     private(set) weak var events: EventInterfaces?
     private(set) var streams: ScriptStreams.Readable?
     private(set) var bodyPrototypes: ScriptBlob.Prototypes?
+    private weak var streamsContext: JSContext?
     private var aborts: [Int: FetchAbort] = [:]
     private var nextID = 0
     private(set) var readers: [Int: Reader] = [:]
@@ -280,11 +281,30 @@ final class ScriptFetches {
         if hasPending { inbox.observe(wake) }
     }
 
+    func ensureStreams() -> ScriptStreams.Readable {
+        if let streams { return streams }
+        guard let streamsContext else {
+            preconditionFailure("Stream realm is not initialized")
+        }
+        let readable = ScriptStreams.install(in: streamsContext)
+        streams = readable
+        return readable
+    }
+
     func installStreams(in context: JSContext, events: EventInterfaces) {
         self.events = events
-        let readable = ScriptStreams.install(in: context)
-        streams = readable
-        bodyPrototypes = ScriptBlob.install(in: context, streams: readable)
+        streamsContext = context
+        ScriptStreams.registerLazyInstaller(in: context) { [weak self] in
+            guard let self else { preconditionFailure("Stream realm closed") }
+            return self.ensureStreams()
+        }
+        context.defineLazyGlobals(schema: LazyWebAPIs.streams) { [weak self] _ in
+            _ = self?.ensureStreams()
+        }
+        bodyPrototypes = ScriptBlob.install(in: context) { [weak self] in
+            guard let self else { preconditionFailure("Stream realm closed") }
+            return self.ensureStreams()
+        }
     }
 
     func installResponse(
@@ -293,10 +313,12 @@ final class ScriptFetches {
         bodyPrototypes: ScriptBlob.Prototypes,
         settings: @escaping () -> ScriptRequest.Settings
     ) {
-        guard let streams else { preconditionFailure("Install streams before Response") }
         response = ScriptResponse(
             in: context,
-            streams: streams,
+            streams: { [weak self] in
+                guard let self else { preconditionFailure("Stream realm closed") }
+                return self.ensureStreams()
+            },
             headers: headers,
             bodyPrototypes: bodyPrototypes,
             settings: settings
@@ -326,14 +348,14 @@ final class ScriptFetches {
     }
 
     func convertRequest(_ input: JSValue, in context: JSContext) throws -> ScriptRequest {
-        guard let events, let streams, let requestSettings else {
+        guard let events, let requestSettings else {
             throw JSError.host("Fetch realm is not initialized")
         }
         return try ScriptRequest(
             [input],
             in: context,
             events: events,
-            streams: streams,
+            streams: ensureStreams(),
             settings: requestSettings
         )
     }

@@ -64,36 +64,36 @@ final class EventInterfaces {
     }
 
     private(set) lazy var eventPrototype = installEvent("Event")
-    private lazy var uiPrototype = installEvent("UIEvent")
-    private lazy var focusPrototype = installEvent("FocusEvent")
-    private lazy var compositionPrototype = installEvent("CompositionEvent")
-    private lazy var keyboardPrototype = installEvent("KeyboardEvent")
-    private lazy var inputPrototype = installEvent("InputEvent")
-    private lazy var clipboardPrototype = installEvent("ClipboardEvent")
-    private lazy var formDataPrototype = installEvent("FormDataEvent")
-    private lazy var submitPrototype = installEvent("SubmitEvent")
-    private lazy var transferPrototype = ScriptDataTransfer.install(in: context)
-    private lazy var mousePrototype = installEvent("MouseEvent")
-    private lazy var dragPrototype = installEvent("DragEvent")
-    private lazy var pointerPrototype = installEvent("PointerEvent")
-    private lazy var wheelPrototype = installEvent("WheelEvent")
+    private lazy var uiPrototype = installEvent("UIEvent", staged: true)
+    private lazy var focusPrototype = installEvent("FocusEvent", staged: true)
+    private lazy var compositionPrototype = installEvent("CompositionEvent", staged: true)
+    private lazy var keyboardPrototype = installEvent("KeyboardEvent", staged: true)
+    private lazy var inputPrototype = installEvent("InputEvent", staged: true)
+    private lazy var clipboardPrototype = installEvent("ClipboardEvent", staged: true)
+    private lazy var formDataPrototype = installEvent("FormDataEvent", staged: true)
+    private lazy var submitPrototype = installEvent("SubmitEvent", staged: true)
+    private lazy var transferPrototype = ScriptDataTransfer.install(in: context, staged: true)
+    private lazy var mousePrototype = installEvent("MouseEvent", staged: true)
+    private lazy var dragPrototype = installEvent("DragEvent", staged: true)
+    private lazy var pointerPrototype = installEvent("PointerEvent", staged: true)
+    private lazy var wheelPrototype = installEvent("WheelEvent", staged: true)
     private lazy var messagePrototype = installEvent("MessageEvent")
     private lazy var closePrototype = installEvent("CloseEvent")
     private lazy var errorPrototype = installEvent("ErrorEvent")
     private lazy var promiseRejectionPrototype = installEvent("PromiseRejectionEvent")
-    private lazy var hashChangePrototype = installEvent("HashChangeEvent")
-    private lazy var storagePrototype = installEvent("StorageEvent")
+    private lazy var hashChangePrototype = installEvent("HashChangeEvent", staged: true)
+    private lazy var storagePrototype = installEvent("StorageEvent", staged: true)
     private lazy var customPrototype = installEvent("CustomEvent")
     private lazy var progressPrototype = installEvent("ProgressEvent")
-    private lazy var animationPrototype = installEvent("AnimationEvent")
-    private lazy var transitionPrototype = installEvent("TransitionEvent")
-    private lazy var animationPlaybackPrototype = installEvent("AnimationPlaybackEvent")
-    private lazy var mediaQueryListPrototype = installEvent("MediaQueryListEvent")
-    private lazy var togglePrototype = installEvent("ToggleEvent")
-    private lazy var commandPrototype = installEvent("CommandEvent")
-    private lazy var webGLContextPrototype = installEvent("WebGLContextEvent")
-    private(set) lazy var pageTransitionPrototype = installPageTransitionEvent()
-    private(set) lazy var beforeUnloadPrototype = installBeforeUnloadEvent()
+    private lazy var animationPrototype = installEvent("AnimationEvent", staged: true)
+    private lazy var transitionPrototype = installEvent("TransitionEvent", staged: true)
+    private lazy var animationPlaybackPrototype = installEvent("AnimationPlaybackEvent", staged: true)
+    private lazy var mediaQueryListPrototype = installEvent("MediaQueryListEvent", staged: true)
+    private lazy var togglePrototype = installEvent("ToggleEvent", staged: true)
+    private lazy var commandPrototype = installEvent("CommandEvent", staged: true)
+    private lazy var webGLContextPrototype = installEvent("WebGLContextEvent", staged: true)
+    private(set) lazy var pageTransitionPrototype = installPageTransitionEvent(staged: true)
+    private(set) lazy var beforeUnloadPrototype = installBeforeUnloadEvent(staged: true)
     private(set) lazy var violationPrototype = installSecurityPolicyViolationEvent()
     private(set) lazy var targetPrototype = installTarget()
     private(set) lazy var signalPrototype = ScriptAbortSignal.install(in: context, events: self)
@@ -158,29 +158,45 @@ final class EventInterfaces {
                 getter: { [weak self] in self?.currentEvent ?? .undefined },
                 setter: { [weak context] value in context?.setGlobal("event", value: value) }
             )
-            _ = formDataPrototype
-            _ = submitPrototype
-            _ = hashChangePrototype
-            _ = storagePrototype
-            _ = transferPrototype
-            _ = clipboardPrototype
-            _ = focusPrototype
-            _ = compositionPrototype
-            _ = keyboardPrototype
-            _ = inputPrototype
-            _ = mousePrototype
-            _ = dragPrototype
-            _ = pointerPrototype
-            _ = wheelPrototype
-            _ = animationPrototype
-            _ = transitionPrototype
-            _ = animationPlaybackPrototype
-            _ = mediaQueryListPrototype
-            _ = togglePrototype
-            _ = commandPrototype
-            _ = webGLContextPrototype
-            _ = pageTransitionPrototype
-            _ = beforeUnloadPrototype
+            context.defineLazyGlobals(schema: LazyWebAPIs.windowEvents.schema) { [weak self] index in
+                guard let self else { return }
+                let name = LazyWebAPIs.windowEvents[index]
+                let prototype: JSObject?
+                switch name {
+                case "FormDataEvent": prototype = self.formDataPrototype
+                case "SubmitEvent": prototype = self.submitPrototype
+                case "HashChangeEvent": prototype = self.hashChangePrototype
+                case "StorageEvent": prototype = self.storagePrototype
+                case "DataTransferItem":
+                    _ = self.transferPrototype
+                    prototype = ScriptDataTransferItem.installedPrototype(in: self.context)
+                case "DataTransferItemList":
+                    _ = self.transferPrototype
+                    prototype = ScriptDataTransferItemList.installedPrototype(in: self.context)
+                case "DataTransfer": prototype = self.transferPrototype
+                case "ClipboardEvent": prototype = self.clipboardPrototype
+                case "UIEvent": prototype = self.uiPrototype
+                case "FocusEvent": prototype = self.focusPrototype
+                case "CompositionEvent": prototype = self.compositionPrototype
+                case "KeyboardEvent": prototype = self.keyboardPrototype
+                case "InputEvent": prototype = self.inputPrototype
+                case "MouseEvent": prototype = self.mousePrototype
+                case "DragEvent": prototype = self.dragPrototype
+                case "PointerEvent": prototype = self.pointerPrototype
+                case "WheelEvent": prototype = self.wheelPrototype
+                case "AnimationEvent": prototype = self.animationPrototype
+                case "TransitionEvent": prototype = self.transitionPrototype
+                case "AnimationPlaybackEvent": prototype = self.animationPlaybackPrototype
+                case "MediaQueryListEvent": prototype = self.mediaQueryListPrototype
+                case "ToggleEvent": prototype = self.togglePrototype
+                case "CommandEvent": prototype = self.commandPrototype
+                case "WebGLContextEvent": prototype = self.webGLContextPrototype
+                case "PageTransitionEvent": prototype = self.pageTransitionPrototype
+                case "BeforeUnloadEvent": prototype = self.beforeUnloadPrototype
+                default: prototype = nil
+                }
+                if let prototype { self.context.exposeLazyGlobal(name, for: prototype) }
+            }
         }
     }
 
@@ -648,7 +664,7 @@ final class EventInterfaces {
         return .object(object)
     }
 
-    private func installEvent(_ name: String) -> JSObject {
+    private func installEvent(_ name: String, staged: Bool = false) -> JSObject {
         let custom = name == "CustomEvent"
         let message = name == "MessageEvent"
         let storage = name == "StorageEvent"
@@ -659,11 +675,8 @@ final class EventInterfaces {
         let parent =
             name == "Event"
             ? nil : inheritsMouse ? mousePrototype : inheritsUI ? uiPrototype : eventPrototype
-        let interface = context.installHostInterface(
-            name,
-            length: name == "FormDataEvent" || name == "PromiseRejectionEvent" ? 2 : 1,
-            inheriting: parent
-        ) {
+        let length = name == "FormDataEvent" || name == "PromiseRejectionEvent" ? 2 : 1
+        let initialize: (JSObject, [JSValue]) throws -> Void = {
             [weak self] object, arguments in
             guard let self, let first = arguments.first else { throw JSError.type("Missing event type") }
             let type = try context.string(first)
@@ -820,6 +833,20 @@ final class EventInterfaces {
             }
             bind(object, to: event)
         }
+        let interface =
+            staged
+            ? context.makeLazyHostInterface(
+                name,
+                length: length,
+                inheriting: parent,
+                initialize: initialize
+            )
+            : context.installHostInterface(
+                name,
+                length: length,
+                inheriting: parent,
+                initialize: initialize
+            )
         if ui {
             switch name {
             case "FocusEvent":

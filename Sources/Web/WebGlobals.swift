@@ -3,13 +3,19 @@ import JavaScript
 import Security
 import WebAssemblyBindings
 
+/// Retains a realm's WebAssembly host while deferring its initialization until
+/// script first accesses `globalThis.WebAssembly`.
+final class LazyWebAssembly {
+    var host: WebAssemblyHost?
+}
+
 /// HTML's WindowOrWorkerGlobalScope operations shared by both kinds of realm.
 enum WebGlobals {
     struct SharedSubsystems {
         let domException: JSHostExceptionType?
-        let matrixPrototype: JSObject
+        let matrixPrototype: () -> JSObject
         let textEncoding: TextEncodingInstaller
-        let webAssembly: WebAssemblyHost
+        let webAssembly: LazyWebAssembly
         let performance: PerformanceTimeline
         let navigator: Navigator.Installed
         let trustedTypes: ScriptTrustedTypes
@@ -38,12 +44,23 @@ enum WebGlobals {
         let domException = DOMException.install(in: context)
         let point = DOMPoint.install(in: context, isWindow: isWindow)
         DOMQuad.install(in: context, pointPrototype: point, rectanglePrototype: rectanglePrototype)
-        let matrixPrototype = DOMMatrix.install(in: context, isWindow: isWindow, pointPrototype: point)
-        let textEncoding = TextEncodingInstaller(context: context)
-        let webAssembly = WebAssemblyHost(
-            context: context,
-            consumeResponse: ScriptResponse.consumeWebAssembly
+        let ensureMatrix = DOMMatrix.installLazy(
+            in: context,
+            isWindow: isWindow,
+            pointPrototype: point
         )
+        let matrixPrototype: () -> JSObject = { ensureMatrix().mutable }
+        let textEncoding = TextEncodingInstaller(context: context)
+        let webAssembly = LazyWebAssembly()
+        context.defineLazyGlobals(schema: LazyWebAPIs.webAssembly) { [weak context, weak webAssembly] _ in
+            guard let context, let webAssembly else { return }
+            if webAssembly.host == nil {
+                webAssembly.host = WebAssemblyHost(
+                    context: context,
+                    consumeResponse: ScriptResponse.consumeWebAssembly
+                )
+            }
+        }
         let performance = PerformanceTimeline(
             context: context,
             events: events,
@@ -81,7 +98,14 @@ enum WebGlobals {
                 ScriptCacheStorage.install(in: context, events: events, fetches: fetches)
             }
         }
-        TextEncodingStreams.install(in: context)
+        var textEncodingStreamsInstalled = false
+        context.defineLazyGlobals(schema: LazyWebAPIs.textEncodingStreams) {
+            [weak context, weak fetches] _ in
+            guard !textEncodingStreamsInstalled, let context else { return }
+            textEncodingStreamsInstalled = true
+            _ = fetches?.ensureStreams()
+            TextEncodingStreams.install(in: context)
+        }
         ScriptAbortSignal.installTimeout(in: context, events: events, timers: timers)
         var schedulerInstalled = false
         context.defineLazyGlobals(schema: LazyWebAPIs.scheduler) {

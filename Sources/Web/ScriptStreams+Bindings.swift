@@ -50,7 +50,19 @@ extension JSHostInterface {
 
 enum ScriptStreams {
     private static let writableRegistrySlot = JSHostSlot("writableStreamBindings")
+    private static let lazyInstallerSlot = JSHostSlot("lazyStreamInstaller")
     private static let pendingWritableSubclassSlot = JSHostSlot("pendingWritableStreamSubclasses")
+
+    private final class LazyInstaller {
+        let install: () -> Readable
+        init(_ install: @escaping () -> Readable) { self.install = install }
+    }
+
+    static func registerLazyInstaller(in context: JSContext, _ install: @escaping () -> Readable) {
+        guard let holder = try? context.makeObject() else { return }
+        holder.hostState = LazyInstaller(install)
+        lazyInstallerSlot[context.globalObject] = .object(holder)
+    }
 
     private final class PendingWritableSubclasses: JSReferenceHolder {
         var prototypes: [JSObject] = []
@@ -92,10 +104,23 @@ enum ScriptStreams {
     }
 
     static func writable(in context: JSContext) -> Writable? {
-        guard case .object(let holder) = writableRegistrySlot[context.globalObject],
+        if case .object(let holder) = writableRegistrySlot[context.globalObject],
             let registry = holder.hostState as? WritableRegistry
-        else { return nil }
-        return registry.writable
+        {
+            return registry.writable
+        }
+        if case .object(let installerHolder) = lazyInstallerSlot[context.globalObject],
+            let installer = installerHolder.hostState as? LazyInstaller
+        {
+            lazyInstallerSlot[context.globalObject] = nil
+            _ = installer.install()
+            if case .object(let holder) = writableRegistrySlot[context.globalObject],
+                let registry = holder.hostState as? WritableRegistry
+            {
+                return registry.writable
+            }
+        }
+        return nil
     }
 
     /// Links `subclassPrototype` (and its constructor) to `WritableStream` immediately if

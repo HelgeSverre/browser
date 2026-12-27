@@ -6,7 +6,11 @@ final class NodeInterfaces {
     let attributes: AttributeInterfaces
     let implementation: JSObject
     private let documentType: JSObject
-    private let htmlElements: [WebInterface: JSObject]
+    private var htmlElements: [WebInterface: JSObject]
+    private let htmlParents: [WebInterface: WebInterface]
+    private let validityPrototype: JSObject
+    private let permissions: PermissionsPolicyInterface
+    private unowned let bridge: ScriptBridge
     let documentFragment: JSObject
     private let shadowRoot: JSObject
     private let document: JSObject
@@ -15,13 +19,19 @@ final class NodeInterfaces {
     private let htmlDocument: JSObject
     private let element: JSObject
     let html: JSObject
-    let unknownHTML: JSObject
+    private(set) lazy var unknownHTML: JSObject = ensureHTML(.webHTMLUnknownElement)
     private let svg: SVGInterfaces
     private let mathML: JSObject
     private let text: JSObject
     private let cdata: JSObject
     private let instruction: JSObject
     private let comment: JSObject
+
+    private enum HTMLLazyEntry {
+        case interface(WebInterface)
+        case factory(String, WebInterface)
+        case canvas(String, isWebGL: Bool)
+    }
 
     /// Resolve shared interfaces and their ancestors once. Each realm installs its own objects in this order.
     private static let htmlHierarchy: [(WebInterface, WebInterface)] = {
@@ -39,7 +49,47 @@ final class NodeInterfaces {
         return ordered
     }()
 
+    private static let webGLNameSet = Set(LazyWebAPIs.webGLNames)
+
+    private static let htmlLazyEntries: [HTMLLazyEntry] = {
+        var entries: [HTMLLazyEntry] = []
+        entries.reserveCapacity(htmlHierarchy.count + 3 + LazyWebAPIs.canvasWindowNames.count)
+        for (kind, _) in htmlHierarchy {
+            if kind == .webHTMLCanvasElement {
+                for name in LazyWebAPIs.canvasWindowNames {
+                    entries.append(.canvas(name, isWebGL: webGLNameSet.contains(name)))
+                }
+            }
+            entries.append(.interface(kind))
+            switch kind {
+            case .webHTMLImageElement: entries.append(.factory("Image", kind))
+            case .webHTMLAudioElement: entries.append(.factory("Audio", kind))
+            case .webHTMLOptionElement: entries.append(.factory("Option", kind))
+            default: break
+            }
+        }
+        return entries
+    }()
+
+    private static let htmlLazySchema = JSLazyPropertySchema(
+        htmlLazyEntries.map { entry in
+            switch entry {
+            case .interface(let kind): JSString(kind.rawValue)
+            case .factory(let name, _): JSString(name)
+            case .canvas(let name, _): JSString(name)
+            }
+        }
+    )
+
+    private static let svgValueNames = Set(LazyWebAPIs.svgValues)
+
+    private static let svgLazyNames: [String] =
+        LazyWebAPIs.svgValues + SVGElementInterface.all.map(\.name)
+
+    private static let svgLazySchema = JSLazyPropertySchema(svgLazyNames.map { JSString($0) })
+
     init(_ bridge: ScriptBridge) {
+        self.bridge = bridge
         let context = bridge.context
         let target = bridge.events.targetPrototype
         let node = context.installHostInterface(
@@ -85,6 +135,7 @@ final class NodeInterfaces {
         // Collection constructors are visible before the first collection is read.
         _ = bridge.collectionInterfaces
         let permissions = PermissionsPolicyInterface(bridge)
+        self.permissions = permissions
         let documentInterface = context.installHostInterface("Document", length: 0, inheriting: node) {
             [weak bridge] object, _ in
             guard let bridge else { return }
@@ -153,6 +204,7 @@ final class NodeInterfaces {
             }
         )
         let validityPrototype = bridge.installValidityState()
+        self.validityPrototype = validityPrototype
         let internals = bridge.installElementInternals(validityPrototype: validityPrototype)
         html = context.installHostInterface(
             "HTMLElement",
@@ -173,28 +225,66 @@ final class NodeInterfaces {
                 bridge.installPopover(on: $0)
             }
         )
-        svg = SVGInterfaces(bridge, inheriting: element)
+        htmlParents = Dictionary(uniqueKeysWithValues: Self.htmlHierarchy)
+        htmlElements = [:]
+        let svgInterfaces = SVGInterfaces(bridge, inheriting: element)
+        svg = svgInterfaces
+        context.defineLazyGlobals(schema: Self.svgLazySchema) { [weak svgInterfaces, weak context] index in
+            guard let svgInterfaces, let context else { return }
+            let name = Self.svgLazyNames[index]
+            if Self.svgValueNames.contains(name) {
+                if let prototype = svgInterfaces.valuePrototype(named: name) {
+                    context.exposeLazyGlobal(name, for: prototype)
+                }
+            } else {
+                let prototype = svgInterfaces.prototype(named: name)
+                context.exposeLazyGlobal(name, for: prototype)
+            }
+        }
         mathML = context.installHostInterface("MathMLElement", inheriting: element) {
             bridge.installGlobalEventHandlers(on: $0, namespace: .mathML)
             bridge.installElementPresentation(on: $0, namespace: .mathML)
             bridge.installDataset(on: $0, namespace: .mathML)
             bridge.installNonce(on: $0, namespace: .mathML)
         }
-        var elements = [WebInterface.webHTMLElement: html]
-        elements.reserveCapacity(Self.htmlHierarchy.count + 1)
-        func installedPrototype(_ kind: WebInterface) -> JSObject {
-            guard let prototype = elements[kind] else {
-                preconditionFailure("Missing HTML prototype for \(kind.rawValue)")
+        htmlElements[.webHTMLElement] = html
+        context.defineLazyGlobals(schema: Self.htmlLazySchema) { [weak self] index in
+            guard let self else { return }
+            switch Self.htmlLazyEntries[index] {
+            case .interface(let kind):
+                let prototype = self.ensureHTML(kind)
+                self.context.exposeLazyGlobal(kind.rawValue, for: prototype)
+            case .factory(let name, let kind):
+                let prototype = self.ensureHTML(kind)
+                switch name {
+                case "Image": self.bridge.installImageFactory(for: prototype)
+                case "Audio": self.bridge.installAudioFactory(for: prototype)
+                case "Option": self.bridge.installOptionFactory(prototype)
+                default: break
+                }
+            case .canvas(_, let isWebGL):
+                let realm = self.bridge.canvases.realm
+                if isWebGL { _ = realm.webgl }
             }
-            return prototype
         }
-        for (kind, parent) in Self.htmlHierarchy {
-            let inherited = installedPrototype(parent)
-            if kind == .webHTMLCanvasElement {
-                elements[kind] = bridge.canvases.installElement(inheriting: inherited)
-                continue
-            }
-            elements[kind] = context.installHostInterface(kind.rawValue, inheriting: inherited) { interface in
+    }
+
+    private var context: JSContext { bridge.context }
+
+    private func ensureHTML(_ kind: WebInterface) -> JSObject {
+        if let existing = htmlElements[kind] { return existing }
+        guard let parent = htmlParents[kind] else {
+            preconditionFailure("Missing HTML interface parent for \(kind.rawValue)")
+        }
+        let inherited = ensureHTML(parent)
+        let created: JSObject
+        if kind == .webHTMLCanvasElement {
+            created = bridge.canvases.installElement(inheriting: inherited, staged: true)
+        } else {
+            let bridge = self.bridge
+            let validityPrototype = self.validityPrototype
+            let permissions = self.permissions
+            created = context.makeLazyHostInterface(kind.rawValue, inheriting: inherited) { interface in
                 bridge.installReflectedAttributes(on: interface, kind: kind)
                 switch kind {
                 case .webHTMLButtonElement, .webHTMLFieldSetElement, .webHTMLFormElement,
@@ -229,9 +319,9 @@ final class NodeInterfaces {
                 case .webHTMLTableSectionElement: bridge.installTableSectionPrototype(interface)
                 case .webHTMLTableRowElement: bridge.installTableRowPrototype(interface)
                 case .webHTMLTableCellElement: bridge.installTableCellPrototype(interface)
-                case .webHTMLImageElement: bridge.installImagePrototype(interface)
+                case .webHTMLImageElement: bridge.installImagePrototype(interface, installFactory: false)
                 case .webHTMLMediaElement: bridge.installMediaPrototype(interface)
-                case .webHTMLAudioElement: bridge.installAudioPrototype(interface)
+                case .webHTMLAudioElement: bridge.installAudioPrototype(interface, installFactory: false)
                 case .webHTMLTrackElement: bridge.textTracks.installTrackElement(on: interface, in: bridge)
                 case .webHTMLVideoElement: bridge.installVideoPrototype(interface)
                 case .webHTMLButtonElement:
@@ -252,7 +342,7 @@ final class NodeInterfaces {
                     bridge.installOwnedStyleSheet(on: interface)
                 case .webHTMLStyleElement: bridge.installStyleElement(on: interface)
                 case .webHTMLSelectElement, .webHTMLOptionElement, .webHTMLOptGroupElement:
-                    bridge.installSelectionMembers(on: interface, kind: kind)
+                    bridge.installSelectionMembers(on: interface, kind: kind, installFactory: false)
                 case .webHTMLScriptElement: bridge.installScriptPrototype(interface)
                 case .webHTMLSlotElement: bridge.installSlotPrototype(interface)
                 case .webHTMLTemplateElement: bridge.installTemplatePrototype(interface)
@@ -260,8 +350,8 @@ final class NodeInterfaces {
                 }
             }
         }
-        unknownHTML = installedPrototype(.webHTMLUnknownElement)
-        htmlElements = elements
+        htmlElements[kind] = created
+        return created
     }
 
     private static func installNodeTypes(on prototype: JSObject) {
@@ -297,7 +387,7 @@ final class NodeInterfaces {
         default:
             switch node.namespace {
             case .html:
-                htmlInterface.flatMap { htmlElements[$0] }
+                htmlInterface.map { ensureHTML($0) }
                     ?? (Node.isValidCustomElementName(node.tag) ? html : unknownHTML)
             case .svg: svg.prototype(for: node)
             case .mathML: mathML

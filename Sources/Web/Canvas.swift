@@ -545,7 +545,8 @@ private final class OffscreenCanvasContext: CanvasContext {
 final class CanvasRealm {
     unowned let context: JSContext
     unowned let events: EventInterfaces
-    let matrixPrototype: JSObject
+    private let matrixPrototypeProvider: () -> JSObject
+    var matrixPrototype: JSObject { matrixPrototypeProvider() }
     let blobPrototype: JSObject
     private var patternPrototype: JSObject!
     private var gradientPrototype: JSObject!
@@ -567,19 +568,21 @@ final class CanvasRealm {
     init(
         in context: JSContext,
         events: EventInterfaces,
-        matrixPrototype: JSObject,
+        matrixPrototype: @escaping () -> JSObject,
         blobPrototype: JSObject,
         isWindow: Bool
     ) {
         self.context = context
         self.events = events
-        self.matrixPrototype = matrixPrototype
+        self.matrixPrototypeProvider = matrixPrototype
         self.blobPrototype = blobPrototype
         CanvasPath2D.install(in: context)
         imagePrototype = ImageData.install(in: context)
-        context.defineLazyGlobals(schema: LazyWebAPIs.webGL) { [weak self] _ in
-            guard let self else { return }
-            _ = self.webgl
+        if !isWindow {
+            context.defineLazyGlobals(schema: LazyWebAPIs.webGL) { [weak self] _ in
+                guard let self else { return }
+                _ = self.webgl
+            }
         }
         let textMetricsPrototype = context.installHostInterface("TextMetrics") { metrics in
             let properties: [(String, (CanvasTextMetrics) -> Double)] = [

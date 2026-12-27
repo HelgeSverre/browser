@@ -62,7 +62,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         private var promiseRejections: ScriptPromiseRejectionTracker?
         private var workers: WorkerHost?
         private var textEncoding: TextEncodingInstaller?
-        private var webAssembly: WebAssemblyHost?
+        private var webAssembly: LazyWebAssembly?
         private var canvases: CanvasRealm?
         private let clock = PerformanceClock()
         private let hasDocumentOwner: @Sendable () -> Bool

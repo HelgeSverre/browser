@@ -9,8 +9,8 @@ final class ScriptTimeRanges {
         self.ranges = ranges
     }
 
-    static func install(in context: JSContext) -> JSObject {
-        context.installHostInterface("TimeRanges") { interface in
+    static func install(in context: JSContext, staged: Bool = false) -> JSObject {
+        let configure: (JSHostInterface) -> Void = { interface in
             interface.getter("length") { .number(Double(try require($0).ranges.count)) }
             for (name, endpoint) in [
                 ("start", \ClosedRange<Double>.lowerBound), ("end", \ClosedRange<Double>.upperBound),
@@ -31,6 +31,9 @@ final class ScriptTimeRanges {
                 }
             }
         }
+        return staged
+            ? context.makeLazyHostInterface("TimeRanges", configure: configure)
+            : context.installHostInterface("TimeRanges", configure: configure)
     }
 
     private static func require(_ receiver: JSValue) throws -> ScriptTimeRanges {

@@ -391,15 +391,24 @@ final class PerformanceTimeline {
     private var resourceTimingSecondaryBuffer: [Record] = []
     private var resourceTimingBufferFullEventPending = false
     private let performanceTarget = DOMEventTarget()
-    private weak var performanceObject: JSObject?
+    private var performanceObject: JSObject?
     private var legacyTimingObject: JSObject?
     private var legacyNavigationObject: JSObject?
-    private let entryPrototype: JSObject
-    private let measurePrototype: JSObject
+    private var interfacesInstalled = false
+    private var entryPrototype: JSObject!
+    private var measurePrototype: JSObject!
+    private var performanceConstructorPrototype: JSObject?
+    private var observerPrototype: JSObject?
+    private var legacyTimingPrototype: JSObject?
+    private var legacyNavigationPrototype: JSObject?
+    private var eventCountsPrototype: JSObject?
     private var resourcePrototype: JSObject?
     private var navigationPrototype: JSObject?
     private var paintPrototype: JSObject?
     private var visibilityPrototype: JSObject?
+    private var pendingNavigation: NavigationTiming?
+    private var pendingNavigationQueued = false
+    private var pendingEntries: [Entry] = []
     private var awaitsFirstPaint = true
     private var awaitsContentfulPaint = true
     private var eventPrototype: JSObject?
@@ -447,7 +456,48 @@ final class PerformanceTimeline {
         self.events = events
         self.clock = clock
         self.isWindow = isWindow
-        entryPrototype = context.installHostInterface("PerformanceEntry") { [detail] interface in
+        let group = isWindow ? LazyWebAPIs.performanceWindow : LazyWebAPIs.performanceWorker
+        context.defineLazyGlobals(schema: group.schema) { [weak self, weak context] index in
+            guard let self, let context else { return }
+            self.ensureInterfaces()
+            let name = group[index]
+            if name == "performance" {
+                guard let performance = self.performanceObject else { return }
+                context.globalObject.defineThrowingAccessor(
+                    "performance",
+                    getter: { .object(performance) },
+                    setter: { [weak context] in context?.setGlobal("performance", value: $0) }
+                )
+                return
+            }
+            let prototype: JSObject? =
+                switch name {
+                case "PerformanceEntry": self.entryPrototype
+                case "PerformanceMeasure": self.measurePrototype
+                case "PerformanceMark": self.markPrototype
+                case "PerformanceServerTiming": self.serverTimings.prototype
+                case "PerformanceResourceTiming": self.resourcePrototype
+                case "PerformanceNavigationTiming": self.navigationPrototype
+                case "PerformancePaintTiming": self.paintPrototype
+                case "VisibilityStateEntry": self.visibilityPrototype
+                case "PerformanceEventTiming": self.eventPrototype
+                case "LargestContentfulPaint": self.largestPaintPrototype
+                case "Performance": self.performanceConstructorPrototype
+                case "PerformanceTiming": self.legacyTimingPrototype
+                case "PerformanceNavigation": self.legacyNavigationPrototype
+                case "EventCounts": self.eventCountsPrototype
+                case "PerformanceObserver": self.observerPrototype
+                case "PerformanceObserverEntryList": self.entryListPrototype
+                default: nil
+                }
+            if let prototype { context.exposeLazyGlobal(name, for: prototype) }
+        }
+    }
+
+    private func ensureInterfaces() {
+        guard !interfacesInstalled else { return }
+        interfacesInstalled = true
+        entryPrototype = context.makeLazyHostInterface("PerformanceEntry") { [detail] interface in
             interface.getter("name") { .string(try Entry.read($0).name) }
             interface.getter("entryType") { .string(try Entry.read($0).kind.rawValue) }
             interface.getter("startTime") { .number(try Entry.read($0).start) }
@@ -460,8 +510,10 @@ final class PerformanceTimeline {
                 return .object(result)
             }
         }
-        measurePrototype = context.installHostInterface("PerformanceMeasure", inheriting: entryPrototype) {
-            [detail] in
+        measurePrototype = context.makeLazyHostInterface(
+            "PerformanceMeasure",
+            inheriting: entryPrototype
+        ) { [detail] in
             Self.installDetail($0, kind: .measure, detail: detail)
         }
         _ = markPrototype
@@ -481,9 +533,9 @@ final class PerformanceTimeline {
                 isNavigation: true
             )
             paintPrototype =
-                context.installHostInterface("PerformancePaintTiming", inheriting: entryPrototype) { _ in }
+                context.makeLazyHostInterface("PerformancePaintTiming", inheriting: entryPrototype) { _ in }
             visibilityPrototype =
-                context.installHostInterface("VisibilityStateEntry", inheriting: entryPrototype) { _ in }
+                context.makeLazyHostInterface("VisibilityStateEntry", inheriting: entryPrototype) { _ in }
             eventPrototype = installMembers(
                 "PerformanceEventTiming",
                 kinds: [.event, .firstInput],
@@ -499,9 +551,39 @@ final class PerformanceTimeline {
         }
         installPerformance(inheriting: events.targetPrototype)
         installPerformanceObserver()
+
+        if let navigation = pendingNavigation {
+            pendingNavigation = nil
+            recordNavigation(navigation)
+        }
+        if !pendingEntries.isEmpty {
+            let queued = pendingEntries
+            pendingEntries = []
+            for entry in queued {
+                switch entry.kind {
+                case .resource:
+                    if let resource = entry.resource { recordResource(resource) }
+                case .visibilityState:
+                    if let visibilityPrototype { record(entry, prototype: visibilityPrototype) }
+                case .paint:
+                    if let paintPrototype { record(entry, prototype: paintPrototype) }
+                case .event, .firstInput:
+                    if let eventPrototype { recordForObservers(entry, prototype: eventPrototype) }
+                case .largestContentfulPaint:
+                    if let largestPaintPrototype {
+                        recordForObservers(entry, prototype: largestPaintPrototype)
+                    }
+                default: break
+                }
+            }
+        }
+        if pendingNavigationQueued {
+            pendingNavigationQueued = false
+            queueNavigationEntry()
+        }
     }
 
-    private lazy var entryListPrototype = context.installHostInterface("PerformanceObserverEntryList") {
+    private lazy var entryListPrototype = context.makeLazyHostInterface("PerformanceObserverEntryList") {
         interface in
         installQueries(on: interface) { receiver in
             guard case .object(let object) = receiver, let list = object.hostState as? EntryList else {
@@ -513,7 +595,7 @@ final class PerformanceTimeline {
 
     private func installPerformanceObserver() {
         _ = entryListPrototype
-        let interface = context.installHostInterface("PerformanceObserver", length: 1) {
+        let interface = context.makeLazyHostInterface("PerformanceObserver", length: 1) {
             [observerCallback] object, arguments in
             guard let callback = arguments.first, callback.isCallable else {
                 throw JSError.type("Expected a performance observer callback")
@@ -521,6 +603,7 @@ final class PerformanceTimeline {
             observerCallback[object] = callback
             object.hostState = Observer()
         }
+        observerPrototype = interface.prototype
         func observer(_ receiver: JSValue) throws -> (JSObject, Observer) {
             guard case .object(let object) = receiver, let state = object.hostState as? Observer else {
                 throw JSError.type("Expected a PerformanceObserver")
@@ -658,7 +741,7 @@ final class PerformanceTimeline {
         fields: [String],
         isNavigation: Bool
     ) -> JSObject {
-        context.installHostInterface(name, inheriting: parent) { [weak self, weak context] interface in
+        context.makeLazyHostInterface(name, inheriting: parent) { [weak self, weak context] interface in
             func readValue(_ receiver: JSValue, field: String) throws -> JSValue {
                 let entry = try Entry.read(receiver)
                 if isNavigation {
@@ -735,8 +818,11 @@ final class PerformanceTimeline {
     }
 
     func recordResource(_ timing: ResourceTiming) {
-        guard let resourcePrototype else { return }
         let entry = Entry(timing)
+        guard let resourcePrototype else {
+            pendingEntries.append(entry)
+            return
+        }
         let object = context.makeHostObject(prototype: resourcePrototype)
         object.hostState = entry
         let item: Record = (entry, object)
@@ -787,7 +873,11 @@ final class PerformanceTimeline {
     }
 
     func recordNavigation(_ timing: NavigationTiming) {
-        guard let navigationPrototype, entries.first?.value.navigation == nil else { return }
+        guard let navigationPrototype else {
+            if pendingNavigation == nil { pendingNavigation = timing }
+            return
+        }
+        guard entries.first?.value.navigation == nil else { return }
         let entry = Entry(timing)
         let object = context.makeHostObject(prototype: navigationPrototype)
         object.hostState = entry
@@ -797,6 +887,10 @@ final class PerformanceTimeline {
     /// The entry is readable during parsing. HTML queues it for observers
     /// only when the document has finished loading.
     func queueNavigationEntry() {
+        guard interfacesInstalled else {
+            pendingNavigationQueued = true
+            return
+        }
         guard let record = entries.first, record.value.kind == .navigation else { return }
         notifyObservers(of: record.value, object: record.object)
     }
@@ -807,23 +901,33 @@ final class PerformanceTimeline {
     func didPresent(_ result: LayoutResult, content: () -> [ContentRegion]) {
         reportEvents(presentedAt: clock.currentTime)
         if reportsLargestPaint { recordLargestPaint(in: content()) }
-        guard awaitsContentfulPaint, let paintPrototype else { return }
+        guard awaitsContentfulPaint, isWindow else { return }
         let painted = result.displayList.paintedContent
         guard !painted.isEmpty else { return }
         let time = clock.currentTime
         if awaitsFirstPaint {
             awaitsFirstPaint = false
-            record(Entry(.paint, name: "first-paint", start: time), prototype: paintPrototype)
+            let entry = Entry(.paint, name: "first-paint", start: time)
+            if let paintPrototype {
+                record(entry, prototype: paintPrototype)
+            } else {
+                pendingEntries.append(entry)
+            }
         }
         let embedded = result.embeddedDisplayLists.reduce(0) { $0 + $1.paintedContent.contentCount }
         guard painted.contentCount > embedded else { return }
         awaitsContentfulPaint = false
-        record(Entry(.paint, name: "first-contentful-paint", start: time), prototype: paintPrototype)
+        let entry = Entry(.paint, name: "first-contentful-paint", start: time)
+        if let paintPrototype {
+            record(entry, prototype: paintPrototype)
+        } else {
+            pendingEntries.append(entry)
+        }
     }
 
     /// W3C Largest Contentful Paint §4. Each element counts once per content, when it first shows.
     private func recordLargestPaint(in regions: [ContentRegion]) {
-        guard let largestPaintPrototype else { return }
+        guard isWindow else { return }
         var candidate: ContentRegion?
         for region in regions {
             let content = (region.imageSource ?? "") as NSString
@@ -835,25 +939,29 @@ final class PerformanceTimeline {
         largestPaint = candidate.area
         let time = clock.currentTime
         let url = candidate.imageSource.map { resolveURL($0) ?? $0 } ?? ""
-        let load = entries.last { $0.value.kind == .resource && $0.value.matches(url) }?.value
-        recordForObservers(
-            Entry(
-                .largestContentfulPaint,
-                name: "",
-                start: time,
-                members: [
-                    "renderTime": .number(time),
-                    "loadTime": .number(
-                        candidate.imageSource == nil ? 0 : load.map { $0.start + $0.duration } ?? time
-                    ),
-                    "size": .number(candidate.area.rounded()),
-                    "id": .string(candidate.node["id"] ?? ""),
-                    "url": .string(url),
-                ],
-                node: candidate.node
-            ),
-            prototype: largestPaintPrototype
+        let load =
+            entries.last { $0.value.kind == .resource && $0.value.matches(url) }?.value
+            ?? pendingEntries.last { $0.kind == .resource && $0.matches(url) }
+        let entry = Entry(
+            .largestContentfulPaint,
+            name: "",
+            start: time,
+            members: [
+                "renderTime": .number(time),
+                "loadTime": .number(
+                    candidate.imageSource == nil ? 0 : load.map { $0.start + $0.duration } ?? time
+                ),
+                "size": .number(candidate.area.rounded()),
+                "id": .string(candidate.node["id"] ?? ""),
+                "url": .string(url),
+            ],
+            node: candidate.node
         )
+        if let largestPaintPrototype {
+            recordForObservers(entry, prototype: largestPaintPrototype)
+        } else {
+            pendingEntries.append(entry)
+        }
     }
 
     /// Input and scrolling change what the page shows, so later content is not part of loading it.
@@ -862,7 +970,7 @@ final class PerformanceTimeline {
     /// W3C Event Timing §3.4. Returns the step to run after the event's listeners.
     func measureDispatch(of event: DOMEvent, to target: Node) -> (() -> Void)? {
         let type = event.type
-        guard eventPrototype != nil, let count = eventCounts[type] else { return nil }
+        guard isWindow, let count = eventCounts[type] else { return nil }
         eventCounts[type] = count + 1
         let interaction: Int
         switch type {
@@ -903,7 +1011,7 @@ final class PerformanceTimeline {
 
     /// An event that changed nothing visible ends when its listeners do.
     private func reportEvents(presentedAt time: Double?) {
-        guard let eventPrototype, !measuredEvents.isEmpty else { return }
+        guard isWindow, !measuredEvents.isEmpty else { return }
         let events = measuredEvents
         measuredEvents = []
         for event in events {
@@ -924,10 +1032,20 @@ final class PerformanceTimeline {
                     node: event.target
                 )
             }
-            recordForObservers(entry(.event), prototype: eventPrototype)
+            let ev = entry(.event)
+            if let eventPrototype {
+                recordForObservers(ev, prototype: eventPrototype)
+            } else {
+                pendingEntries.append(ev)
+            }
             if !hasFirstInput, event.interaction > 0 {
                 hasFirstInput = true
-                recordForObservers(entry(.firstInput), prototype: eventPrototype)
+                let fi = entry(.firstInput)
+                if let eventPrototype {
+                    recordForObservers(fi, prototype: eventPrototype)
+                } else {
+                    pendingEntries.append(fi)
+                }
             }
         }
     }
@@ -951,7 +1069,7 @@ final class PerformanceTimeline {
         members: [String],
         node: String
     ) -> JSObject {
-        context.installHostInterface(interfaceName, inheriting: entryPrototype) { interface in
+        context.makeLazyHostInterface(interfaceName, inheriting: entryPrototype) { interface in
             func read(_ receiver: JSValue) throws -> Entry {
                 let entry = try Entry.read(receiver)
                 guard kinds.contains(entry.kind) else { throw JSError.type("Expected a " + interfaceName) }
@@ -975,7 +1093,7 @@ final class PerformanceTimeline {
             else { throw JSError.type("Expected an EventCounts") }
             return timeline
         }
-        let prototype = context.installHostInterface("EventCounts") { [weak context] interface in
+        let prototype = context.makeLazyHostInterface("EventCounts") { [weak context] interface in
             interface.getter("size") { .number(Double(try timeline($0).eventCounts.count)) }
             interface.method("get", length: 1) { receiver, arguments in
                 let timeline = try timeline(receiver)
@@ -994,6 +1112,7 @@ final class PerformanceTimeline {
                 return (type, .number(Double(timeline.eventCounts[type] ?? 0)))
             }
         }
+        eventCountsPrototype = prototype
         let object = context.makeHostObject(prototype: prototype)
         object.hostState = EventCounts(self)
         return object
@@ -1006,12 +1125,14 @@ final class PerformanceTimeline {
 
     /// HTML records the initial state at the time origin, then every change.
     func recordVisibility(hidden: Bool, at time: Double? = nil) {
-        guard let visibilityPrototype else { return }
+        guard isWindow else { return }
         let state = hidden ? "hidden" : "visible"
-        record(
-            Entry(.visibilityState, name: state, start: time ?? clock.currentTime),
-            prototype: visibilityPrototype
-        )
+        let entry = Entry(.visibilityState, name: state, start: time ?? clock.currentTime)
+        guard let visibilityPrototype else {
+            pendingEntries.append(entry)
+            return
+        }
+        record(entry, prototype: visibilityPrototype)
     }
 
     private func record(_ entry: Entry, prototype: JSObject) {
@@ -1031,7 +1152,7 @@ final class PerformanceTimeline {
     }
 
     private lazy var markPrototype: JSObject = {
-        let mark = context.installHostInterface("PerformanceMark", length: 1, inheriting: entryPrototype) {
+        let mark = context.makeLazyHostInterface("PerformanceMark", length: 1, inheriting: entryPrototype) {
             [weak self] object, arguments in
             try self?.initializeMark(object, arguments)
         }
@@ -1040,15 +1161,11 @@ final class PerformanceTimeline {
     }()
 
     private func installPerformance(inheriting target: JSObject) {
-        _ = context.installHostInterface("Performance", inheriting: target) { interface in
+        performanceConstructorPrototype = context.makeLazyHostInterface("Performance", inheriting: target) {
+            interface in
             let performance = context.makeHostObject(prototype: interface.prototype)
             performance.hostState = performanceTarget
             performanceObject = performance
-            context.globalObject.defineThrowingAccessor(
-                "performance",
-                getter: { .object(performance) },
-                setter: { [weak context] in context?.setGlobal("performance", value: $0) }
-            )
 
             let checked = { [weak self, weak performance] (receiver: JSValue) throws -> PerformanceTimeline in
                 guard let self, case .object(let object) = receiver, object === performance else {
@@ -1142,7 +1259,7 @@ final class PerformanceTimeline {
     /// Navigation Timing §7, which it keeps for compatibility.
     private func installLegacyNavigation() -> JSObject {
         if let legacyNavigationObject { return legacyNavigationObject }
-        let prototype = context.installHostInterface("PerformanceNavigation") { interface in
+        let prototype = context.makeLazyHostInterface("PerformanceNavigation") { interface in
             func timeline(_ receiver: JSValue) throws -> PerformanceTimeline {
                 guard case .object(let object) = receiver,
                     let state = object.hostState as? LegacyNavigation,
@@ -1167,6 +1284,7 @@ final class PerformanceTimeline {
                 return .object(result)
             }
         }
+        legacyNavigationPrototype = prototype
         let object = context.makeHostObject(prototype: prototype)
         let state = LegacyNavigation()
         state.timeline = self
@@ -1181,7 +1299,7 @@ final class PerformanceTimeline {
 
     private func installLegacyTiming() -> JSObject {
         if let legacyTimingObject { return legacyTimingObject }
-        let prototype = context.installHostInterface("PerformanceTiming") { interface in
+        let prototype = context.makeLazyHostInterface("PerformanceTiming") { interface in
             func timeline(_ receiver: JSValue) throws -> PerformanceTimeline {
                 guard case .object(let object) = receiver,
                     let state = object.hostState as? LegacyTiming,
@@ -1205,6 +1323,7 @@ final class PerformanceTimeline {
                 return .object(result)
             }
         }
+        legacyTimingPrototype = prototype
         let object = context.makeHostObject(prototype: prototype)
         let state = LegacyTiming()
         state.timeline = self

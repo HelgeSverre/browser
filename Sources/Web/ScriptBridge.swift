@@ -241,7 +241,8 @@ final class ScriptBridge {
         context.hostState(of: object) as? Node
     }
 
-    let matrixPrototype: JSObject
+    private let matrixPrototypeProvider: () -> JSObject
+    var matrixPrototype: JSObject { matrixPrototypeProvider() }
     let datasetPrototype: JSObject
     lazy var collectionInterfaces = CollectionInterfaces(self)
     var attributeInterfaces: AttributeInterfaces { nodeInterfaces.attributes }
@@ -249,10 +250,19 @@ final class ScriptBridge {
     private(set) lazy var nodeInterfaces = NodeInterfaces(self)
     lazy var ranges = RangeInterfaces(self)
     lazy var selection = DocumentSelection(bridge: self)
-    lazy var canvases = CanvasBindings(self)
+    private(set) var loadedCanvases: CanvasBindings?
+    var canvases: CanvasBindings {
+        if let loadedCanvases { return loadedCanvases }
+        let created = CanvasBindings(self)
+        loadedCanvases = created
+        return created
+    }
     lazy var ruleInterfaces = RuleInterfaces(self)
-    lazy var styleDeclarationPrototype = installStyleDeclarationPrototype()
-    lazy var sheetPrototype = installStyleSheets()
+    lazy var styleDeclarationPrototype = installStyleDeclarationPrototype(staged: true)
+    lazy var sheetPrototype = installStyleSheets(staged: true)
+    lazy var styleSheetBasePrototype: JSObject = installStyleSheetBase(staged: true)
+    private var cssNamespace: JSObject?
+    private var highlightInterfaces: (highlight: JSObject, registry: JSObject, object: JSObject)?
     /// Script-registered custom properties from `CSS.registerProperty()`.
     var registeredProperties: [String: PropertyRegistration] = [:]
     var registeredPropertiesDidChange: (() -> Void)?
@@ -262,12 +272,45 @@ final class ScriptBridge {
     /// The `document.fonts` of the document that this window shows, once a script has read it.
     weak var documentFontFaces: ScriptFontFaceSet?
     lazy var typedOM = TypedOMInterfaces(self)
-    lazy var stylePropertyMaps = installStylePropertyMaps()
-    lazy var tokenListPrototype = installTokenListPrototype()
-    private(set) lazy var timeRangesPrototype = ScriptTimeRanges.install(in: context)
-    private(set) lazy var mediaErrorPrototype = installMediaErrorPrototype()
-    private(set) lazy var videoPlaybackQualityPrototype = installVideoPlaybackQualityPrototype()
-    private(set) lazy var pipInterfaces = installPictureInPictureInterfaces()
+    lazy var stylePropertyMaps = installStylePropertyMaps(staged: true)
+    lazy var tokenListPrototype = installTokenListPrototype(staged: true)
+    private(set) lazy var timeRangesPrototype = ScriptTimeRanges.install(in: context, staged: true)
+    private(set) lazy var mediaErrorPrototype = installMediaErrorPrototype(staged: true)
+    private(set) lazy var videoPlaybackQualityPrototype = installVideoPlaybackQualityPrototype(staged: true)
+    private(set) lazy var pipInterfaces = installPictureInPictureInterfaces(staged: true)
+
+    private func ensureHighlightInterfaces() -> (highlight: JSObject, registry: JSObject, object: JSObject) {
+        if let highlightInterfaces { return highlightInterfaces }
+        let triple = installHighlights(on: cssNamespace, staged: true)
+        highlightInterfaces = triple
+        return triple
+    }
+
+    private func exposeCSSOrStyleSheetGlobal(named name: String) {
+        switch name {
+        case "CSS":
+            guard cssNamespace == nil else { return }
+            let css = installCSSNamespaceObject()
+            cssNamespace = css
+            if let existing = highlightInterfaces {
+                css.defineAccessor("highlights", getter: { .object(existing.object) })
+            } else {
+                highlightInterfaces = installHighlights(on: css, staged: true)
+            }
+        case "Highlight":
+            context.exposeLazyGlobal(name, for: ensureHighlightInterfaces().highlight)
+        case "HighlightRegistry":
+            context.exposeLazyGlobal(name, for: ensureHighlightInterfaces().registry)
+        case "StyleSheet":
+            context.exposeLazyGlobal(name, for: styleSheetBasePrototype)
+        case "CSSStyleSheet":
+            context.exposeLazyGlobal(name, for: sheetPrototype)
+        default:
+            if let prototype = typedOM.prototype(named: name) {
+                context.exposeLazyGlobal(name, for: prototype)
+            }
+        }
+    }
     private var mediaStreamsInstalled: ScriptMedia.StreamInterfaces?
     private var canvasCaptureTrackPrototype: JSObject?
     private var webAudioInstalled = false
@@ -322,7 +365,7 @@ final class ScriptBridge {
     var pipWindowObject: JSObject?
     lazy var locationPrototype = context.installHostInterface("Location")
     let textEncoding: TextEncodingInstaller
-    let webAssembly: WebAssemblyHost
+    let webAssembly: LazyWebAssembly
     var styleSheetObjects:
         [ObjectIdentifier: (source: String, href: String?, originClean: Bool, object: JSObject)] = [:]
 
@@ -451,7 +494,7 @@ final class ScriptBridge {
             permissions: permissionGate
         )
         domExceptionType = shared.domException
-        matrixPrototype = shared.matrixPrototype
+        matrixPrototypeProvider = shared.matrixPrototype
         textEncoding = shared.textEncoding
         webAssembly = shared.webAssembly
         performance = shared.performance
@@ -623,15 +666,36 @@ final class ScriptBridge {
         history.installLazy(in: self)
         navigation.installLazy(in: self)
         viewTransitions.install(in: self)
-        _ = styleDeclarationPrototype
-        _ = ruleInterfaces
-        _ = sheetPrototype
-        _ = stylePropertyMaps
-        _ = tokenListPrototype
-        _ = timeRangesPrototype
-        _ = mediaErrorPrototype
-        _ = videoPlaybackQualityPrototype
-        _ = pipInterfaces
+        context.defineLazyGlobals(schema: LazyWebAPIs.styleAndMedia.schema) { [weak self] index in
+            guard let self else { return }
+            let name = LazyWebAPIs.styleAndMedia[index]
+            switch name {
+            case "CSSStyleDeclaration":
+                self.context.exposeLazyGlobal(name, for: self.styleDeclarationPrototype)
+            case "StylePropertyMapReadOnly":
+                self.context.exposeLazyGlobal(name, for: self.stylePropertyMaps.readOnly)
+            case "StylePropertyMap":
+                self.context.exposeLazyGlobal(name, for: self.stylePropertyMaps.prototype)
+            case "DOMTokenList":
+                self.context.exposeLazyGlobal(name, for: self.tokenListPrototype)
+            case "TimeRanges":
+                self.context.exposeLazyGlobal(name, for: self.timeRangesPrototype)
+            case "MediaError":
+                self.context.exposeLazyGlobal(name, for: self.mediaErrorPrototype)
+            case "VideoPlaybackQuality":
+                self.context.exposeLazyGlobal(name, for: self.videoPlaybackQualityPrototype)
+            case "PictureInPictureWindow":
+                self.context.exposeLazyGlobal(name, for: self.pipInterfaces.window)
+            case "PictureInPictureEvent":
+                self.context.exposeLazyGlobal(name, for: self.pipInterfaces.event)
+            default:
+                if let prototype = self.ruleInterfaces.prototype(named: name) {
+                    self.context.exposeLazyGlobal(name, for: prototype)
+                } else {
+                    self.exposeCSSOrStyleSheetGlobal(named: name)
+                }
+            }
+        }
         textTracks.installLazy(in: self)
         window.hostState = windowTarget
         for type in Self.globalEventHandlerTypes {
@@ -839,7 +903,7 @@ final class ScriptBridge {
         if let ready = navigatorChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = animationsDeadline { deadline = min(deadline ?? ready, ready) }
         if !selectionEvents.isEmpty || imageRequests.hasEvents || windowDocument.inbox.nextDeadline != nil
-            || workers?.hasEvents == true || canvases.hasFrames
+            || workers?.hasEvents == true || loadedCanvases?.hasFrames == true
         {
             deadline = min(deadline ?? now, now)
         }
@@ -976,8 +1040,8 @@ final class ScriptBridge {
             try imageRequests.deliver(in: context)
             return
         }
-        if canvases.hasFrames {
-            canvases.takeFrames()
+        if let loadedCanvases, loadedCanvases.hasFrames {
+            loadedCanvases.takeFrames()
             return
         }
         if let ready = mediaPresentation.nextDeadline, ready <= now, ready <= (next ?? ready) {
@@ -1078,7 +1142,7 @@ final class ScriptBridge {
                 else { break }
                 promiseRejections.notify()
             }
-            canvases.realm.sendFrames()
+            loadedCanvases?.realm.sendFrames()
         } catch {
             reportException(error)
         }
@@ -1096,7 +1160,7 @@ final class ScriptBridge {
         windowProxies.removeAllObjects()
         frameObjects.removeAllObjects()
         attributeInterfaces.close()
-        canvases.close()
+        loadedCanvases?.close()
         cachedFileSnapshots.removeAll()
         context.invalidate()
         objects.removeAll()
@@ -1504,7 +1568,7 @@ extension ScriptBridge: JSHostObjectCache {
                 representatives[ObjectIdentifier(root)] = object
             }
             attributeInterfaces.visitCachedObjects(for: node, alongside: object, in: &graph)
-            canvases.visitCachedContext(for: node, alongside: object, in: &graph)
+            loadedCanvases?.visitCachedContext(for: node, alongside: object, in: &graph)
             // A detached leaf can still expose its windowless owner document.
             if let owner = node.ownerDocument, owner !== document, owner !== root,
                 let wrapper = cachedWrapper(for: owner)
@@ -1543,7 +1607,7 @@ extension ScriptBridge: JSHostObjectCache {
         guard objects[id] === object else { return }
         objects[id] = nil
         attributeInterfaces.forget(node)
-        canvases.forget(node)
+        loadedCanvases?.forget(node)
         video.forget(node, in: self)
         customElements.forget(node)
         imageRequests.forget(node)
