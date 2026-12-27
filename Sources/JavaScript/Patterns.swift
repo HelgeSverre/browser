@@ -332,6 +332,25 @@ extension JSInterpreter {
         }
     }
 
+    /// `CopyDataProperties` with excluded keys in a temporary buffer.
+    func copyDataProperties(
+        from value: JSValue,
+        to target: JSObject,
+        excluding excluded: UnsafeBufferPointer<JSPropertyKey>
+    ) throws {
+        if JSInterpreter.isNullish(value) { return }
+        let source = try toObject(value)
+        if let count = target.copyStored(of: source, excluding: excluded) {
+            return try step(count: count)
+        }
+        let excludedSet = Set(excluded)
+        for key in try ownPropertyKeys(source) where !excludedSet.contains(key) {
+            try step()
+            guard try getOwnProperty(source, key)?.enumerable == true else { continue }
+            target.defineOwn(key, JSProperty(slot: .data(try get(source, key))), origin: .data)
+        }
+    }
+
     // MARK: Patterns
 
     /// Destructures `value` into `pattern`. Ordinary evaluation stays synchronous.

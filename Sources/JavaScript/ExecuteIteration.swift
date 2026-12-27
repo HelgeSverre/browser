@@ -356,8 +356,45 @@ extension JSInterpreter {
     func restObject(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
         let keys = register(3, frame, pc)
+        let count = Int(pc[4])
+        if count == 0 {
+            let rest = makeObject()
+            try copyDataProperties(
+                from: register(2, frame, pc).pointee,
+                to: rest,
+                excluding: UnsafeBufferPointer<JSPropertyKey>(start: nil, count: 0)
+            )
+            register(1, frame, pc).store(.object(rest))
+            return
+        }
+        if count <= 8 {
+            let rest = makeObject()
+            try withUnsafeTemporaryAllocation(of: JSPropertyKey.self, capacity: count) { buffer in
+                let start = buffer.baseAddress.unsafelyUnwrapped
+                var initialized = 0
+                defer { start.deinitialize(count: initialized) }
+                for index in 0..<count {
+                    let key: JSPropertyKey
+                    if case .string(let text) = keys[index] {
+                        key = .string(text)
+                    } else {
+                        key = try toPropertyKey(keys[index])
+                    }
+                    (start + index).initialize(to: key)
+                    initialized += 1
+                }
+                try copyDataProperties(
+                    from: register(2, frame, pc).pointee,
+                    to: rest,
+                    excluding: UnsafeBufferPointer(start: start, count: count)
+                )
+            }
+            register(1, frame, pc).store(.object(rest))
+            return
+        }
         var used: Set<JSPropertyKey> = []
-        for index in 0..<Int(pc[4]) { used.insert(try toPropertyKey(keys[index])) }
+        used.reserveCapacity(count)
+        for index in 0..<count { used.insert(try toPropertyKey(keys[index])) }
         let rest = makeObject()
         try copyDataProperties(from: register(2, frame, pc).pointee, to: rest, excluding: used)
         register(1, frame, pc).store(.object(rest))
