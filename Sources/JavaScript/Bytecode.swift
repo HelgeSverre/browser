@@ -747,6 +747,13 @@ final class JSBytecode {
     var callCount: UInt32 = 0
     /// Entry point of compiled ARM64 code for this bytecode, or nil while interpreted.
     var jitEntry: UnsafeRawPointer? = nil
+    /// Native byte offset from `jitEntry` for each bytecode word (`UInt32.max` for operand words).
+    var jitOffsets: UnsafeMutablePointer<UInt32>? = nil
+    /// Keeps the executable memory pool owning `jitEntry` alive if this bytecode outlives its
+    /// originating `JSInterpreter` (for example, when a parsed program is reused across contexts).
+    var jitCodePool: JSJITCodePool? = nil
+    /// Whether JIT compilation has already been attempted for this bytecode.
+    var jitAttempted: Bool = false
     private let callees: [JSCallee]
 
     /// The registers in front of register 0, which every call provides.
@@ -853,6 +860,7 @@ final class JSBytecode {
         readCaches.deallocate()
         for index in 0..<writeCaches.count { writeCaches.start[index].removeAll() }
         writeCaches.deallocate()
+        jitOffsets?.deallocate()
     }
 
     /// The operand word of a register or constant.
