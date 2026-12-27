@@ -125,6 +125,8 @@ public final class Page {
 
     private var parsedAuthorSheets: [ObjectIdentifier: ParsedAuthorSheetVariants] = [:]
     private var linkedSheetPreparation: LinkedSheetPreparation?
+    private var speculativeSource: String?
+    private var speculativePreloads: SpeculativePreloads?
     /// A scriptless document may get its first realm from a parent frame or the console.
     private var pendingResourceTimings: [PerformanceTimeline.ResourceTiming] = []
     private var pendingSelectPicker: SelectPicker?
@@ -590,6 +592,7 @@ public final class Page {
     ) {
         self.visibility = visibility
         self.clipboard = clipboard
+        self.speculativeSource = committed == nil ? html : nil
         self.document = committed ?? HTMLParser.parse(html, scriptingEnabled: scripting, isSrcdoc: isSrcdoc)
         authorSheets = DocumentStyleSheets(document: document)
         interaction = DocumentInteraction(document: document)
@@ -1602,6 +1605,7 @@ public final class Page {
         baseHref = nil
         var sheetOwners: [StyleSheetLoader.Owner] = []
         var sheetNodes: [(node: Node, text: String?)] = []
+        var scheduledSheetURLs: Set<URL> = []
         for node in elements {
             switch node.tag {
             case "base"
@@ -1635,6 +1639,7 @@ public final class Page {
                         document: resources.base,
                         policy: discoveryPolicy
                     )
+                    scheduledSheetURLs.insert(url)
                     sheetNodes.append((node, nil))
                     sheetOwners.append(.link(request, policy: sheetPolicies.count - 1))
                 }
@@ -1646,6 +1651,32 @@ public final class Page {
                 )
             default: break
             }
+        }
+        let scanSource = speculativeSource
+        speculativeSource = nil
+        let speculative = SpeculativePreloads()
+        speculativePreloads = speculative
+        defer {
+            speculative.cancelRemaining()
+            if speculativePreloads === speculative { speculativePreloads = nil }
+        }
+        if let scanSource, inlineFrameContext.ancestorURLs.isEmpty {
+            // Top-level navigations speculate ahead of stylesheets and blocking
+            // scripts. Child frames defer so inline message handlers register
+            // before a blocking script pauses the parser.
+            speculative.start(
+                html: scanSource,
+                baseURL: inheritedBaseURL ?? url,
+                scriptingEnabled: scripting,
+                permitsScripting: permitsScripting,
+                policy: policy,
+                network: network.snapshot(),
+                imageNetwork: discoveryPolicy.network,
+                resources: resources,
+                viewport: viewport,
+                mediaPreferences: mediaPreferences,
+                scheduledSheetURLs: scheduledSheetURLs
+            )
         }
         var sheetLoader = StyleSheetLoader(
             resources: resources,
@@ -1698,7 +1729,9 @@ public final class Page {
             }
         }
         var pendingFrameScripts: [Node] = []
-        var deferred: [(Node, DocumentScript, ScriptPolicy)] = []
+        var deferred: [(Node, DocumentScript, ScriptPolicy, SpeculativePreloads.PolicyStamp)] = []
+        var activeMetaCSPs: [String] = []
+        var activeReferrer = policy.referrerPolicy
         var original = elements.makeIterator()
         var inserted: [Node] = []
         // The tree is complete before scripts run. A base element that the
@@ -1725,6 +1758,19 @@ public final class Page {
                 )
             case "meta" where node.root(composed: false) === document:
                 metadata[ObjectIdentifier(node)]?.apply(to: &network.clientHints)
+                if node["name"]?.lowercased() == "referrer", let content = node["content"],
+                    let referrer = ReferrerPolicy(
+                        rawValue: content.trimmingCharacters(in: .whitespaces).lowercased()
+                    )
+                {
+                    activeReferrer = referrer
+                }
+                if node.parent?.tag == "head",
+                    node["http-equiv"]?.lowercased() == "content-security-policy",
+                    let content = node["content"]
+                {
+                    activeMetaCSPs.append(content)
+                }
                 if let bridge {
                     bridge.policy.applyParserPolicy(node)
                 } else {
@@ -1773,16 +1819,21 @@ public final class Page {
                         )
                     }
                 }
+                let stamp = SpeculativePreloads.PolicyStamp(
+                    metaCSPs: activeMetaCSPs,
+                    referrer: activeReferrer
+                )
                 if script.deferred {
                     var atDiscovery = bridge.policy
                     if !metadata.isEmpty { atDiscovery.network = network.snapshot() }
-                    deferred.append((node, script, atDiscovery))
+                    deferred.append((node, script, atDiscovery, stamp))
                 } else {
                     let pending = try await executeParserScript(
                         script,
                         at: node,
                         using: bridge,
-                        resources: &resources
+                        resources: &resources,
+                        policyStamp: stamp
                     )
                     inserted.append(contentsOf: pending.reversed())
                 }
@@ -1814,7 +1865,7 @@ public final class Page {
         if let preview, case .interactive = completion, let viewport,
             viewport.size.width > 0, viewport.size.height > 0,
             location.pending == nil, navigation == nil,
-            deferred.contains(where: { node, script, _ in
+            deferred.contains(where: { node, script, _, _ in
                 guard case .external(let path) = script.source else { return false }
                 return !path.isEmpty && node.nodeDocument === document
             }),
@@ -1837,12 +1888,24 @@ public final class Page {
         if let bridge {
             resources.base = url
             var pendingClassic: [PendingDeferredScript] = []
-            for (index, (node, script, policy)) in deferred.enumerated() where node.nodeDocument === document
-            {
+            var preloadedDeferred: [Int: SpeculativePreloads.FetchTask] = [:]
+            for (index, (node, script, policy, stamp)) in deferred.enumerated()
+            where node.nodeDocument === document {
                 guard case .classic = script.kind, case .external(let path) = script.source else { continue }
-                pendingClassic.append(
-                    PendingDeferredScript(index: index, path: path, script: script, policy: policy)
-                )
+                if let target = URL(string: path),
+                    let task = speculative.takeScript(
+                        url: target,
+                        kind: script.kind,
+                        options: script.options,
+                        policy: stamp
+                    )
+                {
+                    preloadedDeferred[index] = task
+                } else {
+                    pendingClassic.append(
+                        PendingDeferredScript(index: index, path: path, script: script, policy: policy)
+                    )
+                }
             }
             let shouldPrefetch = pendingClassic.count > 1 || (!pendingClassic.isEmpty && deferred.count > 1)
             let prefetchResources = resources
@@ -1851,10 +1914,12 @@ public final class Page {
                 ? Self.prefetchDeferredScripts(pendingClassic, using: prefetchResources)
                 : [Int: Result<Response, Error>]()
             var prefetched: [Int: Result<Response, Error>]?
-            for (index, (node, script, policy)) in deferred.enumerated()
+            for (index, (node, script, policy, stamp)) in deferred.enumerated()
             where node.nodeDocument === document {
                 let reply: Result<Response, Error>?
-                if shouldPrefetch, case .classic = script.kind, case .external = script.source {
+                if let task = preloadedDeferred[index] {
+                    reply = await task.value
+                } else if shouldPrefetch, case .classic = script.kind, case .external = script.source {
                     if prefetched == nil { prefetched = try await prefetchedClassic }
                     reply = prefetched?[index]
                 } else {
@@ -1866,7 +1931,8 @@ public final class Page {
                     using: bridge,
                     policy: policy,
                     resources: &resources,
-                    prefetched: reply
+                    prefetched: reply,
+                    policyStamp: stamp
                 )
             }
             if shouldPrefetch && prefetched == nil { _ = try await prefetchedClassic }
@@ -3044,7 +3110,22 @@ public final class Page {
         )
         let initiators = elements + cssImages.sorted().map { (ImageResource($0), "css") }
         let sources = Set(initiators.map(\.source))
-        async let imageFiles = resources.fetchImages(sources, policy: policy)
+        var preloadedImageTasks: [(ImageResource<String>, SpeculativePreloads.FetchTask)] = []
+        var remainingSources: Set<ImageResource<String>> = []
+        if let speculative = speculativePreloads {
+            for source in sources {
+                if let target = Resources.resolve(source.address, relativeTo: resources.base),
+                    let task = speculative.takeImage(url: target, width: source.width)
+                {
+                    preloadedImageTasks.append((source, task))
+                } else {
+                    remainingSources.insert(source)
+                }
+            }
+        } else {
+            remainingSources = sources
+        }
+        async let imageFiles = resources.fetchImages(remainingSources, policy: policy)
         guard let fonts = documentFonts else { throw CancellationError() }
         fonts.policy = policy
         let target = viewport ?? LayoutViewport(size: .zero)
@@ -3075,7 +3156,22 @@ public final class Page {
         if let tree, !deferFontsForObjects {
             try await loadRequestedFonts(in: tree, fonts: fonts, sheet: sheet)
         }
-        let (files, failedImages, blocked) = try await imageFiles
+        var (files, failedImages, blocked) = try await imageFiles
+        if !preloadedImageTasks.isEmpty {
+            for (source, task) in preloadedImageTasks {
+                switch await task.value {
+                case .success(let response):
+                    files[source] = response
+                case .failure(let error as ContentBlocked):
+                    _ = error
+                    blocked.insert(source)
+                case .failure(let error as HTTPStatusError):
+                    failedImages[source] = error.response
+                case .failure:
+                    break
+                }
+            }
+        }
         guard documentFonts === fonts else { throw CancellationError() }
         cssImageRevision = CSSImageRevision(
             selectors: selectors,
@@ -3480,7 +3576,8 @@ public final class Page {
         _ script: DocumentScript,
         at node: Node,
         using bridge: ScriptBridge,
-        resources: inout Resources
+        resources: inout Resources,
+        policyStamp: SpeculativePreloads.PolicyStamp? = nil
     ) async throws -> [Node] {
         var pending: [Node] = []
         var insertion: ParserInsertion?
@@ -3499,7 +3596,8 @@ public final class Page {
             using: bridge,
             policy: bridge.policy,
             resources: &resources,
-            insertion: insertion
+            insertion: insertion,
+            policyStamp: policyStamp
         )
         return pending
     }
@@ -3508,10 +3606,18 @@ public final class Page {
     /// Leave resource loads and module preparation to the async document loop.
     private func processWritten(_ node: Node, using bridge: ScriptBridge) -> Bool {
         switch node.tag {
+        case "base":
+            speculativePreloads?.cancelRemaining()
+            return false
         case "style":
             activateStyleSheet(node)
             bridge.needsLayout = true
         case "meta":
+            if node["http-equiv"]?.lowercased() == "content-security-policy"
+                || node["name"]?.lowercased() == "referrer"
+            {
+                speculativePreloads?.cancelRemaining()
+            }
             bridge.policy.applyParserPolicy(node)
         case "script":
             guard node["src"] == nil else { return false }
@@ -3630,7 +3736,8 @@ public final class Page {
         policy: ScriptPolicy,
         resources: inout Resources,
         insertion: ParserInsertion? = nil,
-        prefetched: Result<Response, Error>? = nil
+        prefetched: Result<Response, Error>? = nil,
+        policyStamp: SpeculativePreloads.PolicyStamp? = nil
     ) async throws {
         resources.base = url
         if case .module(let credentials) = script.kind, let entry = script.moduleEntry {
@@ -3641,7 +3748,8 @@ public final class Page {
                 credentials: credentials,
                 using: bridge,
                 policy: policy,
-                resources: &resources
+                resources: &resources,
+                policyStamp: policyStamp
             )
             return
         }
@@ -3663,6 +3771,15 @@ public final class Page {
                         resources: resources,
                         bridge: bridge
                     )
+                } else if let target = URL(string: path),
+                    let preloaded = speculativePreloads?.takeScript(
+                        url: target,
+                        kind: script.kind,
+                        options: script.options,
+                        policy: policyStamp
+                    )
+                {
+                    response = try await preloaded.value.get()
                 } else {
                     response = try await resources.script(path, script: script, policy: policy)
                 }
@@ -3745,7 +3862,8 @@ public final class Page {
         credentials: ScriptCredentials,
         using bridge: ScriptBridge,
         policy: ScriptPolicy,
-        resources: inout Resources
+        resources: inout Resources,
+        policyStamp: SpeculativePreloads.PolicyStamp? = nil
     ) async throws {
         // Policy stops an inline module during preparation, which fires nothing.
         if case .inline(let text) = script.source, !policy.allowsInlineScript(text, options: script.options) {
@@ -3761,12 +3879,22 @@ public final class Page {
         var result = prepared
         do {
             let identity = try prepared.get()
+            let speculative = speculativePreloads
             try await bridge.modules.prepareDependencies(
                 of: identity,
                 for: script,
                 credentials: credentials,
                 policy: policy,
-                resources: &resources
+                resources: &resources,
+                preloaded: { requestURL in
+                    guard requestURL.absoluteString == identity else { return nil }
+                    return speculative?.takeModule(
+                        url: requestURL,
+                        credentials: credentials,
+                        options: script.options,
+                        policy: policyStamp
+                    )
+                }
             )
         } catch {
             if error is CancellationError { throw error }
@@ -4084,5 +4212,496 @@ public final class Page {
         if cursor == css.startIndex { return css }
         result += css[cursor...]
         return result
+    }
+}
+
+/// Manages speculative subresource fetches discovered by `HTMLPreloadScanner`
+/// ahead of blocking scripts and deduplicates them against normal document loads.
+private final class SpeculativePreloads {
+    typealias FetchTask = Task<Result<Response, Error>, Never>
+
+    struct PolicyStamp: Hashable, Sendable {
+        let metaCSPs: [String]
+        let referrer: ReferrerPolicy
+    }
+
+    private enum ScriptKindKey: Hashable, Sendable {
+        case classicNoCORS
+        case classicCORS(ScriptCredentials)
+        case classicSameOriginOnly
+
+        init?(_ kind: ScriptKind) {
+            switch kind {
+            case .classic(.noCORS): self = .classicNoCORS
+            case .classic(.cors(let credentials)): self = .classicCORS(credentials)
+            case .classic(.sameOriginOnly): self = .classicSameOriginOnly
+            case .module, .importMap: return nil
+            }
+        }
+    }
+
+    private struct ScriptKey: Hashable, Sendable {
+        let url: URL
+        let kind: ScriptKindKey
+        let integrity: String
+        let nonce: String?
+        let policy: PolicyStamp
+    }
+
+    private struct ModuleKey: Hashable, Sendable {
+        let url: URL
+        let credentials: ScriptCredentials
+        let integrity: String
+        let nonce: String?
+        let policy: PolicyStamp
+    }
+
+    private struct ImageKey: Hashable, Sendable {
+        let url: URL
+        let width: Int?
+    }
+
+    private struct PlannedFetch {
+        enum Target {
+            case script(ScriptKey, DocumentScript, ScriptPolicy)
+            case module(ModuleKey, ModuleMap.Request, ScriptPolicy)
+            case image(ImageKey, ScriptPolicy)
+            case stylePreload(StyleSheetRequest, ScriptPolicy)
+        }
+        let target: Target
+    }
+
+    private var scripts: [ScriptKey: FetchTask] = [:]
+    private var modules: [ModuleKey: FetchTask] = [:]
+    private var images: [ImageKey: FetchTask] = [:]
+    private var stylePreloads: [URL: FetchTask] = [:]
+    private var consumedScripts: Set<ScriptKey> = []
+    private var consumedModules: Set<ModuleKey> = []
+    private var consumedImages: Set<ImageKey> = []
+
+    func start(
+        html: String,
+        baseURL: URL,
+        scriptingEnabled: Bool,
+        permitsScripting: Bool,
+        policy initialPolicy: ScriptPolicy,
+        network: DocumentNetwork,
+        imageNetwork: DocumentNetwork?,
+        resources: Resources,
+        viewport: LayoutViewport?,
+        mediaPreferences: MediaPreferences,
+        scheduledSheetURLs: Set<URL>
+    ) {
+        let entries = HTMLPreloadScanner.scan(html, scriptingEnabled: scriptingEnabled)
+        guard !entries.isEmpty else { return }
+
+        let imageResources = Resources(
+            base: resources.base,
+            session: resources.session,
+            network: imageNetwork
+        )
+        var scanBase = baseURL
+        var scanPolicy = initialPolicy
+        scanPolicy.network = network
+        var metaCSPs: [String] = []
+        var highPriority: [PlannedFetch] = []
+        var normalPriority: [PlannedFetch] = []
+        var lowPriority: [PlannedFetch] = []
+        var plannedScripts: Set<ScriptKey> = []
+        var plannedModules: Set<ModuleKey> = []
+        var plannedImages: Set<ImageKey> = []
+        var plannedStyles: Set<URL> = scheduledSheetURLs
+
+        let viewportWidth = Double(viewport?.size.width ?? 0)
+        let viewportHeight = viewport.map { Double($0.size.height) }
+
+        func mediaMatches(_ media: String?) -> Bool {
+            guard let media, !media.isEmpty else { return true }
+            return MediaQuery(media, preferences: mediaPreferences)
+                .matches(viewportWidth: viewportWidth, viewportHeight: viewportHeight)
+        }
+
+        func credentials(from value: String?) -> ScriptCredentials? {
+            value.map { $0.asciiLowercased == "use-credentials" ? .include : .sameOrigin }
+        }
+
+        func referrerPolicy(from value: String?) -> ReferrerPolicy? {
+            ReferrerPolicy(rawValue: value?.asciiLowercased ?? "")
+        }
+
+        func currentStamp() -> PolicyStamp {
+            PolicyStamp(metaCSPs: metaCSPs, referrer: scanPolicy.referrerPolicy)
+        }
+
+        func resolveWebURL(_ raw: String) -> URL? {
+            guard let resolved = URLRecord.resolve(raw, relativeTo: scanBase), resolved.isWebAddress else {
+                return nil
+            }
+            return resolved
+        }
+
+        func isSupportedImageMIME(_ type: String?) -> Bool {
+            guard let type, !type.isEmpty else { return true }
+            let essence = type.prefix { $0 != ";" }.trimmingCharacters(in: .whitespacesAndNewlines)
+                .asciiLowercased
+            return essence.hasPrefix("image/")
+        }
+
+        func selectResponsiveCandidate(
+            src: String?,
+            srcset: String?,
+            sizes: String?,
+            sources: [HTMLPreloadScanner.PictureSource]
+        ) -> (url: URL, width: Int?)? {
+            var imgAttrs = AttributeList()
+            if let src { imgAttrs["src"] = src }
+            if let srcset { imgAttrs["srcset"] = srcset }
+            if let sizes { imgAttrs["sizes"] = sizes }
+            let img = Node(tag: "img", namespace: .html, attributes: imgAttrs)
+            if !sources.isEmpty {
+                let picture = Node(tag: "picture", namespace: .html)
+                for source in sources {
+                    var attrs = AttributeList()
+                    attrs["srcset"] = source.srcset
+                    if let s = source.sizes { attrs["sizes"] = s }
+                    if let t = source.type { attrs["type"] = t }
+                    if let m = source.media { attrs["media"] = m }
+                    picture.append(Node(tag: "source", namespace: .html, attributes: attrs))
+                }
+                picture.append(img)
+            }
+            if let responsive = ResponsiveImage(img),
+                let candidate = responsive.select(
+                    for: viewport,
+                    preferences: mediaPreferences,
+                    autoWidth: nil
+                ),
+                !candidate.url.isEmpty,
+                let url = resolveWebURL(candidate.url)
+            {
+                let width = imageResources.negotiatedImageWidth(candidate.imageWidth, for: url)
+                return (url, width)
+            }
+            guard let src, !src.isEmpty, let url = resolveWebURL(src) else { return nil }
+            return (url, nil)
+        }
+
+        for entry in entries {
+            switch entry {
+            case .base(let href):
+                if let resolved = URLRecord.resolve(href, relativeTo: baseURL),
+                    resolved.scheme != "javascript", resolved.scheme != "data"
+                {
+                    scanBase = resolved
+                }
+
+            case .meta(let name, let httpEquiv, let content, let inHead):
+                if name?.lowercased() == "referrer", let content,
+                    let referrer = ReferrerPolicy(
+                        rawValue: content.trimmingCharacters(in: .whitespaces).lowercased()
+                    )
+                {
+                    scanPolicy.referrerPolicy = referrer
+                }
+                if inHead, httpEquiv?.lowercased() == "content-security-policy", let content {
+                    scanPolicy.enforce(meta: content)
+                    metaCSPs.append(content)
+                }
+
+            case .styleSheet:
+                // Stylesheets are already discovered in parser order and loaded
+                // concurrently by StyleSheetLoader immediately after this scan.
+                break
+
+            case .preload(let preload):
+                guard mediaMatches(preload.media) else { continue }
+                switch preload.destination {
+                case "font":
+                    // Font preloads are already started by DocumentFonts.preloads.discover.
+                    continue
+
+                case "style":
+                    guard let href = preload.href, let url = resolveWebURL(href) else { continue }
+                    if let type = preload.type, !type.isEmpty, type.asciiLowercased != "text/css" {
+                        continue
+                    }
+                    let creds = credentials(from: preload.crossorigin)
+                    let rules = scanPolicy.styleSheetPolicy(cors: creds != nil, nonce: preload.nonce)
+                    guard rules.allows(url), plannedStyles.insert(url).inserted else { continue }
+                    let request = StyleSheetRequest(
+                        url: url,
+                        credentials: creds,
+                        integrity: preload.integrity,
+                        nonce: preload.nonce,
+                        referrer: resources.base,
+                        referrerPolicy: referrerPolicy(from: preload.referrerPolicy)
+                            ?? scanPolicy.referrerPolicy
+                    )
+                    normalPriority.append(PlannedFetch(target: .stylePreload(request, scanPolicy)))
+
+                case "script":
+                    guard permitsScripting, let href = preload.href, let url = resolveWebURL(href) else {
+                        continue
+                    }
+                    if let type = preload.type, !type.isEmpty,
+                        ScriptKind.Language(typeAttribute: type) != .classic
+                    {
+                        continue
+                    }
+                    let creds = credentials(from: preload.crossorigin)
+                    let kind: ScriptKind =
+                        if let creds {
+                            .classic(.cors(creds))
+                        } else if !preload.integrity.isEmpty {
+                            .classic(.sameOriginOnly)
+                        } else {
+                            .classic(.noCORS)
+                        }
+                    guard let kindKey = ScriptKindKey(kind) else { continue }
+                    let options = ScriptFetchOptions(
+                        nonce: preload.nonce,
+                        integrity: preload.integrity,
+                        parserInserted: true
+                    )
+                    guard scanPolicy.externalScriptRequestPolicy(for: kind, options: options).allows(url)
+                    else { continue }
+                    let key = ScriptKey(
+                        url: url,
+                        kind: kindKey,
+                        integrity: preload.integrity,
+                        nonce: preload.nonce,
+                        policy: currentStamp()
+                    )
+                    guard plannedScripts.insert(key).inserted else { continue }
+                    let docScript = DocumentScript(
+                        url: url,
+                        kind: kind,
+                        options: options,
+                        referrerPolicy: referrerPolicy(from: preload.referrerPolicy)
+                    )
+                    normalPriority.append(PlannedFetch(target: .script(key, docScript, scanPolicy)))
+
+                case "image":
+                    guard isSupportedImageMIME(preload.type) else { continue }
+                    guard
+                        let selected = selectResponsiveCandidate(
+                            src: preload.href,
+                            srcset: preload.imageSrcSet,
+                            sizes: preload.imageSizes,
+                            sources: []
+                        )
+                    else { continue }
+                    guard scanPolicy.iconRequestPolicy.allows(selected.url) else { continue }
+                    let key = ImageKey(url: selected.url, width: selected.width)
+                    guard plannedImages.insert(key).inserted else { continue }
+                    var imagePolicy = scanPolicy
+                    if let imageNetwork { imagePolicy.network = imageNetwork }
+                    normalPriority.append(PlannedFetch(target: .image(key, imagePolicy)))
+
+                default:
+                    continue
+                }
+
+            case .classicScript(let script):
+                guard permitsScripting, let url = resolveWebURL(script.src) else { continue }
+                let creds = credentials(from: script.crossorigin)
+                let kind: ScriptKind =
+                    if let creds {
+                        .classic(.cors(creds))
+                    } else if !script.integrity.isEmpty {
+                        .classic(.sameOriginOnly)
+                    } else {
+                        .classic(.noCORS)
+                    }
+                guard let kindKey = ScriptKindKey(kind) else { continue }
+                let options = ScriptFetchOptions(
+                    nonce: script.nonce,
+                    integrity: script.integrity,
+                    parserInserted: true
+                )
+                guard scanPolicy.externalScriptRequestPolicy(for: kind, options: options).allows(url) else {
+                    continue
+                }
+                let key = ScriptKey(
+                    url: url,
+                    kind: kindKey,
+                    integrity: script.integrity,
+                    nonce: script.nonce,
+                    policy: currentStamp()
+                )
+                guard plannedScripts.insert(key).inserted else { continue }
+                let docScript = DocumentScript(
+                    url: url,
+                    kind: kind,
+                    options: options,
+                    referrerPolicy: referrerPolicy(from: script.referrerPolicy)
+                )
+                let planned = PlannedFetch(target: .script(key, docScript, scanPolicy))
+                if !script.isAsync && !script.isDeferred {
+                    highPriority.append(planned)
+                } else {
+                    normalPriority.append(planned)
+                }
+
+            case .moduleScript(let script):
+                guard permitsScripting, let url = resolveWebURL(script.src) else { continue }
+                let creds = credentials(from: script.crossorigin) ?? .sameOrigin
+                let kind = ScriptKind.module(creds)
+                let options = ScriptFetchOptions(
+                    nonce: script.nonce,
+                    integrity: script.integrity,
+                    parserInserted: true
+                )
+                guard scanPolicy.externalScriptRequestPolicy(for: kind, options: options).allows(url) else {
+                    continue
+                }
+                let key = ModuleKey(
+                    url: url,
+                    credentials: creds,
+                    integrity: script.integrity,
+                    nonce: script.nonce,
+                    policy: currentStamp()
+                )
+                guard plannedModules.insert(key).inserted else { continue }
+                let referrer = ModuleMap.Referrer(
+                    base: resources.base,
+                    credentials: creds,
+                    policy: referrerPolicy(from: script.referrerPolicy) ?? scanPolicy.referrerPolicy,
+                    options: options.descendant()
+                )
+                let request = ModuleMap.Request(
+                    url: url,
+                    referrer: referrer,
+                    integrity: script.integrity
+                )
+                normalPriority.append(PlannedFetch(target: .module(key, request, scanPolicy)))
+
+            case .image(let image):
+                guard !image.isLazy else { continue }
+                guard
+                    let selected = selectResponsiveCandidate(
+                        src: image.src,
+                        srcset: image.srcset,
+                        sizes: image.sizes,
+                        sources: image.sources
+                    )
+                else { continue }
+                guard scanPolicy.iconRequestPolicy.allows(selected.url) else { continue }
+                let key = ImageKey(url: selected.url, width: selected.width)
+                guard plannedImages.insert(key).inserted else { continue }
+                lowPriority.append(PlannedFetch(target: .image(key, scanPolicy)))
+            }
+        }
+
+        // Launch blocking classic scripts first so lower-priority images never
+        // crowd out the parser-blocking request under tight connection limits.
+        for item in highPriority + normalPriority + lowPriority {
+            switch item.target {
+            case .script(let key, let docScript, let taskPolicy):
+                scripts[key] = Task { [resources] in
+                    do {
+                        try Task.checkCancellation()
+                        return .success(
+                            try await resources.script(
+                                key.url.absoluteString,
+                                script: docScript,
+                                policy: taskPolicy
+                            )
+                        )
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+            case .module(let key, let request, let taskPolicy):
+                modules[key] = Task { [resources] in
+                    do {
+                        try Task.checkCancellation()
+                        return .success(try await resources.module(request, policy: taskPolicy))
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+            case .image(let key, var taskPolicy):
+                if let imageNetwork {
+                    taskPolicy.network = imageNetwork
+                }
+                images[key] = Task { [imageResources] in
+                    do {
+                        try Task.checkCancellation()
+                        return .success(
+                            try await imageResources.image(
+                                key.url,
+                                policy: taskPolicy,
+                                imageWidth: key.width
+                            )
+                        )
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+            case .stylePreload(let request, let taskPolicy):
+                stylePreloads[request.url] = Task { [resources] in
+                    do {
+                        try Task.checkCancellation()
+                        return .success(try await resources.styleSheet(request, policy: taskPolicy))
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+            }
+        }
+    }
+
+    func takeScript(
+        url: URL,
+        kind: ScriptKind,
+        options: ScriptFetchOptions,
+        policy: PolicyStamp?
+    ) -> FetchTask? {
+        guard let policy, let kindKey = ScriptKindKey(kind) else { return nil }
+        let key = ScriptKey(
+            url: url,
+            kind: kindKey,
+            integrity: options.integrity,
+            nonce: options.nonce,
+            policy: policy
+        )
+        guard consumedScripts.insert(key).inserted else { return nil }
+        return scripts.removeValue(forKey: key)
+    }
+
+    func takeModule(
+        url: URL,
+        credentials: ScriptCredentials,
+        options: ScriptFetchOptions,
+        policy: PolicyStamp?
+    ) -> FetchTask? {
+        guard let policy else { return nil }
+        let key = ModuleKey(
+            url: url,
+            credentials: credentials,
+            integrity: options.integrity,
+            nonce: options.nonce,
+            policy: policy
+        )
+        guard consumedModules.insert(key).inserted else { return nil }
+        return modules.removeValue(forKey: key)
+    }
+
+    func takeImage(url: URL, width: Int?) -> FetchTask? {
+        let key = ImageKey(url: url, width: width)
+        guard consumedImages.insert(key).inserted else { return nil }
+        return images.removeValue(forKey: key)
+    }
+
+    func cancelRemaining() {
+        for task in scripts.values { task.cancel() }
+        for task in modules.values { task.cancel() }
+        for task in images.values { task.cancel() }
+        for task in stylePreloads.values { task.cancel() }
+        scripts.removeAll()
+        modules.removeAll()
+        images.removeAll()
+        stylePreloads.removeAll()
     }
 }
