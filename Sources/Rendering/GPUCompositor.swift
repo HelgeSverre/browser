@@ -510,10 +510,18 @@ private enum ActivePipeline {
     case batch
 }
 
+private final class CommandStream {
+    var current: any MTLCommandBuffer
+
+    init(_ buffer: any MTLCommandBuffer) {
+        self.current = buffer
+    }
+}
+
 private final class EncodeContext {
     let target: any MTLTexture
     let snapshot: (any MTLTexture)?
-    let commandBuffer: any MTLCommandBuffer
+    let commandStream: CommandStream
     let arena: FrameArena
     let canvas: SIMD4<Float>
     let viewport: CGRect
@@ -522,16 +530,18 @@ private final class EncodeContext {
     var boundTextureID: ObjectIdentifier?
     var pendingBatch: [BatchInstance] = []
 
+    var commandBuffer: any MTLCommandBuffer { commandStream.current }
+
     init(
         target: any MTLTexture,
         snapshot: (any MTLTexture)?,
-        commandBuffer: any MTLCommandBuffer,
+        commandStream: CommandStream,
         arena: FrameArena,
         origin: CGPoint
     ) {
         self.target = target
         self.snapshot = snapshot
-        self.commandBuffer = commandBuffer
+        self.commandStream = commandStream
         self.arena = arena
         canvas = SIMD4(Float(target.width), Float(target.height), Float(origin.x), Float(origin.y))
         viewport = CGRect(origin: origin, size: CGSize(width: target.width, height: target.height))
@@ -839,7 +849,7 @@ final class GPUCompositor {
         let context = EncodeContext(
             target: target,
             snapshot: nil,
-            commandBuffer: commandBuffer,
+            commandStream: CommandStream(commandBuffer),
             arena: FrameArena(device: device, pool: bufferPool),
             origin: .zero
         )
@@ -871,6 +881,7 @@ final class GPUCompositor {
         guard let buffer = commandQueue.makeCommandBuffer() else {
             throw RenderingError.commandBufferCreationFailed
         }
+        let stream = CommandStream(buffer)
         let arena = FrameArena(device: device, pool: bufferPool)
         // Every isolated group is clipped to its parent. A single private
         // texture therefore fits every draw, even through nested passes.
@@ -882,21 +893,22 @@ final class GPUCompositor {
             into: target,
             snapshot: snapshot,
             origin: origin,
-            commandBuffer: buffer,
+            commandStream: stream,
             arena: arena,
             scale: scale
         )
-        try finish(buffer)
+        let finalBuffer = stream.current
+        try finish(finalBuffer)
         let usedBuffers = arena.usedBuffers
         if !usedBuffers.isEmpty {
             let pool = bufferPool
             let recycled = RecycledBuffers(buffers: usedBuffers)
-            buffer.addCompletedHandler { _ in
+            finalBuffer.addCompletedHandler { _ in
                 pool.recycle(recycled)
             }
         }
-        buffer.commit()
-        return buffer
+        finalBuffer.commit()
+        return finalBuffer
     }
 
     private func encode(
@@ -904,7 +916,7 @@ final class GPUCompositor {
         into target: any MTLTexture,
         snapshot: (any MTLTexture)?,
         origin: CGPoint,
-        commandBuffer: any MTLCommandBuffer,
+        commandStream: CommandStream,
         arena: FrameArena,
         scale: Double,
         layer: GroupEffects? = nil,
@@ -913,7 +925,7 @@ final class GPUCompositor {
         let pass = EncodeContext(
             target: target,
             snapshot: snapshot,
-            commandBuffer: commandBuffer,
+            commandStream: commandStream,
             arena: arena,
             origin: origin
         )
@@ -1253,7 +1265,7 @@ final class GPUCompositor {
                         into: sourceTexture,
                         snapshot: groupSnapshot,
                         origin: inputBounds.origin,
-                        commandBuffer: commandBuffer,
+                        commandStream: commandStream,
                         arena: arena,
                         scale: scale,
                         layer: effects
@@ -1262,7 +1274,7 @@ final class GPUCompositor {
                         effects.filters,
                         to: sourceTexture,
                         scale: scale,
-                        commandBuffer: commandBuffer
+                        commandBuffer: pass.commandBuffer
                     )
                     try encodeItem(
                         inputBounds,
@@ -1283,7 +1295,7 @@ final class GPUCompositor {
                     into: texture,
                     snapshot: snapshot,
                     origin: groupBounds.origin,
-                    commandBuffer: commandBuffer,
+                    commandStream: commandStream,
                     arena: arena,
                     scale: scale,
                     layer: effects
@@ -1624,7 +1636,6 @@ final class GPUCompositor {
         else { return false }
         try flushBatch(clips: clips, context: context)
         context.endEncoding()
-        let buffer = context.commandBuffer
         let filtered = try filteredBackdrop(
             in: plan.source,
             filters: backdrop.filters,
@@ -1645,7 +1656,7 @@ final class GPUCompositor {
                 extent: filtered.extent,
                 by: makeTexture(from: shape),
                 in: area,
-                commandBuffer: buffer
+                commandBuffer: context.commandBuffer
             )
         }
         func paintFiltered(_ clips: ClipStack, _ context: EncodeContext) throws {
@@ -1679,7 +1690,7 @@ final class GPUCompositor {
             into: layer,
             snapshot: snapshot,
             origin: plan.input.origin,
-            commandBuffer: buffer,
+            commandStream: context.commandStream,
             arena: context.arena,
             scale: scale
         ) { clips, context in
@@ -1697,7 +1708,25 @@ final class GPUCompositor {
         }
         var result: any MTLTexture = layer
         if !effects.filters.isEmpty {
-            result = try applySpatialFilters(effects.filters, to: result, scale: scale, commandBuffer: buffer)
+            if Self.containsSVGFilter(effects.filters) {
+                result = try applyCPUFilters(
+                    effects.filters,
+                    to: result,
+                    origin: MTLOrigin(x: 0, y: 0, z: 0),
+                    width: result.width,
+                    height: result.height,
+                    scale: scale,
+                    mirrorsEdges: false,
+                    context: context
+                )
+            } else {
+                result = try applySpatialFilters(
+                    effects.filters,
+                    to: result,
+                    scale: scale,
+                    commandBuffer: context.commandBuffer
+                )
+            }
         }
         if let clip = plan.clip {
             result = try covered(
@@ -1705,7 +1734,7 @@ final class GPUCompositor {
                 extent: plan.input,
                 by: makeTexture(from: software.rasterize(clip, in: plan.input)),
                 in: plan.input,
-                commandBuffer: buffer
+                commandBuffer: context.commandBuffer
             )
         }
         try encodeItem(
@@ -1720,6 +1749,91 @@ final class GPUCompositor {
         return true
     }
 
+    private static func containsSVGFilter(_ filters: [FilterOperation]) -> Bool {
+        filters.contains {
+            if case .svgFilter = $0 { return true }
+            return false
+        }
+    }
+
+    /// Reads back a texture region to CPU, evaluates the full filter chain at full scale via
+    /// `Raster.applyFilters` for exact CPU/GPU parity on SVG filter graphs and mixed chains,
+    /// and uploads the filtered raster back to a GPU texture.
+    private func applyCPUFilters(
+        _ filters: [FilterOperation],
+        to source: any MTLTexture,
+        origin: MTLOrigin,
+        width: Int,
+        height: Int,
+        scale: Double,
+        mirrorsEdges: Bool,
+        context: EncodeContext
+    ) throws -> any MTLTexture {
+        let bytesPerRow = alignedBytesPerRow(for: width)
+        let readbackLength = try checkedByteCount(bytesPerRow: bytesPerRow, height: height)
+        guard let readback = device.makeBuffer(length: readbackLength, options: .storageModeShared) else {
+            throw RenderingError.bufferCreationFailed
+        }
+        guard let blit = context.commandBuffer.makeBlitCommandEncoder() else {
+            throw RenderingError.commandBufferCreationFailed
+        }
+        blit.copy(
+            from: source,
+            sourceSlice: 0,
+            sourceLevel: 0,
+            sourceOrigin: origin,
+            sourceSize: MTLSize(width: width, height: height, depth: 1),
+            to: readback,
+            destinationOffset: 0,
+            destinationBytesPerRow: bytesPerRow,
+            destinationBytesPerImage: readbackLength
+        )
+        blit.endEncoding()
+
+        let finished = context.commandStream.current
+        finished.commit()
+        finished.waitUntilCompleted()
+        try checkCommandStatus(finished)
+        guard let next = commandQueue.makeCommandBuffer() else {
+            throw RenderingError.commandBufferCreationFailed
+        }
+        context.commandStream.current = next
+
+        let rowBytes = width * RenderLimits.bytesPerPixel
+        var pixels = Data(count: rowBytes * height)
+        let swapRB = source.pixelFormat == .bgra8Unorm || source.pixelFormat == .bgra8Unorm_srgb
+        withExtendedLifetime(readback) {
+            let srcBase = readback.contents().assumingMemoryBound(to: UInt8.self)
+            pixels.withUnsafeMutableBytes { dstBuffer in
+                let dstBase = dstBuffer.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                if !swapRB {
+                    for row in 0..<height {
+                        dstBase.advanced(by: row * rowBytes).update(
+                            from: srcBase.advanced(by: row * bytesPerRow),
+                            count: rowBytes
+                        )
+                    }
+                } else {
+                    for row in 0..<height {
+                        let srcRow = srcBase.advanced(by: row * bytesPerRow)
+                        let dstRow = dstBase.advanced(by: row * rowBytes)
+                        for col in 0..<width {
+                            let offset = col * 4
+                            dstRow[offset] = srcRow[offset + 2]
+                            dstRow[offset + 1] = srcRow[offset + 1]
+                            dstRow[offset + 2] = srcRow[offset]
+                            dstRow[offset + 3] = srcRow[offset + 3]
+                        }
+                    }
+                }
+            }
+        }
+
+        var raster = Raster(width: width, height: height, pixels: pixels)
+        raster.applyFilters(filters, scale: scale, mirrorsEdges: mirrorsEdges)
+        return try makeTexture(from: raster)
+    }
+
     /// Returns the filtered pixels of an area and the device rectangle that the texture covers. A large
     /// blur works at a lower resolution, where its deviation fits the direct convolution.
     private func filteredBackdrop(
@@ -1730,16 +1844,29 @@ final class GPUCompositor {
     ) throws -> (texture: any MTLTexture, extent: CGRect) {
         let width = Int(area.width)
         let height = Int(area.height)
-        let deviation = filters.reduce(0.0) { largest, filter in
-            guard case .blur(let radius) = filter else { return largest }
-            return max(largest, clampedBlurSigma(radius: radius, scale: scale, width: width, height: height))
-        }
-        let factor = max(1, Int((deviation / directGaussianMaxSigma).rounded(.up)))
         var origin = MTLOrigin(
             x: Int(area.minX - context.viewport.minX),
             y: Int(area.minY - context.viewport.minY),
             z: 0
         )
+        if Self.containsSVGFilter(filters) {
+            let texture = try applyCPUFilters(
+                filters,
+                to: context.target,
+                origin: origin,
+                width: width,
+                height: height,
+                scale: scale,
+                mirrorsEdges: true,
+                context: context
+            )
+            return (texture, area)
+        }
+        let deviation = filters.reduce(0.0) { largest, filter in
+            guard case .blur(let radius) = filter else { return largest }
+            return max(largest, clampedBlurSigma(radius: radius, scale: scale, width: width, height: height))
+        }
+        let factor = max(1, Int((deviation / directGaussianMaxSigma).rounded(.up)))
         var source = context.target
         if !source.usage.contains(.shaderRead) {
             source = try makeRenderTarget(width: width, height: height, shaderRead: true)
