@@ -79,16 +79,30 @@ package func cssImageResourceURLs(in css: String) -> [CSSResourceURL] {
 }
 
 private func imageSetOpenParen(in css: String, at index: String.Index) -> String.Index? {
-    guard index == css.startIndex || !isCSSIdentifier(css[css.index(before: index)]) else { return nil }
-    let remaining = css[index...]
-    for prefix in ["-webkit-image-set(", "image-set("] {
-        guard remaining.count >= prefix.count else { continue }
-        let after = css.index(index, offsetBy: prefix.count)
-        if String(css[index..<after]).asciiLowercased == prefix {
-            return css.index(before: after)
-        }
+    let utf8 = css.utf8
+    let first = utf8[index]
+    let prefix: StaticString
+    if first == 0x2D /* - */ {
+        prefix = "-webkit-image-set("
+    } else if first == 0x69 /* i */ || first == 0x49 /* I */ {
+        prefix = "image-set("
+    } else {
+        return nil
     }
-    return nil
+    guard index == css.startIndex || !isCSSIdentifier(css[css.index(before: index)]) else { return nil }
+    return prefix.withUTF8Buffer { expected in
+        var cursor = index
+        var last = index
+        for target in expected {
+            guard cursor < utf8.endIndex else { return nil }
+            let byte = utf8[cursor]
+            let lower = byte >= 0x41 && byte <= 0x5A ? byte | 0x20 : byte
+            guard lower == target else { return nil }
+            last = cursor
+            cursor = utf8.index(after: cursor)
+        }
+        return last
+    }
 }
 
 private func collectImageSetURLs(
