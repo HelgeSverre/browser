@@ -3082,12 +3082,15 @@ struct JSBytecodeCompiler {
         }
         if arguments.contains(where: \.isSpread) {
             if !hasReceiver { assembler.emit(.loadUndefined, .register(receiver)) }
+            let isSingleRawSpread: Bool
             if arguments.count == 1, case .spread(let inner) = arguments[0] {
                 try value(inner, into: temporary())
+                isSingleRawSpread = true
             } else {
                 try array(arguments, into: temporary())
+                isSingleRawSpread = false
             }
-            return enter(.callWithSpread, callee, window: function, 1, into: result)
+            return enter(.callWithSpread, callee, window: function, isSingleRawSpread ? 0 : 1, into: result)
         }
         if arguments.count == 2 || arguments.count == 3,
             case .member(_, .literal(.string("apply")), _) = callee,

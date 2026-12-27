@@ -225,7 +225,6 @@ final class JSRealm {
     func collectCycles(in interpreter: JSInterpreter, cache: (any JSHostObjectCache)?) -> JSCycleCollection {
         guard !collecting else { return JSCycleCollection(examined: 0, reclaimed: 0) }
         var parts = [CollectedRealm(interpreter: interpreter, cache: cache)]
-        for part in parts { part.realm.clearObjectPools() }
         for held in cache?.heldRealms() ?? [] where held.context.canCollectCycles {
             parts.append(
                 CollectedRealm(
@@ -235,6 +234,7 @@ final class JSRealm {
                 )
             )
         }
+        for part in parts { part.realm.clearObjectPools() }
         for part in parts { part.realm.collecting = true }
         for part in parts { part.prepare() }
         var graph = JSReferenceGraph(registeredCount: parts.reduce(0) { $0 + $1.count })

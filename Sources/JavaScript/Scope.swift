@@ -494,6 +494,7 @@ final class JSScope {
         varScopeRaw = nil
         layoutID = nil
         depth = 0
+        graphPosition = 0
         flags = .hasDynamicLayout
         extra = nil
         if let activation {

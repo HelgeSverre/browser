@@ -2712,6 +2712,26 @@ struct BytecodeExecutionTests {
                 const [px, , ...pr] = [1, 2, 3, 4];
                 Array.prototype[Symbol.iterator] = origIter;
 
+                // Single-spread call must evaluate ArgumentListEvaluation before IsCallable.
+                let spreadErr;
+                try {
+                    const x = 1;
+                    x(...{ [Symbol.iterator]() { throw "iter"; } });
+                } catch (e) {
+                    spreadErr = e;
+                }
+
+                // Multi-arg spread with patched Array.prototype[Symbol.iterator] must invoke the
+                // iterator only once (for `[2, 3]`, never on the compiler's internal temp array).
+                let iterCalls = 0;
+                Array.prototype[Symbol.iterator] = function* () {
+                    iterCalls++;
+                    for (let i = 0; i < this.length; i++) yield this[i] * 10;
+                };
+                const foo = (...args) => args.join(',');
+                const multiSpread = foo(1, ...[2, 3]) + ':' + iterCalls;
+                Array.prototype[Symbol.iterator] = origIter;
+
                 // Dense array iteratorRest including empty rest and sparse array with inherited hole.
                 const [dx, , ...dr] = [10, 20, 30, 40];
                 const [, , ...emptyRest] = [1, 2];
@@ -2760,6 +2780,8 @@ struct BytecodeExecutionTests {
                     setMax,
                     patchedCall,
                     patchedSpread,
+                    spreadErr,
+                    multiSpread,
                     px + ':' + pr.join(','),
                     dx + ':' + dr.join(','),
                     emptyRest.length,
@@ -2775,7 +2797,7 @@ struct BytecodeExecutionTests {
         )
         #expect(
             result.description
-                == "20|true|9|11|90|30,90,20|10:30,40|10:30,40|0|1:99,3|10|3|42:77|undefined:55|599:601:601"
+                == "20|true|9|11|90|30,90,20|iter|1,20,30:1|10:30,40|10:30,40|0|1:99,3|10|3|42:77|undefined:55|599:601:601"
         )
     }
 }

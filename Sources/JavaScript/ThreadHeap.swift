@@ -193,11 +193,12 @@ final class JSThreadHeap {
     }
 
     func takeObject(from reference: inout JSObject?) {
-        guard let object = reference, !object.isShallow else { return }
-        let taken = Unmanaged.passUnretained(object)
-        withUnsafeMutablePointer(to: &reference) {
-            UnsafeMutableRawPointer($0).storeBytes(of: 0 as UInt, as: UInt.self)
+        let taken: Unmanaged<JSObject>
+        do {
+            guard let object = reference, !object.isShallow else { return }
+            taken = .passRetained(object)
         }
+        reference = nil
         discard(taken)
     }
 
