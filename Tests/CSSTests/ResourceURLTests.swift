@@ -88,6 +88,46 @@ struct ResourceURLTests {
         }
     }
 
+    @Test("image-set scanning handles mixed case, identifier boundaries, truncated input, and large sheets")
+    func imageSetScanningBoundariesAndScale() {
+        let source = """
+            .upper { background-image: IMAGE-SET("upper.png" 1x, URL(upper2.png) 2x); }
+            .prefixed { background-image: -WebKit-Image-Set('pref.png' 1x); }
+            .boundary1 { background-image: my-image-set("skip1.png" 1x); }
+            .boundary2 { background-image: my-webkit-image-set("skip2.png" 1x); }
+            .boundary3 { background-image: _image-set("skip3.png" 1x); }
+            .boundary4 { background-image: 1image-set("skip4.png" 1x); }
+            .boundary5 { background-image: éimage-set("skip5.png" 1x); }
+            """
+        #expect(cssImageResourceURLs(in: source).map(\.value) == ["upper.png", "upper2.png", "pref.png"])
+
+        for truncated in [
+            "",
+            "-",
+            "i",
+            "image-se",
+            "image-set",
+            "-webkit-image-se",
+            "-webkit-image-set",
+            "image-set(",
+            "-webkit-image-set(",
+        ] {
+            #expect(cssImageResourceURLs(in: truncated).isEmpty, "Unexpected match for \(truncated)")
+        }
+
+        // Large synthetic stylesheet (~200 KB) should scan in linear time rather than quadratic.
+        let rule = ".item-box { display: block; margin: 0 8px; padding: 4px 12px; color: #333; }\n"
+        let repeated = String(repeating: rule, count: 2_600)
+        let large = repeated + #".hero { background-image: Image-Set("hero.png" 1x); }"#
+        #expect(large.utf8.count > 200_000)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let found = cssImageResourceURLs(in: large)
+        let elapsed = clock.now - start
+        #expect(found.map(\.value) == ["hero.png"])
+        #expect(elapsed < .seconds(5), "Expected linear scan on 200 KB CSS, took \(elapsed)")
+    }
+
     @Test("image() and cross-fade() validate syntax strictly and normalize weights")
     func imageAndCrossFadeValidation() throws {
         // Valid image() forms.

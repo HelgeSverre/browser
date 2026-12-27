@@ -275,6 +275,20 @@ struct StyleSheetTests {
         #expect(style[property] == expected)
     }
 
+    @Test(arguments: [
+        ("cqw", true), ("cqh", true), ("cqi", true), ("cqb", true), ("cqmin", true), ("cqmax", true),
+        ("CQW", true), ("cQh", true), ("CqI", true), ("cQb", true), ("CqMin", true), ("CQMAX", true),
+        ("calc(100% - 2cQw)", true), ("12.5cqmin", true), ("10CQmAx", true),
+        ("ccqw", true), ("cqcqw", true), ("cqmcqw", true), ("cqmicqw", true),
+        ("", false), ("c", false), ("cq", false), ("cqm", false), ("cqmi", false),
+        ("cqx", false), ("cqma", false), ("cqmid", false), ("cqmad", false),
+        ("16px", false), ("100vw", false), ("calc(1rem + 2em)", false),
+        ("café", false), ("CQmXd", false), ("100vmin", false), ("vmax", false),
+    ])
+    func detectsContainerRelativeUnits(value: String, expected: Bool) {
+        #expect(isContainerRelative(value) == expected, "Value: \(value)")
+    }
+
     /// CSS Text Decoration 4 §2.6: the components come in any order, and an omitted one resets.
     @Test(arguments: [
         ("underline wavy red 2px", ["underline", "wavy", "red", "2px"]),

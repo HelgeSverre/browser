@@ -85,5 +85,47 @@ extension CSSLength {
 
 /// Lengths that need the size of a container, which only layout knows.
 package func isContainerRelative(_ value: String) -> Bool {
-    ["cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"].contains { value.asciiLowercased.contains($0) }
+    @inline(__always)
+    func foldASCII(_ byte: UInt8) -> UInt8 {
+        byte >= 0x41 && byte <= 0x5A ? byte | 0x20 : byte
+    }
+    let utf8 = value.utf8
+    let end = utf8.endIndex
+    var index = utf8.startIndex
+    while index < end {
+        let byte = utf8[index]
+        guard byte == 0x63 /* c */ || byte == 0x43 /* C */ else {
+            index = utf8.index(after: index)
+            continue
+        }
+        let next = utf8.index(after: index)
+        guard next < end else { return false }
+        let b1 = utf8[next]
+        guard b1 == 0x71 /* q */ || b1 == 0x51 /* Q */ else {
+            index = next
+            continue
+        }
+        let b2Index = utf8.index(after: next)
+        guard b2Index < end else { return false }
+        switch foldASCII(utf8[b2Index]) {
+        case 0x77 /* w */, 0x68 /* h */, 0x69 /* i */, 0x62 /* b */:
+            return true
+        case 0x6D /* m */:
+            let b3Index = utf8.index(after: b2Index)
+            guard b3Index < end else { return false }
+            let b3 = foldASCII(utf8[b3Index])
+            let b4Index = utf8.index(after: b3Index)
+            guard b4Index < end else { return false }
+            let b4 = foldASCII(utf8[b4Index])
+            if (b3 == 0x69 /* i */ && b4 == 0x6E /* n */)
+                || (b3 == 0x61 /* a */ && b4 == 0x78 /* x */)
+            {
+                return true
+            }
+            index = next
+        default:
+            index = b2Index
+        }
+    }
+    return false
 }
