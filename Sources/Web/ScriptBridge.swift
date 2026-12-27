@@ -903,7 +903,7 @@ final class ScriptBridge {
         if let ready = navigatorChanges.nextDeadline { deadline = min(deadline ?? ready, ready) }
         if let ready = animationsDeadline { deadline = min(deadline ?? ready, ready) }
         if !selectionEvents.isEmpty || imageRequests.hasEvents || windowDocument.inbox.nextDeadline != nil
-            || workers?.hasEvents == true || canvases.hasFrames
+            || workers?.hasEvents == true || loadedCanvases?.hasFrames == true
         {
             deadline = min(deadline ?? now, now)
         }
@@ -1040,8 +1040,8 @@ final class ScriptBridge {
             try imageRequests.deliver(in: context)
             return
         }
-        if canvases.hasFrames {
-            canvases.takeFrames()
+        if let loadedCanvases, loadedCanvases.hasFrames {
+            loadedCanvases.takeFrames()
             return
         }
         if let ready = mediaPresentation.nextDeadline, ready <= now, ready <= (next ?? ready) {
@@ -1142,7 +1142,7 @@ final class ScriptBridge {
                 else { break }
                 promiseRejections.notify()
             }
-            canvases.realm.sendFrames()
+            loadedCanvases?.realm.sendFrames()
         } catch {
             reportException(error)
         }
@@ -1160,7 +1160,7 @@ final class ScriptBridge {
         windowProxies.removeAllObjects()
         frameObjects.removeAllObjects()
         attributeInterfaces.close()
-        canvases.close()
+        loadedCanvases?.close()
         cachedFileSnapshots.removeAll()
         context.invalidate()
         objects.removeAll()
@@ -1568,7 +1568,7 @@ extension ScriptBridge: JSHostObjectCache {
                 representatives[ObjectIdentifier(root)] = object
             }
             attributeInterfaces.visitCachedObjects(for: node, alongside: object, in: &graph)
-            canvases.visitCachedContext(for: node, alongside: object, in: &graph)
+            loadedCanvases?.visitCachedContext(for: node, alongside: object, in: &graph)
             // A detached leaf can still expose its windowless owner document.
             if let owner = node.ownerDocument, owner !== document, owner !== root,
                 let wrapper = cachedWrapper(for: owner)
@@ -1607,7 +1607,7 @@ extension ScriptBridge: JSHostObjectCache {
         guard objects[id] === object else { return }
         objects[id] = nil
         attributeInterfaces.forget(node)
-        canvases.forget(node)
+        loadedCanvases?.forget(node)
         video.forget(node, in: self)
         customElements.forget(node)
         imageRequests.forget(node)
