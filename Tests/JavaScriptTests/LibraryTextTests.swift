@@ -257,6 +257,38 @@ struct LibraryTextTests {
                 && ((justOverSmall + justOverSmall) === (1n << 112n))
                 && ((max4 + 1n) - 1n === max4) && ((1n << 255n) + (1n << 255n) === five)
             """,
+            """
+            const pos111 = 1n << 111n;
+            const neg111 = -(1n << 111n);
+            const limbs3 = (1n << 153n) + (0x123456789abcdef0n << 64n) + 77n;
+            const limbs4 = (0x8000000000000001n << 192n) | (0xffffffffffffffffn << 128n) | 12345n;
+            const limbs5 = (1n << 256n) + limbs4;
+            const mod32 = 1000003n;
+            (pos111 * -1n === neg111) && (-1n * pos111 === neg111) && (pos111 * 1n === pos111)
+                && (limbs3 % mod32 === limbs3 - (limbs3 / mod32) * mod32)
+                && ((-limbs3) % mod32 === -(limbs3 % mod32))
+                && (limbs3 % (-mod32) === limbs3 % mod32)
+                && ((-limbs3) % (-mod32) === -(limbs3 % mod32))
+                && (limbs4 % 97n === limbs4 - (limbs4 / 97n) * 97n)
+                && ((-limbs4) % 97n === -(limbs4 % 97n))
+                && (limbs4 % 0xffffffffn === limbs4 - (limbs4 / 0xffffffffn) * 0xffffffffn)
+                && (limbs5 % mod32 === limbs5 - (limbs5 / mod32) * mod32)
+                && (limbs3 % limbs3 === 0n) && (limbs4 % (1n << 255n) === limbs4 - (1n << 255n))
+                && (BigInt(limbs3.toString()) === limbs3) && (BigInt((-limbs3).toString()) === -limbs3)
+                && (BigInt(limbs4.toString()) === limbs4) && (BigInt((-limbs4).toString()) === -limbs4)
+                && (BigInt(limbs5.toString()) === limbs5) && (BigInt((-limbs5).toString()) === -limbs5)
+                && ((-(1n << 63n)) % -1n === 0n) && ((-(1n << 63n)) % 1n === 0n)
+                && ((10n ** 19n - 1n).toString() === "9".repeat(19))
+                && ((10n ** 19n).toString() === "1" + "0".repeat(19))
+                && ((10n ** 38n - 1n).toString() === "9".repeat(38))
+                && ((10n ** 38n).toString() === "1" + "0".repeat(38))
+                && ((10n ** 57n).toString() === "1" + "0".repeat(57))
+                && ((10n ** 77n).toString() === "1" + "0".repeat(77))
+                && (BigInt.asIntN(32, limbs4 ^ limbs3) === BigInt.asIntN(32, (limbs4 & ~limbs3) | (~limbs4 & limbs3)))
+                && ((limbs4 + limbs4) === limbs4 * 2n) && ((limbs4 - (-limbs4)) === limbs4 * 2n)
+                && ((-limbs4 - limbs4) === -(limbs4 * 2n)) && ((limbs4 * 0n) === 0n) && ((0n * limbs4) === 0n)
+                && ((limbs4 + 0n) === limbs4) && ((limbs4 - 0n) === limbs4)
+            """,
         ])
     }
 
