@@ -31,6 +31,13 @@ struct DedicatedWorkerRuntimeTests {
         #expect(result == .value("AP8=/255"))
     }
 
+    @Test func workerParsesDeeplyNestedExpression() async {
+        let depth = 1_000
+        let source = String(repeating: "(", count: depth) + "1" + String(repeating: ")", count: depth)
+        let result = await DedicatedWorkerRuntime().run(source)
+        #expect(result == .value("1"), "actual result: \(result)")
+    }
+
     @Test func workerNavigatorIsStableAndLocalToEachWorker() async {
         let worker = DedicatedWorkerRuntime()
         let result = await worker.run(
@@ -156,6 +163,8 @@ struct DedicatedWorkerRuntimeTests {
 
         #expect(await active.value == .terminated)
         #expect(await queued.value == .terminated)
+        try await waitUntil { !worker.hasWorkerThread }
+        #expect(!worker.hasWorkerThread)
     }
 
     @Test func workerReportErrorDispatchesErrorEventAndRespectsPreventDefault() async {
