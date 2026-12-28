@@ -54,13 +54,13 @@ public actor ICEMDNSPublisher {
     public func publish(
         _ candidates: [ICECandidate],
         policy: ICEHostCandidatePublicationPolicy = .mdns
-    ) throws -> [ICEMDNSPublication] {
+    ) async throws -> [ICEMDNSPublication] {
         guard policy == .mdns else { return [] }
         var result: [ICEMDNSPublication] = []
         for candidate in candidates where candidate.type == .host {
             let hostname = UUID().uuidString.lowercased() + ".local."
             let advertisement = try ICEMDNSCandidatePolicy.advertise(candidate, hostname: hostname)
-            let publication = try register(advertisement: advertisement, hostname: hostname)
+            let publication = try await register(advertisement: advertisement, hostname: hostname)
             result.append(publication)
         }
         publications.append(contentsOf: result)
@@ -71,7 +71,7 @@ public actor ICEMDNSPublisher {
         publications.removeAll()
     }
 
-    private func register(advertisement: ICECandidateAdvertisement, hostname: String) throws
+    private func register(advertisement: ICECandidateAdvertisement, hostname: String) async throws
         -> ICEMDNSPublication
     {
         let record = try Self.record(for: advertisement.localTransportCandidate.endpoint)
@@ -94,7 +94,9 @@ public actor ICEMDNSPublisher {
                 DNSServiceRegisterRecord(
                     reference,
                     &recordReference,
-                    DNSServiceFlags(kDNSServiceFlagsUnique | kDNSServiceFlagsForceMulticast),
+                    // Each host candidate uses a fresh UUIDv4 `.local.` name, so
+                    // skip RFC 6762 initial probing while keeping conflict resolution.
+                    DNSServiceFlags(kDNSServiceFlagsKnownUnique | kDNSServiceFlagsForceMulticast),
                     0,
                     name,
                     record.type,
@@ -115,6 +117,20 @@ public actor ICEMDNSPublisher {
         guard schedulingResult == kDNSServiceErr_NoError else {
             lifetime.deallocate()
             throw ICEMDNSError.registrationFailed(schedulingResult)
+        }
+        // Wait for mDNSResponder to accept the KnownUnique record (~0.3 ms) so
+        // an immediate peer LocalOnly lookup does not race into multicast fallback.
+        do {
+            try await withTaskCancellationHandler {
+                try await state.waitForInitialConfirmation()
+            } onCancel: {
+                state.cancelInitialWait()
+            }
+        } catch {
+            queue.async {
+                lifetime.deallocate()
+            }
+            throw error
         }
         return ICEMDNSPublication(
             advertisement: advertisement,
@@ -150,18 +166,66 @@ public enum ICEMDNSResolver {
             throw ICEMDNSError.invalidHostname
         }
         try Task.checkCancellation()
-        return try await Resolution(candidate: candidate, hostname: hostname).run()
+        do {
+            return try await Resolution(candidate: candidate, hostname: hostname, localOnly: true).run()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            return try await Resolution(candidate: candidate, hostname: hostname, localOnly: false).run()
+        }
     }
 }
 
 private final class RegistrationState: @unchecked Sendable {
     private let lock = NSLock()
     private var value: ICEMDNSPublication.Status = .active
+    private var initialResult: Result<Void, Error>?
+    private var initialContinuation: CheckedContinuation<Void, Error>?
 
     var status: ICEMDNSPublication.Status {
         lock.lock()
         defer { lock.unlock() }
         return value
+    }
+
+    func waitForInitialConfirmation() async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            lock.lock()
+            if let initialResult {
+                lock.unlock()
+                continuation.resume(with: initialResult)
+                return
+            }
+            initialContinuation = continuation
+            lock.unlock()
+        }
+    }
+
+    func cancelInitialWait() {
+        completeInitial(.failure(CancellationError()))
+    }
+
+    func didRegister(_ code: Int32) {
+        if code != kDNSServiceErr_NoError {
+            didFail(code)
+            completeInitial(.failure(ICEMDNSError.registrationFailed(code)))
+        } else {
+            completeInitial(.success(()))
+        }
+    }
+
+    private func completeInitial(_ result: Result<Void, Error>) {
+        lock.lock()
+        guard initialResult == nil else {
+            lock.unlock()
+            return
+        }
+        initialResult = result
+        let continuation = initialContinuation
+        initialContinuation = nil
+        lock.unlock()
+        continuation?.resume(with: result)
     }
 
     func didFail(_ code: Int32) {
@@ -216,13 +280,14 @@ private func releaseCallbackContext(_ context: UnsafeMutableRawPointer, kind: DN
 }
 
 private let registrationCallback: DNSServiceRegisterRecordReply = { _, _, _, errorCode, context in
-    guard errorCode != kDNSServiceErr_NoError, let context else { return }
-    Unmanaged<RegistrationState>.fromOpaque(context).takeUnretainedValue().didFail(errorCode)
+    guard let context else { return }
+    Unmanaged<RegistrationState>.fromOpaque(context).takeUnretainedValue().didRegister(errorCode)
 }
 
 private final class Resolution: @unchecked Sendable {
     private let candidate: ICECandidate
     private let hostname: String
+    private let localOnly: Bool
     private let queue = DispatchQueue(label: "Browser.WebRTC.mDNS.Resolve")
     private let lock = NSLock()
     private var endpoints: Set<ICEEndpoint> = []
@@ -230,9 +295,10 @@ private final class Resolution: @unchecked Sendable {
     private var lifetime: DNSServiceLifetime?
     private var completed = false
 
-    init(candidate: ICECandidate, hostname: String) {
+    init(candidate: ICECandidate, hostname: String, localOnly: Bool) {
         self.candidate = candidate
         self.hostname = hostname
+        self.localOnly = localOnly
     }
 
     func run() async throws -> [ICECandidate] {
@@ -248,12 +314,22 @@ private final class Resolution: @unchecked Sendable {
                 self.continuation = continuation
                 let context = Unmanaged.passRetained(self).toOpaque()
                 lock.unlock()
+                // Return negative results immediately when checking local registrations
+                // so remote LAN names fall back to multicast without waiting.
+                let queryFlags =
+                    localOnly
+                    ? DNSServiceFlags(kDNSServiceFlagsReturnIntermediates)
+                    : DNSServiceFlags(kDNSServiceFlagsForceMulticast)
+                let interfaceIndex =
+                    localOnly
+                    ? UInt32(kDNSServiceInterfaceIndexLocalOnly)
+                    : UInt32(kDNSServiceInterfaceIndexAny)
                 var reference: DNSServiceRef?
                 let result = hostname.withCString { name in
                     DNSServiceGetAddrInfo(
                         &reference,
-                        DNSServiceFlags(kDNSServiceFlagsForceMulticast),
-                        0,
+                        queryFlags,
+                        interfaceIndex,
                         DNSServiceProtocol(kDNSServiceProtocol_IPv4 | kDNSServiceProtocol_IPv6),
                         name,
                         resolutionCallback,
@@ -294,11 +370,14 @@ private final class Resolution: @unchecked Sendable {
     }
 
     func receive(flags: DNSServiceFlags, errorCode: Int32, address: UnsafePointer<sockaddr>?) {
-        guard errorCode == kDNSServiceErr_NoError else {
+        let isLocalMiss = localOnly && errorCode == kDNSServiceErr_NoSuchRecord
+        guard errorCode == kDNSServiceErr_NoError || isLocalMiss else {
             finish(.failure(ICEMDNSError.resolutionFailed(errorCode)))
             return
         }
-        if flags & DNSServiceFlags(kDNSServiceFlagsAdd) != 0, let address,
+        if errorCode == kDNSServiceErr_NoError,
+            flags & DNSServiceFlags(kDNSServiceFlagsAdd) != 0,
+            let address,
             let endpoint = endpoint(from: address)
         {
             lock.lock()
