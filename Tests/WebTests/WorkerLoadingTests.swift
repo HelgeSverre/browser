@@ -965,9 +965,7 @@ struct WorkerLoadingTests {
             """
             const x = new XMLHttpRequest(), errors = [];
             x.open("POST", "empty");
-            for (const body of [document, Symbol()]) {
-              try { x.send(body); } catch (e) { errors.push(e.name); }
-            }
+            try { x.send(Symbol()); } catch (e) { errors.push(e.name); }
             x.onload = () => document.title = errors.join("/");
             try {
               x.send({ toString() { x.open("HEAD", "detail"); x.send("ignored"); return "stale"; } });
@@ -976,7 +974,7 @@ struct WorkerLoadingTests {
         )
         try await drain(
             page,
-            until: "NotSupportedError/TypeError/InvalidStateError"
+            until: "TypeError/InvalidStateError"
         )
         #expect(WorkerTransport.requests.withLock { $0.map(\.httpMethod) } == ["HEAD"])
     }

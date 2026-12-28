@@ -322,6 +322,76 @@ struct DOMRectTests {
         #expect(trace.count == 3)
     }
 
+    @Test func fixedTransformChangesRefreshClientRectsWithoutReflow() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #panel { position: fixed; left: 20px; top: 30px; width: 80px; height: 40px; }
+                  #panel.shifted { transform: translate(120px, 35px); }
+                  #panel.individually-shifted { translate: 120px 35px; }
+                  #panel > div { width: 10px; height: 10px; }
+                  #guarded { position: fixed; left: 30px; top: 100px; width: 80px; height: 40px; }
+                  #guarded.shifted { transform: translateX(70px); }
+                  #guarded > div { position: absolute; left: 4px; top: 5px; width: 10px; height: 10px; }
+                </style>
+                <div id=panel><div></div></div>
+                <div id=guarded><div></div></div>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 400, height: 300)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        #expect(
+            try context.evaluate(
+                "const panel = document.querySelector('#panel'); const child = panel.firstElementChild; window.beforePanelScrollWidth = document.documentElement.scrollWidth; [panel.getBoundingClientRect().left, panel.getBoundingClientRect().top, child.getBoundingClientRect().left, child.getBoundingClientRect().top].join(',')"
+            ).description == "20,30,20,30"
+        )
+        #expect(trace.count == 1)
+
+        _ = try context.evaluate(
+            """
+            const fixedRects = () => [panel.getBoundingClientRect().left, panel.getBoundingClientRect().top, child.getBoundingClientRect().left, child.getBoundingClientRect().top].join(',');
+            const shiftedRects = () => [fixedRects(), document.documentElement.scrollWidth === window.beforePanelScrollWidth, document.elementFromPoint(180, 80)?.id].join(',');
+            """
+        )
+
+        #expect(
+            try context.evaluate(
+                "panel.classList.add('shifted'); shiftedRects()"
+            ).description == "140,65,140,65,true,panel"
+        )
+        #expect(trace.count == 1)
+
+        #expect(
+            try context.evaluate(
+                "panel.classList.replace('shifted', 'individually-shifted'); fixedRects()"
+            ).description == "140,65,140,65"
+        )
+        #expect(trace.count == 1)
+
+        #expect(
+            try context.evaluate(
+                "panel.classList.remove('individually-shifted'); fixedRects()"
+            ).description == "20,30,20,30"
+        )
+        #expect(trace.count == 1)
+
+        // A transformed containing block changes the placement of an abspos
+        // descendant, so the fast path must fall back to full layout.
+        #expect(
+            try context.evaluate(
+                "const guarded = document.querySelector('#guarded'); guarded.classList.add('shifted'); guarded.firstElementChild.getBoundingClientRect().left"
+            ).description == "104"
+        )
+        #expect(trace.count == 2)
+    }
+
     @Test func outOfFlowInsetWritesRepositionInPlaceWhenOverflowInvariant() async throws {
         let session = BrowserSession()
         let trace = ForcedLayoutTrace()
