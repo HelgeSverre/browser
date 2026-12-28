@@ -120,7 +120,17 @@ final class ScriptTimers {
         nesting = task.level
         defer {
             if runningID == task.id, let interval = task.interval {
-                enqueue(task.id, task.callback, delay: interval, arguments: task.arguments, repeats: true)
+                // An interval's cadence is measured from its prior deadline, rather than from the
+                // end of its callback. Do not retain missed deadlines, because catching them up
+                // would run stale timer tasks in a burst.
+                enqueue(
+                    task.id,
+                    task.callback,
+                    delay: interval,
+                    arguments: task.arguments,
+                    repeats: true,
+                    previousDeadline: entry.deadline
+                )
             }
             runningID = nil
             nesting = 0
@@ -133,12 +143,18 @@ final class ScriptTimers {
         _ callback: JSCallback,
         delay: Int32,
         arguments: [JSValue],
-        repeats: Bool
+        repeats: Bool,
+        previousDeadline: ContinuousClock.Instant? = nil
     ) {
         // HTML timer initialization steps 4–6 apply the same nesting rule
         // to repeating timers and to timers installed from another callback.
         let milliseconds = max(nesting > 5 ? 4 : 0, delay)
-        let deadline = now().advanced(by: .milliseconds(milliseconds))
+        let deadline: ContinuousClock.Instant
+        if let previousDeadline {
+            deadline = max(previousDeadline + .milliseconds(milliseconds), now())
+        } else {
+            deadline = now().advanced(by: .milliseconds(milliseconds))
+        }
         let timer = Timer(
             id: id,
             callback: callback,
