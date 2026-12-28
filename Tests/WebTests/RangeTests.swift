@@ -316,6 +316,13 @@ import Testing
             const fragment = single.getBoundingClientRect();
             check(fragment.x > whole.x + 1 && fragment.width > 0 && fragment.width < whole.width / 2,
               "single text fragment: " + [whole.x, whole.width, fragment.x, fragment.width]);
+            const highlight = new Highlight(single);
+            CSS.highlights.set("fragment", highlight);
+            const midpoint = CSS.highlights.highlightsFromPoint(
+              fragment.x + fragment.width / 2, fragment.y + fragment.height / 2);
+            check(midpoint.length === 1 && midpoint[0].highlight === highlight && midpoint[0].ranges[0] === single,
+              "highlight midpoint");
+            CSS.highlights.clear();
 
             const scroller = document.getElementById("scroller");
             const text = document.getElementById("lines").firstChild;
