@@ -800,6 +800,97 @@ struct ResourceLoadingTests {
         #expect(log.snapshot.last?.navigationID == current.navigationID)
     }
 
+    @Test func domContentLoadedDoesNotWaitForAScriptFreeStyleSheet() async throws {
+        ResourceWindowProtocol.reset()
+        let session = BrowserSession(configuration: .mocked(by: ResourceWindowProtocol.self))
+        let log = NetworkLog()
+        log.isRecording = true
+        let stages = Mutex<[Page.LoadProgress]>([])
+        let preparation = Task {
+            let page = Page(
+                html: "<link rel=stylesheet href=/held.css><p id=target>sample</p>",
+                url: URL(string: "https://example.test/")!
+            )
+            defer { page.close() }
+            var lifecycle: [String] = []
+            page.document.addEventListener("readystatechange") { _ in lifecycle.append("readystatechange") }
+            page.document.addEventListener("DOMContentLoaded") { _ in lifecycle.append("DOMContentLoaded") }
+            try await page.prepare(
+                session: session,
+                progress: { stage in stages.withLock { $0.append(stage) } },
+                networkLog: log
+            )
+            let target = try #require(page.document.descendants.first { $0["id"] == "target" })
+            let height = page.layout(viewport: CGSize(width: 200, height: 100)).frames[
+                ObjectIdentifier(target)
+            ]?.height
+            return (lifecycle, height)
+        }
+        defer { preparation.cancel() }
+
+        try await ResourceWindowProtocol.waitForRequests(1)
+        #expect(log.milestones.domContentLoaded != nil)
+        #expect(log.milestones.load == nil)
+
+        try #require(ResourceWindowProtocol.pending.withLock { $0.first }).finish(
+            source: "#target { height: 37px }"
+        )
+        let (lifecycle, height) = try await preparation.value
+        #expect(height == 37)
+        #expect(lifecycle == ["readystatechange", "DOMContentLoaded", "readystatechange"])
+        #expect(stages.withLock { $0 } == [.stylesLoaded, .domReady])
+    }
+
+    @Test func scriptAfterStyleSheetKeepsDomContentLoadedBlocked() async throws {
+        ResourceWindowProtocol.reset()
+        let session = BrowserSession(configuration: .mocked(by: ResourceWindowProtocol.self))
+        let log = NetworkLog()
+        log.isRecording = true
+        let preparation = Task {
+            let page = Page(
+                html: """
+                    <link rel=stylesheet href=/held.css>
+                    <script>document.addEventListener('DOMContentLoaded', () => document.title = 'ready')</script>
+                    """,
+                url: URL(string: "https://example.test/")!
+            )
+            defer { page.close() }
+            try await page.prepare(session: session, networkLog: log)
+            return page.title
+        }
+        defer { preparation.cancel() }
+
+        try await ResourceWindowProtocol.waitForRequests(1)
+        #expect(log.milestones.domContentLoaded == nil)
+
+        try #require(ResourceWindowProtocol.pending.withLock { $0.first }).finish()
+        #expect(try await preparation.value == "ready")
+        #expect(log.milestones.domContentLoaded != nil)
+    }
+
+    @Test func cancelingAScriptFreeStyleSheetLoadDoesNotCompleteTheDocument() async throws {
+        ResourceWindowProtocol.reset()
+        let session = BrowserSession(configuration: .mocked(by: ResourceWindowProtocol.self))
+        let log = NetworkLog()
+        log.isRecording = true
+        let preparation = Task {
+            let page = Page(
+                html: "<link rel=stylesheet href=/held.css>",
+                url: URL(string: "https://example.test/")!
+            )
+            defer { page.close() }
+            try await page.prepare(session: session, networkLog: log)
+        }
+        defer { preparation.cancel() }
+
+        try await ResourceWindowProtocol.waitForRequests(1)
+        preparation.cancel()
+        await #expect(throws: CancellationError.self) { try await preparation.value }
+        try await ResourceWindowProtocol.waitForRequests(0)
+        #expect(log.milestones.domContentLoaded != nil)
+        #expect(log.milestones.load == nil)
+    }
+
     @Test(arguments: ["same-origin", "cors"], ["default", "no-store", "no-cache", "reload"])
     func crossOriginPostRedirectRespectsRequestMode(mode: String, cache: String) async throws {
         let session = moduleSession()

@@ -1685,6 +1685,16 @@ public final class Page {
             policies: sheetPolicies,
             opaqueOrigin: sandboxedOrigin
         )
+        // A stylesheet blocks load and rendering. Without scripts or content
+        // handlers there is nothing it can delay before the parser becomes
+        // interactive or DOMContentLoaded fires. Keep the loader's progress
+        // notification below, after CSS installs.
+        let stylesDelayDOMContentLoaded = needsScripts
+        if !stylesDelayDOMContentLoaded {
+            try Task.checkCancellation()
+            try becomeInteractive(using: network, bridge: nil)
+            try dispatchDOMContentLoaded(using: network)
+        }
         let loadedSheets = try await sheetLoader.load(sheetOwners)
         await progress(.stylesLoaded)
         guard documentFonts === fonts else { throw CancellationError() }
@@ -1844,10 +1854,8 @@ public final class Page {
         }
         let interactive = { [weak self, weak bridge] in
             guard let self else { return }
-            network.timing?.mark(.domInteractive, at: frameClock())
-            bridge?.readyState = .interactive
-            location.indicateTarget()
-            try document.dispatchEvent(DOMEvent(type: "readystatechange"))
+            guard stylesDelayDOMContentLoaded else { return }
+            try becomeInteractive(using: network, bridge: bridge)
         }
         if pendingFrameScripts.isEmpty { try await runTask(using: bridge, session: session, interactive) }
         if !deferred.isEmpty, loadedSheets.contains(where: { $0.sheet != nil }) {
@@ -1941,10 +1949,8 @@ public final class Page {
         }
         let domReady = { [weak self] in
             guard let self else { return }
-            if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markDOMContentLoaded() }
-            network.timing?.mark(.domContentLoadedEventStart, at: frameClock())
-            try document.dispatchEvent(DOMEvent(type: "DOMContentLoaded", bubbles: true))
-            network.timing?.mark(.domContentLoadedEventEnd, at: frameClock())
+            guard stylesDelayDOMContentLoaded else { return }
+            try dispatchDOMContentLoaded(using: network)
         }
         if pendingFrameScripts.isEmpty { try await runTask(using: bridge, session: session, domReady) }
         await progress(.domReady)
@@ -2019,6 +2025,20 @@ public final class Page {
             )
         }
         prepared = true
+    }
+
+    private func becomeInteractive(using network: DocumentNetwork, bridge: ScriptBridge?) throws {
+        network.timing?.mark(.domInteractive, at: frameClock())
+        bridge?.readyState = .interactive
+        location.indicateTarget()
+        try document.dispatchEvent(DOMEvent(type: "readystatechange"))
+    }
+
+    private func dispatchDOMContentLoaded(using network: DocumentNetwork) throws {
+        if inlineFrameContext.ancestorURLs.isEmpty { network.navigation?.markDOMContentLoaded() }
+        network.timing?.mark(.domContentLoadedEventStart, at: frameClock())
+        try document.dispatchEvent(DOMEvent(type: "DOMContentLoaded", bubbles: true))
+        network.timing?.mark(.domContentLoadedEventEnd, at: frameClock())
     }
 
     private func recordElementTiming(
