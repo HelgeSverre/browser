@@ -1029,7 +1029,7 @@ extension Page {
             let total = scaled.partialValue.addingReportingOverflow(attoseconds / 1_000_000_000)
             delay = !scaled.overflow && !total.overflow ? Int(clamping: total.partialValue) : Int.max
         }
-        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .userInitiated))
         timer.schedule(deadline: .now() + .nanoseconds(delay), leeway: .nanoseconds(0))
         timer.setEventHandler { continuation.yield() }
         timer.resume()
