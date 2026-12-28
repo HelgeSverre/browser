@@ -68,15 +68,36 @@ struct TextEncodingTests {
         #expect(rawText.encoding == .multibyte(.shiftJIS))
         #expect(rawText.text.hasSuffix("あ"))
 
+        let shortComment = decode("<!--><meta charset=shift_jis>", [0x82, 0xA0])
+        #expect(shortComment.encoding == .multibyte(.shiftJIS))
+        #expect(shortComment.text.hasSuffix("あ"))
+
+        let longComment = decode("<!---><meta charset=shift_jis>", [0x82, 0xA0])
+        #expect(longComment.encoding == .multibyte(.shiftJIS))
+        #expect(longComment.text.hasSuffix("あ"))
+
         let quoted = decode("<div title=\"> <meta charset=shift_jis>\"><meta charset=gbk>", [0xD6, 0xD0])
         #expect(quoted.encoding == .multibyte(.gbk))
         #expect(quoted.text.hasSuffix("中"))
 
-        let xml = decode("<?xml version='1.0' encoding='shift_jis'?><title>", [0x82, 0xA0])
+        let endTag = decode("</div title=\"> <meta charset=shift_jis>\"><meta charset=gbk>", [0xD6, 0xD0])
+        #expect(endTag.encoding == .multibyte(.gbk))
+        #expect(endTag.text.hasSuffix("中"))
+
+        for prefix in ["<!", "<?", "</"] {
+            let ignoredMarkup = decode(
+                "\(prefix) fake <meta charset=shift_jis>><meta charset=gbk>",
+                [0xD6, 0xD0]
+            )
+            #expect(ignoredMarkup.encoding == .multibyte(.gbk))
+            #expect(ignoredMarkup.text.hasSuffix("中"))
+        }
+
+        let xml = decode("<?xml version='1.0' encoding\u{000B} =\u{000C}'shift_jis'?><title>", [0x82, 0xA0])
         #expect(xml.encoding == .multibyte(.shiftJIS))
         #expect(xml.text.hasSuffix("あ"))
 
-        let truncated = decode("<meta charset=shift_jis", [0x82, 0xA0])
+        let truncated = decode("<meta charset=shift_jis")
         #expect(truncated.encoding == .utf8)
     }
 

@@ -37,13 +37,18 @@ extension WebTextEncoding {
         var position = 0
         while position < bytes.count {
             if bytes[position...].starts(with: [0x3C, 0x21, 0x2D, 0x2D]) {
-                guard let end = find([0x2D, 0x2D, 0x3E], in: bytes, from: position + 4) else {
+                guard let end = find([0x2D, 0x2D, 0x3E], in: bytes, from: position + 2) else {
                     return xmlEncoding(bytes)
                 }
                 position = end + 3
             } else if isMeta(at: position, in: bytes) {
                 position += 5
                 if let encoding = metaEncoding(bytes, position: &position) { return encoding }
+            } else if startsNonTagMarkup(at: position, in: bytes) {
+                guard let end = bytes[(position + 1)...].firstIndex(of: 0x3E) else {
+                    return xmlEncoding(bytes)
+                }
+                position = end + 1
             } else if bytes[position] == 0x3C {
                 if !skipTag(bytes, position: &position) {
                     if position == bytes.count { return xmlEncoding(bytes) }
@@ -65,6 +70,18 @@ extension WebTextEncoding {
             asciiEqual(bytes[position + 4], 0x61)
         else { return false }
         return isWhitespace(bytes[position + 5]) || bytes[position + 5] == 0x2F
+    }
+
+    private static func startsNonTagMarkup(at position: Int, in bytes: [UInt8]) -> Bool {
+        guard position + 1 < bytes.count, bytes[position] == 0x3C else { return false }
+        switch bytes[position + 1] {
+        case 0x21, 0x3F:
+            return true
+        case 0x2F:
+            return position + 2 == bytes.count || !isASCIIAlpha(bytes[position + 2])
+        default:
+            return false
+        }
     }
 
     private static func metaEncoding(_ bytes: [UInt8], position: inout Int) -> Self? {
@@ -163,17 +180,19 @@ extension WebTextEncoding {
             start < end
         else { return nil }
         var position = start + 8
-        while position < end, isWhitespace(bytes[position]) { position += 1 }
+        while position < end, bytes[position] <= 0x20 { position += 1 }
         guard position < end, bytes[position] == 0x3D else { return nil }
         position += 1
-        while position < end, isWhitespace(bytes[position]) { position += 1 }
+        while position < end, bytes[position] <= 0x20 { position += 1 }
         guard position < end, bytes[position] == 0x22 || bytes[position] == 0x27 else { return nil }
         let quote = bytes[position]
         position += 1
         let valueStart = position
         while position < end, bytes[position] != quote { position += 1 }
         guard position < end else { return nil }
-        return Self(label: String(decoding: bytes[valueStart..<position], as: UTF8.self))?.output
+        let label = bytes[valueStart..<position]
+        guard !label.contains(where: { $0 <= 0x20 }) else { return nil }
+        return Self(label: String(decoding: label, as: UTF8.self))?.output
     }
 
     private static func find(_ needle: [UInt8], in bytes: [UInt8], from start: Int) -> Int? {
