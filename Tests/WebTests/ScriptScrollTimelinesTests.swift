@@ -88,4 +88,42 @@ import Testing
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "entry:percent:25:exit:75")
     }
+
+    @Test func progressTimelineRangeUsesTimeRelativeToItsStart() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  #scroller { width: 200px; height: 100px; overflow: auto }
+                  #animated, #tail { height: 200px }
+                </style>
+                <div id="scroller"><div id="animated"></div><div id="tail"></div></div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 240, height: 160))
+        _ = try await page.evaluateConsole(
+            """
+            const source = document.getElementById("scroller");
+            const target = document.getElementById("animated");
+            source.scrollTop = 150;
+            const animation = target.animate(
+              [{ opacity: 0 }, { opacity: 1 }],
+              { duration: 100, timeline: new ScrollTimeline({ source }), rangeStart: "10%", rangeEnd: "70%", fill: "both" }
+            );
+            const computed = animation.effect.getComputedTiming().progress;
+            document.title = [
+              String(animation.currentTime),
+              computed.toFixed(6),
+              getComputedStyle(target).opacity,
+            ].join(":");
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "40%:0.666667:0.666667")
+    }
 }

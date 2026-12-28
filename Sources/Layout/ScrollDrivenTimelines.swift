@@ -226,7 +226,7 @@ extension LayoutEngine {
     /// `animation-range`) against the current document and element scroll offsets without
     /// scheduling wall-clock timers.
     package func refreshScrollTimelines(scroll: Double) {
-        guard let timeline = engine.timeline else { return }
+        guard let timeline = engine.timeline, timeline.hasScrollDrivenAnimations else { return }
         let maxRootY = max(0, contentHeight - engine.viewport.height)
         let rootWritingMode = root.children.first { $0.node.tag == "html" }?["writing-mode"] ?? ""
         let rootSource = DocumentTimeline.ScrollTimelineSource(

@@ -659,7 +659,7 @@ final class ScriptAnimation: ScriptEventTarget {
     var currentTimeMs: Double? {
         if usesProgressTimeline {
             if let holdTimeMs { return holdTimeMs }
-            return timelineNowMs()
+            return progressTimelineCurrentTime()
         }
         if let delegate { return delegate.currentTimeMs }
         if let holdTimeMs { return holdTimeMs }
@@ -667,19 +667,25 @@ final class ScriptAnimation: ScriptEventTarget {
         return (now - startTimeMs) * playbackRateValue
     }
 
-    /// The timeline time exposed by a progress timeline remains a percentage;
-    /// the effect samples its active range in local milliseconds.
+    /// A progress timeline exposes time relative to its animation range. Its
+    /// effect then samples that bounded percentage over the range's span.
     var effectCurrentTimeMs: Double? {
         guard let current = currentTimeMs, usesProgressTimeline else { return currentTimeMs }
+        let range = progressTimelineRange()
+        let progress = range.span > 0 ? current / range.span : (current > 0 ? 1 : 0)
+        return progress * effectiveTiming.endTime
+    }
+
+    private func progressTimelineRange() -> (start: Double, span: Double) {
         let start = rangeStart.name == "normal" ? 0 : rangeStart.offset
         let end = rangeEnd.name == "normal" ? 100 : rangeEnd.offset
-        let progress: Double
-        if end <= start {
-            progress = current >= start ? 1 : 0
-        } else {
-            progress = min(1, max(0, (current - start) / (end - start)))
-        }
-        return progress * effectiveTiming.endTime
+        return (start, max(0, end - start))
+    }
+
+    private func progressTimelineCurrentTime() -> Double? {
+        guard let timelineTime = timelineNowMs() else { return nil }
+        let range = progressTimelineRange()
+        return min(range.span, max(0, timelineTime - range.start))
     }
 
     var startTime: Double? {
@@ -1127,6 +1133,7 @@ final class ScriptAnimation: ScriptEventTarget {
     func setRange(_ range: ScriptAnimationRange, isStart: Bool) throws {
         if isStart { rangeStart = range } else { rangeEnd = range }
         try syncEffectToTimeline()
+        owner?.bridge?.clientGeometry?.refreshScrollTimelines()
         owner?.bridge?.animatedStylesChanged = true
         owner?.bridge?.needsPaint = true
     }
@@ -2303,6 +2310,7 @@ final class ScriptAnimations {
 
         if let timeline, !hasNullTimeline, !progressTimeline || drivesProgressEffect {
             let snapshot = timeline.addWebAnimation(on: element, effect: effect, id: id)
+            if progressTimeline { bridge?.clientGeometry?.refreshScrollTimelines() }
             let object = wrapSnapshot(snapshot, in: timeline)
             if let entry = timelineWrappers[snapshot.handle] {
                 entry.animation.keyframes = keyframes
@@ -2468,7 +2476,7 @@ final class ScriptAnimations {
                 scroller = .root
             } else if scroll.sourceNode === target {
                 scroller = .selfElement
-            } else if scroll.sourceNode?.contains(target) == true {
+            } else if let bridge = scroll.bridge, scroll.isNearestSource(for: target, in: bridge) {
                 scroller = .nearest
             } else {
                 return false

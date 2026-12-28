@@ -58,6 +58,21 @@ class ScrollTimelineState: TimelineState {
         return min(1, max(0, offset / extent))
     }
 
+    /// CSS `scroll(nearest ...)` is equivalent to an explicit source only
+    /// when no intervening element scrolls on the selected axis.
+    func isNearestSource(for target: Node, in bridge: ScriptBridge) -> Bool {
+        guard let source = sourceNode, source.contains(target) else { return false }
+        for node in target.elementAncestors {
+            guard let box = bridge.clientGeometry?.box(for: node) else { return false }
+            let scrolls =
+                isHorizontal
+                ? box.scrollSize.width > box.size.width : box.scrollSize.height > box.size.height
+            if node === source { return scrolls }
+            if scrolls { return false }
+        }
+        return false
+    }
+
     override func currentTime(in bridge: ScriptBridge) -> JSValue? {
         progress(in: bridge).map { .object(bridge.typedOM.make(.unit($0 * 100, "percent"))) }
     }
