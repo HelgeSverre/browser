@@ -511,6 +511,26 @@ extension ScriptBridge {
             return []
         }
 
+        // A text-node range maps directly onto shaped glyph runs, including
+        // line fragments and scroll offsets. Mixed content retains the
+        // element-box traversal below because it can include replaced nodes.
+        if range.startContainer === range.endContainer, range.startContainer.isText,
+            let textRects: [CGRect] = geometry.measureText({ layout, scroll in
+                guard
+                    let selection = layout.textSelection(
+                        startContainer: range.startContainer,
+                        startOffset: range.startOffset,
+                        endContainer: range.endContainer,
+                        endOffset: range.endOffset,
+                        scroll: scroll
+                    )
+                else { return nil }
+                return layout.rangeRects(for: selection, scroll: scroll)
+            })
+        {
+            return textRects
+        }
+
         var rects: [CGRect] = []
         var visitedElements = Set<ObjectIdentifier>()
 

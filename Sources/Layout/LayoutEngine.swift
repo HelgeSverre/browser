@@ -849,6 +849,10 @@ public final class LayoutEngine {
         renderedText().selectedText(in: selection)
     }
 
+    package func rangeRects(for selection: TextSelection, scroll: Double) -> [CGRect] {
+        renderedText(scroll: scroll).rangeGeometryRects(for: selection, scroll: scroll)
+    }
+
     package func selectionRects(for selection: TextSelection, scroll: Double) -> [CGRect] {
         selectionFragments(for: selection, scroll: scroll).map(\.rect)
     }

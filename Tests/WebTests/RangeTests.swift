@@ -295,6 +295,76 @@ import Testing
         )
     }
 
+    @Test func textRangeRectsFollowGlyphFragmentsAndScrolling() async throws {
+        try await check(
+            """
+            <style>
+              body { margin: 0; }
+              #line { font: 20px monospace; }
+              #rtl { direction: rtl; font: 20px monospace; }
+              #unselectable { font: 20px monospace; user-select: none; }
+              #scroller { width: 70px; height: 30px; overflow: auto; }
+              #lines { font: 20px monospace; line-height: 20px; white-space: pre; }
+            </style>
+            <p id=line>abcdefgh</p>
+            <p id=rtl>אבגד</p>
+            <p id=unselectable>abcdefgh</p>
+            <div id=scroller><div id=lines>aa&#10;bb&#10;cc</div></div>
+            """,
+            """
+            const line = document.getElementById("line");
+            const single = document.createRange();
+            single.setStart(line.firstChild, 1);
+            single.setEnd(line.firstChild, 3);
+            const whole = line.getBoundingClientRect();
+            const fragment = single.getBoundingClientRect();
+            check(fragment.x > whole.x + 1 && fragment.width > 0 && fragment.width < whole.width / 2,
+              "single text fragment: " + [whole.x, whole.width, fragment.x, fragment.width]);
+            const highlight = new Highlight(single);
+            CSS.highlights.set("fragment", highlight);
+            const midpoint = CSS.highlights.highlightsFromPoint(
+              fragment.x + fragment.width / 2, fragment.y + fragment.height / 2);
+            check(midpoint.length === 1 && midpoint[0].highlight === highlight && midpoint[0].ranges[0] === single,
+              "highlight midpoint");
+            CSS.highlights.clear();
+
+            const rtl = document.getElementById("rtl").firstChild;
+            const rtlRange = document.createRange();
+            rtlRange.selectNodeContents(rtl);
+            const rtlRect = rtlRange.getBoundingClientRect();
+            check(rtlRange.getClientRects().length === 1 && rtlRect.width > 0,
+              "full right-to-left text fragment: " + rtlRect.width);
+
+            const unselectable = document.getElementById("unselectable");
+            const unselectableRange = document.createRange();
+            unselectableRange.setStart(unselectable.firstChild, 1);
+            unselectableRange.setEnd(unselectable.firstChild, 3);
+            const unselectableRect = unselectableRange.getBoundingClientRect();
+            const unselectableBox = unselectable.getBoundingClientRect();
+            check(unselectableRect.x > unselectableBox.x + 1 && unselectableRect.width < unselectableBox.width / 2,
+              "unselectable text fragment: " + [unselectableRect.x, unselectableRect.width]);
+
+            const scroller = document.getElementById("scroller");
+            const text = document.getElementById("lines").firstChild;
+            const wrapped = document.createRange();
+            wrapped.setStart(text, 0);
+            wrapped.setEnd(text, text.length);
+            const allLines = wrapped.getClientRects();
+            check(allLines.length >= 3, "one rect per text line: " + allLines.length);
+
+            const secondLine = document.createRange();
+            secondLine.setStart(text, 3);
+            secondLine.setEnd(text, 5);
+            const before = secondLine.getBoundingClientRect();
+            check(secondLine.getClientRects().length === 1 && Math.abs(before.width - fragment.width) < 1, "second line offsets");
+            scroller.scrollTop = 18;
+            const after = secondLine.getBoundingClientRect();
+            check(after.y < before.y && after.width > 0, "scrolled text fragment: " + [before.y, after.y]);
+            """,
+            viewport: CGSize(width: 320, height: 160)
+        )
+    }
+
     @Test func transformsMoveClientRectsOfTheBoxItsChildrenAndRanges() async throws {
         try await check(
             """

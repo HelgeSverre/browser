@@ -116,22 +116,43 @@ final class RenderedText {
         func rect(for range: NSRange) -> CGRect {
             let start = offset(ofCharacterAt: range.location)
             let end = offset(ofCharacterAt: NSMaxRange(range))
-            return rect(from: min(start, end), to: max(start, end))
+            return rect(from: min(start, end), to: max(start, end), clipped: true)
         }
 
-        private func rect(from start: Double, to end: Double) -> CGRect {
+        private func rect(from start: Double, to end: Double, clipped: Bool) -> CGRect {
             let (ascent, descent) = lineExtent(of: font)
-            return CGRect(
+            let result = CGRect(
                 x: origin.x + start,
                 y: origin.y - ascent,
                 width: end - start,
                 height: ascent + descent
-            ).intersection(clip)
+            )
+            return clipped ? result.intersection(clip) : result
         }
 
         func selectionRects(for range: NSRange) -> [CGRect] {
-            if range.length == length { return [bounds] }
-            guard hasMixedDirections else { return [rect(for: range)] }
+            selectionRects(for: range, clipped: true)
+        }
+
+        /// Range geometry describes selected glyphs, including fragments
+        /// outside the visible viewport and overflow clips. Painting and hit
+        /// testing continue to use `selectionRects(for:)` above.
+        func rangeGeometryRects(for range: NSRange) -> [CGRect] {
+            selectionRects(for: range, clipped: false)
+        }
+
+        private func selectionRects(for range: NSRange, clipped: Bool) -> [CGRect] {
+            if range.length == length {
+                if clipped { return [bounds] }
+                let start = offset(ofCharacterAt: 0)
+                let end = offset(ofCharacterAt: length)
+                return [rect(from: min(start, end), to: max(start, end), clipped: false)]
+            }
+            guard hasMixedDirections else {
+                let start = offset(ofCharacterAt: range.location)
+                let end = offset(ofCharacterAt: NSMaxRange(range))
+                return [rect(from: min(start, end), to: max(start, end), clipped: clipped)]
+            }
             // Core Text enumerates both edges of each character in visual order. A
             // logical substring can occupy multiple separated intervals on that line.
             var rects: [CGRect] = []
@@ -144,18 +165,22 @@ final class RenderedText {
                 if characters.overlaps(range.location...(NSMaxRange(range) - 1)) {
                     selected = (selected?.start ?? previous.offset, offset)
                 } else if let interval = selected {
-                    rects.append(self.rect(from: interval.start, to: interval.end))
+                    rects.append(self.rect(from: interval.start, to: interval.end, clipped: clipped))
                     selected = nil
                 }
             }
             if let selected {
-                rects.append(rect(from: selected.start, to: selected.end))
+                rects.append(rect(from: selected.start, to: selected.end, clipped: clipped))
             }
             return rects
         }
 
         func viewportRect(_ rect: CGRect, scroll: Double) -> CGRect {
             RenderedText.viewportRect(rect, scroll: scroll, fixed: fixed, scrollingClip: scrollingClip)
+        }
+
+        func rangeViewportRect(_ rect: CGRect, scroll: Double) -> CGRect {
+            fixed ? rect : rect.offsetBy(dx: 0, dy: -scroll)
         }
 
         func offset(at x: Double) -> Int {
@@ -501,7 +526,7 @@ final class RenderedText {
 
         if startContainer === endContainer, startContainer.tag == "#text" {
             return textNodeSelection(
-                nodeID: ObjectIdentifier(startContainer),
+                node: startContainer,
                 startOffset: startOffset,
                 endOffset: endOffset
             )
@@ -549,14 +574,26 @@ final class RenderedText {
     }
 
     private func textNodeSelection(
-        nodeID: ObjectIdentifier,
+        node: Node,
         startOffset: Int,
         endOffset: Int
     ) -> TextSelection? {
         var consumed = 0
         var anchor: Int?
         var focus: Int?
+        let source = node.data as NSString
+        let nodeID = ObjectIdentifier(node)
         for (span, run) in runs where run.source.node == nodeID {
+            // Line breaking and white-space collapsing can omit source spaces
+            // between shaped runs. DOM offsets still include those UTF-16 units.
+            if let first = run.text.utf16.first {
+                while consumed < source.length {
+                    let unit = source.character(at: consumed)
+                    guard unit != first, unit == 32 || (9...10).contains(unit) || unit == 12 || unit == 13
+                    else { break }
+                    consumed += 1
+                }
+            }
             let localStart = max(0, startOffset - consumed)
             let localEnd = min(run.length, endOffset - consumed)
             if localStart < localEnd {
@@ -658,6 +695,21 @@ final class RenderedText {
             }
         }
         return fragments
+    }
+
+    func rangeGeometryRects(for selection: TextSelection, scroll: Double) -> [CGRect] {
+        guard let range = selectedRange(selection) else { return [] }
+        var rects: [CGRect] = []
+        for (span, run) in runs[starting(at: range.location)...] {
+            if span.location >= NSMaxRange(range) { break }
+            let intersection = NSIntersectionRange(range, span)
+            let local = NSRange(location: intersection.location - span.location, length: intersection.length)
+            for bounds in run.rangeGeometryRects(for: local) {
+                let rect = run.rangeViewportRect(bounds, scroll: scroll)
+                if !rect.isEmpty { rects.append(rect) }
+            }
+        }
+        return rects
     }
 
     private func run(at point: CGPoint, scroll: Double, nearest: Bool = false) -> Int? {
