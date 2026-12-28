@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Focus probe</title>
+<style>
+  body { font: 16px system-ui; margin: 40px; }
+  code { display: block; white-space: pre-wrap; }
+</style>
+<h1>Focus probe</h1>
+<input id="field" value="page field">
+<code id="state"></code>
+<script>
+  const state = document.querySelector('#state');
+  const samples = [];
+  function sample(event) {
+    samples.push(`${event}: focused=${document.hasFocus()} visible=${document.visibilityState} active=${document.activeElement.id || document.activeElement.tagName}`);
+    state.textContent = samples.join('\n');
+  }
+  for (const event of ['DOMContentLoaded', 'focus', 'blur', 'visibilitychange']) {
+    addEventListener(event, () => sample(event));
+  }
+  sample('script');
+  setTimeout(() => sample('two seconds'), 2000);
+</script>

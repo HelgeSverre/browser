@@ -392,6 +392,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         guard tab === shown else { return }
         if tab.page == nil && tab.folder == nil {
             tab.viewport.isHidden = false
+            // The document may have replaced the native start page after this window became key.
+            if window?.isKeyWindow == true { tab.viewport.windowDidBecomeKey() }
             tab.viewport.resumeFocus()
         } else {
             tab.viewport.suspendFocus()
