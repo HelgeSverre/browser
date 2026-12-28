@@ -52,6 +52,34 @@ struct TextEncodingTests {
         #expect(URLRecord.parse("ws://example.org/?あ", encoding: declared.encoding)?.query == "%E3%81%82")
     }
 
+    @Test func documentEncodingPrescanUsesBytesInsteadOfHTMLTokenization() throws {
+        func decode(_ markup: String, _ bytes: [UInt8] = []) -> (text: String, encoding: WebTextEncoding) {
+            WebTextEncoding.html(
+                Response(
+                    data: Data(markup.utf8) + bytes,
+                    url: URL(string: "https://example.org/")!,
+                    status: 200,
+                    mimeType: "text/html"
+                )
+            )
+        }
+
+        let rawText = decode("<script><meta charset=shift_jis></script>", [0x82, 0xA0])
+        #expect(rawText.encoding == .multibyte(.shiftJIS))
+        #expect(rawText.text.hasSuffix("あ"))
+
+        let quoted = decode("<div title=\"> <meta charset=shift_jis>\"><meta charset=gbk>", [0xD6, 0xD0])
+        #expect(quoted.encoding == .multibyte(.gbk))
+        #expect(quoted.text.hasSuffix("中"))
+
+        let xml = decode("<?xml version='1.0' encoding='shift_jis'?><title>", [0x82, 0xA0])
+        #expect(xml.encoding == .multibyte(.shiftJIS))
+        #expect(xml.text.hasSuffix("あ"))
+
+        let truncated = decode("<meta charset=shift_jis", [0x82, 0xA0])
+        #expect(truncated.encoding == .utf8)
+    }
+
     @Test(arguments: [
         ("sjis", "130,160", "あ"), ("euc-jp", "164,162", "あ"),
         ("ks_c_5601-1987", "176,161", "가"), ("big5", "164,64", "一"),
