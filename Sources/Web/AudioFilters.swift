@@ -102,13 +102,92 @@ private struct AudioFilterBank: Sendable {
     }
 }
 
+/// Normalized second-order coefficients. BiquadFilterNode always has this fixed order,
+/// so keeping the coefficients inline avoids allocating coefficient arrays for each frame.
+private struct AudioBiquadTransfer: Sendable {
+    let b0: Double
+    let b1: Double
+    let b2: Double
+    let a1: Double
+    let a2: Double
+
+    init(feedforward: (Double, Double, Double), feedback: (Double, Double, Double)) {
+        let scale = feedback.0
+        b0 = feedforward.0 / scale
+        b1 = feedforward.1 / scale
+        b2 = feedforward.2 / scale
+        a1 = feedback.1 / scale
+        a2 = feedback.2 / scale
+    }
+
+    init(constant: Double) {
+        b0 = constant
+        b1 = 0
+        b2 = 0
+        a1 = 0
+        a2 = 0
+    }
+}
+
+/// The past two inputs and outputs of one biquad channel, newest first.
+private struct AudioBiquadHistory: Sendable {
+    private var firstInput = 0.0
+    private var secondInput = 0.0
+    private var firstOutput = 0.0
+    private var secondOutput = 0.0
+
+    /// More than 240 dB below full scale counts as rest.
+    var isAtRest: Bool {
+        abs(firstInput) <= 1e-12 && abs(secondInput) <= 1e-12
+            && abs(firstOutput) <= 1e-12 && abs(secondOutput) <= 1e-12
+    }
+
+    mutating func filter(_ sample: Double, _ transfer: AudioBiquadTransfer) -> Double {
+        let output =
+            transfer.b0 * sample + transfer.b1 * firstInput + transfer.b2 * secondInput
+            - transfer.a1 * firstOutput - transfer.a2 * secondOutput
+        secondInput = firstInput
+        firstInput = sample
+        secondOutput = firstOutput
+        firstOutput = output
+        return output
+    }
+}
+
+/// Filters every channel of a fixed second-order biquad separately. The generic
+/// bank remains for IIR filters, whose caller-provided coefficient count can be twenty.
+private struct AudioBiquadFilterBank: Sendable {
+    private var channels: [AudioBiquadHistory] = []
+    private(set) var isRinging = false
+
+    mutating func process(_ input: AudioBus, transfer: (Int) -> AudioBiquadTransfer) -> AudioBus {
+        guard input.isActive || isRinging else { return .silence }
+        if input.isActive, channels.count != input.channelCount {
+            channels = (0..<input.channelCount).map {
+                channels.indices.contains($0) ? channels[$0] : AudioBiquadHistory()
+            }
+        }
+        var output = AudioBus(channelCount: channels.count)
+        for frame in 0..<AudioGraph.quantum {
+            let transfer = transfer(frame)
+            for channel in channels.indices {
+                let sample = input.isActive ? Double(input[channel, frame]) : 0
+                output[channel, frame] = Float(channels[channel].filter(sample, transfer))
+            }
+        }
+        isRinging = channels.contains { !$0.isAtRest }
+        if !isRinging { channels = channels.map { _ in AudioBiquadHistory() } }
+        return output
+    }
+}
+
 struct AudioBiquad: AudioEffect {
     enum Shape: String, Sendable {
         case lowpass, highpass, bandpass, lowshelf, highshelf, peaking, notch, allpass
     }
 
     var shape = Shape.lowpass
-    private var filters = AudioFilterBank(order: 2)
+    private var filters = AudioBiquadFilterBank()
 
     init() {}
 
@@ -117,19 +196,42 @@ struct AudioBiquad: AudioEffect {
     mutating func process(_ input: AudioBus, in block: AudioBlock) -> AudioBus {
         guard input.isActive || isRinging else { return .silence }
         let shape = shape
-        func transfer(_ frame: Int) -> AudioTransferFunction {
-            let values = block.params.map { Double($0[frame]) }
-            return shape.transfer(
-                frequency: values[0],
-                detune: values[1],
-                quality: values[2],
-                gain: values[3],
+        let frequency = block.params[0]
+        let detune = block.params[1]
+        let quality = block.params[2]
+        let gain = block.params[3]
+        func transfer(_ frame: Int) -> AudioBiquadTransfer {
+            shape.coefficients(
+                frequency: Double(frequency[frame]),
+                detune: Double(detune[frame]),
+                quality: Double(quality[frame]),
+                gain: Double(gain[frame]),
                 sampleRate: block.sampleRate
             )
         }
         let first = transfer(0)
-        let isConstant = block.params.allSatisfy(\.isConstant)
-        return filters.process(input) { isConstant || $0 == 0 ? first : transfer($0) }
+        guard !frequency.isConstant || !detune.isConstant || !quality.isConstant || !gain.isConstant else {
+            return filters.process(input) { _ in first }
+        }
+        var previous = (
+            frequency: frequency[0], detune: detune[0], quality: quality[0], gain: gain[0], transfer: first
+        )
+        return filters.process(input) { frame in
+            guard frame != 0 else { return first }
+            let values = (
+                frequency: frequency[frame], detune: detune[frame], quality: quality[frame], gain: gain[frame]
+            )
+            guard
+                values.frequency != previous.frequency || values.detune != previous.detune
+                    || values.quality != previous.quality || values.gain != previous.gain
+            else { return previous.transfer }
+            let next = transfer(frame)
+            previous = (
+                frequency: values.frequency, detune: values.detune, quality: values.quality,
+                gain: values.gain, transfer: next
+            )
+            return next
+        }
     }
 }
 
@@ -143,6 +245,26 @@ extension AudioBiquad.Shape {
         gain: Double,
         sampleRate: Double
     ) -> AudioTransferFunction {
+        let coefficients = coefficients(
+            frequency: frequency,
+            detune: detune,
+            quality: quality,
+            gain: gain,
+            sampleRate: sampleRate
+        )
+        return AudioTransferFunction(
+            feedforward: [coefficients.b0, coefficients.b1, coefficients.b2],
+            feedback: [1, coefficients.a1, coefficients.a2]
+        )
+    }
+
+    fileprivate func coefficients(
+        frequency: Double,
+        detune: Double,
+        quality: Double,
+        gain: Double,
+        sampleRate: Double
+    ) -> AudioBiquadTransfer {
         let nyquist = sampleRate / 2
         let cutoff = min(max(frequency * exp2(detune / 1200), 0), nyquist)
         let amplitude = pow(10, gain / 40)
@@ -160,7 +282,7 @@ extension AudioBiquad.Shape {
         case .lowshelf: constant = isLowest ? 1 : isHighest ? amplitude * amplitude : nil
         case .highshelf: constant = isLowest ? amplitude * amplitude : isHighest ? 1 : nil
         }
-        if let constant { return AudioTransferFunction(feedforward: [constant], feedback: [1]) }
+        if let constant { return AudioBiquadTransfer(constant: constant) }
 
         let angle = 2 * Double.pi * cutoff / sampleRate
         let cosine = cos(angle)
@@ -172,60 +294,60 @@ extension AudioBiquad.Shape {
         let (sum, difference) = (amplitude + 1, amplitude - 1)
         switch self {
         case .lowpass:
-            return AudioTransferFunction(
-                feedforward: [(1 - cosine) / 2, 1 - cosine, (1 - cosine) / 2],
-                feedback: [1 + resonance, -2 * cosine, 1 - resonance]
+            return AudioBiquadTransfer(
+                feedforward: ((1 - cosine) / 2, 1 - cosine, (1 - cosine) / 2),
+                feedback: (1 + resonance, -2 * cosine, 1 - resonance)
             )
         case .highpass:
-            return AudioTransferFunction(
-                feedforward: [(1 + cosine) / 2, -(1 + cosine), (1 + cosine) / 2],
-                feedback: [1 + resonance, -2 * cosine, 1 - resonance]
+            return AudioBiquadTransfer(
+                feedforward: ((1 + cosine) / 2, -(1 + cosine), (1 + cosine) / 2),
+                feedback: (1 + resonance, -2 * cosine, 1 - resonance)
             )
         case .bandpass:
-            return AudioTransferFunction(
-                feedforward: [alpha, 0, -alpha],
-                feedback: [1 + alpha, -2 * cosine, 1 - alpha]
+            return AudioBiquadTransfer(
+                feedforward: (alpha, 0, -alpha),
+                feedback: (1 + alpha, -2 * cosine, 1 - alpha)
             )
         case .notch:
-            return AudioTransferFunction(
-                feedforward: [1, -2 * cosine, 1],
-                feedback: [1 + alpha, -2 * cosine, 1 - alpha]
+            return AudioBiquadTransfer(
+                feedforward: (1, -2 * cosine, 1),
+                feedback: (1 + alpha, -2 * cosine, 1 - alpha)
             )
         case .allpass:
-            return AudioTransferFunction(
-                feedforward: [1 - alpha, -2 * cosine, 1 + alpha],
-                feedback: [1 + alpha, -2 * cosine, 1 - alpha]
+            return AudioBiquadTransfer(
+                feedforward: (1 - alpha, -2 * cosine, 1 + alpha),
+                feedback: (1 + alpha, -2 * cosine, 1 - alpha)
             )
         case .peaking:
-            return AudioTransferFunction(
-                feedforward: [1 + alpha * amplitude, -2 * cosine, 1 - alpha * amplitude],
-                feedback: [1 + alpha / amplitude, -2 * cosine, 1 - alpha / amplitude]
+            return AudioBiquadTransfer(
+                feedforward: (1 + alpha * amplitude, -2 * cosine, 1 - alpha * amplitude),
+                feedback: (1 + alpha / amplitude, -2 * cosine, 1 - alpha / amplitude)
             )
         case .lowshelf:
-            return AudioTransferFunction(
-                feedforward: [
+            return AudioBiquadTransfer(
+                feedforward: (
                     amplitude * (sum - difference * cosine + slope),
                     2 * amplitude * (difference - sum * cosine),
-                    amplitude * (sum - difference * cosine - slope),
-                ],
-                feedback: [
+                    amplitude * (sum - difference * cosine - slope)
+                ),
+                feedback: (
                     sum + difference * cosine + slope,
                     -2 * (difference + sum * cosine),
-                    sum + difference * cosine - slope,
-                ]
+                    sum + difference * cosine - slope
+                )
             )
         case .highshelf:
-            return AudioTransferFunction(
-                feedforward: [
+            return AudioBiquadTransfer(
+                feedforward: (
                     amplitude * (sum + difference * cosine + slope),
                     -2 * amplitude * (difference + sum * cosine),
-                    amplitude * (sum + difference * cosine - slope),
-                ],
-                feedback: [
+                    amplitude * (sum + difference * cosine - slope)
+                ),
+                feedback: (
                     sum - difference * cosine + slope,
                     2 * (difference - sum * cosine),
-                    sum - difference * cosine - slope,
-                ]
+                    sum - difference * cosine - slope
+                )
             )
         }
     }
