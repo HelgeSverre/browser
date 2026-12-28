@@ -38,13 +38,71 @@ public actor SCTPAssociation {
         let unordered: Bool
         let reliability: SCTPReliability
         let requestedAt: SCTPInstant
-        var remaining: Data
+        let payload: Data
+        var readOffset = 0
         var hasBegun = false
+
+        var remainingCount: Int { payload.count - readOffset }
     }
 
     private enum OutboundDisposition: Sendable {
         case acknowledged
         case abandoned(SentData)
+    }
+
+    private struct ReleasedKey: Hashable {
+        let streamID: UInt16
+        let ppid: UInt32
+    }
+
+    private struct ReleasedAccumulator {
+        private var singleKey: ReleasedKey?
+        private var singleBytes = 0
+        private var multiple: [ReleasedKey: Int]?
+
+        mutating func add(streamID: UInt16, ppid: UInt32, bytes: Int) {
+            guard bytes > 0 else { return }
+            let key = ReleasedKey(streamID: streamID, ppid: ppid)
+            if var multiple {
+                multiple[key, default: 0] += bytes
+                self.multiple = multiple
+            } else if let singleKey {
+                if singleKey == key {
+                    singleBytes += bytes
+                } else {
+                    multiple = [singleKey: singleBytes, key: bytes]
+                    self.singleKey = nil
+                    singleBytes = 0
+                }
+            } else {
+                singleKey = key
+                singleBytes = bytes
+            }
+        }
+
+        func appendEvents(to output: inout [SCTPOutput]) {
+            if let singleKey, singleBytes > 0 {
+                output.append(
+                    .event(
+                        .payloadReleased(
+                            streamID: singleKey.streamID,
+                            ppid: singleKey.ppid,
+                            bytes: singleBytes
+                        )
+                    )
+                )
+            } else if let multiple {
+                for key in multiple.keys.sorted(by: {
+                    $0.streamID != $1.streamID ? $0.streamID < $1.streamID : $0.ppid < $1.ppid
+                }) {
+                    if let bytes = multiple[key], bytes > 0 {
+                        output.append(
+                            .event(.payloadReleased(streamID: key.streamID, ppid: key.ppid, bytes: bytes))
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private struct PeerReconfigurationResponse: Sendable {
@@ -69,6 +127,8 @@ public actor SCTPAssociation {
     private var nextOutboundSSN: [UInt16: UInt16] = [:]
     private var nextInboundSSN: [UInt16: UInt16] = [:]
     private var sent: [UInt32: SentData] = [:]
+    private var bytesInFlight: UInt64 = 0
+    private var lastCumulativeAck: UInt32
     private var queued: [QueuedMessage] = []
     private var outboundDispositions: [UInt32: OutboundDisposition] = [:]
     private var peerReceiverWindow: UInt32 = 0
@@ -88,6 +148,7 @@ public actor SCTPAssociation {
     public init(configuration: SCTPConfiguration = .init()) {
         self.configuration = configuration
         nextOutboundTSN = configuration.initialTSN
+        lastCumulativeAck = configuration.initialTSN &- 1
         forwardTSN = configuration.initialTSN &- 1
         // RFC 6525 section 4.1 initializes the reconfiguration request
         // sequence number from this association's Initial TSN.
@@ -193,11 +254,18 @@ public actor SCTPAssociation {
             output.append(.datagram(handshakeDatagram))
         }
         var timedOut = false
+        var released = ReleasedAccumulator()
         for tsn in sent.keys.sorted(by: tsnPrecedes) {
             guard var pending = sent[tsn] else { continue }
             if shouldAbandon(pending, at: time) {
                 sent.removeValue(forKey: tsn)
+                bytesInFlight -= UInt64(pending.chunk.payload.count)
                 outboundDispositions[tsn] = .abandoned(pending)
+                released.add(
+                    streamID: pending.chunk.streamID,
+                    ppid: pending.chunk.ppid,
+                    bytes: pending.chunk.payload.count
+                )
                 continue
             }
             guard elapsed(from: pending.sentAt, to: time) >= configuration.initialRTO else { continue }
@@ -211,6 +279,7 @@ public actor SCTPAssociation {
             sent[tsn] = pending
             output.append(packetOutput(chunks: [.data(pending.chunk)]))
         }
+        released.appendEvents(to: &output)
 
         output += emitForwardTSNIfPossible()
         output += (try? flushQueuedData(at: time)) ?? []
@@ -246,7 +315,7 @@ public actor SCTPAssociation {
                 unordered: !ordered,
                 reliability: reliability,
                 requestedAt: time,
-                remaining: payload
+                payload: payload
             )
         )
         return try flushQueuedData(at: time)
@@ -499,38 +568,73 @@ public actor SCTPAssociation {
     private func receiveSack(_ acknowledgement: SCTPSack, at time: SCTPInstant) -> [SCTPOutput] {
         guard state == .established || state == .shutdownSent else { return [] }
         peerReceiverWindow = acknowledgement.advertisedReceiverWindow
-        let acknowledged = Set(
-            acknowledgement.gapAcknowledgements.flatMap { gap in
-                gap.map { acknowledgement.cumulativeTSNAck &+ UInt32($0) }
-            }
-        )
-        let highestGap = acknowledged.max(by: tsnPrecedes)
         var output: [SCTPOutput] = []
         var newlyAcknowledgedBytes: UInt64 = 0
-        for tsn in sent.keys.sorted(by: tsnPrecedes) {
-            guard var pending = sent[tsn] else { continue }
-            if tsn == acknowledgement.cumulativeTSNAck || tsnPrecedes(tsn, acknowledgement.cumulativeTSNAck)
-                || acknowledged.contains(tsn)
-            {
-                sent.removeValue(forKey: tsn)
-                outboundDispositions[tsn] = .acknowledged
-                newlyAcknowledgedBytes &+= UInt64(pending.chunk.payload.count)
-                continue
+        var released = ReleasedAccumulator()
+
+        if acknowledgement.gapAcknowledgements.isEmpty {
+            if !sent.isEmpty, tsnPrecedes(lastCumulativeAck, acknowledgement.cumulativeTSNAck) {
+                let upperBound = nextOutboundTSN &- 1
+                let target =
+                    tsnPrecedes(acknowledgement.cumulativeTSNAck, upperBound)
+                    ? acknowledgement.cumulativeTSNAck : upperBound
+                var tsn = lastCumulativeAck &+ 1
+                while tsnPrecedesOrEqual(tsn, target) {
+                    if let pending = sent.removeValue(forKey: tsn) {
+                        bytesInFlight -= UInt64(pending.chunk.payload.count)
+                        outboundDispositions[tsn] = .acknowledged
+                        newlyAcknowledgedBytes &+= UInt64(pending.chunk.payload.count)
+                        released.add(
+                            streamID: pending.chunk.streamID,
+                            ppid: pending.chunk.ppid,
+                            bytes: pending.chunk.payload.count
+                        )
+                    }
+                    if tsn == target { break }
+                    tsn &+= 1
+                }
+                lastCumulativeAck = target
             }
-            if let highestGap, tsnPrecedes(tsn, highestGap), !acknowledged.contains(tsn) {
-                pending.missingReports &+= 1
-                if pending.missingReports >= 3 {
-                    applyLossResponse()
-                    pending.missingReports = 0
-                    pending.retransmissions &+= 1
-                    pending.sentAt = time
-                    sent[tsn] = pending
-                    output.append(packetOutput(chunks: [.data(pending.chunk)]))
-                } else {
-                    sent[tsn] = pending
+        } else {
+            let acknowledged = Set(
+                acknowledgement.gapAcknowledgements.flatMap { gap in
+                    gap.map { acknowledgement.cumulativeTSNAck &+ UInt32($0) }
+                }
+            )
+            let highestGap = acknowledged.max(by: tsnPrecedes)
+            for tsn in sent.keys.sorted(by: tsnPrecedes) {
+                guard var pending = sent[tsn] else { continue }
+                if tsn == acknowledgement.cumulativeTSNAck
+                    || tsnPrecedes(tsn, acknowledgement.cumulativeTSNAck)
+                    || acknowledged.contains(tsn)
+                {
+                    sent.removeValue(forKey: tsn)
+                    bytesInFlight -= UInt64(pending.chunk.payload.count)
+                    outboundDispositions[tsn] = .acknowledged
+                    newlyAcknowledgedBytes &+= UInt64(pending.chunk.payload.count)
+                    released.add(
+                        streamID: pending.chunk.streamID,
+                        ppid: pending.chunk.ppid,
+                        bytes: pending.chunk.payload.count
+                    )
+                    continue
+                }
+                if let highestGap, tsnPrecedes(tsn, highestGap), !acknowledged.contains(tsn) {
+                    pending.missingReports &+= 1
+                    if pending.missingReports >= 3 {
+                        applyLossResponse()
+                        pending.missingReports = 0
+                        pending.retransmissions &+= 1
+                        pending.sentAt = time
+                        sent[tsn] = pending
+                        output.append(packetOutput(chunks: [.data(pending.chunk)]))
+                    } else {
+                        sent[tsn] = pending
+                    }
                 }
             }
         }
+        released.appendEvents(to: &output)
         growCongestionWindow(for: newlyAcknowledgedBytes)
         output += emitForwardTSNIfPossible()
         output += (try? flushQueuedData(at: time)) ?? []
@@ -702,12 +806,13 @@ public actor SCTPAssociation {
     private func flushQueuedData(at time: SCTPInstant) throws -> [SCTPOutput] {
         var output: [SCTPOutput] = []
         let maximumPayload = try maximumDataPayload()
-        discardExpiredQueuedMessages(at: time)
+        discardExpiredQueuedMessages(at: time, output: &output)
 
         while !queued.isEmpty {
             let budget = availableSendBudget
             var message = queued[0]
-            if message.remaining.isEmpty {
+            let remaining = message.remainingCount
+            if remaining == 0 {
                 let chunk = makeOutboundData(
                     message: message,
                     payload: Data(),
@@ -720,20 +825,22 @@ public actor SCTPAssociation {
                 continue
             }
             guard budget > 0 else { break }
-            let count = min(message.remaining.count, maximumPayload, Int(clamping: budget))
+            let count = min(remaining, maximumPayload, Int(clamping: budget))
             guard count > 0 else { break }
-            let boundary = message.remaining.index(message.remaining.startIndex, offsetBy: count)
-            let payload = Data(message.remaining[..<boundary])
-            message.remaining.removeSubrange(..<boundary)
+            let start = message.payload.index(message.payload.startIndex, offsetBy: message.readOffset)
+            let end = message.payload.index(start, offsetBy: count)
+            let payload = message.payload[start..<end]
+            message.readOffset += count
+            let isEnding = message.remainingCount == 0
             let chunk = makeOutboundData(
                 message: message,
                 payload: payload,
                 beginning: !message.hasBegun,
-                ending: message.remaining.isEmpty,
+                ending: isEnding,
                 at: time
             )
             message.hasBegun = true
-            if message.remaining.isEmpty {
+            if isEnding {
                 queued.removeFirst()
             } else {
                 queued[0] = message
@@ -768,23 +875,31 @@ public actor SCTPAssociation {
             reliability: message.reliability,
             missingReports: 0
         )
+        bytesInFlight &+= UInt64(payload.count)
         nextOutboundTSN &+= 1
         return chunk
     }
 
-    private func discardExpiredQueuedMessages(at time: SCTPInstant) {
+    private func discardExpiredQueuedMessages(at time: SCTPInstant, output: inout [SCTPOutput]) {
+        var released = ReleasedAccumulator()
         queued.removeAll { message in
             guard case .maxLifetime(let lifetime) = message.reliability else { return false }
-            return elapsed(from: message.requestedAt, to: time) >= lifetime
+            let expired = elapsed(from: message.requestedAt, to: time) >= lifetime
+            if expired {
+                released.add(
+                    streamID: message.streamID,
+                    ppid: message.ppid,
+                    bytes: message.remainingCount
+                )
+            }
+            return expired
         }
+        released.appendEvents(to: &output)
     }
 
     private var availableSendBudget: UInt64 {
-        let flightSize = sent.values.reduce(into: UInt64.zero) { partial, pending in
-            partial &+= UInt64(pending.chunk.payload.count)
-        }
         let limit = min(UInt64(peerReceiverWindow), congestionWindow)
-        return limit > flightSize ? limit - flightSize : 0
+        return limit > bytesInFlight ? limit - bytesInFlight : 0
     }
 
     private var availableReceiverWindow: UInt64 {

@@ -23,6 +23,81 @@ struct PeerSessionIntegrationTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func fragmentedBinaryMessageReassemblesAndDrainsExactUserBytesOverLoopback() async throws {
+        let peers = try await startLoopbackPeers(
+            offerMedia: [.dataChannel(mid: "data")],
+            answerMedia: [.dataChannel(mid: "data")]
+        )
+        defer { peers.close() }
+
+        let channel = UUID()
+        let payload = Data((0..<16_384).map { UInt8(($0 &* 31) & 0xFF) })
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                var connected = Set<PeerSide>()
+                var sctpConnected = Set<PeerSide>()
+                var channelCreated = false
+                var sent = false
+                var receivedPayload: Data?
+                var receivedEmpty = false
+                var drainedBytes = 0
+
+                for await observed in peers.events {
+                    switch observed.event {
+                    case .connectionState(.connected):
+                        connected.insert(observed.side)
+                        if connected == Set([.offerer, .answerer]),
+                            sctpConnected == Set([.offerer, .answerer]),
+                            !channelCreated
+                        {
+                            channelCreated = true
+                            peers.offerer.submit(.createChannel(channel, .init(label: "bulk")))
+                        }
+                    case .sctpState(.connected):
+                        sctpConnected.insert(observed.side)
+                        if connected == Set([.offerer, .answerer]),
+                            sctpConnected == Set([.offerer, .answerer]),
+                            !channelCreated
+                        {
+                            channelCreated = true
+                            peers.offerer.submit(.createChannel(channel, .init(label: "bulk")))
+                        }
+                    case .channelOpen(let identifier, _)
+                    where observed.side == .offerer && identifier == channel:
+                        guard !sent else { continue }
+                        sent = true
+                        peers.offerer.submit(.send(channel, Data(), binary: true))
+                        peers.offerer.submit(.send(channel, payload, binary: true))
+                    case .message(_, let data, let binary) where observed.side == .answerer && binary:
+                        if data.isEmpty {
+                            receivedEmpty = true
+                        } else {
+                            receivedPayload = data
+                        }
+                    case .bufferedAmountDrained(let identifier, let bytes)
+                    where observed.side == .offerer && identifier == channel:
+                        drainedBytes += bytes
+                    case .connectionState(.failed), .error, .channelError:
+                        throw LoopbackFailure.transportFailure
+                    default:
+                        break
+                    }
+                    if receivedEmpty, receivedPayload == payload, drainedBytes == payload.count {
+                        return
+                    }
+                }
+                throw LoopbackFailure.eventStreamEnded
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(12))
+                throw LoopbackFailure.timedOut
+            }
+            _ = try await group.next()
+            group.cancelAll()
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func trickleCandidateBeforeLocalDescriptionReachesTheNewICEGeneration() async throws {
         let peers = try await startLoopbackPeers(
             offerMedia: [.dataChannel(mid: "data")],

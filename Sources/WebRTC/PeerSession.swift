@@ -633,9 +633,17 @@ actor PeerSession {
         }
     }
 
+    private static let dtlsRecordOverhead = 64
+
     private func startSCTP() async {
         guard sctp == nil, negotiatesDataChannels else { return }
-        let association = SCTPAssociation()
+        let dtlsMaximum = dtls?.maximumDatagramSize ?? 1_200
+        let maximumDatagramPayload = max(29, (dtlsMaximum - Self.dtlsRecordOverhead) & ~3)
+        let association = SCTPAssociation(
+            configuration: SCTPConfiguration(
+                maximumDatagramPayload: maximumDatagramPayload
+            )
+        )
         sctp = association
         emitSCTPState(.connecting)
         let remoteSetup = (try? primaryTransport(in: remoteDescription ?? emptyDescription()))?.setupRole
@@ -1000,6 +1008,14 @@ actor PeerSession {
                 await processDCEP(actions, opening: nil)
             }
             self.dcep = dcep
+        case .payloadReleased(let streamID, let ppid, let bytes):
+            // Only non-empty user data messages contribute to RTCDataChannel.bufferedAmount;
+            // DCEP frames and empty-message sentinel payloads do not.
+            guard bytes > 0,
+                ppid == RTCDataChannelPPID.string.rawValue || ppid == RTCDataChannelPPID.binary.rawValue,
+                let identifier = channelByStream[streamID]
+            else { return }
+            output.yield(.bufferedAmountDrained(identifier, bytes: bytes))
         case .closed:
             // SCTP is optional for a peer connection. Its terminal state
             // closes data channels without changing the ICE/DTLS aggregate.

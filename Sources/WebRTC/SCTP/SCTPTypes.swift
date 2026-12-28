@@ -89,6 +89,9 @@ public enum SCTPEvent: Sendable, Equatable {
     /// The peer reset these incoming streams. The DCEP layer may reply with its
     /// matching reset request before it releases channel state.
     case peerStreamReset([UInt16])
+    /// Outbound payload bytes released from SCTP's queue or flight window after
+    /// peer acknowledgement or partial-reliability abandonment.
+    case payloadReleased(streamID: UInt16, ppid: UInt32, bytes: Int)
     case closed
     case failed(SCTPFailure)
 }
