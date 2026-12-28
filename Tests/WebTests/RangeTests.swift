@@ -295,6 +295,48 @@ import Testing
         )
     }
 
+    @Test func textRangeRectsFollowGlyphFragmentsAndScrolling() async throws {
+        try await check(
+            """
+            <style>
+              body { margin: 0; }
+              #line { font: 20px monospace; }
+              #scroller { width: 70px; height: 30px; overflow: auto; }
+              #lines { font: 20px monospace; line-height: 20px; white-space: pre; }
+            </style>
+            <p id=line>abcdefgh</p>
+            <div id=scroller><div id=lines>aa&#10;bb&#10;cc</div></div>
+            """,
+            """
+            const line = document.getElementById("line");
+            const single = document.createRange();
+            single.setStart(line.firstChild, 1);
+            single.setEnd(line.firstChild, 3);
+            const whole = line.getBoundingClientRect();
+            const fragment = single.getBoundingClientRect();
+            check(fragment.x > whole.x + 1 && fragment.width > 0 && fragment.width < whole.width / 2,
+              "single text fragment: " + [whole.x, whole.width, fragment.x, fragment.width]);
+
+            const scroller = document.getElementById("scroller");
+            const text = document.getElementById("lines").firstChild;
+            const wrapped = document.createRange();
+            wrapped.setStart(text, 0);
+            wrapped.setEnd(text, text.length);
+            const allLines = wrapped.getClientRects();
+            check(allLines.length >= 3, "one rect per text line: " + allLines.length);
+
+            const secondLine = document.createRange();
+            secondLine.setStart(text, 3);
+            secondLine.setEnd(text, 5);
+            const before = secondLine.getBoundingClientRect();
+            scroller.scrollTop = 18;
+            const after = secondLine.getBoundingClientRect();
+            check(after.y < before.y && after.width > 0, "scrolled text fragment: " + [before.y, after.y]);
+            """,
+            viewport: CGSize(width: 320, height: 160)
+        )
+    }
+
     @Test func transformsMoveClientRectsOfTheBoxItsChildrenAndRanges() async throws {
         try await check(
             """
