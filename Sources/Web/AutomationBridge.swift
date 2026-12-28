@@ -1,6 +1,7 @@
 import CSS
 import CoreGraphics
 import DOM
+import Dispatch
 import Foundation
 import HTML
 import JavaScript
@@ -1011,6 +1012,30 @@ extension Page {
         for frame in inlineFrames.values { frame.page.automationEndWaits() }
     }
 
+    /// The automation wait loop has no other work to run until this deadline.
+    /// A dispatch timer avoids routing that wake through the cooperative task
+    /// scheduler before resuming the document's executor.
+    private static func automationWakeTimer(
+        at deadline: ContinuousClock.Instant,
+        waking continuation: AsyncStream<Void>.Continuation
+    ) -> DispatchSourceTimer {
+        let duration = ContinuousClock.now.duration(to: deadline)
+        let delay: Int
+        if duration <= .zero {
+            delay = 0
+        } else {
+            let (seconds, attoseconds) = duration.components
+            let scaled = seconds.multipliedReportingOverflow(by: 1_000_000_000)
+            let total = scaled.partialValue.addingReportingOverflow(attoseconds / 1_000_000_000)
+            delay = !scaled.overflow && !total.overflow ? Int(clamping: total.partialValue) : Int.max
+        }
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        timer.schedule(deadline: .now() + .nanoseconds(delay), leeway: .nanoseconds(0))
+        timer.setEventHandler { continuation.yield() }
+        timer.resume()
+        return timer
+    }
+
     /// The document stays after all.
     package func automationAllowWaits() {
         endsAutomationWaits = false
@@ -1094,12 +1119,7 @@ extension Page {
                             bridge.checkpoint()
                             if settlement.result != nil { break }
                         }
-                        let alarm = nextDeadline.map { time in
-                            Task {
-                                try await Task.sleep(until: time, clock: .continuous)
-                                wake.yield()
-                            }
-                        }
+                        let alarm = nextDeadline.map { Self.automationWakeTimer(at: $0, waking: wake) }
                         defer { alarm?.cancel() }
                         guard await iterator.next() != nil else { throw ended() }
                     }
