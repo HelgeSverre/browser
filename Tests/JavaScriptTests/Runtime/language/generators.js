@@ -321,4 +321,115 @@ describe("synchronous generators", () => {
         expect(iterator[Symbol.iterator]()).toBe(iterator);
         expect(() => new expression()).toThrow(TypeError);
     });
+
+    test("inline nested yield* forwards sent values, return, throw, finally, and patched methods", () => {
+        // Sent values propagate down a multi-level inline yield* chain.
+        function* leaf(n) {
+            const a = yield n;
+            const b = yield a + 1;
+            return b * 2;
+        }
+        function* mid(n) { return (yield* leaf(n)) + 3; }
+        function* top(n) { return (yield* mid(n)) + 4; }
+        const g1 = top(10);
+        expect(g1.next()).toEqual({ value: 10, done: false });
+        expect(g1.next(20)).toEqual({ value: 21, done: false });
+        expect(g1.next(5)).toEqual({ value: 17, done: true });
+
+        // Abrupt return unwinds finally blocks from innermost to outermost through inline yield*.
+        const log = [];
+        function* fLeaf() {
+            try { yield "in-leaf"; } finally { log.push("leaf-finally"); }
+        }
+        function* fMid() {
+            try { yield* fLeaf(); } finally { log.push("mid-finally"); }
+        }
+        function* fTop() {
+            try { yield* fMid(); } finally { log.push("top-finally"); }
+        }
+        const g2 = fTop();
+        expect(g2.next()).toEqual({ value: "in-leaf", done: false });
+        expect(g2.return("stopped")).toEqual({ value: "stopped", done: true });
+        expect(log).toEqual(["leaf-finally", "mid-finally", "top-finally"]);
+
+        // Throw propagates into inline yield* leaf and can be caught there or in an ancestor.
+        function* tLeaf(catchIt) {
+            try {
+                yield "ready";
+            } catch (e) {
+                if (catchIt) {
+                    yield "caught:" + e;
+                    return "recovered";
+                }
+                throw "rethrown:" + e;
+            }
+        }
+        function* tOuter(catchIt) {
+            try {
+                return yield* tLeaf(catchIt);
+            } catch (e) {
+                return "outer-caught:" + e;
+            }
+        }
+        const g3 = tOuter(true);
+        expect(g3.next()).toEqual({ value: "ready", done: false });
+        expect(g3.throw("err")).toEqual({ value: "caught:err", done: false });
+        expect(g3.next()).toEqual({ value: "recovered", done: true });
+
+        const g4 = tOuter(false);
+        expect(g4.next()).toEqual({ value: "ready", done: false });
+        expect(g4.throw("err2")).toEqual({ value: "outer-caught:rethrown:err2", done: true });
+
+        // Exception thrown before first yield in an inline leaf unwinds to ancestor catch.
+        function* throwImmediate() { throw "sync-boom"; }
+        function* wrapThrow() {
+            try { yield* throwImmediate(); } catch (e) { return "got:" + e; }
+        }
+        expect(wrapThrow().next()).toEqual({ value: "got:sync-boom", done: true });
+
+        // Inline yield* child delegating to an array and to a custom non-final result object.
+        const customRes = { value: "raw", done: false };
+        const customIter = {
+            [Symbol.iterator]() { return this; },
+            calls: 0,
+            next() { return this.calls++ === 0 ? customRes : { value: "done", done: true }; }
+        };
+        function* innerArray() { yield* [10, 20]; return yield* customIter; }
+        function* outerArray() { return yield* innerArray(); }
+        const g5 = outerArray();
+        expect(g5.next()).toEqual({ value: 10, done: false });
+        expect(g5.next()).toEqual({ value: 20, done: false });
+        expect(g5.next()).toBe(customRes);
+        expect(g5.next()).toEqual({ value: "done", done: true });
+
+        // Patched function.prototype.return on a suspended inline yield* is observed lazily on return().
+        function* patchedChild() { yield 1; yield 2; }
+        function* patchedParent() { return yield* patchedChild(); }
+        const origReturn = patchedChild.prototype.return;
+        let sawPatchedReturn = false;
+        patchedChild.prototype.return = function (v) {
+            sawPatchedReturn = true;
+            return { value: "patched:" + v, done: true };
+        };
+        try {
+            const g6 = patchedParent();
+            expect(g6.next()).toEqual({ value: 1, done: false });
+            expect(g6.return("x")).toEqual({ value: "patched:x", done: true });
+            expect(sawPatchedReturn).toBe(true);
+        } finally {
+            if (origReturn === undefined) delete patchedChild.prototype.return;
+            else patchedChild.prototype.return = origReturn;
+        }
+
+        // Re-entering a running outer generator from inside an inline delegate throws TypeError.
+        let runningOuter;
+        function* reenterLeaf() {
+            expect(() => runningOuter.next()).toThrow(TypeError);
+            yield "ok";
+        }
+        function* reenterOuter() { yield* reenterLeaf(); }
+        runningOuter = reenterOuter();
+        expect(runningOuter.next()).toEqual({ value: "ok", done: false });
+        expect(runningOuter.next()).toEqual({ value: undefined, done: true });
+    });
 });
