@@ -34,6 +34,8 @@ extension Engine {
         /// Keeping this lets CSSOM geometry refresh its one cached client box
         /// without treating cached paint hit regions as valid.
         var updatedViewportFixedBox: Box?
+        /// True only when the target's ancestors cannot alter its fixed hit clip.
+        var updatedViewportFixedHitRegionIsUnclipped = false
     }
 
     private struct GeometryRollbackEntry {
@@ -190,19 +192,29 @@ extension Engine {
 
         /// Find the box targeted by a direct inline style write. This scan only
         /// compares node identity and avoids recascading unrelated siblings.
-        func box(forInlineStyleTarget target: Node) -> (box: Box, parent: Box?)? {
+        func box(forInlineStyleTarget target: Node) -> (
+            box: Box,
+            parent: Box?,
+            hasPotentialHitClipAncestor: Bool
+        )? {
             guard !sheet.attributeSelectorNames.contains("style"), !generatedAttributes.contains("style"),
                 timeline?.animatedTargets.isEmpty != false, timeline?.needsBoxSync != true
             else { return nil }
-            var pending: [(box: Box, parent: Box?)] = [(root, nil)]
+            var pending: [(box: Box, parent: Box?, hasPotentialHitClipAncestor: Bool)] = [(root, nil, false)]
             while let current = pending.popLast() {
                 let box = current.box
                 if !box.isGenerated, box.node === target { return current }
                 let childParent =
                     box.isAnonymousBox && box.pseudoElement == nil
                     ? current.parent : box
+                let hasPotentialHitClipAncestor =
+                    current.hasPotentialHitClipAncestor
+                    || (!box.styleChildren.isEmpty
+                        && (box.clipsContents || box.clipsCollapsedSpan
+                            || box.hasClipPath || box.hasImageMask
+                            || box.hasTransformEffect || box.preserves3D || box.hidesBackface))
                 for child in box.styleChildren.reversed() {
-                    pending.append((child, childParent))
+                    pending.append((child, childParent, hasPotentialHitClipAncestor))
                 }
             }
             return nil
@@ -568,7 +580,9 @@ extension Engine {
                 requiresPaintRebuild: requiresPaintRebuild,
                 invalidatesScrollGeometry: repositioned || invalidatesScrollGeometry,
                 effectsChanged: effectsChanged,
-                updatedViewportFixedBox: updatedInlineTransform ? inlineChange?.box : nil
+                updatedViewportFixedBox: updatedInlineTransform ? inlineChange?.box : nil,
+                updatedViewportFixedHitRegionIsUnclipped: updatedInlineTransform
+                    && inlineChange?.hasPotentialHitClipAncestor == false
             )
         }
         if paintChanged || effectsChanged {

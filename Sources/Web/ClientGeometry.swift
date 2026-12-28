@@ -137,6 +137,9 @@ final class ClientGeometry {
     private weak var presentedCandidate: LayoutEngine?
     private var measurementCandidate: LayoutEngine?
     private var retainedBoxes: [ObjectIdentifier: ClientBox]?
+    /// Hit regions can follow the narrow fixed-leaf transform fast path only
+    /// when LayoutEngine can recreate the exact single unclipped region.
+    private var retainedHitRegions: [HitRegion]?
     private var textChange: (parent: Node, previous: [Node])?
     private(set) var viewport: LayoutViewport?
     /// A script can measure a frame before the embedding page first paints it.
@@ -305,6 +308,7 @@ final class ClientGeometry {
         presentedCandidate = nil
         measurementCandidate = nil
         retainedBoxes = nil
+        retainedHitRegions = nil
         textChange = nil
         self.layout = layout
         awaitsPresentation = false
@@ -332,6 +336,7 @@ final class ClientGeometry {
         let currentPresented = layout
         let currentMeasurement = measurement
         let currentBoxes = boxes
+        let currentHitRegions = cachedHitRegions
         layout = nil
         awaitsPresentation = true
         boxes = nil
@@ -348,10 +353,12 @@ final class ClientGeometry {
                 presentedCandidate = currentPresented
                 measurementCandidate = nil
                 retainedBoxes = currentBoxes
+                retainedHitRegions = currentHitRegions
             } else if let currentMeasurement {
                 presentedCandidate = nil
                 measurementCandidate = currentMeasurement
                 retainedBoxes = currentBoxes
+                retainedHitRegions = currentHitRegions
             }
             measurement = nil
             if let target {
@@ -375,6 +382,7 @@ final class ClientGeometry {
         presentedCandidate = nil
         measurementCandidate = nil
         retainedBoxes = nil
+        retainedHitRegions = nil
         inlineStyleTarget = nil
         // Only a provisional layout can be reflowed in place. Remember the
         // original children across textContent writes and detached insertions.
@@ -538,9 +546,11 @@ final class ClientGeometry {
         if let candidate = presentedCandidate ?? measurementCandidate {
             let wasPresented = candidate === presentedCandidate
             let savedBoxes = retainedBoxes
+            let savedHitRegions = retainedHitRegions
             presentedCandidate = nil
             measurementCandidate = nil
             retainedBoxes = nil
+            retainedHitRegions = nil
             let targetedInlineStyle = inlineStyleTarget
             self.inlineStyleTarget = nil
             switch candidate.updateForGeometry(inlineStyleTarget: targetedInlineStyle) {
@@ -558,10 +568,13 @@ final class ClientGeometry {
                 } else {
                     boxes = nil
                 }
-                // A transform can move a target across clips and stacking
-                // contexts. Repaint before hit-testing rather than reusing
-                // regions at their old coordinates.
-                cachedHitRegions = nil
+                if var savedHitRegions,
+                    candidate.refreshUpdatedViewportFixedHitRegion(in: &savedHitRegions)
+                {
+                    cachedHitRegions = savedHitRegions
+                } else {
+                    cachedHitRegions = nil
+                }
                 if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
                 return candidate
             case .rebuild:
