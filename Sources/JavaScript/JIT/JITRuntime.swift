@@ -910,7 +910,47 @@ struct JSJITRuntime: Sendable {
     var forInNext: JSJITForInNextFn
     var getNamedSlow: JSJITGetNamedSlowFn
     var callSlow: JSJITCallSlowFn
+    /// Speculative Tier-2 deoptimization exit trampoline.
     var deoptExit: JSJITDeoptExitFn
+    // MARK: Tier-2 Optimizing JIT Helpers
+    var tier2FmodF64: @convention(c) (Double, Double) -> Double
+    var tier2PowF64: @convention(c) (Double, Double) -> Double
+    var tier2CheckTypedArray: @convention(c) (UnsafeRawPointer, UInt8) -> Bool
+    var tier2TypedArrayLength: @convention(c) (UnsafeRawPointer) -> Int32
+    var tier2TypedArrayStorage: @convention(c) (UnsafeRawPointer) -> UnsafeMutableRawPointer?
+    var tier2Float16Decode: @convention(c) (UInt16) -> Double
+    var tier2Float16Encode: @convention(c) (Double) -> UInt16
+    var tier2LoadCharCode: @convention(c) (UnsafeRawPointer, Int32) -> Int32
+    var tier2CheckArrayIteratorIntact: @convention(c) (UnsafeMutableRawPointer) -> Bool
+    var tier2StoreObjectSlot:
+        @convention(c) (UnsafeRawPointer, UnsafeMutableRawPointer, UnsafeRawPointer) -> Void
+    var tier2StrictEqual: @convention(c) (UnsafeRawPointer, UnsafeRawPointer) -> Bool
+    var tier2ToBool: @convention(c) (UnsafeRawPointer) -> Bool
+    var tier2GenericBinary:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeMutableRawPointer, UInt64,
+            UnsafeRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer,
+            UnsafeMutablePointer<UnsafeMutableRawPointer?>, UnsafeMutablePointer<UnsafePointer<Int32>?>
+        ) -> Bool
+    var tier2GenericUnary:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeMutableRawPointer, UInt64,
+            UnsafeRawPointer, UnsafeMutableRawPointer,
+            UnsafeMutablePointer<UnsafeMutableRawPointer?>, UnsafeMutablePointer<UnsafePointer<Int32>?>
+        ) -> Bool
+    var tier2GenericCmp:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeMutableRawPointer, UInt64,
+            UnsafeRawPointer, UnsafeRawPointer, UnsafeMutablePointer<UInt8>,
+            UnsafeMutablePointer<UnsafeMutableRawPointer?>, UnsafeMutablePointer<UnsafePointer<Int32>?>
+        ) -> Bool
+    var tier2CallGeneric:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeMutableRawPointer, UnsafeRawPointer,
+            UnsafeMutablePointer<UnsafeMutableRawPointer?>, UnsafeMutablePointer<UnsafePointer<Int32>?>
+        ) -> Bool
+    var tier2MaterializeCaller:
+        @convention(c) (UnsafeMutableRawPointer, UInt32, UnsafeRawPointer, Int32) -> Void
 
     static let shared = JSJITRuntime(
         performOne: jsJITPerformOne,
@@ -941,7 +981,24 @@ struct JSJITRuntime: Sendable {
         forInNext: jsJITForInNext,
         getNamedSlow: jsJITGetNamedSlow,
         callSlow: jsJITCallSlow,
-        deoptExit: jsJITDeoptExit
+        deoptExit: jsJITDeoptExit,
+        tier2FmodF64: jsJITTier2FmodF64,
+        tier2PowF64: jsJITTier2PowF64,
+        tier2CheckTypedArray: jsJITTier2CheckTypedArray,
+        tier2TypedArrayLength: jsJITTier2TypedArrayLength,
+        tier2TypedArrayStorage: jsJITTier2TypedArrayStorage,
+        tier2Float16Decode: jsJITTier2Float16Decode,
+        tier2Float16Encode: jsJITTier2Float16Encode,
+        tier2LoadCharCode: jsJITTier2LoadCharCode,
+        tier2CheckArrayIteratorIntact: jsJITTier2CheckArrayIteratorIntact,
+        tier2StoreObjectSlot: jsJITTier2StoreObjectSlot,
+        tier2StrictEqual: jsJITTier2StrictEqual,
+        tier2ToBool: jsJITTier2ToBool,
+        tier2GenericBinary: jsJITTier2GenericBinary,
+        tier2GenericUnary: jsJITTier2GenericUnary,
+        tier2GenericCmp: jsJITTier2GenericCmp,
+        tier2CallGeneric: jsJITTier2CallGeneric,
+        tier2MaterializeCaller: jsJITMaterializeCallerFrame
     )
 
     /// Stable heap-allocated pointer to `JSJITRuntime.shared` passed in `x5`/`x28` to compiled code.
@@ -974,7 +1031,32 @@ private func recordJITSlowCall(
         return false
     }
     if deoptimized {
-        interpreter._withUnsafeGuaranteedRef { $0.jitTelemetry.deoptimizedFunctions &+= 1 }
+        interpreter._withUnsafeGuaranteedRef { vm in
+            vm.jitTelemetry.deoptimizedFunctions &+= 1
+            // In `.tier2` mode, functions that Tier-1 deopts due to missing baseline fast paths
+            // (such as TypedArray element accesses) already accumulated exact Tier-2 feedback during
+            // those fallback calls; immediately promote them to Tier-2 when eligible.
+            if state.pointee.tier2Threshold != .max {
+                frame.pointee.code._withUnsafeGuaranteedRef { code in
+                    if code.jitTier2Entry == nil {
+                        _ = vm.compileForTier2JIT(code)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Returns whether `codeRef` should still record Tier-2 warmup feedback on Tier-1 slow paths.
+/// Once a function is Tier-2 compiled, disabled, over its deopt limit, or already sampled by
+/// `profileTier2Burst`, slow-path feedback recording is skipped to avoid steady-state overhead.
+@inline(__always)
+private func shouldRecordTier2Feedback(_ codeRef: Unmanaged<JSBytecode>) -> Bool {
+    codeRef._withUnsafeGuaranteedRef { code in
+        code.jitTier2Entry == nil
+            && code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount
+            && code.tier2Feedback?.tier2Disabled != true
+            && (code.tier2Feedback?.profileSamples ?? 0) == 0
     }
 }
 
@@ -992,7 +1074,7 @@ private func jsJITPerformOne(
 
     let registers = UnsafeMutableRawPointer(frame.pointee.registers)
     let opcode = unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self)
-    if state.pointee.tier2Threshold != .max {
+    if state.pointee.tier2Threshold != .max, shouldRecordTier2Feedback(frame.pointee.code) {
         jsJITRecordInstructionFeedback(frame: frame, pc: pc)
     }
 
@@ -1536,11 +1618,29 @@ private func jsJITChargeLoop(
     let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
     let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
     let interpreter = state.pointee.interpreter.unsafelyUnwrapped
-    frame.pointee.code._withUnsafeGuaranteedRef { $0.jitFastTicks &+= 1 }
+    let tier2Threshold = state.pointee.tier2Threshold
+    let needsTier2Profile = frame.pointee.code._withUnsafeGuaranteedRef { code -> Bool in
+        let next = code.jitFastTicks &+ 1
+        code.jitFastTicks = next
+        guard tier2Threshold != .max,
+            code.jitTier2Entry == nil,
+            code.jitTier2DeoptTable == nil,
+            code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
+            code.tier2Feedback?.tier2Disabled != true
+        else { return false }
+        let profileTick = max(UInt32(1), tier2Threshold >> 7)
+        return next >= profileTick && (code.tier2Feedback?.profileSamples ?? 0) == 0
+    }
     do {
         try interpreter._withUnsafeGuaranteedRef { vm in
             _ = vm.begin(frame, pc)
             try vm.step(count: steps)
+        }
+        if needsTier2Profile {
+            let opcode = UInt8(truncatingIfNeeded: pc.pointee)
+            outFrame.pointee = rawFrame
+            outPC.pointee = opcode == JSOpcode.loop.rawValue ? (pc + Int(pc[1])) : pc
+            return false
         }
         return true
     } catch {
@@ -1911,7 +2011,7 @@ private func jsJITGetNamedSlow(
                         state: state
                     ) {
                         let shouldRecordSlow: Bool = entered.pointee.code._withUnsafeGuaranteedRef { code in
-                            if code.jitEntry != nil { return false }
+                            if code.jitEntry != nil || code.jitTier2Entry != nil { return false }
                             if code.jitAttempted { return true }
                             let threshold = state.pointee.jitThreshold
                             guard threshold != .max else { return false }
@@ -2008,7 +2108,9 @@ private func jsJITCallSlow(
                     if let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
                         callDirectly(direct, state, pc, registers)
                     {
-                        if state.pointee.tier2Threshold != .max {
+                        if state.pointee.tier2Threshold != .max,
+                            shouldRecordTier2Feedback(frame.pointee.code)
+                        {
                             jsJITRecordNonBytecodeCallFeedback(callerFrame: frame, callPC: pc)
                         }
                         outFrame.pointee = rawFrame
@@ -2031,7 +2133,7 @@ private func jsJITCallSlow(
                 let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
                 callDirectly(direct, state, pc, registers)
             {
-                if state.pointee.tier2Threshold != .max {
+                if state.pointee.tier2Threshold != .max, shouldRecordTier2Feedback(frame.pointee.code) {
                     jsJITRecordNonBytecodeCallFeedback(callerFrame: frame, callPC: pc)
                 }
                 outFrame.pointee = rawFrame
@@ -2109,11 +2211,11 @@ private func jsJITCallSlow(
     // If we pushed a fresh callee frame at word 0, attempt hot tier-up immediately so the caller
     // can stay inside the JIT trampoline and jump straight to the callee's native entry.
     if target != frame {
-        if state.pointee.tier2Threshold != .max {
+        if state.pointee.tier2Threshold != .max, shouldRecordTier2Feedback(frame.pointee.code) {
             jsJITRecordCallFeedback(callerFrame: frame, callPC: pc, targetFrame: target)
         }
         let shouldRecordSlow: Bool = target.pointee.code._withUnsafeGuaranteedRef { code in
-            if code.jitEntry != nil { return false }
+            if code.jitEntry != nil || code.jitTier2Entry != nil { return false }
             if code.jitAttempted {
                 // Callee was skipped or previously deopted: repeated bounces to interpreted code
                 // should count against this caller's deopt budget.
@@ -2138,4 +2240,363 @@ private func jsJITCallSlow(
     outFrame.pointee = UnsafeMutableRawPointer(target)
     outPC.pointee = nextPC
     return true
+}
+
+// MARK: - Tier-2 Optimizing JIT Runtime Helpers
+
+/// Binary generic operation tag passed to `jsJITTier2GenericBinary`.
+enum JSJITTier2BinaryOp: UInt8 {
+    case add = 0
+    case sub = 1
+    case mul = 2
+    case div = 3
+    case rem = 4
+    case pow = 5
+    case bitAnd = 6
+    case bitOr = 7
+    case bitXor = 8
+    case shl = 9
+    case shr = 10
+    case ushr = 11
+
+    var jsOperator: JSBinaryOperator {
+        switch self {
+        case .add: return .add
+        case .sub: return .subtract
+        case .mul: return .multiply
+        case .div: return .divide
+        case .rem: return .remainder
+        case .pow: return .power
+        case .bitAnd: return .bitwiseAnd
+        case .bitOr: return .bitwiseOr
+        case .bitXor: return .bitwiseXor
+        case .shl: return .leftShift
+        case .shr: return .rightShift
+        case .ushr: return .unsignedRightShift
+        }
+    }
+}
+
+/// Unary generic operation tag passed to `jsJITTier2GenericUnary`.
+enum JSJITTier2UnaryOp: UInt8 {
+    case neg = 0
+    case bitNot = 1
+    case toNumber = 2
+}
+
+/// Compact call descriptor passed on the Tier-2 stack to `jsJITTier2CallGeneric`.
+///
+/// `windowPtr` points to a contiguous `[callee, receiver, arg0, arg1, ..., arg_{N-1}]` buffer
+/// of `argCount + 2` `JSValue`s (matching the exact layout expected by `JSDirectBody`).
+struct JSJITTier2CallDesc {
+    var windowPtr: UnsafeRawPointer
+    var dstPtr: UnsafeMutableRawPointer
+    var pc: UnsafePointer<Int32>
+    var argCount: Int32
+    var nameIndex: Int32
+    var readCacheIndex: Int32
+    var isMethod: UInt8
+    var _pad0: UInt8 = 0
+    var _pad1: UInt16 = 0
+}
+
+private let jsJITTier2TypedKinds: [JSTypedElementKind] = JSTypedElementKind.allCases
+
+private func jsJITTier2FmodF64(_ lhs: Double, _ rhs: Double) -> Double {
+    lhs.truncatingRemainder(dividingBy: rhs)
+}
+
+private func jsJITTier2PowF64(_ lhs: Double, _ rhs: Double) -> Double {
+    JSNumber.power(lhs, rhs)
+}
+
+private func jsJITTier2CheckTypedArray(_ rawObj: UnsafeRawPointer, _ kindIndex: UInt8) -> Bool {
+    guard Int(kindIndex) < jsJITTier2TypedKinds.count else { return false }
+    let expected = jsJITTier2TypedKinds[Int(kindIndex)]
+    let obj = Unmanaged<JSObject>.fromOpaque(rawObj).takeUnretainedValue()
+    guard !obj.isProxy, let ta = obj.typedArray else { return false }
+    return ta.elementKind == expected && !ta.isOutOfBounds && ta.buffer.ownedBase != nil
+        && ta.length <= Int(Int32.max)
+}
+
+private func jsJITTier2TypedArrayLength(_ rawObj: UnsafeRawPointer) -> Int32 {
+    let obj = Unmanaged<JSObject>.fromOpaque(rawObj).takeUnretainedValue()
+    guard let ta = obj.typedArray else { return 0 }
+    return Int32(truncatingIfNeeded: ta.length)
+}
+
+private func jsJITTier2TypedArrayStorage(_ rawObj: UnsafeRawPointer) -> UnsafeMutableRawPointer? {
+    let obj = Unmanaged<JSObject>.fromOpaque(rawObj).takeUnretainedValue()
+    guard let ta = obj.typedArray, let base = ta.buffer.ownedBase else { return nil }
+    return base.advanced(by: ta.byteOffset)
+}
+
+private func jsJITTier2Float16Decode(_ bits: UInt16) -> Double {
+    JSBinary16.decode(bits)
+}
+
+private func jsJITTier2Float16Encode(_ value: Double) -> UInt16 {
+    JSBinary16.encode(value)
+}
+
+private func jsJITTier2LoadCharCode(_ rawStr: UnsafeRawPointer, _ index: Int32) -> Int32 {
+    guard case .string(let text) = rawStr.assumingMemoryBound(to: JSValue.self).pointee,
+        let unit = text.codeUnit(at: Int(index))
+    else { return -1 }
+    return Int32(unit)
+}
+
+private func jsJITTier2CheckArrayIteratorIntact(_ rawState: UnsafeMutableRawPointer) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    return state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm in
+        guard vm.originalArrayIteratorNext != nil,
+            case .object(let iterFn)? = vm.data(
+                of: vm.arrayPrototype,
+                .symbol(vm.symbols.iterator),
+                &state.pointee.arrayIterator
+            ),
+            iterFn === vm.arrayValues
+        else { return false }
+        var current: JSObject? = vm.arrayIteratorPrototypeObject
+        while let obj = current {
+            if obj.ownProperty("return") != nil { return false }
+            current = obj.prototype
+        }
+        return true
+    }
+}
+
+private func jsJITTier2StoreObjectSlot(
+    _ rawObj: UnsafeRawPointer,
+    _ rawDst: UnsafeMutableRawPointer,
+    _ rawSrc: UnsafeRawPointer
+) {
+    let source = rawSrc.assumingMemoryBound(to: JSValue.self)
+    if source.isObject {
+        let obj = Unmanaged<JSObject>.fromOpaque(rawObj).takeUnretainedValue()
+        if !obj.holdsObjects {
+            let flagsPtr = UnsafeMutableRawPointer(mutating: rawObj)
+                .advanced(by: JSJITOffsets.shared.object.flags)
+                .assumingMemoryBound(to: UInt16.self)
+            flagsPtr.pointee |= JSObject.Flags.holdsObjects.rawValue
+            obj.registerInRealm()
+        }
+    }
+    jsJITCopyValueSlow(rawDst, rawSrc)
+}
+
+private func jsJITTier2StrictEqual(_ rawLhs: UnsafeRawPointer, _ rawRhs: UnsafeRawPointer) -> Bool {
+    let lhs = rawLhs.assumingMemoryBound(to: JSValue.self).pointee
+    let rhs = rawRhs.assumingMemoryBound(to: JSValue.self).pointee
+    return JSInterpreter.isStrictlyEqual(lhs, rhs)
+}
+
+private func jsJITTier2ToBool(_ rawVal: UnsafeRawPointer) -> Bool {
+    JSInterpreter.toBoolean(rawVal.assumingMemoryBound(to: JSValue.self).pointee)
+}
+
+private func jsJITTier2GenericBinary(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ opAndWord: UInt64,
+    _ rawLhs: UnsafeRawPointer,
+    _ rawRhs: UnsafeRawPointer,
+    _ rawDst: UnsafeMutableRawPointer,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    let op = JSJITTier2BinaryOp(rawValue: UInt8(truncatingIfNeeded: opAndWord))!
+    let wordIndex = Int(opAndWord >> 8)
+    let pc = frame.pointee.code._withUnsafeGuaranteedRef { UnsafePointer($0.words) + wordIndex }
+    let lhs = rawLhs.assumingMemoryBound(to: JSValue.self).pointee
+    let rhs = rawRhs.assumingMemoryBound(to: JSValue.self).pointee
+    let dst = rawDst.assumingMemoryBound(to: JSValue.self)
+    do {
+        frame.pointee.instruction = pc
+        let result = try interpreter._withUnsafeGuaranteedRef { try $0.applyBinary(op.jsOperator, lhs, rhs) }
+        dst.store(result)
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        outFrame.pointee = target.map { UnsafeMutableRawPointer($0) }
+        outPC.pointee = target?.pointee.instruction
+        return false
+    }
+}
+
+private func jsJITTier2GenericUnary(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ opAndWord: UInt64,
+    _ rawSrc: UnsafeRawPointer,
+    _ rawDst: UnsafeMutableRawPointer,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    let op = JSJITTier2UnaryOp(rawValue: UInt8(truncatingIfNeeded: opAndWord))!
+    let wordIndex = Int(opAndWord >> 8)
+    let pc = frame.pointee.code._withUnsafeGuaranteedRef { UnsafePointer($0.words) + wordIndex }
+    let src = rawSrc.assumingMemoryBound(to: JSValue.self).pointee
+    let dst = rawDst.assumingMemoryBound(to: JSValue.self)
+    do {
+        frame.pointee.instruction = pc
+        let result: JSValue = try interpreter._withUnsafeGuaranteedRef { vm in
+            switch op {
+            case .toNumber:
+                return .number(try vm.toNumber(src))
+            case .neg:
+                return try vm.applyUnary(.minus, to: src)
+            case .bitNot:
+                return try vm.applyUnary(.bitwiseNot, to: src)
+            }
+        }
+        dst.store(result)
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        outFrame.pointee = target.map { UnsafeMutableRawPointer($0) }
+        outPC.pointee = target?.pointee.instruction
+        return false
+    }
+}
+
+private func jsJITTier2GenericCmp(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ opAndWord: UInt64,
+    _ rawLhs: UnsafeRawPointer,
+    _ rawRhs: UnsafeRawPointer,
+    _ rawDst: UnsafeMutablePointer<UInt8>,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    let cmpOp = IRCompareOp(rawValue: UInt8(truncatingIfNeeded: opAndWord))!
+    let wordIndex = Int(opAndWord >> 8)
+    let pc = frame.pointee.code._withUnsafeGuaranteedRef { UnsafePointer($0.words) + wordIndex }
+    let lhs = rawLhs.assumingMemoryBound(to: JSValue.self).pointee
+    let rhs = rawRhs.assumingMemoryBound(to: JSValue.self).pointee
+    let jsOp: JSBinaryOperator =
+        switch cmpOp {
+        case .lt: .lessThan
+        case .le: .lessThanOrEqual
+        case .gt: .greaterThan
+        case .ge: .greaterThanOrEqual
+        case .eq: .strictlyEqual
+        case .ne: .strictlyNotEqual
+        }
+    do {
+        frame.pointee.instruction = pc
+        let result = try interpreter._withUnsafeGuaranteedRef { try $0.applyBinary(jsOp, lhs, rhs) }
+        if case .boolean(let flag) = result {
+            rawDst.pointee = flag ? 1 : 0
+        } else {
+            rawDst.pointee = JSInterpreter.toBoolean(result) ? 1 : 0
+        }
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        outFrame.pointee = target.map { UnsafeMutableRawPointer($0) }
+        outPC.pointee = target?.pointee.instruction
+        return false
+    }
+}
+
+private func jsJITTier2CallGeneric(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ rawDesc: UnsafeRawPointer,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let desc = rawDesc.assumingMemoryBound(to: JSJITTier2CallDesc.self).pointee
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    let dst = desc.dstPtr.assumingMemoryBound(to: JSValue.self)
+    let window = desc.windowPtr.assumingMemoryBound(to: JSValue.self)
+    let receiverPtr = window + 1
+    let argsBase = window + 2
+    let argCount = Int(desc.argCount)
+
+    do {
+        frame.pointee.instruction = desc.pc
+        let calleeVal: JSValue
+        if desc.nameIndex >= 0 {
+            let receiverVal = receiverPtr.pointee
+            let resolved: JSValue? = frame.pointee.code._withUnsafeGuaranteedRef { code -> JSValue? in
+                if desc.readCacheIndex >= 0, receiverPtr.isObject {
+                    let cache = code.readCaches.start + Int(desc.readCacheIndex)
+                    if let source = JSReadCache.findData(cache, of: receiverPtr.knownObject) {
+                        return source.pointee
+                    }
+                }
+                return nil
+            }
+            if let resolved {
+                calleeVal = resolved
+            } else {
+                let propName = frame.pointee.code._withUnsafeGuaranteedRef {
+                    $0.names[desc.nameIndex].pointee.text
+                }
+                calleeVal = try interpreter._withUnsafeGuaranteedRef { vm in
+                    let obj = try vm.toObject(receiverVal)
+                    return try vm.get(obj, .string(propName), receiver: receiverVal)
+                }
+            }
+        } else {
+            calleeVal = window.pointee
+        }
+
+        // Fast synchronous direct native body path (Math.sqrt, Math.abs, Math.imul, Array.push, etc.)
+        let remaining = state.pointee.stepsRemaining
+        if remaining & 63 >= 2, case .object(let fnObj) = calleeVal, let direct = fnObj.directBody {
+            let arguments = UnsafeRawPointer(argsBase)
+            var handled = false
+            if dst.words.pointee.isReferenceFree {
+                handled = direct(arguments, argCount, desc.dstPtr, interpreter.toOpaque())
+            } else {
+                var tmp = JSValueWords(payload: 0, upper: 0, high: 0, tag: JSValueWords.undefinedTag)
+                let ok = withUnsafeMutablePointer(to: &tmp) { ptr in
+                    direct(arguments, argCount, ptr, interpreter.toOpaque())
+                }
+                if ok {
+                    dst.end()
+                    dst.words.pointee = tmp
+                    handled = true
+                }
+            }
+            if handled {
+                state.pointee.stepsRemaining = remaining &- 2
+                return true
+            }
+        }
+
+        var args: [JSValue] = []
+        if argCount > 0 {
+            args.reserveCapacity(argCount)
+            for i in 0..<argCount {
+                args.append((argsBase + i).pointee)
+            }
+        }
+        let receiverVal = desc.isMethod != 0 ? receiverPtr.pointee : .undefined
+        let result = try interpreter._withUnsafeGuaranteedRef {
+            try $0.call(calleeVal, this: receiverVal, args)
+        }
+        dst.store(result)
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, desc.pc) }
+        outFrame.pointee = target.map { UnsafeMutableRawPointer($0) }
+        outPC.pointee = target?.pointee.instruction
+        return false
+    }
 }

@@ -1,0 +1,569 @@
+import Foundation
+import Testing
+
+@testable import JavaScript
+
+@Suite("Tier-2 ARM64 JIT Execution", .serialized)
+struct Tier2ExecutionTests {
+    // MARK: - Helpers
+
+    private func makeTier2Context(maximumSteps: Int = 50_000_000) -> JSContext {
+        JSContext(limits: JSExecutionLimits(maximumSteps: maximumSteps, jitMode: .tier2))
+    }
+
+    private func expectString(
+        _ value: JSValue,
+        _ expected: String,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        if case .string(let s) = value {
+            #expect(s.text == expected, sourceLocation: sourceLocation)
+        } else {
+            Issue.record("expected string \"\(expected)\", got \(value)", sourceLocation: sourceLocation)
+        }
+    }
+
+    // MARK: - 1. RegAlloc Parallel-Copy Cycle-Breaking
+
+    #if arch(arm64) && os(macOS)
+        @Test("Tier2RegAlloc breaks 2-cycle, 3-cycle, and chain+cycle parallel copies cleanly")
+        func parallelCopyCycleBreaking() {
+            // 2-cycle swap: x8 <- x9, x9 <- x8
+            let swapMoves = Tier2RegAlloc.resolveScalarParallelCopies(
+                [(dst: .gpr(.x8), src: .gpr(.x9)), (dst: .gpr(.x9), src: .gpr(.x8))],
+                scratch: .gpr(.x16),
+                isFloat: false
+            )
+            var state: [Tier2RegAlloc.Location: Int] = [.gpr(.x8): 10, .gpr(.x9): 20]
+            for m in swapMoves {
+                if case .scalarMove(let dst, let src, false) = m {
+                    state[dst] = state[src]
+                }
+            }
+            #expect(state[.gpr(.x8)] == 20)
+            #expect(state[.gpr(.x9)] == 10)
+
+            // 3-cycle + external chain: x11 <- x8, x8 <- x9, x9 <- x10, x10 <- x8
+            let cycle3Moves = Tier2RegAlloc.resolveScalarParallelCopies(
+                [
+                    (dst: .gpr(.x11), src: .gpr(.x8)),
+                    (dst: .gpr(.x8), src: .gpr(.x9)),
+                    (dst: .gpr(.x9), src: .gpr(.x10)),
+                    (dst: .gpr(.x10), src: .gpr(.x8)),
+                ],
+                scratch: .gpr(.x16),
+                isFloat: false
+            )
+            var s3: [Tier2RegAlloc.Location: Int] = [
+                .gpr(.x8): 1, .gpr(.x9): 2, .gpr(.x10): 3, .gpr(.x11): 99,
+            ]
+            for m in cycle3Moves {
+                if case .scalarMove(let dst, let src, false) = m {
+                    s3[dst] = s3[src]
+                }
+            }
+            #expect(s3[.gpr(.x11)] == 1)
+            #expect(s3[.gpr(.x8)] == 2)
+            #expect(s3[.gpr(.x9)] == 3)
+            #expect(s3[.gpr(.x10)] == 1)
+
+            // Tagged slot swap + acyclic fan-out: slot32 <- slot0, slot0 <- slot16, slot16 <- slot0
+            let taggedMoves = Tier2RegAlloc.resolveTaggedParallelCopies([
+                (dst: 32, src: 0),
+                (dst: 0, src: 16),
+                (dst: 16, src: 0),
+            ])
+            var slots: [Int: String] = [0: "alpha", 16: "beta", 32: "old"]
+            for m in taggedMoves {
+                switch m {
+                case .taggedCopy(let d, let s):
+                    slots[d] = slots[s]
+                case .taggedRotateCycle(let cycle):
+                    let tmp = slots[cycle[0]]!
+                    for i in 0..<(cycle.count - 1) {
+                        slots[cycle[i]] = slots[cycle[i + 1]]!
+                    }
+                    slots[cycle[cycle.count - 1]] = tmp
+                case .scalarMove:
+                    Issue.record("unexpected scalar move in tagged resolver")
+                }
+            }
+            #expect(slots[32] == "alpha")
+            #expect(slots[0] == "beta")
+            #expect(slots[16] == "alpha")
+        }
+
+        @Test("ARM64Assembler fjcvtzs and smull execute exact ECMAScript ToInt32 and 64-bit multiply")
+        func arm64NewEncodingsExecution() throws {
+            guard JSJITCodePool.isSupported else { return }
+            let pool = JSJITCodePool()
+
+            // Test fjcvtzs: (Double) -> Int64 packing (exactFlag << 32) | UInt32(int32Result)
+            var asm = ARM64Assembler()
+            asm.fjcvtzs(.x0, .d0)
+            asm.cset(.x1, .eq, width: .w32)
+            asm.orr(.x0, .x0, .x1, shift: .lsl, amount: 32)
+            asm.ret()
+            let fnPtr = try #require(pool.emit(asm.finish()))
+            let fn = unsafeBitCast(fnPtr, to: (@convention(c) (Double) -> UInt64).self)
+
+            func checkFJCVTZS(_ input: Double, expectedVal: Int32, expectedExact: Bool) {
+                let packed = fn(input)
+                let val = Int32(bitPattern: UInt32(truncatingIfNeeded: packed))
+                let exact = (packed >> 32) != 0
+                #expect(val == expectedVal, "fjcvtzs(\(input)) value mismatch")
+                #expect(exact == expectedExact, "fjcvtzs(\(input)) exact flag mismatch")
+            }
+
+            checkFJCVTZS(0.0, expectedVal: 0, expectedExact: true)
+            checkFJCVTZS(-0.0, expectedVal: 0, expectedExact: false)
+            checkFJCVTZS(42.0, expectedVal: 42, expectedExact: true)
+            checkFJCVTZS(Double(Int32.max), expectedVal: Int32.max, expectedExact: true)
+            checkFJCVTZS(Double(Int32.min), expectedVal: Int32.min, expectedExact: true)
+            checkFJCVTZS(1.5, expectedVal: 1, expectedExact: false)
+            checkFJCVTZS(.nan, expectedVal: 0, expectedExact: false)
+            checkFJCVTZS(.infinity, expectedVal: 0, expectedExact: false)
+            checkFJCVTZS(Double(Int32.max) + 1.0, expectedVal: Int32.min, expectedExact: false)
+            checkFJCVTZS(4294967296.0, expectedVal: 0, expectedExact: false)
+
+            // Test smull: (Int32, Int32) -> Int64
+            var mulAsm = ARM64Assembler()
+            mulAsm.smull(.x0, .x0, .x1)
+            mulAsm.ret()
+            let mulPtr = try #require(pool.emit(mulAsm.finish()))
+            let mulFn = unsafeBitCast(mulPtr, to: (@convention(c) (Int32, Int32) -> Int64).self)
+            #expect(mulFn(100_000, 100_000) == 10_000_000_000)
+            #expect(mulFn(-100_000, 50_000) == -5_000_000_000)
+        }
+    #endif
+
+    // MARK: - 2. Unboxed Int32 Loops & Signed Overflow Deopt
+
+    @Test("Tier-2 compiles unboxed i32 loops and deoptimizes cleanly on signed Int32 overflow")
+    func int32LoopAndOverflowDeopt() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function sumRange(start, count) {
+                let acc = start;
+                for (let i = 0; i < count; i++) {
+                    acc = acc + i;
+                }
+                return acc;
+            }
+            // Warm up in i32 range so Tier-2 compiles with unboxed addI32
+            let warm = 0;
+            for (let k = 0; k < 20; k++) {
+                warm = sumRange(0, 2000);
+            }
+            // Now trigger signed Int32 overflow inside the compiled Tier-2 loop!
+            const overflowed = sumRange(2147483600, 200);
+            // Also test mulI32 overflow and -0.0 deopt
+            function scale(a, b) {
+                let s = 0;
+                for (let i = 0; i < 1500; i++) {
+                    s = (a * b) + (i & 3);
+                }
+                return s;
+            }
+            for (let k = 0; k < 20; k++) scale(10, 20);
+            const bigMul = scale(100000, 100000);
+            const negZeroMul = Object.is(scale(-1, 0), 3) && Object.is((function negZ(x, y) {
+                let r = 1;
+                for (let i = 0; i < 1500; i++) r = x * y;
+                return r;
+            })(-5, 0), -0);
+            [warm, overflowed, bigMul, negZeroMul].join(",");
+            """
+        )
+        // sum(0..<2000) = 1999 * 2000 / 2 = 1999000
+        // 2147483600 + sum(0..<200) = 2147483600 + 19900 = 2147503500
+        // 100000 * 100000 + (1499 & 3) = 10000000003
+        expectString(result, "1999000,2147503500,10000000003,true")
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 2)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 2)
+        #endif
+    }
+
+    // MARK: - 3. Unboxed Float64 Math (including -0.0 and NaN)
+
+    @Test("Tier-2 executes unboxed f64 arithmetic and preserves -0.0 and NaN comparison semantics")
+    func float64MathNegativeZeroAndNaN() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function computeF64(n, initX, initY) {
+                let x = initX;
+                let y = initY;
+                for (let i = 1; i < n; i++) {
+                    x = x * 1.0005 + y / (i + 0.5) - 0.125;
+                    y = (x * 0.25) + 1.5;
+                    if (y > 50.0) y = y - 50.0;
+                }
+                return x + y;
+            }
+            let r1 = 0;
+            for (let k = 0; k < 20; k++) r1 = computeF64(500, 0.5, 1.5);
+
+            function nanChecks(a, b) {
+                let count = 0;
+                for (let i = 0; i < 400; i++) {
+                    if (a < b) count += 1;
+                    if (a <= b) count += 2;
+                    if (a > b) count += 4;
+                    if (a >= b) count += 8;
+                    if (a === b) count += 16;
+                    if (a !== b) count += 32;
+                }
+                return count;
+            }
+            for (let k = 0; k < 20; k++) nanChecks(1.5, 2.5);
+            const nanRes = nanChecks(NaN, 1.5); // only !== is true -> 400 * 32 = 12800
+            const negZeroEq = nanChecks(-0.0, 0.0); // <=, >=, === -> (2 + 8 + 16) * 400 = 10400
+
+            function negZeroProd(a, b) {
+                let r = 0.0;
+                for (let i = 0; i < 400; i++) r = a * b;
+                return r;
+            }
+            for (let k = 0; k < 20; k++) negZeroProd(1.5, 2.5);
+            const isNegZero = Object.is(negZeroProd(-2.5, 0.0), -0.0);
+
+            [Math.round(r1 * 1000), nanRes, negZeroEq, isNegZero].join(",");
+            """
+        )
+
+        // Compute independent expected value in `.off` interpreter for r1.
+        let refCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
+        defer { refCtx.invalidate() }
+        let refVal = try refCtx.evaluate(
+            """
+            function computeF64(n, initX, initY) {
+                let x = initX;
+                let y = initY;
+                for (let i = 1; i < n; i++) {
+                    x = x * 1.0005 + y / (i + 0.5) - 0.125;
+                    y = (x * 0.25) + 1.5;
+                    if (y > 50.0) y = y - 50.0;
+                }
+                return Math.round((x + y) * 1000);
+            }
+            computeF64(500, 0.5, 1.5);
+            """
+        )
+        guard case .number(let expectedRounded) = refVal else {
+            Issue.record("expected numeric reference")
+            return
+        }
+        expectString(result, "\(Int(expectedRounded)),12800,10400,true")
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 3)
+        #endif
+    }
+
+    // MARK: - 4. Monomorphic Property ICs & Shape-Change Deopt
+
+    @Test("Tier-2 specializes monomorphic own property loads/stores and deopts on shape change")
+    func monomorphicPropertyICAndShapeDeopt() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function stepPoint(p, n) {
+                let total = 0;
+                for (let i = 0; i < n; i++) {
+                    p.x = p.x + 1;
+                    p.y = p.y + 2;
+                    total = total + p.x + p.y;
+                }
+                return total;
+            }
+            const ptA = { x: 0, y: 0 };
+            for (let k = 0; k < 20; k++) {
+                ptA.x = 0; ptA.y = 0;
+                stepPoint(ptA, 400);
+            }
+            ptA.x = 1; ptA.y = 2;
+            const monoSum = stepPoint(ptA, 10);
+
+            // Different property order -> different shapeID -> triggers guardShape deopt!
+            const ptB = { z: 99, y: 2, x: 1 };
+            const polySum = stepPoint(ptB, 10);
+            [monoSum, ptA.x, ptA.y, polySum, ptB.x, ptB.y, ptB.z].join(",");
+            """
+        )
+        // Starting x=1,y=2: i=0 -> x=2,y=4 (6); ...; i=9 -> x=11,y=22 (33); sum = 3*(2+3+...+11) = 3*65 = 195
+        expectString(result, "195,11,22,195,11,22,99")
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    // MARK: - 5. Dense Array & TypedArray + Bounds-Check Deopt
+
+    @Test("Tier-2 optimizes dense array and TypedArray loops with bounds-check deopt")
+    func denseArrayAndTypedArrayWithBoundsDeopt() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function sumDense(arr, limit) {
+                let s = 0;
+                for (let i = 0; i < limit; i++) {
+                    s = s + arr[i];
+                }
+                return s;
+            }
+            const dense = [];
+            for (let i = 0; i < 128; i++) dense.push(i + 1);
+            let denseWarm = 0;
+            for (let k = 0; k < 30; k++) denseWarm = sumDense(dense, 128);
+            // Out-of-bounds read returns undefined -> s + undefined = NaN after bounds-check deopt!
+            const denseOOB = Number.isNaN(sumDense(dense, 130));
+
+            function dotTyped(a, b, n) {
+                let acc = 0.0;
+                for (let i = 0; i < n; i++) {
+                    acc = acc + a[i] * b[i];
+                }
+                return acc;
+            }
+            const fa = new Float64Array(128);
+            const fb = new Float64Array(128);
+            for (let i = 0; i < 128; i++) { fa[i] = i * 0.5; fb[i] = 2.0; }
+            let dotWarm = 0;
+            for (let k = 0; k < 30; k++) dotWarm = dotTyped(fa, fb, 128);
+
+            // Int32Array write + read + out-of-bounds deopt
+            function fillAndSumI32(arr, n) {
+                for (let i = 0; i < n; i++) arr[i] = (i * 3) + 1;
+                let s = 0;
+                for (let i = 0; i < n; i++) s = s + arr[i];
+                return s;
+            }
+            const i32 = new Int32Array(128);
+            let i32Warm = 0;
+            for (let k = 0; k < 30; k++) i32Warm = fillAndSumI32(i32, 128);
+            // Trigger guardBounds deopt by passing n > arr.length
+            const i32OOB = Number.isNaN(fillAndSumI32(i32, 130));
+
+            // Float32Array & Uint8ClampedArray checks
+            function clampWrite(u8, n) {
+                for (let i = 0; i < n; i++) u8[i] = i * 5 - 10;
+                let s = 0;
+                for (let i = 0; i < n; i++) s += u8[i];
+                return s;
+            }
+            const u8c = new Uint8ClampedArray(64);
+            let clampRes = 0;
+            for (let k = 0; k < 50; k++) clampRes = clampWrite(u8c, 64);
+
+            [denseWarm, denseOOB, dotWarm, i32Warm, i32OOB, clampRes].join(",");
+            """
+        )
+
+        // denseWarm = 128 * 129 / 2 = 8256
+        // dotWarm = sum(i * 0.5 * 2.0 for i in 0..<128) = 127 * 128 / 2 = 8128
+        // i32Warm = sum(3*i + 1 for i in 0..<128) = 3 * 8128 + 128 = 24512
+        var expectedClamp = 0
+        for i in 0..<64 {
+            expectedClamp += min(max(i * 5 - 10, 0), 255)
+        }
+        expectString(result, "8256,true,8128,24512,true,\(expectedClamp)")
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 3)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 2)
+        #endif
+    }
+
+    // MARK: - 6. Multi-Level Speculative Inlining + Inner Callee Deopt
+
+    @Test(
+        "Tier-2 performs multi-level speculative inlining and reconstructs exact nested frames on inner deopt"
+    )
+    func multiLevelInliningAndInnerCalleeDeopt() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function leaf(x, y) {
+                return x + y;
+            }
+            function mid(a, b) {
+                const first = leaf(a, 10);
+                const second = leaf(b, 20);
+                return first + second;
+            }
+            function outer(p, q, n) {
+                let acc = 0;
+                for (let i = 0; i < n; i++) {
+                    acc = mid(p, q);
+                }
+                return acc;
+            }
+            // Warm up outer -> mid -> leaf with i32 values so outer inlines mid & leaf!
+            let warm = 0;
+            for (let k = 0; k < 25; k++) {
+                warm = outer(3, 4, 300);
+            }
+            // Now pass a string for `q`! `leaf(a, 10)` succeeds with 13, then inner `leaf("hi", 20)`
+            // fails guardInt32 inside the doubly-inlined callee! Deopt must materialize:
+            //   outer (loop i=0, p=3, q="hi", n=1) -> mid (first=13, b="hi") -> leaf (x="hi", y=20)
+            // returning "13hi20"!
+            const deoptResult = outer(3, "hi", 1);
+            [warm, deoptResult].join("|");
+            """
+        )
+        // warm = (3 + 10) + (4 + 20) = 37
+        // deoptResult: first = 13, second = "hi" + 20 = "hi20", first + second = "13hi20"
+        expectString(result, "37|13hi20")
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+            #expect(context.interpreter.jitTelemetry.tier2InlinedCalls >= 1)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    // MARK: - 7. Scalar-Replaced Destructuring Swap `[a, b] = [b, a]`
+
+    @Test(
+        "Tier-2 scalar-replaces [a, b] = [b, a] swaps and deopts if Array.prototype[Symbol.iterator] changes"
+    )
+    func destructuringSwapAndIteratorGuardDeopt() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function swapLoop(n) {
+                let a = 1;
+                let b = 2;
+                for (let i = 0; i < n; i++) {
+                    [a, b] = [b, a + 1];
+                }
+                return a * 10000 + b;
+            }
+            let warm = 0;
+            for (let k = 0; k < 25; k++) {
+                warm = swapLoop(400);
+            }
+
+            // Now tamper with Array.prototype[Symbol.iterator] -> guardArrayIteratorIntact MUST deopt!
+            const origIter = Array.prototype[Symbol.iterator];
+            let customCalls = 0;
+            Array.prototype[Symbol.iterator] = function () {
+                customCalls++;
+                return origIter.call(this);
+            };
+            const afterTamper = swapLoop(5);
+            Array.prototype[Symbol.iterator] = origIter;
+            [warm, afterTamper, customCalls].join(",");
+            """
+        )
+        // Trace swapLoop(n):
+        // start: a=1, b=2
+        // i=0: a=2, b=2
+        // i=1: a=2, b=3
+        // i=2: a=3, b=3
+        // i=3: a=3, b=4
+        // i=4: a=4, b=4 -> after 5 steps: a=4, b=4 -> 40004
+        // After 400 steps (even): a = 1 + 200 = 201, b = 2 + 200 = 202? Let's trace:
+        // After k=2m steps: a = 1+m, b = 2+m -> k=0:(1,2), k=2:(2,3), k=4:(3,4), k=400:(201,202) -> 2010202!
+        // k=5: from (3,4) -> (4,4) -> 40004!
+        expectString(result, "2010202,40004,5")
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    // MARK: - 8. Recursion, Switch & StepCheck Budget Cancellation
+
+    @Test("Tier-2 executes direct recursive calls and dense integer switches accurately")
+    func recursionAndSwitch() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function fib(n) {
+                return n < 2 ? n : fib(n - 1) + fib(n - 2);
+            }
+            const f17 = fib(17);
+
+            function switchLoop(n) {
+                let sum = 0;
+                for (let i = 0; i < n; i++) {
+                    switch (i & 7) {
+                    case 0: sum += 1; break;
+                    case 1: sum += 2; break;
+                    case 2: sum += 3;
+                    case 3: sum += 4; break;
+                    case 4: sum -= 1; break;
+                    default: sum += (i & 3);
+                    }
+                }
+                return sum;
+            }
+            let sw = 0;
+            for (let k = 0; k < 25; k++) sw = switchLoop(800);
+            [f17, sw].join(",");
+            """
+        )
+        // fib(17) = 1597
+        // switchLoop(8): 0->+1, 1->+2, 2->+3+4=7, 3->+4, 4->-1, 5->+1, 6->+2, 7->+3 => 19 per 8 iters; 100*19 = 1900
+        expectString(result, "1597,1900")
+    }
+
+    @Test("Tier-2 stepCheck enforces execution step budget and cancels hot loops cleanly")
+    func stepCheckBudgetCancellation() throws {
+        // First warm up and compile the loop under a generous budget, then run with a tiny budget.
+        let context = makeTier2Context(maximumSteps: 50_000_000)
+        defer { context.invalidate() }
+
+        _ = try context.evaluate(
+            """
+            function spin(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) s = (s + i) | 0;
+                return s;
+            }
+            for (let k = 0; k < 25; k++) spin(2000);
+            """
+        )
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+        #endif
+
+        // Lower stepsRemaining and verify stepCheck cancels a long Tier-2 loop with budgetExceeded.
+        let tinyContext = JSContext(limits: JSExecutionLimits(maximumSteps: 50_000, jitMode: .tier2))
+        defer { tinyContext.invalidate() }
+        var threwBudget = false
+        do {
+            _ = try tinyContext.evaluate(
+                """
+                function runForever() {
+                    let s = 0;
+                    for (let i = 0; i < 10000000; i++) s = (s + i) | 0;
+                    return s;
+                }
+                for (let k = 0; k < 5; k++) runForever();
+                """
+            )
+        } catch let error as JSError {
+            if case .budgetExceeded = error {
+                threwBudget = true
+            }
+        }
+        #expect(threwBudget, "expected JSError.budgetExceeded from Tier-2 stepCheck")
+    }
+}

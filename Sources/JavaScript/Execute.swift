@@ -68,8 +68,28 @@ extension JSInterpreter {
         #if arch(arm64) && os(macOS)
             let threshold = state.pointee.jitThreshold
             if threshold != .max {
+                let tier2Threshold = state.pointee.tier2Threshold
                 let isCompiled: Bool = entry.pointee.code._withUnsafeGuaranteedRef { code in
-                    if code.jitEntry != nil { return !code.jitIsSmallLeaf || threshold == 1 }
+                    if tier2Threshold != .max {
+                        if code.jitTier2Entry != nil { return true }
+                        if code.jitEntry != nil {
+                            if code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
+                                code.tier2Feedback?.tier2Disabled != true
+                            {
+                                let nextCount =
+                                    code.callCount < tier2Threshold ? code.callCount &+ 1 : code.callCount
+                                code.callCount = nextCount
+                                if nextCount >= tier2Threshold
+                                    || (code.jitFastTicks >= max(UInt32(1), tier2Threshold >> 7))
+                                {
+                                    return true
+                                }
+                            }
+                            return !code.jitIsSmallLeaf || threshold == 1
+                        }
+                    } else if code.jitEntry != nil {
+                        return !code.jitIsSmallLeaf || threshold == 1
+                    }
                     if !code.jitAttempted {
                         let count = code.callCount &+ 1
                         code.callCount = count
@@ -78,6 +98,13 @@ extension JSInterpreter {
                                 return !code.jitIsSmallLeaf || threshold == 1
                             }
                         }
+                    } else if tier2Threshold != .max,
+                        code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
+                        code.tier2Feedback?.tier2Disabled != true
+                    {
+                        let count = code.callCount < tier2Threshold ? code.callCount &+ 1 : code.callCount
+                        code.callCount = count
+                        if count >= tier2Threshold { return true }
                     }
                     return false
                 }
@@ -587,11 +614,114 @@ private func executeJITLoop(
         let runtimePtr = JSJITRuntime.sharedPointer
 
         while true {
+            let tier2Threshold = statePtr.pointee.tier2Threshold
+            if tier2Threshold != .max {
+                enum Tier2Action {
+                    case none
+                    case runTier2(UnsafeRawPointer)
+                    case profileAndMaybeCompile(compileAfter: Bool)
+                    case compileAndRun
+                }
+                let action: Tier2Action = currentFrame.pointee.code._withUnsafeGuaranteedRef { code in
+                    let atEntry = currentPC == UnsafePointer(code.words)
+                    if atEntry, let t2 = code.jitTier2Entry {
+                        return .runTier2(t2)
+                    }
+                    guard code.jitTier2Entry == nil,
+                        code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
+                        code.tier2Feedback?.tier2Disabled != true
+                    else {
+                        return .none
+                    }
+                    let tickThreshold = max(UInt32(1), tier2Threshold >> 7)
+                    let samples = code.tier2Feedback?.profileSamples ?? 0
+                    if atEntry {
+                        let nextCount = code.callCount < tier2Threshold ? code.callCount &+ 1 : code.callCount
+                        code.callCount = nextCount
+                        let hot = nextCount >= tier2Threshold || code.jitFastTicks >= tickThreshold
+                        if hot {
+                            return samples == 0 ? .profileAndMaybeCompile(compileAfter: true) : .compileAndRun
+                        }
+                        let profileCount = max(UInt32(1), tier2Threshold >> 3)
+                        if nextCount >= profileCount && samples == 0 {
+                            return .profileAndMaybeCompile(compileAfter: false)
+                        }
+                    } else if code.jitFastTicks >= tickThreshold && samples == 0 {
+                        return .profileAndMaybeCompile(compileAfter: true)
+                    }
+                    return .none
+                }
+
+                switch action {
+                case .none:
+                    break
+                case .runTier2(let t2Entry):
+                    let trampoline = unsafeBitCast(t2Entry, to: JSJITTrampoline.self)
+                    let keepGoing = trampoline(
+                        s,
+                        UnsafeMutableRawPointer(currentFrame),
+                        t2Entry,
+                        &outFrame,
+                        &outPC,
+                        runtimePtr
+                    )
+                    guard keepGoing, let rawNextFrame = outFrame, let nextPC = outPC else {
+                        return (nil, nil)
+                    }
+                    currentFrame = rawNextFrame.assumingMemoryBound(to: JSFrame.self)
+                    currentPC = nextPC
+                    clearCallerNativeResumes(from: currentFrame, stoppingAt: initialFrame.pointee.caller)
+                    continue
+
+                case .profileAndMaybeCompile(let compileAfter):
+                    let profiledCode = currentFrame.pointee.code.takeUnretainedValue()
+                    let (nextFrame, nextPC) = profileTier2Burst(s, currentFrame, currentPC, maxSteps: 4096)
+                    profiledCode.ensureTier2Feedback().profileSamples &+= 1
+                    if compileAfter {
+                        let interpreter = statePtr.pointee.interpreter.unsafelyUnwrapped
+                        _ = interpreter._withUnsafeGuaranteedRef { $0.compileForTier2JIT(profiledCode) }
+                    }
+                    guard let nextFrame, let nextPC else {
+                        return (nil, nil)
+                    }
+                    currentFrame = nextFrame
+                    currentPC = nextPC
+                    clearCallerNativeResumes(from: currentFrame, stoppingAt: initialFrame.pointee.caller)
+                    continue
+
+                case .compileAndRun:
+                    let interpreter = statePtr.pointee.interpreter.unsafelyUnwrapped
+                    let t2Entry = currentFrame.pointee.code._withUnsafeGuaranteedRef { code in
+                        interpreter._withUnsafeGuaranteedRef { $0.compileForTier2JIT(code) }
+                    }
+                    if let t2Entry {
+                        let trampoline = unsafeBitCast(t2Entry, to: JSJITTrampoline.self)
+                        let keepGoing = trampoline(
+                            s,
+                            UnsafeMutableRawPointer(currentFrame),
+                            t2Entry,
+                            &outFrame,
+                            &outPC,
+                            runtimePtr
+                        )
+                        guard keepGoing, let rawNextFrame = outFrame, let nextPC = outPC else {
+                            return (nil, nil)
+                        }
+                        currentFrame = rawNextFrame.assumingMemoryBound(to: JSFrame.self)
+                        currentPC = nextPC
+                        clearCallerNativeResumes(from: currentFrame, stoppingAt: initialFrame.pointee.caller)
+                        continue
+                    }
+                }
+            }
+
             let (entry, offsets, words, wordCount, shouldTryCompile):
                 (
                     UnsafeRawPointer?, UnsafeMutablePointer<UInt32>?, UnsafeMutablePointer<Int32>, Int, Bool
                 ) = currentFrame.pointee.code._withUnsafeGuaranteedRef { code in
-                    if let jitEntry = code.jitEntry, let jitOffsets = code.jitOffsets {
+                    if let jitEntry = code.jitEntry ?? code.tier2Feedback?.savedTier1Entry,
+                        let jitOffsets = code.jitOffsets
+                    {
                         return (jitEntry, jitOffsets, code.words, code.wordCount, false)
                     }
                     if !code.jitAttempted {
@@ -652,23 +782,74 @@ private func executeJITLoop(
             }
             currentFrame = rawNextFrame.assumingMemoryBound(to: JSFrame.self)
             currentPC = nextPC
-            // The trampoline just restored C's `d8..d15`, so any promoted-loop `callerNativeResume`
-            // on active ancestor frames must fall back to unpromoted `jitOffsets` on return.
-            // Clear `currentFrame` unconditionally (it may have been pushed by a slow path with nil),
-            // then walk ancestors stopping at the first already-nil entry (amortized O(1) per frame).
-            currentFrame.pointee.callerNativeResume = nil
-            let stopCaller = initialFrame.pointee.caller
-            var walk = currentFrame.pointee.caller
-            while let f = walk {
-                if f.pointee.callerNativeResume == nil { break }
-                f.pointee.callerNativeResume = nil
-                if f == stopCaller { break }
-                walk = f.pointee.caller
-            }
+            clearCallerNativeResumes(from: currentFrame, stoppingAt: initialFrame.pointee.caller)
         }
     #else
         return (initialFrame, initialPC)
     #endif
+}
+
+@inline(__always)
+private func clearCallerNativeResumes(
+    from currentFrame: JSFramePointer,
+    stoppingAt stopCaller: JSFramePointer?
+) {
+    // The trampoline just restored C's `d8..d15`, so any promoted-loop `callerNativeResume`
+    // on active ancestor frames must fall back to unpromoted `jitOffsets` on return.
+    // Clear `currentFrame` unconditionally (it may have been pushed by a slow path with nil),
+    // then walk ancestors stopping at the first already-nil entry (amortized O(1) per frame).
+    currentFrame.pointee.callerNativeResume = nil
+    var walk = currentFrame.pointee.caller
+    while let f = walk {
+        if f.pointee.callerNativeResume == nil { break }
+        f.pointee.callerNativeResume = nil
+        if f == stopCaller { break }
+        walk = f.pointee.caller
+    }
+}
+
+/// Runs a brief interpreter profiling burst (up to `maxSteps` bytecode instructions, or until
+/// `startFrame` returns to its caller) to populate `JSTier2Feedback` for the active function and
+/// its callees before Tier-2 compilation.
+@inline(never)
+private func profileTier2Burst(
+    _ s: S,
+    _ startFrame: JSFramePointer,
+    _ startPC: PC,
+    maxSteps: Int
+) -> (JSFramePointer?, PC?) {
+    let statePtr = state(s)
+    let interpreter = statePtr.pointee.interpreter.unsafelyUnwrapped
+    let stopCaller = startFrame.pointee.caller
+    var frame = startFrame
+    var pc = startPC
+    for _ in 0..<maxSteps {
+        jsJITRecordInstructionFeedback(frame: frame, pc: pc)
+        do {
+            let (nextFrame, nextPC) = try interpreter._withUnsafeGuaranteedRef {
+                try $0.perform(pc, frame)
+            }
+            guard let nextFrame else {
+                return (nil, nil)
+            }
+            frame = nextFrame
+            pc = nextPC
+            if let stopCaller, frame == stopCaller {
+                return (frame, pc)
+            }
+        } catch {
+            let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+            guard let target, let targetPC = target.pointee.instruction else {
+                return (nil, nil)
+            }
+            frame = target
+            pc = targetPC
+            if let stopCaller, frame == stopCaller {
+                return (frame, pc)
+            }
+        }
+    }
+    return (frame, pc)
 }
 
 /// Bridges from the interpreter's tail-call dispatch chain into `executeJITLoop` and resumes
@@ -698,27 +879,49 @@ private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
         let jitThreshold = state(s).pointee.jitThreshold
         if jitThreshold != .max,
             target == frame(f),
-            UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.loop.rawValue
+            UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.loop.rawValue,
+            shouldLoopEnterJIT(
+                target.pointee.code,
+                jitThreshold: jitThreshold,
+                tier2Threshold: state(s).pointee.tier2Threshold
+            )
         {
-            let shouldEnterJIT: Bool = target.pointee.code._withUnsafeGuaranteedRef { code in
-                if code.jitEntry != nil { return true }
-                if !code.jitAttempted {
-                    // Each periodic `.loop` poll represents ~64 step charges; bump by 128 so hot
-                    // loops OSR-compile after ~2 polls (~128 steps) while cold functions wait for
-                    // 256 entries, without adding any instructions to `runLoop`.
-                    let bumped = code.callCount > UInt32.max - 128 ? UInt32.max - 1 : code.callCount &+ 128
-                    code.callCount = bumped
-                    return bumped >= jitThreshold
-                }
-                return false
-            }
-            if shouldEnterJIT {
-                return runJITBridge(s, next, r, UnsafeMutableRawPointer(target), k, c, v, t)
-            }
+            return runJITBridge(s, next, r, UnsafeMutableRawPointer(target), k, c, v, t)
         }
     #endif
     resume(s, next, target)
 }
+
+#if arch(arm64) && os(macOS)
+    @inline(never)
+    private func shouldLoopEnterJIT(
+        _ codeRef: Unmanaged<JSBytecode>,
+        jitThreshold: UInt32,
+        tier2Threshold: UInt32
+    ) -> Bool {
+        codeRef._withUnsafeGuaranteedRef { code in
+            if code.jitEntry != nil { return true }
+            if !code.jitAttempted {
+                // Each periodic `.loop` poll represents ~64 step charges; bump by 128 so hot
+                // loops OSR-compile after ~2 polls (~128 steps) while cold functions wait for
+                // 256 entries, without adding any instructions to `runLoop`.
+                let bumped = code.callCount > UInt32.max - 128 ? UInt32.max - 1 : code.callCount &+ 128
+                code.callCount = bumped
+                return bumped >= jitThreshold
+            }
+            if tier2Threshold != .max,
+                code.jitTier2Entry == nil,
+                code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
+                code.tier2Feedback?.tier2Disabled != true
+            {
+                let ticks = code.jitFastTicks &+ 1
+                code.jitFastTicks = ticks
+                return ticks >= max(UInt32(1), tier2Threshold >> 7)
+            }
+            return false
+        }
+    }
+#endif
 
 /// The general case of the instructions that reach it most, for values that are strings or for objects
 /// that are no arrays. It keeps less across the call than `runSlowly` does. It is one function for all
@@ -3237,6 +3440,18 @@ private func enter(
     #if arch(arm64) && os(macOS)
         let jitThreshold = state.pointee.jitThreshold
         if jitThreshold != .max {
+            if code.jitTier2Entry != nil {
+                return runJITBridge(
+                    s,
+                    first,
+                    UnsafeMutableRawPointer(registers),
+                    UnsafeMutableRawPointer(entered),
+                    constants,
+                    readCaches,
+                    variables,
+                    t
+                )
+            }
             if code.jitEntry != nil {
                 if !code.jitIsSmallLeaf || jitThreshold == 1 || frame(f).pointee.code.jitEntry != nil {
                     return runJITBridge(
@@ -4066,6 +4281,9 @@ extension Unmanaged<JSBytecode> {
 
     @_transparent
     fileprivate var jitEntry: UnsafeRawPointer? { _withUnsafeGuaranteedRef { $0.jitEntry } }
+
+    @_transparent
+    fileprivate var jitTier2Entry: UnsafeRawPointer? { _withUnsafeGuaranteedRef { $0.jitTier2Entry } }
 
     @_transparent
     fileprivate var jitIsSmallLeaf: Bool { _withUnsafeGuaranteedRef { $0.jitIsSmallLeaf } }

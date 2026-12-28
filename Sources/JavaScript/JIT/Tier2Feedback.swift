@@ -150,13 +150,29 @@ final class JSTier2Feedback {
     let wordCount: Int
     private var typeMasks: [UInt8]
     private var elementKinds: [UInt8]
+    /// Per-word observed `JSTypedElementKind` (`0` = uninitialized, `1...12` = kind index + 1, `255` = polymorphic).
+    private var typedArrayKinds: [UInt8]
     private var calleeSites: [Int: JSTier2CalleeState] = [:]
+    private var forwardingCallSites: Set<Int> = []
+    /// Number of warmup profiling bursts executed for this function.
+    var profileSamples: UInt16 = 0
+    /// Set to `true` when Tier-2 compilation permanently declines this function (e.g. unsupported IR).
+    var tier2Disabled: Bool = false
+    /// Stashed Tier-1 `jitEntry` while `jitTier2Entry` is active (so Tier-1 callers hand off to Tier-2,
+    /// while mid-function resumes and post-deopt fallbacks still use the existing Tier-1 code).
+    var savedTier1Entry: UnsafeRawPointer? = nil
+    /// Keeps every `JSJITCodePool` owning Tier-2 (and stashed Tier-1) machine code alive for the
+    /// lifetime of this `JSBytecode` when a `JSProgramNode` is reused across multiple `JSContext`s.
+    var retainedCodePools: [JSJITCodePool] = []
+
+    private static let allTypedKinds: [JSTypedElementKind] = JSTypedElementKind.allCases
 
     init(for code: JSBytecode) {
         self.ownerCode = code
         self.wordCount = code.wordCount
         self.typeMasks = [UInt8](repeating: 0, count: code.wordCount)
         self.elementKinds = [UInt8](repeating: 0, count: code.wordCount)
+        self.typedArrayKinds = [UInt8](repeating: 0, count: code.wordCount)
     }
 
     // MARK: Callee feedback
@@ -255,12 +271,56 @@ final class JSTier2Feedback {
     @inline(__always)
     func recordElementKind(at word: Int, receiver: JSValue) {
         recordElementKind(at: word, kind: JSTier2ElementKind.classify(receiver))
+        if case .object(let object) = receiver, !object.isProxy, let ta = object.typedArray {
+            recordTypedArrayKind(at: word, kind: ta.elementKind)
+        }
     }
 
     /// Records the observed element kind of the receiver at `ptr` without retaining heap objects.
     @inline(__always)
     func recordElementKind(at word: Int, receiver ptr: UnsafePointer<JSValue>) {
-        recordElementKind(at: word, kind: JSTier2ElementKind.classify(ptr))
+        let kind = JSTier2ElementKind.classify(ptr)
+        recordElementKind(at: word, kind: kind)
+        if kind == .typedArray, ptr.words.pointee.tag == JSValueWords.objectTag {
+            let taKind: JSTypedElementKind? = ptr.knownObject._withUnsafeGuaranteedRef {
+                $0.typedArray?.elementKind
+            }
+            if let taKind {
+                recordTypedArrayKind(at: word, kind: taKind)
+            }
+        }
+    }
+
+    /// Records an observed `JSTypedElementKind` at element/length site `word`.
+    @inline(__always)
+    func recordTypedArrayKind(at word: Int, kind: JSTypedElementKind) {
+        guard word >= 0, word < wordCount else { return }
+        guard let idx = Self.allTypedKinds.firstIndex(of: kind) else { return }
+        let encoded = UInt8(idx + 1)
+        let current = typedArrayKinds[word]
+        if current == 0 {
+            typedArrayKinds[word] = encoded
+        } else if current != encoded {
+            typedArrayKinds[word] = 255
+        }
+    }
+
+    /// Returns the monomorphic `JSTypedElementKind` observed at `word`, or `nil`.
+    func observedTypedArrayKind(at word: Int) -> JSTypedElementKind? {
+        guard word >= 0, word < wordCount else { return nil }
+        let raw = typedArrayKinds[word]
+        guard raw >= 1 && Int(raw) <= Self.allTypedKinds.count else { return nil }
+        return Self.allTypedKinds[Int(raw) - 1]
+    }
+
+    /// Marks `word` as a forwarding `Function.prototype.call` invocation site.
+    func recordForwardingCall(at word: Int) {
+        guard word >= 0, word < wordCount else { return }
+        forwardingCallSites.insert(word)
+    }
+
+    func isForwardingCall(at word: Int) -> Bool {
+        forwardingCallSites.contains(word)
     }
 
     /// Returns the observed element kind at bytecode word `word`.
@@ -294,7 +354,46 @@ final class JSTier2Feedback {
     func reset() {
         for i in 0..<typeMasks.count { typeMasks[i] = 0 }
         for i in 0..<elementKinds.count { elementKinds[i] = 0 }
+        for i in 0..<typedArrayKinds.count { typedArrayKinds[i] = 0 }
         calleeSites.removeAll(keepingCapacity: true)
+        forwardingCallSites.removeAll(keepingCapacity: true)
+        profileSamples = 0
+        tier2Disabled = false
+    }
+}
+
+// MARK: - Tier2IRFeedback Conformance
+
+extension JSTier2Feedback: Tier2IRFeedback {
+    /// Adapts `JSTier2Feedback` observations into the SSA IR builder's `IRTypeMask`.
+    /// Marked `@_disfavoredOverload` so concrete `JSTier2Feedback.observedTypes(at:)` callers
+    /// continue resolving to `JSTier2TypeMask` without ambiguity.
+    @_disfavoredOverload
+    func observedTypes(at word: Int) -> IRTypeMask {
+        guard word >= 0, word < wordCount else { return [] }
+        let elemKind = observedElementKind(at: word)
+        if elemKind != .uninitialized {
+            switch elemKind {
+            case .denseArray: return .denseArray
+            case .typedArray: return .typedArray
+            case .string: return .string
+            case .generic: return .any
+            case .uninitialized: break
+            }
+        }
+        let raw = JSTier2TypeMask(rawValue: typeMasks[word])
+        var out: IRTypeMask = []
+        if raw.contains(.int32) { out.insert(.int32) }
+        if raw.contains(.float64) { out.insert(.float64) }
+        if raw.contains(.bool) { out.insert(.bool) }
+        if raw.contains(.string) { out.insert(.string) }
+        if raw.contains(.object) { out.insert(.object) }
+        if raw.contains(.other) { out.formUnion([.nullish, .other]) }
+        return out
+    }
+
+    func calleeFeedback(for code: JSBytecode) -> (any Tier2IRFeedback)? {
+        code.tier2Feedback
     }
 }
 
@@ -403,6 +502,39 @@ func jsJITRecordInstructionFeedback(
         case .call, .callMethod, .construct:
             let window = pc.register(2, registers)
             code.ensureTier2Feedback().recordCallTarget(at: word, function: UnsafePointer(window))
+
+        case .callNamed:
+            let window = pc.register(2, registers)
+            let receiver = window + 1
+            let fb = code.ensureTier2Feedback()
+            if receiver.words.pointee.tag == JSValueWords.stringTag {
+                fb.recordType(at: word, mask: .string)
+            } else if receiver.isObject {
+                let cache = pc.readCache(5, UnsafeMutableRawPointer(code.readCaches.start))
+                if let source = JSReadCache.findData(cache, of: receiver.knownObject), source.isObject {
+                    let propName = code.names[pc[4]].pointee.text.text
+                    if propName == "call",
+                        source.knownObject._withUnsafeGuaranteedRef({ $0.asFunction?.forwarding == .call })
+                    {
+                        fb.recordCallTarget(at: word, function: UnsafePointer(receiver))
+                        fb.recordForwardingCall(at: word)
+                    } else {
+                        fb.recordCallTarget(at: word, function: UnsafePointer(source))
+                    }
+                }
+            }
+
+        case .getNamed:
+            let receiver = pc.register(2, registers)
+            if receiver.isObject {
+                let cache = pc.readCache(4, UnsafeMutableRawPointer(code.readCaches.start))
+                if let hit = JSReadCache.findEntry(cache, of: receiver.knownObject), hit.kind == .getter {
+                    let getter = hit.holder._withUnsafeGuaranteedRef { $0.cachedStorage(at: hit.slot) }
+                    if getter.isObject {
+                        code.ensureTier2Feedback().recordCallTarget(at: word, function: UnsafePointer(getter))
+                    }
+                }
+            }
 
         default:
             break

@@ -380,6 +380,14 @@ enum Tier2Optimizer {
             for (reg, val) in snap.liveRegisters {
                 remappedLive[reg] = valueMap[val.id] ?? val
             }
+            if snap.callerSnapshotID == nil {
+                if let fnVal = site.calleeValue, remappedLive[JSBytecode.functionRegister] == nil {
+                    remappedLive[JSBytecode.functionRegister] = fnVal
+                }
+                if remappedLive[JSBytecode.thisRegister] == nil {
+                    remappedLive[JSBytecode.thisRegister] = boundReceiver
+                }
+            }
             let parentID: Int? =
                 if let oldParent = snap.callerSnapshotID {
                     snapMap[oldParent]!

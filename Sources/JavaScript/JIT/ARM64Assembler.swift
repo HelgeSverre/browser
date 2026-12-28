@@ -768,6 +768,14 @@
             )
         }
 
+        /// `smull dst, lhs, rhs` (`Xd = SignExtend(Wn) * SignExtend(Wm)`, encoded as `smaddl Xd, Wn, Wm, Xzr`).
+        mutating func smull(_ dst: ARM64Reg, _ lhs: ARM64Reg, _ rhs: ARM64Reg) {
+            requireNotSP(dst, "smull destination")
+            requireNotSP(lhs, "smull lhs")
+            requireNotSP(rhs, "smull rhs")
+            emitWord(0x9B20_7C00 | (rhs.encoding << 16) | (lhs.encoding << 5) | dst.encoding)
+        }
+
         /// `udiv dst, lhs, rhs` (unsigned integer division, truncating toward zero).
         mutating func udiv(
             _ dst: ARM64Reg,
@@ -1358,6 +1366,27 @@
             emitWord(0x1E65_C000 | (src.encoding << 5) | dst.encoding)
         }
 
+        /// `frintm dst, src` (double round to integral toward -infinity / floor).
+        mutating func frintm(_ dst: ARM64FPReg, _ src: ARM64FPReg) {
+            emitWord(0x1E65_4000 | (src.encoding << 5) | dst.encoding)
+        }
+
+        /// `fcvt Sd, Dn` (convert IEEE-754 double to single precision).
+        mutating func fcvtDoubleToSingle(_ dst: ARM64FPReg, _ src: ARM64FPReg) {
+            emitWord(0x1E62_4000 | (src.encoding << 5) | dst.encoding)
+        }
+
+        /// `fcvt Dd, Sn` (convert IEEE-754 single to double precision).
+        mutating func fcvtSingleToDouble(_ dst: ARM64FPReg, _ src: ARM64FPReg) {
+            emitWord(0x1E22_C000 | (src.encoding << 5) | dst.encoding)
+        }
+
+        /// `fjcvtzs Wd, Dn` (ARMv8.3 JavaScript double to Int32 conversion; sets Z=1 iff exact Int32 and not -0.0).
+        mutating func fjcvtzs(_ dst: ARM64Reg, _ src: ARM64FPReg) {
+            requireNotSP(dst, "fjcvtzs destination")
+            emitWord(0x1E7E_0000 | (src.encoding << 5) | dst.encoding)
+        }
+
         /// `fcmp lhs, rhs` (double).
         mutating func fcmp(_ lhs: ARM64FPReg, _ rhs: ARM64FPReg) {
             emitWord(0x1E60_2000 | (rhs.encoding << 16) | (lhs.encoding << 5))
@@ -1664,6 +1693,40 @@
             emitWord(
                 0xFC60_0800 | (index.encoding << 16) | (extend.rawValue << 13) | sBit | (base.encoding << 5)
                     | dst.encoding
+            )
+        }
+
+        /// `ldr Sd, [base, index{, extend #shift}]` (32-bit single-precision register offset).
+        mutating func ldrSingle(
+            _ dst: ARM64FPReg,
+            base: ARM64Reg,
+            index: ARM64Reg,
+            extend: ARM64IndexExtend = .lsl,
+            scaled: Bool = false
+        ) {
+            requireNotZR(base, "FP32 load base register")
+            requireNotSP(index, "FP32 load index register")
+            let sBit: UInt32 = scaled ? (1 << 12) : 0
+            emitWord(
+                0xBC60_0800 | (index.encoding << 16) | (extend.rawValue << 13) | sBit | (base.encoding << 5)
+                    | dst.encoding
+            )
+        }
+
+        /// `str Ss, [base, index{, extend #shift}]` (32-bit single-precision register offset).
+        mutating func strSingle(
+            _ src: ARM64FPReg,
+            base: ARM64Reg,
+            index: ARM64Reg,
+            extend: ARM64IndexExtend = .lsl,
+            scaled: Bool = false
+        ) {
+            requireNotZR(base, "FP32 store base register")
+            requireNotSP(index, "FP32 store index register")
+            let sBit: UInt32 = scaled ? (1 << 12) : 0
+            emitWord(
+                0xBC20_0800 | (index.encoding << 16) | (extend.rawValue << 13) | sBit | (base.encoding << 5)
+                    | src.encoding
             )
         }
 
