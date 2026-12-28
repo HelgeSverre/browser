@@ -25,6 +25,9 @@ final class VideoElement {
     var errorCode: Int?
     var errorMessage = ""
     var totalVideoFrames: UInt64 = 0
+    /// `totalVideoFrames` includes native drops; frame callbacks report this
+    /// separate count because their `presentedFrames` excludes dropped frames.
+    var presentedVideoFrames: UInt64 = 0
     var droppedVideoFrames: UInt64 = 0
     var corruptedVideoFrames: UInt64 = 0
     var pendingSeek: Double?
@@ -49,6 +52,15 @@ final class VideoElement {
         if muted { state.insert(.muted) }
         if volumeLocked { state.insert(.volumeLocked) }
         node.mediaPlaybackState = state
+    }
+
+    func recordPresentedFrame(droppedVideoFrames: UInt64? = nil) {
+        presentedVideoFrames &+= 1
+        if let droppedVideoFrames {
+            self.droppedVideoFrames = max(self.droppedVideoFrames, droppedVideoFrames)
+        }
+        let (total, overflow) = presentedVideoFrames.addingReportingOverflow(self.droppedVideoFrames)
+        totalVideoFrames = overflow ? .max : total
     }
 
     struct SourceKey: Equatable {
