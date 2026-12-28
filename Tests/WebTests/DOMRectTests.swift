@@ -275,6 +275,53 @@ struct DOMRectTests {
         #expect(trace.count == 2)
     }
 
+    @Test func classListPaintOnlyChangesReuseGeometryAndLayoutChangesRebuild() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #card { width: 120px; height: 40px; }
+                  #card.tone { color: rgb(10, 20, 30); background-color: rgb(240, 240, 240); }
+                  #card.wide { width: 180px; }
+                  #card.linked + #sibling { width: 90px; }
+                  #sibling { width: 30px; height: 20px; }
+                </style>
+                <div id=card>sample text</div>
+                <div id=sibling></div>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 300, height: 200)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        #expect(try context.evaluate("document.querySelector('#card').offsetWidth").description == "120")
+        #expect(trace.count == 1)
+
+        #expect(
+            try context.evaluate(
+                "const card = document.querySelector('#card'); card.classList.add('tone'); card.getBoundingClientRect().width"
+            ).description == "120"
+        )
+        #expect(trace.count == 1)
+
+        #expect(
+            try context.evaluate("card.classList.add('wide'); card.getBoundingClientRect().width").description
+                == "180"
+        )
+        #expect(trace.count == 2)
+
+        #expect(
+            try context.evaluate(
+                "const sibling = document.querySelector('#sibling'); card.classList.add('linked'); sibling.getBoundingClientRect().width"
+            ).description == "90"
+        )
+        #expect(trace.count == 3)
+    }
+
     @Test func outOfFlowInsetWritesRepositionInPlaceWhenOverflowInvariant() async throws {
         let session = BrowserSession()
         let trace = ForcedLayoutTrace()

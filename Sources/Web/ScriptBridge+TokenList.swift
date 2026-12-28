@@ -39,7 +39,10 @@ private final class TokenList {
             {
                 bridge?.authorSheets(for: node).invalidate()
             }
-            bridge?.invalidateLayout(rendering: node)
+            bridge?.invalidateLayout(
+                rendering: node,
+                reason: attribute == "class" ? "style-attribute" : "dom"
+            )
         }
     }
 
@@ -95,7 +98,10 @@ extension ScriptBridge {
                 if node.affectsStyleSheets(attribute: attribute), isInRenderedDocument(node) {
                     authorSheets(for: node).invalidate()
                 }
-                invalidateLayout(rendering: node)
+                invalidateLayout(
+                    rendering: node,
+                    reason: attribute == "class" ? "style-attribute" : "dom"
+                )
             }
         )
     }
