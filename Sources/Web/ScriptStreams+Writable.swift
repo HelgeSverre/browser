@@ -100,11 +100,24 @@ extension ScriptStream {
     }
 
     func abort(_ reason: JSValue) throws -> JSValue {
-        if let abortRequest { return abortRequest.promise.value }
-        let promise = try context.makePromise()
         if writeClosed {
+            let promise = try context.makePromise()
             try context.resolve(promise, with: .undefined)
-        } else if writeError != nil {
+            return promise.value
+        }
+
+        // Streams requires the signal to fire before the state checks below:
+        // abort listeners can synchronously close, error, or reenter the stream.
+        try abortWritableController(reason: reason)
+        if writeClosed {
+            let promise = try context.makePromise()
+            try context.resolve(promise, with: .undefined)
+            return promise.value
+        }
+        if let abortRequest { return abortRequest.promise.value }
+
+        let promise = try context.makePromise()
+        if writeError != nil {
             abortRequest = (promise, nil)
         } else {
             abortRequest = (promise, reason)

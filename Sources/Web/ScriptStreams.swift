@@ -13,6 +13,43 @@ extension JSContext {
     }
 }
 
+/// Owns the unforgeable controller created for one writable stream. A bare
+/// JSContext does not install AbortController, so it exposes `undefined` there
+/// while preserving the ordinary stream algorithms used by unit tests.
+final class WritableAbortController: JSReferenceHolder {
+    private let intrinsics: ScriptStreams.WritableAbortControllerIntrinsics?
+    private let controller: JSObject?
+    let signal: JSValue
+
+    init(
+        intrinsics: ScriptStreams.WritableAbortControllerIntrinsics?,
+        in context: JSContext
+    ) throws {
+        self.intrinsics = intrinsics
+        guard let intrinsics else {
+            controller = nil
+            signal = .undefined
+            return
+        }
+        let value = try context.construct(intrinsics.constructor)
+        guard case .object(let controller) = value else {
+            throw JSError.host("AbortController did not construct an object")
+        }
+        self.controller = controller
+        signal = try context.invokeCallback(intrinsics.signalGetter, this: value, arguments: [])
+    }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        if let controller { graph.visit(.object(controller)) }
+        graph.visit(signal)
+    }
+
+    func abort(reason: JSValue, in context: JSContext) throws {
+        guard let intrinsics, let controller else { return }
+        _ = try context.invokeCallback(intrinsics.abort, this: .object(controller), arguments: [reason])
+    }
+}
+
 /// The controller owns the native state. Endpoints and locks keep it alive via
 /// private slots so references from callbacks back to wrappers are traceable.
 final class ScriptStream: JSReferenceHolder {
@@ -86,6 +123,7 @@ final class ScriptStream: JSReferenceHolder {
     var writeStarted = false
     var finishPromise: JSHostPromise?
     var finishOperation: Finish?
+    private let writableAbortController: WritableAbortController?
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         reads.claimStorage()
@@ -101,6 +139,7 @@ final class ScriptStream: JSReferenceHolder {
         graph.visit(abortRequest?.promise)
         graph.visit(abortRequest?.reason)
         graph.visit(finishPromise)
+        graph.visit(record: writableAbortController)
         switch finishOperation {
         case .cancel(let reason), .abort(let reason): graph.visit(reason)
         case .close, nil: break
@@ -115,11 +154,16 @@ final class ScriptStream: JSReferenceHolder {
         arguments: [JSValue],
         context: JSContext,
         byteStream: Bool = false,
-        defaultReadMark: Double? = nil
+        defaultReadMark: Double? = nil,
+        abortController: ScriptStreams.WritableAbortControllerIntrinsics? = nil
     ) throws {
         self.kind = kind
         realm = context
         owner = controller
+        writableAbortController =
+            kind == .writable
+            ? try WritableAbortController(intrinsics: abortController, in: context)
+            : nil
         let strategy = arguments.dropFirst().first ?? .undefined
         writable = try StreamStrategy(
             kind == .readable ? .undefined : strategy,
@@ -177,6 +221,12 @@ final class ScriptStream: JSReferenceHolder {
         }
         self.readable = readable
         controller.hostState = self
+    }
+
+    var writableAbortSignal: JSValue { writableAbortController?.signal ?? .undefined }
+
+    func abortWritableController(reason: JSValue) throws {
+        try writableAbortController?.abort(reason: reason, in: context)
     }
 
     func start() throws {
