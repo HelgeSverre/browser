@@ -392,6 +392,46 @@ struct DOMRectTests {
         #expect(trace.count == 2)
     }
 
+    @Test func inlineFixedLeafTransformRefreshesRectButRepaintsHitRegions() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #under, #panel { position: fixed; left: 20px; top: 30px; width: 80px; height: 40px; }
+                </style>
+                <div id=under></div><div id=panel></div>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 400, height: 300)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        #expect(
+            try context.evaluate(
+                "const panel = document.querySelector('#panel'); [panel.getBoundingClientRect().left, document.elementFromPoint(30, 40)?.id].join(',')"
+            ).description == "20,panel"
+        )
+        #expect(trace.count == 1)
+
+        #expect(
+            try context.evaluate(
+                "panel.style.transform = 'translateX(120px)'; [panel.getBoundingClientRect().left, document.elementFromPoint(30, 40)?.id, document.elementFromPoint(150, 40)?.id].join(',')"
+            ).description == "140,under,panel"
+        )
+        #expect(trace.count == 1)
+
+        #expect(
+            try context.evaluate(
+                "panel.style.transform = 'none'; [panel.getBoundingClientRect().left, document.elementFromPoint(30, 40)?.id, document.elementFromPoint(150, 40)?.id ?? ''].join(',')"
+            ).description == "20,panel,"
+        )
+        #expect(trace.count == 1)
+    }
+
     @Test func inlineTransformRespectsStyleAttributeSelectors() async throws {
         let session = BrowserSession()
         let trace = ForcedLayoutTrace()

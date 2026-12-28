@@ -47,6 +47,9 @@ public final class LayoutEngine {
     private var textIndexScroll = 0.0
     private var hasUnpaintedStyleUpdates = false
     private var needsRebuildForPaint = false
+    /// Set only while servicing an isolated fixed-leaf transform write.
+    /// ClientGeometry consumes it immediately to refresh an existing rect cache.
+    private var geometryUpdatedViewportFixedBox: Box?
     package var requiresPaintRebuild: Bool { needsRebuildForPaint }
     private var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
     private let interactionCandidates: [Node]
@@ -69,6 +72,22 @@ public final class LayoutEngine {
             sticky: engine.sticky,
             at: engine.timeline?.currentInstant ?? .now
         )
+    }
+
+    package func refreshUpdatedViewportFixedClientBox(
+        in cached: inout [ObjectIdentifier: ClientBox]
+    ) -> Bool {
+        guard let box = geometryUpdatedViewportFixedBox else { return false }
+        let id = ObjectIdentifier(box.node)
+        guard var client = cached[id],
+            client.refreshViewportFixedLeafRect(
+                from: box,
+                scale: engine.scale,
+                transforms: engine.positionedOrder != nil
+            )
+        else { return false }
+        cached[id] = client
+        return true
     }
 
     package func resizeBoxes(for targets: Set<ObjectIdentifier>) -> [ObjectIdentifier: ResizeBox] {
@@ -689,7 +708,9 @@ public final class LayoutEngine {
     package func updateForGeometry(inlineStyleTarget: Node? = nil) -> GeometryStyleUpdate {
         engine.clearMatches()
         userActionMatcher = nil
+        geometryUpdatedViewportFixedBox = nil
         let result = engine.updateGeometryStyles(root, inlineStyleTarget: inlineStyleTarget)
+        geometryUpdatedViewportFixedBox = result.updatedViewportFixedBox
         switch result.update {
         case .unchanged:
             return .unchanged

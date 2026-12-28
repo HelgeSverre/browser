@@ -537,7 +537,14 @@ final class ClientGeometry {
                 return candidate
             case .repositionedOutOfFlow:
                 if wasPresented { layout = candidate } else { measurement = candidate }
-                boxes = nil
+                if var savedBoxes, candidate.refreshUpdatedViewportFixedClientBox(in: &savedBoxes) {
+                    boxes = savedBoxes
+                } else {
+                    boxes = nil
+                }
+                // A transform can move a target across clips and stacking
+                // contexts. Repaint before hit-testing rather than reusing
+                // regions at their old coordinates.
                 cachedHitRegions = nil
                 if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
                 return candidate

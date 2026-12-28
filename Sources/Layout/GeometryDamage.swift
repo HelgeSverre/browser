@@ -30,6 +30,10 @@ extension Engine {
         let requiresPaintRebuild: Bool
         let invalidatesScrollGeometry: Bool
         let effectsChanged: Bool
+        /// The isolated fixed leaf whose transform was refreshed in place.
+        /// Keeping this lets CSSOM geometry refresh its one cached client box
+        /// without treating cached paint hit regions as valid.
+        var updatedViewportFixedBox: Box?
     }
 
     private struct GeometryRollbackEntry {
@@ -531,7 +535,8 @@ extension Engine {
                 update: .rebuild,
                 requiresPaintRebuild: false,
                 invalidatesScrollGeometry: false,
-                effectsChanged: false
+                effectsChanged: false,
+                updatedViewportFixedBox: nil
             )
         }
 
@@ -544,7 +549,8 @@ extension Engine {
                     update: .rebuild,
                     requiresPaintRebuild: false,
                     invalidatesScrollGeometry: false,
-                    effectsChanged: false
+                    effectsChanged: false,
+                    updatedViewportFixedBox: nil
                 )
             case .paint:
                 effectsChanged = true
@@ -561,7 +567,8 @@ extension Engine {
                 update: .repositionedOutOfFlow,
                 requiresPaintRebuild: requiresPaintRebuild,
                 invalidatesScrollGeometry: repositioned || invalidatesScrollGeometry,
-                effectsChanged: effectsChanged
+                effectsChanged: effectsChanged,
+                updatedViewportFixedBox: updatedInlineTransform ? inlineChange?.box : nil
             )
         }
         if paintChanged || effectsChanged {
@@ -573,14 +580,16 @@ extension Engine {
                 update: .paintOnly,
                 requiresPaintRebuild: requiresPaintRebuild,
                 invalidatesScrollGeometry: invalidatesScrollGeometry,
-                effectsChanged: effectsChanged
+                effectsChanged: effectsChanged,
+                updatedViewportFixedBox: nil
             )
         }
         return GeometryStyleResult(
             update: .unchanged,
             requiresPaintRebuild: false,
             invalidatesScrollGeometry: false,
-            effectsChanged: false
+            effectsChanged: false,
+            updatedViewportFixedBox: nil
         )
     }
 
