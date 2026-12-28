@@ -53,8 +53,9 @@ extension Engine {
     /// Re-cascades an existing box tree for geometry reads after isolated
     /// style/attribute mutations. Returns `.unchanged` or `.paintOnly` when no
     /// layout geometry changed, `.repositionedOutOfFlow` when only provably
-    /// overflow- and size-invariant out-of-flow boxes moved, or `.rebuild`
-    /// (restoring the previous tree cleanly) otherwise.
+    /// overflow- and size-invariant out-of-flow boxes moved or a fixed box
+    /// needs fresh transformed client rects, or `.rebuild` (restoring the
+    /// previous tree cleanly) otherwise.
     func updateGeometryStyles(_ root: Box) -> GeometryStyleResult {
         discardOtherContainerContents()
 
@@ -62,6 +63,7 @@ extension Engine {
         var changedBoxes: [(box: Box, parent: Box?)] = []
         var paintChanged = false
         var repositioned = false
+        var transformedFixedBox = false
         var requiresPaintRebuild = false
         var invalidatesScrollGeometry = false
         var effectsChanged = false
@@ -151,6 +153,15 @@ extension Engine {
                 needsPaintRebuild = true
                 return true
             }
+            // Transform properties on a viewport-fixed subtree change paint
+            // and CSSOM client rects, but not document layout or its scroll
+            // range. Fixed descendants could acquire a new containing block,
+            // so keep this path to subtrees without any out-of-flow descendants.
+            if ["transform", "translate", "rotate", "scale"].contains(property) {
+                guard box.isViewportFixed, !hasOutOfFlowDescendant(box) else { return false }
+                transformedFixedBox = true
+                return true
+            }
             return false
         }
 
@@ -159,6 +170,15 @@ extension Engine {
             while let current = stack.popLast() {
                 if current.isViewportFixed || current.isTopLayer { return true }
                 if let name = current.style["anchor-name"], !name.isEmpty, name != "none" { return true }
+                stack.append(contentsOf: current.children)
+            }
+            return false
+        }
+
+        func hasOutOfFlowDescendant(_ box: Box) -> Bool {
+            var stack = box.children
+            while let current = stack.popLast() {
+                if current.outOfFlow { return true }
                 stack.append(contentsOf: current.children)
             }
             return false
@@ -474,14 +494,14 @@ extension Engine {
             }
         }
 
-        if repositioned {
+        if repositioned || transformedFixedBox {
             scrollGeometry = nil
             timeline?.updateReferenceBoxes(root)
             if hasStackingLevels { positionedOrder = PositionedOrder(root: root) }
             return GeometryStyleResult(
                 update: .repositionedOutOfFlow,
                 requiresPaintRebuild: requiresPaintRebuild,
-                invalidatesScrollGeometry: true,
+                invalidatesScrollGeometry: repositioned || invalidatesScrollGeometry,
                 effectsChanged: effectsChanged
             )
         }
