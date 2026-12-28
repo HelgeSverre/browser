@@ -1000,11 +1000,11 @@ package final class DocumentTimeline {
 
     /// Avoid a box-tree walk on ordinary scrolling. The small set of animated
     /// targets is the only state inspected before sampling scroll timelines.
-    package var hasScrollDrivenAnimations: Bool {
-        states.values.contains { state in
-            state.cssAnimations.contains(\.isScrollDriven)
-                || state.webAnimations.contains(\.isScrollDriven)
-        }
+    var hasScrollDrivenAnimations: Bool {
+        states.values.contains(where: { state in
+            state.cssAnimations.contains(where: \.isScrollDriven)
+                || state.webAnimations.contains(where: \.isScrollDriven)
+        })
     }
 
     var currentInstant: ContinuousClock.Instant { now() }

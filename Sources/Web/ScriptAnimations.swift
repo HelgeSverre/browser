@@ -673,7 +673,18 @@ final class ScriptAnimation: ScriptEventTarget {
         guard let current = currentTimeMs, usesProgressTimeline else { return currentTimeMs }
         let range = progressTimelineRange()
         let progress = range.span > 0 ? current / range.span : (current > 0 ? 1 : 0)
-        return progress * effectiveTiming.endTime
+        return progress * resolvedProgressTiming().endTime
+    }
+
+    func resolvedProgressTiming() -> ScriptEffectTiming {
+        var timing = effectiveTiming
+        if usesProgressTimeline, timing.durationIsAuto {
+            // A progress timeline has a finite 100% active interval even when
+            // the effect's specified duration is `auto`.
+            timing.duration = 100
+            timing.durationIsAuto = false
+        }
+        return timing
     }
 
     private func progressTimelineRange() -> (start: Double, span: Double) {
@@ -1491,12 +1502,14 @@ final class ScriptAnimations {
             interface.method("getComputedTiming", length: 0) { [weak box] receiver, _ in
                 guard let owner = box?.animations else { throw JSError.host("Animation realm closed") }
                 let effect = try Self.requireEffect(receiver)
-                if let animation = effect.animation {
+                let animation = effect.animation
+                if let animation {
                     try animation.updateFinishedState(didSeek: false, dispatchEvents: false)
                 }
                 let localTime = effect.animation?.effectCurrentTimeMs
                 let rate = effect.animation?.playbackRate ?? 1.0
-                return try effect.effectiveTiming().computedTimingObject(
+                let timing = animation?.resolvedProgressTiming() ?? effect.effectiveTiming()
+                return try timing.computedTimingObject(
                     in: owner.context,
                     localTime: localTime,
                     playbackRate: rate

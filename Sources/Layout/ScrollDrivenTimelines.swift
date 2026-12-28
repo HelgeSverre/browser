@@ -136,7 +136,7 @@ extension DocumentTimeline {
             if let targetNode, targetNode.isElement {
                 let key = Target(targetNode, pseudo: box.pseudoElement)
                 if let state = states[key], state.node === targetNode {
-                    for anim in state.cssAnimations where anim.isScrollDriven {
+                    for anim in (state.cssAnimations + state.webAnimations) where anim.isScrollDriven {
                         let nextProgress: Double?
                         let nextViewMapping: ViewTimelineKeyframeMapping?
                         switch anim.rule.timeline {

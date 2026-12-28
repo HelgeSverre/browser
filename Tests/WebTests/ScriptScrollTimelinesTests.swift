@@ -111,19 +111,28 @@ import Testing
             source.scrollTop = 150;
             const animation = target.animate(
               [{ opacity: 0 }, { opacity: 1 }],
-              { duration: 100, timeline: new ScrollTimeline({ source }), rangeStart: "10%", rangeEnd: "70%", fill: "both" }
+              { timeline: new ScrollTimeline({ source }), rangeStart: "10%", rangeEnd: "70%", fill: "both" }
             );
-            const computed = animation.effect.getComputedTiming().progress;
+            const near = (actual, expected) => Math.abs(Number(actual) - expected) < 0.00001;
+            const firstTime = String(animation.currentTime);
+            const first = animation.effect.getComputedTiming().progress;
+            const firstOpacity = getComputedStyle(target).opacity;
+            source.scrollTop = 210;
+            const second = animation.effect.getComputedTiming().progress;
+            const secondOpacity = getComputedStyle(target).opacity;
             document.title = [
-              String(animation.currentTime),
-              computed.toFixed(6),
-              getComputedStyle(target).opacity,
-            ].join(":");
+              firstTime === "40%",
+              String(animation.currentTime) === "60%",
+              near(first, 2 / 3),
+              near(firstOpacity, 2 / 3),
+              near(second, 1),
+              near(secondOpacity, 1),
+            ].every(Boolean) ? "ok" : "failed";
             """,
             in: page.console,
             session: session
         )
         #expect(page.diagnostics.isEmpty)
-        #expect(page.title == "40%:0.666667:0.666667")
+        #expect(page.title == "ok")
     }
 }
