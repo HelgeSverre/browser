@@ -229,6 +229,30 @@ struct AudioBiquad: AudioEffect {
                 sampleRate: block.sampleRate
             )
         }
+        if shape == .lowpass, !frequency.isConstant, detune.isConstant, quality.isConstant {
+            let detune = Double(detune[0])
+            let detuneScale = detune == 0 ? 1 : exp2(detune / 1200)
+            let resonanceScale = 1 / (2 * pow(10, Double(quality[0]) / 20))
+            let nyquist = block.sampleRate / 2
+            func lowpassTransfer(_ value: Float) -> AudioBiquadTransfer {
+                let cutoff = min(max(Double(value) * detuneScale, 0), nyquist)
+                return Shape.lowpassCoefficients(
+                    cutoff: cutoff,
+                    sampleRate: block.sampleRate,
+                    resonanceScale: resonanceScale
+                )
+            }
+            var previousFrequency = frequency[0]
+            var previousTransfer = lowpassTransfer(previousFrequency)
+            return filters.process(input) { frame in
+                guard frame != 0 else { return previousTransfer }
+                let currentFrequency = frequency[frame]
+                guard currentFrequency != previousFrequency else { return previousTransfer }
+                previousFrequency = currentFrequency
+                previousTransfer = lowpassTransfer(currentFrequency)
+                return previousTransfer
+            }
+        }
         let first = transfer(0)
         guard !frequency.isConstant || !detune.isConstant || !quality.isConstant || !gain.isConstant else {
             return filters.process(input) { _ in first }
@@ -314,11 +338,10 @@ extension AudioBiquad.Shape {
         let sine = sin(angle)
         switch self {
         case .lowpass:
-            // A lowpass or highpass takes its quality in decibels.
-            let resonance = sine / (2 * pow(10, quality / 20))
-            return AudioBiquadTransfer(
-                feedforward: ((1 - cosine) / 2, 1 - cosine, (1 - cosine) / 2),
-                feedback: (1 + resonance, -2 * cosine, 1 - resonance)
+            return Self.lowpassCoefficients(
+                cutoff: cutoff,
+                sampleRate: sampleRate,
+                resonanceScale: 1 / (2 * pow(10, quality / 20))
             )
         case .highpass:
             let resonance = sine / (2 * pow(10, quality / 20))
@@ -382,6 +405,23 @@ extension AudioBiquad.Shape {
                 )
             )
         }
+    }
+
+    /// A lowpass takes its quality in decibels.
+    fileprivate static func lowpassCoefficients(
+        cutoff: Double,
+        sampleRate: Double,
+        resonanceScale: Double
+    ) -> AudioBiquadTransfer {
+        if cutoff == 0 { return AudioBiquadTransfer(constant: 0) }
+        if cutoff == sampleRate / 2 { return AudioBiquadTransfer(constant: 1) }
+        let angle = 2 * Double.pi * cutoff / sampleRate
+        let cosine = cos(angle)
+        let resonance = sin(angle) * resonanceScale
+        return AudioBiquadTransfer(
+            feedforward: ((1 - cosine) / 2, 1 - cosine, (1 - cosine) / 2),
+            feedback: (1 + resonance, -2 * cosine, 1 - resonance)
+        )
     }
 }
 
