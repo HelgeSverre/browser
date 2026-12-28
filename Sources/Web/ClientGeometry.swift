@@ -148,7 +148,13 @@ final class ClientGeometry {
         didSet { if boxes == nil { svgText = nil } }
     }
     private var svgText: (element: Node, layout: SVGTextLayout)?
-    private var cachedHitRegions: [HitRegion]?
+    private var cachedHitRegions: [HitRegion]? {
+        didSet { cachedHitNodes = nil }
+    }
+    /// A hit region stores an object identity so the layout result stays independent
+    /// from the DOM. Resolve those identities once per painted region cache rather
+    /// than walking the flat tree for every CSSOM hit test.
+    private var cachedHitNodes: [ObjectIdentifier: Node]?
     /// A direct inline style mutation since the retained layout. Kept weakly
     /// so a removed element cannot be retained by geometry caching.
     private weak var inlineStyleTarget: Node?
@@ -809,15 +815,28 @@ final class ClientGeometry {
             let regions = hitRegions()
         else { return [] }
 
-        var nodesByID: [ObjectIdentifier: Node] = [:]
-        for node in document.flatTreeDescendants where node.isElement {
-            nodesByID[ObjectIdentifier(node)] = node
+        let nodesByID: [ObjectIdentifier: Node]
+        if let cachedHitNodes {
+            nodesByID = cachedHitNodes
+        } else {
+            var wanted = Set(regions.map(\.nodeID))
+            var resolved: [ObjectIdentifier: Node] = [:]
+            for node in document.flatTreeDescendants where node.isElement {
+                let id = ObjectIdentifier(node)
+                guard wanted.remove(id) != nil else { continue }
+                resolved[id] = node
+                if wanted.isEmpty { break }
+            }
+            cachedHitNodes = resolved
+            nodesByID = resolved
         }
 
         var result: [Node] = []
         var seen = Set<ObjectIdentifier>()
         for region in regions.reversed() where region.contains(point) {
-            guard let node = nodesByID[region.nodeID] else { continue }
+            guard let node = nodesByID[region.nodeID], node.isConnected,
+                node.root(composed: true) === document
+            else { continue }
             if node.namespace == .svg, node.tag == "svg",
                 let svgTransform = box(for: node, reader: "elementFromPoint")?.svgTransform,
                 let layout = currentLayout(reader: "elementFromPoint")
