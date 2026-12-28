@@ -187,7 +187,9 @@ extension Engine {
         /// Find the box targeted by a direct inline style write. This scan only
         /// compares node identity and avoids recascading unrelated siblings.
         func box(forInlineStyleTarget target: Node) -> (box: Box, parent: Box?)? {
-            guard !sheet.attributeSelectorNames.contains("style") else { return nil }
+            guard !sheet.attributeSelectorNames.contains("style"), !generatedAttributes.contains("style"),
+                timeline?.animatedTargets.isEmpty != false, timeline?.needsBoxSync != true
+            else { return nil }
             var pending: [(box: Box, parent: Box?)] = [(root, nil)]
             while let current = pending.popLast() {
                 let box = current.box
@@ -489,10 +491,8 @@ extension Engine {
                 || box.node.namespace != .html || box.isTable || box.displayKind.isTablePart
                 || box.select != nil || box.node.tag == "details" || box.node.isHTMLDialog
                 || box.backdrop != nil || box.hasViewportTypography || hasViewportTypography(updated)
-                || generatedAttributes.contains("style")
-                || timeline != nil
-                || !box.children.isEmpty
-                || !box.isViewportFixed || hasOutOfFlowDescendant(box)
+                || !box.children.isEmpty || !box.styleChildren.isEmpty
+                || !box.isViewportFixed
             {
                 updatedInlineTransform = false
             } else {
@@ -509,7 +509,7 @@ extension Engine {
         // A direct target probe may populate selector caches without visiting
         // its contextual ancestors. Reset before falling back to the normal
         // top-down pass.
-        if !updatedInlineTransform { clearMatches() }
+        if inlineChange != nil, !updatedInlineTransform { clearMatches() }
 
         guard
             updatedInlineTransform
