@@ -40,6 +40,44 @@ enum JSWeakKeys {
         /// `malloc`/`madvise` kernel churn for short-lived `WeakMap`/`WeakSet` instances.
         var freeMapBuffers: [(capacity: Int, pointer: UnsafeMutableRawPointer)] = []
         var freeSetBuffers: [(capacity: Int, pointer: UnsafeMutableRawPointer)] = []
+        /// Reusable scratch buffers for `JSWeakKeys.end(_:)` to avoid `malloc`/`free` per batch death.
+        var dyingKeys: UnsafeMutablePointer<UInt>?
+        var dyingHashes: UnsafeMutablePointer<UInt32>?
+        var dyingCapacity = 0
+        /// Reusable scratch buffer for surviving entries during bulk `takeValues` compaction.
+        var compactKeys: UnsafeMutablePointer<UInt>?
+        var compactValues: UnsafeMutablePointer<JSValue>?
+        var compactCapacity = 0
+    }
+
+    /// Ensures the scratch buffers for `dying` keys and hashes can hold at least `needed` items.
+    /// Caller holds `lock`.
+    private static func ensureDyingScratch(_ needed: Int) {
+        guard needed > table.pointee.dyingCapacity else { return }
+        var capacity = max(64, table.pointee.dyingCapacity)
+        while capacity < needed { capacity *= 2 }
+        table.pointee.dyingKeys?.deallocate()
+        table.pointee.dyingHashes?.deallocate()
+        table.pointee.dyingKeys = .allocate(capacity: capacity)
+        table.pointee.dyingHashes = .allocate(capacity: capacity)
+        table.pointee.dyingCapacity = capacity
+    }
+
+    /// Ensures the scratch buffers for bulk `takeValues` compaction can hold at least `needed` items.
+    /// Caller holds `lock`.
+    fileprivate static func ensureCompactScratch(_ needed: Int) -> (
+        UnsafeMutablePointer<UInt>, UnsafeMutablePointer<JSValue>
+    ) {
+        if needed > table.pointee.compactCapacity {
+            var capacity = max(64, table.pointee.compactCapacity)
+            while capacity < needed { capacity *= 2 }
+            table.pointee.compactKeys?.deallocate()
+            table.pointee.compactValues?.deallocate()
+            table.pointee.compactKeys = .allocate(capacity: capacity)
+            table.pointee.compactValues = .allocate(capacity: capacity)
+            table.pointee.compactCapacity = capacity
+        }
+        return (table.pointee.compactKeys.unsafelyUnwrapped, table.pointee.compactValues.unsafelyUnwrapped)
     }
 
     private static let maxCachedBufferCapacity = 1024
@@ -264,48 +302,45 @@ enum JSWeakKeys {
     static func end(_ keys: UnsafeBufferPointer<Unmanaged<JSObject>>) {
         guard !keys.isEmpty else { return }
         var values: [JSValue] = []
-        withUnsafeTemporaryAllocation(of: UInt.self, capacity: keys.count) { dying in
-            var dyingCount = 0
-            os_unfair_lock_lock(lock)
-            for index in 0..<keys.count {
-                let ref = keys[index]
-                guard ref.isOnlyReference else { continue }
-                ref._withUnsafeGuaranteedRef { $0.isWeakKey = false }
-                dying[dyingCount] = UInt(bitPattern: ref.toOpaque())
-                dyingCount += 1
-            }
-            if dyingCount > 0, table.pointee.ownerCount > 0 {
-                if !table.pointee.hasLines {
-                    withUnsafeTemporaryAllocation(of: UInt32.self, capacity: dyingCount) { hashes in
-                        for keyIndex in 0..<dyingCount {
-                            hashes[keyIndex] = hash(dying[keyIndex])
+        os_unfair_lock_lock(lock)
+        ensureDyingScratch(keys.count)
+        let dyingBase = table.pointee.dyingKeys.unsafelyUnwrapped
+        var dyingCount = 0
+        for index in 0..<keys.count {
+            let ref = keys[index]
+            guard ref.isOnlyReference else { continue }
+            ref._withUnsafeGuaranteedRef { $0.isWeakKey = false }
+            dyingBase[dyingCount] = UInt(bitPattern: ref.toOpaque())
+            dyingCount += 1
+        }
+        if dyingCount > 0, table.pointee.ownerCount > 0 {
+            if !table.pointee.hasLines {
+                let hashBase = table.pointee.dyingHashes.unsafelyUnwrapped
+                for keyIndex in 0..<dyingCount {
+                    hashBase[keyIndex] = hash(dyingBase[keyIndex])
+                }
+                table.pointee.owners.withUnsafeBufferPointer { owners in
+                    for ownerIndex in 0..<owners.count {
+                        guard let collection = owners[ownerIndex].pointee.collection else { continue }
+                        collection._withUnsafeGuaranteedRef { collection in
+                            guard collection.count > 0 else { return }
+                            collection.takeValues(
+                                of: dyingBase,
+                                hashes: hashBase,
+                                count: dyingCount,
+                                into: &values
+                            )
                         }
-                        let dyingBase = dying.baseAddress.unsafelyUnwrapped
-                        let hashBase = hashes.baseAddress.unsafelyUnwrapped
-                        table.pointee.owners.withUnsafeBufferPointer { owners in
-                            for ownerIndex in 0..<owners.count {
-                                guard let collection = owners[ownerIndex].pointee.collection else { continue }
-                                collection._withUnsafeGuaranteedRef { collection in
-                                    guard collection.count > 0 else { return }
-                                    collection.takeValues(
-                                        of: dyingBase,
-                                        hashes: hashBase,
-                                        count: dyingCount,
-                                        into: &values
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    for keyIndex in 0..<dyingCount where table.pointee.count > 0 {
-                        removeLines(of: dying[keyIndex], into: &values)
                     }
                 }
+            } else {
+                for keyIndex in 0..<dyingCount where table.pointee.count > 0 {
+                    removeLines(of: dyingBase[keyIndex], into: &values)
+                }
             }
-            os_unfair_lock_unlock(lock)
         }
-        JSThreadHeap.release(values, ofWeakCollection: true)
+        os_unfair_lock_unlock(lock)
+        if !values.isEmpty { JSThreadHeap.release(values, ofWeakCollection: true) }
     }
 
     /// Forgets a collection that is gone or empty and recycles its buffer under the same lock.
@@ -638,7 +673,60 @@ final class JSWeakCollection {
         let mask = capacity &- 1
         let isSet = self.isSet
         var live = self.count
+        if dyingCount >= 8, dyingCount &* 4 >= live {
+            // Tombstone (1 is never a valid aligned object/symbol address) so we avoid per-key
+            // backshift cascades and can clear the whole table in one memset when all entries die.
+            let tombstone: UInt = 1
+            var removedCount = 0
+            for keyIndex in 0..<dyingCount {
+                if removedCount == live { break }
+                let key = dying[keyIndex]
+                var place = Int(hashes[keyIndex]) & mask
+                while true {
+                    let stored = keys[place]
+                    if stored == 0 { break }
+                    if stored == key {
+                        keys[place] = tombstone
+                        if !isSet {
+                            let slot = values + place
+                            if !slot.isPlain { removed.append(slot.move()) }
+                        }
+                        removedCount &+= 1
+                        break
+                    }
+                    place = (place &+ 1) & mask
+                }
+            }
+            guard removedCount > 0 else { return }
+            let remaining = live &- removedCount
+            if remaining == 0 {
+                memset(keys, 0, capacity * MemoryLayout<UInt>.stride)
+                self.count = 0
+                return
+            }
+            let (savedKeys, savedValues) = JSWeakKeys.ensureCompactScratch(remaining)
+            var saved = 0
+            for slot in 0..<capacity {
+                let stored = keys[slot]
+                if stored > tombstone {
+                    savedKeys[saved] = stored
+                    if !isSet { (savedValues + saved).moveInitialize(from: values + slot, count: 1) }
+                    saved &+= 1
+                }
+            }
+            memset(keys, 0, capacity * MemoryLayout<UInt>.stride)
+            for index in 0..<saved {
+                let key = savedKeys[index]
+                var place = Int(JSWeakKeys.hash(key)) & mask
+                while keys[place] != 0 { place = (place &+ 1) & mask }
+                keys[place] = key
+                if !isSet { (values + place).moveInitialize(from: savedValues + index, count: 1) }
+            }
+            self.count = remaining
+            return
+        }
         for keyIndex in 0..<dyingCount {
+            if live == 0 { break }
             let key = dying[keyIndex]
             var place = Int(hashes[keyIndex]) & mask
             while true {

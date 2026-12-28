@@ -366,7 +366,7 @@ final class JSInterpreter {
     // MARK: Allocation
 
     func makeObject(prototype: JSObject?, kind: JSObject.Kind = .ordinary) -> JSObject {
-        if kind == .ordinary, let prototype,
+        if kind == .ordinary,
             let pooled = realm.takeOrdinaryObject(
                 prototype: prototype,
                 shape: realm.shapes.root(.ordinary)

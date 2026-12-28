@@ -1054,7 +1054,7 @@ extension JSInterpreter {
         let items = arguments.at(0)
         if JSInterpreter.isNullish(items) { throw JSError.type("\(operation) requires an iterable") }
         let callback = try requireCallable(arguments.at(1), operation)
-        let groups = JSCollection(isSet: false)
+        let groups = realm.takeCollection(isSet: false)
         var index = 0.0
         try withCallback(callback, this: .undefined, maxArguments: 2) { invoke in
             if let array = pristineArray(items, reading: .max), array.elements.isComplete {
@@ -1071,12 +1071,12 @@ extension JSInterpreter {
                             if used > 1 { (args + 1).store(.number(Double(offset))) }
                         }
                     )
-                    if case .object(let values)? = groups.value(for: group) {
-                        values.appendElement(value)
-                    } else {
-                        let bucket = makeArray()
-                        bucket.appendElement(value)
-                        groups.set(group, .object(bucket))
+                    var keyValue = group
+                    var itemValue = value
+                    withUnsafePointer(to: &keyValue) { keyPtr in
+                        withUnsafePointer(to: &itemValue) { valuePtr in
+                            groups.appendToGroup(keyPtr, valuePtr) { makePooledArray() }
+                        }
                     }
                     offset += 1
                 }
@@ -1089,12 +1089,12 @@ extension JSInterpreter {
                         if used > 1 { (args + 1).store(.number(index)) }
                     }
                 )
-                if case .object(let values)? = groups.value(for: group) {
-                    values.appendElement(value)
-                } else {
-                    let bucket = makeArray()
-                    bucket.appendElement(value)
-                    groups.set(group, .object(bucket))
+                var keyValue = group
+                var itemValue = value
+                withUnsafePointer(to: &keyValue) { keyPtr in
+                    withUnsafePointer(to: &itemValue) { valuePtr in
+                        groups.appendToGroup(keyPtr, valuePtr) { makePooledArray() }
+                    }
                 }
                 index += 1
             }
@@ -1154,16 +1154,18 @@ extension JSInterpreter {
                         bucket.appendElement(value)
                     }
                 } else if case .string(let name) = key,
-                    result.canAppendData(name, packed),
-                    JSObject.arrayIndex(name) == nil
+                    packed != nil
+                        ? (result.extensible && !result.shape.isDictionary)
+                        : result.canAppendData(name, nil),
+                    (packed.map { !$0.startsWithDigit } ?? false) || JSObject.arrayIndex(name) == nil
                 {
-                    let bucket = makeArray()
+                    let bucket = makePooledArray()
                     bucket.appendElement(value)
                     result.appendData(name, .object(bucket), origin: .data)
                 } else if case .data(.object(let bucket))? = result.ownProperty(key)?.slot {
                     bucket.appendElement(value)
                 } else {
-                    let bucket = makeArray()
+                    let bucket = makePooledArray()
                     bucket.appendElement(value)
                     result.defineOwn(key, JSProperty(slot: .data(.object(bucket))), origin: .data)
                 }

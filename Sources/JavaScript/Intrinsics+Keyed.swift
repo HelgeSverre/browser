@@ -50,10 +50,13 @@ final class JSCollectionIntrinsics {
     }
 
     /// The entries of a `Set` that uses the original members, which are then what those members say.
+    @inline(__always)
     fileprivate func entries(of set: JSObject) -> JSCollection? {
-        guard case .collection(let collection) = set.builtinSlots, collection.isSet, let kind = self.set,
-            set.prototype === kind.prototype, set.shape.isEmptyRoot, kind.membersGuard?.holds() == true,
-            kind.nextGuard.holds()
+        guard let ref = set.collectionRef else { return nil }
+        let collection = ref._withUnsafeGuaranteedRef { $0 }
+        guard collection.isSet, let kind = self.set,
+            set.prototype === kind.prototype, set.shape.isEmptyRoot,
+            kind.membersGuard != nil && kind.membersGuard!.holds() && kind.nextGuard.holds()
         else { return nil }
         return collection
     }
@@ -77,10 +80,11 @@ private enum JSKeyedDirect {
         let receiver = receiver(arguments)
         guard count > 0, receiver.isObject else { return false }
         return receiver.knownObject._withUnsafeGuaranteedRef { object in
-            guard case .collection(let collection) = object.builtinSlots, collection.isSet == isSet else {
-                return false
+            guard let ref = object.collectionRef else { return false }
+            return ref._withUnsafeGuaranteedRef { collection in
+                guard collection.isSet == isSet else { return false }
+                return body(collection, arguments.assumingMemoryBound(to: JSValue.self))
             }
-            return body(collection, arguments.assumingMemoryBound(to: JSValue.self))
         }
     }
 
@@ -125,7 +129,11 @@ private enum JSKeyedDirect {
     static let mapGet: JSDirectBody = { arguments, count, result, _ in
         withCollection(arguments, count, isSet: false) { collection, key in
             let result = result.assumingMemoryBound(to: JSValue.self)
-            if let value = collection.value(for: key) {
+            let found =
+                key.isObject
+                ? collection.value(forObject: key)
+                : collection.value(for: key)
+            if let value = found {
                 result.initializeCopy(of: value)
             } else {
                 result.setUndefined()
@@ -136,7 +144,11 @@ private enum JSKeyedDirect {
     static let mapSet: JSDirectBody = { arguments, count, result, _ in
         guard count > 1 else { return false }
         return withCollection(arguments, count, isSet: false) { collection, key in
-            collection.set(key, key + 1)
+            if key.isObject {
+                collection.setObjectKey(key, key + 1)
+            } else {
+                collection.set(key, key + 1)
+            }
             result.assumingMemoryBound(to: JSValue.self).initializeCopy(of: receiver(arguments))
             return true
         }
@@ -154,11 +166,12 @@ private enum JSKeyedDirect {
         let receiver = receiver(arguments)
         guard receiver.isObject else { return false }
         return receiver.knownObject._withUnsafeGuaranteedRef { object in
-            guard case .collection(let collection) = object.builtinSlots, collection.isSet == isSet else {
-                return false
+            guard let ref = object.collectionRef else { return false }
+            return ref._withUnsafeGuaranteedRef { collection in
+                guard collection.isSet == isSet else { return false }
+                result.assumingMemoryBound(to: JSValue.self).setNumber(Double(collection.count))
+                return true
             }
-            result.assumingMemoryBound(to: JSValue.self).setNumber(Double(collection.count))
-            return true
         }
     }
 
@@ -191,10 +204,10 @@ private enum JSKeyedDirect {
         _ count: Int,
         _ result: UnsafeMutableRawPointer,
         _ interpreter: UnsafeRawPointer,
-        _ operation: (JSCollection, JSCollection) -> JSCollection
+        _ operation: (JSInterpreter, JSCollection, JSCollection) -> JSCollection
     ) -> Bool {
         withSets(arguments, count, interpreter) { interpreter, set, other in
-            JSDirect.store(interpreter.makeSet(operation(set, other)), in: result)
+            JSDirect.store(interpreter.makeSet(operation(interpreter, set, other)), in: result)
         }
     }
 
@@ -213,16 +226,24 @@ private enum JSKeyedDirect {
     }
 
     static let union: JSDirectBody = { arguments, count, result, interpreter in
-        combine(arguments, count, result, interpreter) { $0.union($1) }
+        combine(arguments, count, result, interpreter) { interpreter, set, other in
+            set.union(other, into: interpreter.realm.takeCollection(isSet: true))
+        }
     }
     static let intersection: JSDirectBody = { arguments, count, result, interpreter in
-        combine(arguments, count, result, interpreter) { $0.intersection($1) }
+        combine(arguments, count, result, interpreter) { interpreter, set, other in
+            set.intersection(other, into: interpreter.realm.takeCollection(isSet: true))
+        }
     }
     static let difference: JSDirectBody = { arguments, count, result, interpreter in
-        combine(arguments, count, result, interpreter) { $0.difference($1) }
+        combine(arguments, count, result, interpreter) { interpreter, set, other in
+            set.difference(other, into: interpreter.realm.takeCollection(isSet: true))
+        }
     }
     static let symmetricDifference: JSDirectBody = { arguments, count, result, interpreter in
-        combine(arguments, count, result, interpreter) { $0.symmetricDifference($1) }
+        combine(arguments, count, result, interpreter) { _, set, other in
+            set.symmetricDifference(other)
+        }
     }
     static let isSubsetOf: JSDirectBody = { arguments, count, result, interpreter in
         compare(arguments, count, result, interpreter) { $0.isSubset(of: $1) }
@@ -254,14 +275,27 @@ private enum JSKeyedDirect {
         return Unmanaged<JSInterpreter>.fromOpaque(interpreter)._withUnsafeGuaranteedRef { interpreter in
             let intrinsics = interpreter.collectionIntrinsics
             guard let kind = isSet ? intrinsics.set : intrinsics.map else { return false }
-            let collection = JSCollection(isSet: isSet)
+            let collection: JSCollection
             if count > 0, source.isObject {
                 guard kind.adderGuard.holds(),
-                    let array = interpreter.pristineArray(source.pointee, reading: .max),
-                    fill(collection, from: array, interpreter)
+                    let array = interpreter.pristineArray(source.pointee, reading: .max)
                 else { return false }
+                let elements = array.elements.buffer
+                guard array.elements.isComplete else { return false }
+                collection = interpreter.realm.takeCollection(
+                    isSet: isSet,
+                    initialCapacity: elements.count
+                )
+                if !elements.isEmpty, !fill(collection, from: array, interpreter) {
+                    let heap = JSThreadHeap.unretained.takeUnretainedValue()
+                    interpreter.realm.recycleCollectionUnmanaged(.passRetained(collection), in: heap)
+                    heap.drainIfNeeded()
+                    return false
+                }
             } else if count > 0, !JSInterpreter.isNullish(source.pointee) {
                 return false
+            } else {
+                collection = interpreter.realm.takeCollection(isSet: isSet)
             }
             let object = interpreter.makeObject(prototype: kind.prototype)
             object.collection = collection
@@ -278,12 +312,12 @@ private enum JSKeyedDirect {
         guard array.elements.isComplete, JSArrayDirect.takeSteps(interpreter, for: elements.count * 8),
             let first = elements.baseAddress
         else { return array.elements.isComplete && elements.isEmpty }
+        if collection.isSet {
+            collection.addSetElements(from: first, count: elements.count)
+            return true
+        }
         collection.reserveCapacity(elements.count)
         for index in 0..<elements.count {
-            guard !collection.isSet else {
-                collection.add(first + index)
-                continue
-            }
             guard (first + index).isObject else { return false }
             let isEntry = (first + index).knownObject._withUnsafeGuaranteedRef { entry in
                 guard entry.hasDenseElements(upTo: 2) else { return false }
@@ -309,9 +343,11 @@ private enum JSKeyedDirect {
         let receiver = receiver(arguments)
         guard count > 0, receiver.isObject else { return false }
         return receiver.knownObject._withUnsafeGuaranteedRef { object in
-            guard case .weakCollection(let collection) = object.builtinSlots, collection.isSet == isSet
-            else { return false }
-            return body(collection, arguments.assumingMemoryBound(to: JSValue.self))
+            guard let ref = object.weakCollectionRef else { return false }
+            return ref._withUnsafeGuaranteedRef { collection in
+                guard collection.isSet == isSet else { return false }
+                return body(collection, arguments.assumingMemoryBound(to: JSValue.self))
+            }
         }
     }
 
@@ -804,7 +840,7 @@ extension JSInterpreter {
             }
         }
         setMethod("union", JSKeyedDirect.union) { interpreter, set, other in
-            interpreter.makeSet(set.union(other))
+            interpreter.makeSet(set.union(other, into: interpreter.realm.takeCollection(isSet: true)))
         } _: { interpreter, set, other in
             let keys = try interpreter.getIterator(.object(other.setObject), method: other.keys)
             let result = set.copy()
@@ -812,7 +848,7 @@ extension JSInterpreter {
             return interpreter.makeSet(result)
         }
         setMethod("intersection", JSKeyedDirect.intersection) { interpreter, set, other in
-            interpreter.makeSet(set.intersection(other))
+            interpreter.makeSet(set.intersection(other, into: interpreter.realm.takeCollection(isSet: true)))
         } _: { interpreter, set, other in
             let result = JSCollection(isSet: true)
             if Double(set.count) <= other.size {
@@ -829,7 +865,7 @@ extension JSInterpreter {
             return interpreter.makeSet(result)
         }
         setMethod("difference", JSKeyedDirect.difference) { interpreter, set, other in
-            interpreter.makeSet(set.difference(other))
+            interpreter.makeSet(set.difference(other, into: interpreter.realm.takeCollection(isSet: true)))
         } _: { interpreter, set, other in
             let result = set.copy()
             if Double(set.count) <= other.size {

@@ -61,10 +61,13 @@ final class JSRealm {
     /// and `releaseReferences` so no pooled object outlives a top-level call or keeps the realm alive.
     private static let maximumPoolSize = 4096
     private static let maximumFunctionPoolSize = 16_384
+    private static let maximumCollectionPoolSize = 512
     private var ordinaryPool = RawObjectPool<JSObject>(maxCount: maximumPoolSize)
     private var arrayPool = RawObjectPool<JSObject>(maxCount: maximumPoolSize)
     private var functionPool = RawObjectPool<JSFunction>(maxCount: maximumFunctionPoolSize)
     private var classElementsPool = RawObjectPool<JSClassElements>(maxCount: maximumPoolSize)
+    private var setCollectionPool = RawObjectPool<JSCollection>(maxCount: maximumCollectionPoolSize)
+    private var mapCollectionPool = RawObjectPool<JSCollection>(maxCount: maximumCollectionPoolSize)
     /// Whether `collectCycles` is currently staging unreachable poolable objects for reuse once
     /// `graph.releaseHolders()` drops the graph's references.
     private(set) var isRecyclingOnCollect = false
@@ -84,7 +87,19 @@ final class JSRealm {
     private static let recentClassPairBatch = 100
     private var recentClassPairs: ContiguousArray<ClassPair> = []
     private var sweepClassPairBuffer: ContiguousArray<ClassPair> = []
+    private var sweepScopeBuffer: ContiguousArray<Unmanaged<JSScope>> = []
     private var sweepingClassPairs = false
+    private var sweepingClosureCycles = false
+
+    @inline(never)
+    static func rawObjectRetainCount(_ ref: Unmanaged<JSFunction>) -> CFIndex {
+        ref._withUnsafeGuaranteedRef { CFGetRetainCount($0) }
+    }
+
+    @inline(never)
+    static func rawScopeRetainCount(_ ref: Unmanaged<JSScope>) -> CFIndex {
+        ref._withUnsafeGuaranteedRef { CFGetRetainCount($0) }
+    }
 
     @inline(never)
     private static func rawRetainCount(_ ref: Unmanaged<JSObject>) -> CFIndex {
@@ -92,9 +107,19 @@ final class JSRealm {
     }
 
     /// Calibrated `rawRetainCount` for a `JSObject` with exactly one strong reference.
-    private static let singleRetainCount: CFIndex = {
-        let probe = JSObject()
-        return withExtendedLifetime(probe) { rawRetainCount(.passUnretained(probe)) }
+    static let singleObjectRetainCount: CFIndex = {
+        let probe = Unmanaged.passRetained(JSObject())
+        defer { probe.release() }
+        return rawRetainCount(probe)
+    }()
+
+    private static var singleRetainCount: CFIndex { singleObjectRetainCount }
+
+    /// Calibrated `rawScopeRetainCount` for a `JSScope` with exactly one strong reference.
+    static let singleScopeRetainCount: CFIndex = {
+        let probe = Unmanaged.passRetained(JSScope(parent: nil))
+        defer { probe.release() }
+        return rawScopeRetainCount(probe)
     }()
 
     /// Cached 1-step shapes for class `prototype` (with `"constructor"`) and `constructor` (with
@@ -475,12 +500,12 @@ final class JSRealm {
         switch kind {
         case .ordinary:
             guard !ordinaryPool.isFull else { return object.release() }
-            object._withUnsafeGuaranteedRef { $0.resetObjectFieldsForPool(heap) }
+            object._withUnsafeGuaranteedRef { $0.resetObjectFieldsForPool(heap, recycleInto: self) }
             guard allowsObjectPooling, !ordinaryPool.isFull else { return object.release() }
             ordinaryPool.pushUnmanaged(object)
         case .array:
             guard !arrayPool.isFull else { return object.release() }
-            object._withUnsafeGuaranteedRef { $0.resetObjectFieldsForPool(heap) }
+            object._withUnsafeGuaranteedRef { $0.resetObjectFieldsForPool(heap, recycleInto: self) }
             guard allowsObjectPooling, !arrayPool.isFull else { return object.release() }
             arrayPool.pushUnmanaged(object)
         case .function:
@@ -496,7 +521,7 @@ final class JSRealm {
 
     @inline(__always)
     func takeOrdinaryObject(
-        prototype: JSObject,
+        prototype: JSObject?,
         shape: JSShape,
         slots: UnsafeMutablePointer<JSValue>? = nil,
         slotClass: UInt8 = 0
@@ -504,6 +529,31 @@ final class JSRealm {
         guard let object = ordinaryPool.pop() else { return nil }
         object.reinitFromPool(prototype: prototype, shape: shape, slots: slots, slotClass: slotClass)
         return object
+    }
+
+    @inline(__always)
+    func takeCollection(isSet: Bool, initialCapacity: Int = 0) -> JSCollection {
+        if let collection = isSet ? setCollectionPool.pop() : mapCollectionPool.pop() {
+            collection.prepareForReuse(initialCapacity: initialCapacity)
+            return collection
+        }
+        return JSCollection(isSet: isSet, initialCapacity: initialCapacity)
+    }
+
+    @inline(__always)
+    func recycleCollectionUnmanaged(_ collection: Unmanaged<JSCollection>, in heap: JSThreadHeap) {
+        let isSet = collection._withUnsafeGuaranteedRef { $0.isSet }
+        let full = isSet ? setCollectionPool.isFull : mapCollectionPool.isFull
+        guard allowsObjectPooling, !full else { return collection.release() }
+        collection._withUnsafeGuaranteedRef { $0.resetForPool(heap, recycleInto: self) }
+        guard allowsObjectPooling else { return collection.release() }
+        if isSet {
+            guard !setCollectionPool.isFull else { return collection.release() }
+            setCollectionPool.pushUnmanaged(collection)
+        } else {
+            guard !mapCollectionPool.isFull else { return collection.release() }
+            mapCollectionPool.pushUnmanaged(collection)
+        }
     }
 
     @inline(__always)
@@ -615,11 +665,11 @@ final class JSRealm {
         sweepClassPairBuffer.removeAll(keepingCapacity: true)
         if reclaimedPairs > 0 {
             heap.drainIfNeeded()
-            let scopesBefore = scopes.count
-            dropDead()
-            let scopesDropped = max(0, scopesBefore - scopes.count)
-            let credit = reclaimedPairs * 8 + scopesDropped * 4
-            quartersSinceCollection = max(0, quartersSinceCollection - credit)
+            let dropped = dropDeadReturningDropped()
+            // `dropDead()` already credits entries dropped from the recent window; only add the
+            // difference for any reclaimed pair that had already settled outside that window.
+            let extra = max(0, reclaimedPairs * 8 - dropped.objects * 4)
+            if extra > 0 { quartersSinceCollection = max(0, quartersSinceCollection - extra) }
         }
     }
 
@@ -628,6 +678,8 @@ final class JSRealm {
         arrayPool.clear()
         functionPool.clear()
         classElementsPool.clear()
+        setCollectionPool.clear()
+        mapCollectionPool.clear()
     }
 
     private func beginCollectRecycling(inScript: Bool, hasHostCache: Bool) {
@@ -734,11 +786,49 @@ final class JSRealm {
 
     @inline(never)
     private func dropDead() {
+        _ = dropDeadReturningDropped()
+    }
+
+    @inline(never)
+    private func dropDeadReturningDropped() -> (objects: Int, scopes: Int) {
         objectsUntilSearch = Self.searchInterval
         hasRegistrationsSinceDrop = false
-        // The functions go first, because they hold scopes.
-        objects.dropRecent()
-        scopes.dropRecent()
+        // The functions go first, because they hold scopes. Defer settling `objects` until after
+        // any isolated closure-cycle sweep so objects kept alive only by a broken scope are dropped
+        // in the recent window instead of aging into the settled region.
+        let willSweepScopes = allowsObjectPooling && !sweepingClosureCycles && scopes.hasRecentEntries
+        var droppedObjects = objects.dropRecent(allowSettle: !willSweepScopes)
+        var droppedScopes = scopes.dropRecent()
+        if willSweepScopes {
+            sweepingClosureCycles = true
+            let heap = JSThreadHeap.unretained.takeUnretainedValue()
+            var brokeAny = false
+            scopes.snapshotRecent(into: &sweepScopeBuffer)
+            let count = sweepScopeBuffer.count
+            for index in 0..<count {
+                let scopeRef = sweepScopeBuffer[index]
+                if allowsObjectPooling,
+                    scopeRef._withUnsafeGuaranteedRef({
+                        $0.tryBreakIsolatedClosureCycle(in: self, heap: heap, callerRetains: 1)
+                    })
+                {
+                    brokeAny = true
+                }
+                scopeRef.release()
+            }
+            sweepScopeBuffer.removeAll(keepingCapacity: true)
+            if brokeAny {
+                heap.drainIfNeeded()
+                droppedObjects += objects.dropRecent()
+                droppedScopes += scopes.dropRecent()
+            } else if objects.isWindowFull {
+                droppedObjects += objects.dropRecent()
+            }
+            sweepingClosureCycles = false
+        }
+        let credit = (droppedObjects + droppedScopes) * 4
+        if credit > 0 { quartersSinceCollection = max(0, quartersSinceCollection - credit) }
+        return (droppedObjects, droppedScopes)
     }
 
     /// Only `JSObject.registerInRealm` calls this, for an object that is not registered yet.
@@ -754,7 +844,10 @@ final class JSRealm {
 
     func add(_ scope: JSScope) {
         // This can run code of the host, so it comes first.
-        if scopes.isWindowFull { scopes.dropRecent() }
+        if scopes.isWindowFull {
+            let dropped = scopes.dropRecent()
+            if dropped > 0 { quartersSinceCollection = max(0, quartersSinceCollection - dropped * 4) }
+        }
         guard !scope.registeredInRealm, !isClosed else { return }
         scope.registeredInRealm = true
         hasRegistrationsSinceDrop = true
@@ -920,8 +1013,13 @@ final class JSRealm {
             realm.needsIdleCollection =
                 interpreter.activations > 0
                 && (realm.hasWeakRefs || !realm.finalizationRegistries.isEmpty)
-            realm.objects.compact()
-            realm.scopes.compact()
+            if realm.hasWeakRefs || !realm.finalizationRegistries.isEmpty {
+                realm.objects.compact()
+                realm.scopes.compact()
+            } else {
+                realm.objects.dropRecent()
+                realm.scopes.dropRecent()
+            }
         }
 
         /// The registries hand over their references, so that the graph has the only one that the realm
