@@ -160,6 +160,7 @@ private struct AudioBiquadFilterBank: Sendable {
     private var channels: [AudioBiquadHistory] = []
     private(set) var isRinging = false
 
+    @inline(__always)
     mutating func process(_ input: AudioBus, transfer: (Int) -> AudioBiquadTransfer) -> AudioBus {
         guard input.isActive || isRinging else { return .silence }
         if input.isActive, channels.count != input.channelCount {
@@ -185,6 +186,7 @@ private struct AudioBiquadFilterBank: Sendable {
 
     /// Mono filters are common. Keep their history local so processing one block
     /// does not write it through the channels array for every frame.
+    @inline(__always)
     private mutating func processMono(
         _ input: AudioBus,
         transfer: (Int) -> AudioBiquadTransfer

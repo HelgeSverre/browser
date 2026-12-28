@@ -162,6 +162,42 @@ extension ScriptWebAudioTests {
         #expect(title == "true|true|true|true")
     }
 
+    @Test func automatedLowpassKeepsHistoryWhenItsFrequencySteps() async throws {
+        let title = try await render(
+            """
+            const [output] = await offline(1, 256, context => {
+              const filter = new BiquadFilterNode(context, { frequency: 400, Q: 4 });
+              filter.frequency.setValueAtTime(3200, 128 / rate);
+              return constant(context).connect(filter);
+            });
+            let firstInput = 0, secondInput = 0, firstOutput = 0, secondOutput = 0;
+            const reference = [];
+            for (let frame = 0; frame < 256; frame++) {
+              const cutoff = frame < 128 ? 400 : 3200;
+              const angle = 2 * Math.PI * cutoff / rate;
+              const cosine = Math.cos(angle);
+              const resonance = Math.sin(angle) / (2 * Math.pow(10, 4 / 20));
+              const scale = 1 + resonance;
+              const b0 = (1 - cosine) / 2 / scale;
+              const b1 = (1 - cosine) / scale;
+              const b2 = b0;
+              const a1 = -2 * cosine / scale;
+              const a2 = (1 - resonance) / scale;
+              const next = b0 + b1 * firstInput + b2 * secondInput
+                - a1 * firstOutput - a2 * secondOutput;
+              secondInput = firstInput;
+              firstInput = 1;
+              secondOutput = firstOutput;
+              firstOutput = next;
+              reference.push(next);
+            }
+            document.title = [127, 128, 129, 255].every(frame =>
+              Math.abs(output[frame] - reference[frame]) < 1e-6);
+            """
+        )
+        #expect(title == "true")
+    }
+
     @Test func kRateAutomationHoldsEachQuantumValue() async throws {
         let title = try await render(
             """
@@ -186,6 +222,26 @@ extension ScriptWebAudioTests {
             """
         )
         #expect(title == "true|true|true")
+    }
+
+    @Test func constantOscillatorKeepsPhaseAcrossRenderQuanta() async throws {
+        let title = try await render(
+            """
+            const start = 64;
+            const frequency = 440;
+            const [output] = await offline(1, 384, context => {
+              const oscillator = context.createOscillator();
+              oscillator.frequency.value = frequency;
+              oscillator.start(start / rate);
+              return oscillator;
+            });
+            const expected = frame => frame < start ? 0
+              : Math.sin(2 * Math.PI * (frame - start) * frequency / rate);
+            document.title = [0, 63, 64, 127, 128, 255, 256, 383].every(frame =>
+              Math.abs(output[frame] - expected(frame)) < 1e-6);
+            """
+        )
+        #expect(title == "true")
     }
 
     @Test func analyserReportsTheLatestSignal() async throws {

@@ -118,14 +118,21 @@ struct AudioOscillator: Sendable {
         let offsets = schedule.offsets(from: frame, sampleRate: sampleRate)
         guard let start = schedule.start, !offsets.isEmpty else { return .silence }
         let nyquist = sampleRate / 2
+        if frequency.isConstant, detune.isConstant {
+            return renderConstant(
+                frequency: frequency[0],
+                detune: detune[0],
+                offsets: offsets,
+                start: start,
+                frame: frame,
+                sampleRate: sampleRate
+            )
+        }
         var output = AudioBus(channelCount: 1)
         var table: [Float] = []
         var tableFrequency = Double.nan
         for offset in offsets {
-            var rate = Double(frequency[offset])
-            let cents = Double(detune[offset])
-            if cents != 0 { rate *= exp2(cents / 1200) }
-            rate = rate.isNaN ? 0 : min(max(rate, -nyquist), nyquist)
+            let rate = Self.rate(frequency[offset], detune[offset], nyquist: nyquist)
             if !hasBegun {
                 hasBegun = true
                 phase =
@@ -154,6 +161,63 @@ struct AudioOscillator: Sendable {
                 }
             }
             phase += rate / sampleRate
+            phase -= phase.rounded(.down)
+        }
+        return output
+    }
+
+    @inline(__always)
+    private static func rate(_ frequency: Float, _ detune: Float, nyquist: Double) -> Double {
+        var rate = Double(frequency)
+        let cents = Double(detune)
+        if cents != 0 { rate *= exp2(cents / 1200) }
+        return rate.isNaN ? 0 : min(max(rate, -nyquist), nyquist)
+    }
+
+    /// Constant frequency and detune are the common oscillator case. Keep
+    /// their rate computation outside the sample loop used for automation.
+    private mutating func renderConstant(
+        frequency: Float,
+        detune: Float,
+        offsets: Range<Int>,
+        start: Double,
+        frame: Int,
+        sampleRate: Double
+    ) -> AudioBus {
+        let nyquist = sampleRate / 2
+        let rate = Self.rate(frequency, detune, nyquist: nyquist)
+        if !hasBegun {
+            hasBegun = true
+            phase =
+                (Double(frame + offsets.lowerBound) - AudioSchedule.position(start, sampleRate)) * rate
+                / sampleRate
+            phase -= phase.rounded(.down)
+        }
+        var output = AudioBus(channelCount: 1)
+        let increment = rate / sampleRate
+        guard abs(rate) < nyquist else {
+            for _ in offsets {
+                phase += increment
+                phase -= phase.rounded(.down)
+            }
+            return output
+        }
+        let table: [Float]?
+        switch waveform {
+        case .builtIn(.sine):
+            table = nil
+        case .builtIn(let builtIn):
+            table = builtIn.table(frequency: rate, sampleRate: sampleRate)
+        case .custom(let periodicWave):
+            table = periodicWave.table(frequency: rate, sampleRate: sampleRate)
+        }
+        for offset in offsets {
+            if let table {
+                output.samples[offset] = AudioWaveform.sample(table, at: phase)
+            } else {
+                output.samples[offset] = Float(sin(2 * .pi * phase))
+            }
+            phase += increment
             phase -= phase.rounded(.down)
         }
         return output
