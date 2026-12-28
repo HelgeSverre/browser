@@ -827,4 +827,325 @@ struct BaselineJITTests {
             )
         }
     }
+
+    @Test("Static eligibility skips fallback-dominated functions in .auto while .force still compiles")
+    func staticEligibilityAutoVsForce() throws {
+        // `swapPrivate` has 6 private-field ops (fallback-only) vs 2 native ops => < 60% weighted coverage.
+        let source = """
+            class Box {
+                #a = 1;
+                #b = 2;
+                #c = 3;
+                swapPrivate() {
+                    const t = this.#a;
+                    this.#a = this.#b;
+                    this.#b = this.#c;
+                    this.#c = t;
+                    return this.#a;
+                }
+            }
+            const b = new Box();
+            let sum = 0;
+            for (let i = 0; i < 120; i++) {
+                sum += b.swapPrivate();
+            }
+            ({ fn: Box.prototype.swapPrivate, sum });
+            """
+
+        // Under .auto, `swapPrivate` must be skipped (jitAttempted == true, jitEntry == nil).
+        let autoCtx = JSContext(limits: JSExecutionLimits(jitMode: .auto))
+        defer { autoCtx.invalidate() }
+        let autoRes = try autoCtx.evaluate(source)
+        let autoSum = try autoCtx.property("sum", of: autoRes)
+        #expect(sameJSValue(autoSum, .number(240)))
+        guard case .object(let autoFn) = try autoCtx.property("fn", of: autoRes) else {
+            Issue.record("expected function")
+            return
+        }
+        let autoCode = try #require(autoFn.scriptFunction?.node.takeUnretainedValue().compiled)
+        #expect(autoCode.jitAttempted == true)
+        #expect(autoCode.jitEntry == nil)
+        #expect(autoCtx.interpreter.jitTelemetry.skippedFunctions >= 1)
+
+        // Under .force, `swapPrivate` must still compile (100% compilation coverage for Test262).
+        let forceCtx = JSContext(limits: JSExecutionLimits(jitMode: .force))
+        defer { forceCtx.invalidate() }
+        let forceRes = try forceCtx.evaluate(source)
+        let forceSum = try forceCtx.property("sum", of: forceRes)
+        #expect(sameJSValue(forceSum, .number(240)))
+        guard case .object(let forceFn) = try forceCtx.property("fn", of: forceRes) else {
+            Issue.record("expected function")
+            return
+        }
+        let forceCode = try #require(forceFn.scriptFunction?.node.takeUnretainedValue().compiled)
+        #expect(forceCode.jitAttempted == true)
+        #expect(forceCode.jitEntry != nil)
+        #expect(forceCtx.interpreter.jitTelemetry.skippedFunctions == 0)
+        #expect(forceCtx.interpreter.jitTelemetry.compiledFunctions >= 1)
+    }
+
+    @Test("Dynamic fallback-rate deoptimization clears jitEntry in .auto and preserves exact results")
+    func dynamicFallbackRateDeopt() throws {
+        // 100% statically native opcodes (compiles in .auto), but `add` runs on strings on every
+        // iteration, triggering >128 slow fallbacks at >4x fast ticks so `.auto` deoptimizes mid-loop.
+        let source = """
+            function concatLoop(n) {
+                let s = "";
+                for (let i = 0; i < n; i++) {
+                    s = s + "a";
+                }
+                return s.length;
+            }
+            const res = concatLoop(400);
+            ({ fn: concatLoop, out: res });
+            """
+
+        let offCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
+        defer { offCtx.invalidate() }
+        let offRes = try offCtx.evaluate(source)
+        let offOut = try offCtx.property("out", of: offRes)
+        #expect(sameJSValue(offOut, .number(400)))
+
+        let autoCtx = JSContext(limits: JSExecutionLimits(jitMode: .auto))
+        defer { autoCtx.invalidate() }
+        let autoRes = try autoCtx.evaluate(source)
+        let autoOut = try autoCtx.property("out", of: autoRes)
+        #expect(sameJSValue(offOut, autoOut))
+        guard case .object(let autoFn) = try autoCtx.property("fn", of: autoRes) else {
+            Issue.record("expected function")
+            return
+        }
+        let autoCode = try #require(autoFn.scriptFunction?.node.takeUnretainedValue().compiled)
+        #expect(autoCode.jitAttempted == true)
+        #expect(autoCode.jitEntry == nil, "fallback-dominated hot loop must deoptimize in .auto")
+        #expect(autoCtx.interpreter.jitTelemetry.compiledFunctions >= 1)
+        #expect(autoCtx.interpreter.jitTelemetry.deoptimizedFunctions >= 1)
+
+        // In .force, dynamic deoptimization is bypassed and jitEntry stays active.
+        let forceCtx = JSContext(limits: JSExecutionLimits(jitMode: .force))
+        defer { forceCtx.invalidate() }
+        let forceRes = try forceCtx.evaluate(source)
+        let forceOut = try forceCtx.property("out", of: forceRes)
+        #expect(sameJSValue(offOut, forceOut))
+        guard case .object(let forceFn) = try forceCtx.property("fn", of: forceRes) else {
+            Issue.record("expected function")
+            return
+        }
+        let forceCode = try #require(forceFn.scriptFunction?.node.takeUnretainedValue().compiled)
+        #expect(forceCode.jitEntry != nil, ".force must bypass dynamic deoptimization")
+        #expect(forceCtx.interpreter.jitTelemetry.deoptimizedFunctions == 0)
+    }
+
+    @Test(
+        "Variable increment/decrement and resolved-variable ops cover local, closure, global, const, non-number"
+    )
+    func variableIncDecAndResolvedOps() throws {
+        let source = """
+            // 1. Top-level global var + lexical loop variable (`incrementVariable`/`postIncrementVariable`
+            //    and `resolveVariable`/`setResolvedVariable`).
+            const topEval = (0, eval)(
+                "var total = 0; for (let i = 0; i < 400; i++) { if (i % 3) total = (total * 31 + i) | 0; } total;"
+            );
+
+            // 2. Global var pre/post inc/dec
+            var g = 10;
+            function bumpGlobalAll() {
+                let a = ++g;
+                let b = g++;
+                let c = --g;
+                let d = g--;
+                return a + b * 2 + c * 3 + d * 4;
+            }
+            let gSum = 0;
+            for (let i = 0; i < 100; i++) gSum += bumpGlobalAll();
+
+            // 3. Closure variable pre/post inc/dec + compound assignment (`resolveAndGetVariable`/`setResolvedVariable`)
+            function makeStepper(start) {
+                let v = start;
+                return function step(k) {
+                    const p1 = v++;
+                    const p2 = ++v;
+                    const p3 = v--;
+                    const p4 = --v;
+                    v += k;
+                    return p1 + p2 + p3 + p4 + v;
+                };
+            }
+            const stepper = makeStepper(5);
+            let cSum = 0;
+            for (let i = 0; i < 100; i++) cSum += stepper(i & 3);
+
+            // 4. Const increment/decrement must throw TypeError
+            function incConst() {
+                const c = 7;
+                let errs = 0;
+                try { ++c; } catch (e) { if (e instanceof TypeError) errs += 1; }
+                try { c++; } catch (e) { if (e instanceof TypeError) errs += 2; }
+                try { --c; } catch (e) { if (e instanceof TypeError) errs += 4; }
+                try { c--; } catch (e) { if (e instanceof TypeError) errs += 8; }
+                return errs + ":" + c;
+            }
+            let rConst = "";
+            for (let i = 0; i < 80; i++) rConst = incConst();
+
+            // 5. Non-number closure/global values (string, BigInt, object with valueOf)
+            var strVar = "10";
+            var bigVar = 5n;
+            function bumpNonNumbers() {
+                let s1 = ++strVar;
+                let s2 = strVar--;
+                strVar = "10";
+                let b1 = ++bigVar;
+                let b2 = bigVar--;
+                let box = { valueOf() { return 20; } };
+                function inner() {
+                    let prev = box++;
+                    return prev + ":" + box;
+                }
+                return s1 + "," + s2 + "," + b1 + "," + b2 + "," + inner();
+            }
+            let rNonNum = "";
+            for (let i = 0; i < 80; i++) rNonNum = bumpNonNumbers();
+
+            [topEval, g, gSum, cSum, rConst, rNonNum].join("|");
+            """
+        _ = try expectDifferential(source)
+    }
+
+    @Test("Inherited callNamed, prototype mutation invalidation, absent ICs, string switch, and for..of")
+    func inheritedCallNamedAbsentAndStringSwitch() throws {
+        let source = """
+            // 1. Array.prototype push/pop/shift/unshift
+            function arrayQueueOps() {
+                const a = [];
+                let sum = 0;
+                for (let i = 0; i < 300; i++) a.push(i);
+                for (let i = 0; i < 100; i++) sum += a.pop();
+                for (let i = 0; i < 60; i++) {
+                    sum += a.shift();
+                    a.unshift(i);
+                    a.shift();
+                }
+                return sum + a.length;
+            }
+
+            // 2. Prototype method mutation, setPrototypeOf, and own-property shadowing invalidation
+            const protoA = { compute(x) { return x + 1; } };
+            const protoB = { compute(x) { return x * 10; } };
+            const inst = Object.create(protoA);
+            function invoke(o, x) { return o.compute(x); }
+            let mSum = 0;
+            for (let i = 0; i < 90; i++) mSum += invoke(inst, i);
+            protoA.compute = function(x) { return x + 100; };
+            const afterMutate = invoke(inst, 5);
+            Object.setPrototypeOf(inst, protoB);
+            const afterSetProto = invoke(inst, 5);
+            inst.compute = function(x) { return x - 3; };
+            const afterShadow = invoke(inst, 5);
+
+            // 3. Cached absent property IC + invalidation when property is later added on prototype
+            const baseProto = {};
+            const child = Object.create(baseProto);
+            function readMissing(o) { return o.missing ?? -1; }
+            let absSum = 0;
+            for (let i = 0; i < 90; i++) absSum += readMissing(child);
+            baseProto.missing = 77;
+            const afterProtoAdd = readMissing(child);
+
+            // 4. Inline-string and heap-string strict equality in switch & branches
+            function switchStr(s) {
+                switch (s) {
+                case "add": return 1;
+                case "remove": return 2;
+                case "a-long-heap-string-over-14-bytes": return 3;
+                case "": return 4;
+                default: return 5;
+                }
+            }
+            const keys = ["add", "remove", "a-long-heap-string-over-14-bytes", "", "other", 1, null, undefined];
+            let swSum = 0;
+            for (let i = 0; i < 120; i++) swSum += switchStr(keys[i % keys.length]);
+
+            // 5. Dense-array for..of and 64-bit bitwise overflow edge cases
+            function sumForOf(arr) {
+                let s = 0;
+                for (const v of arr) s = (s * 31 + v) | 0;
+                return s;
+            }
+            const nums = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+            let foSum = 0;
+            for (let i = 0; i < 80; i++) foSum = (foSum + sumForOf(nums)) | 0;
+            const bitEdge = [
+                (9007199254740991 | 0),
+                (-9007199254740991 | 0),
+                (9223372036854775808 | 0),
+                (-9223372036854775808 | 0),
+                (Infinity | 0),
+                (-Infinity | 0),
+                (NaN | 0),
+                (4294967295 >>> 0),
+                ~9223372036854775808
+            ].join(",");
+
+            [
+                arrayQueueOps(),
+                mSum,
+                afterMutate,
+                afterSetProto,
+                afterShadow,
+                absSum,
+                afterProtoAdd,
+                swSum,
+                foSum,
+                bitEdge
+            ].join("|");
+            """
+        _ = try expectDifferential(source)
+    }
+
+    @Test("JSJITTelemetry tracks compiled, skipped, deoptimized, code bytes, compile time, and fallbacks")
+    func jitTelemetryCounters() throws {
+        let offCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
+        defer { offCtx.invalidate() }
+        _ = try offCtx.evaluate(
+            "function f(n) { let s = 0; for (let i = 0; i < n; i++) s += i; return s; } f(500);"
+        )
+        #expect(offCtx.interpreter.jitTelemetry == JSJITTelemetry())
+
+        let autoCtx = JSContext(limits: JSExecutionLimits(jitMode: .auto))
+        defer { autoCtx.invalidate() }
+        _ = try autoCtx.evaluate(
+            """
+            function hot(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) s += i;
+                return s;
+            }
+            class Secret {
+                #a = 1;
+                #b = 2;
+                #c = 3;
+                swap() {
+                    const t = this.#a;
+                    this.#a = this.#b;
+                    this.#b = this.#c;
+                    this.#c = t;
+                    return this.#a;
+                }
+            }
+            const sec = new Secret();
+            for (let i = 0; i < 80; i++) sec.swap();
+            hot(1000);
+            """
+        )
+        let stats = autoCtx.interpreter.jitTelemetry
+        #expect(stats.compiledFunctions >= 1)
+        #expect(stats.skippedFunctions >= 1)
+        #expect(stats.emittedCodeBytes > 0)
+        #expect(stats.compileTimeNanoseconds > 0)
+        #expect(stats.summaryLine.hasPrefix("[jit] compiled="))
+        #expect(stats.summaryLine.contains("skipped="))
+        #expect(stats.summaryLine.contains("deopts="))
+        #expect(stats.summaryLine.contains("fallbacks="))
+    }
 }

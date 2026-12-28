@@ -1,4 +1,38 @@
+import Foundation
 import ObjectiveC
+
+/// Per-interpreter baseline JIT telemetry counters (zero hot-path cost).
+struct JSJITTelemetry: Sendable, Equatable {
+    var compiledFunctions: Int = 0
+    var skippedFunctions: Int = 0
+    var deoptimizedFunctions: Int = 0
+    var emittedCodeBytes: Int = 0
+    var compileTimeNanoseconds: UInt64 = 0
+    var fallbackCalls: UInt64 = 0
+
+    static var isEnabledInEnvironment: Bool {
+        guard
+            let raw = ProcessInfo.processInfo.environment["BROWSER_JS_JIT_STATS"]?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+        else { return false }
+        return raw == "1" || raw == "true" || raw == "yes"
+    }
+
+    var summaryLine: String {
+        let ms = Double(compileTimeNanoseconds) / 1_000_000.0
+        return String(
+            format:
+                "[jit] compiled=%d skipped=%d deopts=%d code=%dB compile=%.2fms fallbacks=%llu",
+            compiledFunctions,
+            skippedFunctions,
+            deoptimizedFunctions,
+            emittedCodeBytes,
+            ms,
+            fallbackCalls
+        )
+    }
+}
 
 /// Startup-computed, runtime-verified byte offsets for the ARM64 baseline JIT.
 ///
@@ -668,6 +702,28 @@ struct JSJITRuntime: Sendable {
     }()
 }
 
+@inline(__always)
+private func recordJITSlowCall(
+    _ state: UnsafeMutablePointer<JSInterpreter.ExecutionState>,
+    _ frame: JSFramePointer,
+    _ interpreter: Unmanaged<JSInterpreter>
+) {
+    let threshold = state.pointee.jitThreshold
+    guard threshold != 1 && threshold != .max else { return }
+    let deoptimized = frame.pointee.code._withUnsafeGuaranteedRef { code -> Bool in
+        let slow = code.jitSlowCalls &+ 1
+        code.jitSlowCalls = slow
+        if code.jitEntry != nil, slow >= 128, slow > (code.jitFastTicks &+ 1) &* 4 {
+            code.jitEntry = nil
+            return true
+        }
+        return false
+    }
+    if deoptimized {
+        interpreter._withUnsafeGuaranteedRef { $0.jitTelemetry.deoptimizedFunctions &+= 1 }
+    }
+}
+
 private func jsJITPerformOne(
     _ rawState: UnsafeMutableRawPointer,
     _ rawFrame: UnsafeMutableRawPointer,
@@ -678,10 +734,303 @@ private func jsJITPerformOne(
     let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
     let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
     let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    interpreter._withUnsafeGuaranteedRef { $0.jitTelemetry.fallbackCalls &+= 1 }
+
+    let registers = UnsafeMutableRawPointer(frame.pointee.registers)
+    let opcode = unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self)
+
+    // In-frame shared fast paths (matching `Execute.swift`'s specialized handlers without leaving
+    // the JIT frame or entering the 130-case `perform` switch). These do not count as slow deopt
+    // fallbacks unless they miss into a general or frame-switching path.
+    switch opcode {
+    case .jumpIfStrictlyEqual, .jumpIfStrictlyNotEqual, .jumpIfStrictlyEqualNumber,
+        .jumpIfStrictlyNotEqualNumber:
+        let hasConstant = opcode == .jumpIfStrictlyEqualNumber || opcode == .jumpIfStrictlyNotEqualNumber
+        let left = pc.register(1, registers)
+        let right: UnsafePointer<JSValue> =
+            hasConstant
+            ? frame.pointee.code._withUnsafeGuaranteedRef {
+                pc.constant(2, UnsafeRawPointer($0.constants))
+            }
+            : UnsafePointer(pc.register(2, registers))
+        let isEqual: Bool
+        if left.words.pointee.isInlineString || right.words.pointee.isInlineString {
+            isEqual = left.words.pointee.isSame(as: right.words.pointee)
+        } else {
+            isEqual = JSInterpreter.isStrictlyEqual(left.pointee, right.pointee)
+        }
+        let jumps = isEqual == (opcode == .jumpIfStrictlyEqual || opcode == .jumpIfStrictlyEqualNumber)
+        outFrame.pointee = rawFrame
+        outPC.pointee = pc + (jumps ? Int(pc[3]) : 4)
+        return true
+
+    case .newObject:
+        interpreter._withUnsafeGuaranteedRef { $0.newObjectFast(frame, pc) }
+        outFrame.pointee = rawFrame
+        outPC.pointee = pc + 3
+        return true
+
+    case .newArray:
+        interpreter._withUnsafeGuaranteedRef { $0.newArrayFast(frame, pc) }
+        outFrame.pointee = rawFrame
+        outPC.pointee = pc + 4
+        return true
+
+    case .newObjectFromPlan:
+        interpreter._withUnsafeGuaranteedRef { $0.newObjectFromPlanFast(frame, pc) }
+        outFrame.pointee = rawFrame
+        outPC.pointee = pc + 5
+        return true
+
+    case .newFunction:
+        recordJITSlowCall(state, frame, interpreter)
+        interpreter._withUnsafeGuaranteedRef { $0.newPooledFunction(frame, pc) }
+        outFrame.pointee = rawFrame
+        outPC.pointee = pc + 3
+        return true
+
+    case .return:
+        let flags = frame.pointee.flags.rawValue
+        if frame.pointee.scopeDepth == 0,
+            flags <= JSFrame.Flags.isEntry.rawValue || flags == JSFrame.Flags.isGetter.rawValue
+                || flags == JSFrame.Flags.isSetter.rawValue
+        {
+            recordJITSlowCall(state, frame, interpreter)
+            let result = frame.pointee.result
+            var reg = frame.pointee.registers
+            let end = reg + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
+            let step = Int(frame.pointee.callerStep)
+            if flags == JSFrame.Flags.isSetter.rawValue {
+                pc.register(1, registers).end()
+                (reg + JSBytecode.functionRegister).end()
+                (reg + JSBytecode.thisRegister).end()
+            } else {
+                result.end()
+                result.words.pointee = pc.register(1, registers).words.pointee
+                pc.register(1, registers).setUndefined()
+                if flags == JSFrame.Flags.isGetter.rawValue {
+                    (reg + JSBytecode.functionRegister).end()
+                    (reg + JSBytecode.thisRegister).end()
+                } else if flags != 0 {
+                    (reg + JSBytecode.thisRegister).end()
+                }
+            }
+            while reg < end {
+                if !reg.isPlain { reg.end() }
+                reg += 1
+            }
+            let caller = frame.pointee.caller
+            state.pointee.frameStack.top = frame.pointee.callerTop.unsafelyUnwrapped
+            state.pointee.callDepth = state.pointee.callDepth &- 1
+            state.pointee.strict = frame.pointee.callerIsStrict
+            state.pointee.frame = caller
+            state.pointee.frameStack.leave(frame)
+            guard flags != JSFrame.Flags.isEntry.rawValue, let caller else {
+                outFrame.pointee = nil
+                outPC.pointee = nil
+                return false
+            }
+            outFrame.pointee = UnsafeMutableRawPointer(caller)
+            outPC.pointee = caller.pointee.instruction.unsafelyUnwrapped + step
+            return true
+        }
+
+    default:
+        break
+    }
+
     var target: JSFramePointer?
     var nextPC = pc
     do {
-        (target, nextPC) = try interpreter._withUnsafeGuaranteedRef { try $0.perform(pc, frame) }
+        switch opcode {
+        case .callNamed:
+            let window = pc.register(2, registers)
+            let receiver = window + 1
+            if receiver.isObject {
+                let cache = frame.pointee.code._withUnsafeGuaranteedRef {
+                    pc.readCache(5, UnsafeMutableRawPointer($0.readCaches.start))
+                }
+                if let source = JSReadCache.findData(cache, of: receiver.knownObject), source.isObject {
+                    if !window.isObject
+                        || window.words.pointee.payload.bitPattern
+                            != source.words.pointee.payload.bitPattern
+                    {
+                        _ = source.knownObject.retain()
+                        if window.isObject {
+                            let old = window.knownObject
+                            window.words.pointee = source.words.pointee
+                            releaseOrRecycle(old)
+                        } else {
+                            if !window.isPlain { window.clear() }
+                            window.words.pointee = source.words.pointee
+                        }
+                    }
+                    if let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
+                        callDirectly(direct, state, pc, registers)
+                    {
+                        outFrame.pointee = rawFrame
+                        outPC.pointee = pc + JSBytecode.callNamedLength
+                        return true
+                    }
+                    recordJITSlowCall(state, frame, interpreter)
+                    let entered = try interpreter._withUnsafeGuaranteedRef { try $0.callMethod(frame, pc) }
+                    target = entered
+                    nextPC = entered.pointee.instruction.unsafelyUnwrapped
+                    break
+                }
+            }
+            recordJITSlowCall(state, frame, interpreter)
+            let entered = try interpreter._withUnsafeGuaranteedRef { try $0.callNamed(frame, pc) }
+            target = entered
+            nextPC = entered.pointee.instruction.unsafelyUnwrapped
+
+        case .call, .callMethod:
+            let window = pc.register(2, registers)
+            if window.isObject,
+                let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
+                callDirectly(direct, state, pc, registers)
+            {
+                outFrame.pointee = rawFrame
+                outPC.pointee = pc + JSBytecode.callLength
+                return true
+            }
+            recordJITSlowCall(state, frame, interpreter)
+            let entered = try interpreter._withUnsafeGuaranteedRef { vm in
+                opcode == .callMethod ? try vm.callMethod(frame, pc) : try vm.call(frame, pc)
+            }
+            target = entered
+            nextPC = entered.pointee.instruction.unsafelyUnwrapped
+
+        case .getNamed, .getLength:
+            let object = pc.register(2, registers)
+            if object.isObject {
+                let cache = frame.pointee.code._withUnsafeGuaranteedRef {
+                    pc.readCache(4, UnsafeMutableRawPointer($0.readCaches.start))
+                }
+                if let hit = JSReadCache.findEntry(cache, of: object.knownObject) {
+                    switch hit.kind {
+                    case .data:
+                        let source = hit.holder._withUnsafeGuaranteedRef { $0.cachedStorage(at: hit.slot) }
+                        jsJITCopyValueSlow(UnsafeMutableRawPointer(pc.register(1, registers)), source)
+                        outFrame.pointee = rawFrame
+                        outPC.pointee = pc + 5
+                        return true
+                    case .absent:
+                        let dst = pc.register(1, registers)
+                        if !dst.isPlain { dst.end() }
+                        dst.setUndefined()
+                        outFrame.pointee = rawFrame
+                        outPC.pointee = pc + 5
+                        return true
+                    case .getter:
+                        let getter = hit.holder._withUnsafeGuaranteedRef { $0.cachedStorage(at: hit.slot) }
+                        if getter.isUndefined {
+                            let dst = pc.register(1, registers)
+                            if !dst.isPlain { dst.end() }
+                            dst.setUndefined()
+                            outFrame.pointee = rawFrame
+                            outPC.pointee = pc + 5
+                            return true
+                        }
+                        if getter.isObject {
+                            if let entered = tryPushFastGetterFrame(
+                                getter: getter,
+                                receiver: object,
+                                result: pc.register(1, registers),
+                                caller: frame,
+                                pc: pc,
+                                state: state
+                            ) {
+                                recordJITSlowCall(state, frame, interpreter)
+                                outFrame.pointee = UnsafeMutableRawPointer(entered)
+                                outPC.pointee = entered.pointee.instruction.unsafelyUnwrapped
+                                return true
+                            }
+                            if let direct = getter.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
+                                callGetterDirectly(
+                                    direct,
+                                    getter.words.pointee,
+                                    object.words.pointee,
+                                    pc.register(1, registers),
+                                    state
+                                )
+                            {
+                                outFrame.pointee = rawFrame
+                                outPC.pointee = pc + 5
+                                return true
+                            }
+                        }
+                    case .none:
+                        break
+                    }
+                }
+            }
+            recordJITSlowCall(state, frame, interpreter)
+            try interpreter._withUnsafeGuaranteedRef { vm in
+                if opcode == .getLength {
+                    try vm.getLength(frame, pc)
+                } else {
+                    try vm.getNamed(frame, pc)
+                }
+            }
+            target = frame
+            nextPC = pc + 5
+
+        case .setNamed:
+            let object = pc.register(1, registers)
+            let source = pc.register(3, registers)
+            if object.isObject {
+                let cache = frame.pointee.code._withUnsafeGuaranteedRef {
+                    pc.writeCache(4, UnsafeMutableRawPointer($0.writeCaches.start))
+                }
+                if let setter = JSWriteCache.findSetter(cache, of: object.knownObject),
+                    let entered = tryPushFastSetterFrame(
+                        setter: setter,
+                        receiver: object,
+                        source: source,
+                        caller: frame,
+                        pc: pc,
+                        state: state
+                    )
+                {
+                    recordJITSlowCall(state, frame, interpreter)
+                    outFrame.pointee = UnsafeMutableRawPointer(entered)
+                    outPC.pointee = entered.pointee.instruction.unsafelyUnwrapped
+                    return true
+                }
+            }
+            recordJITSlowCall(state, frame, interpreter)
+            try interpreter._withUnsafeGuaranteedRef { try $0.setNamed(frame, pc) }
+            target = frame
+            nextPC = pc + 5
+
+        case .appendSpread:
+            try interpreter._withUnsafeGuaranteedRef { try $0.appendSpreadFast(frame, pc) }
+            target = frame
+            nextPC = pc + 3
+
+        case .pushScope:
+            recordJITSlowCall(state, frame, interpreter)
+            try interpreter._withUnsafeGuaranteedRef { try $0.pushScope(frame, pc) }
+            target = frame
+            nextPC = pc + 2
+
+        case .popScope:
+            recordJITSlowCall(state, frame, interpreter)
+            try interpreter._withUnsafeGuaranteedRef { try $0.popScope(frame) }
+            target = frame
+            nextPC = pc + 1
+
+        case .copyScope:
+            recordJITSlowCall(state, frame, interpreter)
+            try interpreter._withUnsafeGuaranteedRef { try $0.copyScope(frame) }
+            target = frame
+            nextPC = pc + 1
+
+        default:
+            recordJITSlowCall(state, frame, interpreter)
+            (target, nextPC) = try interpreter._withUnsafeGuaranteedRef { try $0.perform(pc, frame) }
+        }
     } catch {
         target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
         if let target { nextPC = target.pointee.instruction.unsafelyUnwrapped }
@@ -694,6 +1043,125 @@ private func jsJITPerformOne(
     outFrame.pointee = UnsafeMutableRawPointer(target)
     outPC.pointee = nextPC
     return true
+}
+
+/// Pushes a fast `.isGetter` frame matching `Execute.swift`'s `runGetNamedOther`, or returns `nil`.
+@inline(__always)
+private func tryPushFastGetterFrame(
+    getter: UnsafeMutablePointer<JSValue>,
+    receiver: UnsafeMutablePointer<JSValue>,
+    result: UnsafeMutablePointer<JSValue>,
+    caller: JSFramePointer,
+    pc: UnsafePointer<Int32>,
+    state: UnsafeMutablePointer<JSInterpreter.ExecutionState>
+) -> JSFramePointer? {
+    guard let code = getter.knownObject._withUnsafeGuaranteedRef({ $0.codeToEnter }),
+        code._withUnsafeGuaranteedRef({ $0.isPlainGetter })
+    else { return nil }
+    let depth = state.pointee.callDepth
+    let remaining = state.pointee.stepsRemaining
+    let steps = code._withUnsafeGuaranteedRef { $0.entrySteps &+ 2 }
+    let window = state.pointee.frameStack.top
+    let registers = window - JSBytecode.functionRegister
+    let end = registers + code._withUnsafeGuaranteedRef { $0.registerCount }
+    guard depth < state.pointee.maximumCallDepth, remaining & 63 >= steps,
+        state.pointee.frameStack.holdsRegisters(upTo: end),
+        let entered = state.pointee.frameStack.openFrame
+    else { return nil }
+    state.pointee.stepsRemaining = remaining &- steps
+    caller.pointee.instruction = pc
+    _ = getter.knownObject.retain()
+    window.words.pointee = getter.words.pointee
+    _ = receiver.knownObject.retain()
+    (window + 1).words.pointee = receiver.words.pointee
+    var reg = registers
+    while reg < end {
+        reg.setUndefined()
+        reg += 1
+    }
+    state.pointee.frameStack.top = end
+    let first = code._withUnsafeGuaranteedRef { UnsafePointer($0.words) }
+    entered.start(
+        code,
+        at: first,
+        registers: registers,
+        scope: getter.knownObject._withUnsafeGuaranteedRef { $0.closureToEnter },
+        flags: .isGetter,
+        callerIsStrict: state.pointee.strict,
+        callerStep: UInt8(JSBytecode.getNamedLength),
+        callerTop: window,
+        result: result,
+        caller: caller,
+        sourceDepth: state.pointee.sourceDepth
+    )
+    state.pointee.frameStack.enter(entered)
+    state.pointee.callDepth = depth &+ 1
+    state.pointee.strict = code._withUnsafeGuaranteedRef { $0.strict }
+    state.pointee.frame = entered
+    return entered
+}
+
+/// Pushes a fast `.isSetter` frame matching `Execute.swift`'s `runSetNamedOther`, or returns `nil`.
+@inline(__always)
+private func tryPushFastSetterFrame(
+    setter: Unmanaged<JSObject>,
+    receiver: UnsafeMutablePointer<JSValue>,
+    source: UnsafeMutablePointer<JSValue>,
+    caller: JSFramePointer,
+    pc: UnsafePointer<Int32>,
+    state: UnsafeMutablePointer<JSInterpreter.ExecutionState>
+) -> JSFramePointer? {
+    guard let code = setter._withUnsafeGuaranteedRef({ $0.codeToEnter }),
+        code._withUnsafeGuaranteedRef({ $0.isPlainGetter })
+    else { return nil }
+    let depth = state.pointee.callDepth
+    let remaining = state.pointee.stepsRemaining
+    let steps = code._withUnsafeGuaranteedRef { $0.entrySteps &+ 2 }
+    let window = state.pointee.frameStack.top
+    let registers = window - JSBytecode.functionRegister
+    let end = registers + code._withUnsafeGuaranteedRef { $0.registerCount }
+    guard depth < state.pointee.maximumCallDepth, remaining & 63 >= steps,
+        state.pointee.frameStack.holdsRegisters(upTo: end),
+        let entered = state.pointee.frameStack.openFrame
+    else { return nil }
+    state.pointee.stepsRemaining = remaining &- steps
+    caller.pointee.instruction = pc
+    window.initialize(to: .object(setter.takeUnretainedValue()))
+    _ = receiver.knownObject.retain()
+    (window + 1).words.pointee = receiver.words.pointee
+    var reg = registers
+    if code._withUnsafeGuaranteedRef({ $0.parameterCount }) > 0 {
+        if source.isPlain {
+            reg.words.pointee = source.words.pointee
+        } else {
+            reg.initialize(to: source.pointee)
+        }
+        reg += 1
+    }
+    while reg < end {
+        reg.setUndefined()
+        reg += 1
+    }
+    state.pointee.frameStack.top = end
+    let first = code._withUnsafeGuaranteedRef { UnsafePointer($0.words) }
+    entered.start(
+        code,
+        at: first,
+        registers: registers,
+        scope: setter._withUnsafeGuaranteedRef { $0.closureToEnter },
+        flags: .isSetter,
+        callerIsStrict: state.pointee.strict,
+        callerStep: 5,
+        callerTop: window,
+        result: window,
+        caller: caller,
+        sourceDepth: state.pointee.sourceDepth
+    )
+    state.pointee.frameStack.enter(entered)
+    state.pointee.callDepth = depth &+ 1
+    state.pointee.strict = code._withUnsafeGuaranteedRef { $0.strict }
+    state.pointee.frame = entered
+    return entered
 }
 
 private func jsJITChargeSteps(
@@ -748,18 +1216,29 @@ private func jsJITCopyValueSlow(
 ) {
     let target = rawDst.assumingMemoryBound(to: JSValue.self)
     let source = rawSrc.assumingMemoryBound(to: JSValue.self)
+    // Fast path for the most common JIT slow-copy case: writing an object over a plain slot
+    // (such as loading a function into an `undefined` call window).
+    if target.isPlain {
+        if source.isObject {
+            _ = source.knownObject.retain()
+            target.copyPayloadAndTag(from: source)
+            return
+        }
+        if source.words.pointee.isReferenceFree {
+            target.words.pointee = source.words.pointee
+            return
+        }
+        target.initialize(to: source.pointee)
+        return
+    }
     if target.words.pointee.isSame(as: source.words.pointee) {
         return
     }
-    if source.isPlain || source.isObject, target.isPlain || target.isObject {
+    if source.isPlain || source.isObject, target.isObject {
         if source.isObject { _ = source.knownObject.retain() }
-        if target.isObject {
-            let old = target.knownObject
-            target.words.pointee = source.words.pointee
-            releaseOrRecycle(old)
-        } else {
-            target.words.pointee = source.words.pointee
-        }
+        let old = target.knownObject
+        target.words.pointee = source.words.pointee
+        releaseOrRecycle(old)
     } else if source.words.pointee.isReferenceFree, target.words.pointee.isReferenceFree {
         target.words.pointee = source.words.pointee
     } else {
@@ -778,6 +1257,7 @@ private func jsJITChargeLoop(
     let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
     let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
     let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    frame.pointee.code._withUnsafeGuaranteedRef { $0.jitFastTicks &+= 1 }
     do {
         try interpreter._withUnsafeGuaranteedRef { vm in
             _ = vm.begin(frame, pc)
@@ -820,14 +1300,27 @@ private func jsJITClearFrameRegisters(
     _ rawSkip: UnsafeRawPointer,
     _ rawResult: UnsafeMutableRawPointer
 ) {
-    let regs = rawRegs.assumingMemoryBound(to: JSValue.self)
+    var reg = rawRegs.assumingMemoryBound(to: JSValue.self)
+    let end = reg + count
     let skip = UnsafeMutableRawPointer(mutating: rawSkip).assumingMemoryBound(to: JSValue.self)
     let result = rawResult.assumingMemoryBound(to: JSValue.self)
-    if !result.isPlain { result.end() }
-    for index in 0..<count {
-        let reg = regs + index
-        if reg != skip, !reg.isPlain {
-            reg.end()
+    if result.isObject {
+        let object = result.knownObject
+        result.setUndefined()
+        releaseOrRecycle(object)
+    } else if !result.isPlain {
+        result.clear()
+    }
+    while reg < end {
+        if reg != skip {
+            if reg.isObject {
+                let object = reg.knownObject
+                reg.setUndefined()
+                releaseOrRecycle(object)
+            } else if !reg.isPlain {
+                reg.clear()
+            }
         }
+        reg += 1
     }
 }

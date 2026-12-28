@@ -856,7 +856,7 @@ func callDirectly(
 
 /// Calls a direct built-in getter without building an argument list.
 @inline(never)
-private func callGetterDirectly(
+func callGetterDirectly(
     _ direct: JSDirectBody,
     _ getter: JSValueWords,
     _ receiver: JSValueWords,
