@@ -10,6 +10,14 @@ import simd
 package final class DocumentTimeline {
     typealias Instant = ContinuousClock.Instant
 
+    /// A script-created progress timeline whose source cannot be represented by
+    /// the target-relative CSS `scroll()` or `view()` grammar. Node identities
+    /// are resolved during layout, so this stays independent of DOM ownership.
+    package enum ScriptProgressTimelineBinding: Sendable, Equatable {
+        case scroll(source: ObjectIdentifier, axis: ScrollTimelineAxis)
+        case view(subject: ObjectIdentifier, axis: ScrollTimelineAxis, inset: ViewTimelineInset)
+    }
+
     package struct Target: Hashable {
         let element: ObjectIdentifier
         let pseudo: String?
@@ -240,6 +248,7 @@ package final class DocumentTimeline {
         var isCanceled: Bool = false
         var hasExplicitPlayState: Bool = false
         var lastCSSPaused: Bool
+        let scriptTimeline: ScriptProgressTimelineBinding?
 
         // CSS AnimationEvent tracking
         var hasDispatchedStart: Bool = false
@@ -252,6 +261,7 @@ package final class DocumentTimeline {
             rule: CSSAnimationEffect,
             isWebAnimation: Bool,
             id: String = "",
+            scriptTimeline: ScriptProgressTimelineBinding? = nil,
             at time: Instant
         ) {
             self.handle = handle
@@ -259,6 +269,7 @@ package final class DocumentTimeline {
             self.rule = rule
             self.isWebAnimation = isWebAnimation
             self.id = id
+            self.scriptTimeline = scriptTimeline
             self.isPaused = rule.paused
             self.lastCSSPaused = rule.paused
             if rule.paused {

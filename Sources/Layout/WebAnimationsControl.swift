@@ -241,7 +241,8 @@ extension DocumentTimeline {
     package func addWebAnimation(
         on node: Node,
         effect: CSSAnimationEffect,
-        id: String = ""
+        id: String = "",
+        scriptTimeline: ScriptProgressTimelineBinding? = nil
     ) -> AnimationSnapshot {
         let time = now()
         let key = Target(node, pseudo: nil)
@@ -262,6 +263,7 @@ extension DocumentTimeline {
             rule: effect,
             isWebAnimation: true,
             id: id,
+            scriptTimeline: scriptTimeline,
             at: time
         )
         state.webAnimations.append(instance)

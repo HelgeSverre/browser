@@ -58,6 +58,15 @@ extension DocumentTimeline {
         case view(metrics: ViewTimelineMetrics, lengths: CSSLength)
     }
 
+    private struct ExplicitTimelineGeometry {
+        let frame: CGRect
+        let lengths: CSSLength
+        /// The nearest ancestor scroll container for a view subject.
+        let nearest: ScrollTimelineSource
+        /// The source represented by this element when it itself scrolls.
+        let selfSource: ScrollTimelineSource?
+    }
+
     func applyScrollTimelines(
         in root: Box,
         rootSource: ScrollTimelineSource,
@@ -65,6 +74,20 @@ extension DocumentTimeline {
         sheet: StyleSheet?
     ) {
         var changed = false
+        var requestedSources = Set<ObjectIdentifier>()
+        var requestedSubjects = Set<ObjectIdentifier>()
+        for state in states.values {
+            for animation in state.webAnimations {
+                switch animation.scriptTimeline {
+                case .scroll(let source, _): requestedSources.insert(source)
+                case .view(let subject, _, _): requestedSubjects.insert(subject)
+                case nil: break
+                }
+            }
+        }
+        var explicitGeometry: [ObjectIdentifier: ExplicitTimelineGeometry] = [:]
+        var deferred: [(AnimationInstance, ScriptProgressTimelineBinding, CSSLength)] = []
+
         func visit(
             _ box: Box,
             parentOrigin: CGPoint,
@@ -133,12 +156,27 @@ extension DocumentTimeline {
             }
 
             let targetNode = box.isGenerated ? box.node.parent : box.node
+            if !box.isGenerated, let targetNode = box.node, targetNode.isElement {
+                let identity = ObjectIdentifier(targetNode)
+                if requestedSources.contains(identity) || requestedSubjects.contains(identity) {
+                    explicitGeometry[identity] = ExplicitTimelineGeometry(
+                        frame: boxFrame,
+                        lengths: box.lengths,
+                        nearest: nearest,
+                        selfSource: ownScroll
+                    )
+                }
+            }
             if let targetNode, targetNode.isElement {
                 let key = Target(targetNode, pseudo: box.pseudoElement)
                 if let state = states[key], state.node === targetNode {
                     for anim in (state.cssAnimations + state.webAnimations) where anim.isScrollDriven {
                         let nextProgress: Double?
                         let nextViewMapping: ViewTimelineKeyframeMapping?
+                        if let binding = anim.scriptTimeline {
+                            deferred.append((anim, binding, box.lengths))
+                            continue
+                        }
                         switch anim.rule.timeline {
                         case .auto, .none:
                             nextProgress = nil
@@ -212,6 +250,49 @@ extension DocumentTimeline {
             }
         }
         visit(root, parentOrigin: .zero, nearest: rootSource, named: [:])
+        for (animation, binding, targetLengths) in deferred {
+            let progress: Double?
+            let mapping: ViewTimelineKeyframeMapping?
+            switch binding {
+            case .scroll(let source, let axis):
+                guard let source = explicitGeometry[source]?.selfSource else {
+                    progress = nil
+                    mapping = nil
+                    break
+                }
+                let sample = source.sample(for: axis)
+                guard sample.maxScroll > 0 else {
+                    progress = nil
+                    mapping = nil
+                    break
+                }
+                progress = animation.rule.range.progress(
+                    scrollOffset: sample.offset,
+                    maxScroll: sample.maxScroll,
+                    lengths: targetLengths
+                )
+                mapping = nil
+            case .view(let subject, let axis, let inset):
+                guard let subject = explicitGeometry[subject] else {
+                    progress = nil
+                    mapping = nil
+                    break
+                }
+                let metrics = subject.nearest.viewMetrics(
+                    for: subject.frame,
+                    axis: axis,
+                    inset: inset,
+                    lengths: subject.lengths
+                )
+                progress = animation.rule.range.viewProgress(metrics: metrics, lengths: subject.lengths)
+                mapping = animation.rule.range.viewKeyframeMapping(metrics: metrics, lengths: subject.lengths)
+            }
+            if animation.scrollProgress != progress || animation.rule.viewKeyframeMapping != mapping {
+                animation.scrollProgress = progress
+                animation.rule.viewKeyframeMapping = mapping
+                changed = true
+            }
+        }
         let time = now()
         if changed || needsBoxSync {
             _ = syncBoxTree(in: root, fonts: fonts, sheet: sheet, at: time)
