@@ -392,6 +392,110 @@ struct DOMRectTests {
         #expect(trace.count == 2)
     }
 
+    @Test func inlineTransformRespectsStyleAttributeSelectors() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #panel { position: fixed; left: 20px; top: 30px; width: 80px; height: 40px; }
+                  #panel[style] ~ #follower { height: 31px; }
+                  #follower { height: 11px; }
+                </style>
+                <div id=panel></div><div id=follower></div>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 400, height: 300)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        #expect(
+            try context.evaluate(
+                "const panel = document.querySelector('#panel'); const follower = document.querySelector('#follower'); follower.getBoundingClientRect().height"
+            ).description == "11"
+        )
+        #expect(trace.count == 1)
+
+        #expect(
+            try context.evaluate(
+                "panel.style.transform = 'translateX(120px)'; [panel.getBoundingClientRect().left, follower.getBoundingClientRect().height].join(',')"
+            ).description == "140,31"
+        )
+        #expect(trace.count == 2)
+    }
+
+    @Test func inlineTransformDoesNotHideAnEarlierStyleMutation() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #panel { position: fixed; left: 20px; top: 30px; width: 80px; height: 40px; }
+                  #follower { width: 11px; height: 10px; }
+                  #follower.wide { width: 37px; }
+                </style>
+                <div id=panel></div><div id=follower></div>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 400, height: 300)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        #expect(
+            try context.evaluate(
+                "const panel = document.querySelector('#panel'); const follower = document.querySelector('#follower'); [panel.getBoundingClientRect().left, follower.getBoundingClientRect().width].join(',')"
+            ).description == "20,11"
+        )
+        #expect(trace.count == 1)
+
+        #expect(
+            try context.evaluate(
+                "follower.classList.add('wide'); panel.style.transform = 'translateX(120px)'; [panel.getBoundingClientRect().left, follower.getBoundingClientRect().width].join(',')"
+            ).description == "140,37"
+        )
+        #expect(trace.count == 2)
+    }
+
+    @Test func inlineTransformWithInheritedDescendantRebuilds() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #panel { position: fixed; left: 20px; top: 30px; width: 80px; height: 40px; }
+                  #child { width: 10px; height: 10px; transform: inherit; }
+                </style>
+                <div id=panel><div id=child></div></div>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 400, height: 300)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        #expect(
+            try context.evaluate(
+                "const panel = document.querySelector('#panel'); const child = document.querySelector('#child'); child.getBoundingClientRect().left"
+            ).description == "20"
+        )
+        #expect(trace.count == 1)
+
+        #expect(
+            try context.evaluate(
+                "panel.style.transform = 'translateX(60px)'; child.getBoundingClientRect().left"
+            ).description == "140"
+        )
+        #expect(trace.count == 2)
+    }
+
     @Test func outOfFlowInsetWritesRepositionInPlaceWhenOverflowInvariant() async throws {
         let session = BrowserSession()
         let trace = ForcedLayoutTrace()

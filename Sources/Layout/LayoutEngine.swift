@@ -686,10 +686,10 @@ public final class LayoutEngine {
     /// Classifies and applies isolated style/attribute updates for script
     /// geometry reads without forcing a full layout rebuild when changes are
     /// paint-only or overflow-invariant out-of-flow repositioning.
-    package func updateForGeometry() -> GeometryStyleUpdate {
+    package func updateForGeometry(inlineStyleTarget: Node? = nil) -> GeometryStyleUpdate {
         engine.clearMatches()
         userActionMatcher = nil
-        let result = engine.updateGeometryStyles(root)
+        let result = engine.updateGeometryStyles(root, inlineStyleTarget: inlineStyleTarget)
         switch result.update {
         case .unchanged:
             return .unchanged

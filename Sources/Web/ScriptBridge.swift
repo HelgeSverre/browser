@@ -127,21 +127,19 @@ final class ScriptBridge {
     func invalidateLayout(
         changingChildrenOf parent: Node? = nil,
         previous: [Node]? = nil,
-        reason: String? = nil
+        reason: String? = nil,
+        inlineStyleTarget: Node? = nil
     ) {
         layoutRequired = true
         clientGeometry?.invalidate(
             changingChildrenOf: parent,
             previous: previous,
-            reason: reason ?? (parent != nil ? "child-list" : "dom")
+            reason: reason ?? (parent != nil ? "child-list" : "dom"),
+            inlineStyleTarget: inlineStyleTarget
         )
     }
 
-    var styleAttributesChanged = false {
-        didSet {
-            if styleAttributesChanged { clientGeometry?.invalidate(reason: "style-attribute") }
-        }
-    }
+    var styleAttributesChanged = false
     let clientGeometry: ClientGeometry?
     let clientWindow: ScriptWindowMetrics
     var scrollChanged = false
@@ -1247,6 +1245,7 @@ final class ScriptBridge {
                 return
             }
             styleAttributesChanged = true
+            clientGeometry?.invalidate(reason: "style-attribute")
         } else {
             invalidateLayout(rendering: node)
         }

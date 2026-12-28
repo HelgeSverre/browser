@@ -56,7 +56,7 @@ extension Engine {
     /// overflow- and size-invariant out-of-flow boxes moved or a fixed box
     /// needs fresh transformed client rects, or `.rebuild` (restoring the
     /// previous tree cleanly) otherwise.
-    func updateGeometryStyles(_ root: Box) -> GeometryStyleResult {
+    func updateGeometryStyles(_ root: Box, inlineStyleTarget: Node? = nil) -> GeometryStyleResult {
         discardOtherContainerContents()
 
         var rollback: [GeometryRollbackEntry] = []
@@ -182,6 +182,26 @@ extension Engine {
                 stack.append(contentsOf: current.children)
             }
             return false
+        }
+
+        /// Find the box targeted by a direct inline style write. This scan only
+        /// compares node identity and avoids recascading unrelated siblings.
+        func box(forInlineStyleTarget target: Node) -> (box: Box, parent: Box?)? {
+            guard !sheet.attributeSelectorNames.contains("style"), !generatedAttributes.contains("style"),
+                timeline?.animatedTargets.isEmpty != false, timeline?.needsBoxSync != true
+            else { return nil }
+            var pending: [(box: Box, parent: Box?)] = [(root, nil)]
+            while let current = pending.popLast() {
+                let box = current.box
+                if !box.isGenerated, box.node === target { return current }
+                let childParent =
+                    box.isAnonymousBox && box.pseudoElement == nil
+                    ? current.parent : box
+                for child in box.styleChildren.reversed() {
+                    pending.append((child, childParent))
+                }
+            }
+            return nil
         }
 
         func hasDefiniteOutOfFlowDimension(_ box: Box, axis: String, basis: Double) -> Bool {
@@ -453,18 +473,57 @@ extension Engine {
             return true
         }
 
-        guard
-            visit(
-                root,
-                styleParent: nil,
-                formattingParent: nil,
-                parentFrame: initialViewportRect,
-                parentContent: initialViewportRect,
-                absoluteArea: initialViewportRect,
-                fixedArea: initialViewportRect,
-                fixedIsViewport: true,
-                ancestors: []
+        let inlineChange = inlineStyleTarget.flatMap(box(forInlineStyleTarget:))
+        let updatedInlineTransform: Bool
+        if let inlineChange {
+            let box = inlineChange.box
+            let updated = resolvedFontSize(
+                in: cascadedStyle(
+                    for: box.node,
+                    parent: inlineChange.parent,
+                    pseudoElement: box.pseudoElement
+                ),
+                parent: inlineChange.parent
             )
+            let changed = updated.changedNames(from: box.cascadedStyle)
+            let transformProperties: Set<String> = ["transform", "translate", "rotate", "scale"]
+            if !changed.isSubset(of: transformProperties) || changed.isEmpty
+                || box.node.namespace != .html || box.isTable || box.displayKind.isTablePart
+                || box.select != nil || box.node.tag == "details" || box.node.isHTMLDialog
+                || box.backdrop != nil || box.hasViewportTypography || hasViewportTypography(updated)
+                || !box.children.isEmpty || !box.styleChildren.isEmpty
+                || !box.isViewportFixed
+            {
+                updatedInlineTransform = false
+            } else {
+                recordRollback(box)
+                applyStyleDiff(to: box, parent: inlineChange.parent, updated: updated, changed: changed)
+                transformedFixedBox = true
+                if box.node.isElement { changedBoxes.append((box, inlineChange.parent)) }
+                updatedInlineTransform = true
+            }
+        } else {
+            updatedInlineTransform = false
+        }
+
+        // A direct target probe may populate selector caches without visiting
+        // its contextual ancestors. Reset before falling back to the normal
+        // top-down pass.
+        if inlineChange != nil, !updatedInlineTransform { clearMatches() }
+
+        guard
+            updatedInlineTransform
+                || visit(
+                    root,
+                    styleParent: nil,
+                    formattingParent: nil,
+                    parentFrame: initialViewportRect,
+                    parentContent: initialViewportRect,
+                    absoluteArea: initialViewportRect,
+                    fixedArea: initialViewportRect,
+                    fixedIsViewport: true,
+                    ancestors: []
+                )
         else {
             restoreAll()
             clearMatches()

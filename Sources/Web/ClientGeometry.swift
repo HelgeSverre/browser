@@ -146,6 +146,9 @@ final class ClientGeometry {
     }
     private var svgText: (element: Node, layout: SVGTextLayout)?
     private var cachedHitRegions: [HitRegion]?
+    /// A direct inline style mutation since the retained layout. Kept weakly
+    /// so a removed element cannot be retained by geometry caching.
+    private weak var inlineStyleTarget: Node?
     var didScroll: ((Node?) -> Void)?
     var now: () -> ContinuousClock.Instant = { ContinuousClock.now }
     private var requestedScroll: Double?
@@ -300,6 +303,7 @@ final class ClientGeometry {
         self.viewport = viewport
         boxes = nil
         cachedHitRegions = nil
+        inlineStyleTarget = nil
         if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
         if let previous, previous != viewport.scroll {
             viewportSmoothScroll = nil
@@ -311,7 +315,8 @@ final class ClientGeometry {
     func invalidate(
         changingChildrenOf parent: Node? = nil,
         previous: [Node]? = nil,
-        reason: String = "dom"
+        reason: String = "dom",
+        inlineStyleTarget target: Node? = nil
     ) {
         let currentPresented = layout
         let currentMeasurement = measurement
@@ -338,11 +343,27 @@ final class ClientGeometry {
                 retainedBoxes = currentBoxes
             }
             measurement = nil
+            if let target {
+                if inlineStyleTarget == nil, currentPresented == nil, currentMeasurement == nil,
+                    presentedCandidate != nil || measurementCandidate != nil
+                {
+                    // An earlier untracked mutation already owns this candidate.
+                    // A later direct write cannot safely replace its target.
+                    inlineStyleTarget = nil
+                } else if let inlineStyleTarget, inlineStyleTarget !== target {
+                    self.inlineStyleTarget = nil
+                } else {
+                    inlineStyleTarget = target
+                }
+            } else {
+                inlineStyleTarget = nil
+            }
             return
         }
         presentedCandidate = nil
         measurementCandidate = nil
         retainedBoxes = nil
+        inlineStyleTarget = nil
         // Only a provisional layout can be reflowed in place. Remember the
         // original children across textContent writes and detached insertions.
         if let parent, measurement != nil {
@@ -506,7 +527,9 @@ final class ClientGeometry {
             presentedCandidate = nil
             measurementCandidate = nil
             retainedBoxes = nil
-            switch candidate.updateForGeometry() {
+            let targetedInlineStyle = inlineStyleTarget
+            self.inlineStyleTarget = nil
+            switch candidate.updateForGeometry(inlineStyleTarget: targetedInlineStyle) {
             case .unchanged, .paintOnly:
                 if wasPresented { layout = candidate } else { measurement = candidate }
                 boxes = savedBoxes
