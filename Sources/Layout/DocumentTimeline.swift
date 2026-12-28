@@ -317,6 +317,7 @@ package final class DocumentTimeline {
         }
 
         func isFinishedNonFilling(at time: Instant) -> Bool {
+            if isScrollDriven { return false }
             guard !isCanceled, !isPaused else { return false }
             let t = elapsed(at: time)
             if playbackRate > 0 {
@@ -734,7 +735,7 @@ package final class DocumentTimeline {
             for (prop, tr) in transitions where !tr.isCanceled {
                 props.insert(prop)
             }
-            for anim in webAnimations where !anim.isCanceled && !anim.isFinishedNonFilling(at: time) {
+            for anim in webAnimations where anim.isActiveForSampling && !anim.isFinishedNonFilling(at: time) {
                 props.formUnion(anim.rule.animatedProperties)
             }
             return props
@@ -844,11 +845,11 @@ package final class DocumentTimeline {
             }
 
             for anim in webAnimations
-            where !anim.isCanceled && !anim.isFinishedNonFilling(at: time)
+            where anim.isActiveForSampling && !anim.isFinishedNonFilling(at: time)
                 && anim.rule.properties[property] != nil
             {
                 let t = anim.elapsed(at: time)
-                let sample = anim.rule.sampleProperty(
+                let sample = anim.samplingRule.sampleProperty(
                     property,
                     elapsed: t,
                     underlying: current,
@@ -946,7 +947,8 @@ package final class DocumentTimeline {
                     }
                 }
                 for anim in webAnimations
-                where !anim.isCanceled && !anim.isFinishedNonFilling(at: time) && !anim.isPaused
+                where !anim.isScrollDriven && !anim.isCanceled && !anim.isFinishedNonFilling(at: time)
+                    && !anim.isPaused
                     && anim.playbackRate != 0
                 {
                     guard

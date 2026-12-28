@@ -212,9 +212,9 @@ extension DocumentTimeline {
             }
 
             // Web Animations (Element.animate) layer on top.
-            for anim in webAnimations where !anim.isCanceled {
+            for anim in webAnimations where anim.isActiveForSampling {
                 let t = anim.elapsed(at: time)
-                let sample = anim.rule.sampleOpacity(elapsed: t, underlying: opacity)
+                let sample = anim.samplingRule.sampleOpacity(elapsed: t, underlying: opacity)
                 if let value = sample.opacity {
                     opacity = value
                     if !sample.usesUnderlying {
@@ -344,9 +344,9 @@ extension DocumentTimeline {
             }
 
             for anim in webAnimations
-            where !anim.isCanceled && anim.rule.properties[property] != nil {
+            where anim.isActiveForSampling && anim.rule.properties[property] != nil {
                 let t = anim.elapsed(at: time)
-                let sample = anim.rule.sampleProperty(
+                let sample = anim.samplingRule.sampleProperty(
                     property,
                     elapsed: t,
                     underlying: value,
@@ -439,7 +439,7 @@ extension DocumentTimeline {
             }
 
             for anim in webAnimations
-            where !anim.isCanceled && anim.rule.properties["transform"] != nil {
+            where anim.isActiveForSampling && anim.rule.properties["transform"] != nil {
                 applyAnimation(anim)
             }
 

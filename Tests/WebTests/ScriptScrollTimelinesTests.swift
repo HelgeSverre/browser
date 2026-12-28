@@ -127,7 +127,7 @@ import Testing
               near(firstOpacity, 2 / 3),
               near(second, 1),
               near(secondOpacity, 1),
-            ].every(Boolean) ? "ok" : "failed";
+            ].every(Boolean) ? "ok" : [firstTime, String(animation.currentTime), first, firstOpacity, second, secondOpacity].join("|");
             """,
             in: page.console,
             session: session
