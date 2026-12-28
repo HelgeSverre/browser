@@ -28,6 +28,35 @@ extension JSInterpreter {
         }
     }
 
+    /// If this function unconditionally returns a single primitive constant without touching `this`,
+    /// arguments, scope, or exception handlers, returns that constant value.
+    @inline(__always)
+    static func constantReturnValue(of code: JSBytecode) -> JSValue? {
+        guard code.isPlainGetter, code.environment == nil, code.handlers.count == 0 else { return nil }
+        let words = code.words
+        let count = code.wordCount
+        if count >= 5,
+            words[0] == Int32(JSOpcode.loadConstant.rawValue),
+            words[3] == Int32(JSOpcode.return.rawValue),
+            words[1] == words[4]
+        {
+            let index = Int(words[2])
+            if index >= 0, index < code.constantCount { return code.constants[index] }
+        } else if count >= 4,
+            words[2] == Int32(JSOpcode.return.rawValue),
+            words[1] == words[3]
+        {
+            switch words[0] {
+            case Int32(JSOpcode.loadUndefined.rawValue): return .undefined
+            case Int32(JSOpcode.loadNull.rawValue): return .null
+            case Int32(JSOpcode.loadTrue.rawValue): return .boolean(true)
+            case Int32(JSOpcode.loadFalse.rawValue): return .boolean(false)
+            default: break
+            }
+        }
+        return nil
+    }
+
     /// Calls a function for one element of a collection. A function that a script defines usually takes the
     /// arguments without a list.
     @inline(__always)
@@ -39,6 +68,10 @@ extension JSInterpreter {
     ) throws -> JSValue {
         if case .object(let object) = function, let code = try object.enteredCode ?? codeOfCallback(object) {
             return try code._withUnsafeGuaranteedRef { code in
+                if let constant = Self.constantReturnValue(of: code) {
+                    try charge(code.entrySteps)
+                    return constant
+                }
                 let count = code.entry.takesEveryArgument ? count : min(count, code.parameterCount)
                 return try run(code, object, count: count) { registers in
                     for index in 0..<count { (registers + index).initialize(to: argument(index)) }

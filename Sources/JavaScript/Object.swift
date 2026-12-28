@@ -1340,6 +1340,46 @@ public class JSObject: CustomStringConvertible {
         }
     }
 
+    /// Fast deletion of an own property when the key is already packed ASCII.
+    @inline(__always)
+    final func deleteOwnPacked(_ packed: PackedASCII) -> Bool? {
+        guard !isProxy, hostProperties == nil,
+            shape.kindClass == .ordinary || shape.kindClass == .function
+        else { return nil }
+        guard let index = shape.index(packed: packed) else { return true }
+        let stored = shape.property(at: index)
+        if stored.attributes.contains(.lazy) { return nil }
+        guard stored.attributes.contains(.configurable) else { return false }
+        removeStored(at: index, property: stored, packed: packed)
+        return true
+    }
+
+    /// Fast deletion of an own property on ordinary objects and functions without host properties or
+    /// proxies. Returns `true` if deleted or absent, `false` if non-configurable, or `nil` when the
+    /// general path must decide.
+    @inline(__always)
+    final func deleteOwn(_ key: JSPropertyKey) -> Bool? {
+        guard !isProxy, hostProperties == nil,
+            shape.kindClass == .ordinary || shape.kindClass == .function
+        else { return nil }
+        let shapeKey = JSShapeKey(key)
+        let packed: PackedASCII?
+        let index: Int?
+        if case .string(let name) = key, let p = name.packedASCII {
+            packed = p
+            index = shape.index(packed: p)
+        } else {
+            packed = nil
+            index = shape.index(of: shapeKey)
+        }
+        guard let index else { return true }
+        let stored = shape.property(at: index)
+        if stored.attributes.contains(.lazy) { return nil }
+        guard stored.attributes.contains(.configurable) else { return false }
+        removeStored(at: index, property: stored, packed: packed)
+        return true
+    }
+
     /// Own symbol keys in creation order.
     final func ownSymbols() -> [JSSymbol] {
         guard hasStoredSymbols else { return [] }
@@ -1447,6 +1487,9 @@ public class JSObject: CustomStringConvertible {
     final func ownKeys() -> [String] { ownStringKeys().map(\.text) }
 
     final func ownStringKeys() -> [JSString] {
+        if hasFastOrdinaryShape {
+            return fastOrdinaryStringKeys()
+        }
         var indexes: [Int] = []
         var names: [(Int, JSString)] = []
         shape.forEachProperty { key, property in
@@ -1491,6 +1534,28 @@ public class JSObject: CustomStringConvertible {
         result.append(contentsOf: indexes.map { JSString(String($0)) })
         if kind == .array || kind == .string { result.append("length") }
         result.append(contentsOf: names.map(\.1))
+        return result
+    }
+
+    /// Single-pass own string key list for ordinary, ordered shapes without index keys, lazy
+    /// properties, host properties, or proxies.
+    private final func fastOrdinaryStringKeys() -> [JSString] {
+        let total = shape.propertyCount
+        guard total > 0 else { return [] }
+        let visible = Int(shape.count)
+        let keys = shape.table.keys
+        var result: [JSString] = []
+        result.reserveCapacity(total)
+        if isAllPlainStringShape {
+            for index in 0..<visible {
+                if case .string(let name) = keys[index] { result.append(name) }
+            }
+            return result
+        }
+        let properties = shape.table.properties
+        for index in 0..<visible where !properties[index].attributes.contains(.removed) {
+            if case .string(let name) = keys[index] { result.append(name) }
+        }
         return result
     }
 
@@ -2681,6 +2746,14 @@ extension JSObject {
         return property.attributes.isData ? property.slot : nil
     }
 
+    /// The slot index of an exposed own data property for a non-inline string key.
+    @inline(__always)
+    func ownDataSlot(name: JSString) -> UInt32? {
+        guard let index = shape.index(of: .string(name)), exposesStored(nil) else { return nil }
+        let property = shape.property(at: index)
+        return property.attributes.isData ? property.slot : nil
+    }
+
     /// Reads an exposed own data property into `dst` (which must hold plain/uninitialized storage),
     /// avoiding ARC when the stored value is reference-free.
     @inline(__always)
@@ -2784,6 +2857,15 @@ extension JSObject {
         return (true, attributes.isData && attributes.contains(.writable))
     }
 
+    /// Same as `allowsShadowing(_:_:)` when the key is already packed ASCII.
+    @inline(__always)
+    func allowsShadowing(packed: PackedASCII) -> (found: Bool, allowed: Bool)? {
+        guard lacksUnstoredName(packed) else { return nil }
+        guard let index = shape.index(packed: packed) else { return (false, true) }
+        let attributes = shape.property(at: index).attributes
+        return (true, attributes.isData && attributes.contains(.writable))
+    }
+
     // MARK: Writing
 
     /// Changes the value of an own writable data property whose slot was found on an object of the same
@@ -2863,6 +2945,55 @@ extension JSObject {
         return true
     }
 
+    /// Replaces an existing own writable data property for a non-inline string key.
+    @inline(__always)
+    func replaceOwnWritableData(name: JSString, from value: UnsafePointer<JSValue>) -> Bool {
+        guard storesName(nil), let index = shape.index(of: .string(name)) else { return false }
+        let property = shape.property(at: index)
+        guard property.attributes.isData, property.attributes.contains(.writable) else { return false }
+        let target = cachedStorage(at: property.slot)
+        if target.words.pointee.isReferenceFree, value.words.pointee.isReferenceFree {
+            target.words.pointee = value.words.pointee
+            return true
+        }
+        storeSlot(property.slot, value.pointee)
+        return true
+    }
+
+    /// Inserts an absent plain data property using an already-packed key, skipping redundant shape
+    /// lookup and `.undefined` pre-initialization when appending to a dictionary slot.
+    @inline(__always)
+    func appendPlainData(packed: PackedASCII, _ value: UnsafePointer<JSValue>, origin: JSKeyOrigin) {
+        if shape.isDictionary {
+            if value.isObject, !holdsObjects { beginHoldingObjects() }
+            let count = Int(shape.slotCount)
+            let name = JSString.unpackPackedASCII(packed)
+            let slot = shape.addPlainString(name, packed: packed).slot
+            let needed = Int(shape.slotCount)
+            if needed > count {
+                growSlots(from: count, toHold: needed)
+                if slot == UInt32(count), needed == count + 1 {
+                    (slots.unsafelyUnwrapped + count).initializeCopy(of: value)
+                } else {
+                    if let slots {
+                        (slots + count).initialize(repeating: .undefined, count: needed - count)
+                    }
+                    storeSlot(slot, value.pointee)
+                }
+            } else {
+                let target = slots.unsafelyUnwrapped + Int(slot)
+                if target.holdsPlainData {
+                    target.initializeCopy(of: value)
+                } else {
+                    storeSlot(slot, value.pointee)
+                }
+            }
+            if shapeID != 0 || shape.id != 0 { refreshShapeID() }
+            return
+        }
+        appendData(JSString.unpackPackedASCII(packed), value.pointee, origin: origin)
+    }
+
     @inline(__always)
     func fastSetOwnData(_ identifier: JSIdentifier, _ value: JSValue) -> Bool {
         guard storesName(identifier.packed), let index = storedIndex(identifier) else { return false }
@@ -2900,9 +3031,15 @@ extension JSObject {
         } else {
             useDictionaryProperties()
             let slot = shape.add(key, attributes, sequence: sequence).slot
-            fillSlots(from: count)
-            storeSlot(slot, value)
-            if attributes.contains(.accessor) { storeSlot(slot + 1, second) }
+            let needed = Int(shape.slotCount)
+            if needed == count + 1, slot == UInt32(count), !attributes.contains(.accessor) {
+                growSlots(from: count, toHold: needed)
+                (slots.unsafelyUnwrapped + count).initialize(to: value)
+            } else {
+                fillSlots(from: count)
+                storeSlot(slot, value)
+                if attributes.contains(.accessor) { storeSlot(slot + 1, second) }
+            }
         }
         refreshShapeID()
     }
@@ -2975,8 +3112,35 @@ extension JSObject {
     }
 
     func removeStored(_ key: JSPropertyKey) {
-        guard let index = shape.index(of: JSShapeKey(key)) else { return }
-        let property = shape.property(at: index)
+        let packed: PackedASCII?
+        let index: Int?
+        if case .string(let name) = key, let p = name.packedASCII {
+            packed = p
+            index = shape.index(packed: p)
+        } else {
+            packed = nil
+            index = shape.index(of: JSShapeKey(key))
+        }
+        guard let index else { return }
+        removeStored(at: index, property: shape.property(at: index), packed: packed)
+    }
+
+    @inline(__always)
+    private func removeStored(at index: Int, property: JSShapeProperty, packed: PackedASCII?) {
+        let attributes = property.attributes
+        if attributes.isData, attributes.isDisjoint(with: [.lazy, .host]),
+            let slots, (slots + Int(property.slot)).holdsPlainData
+        {
+            if let previous = shape.parent(removing: index) {
+                shape = previous
+                refreshShapeID()
+            } else {
+                useDictionaryProperties()
+                shape.remove(index, packed: packed)
+                if shapeID != 0 || shape.id != 0 { refreshShapeID() }
+            }
+            return
+        }
         // Released when the object is consistent again.
         let source = takeSource(of: property, at: index)
         let values = takeSlots(of: property)
@@ -2988,7 +3152,7 @@ extension JSObject {
             shape = previous
         } else {
             useDictionaryProperties()
-            shape.remove(index)
+            shape.remove(index, packed: packed)
         }
         refreshShapeID()
         withExtendedLifetime((source, values)) {}

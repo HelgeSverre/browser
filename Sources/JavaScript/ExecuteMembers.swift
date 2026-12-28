@@ -78,10 +78,40 @@ extension JSInterpreter {
     @inline(never)
     func getElement(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
-        if let value = try typedElement(register(2, frame, pc), register(3, frame, pc)) {
+        let base = register(2, frame, pc)
+        let key = register(3, frame, pc)
+        if let object = base.unretainedObject {
+            if case .symbol(let symbol) = key.pointee {
+                let found = object._withUnsafeGuaranteedRef { lookupSymbolSlot($0, symbol) }
+                switch found.kind {
+                case .absent:
+                    register(1, frame, pc).store(.undefined)
+                    return
+                case .data:
+                    let source = found.holder.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+                        $0.cachedStorage(at: found.slot)
+                    }
+                    register(1, frame, pc).store(source.pointee)
+                    return
+                case .getter, .undecided: break
+                }
+            } else if key.words.pointee.tag == JSValueWords.stringTag,
+                key.words.pointee.inlinePackedASCII == nil,
+                case .string(let name) = key.pointee,
+                let source = object._withUnsafeGuaranteedRef({ object -> UnsafeMutablePointer<JSValue>? in
+                    guard object.hostProperties?.value == nil, let slot = object.ownDataSlot(name: name)
+                    else { return nil }
+                    return object.cachedStorage(at: slot)
+                })
+            {
+                register(1, frame, pc).store(source.pointee)
+                return
+            }
+        }
+        if let value = try typedElement(base, key) {
             return register(1, frame, pc).store(value)
         }
-        let value = try readElement(register(2, frame, pc).pointee, register(3, frame, pc).pointee)
+        let value = try readElement(base.pointee, key.pointee)
         register(1, frame, pc).store(value)
     }
 
@@ -91,12 +121,21 @@ extension JSInterpreter {
         let base = register(1, frame, pc)
         let key = register(2, frame, pc)
         let value = register(3, frame, pc)
-        if base.isObject, let packed = key.words.pointee.inlinePackedASCII,
-            base.knownObject._withUnsafeGuaranteedRef({
-                $0.replaceOwnWritableData(packed: packed, from: UnsafePointer(value))
-            })
-        {
-            return
+        if let object = base.unretainedObject {
+            if let packed = key.words.pointee.inlinePackedASCII {
+                if object._withUnsafeGuaranteedRef({
+                    assignPackedElement($0, packed, UnsafePointer(value))
+                }) {
+                    return
+                }
+            } else if key.words.pointee.tag == JSValueWords.stringTag,
+                case .string(let name) = key.pointee,
+                object._withUnsafeGuaranteedRef({
+                    $0.replaceOwnWritableData(name: name, from: UnsafePointer(value))
+                })
+            {
+                return
+            }
         }
         if try storeTypedElement(base, key, value) {
             return
@@ -160,7 +199,18 @@ extension JSInterpreter {
     @inline(never)
     func deleteMember(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
-        let deleted = try deleteMember(register(2, frame, pc).pointee, register(3, frame, pc).pointee)
+        let base = register(2, frame, pc)
+        let key = register(3, frame, pc)
+        if let object = base.unretainedObject, let packed = key.words.pointee.inlinePackedASCII,
+            let deleted = object._withUnsafeGuaranteedRef({ $0.deleteOwnPacked(packed) })
+        {
+            if !deleted, strict {
+                throw JSError.type("cannot delete property '\(JSString.unpackPackedASCII(packed))'")
+            }
+            register(1, frame, pc).store(.boolean(deleted))
+            return
+        }
+        let deleted = try deleteMember(base.pointee, key.pointee)
         register(1, frame, pc).store(.boolean(deleted))
     }
 

@@ -60,3 +60,105 @@ describe("dynamic code", () => {
             .toEqual([true, false, "SyntaxError"]);
     });
 });
+
+describe("dictionary, computed key, and symbol fast paths", () => {
+    test("dictionary delete and for-in observe mid-loop mutations and descriptors", () => {
+        const table = {};
+        for (let i = 0; i < 64; i++) table["k" + i] = i;
+        for (let i = 0; i < 64; i += 2) delete table["k" + i];
+        table.k2 = 200;
+        const seen = [];
+        for (const key in table) {
+            seen.push(key);
+            if (key === "k1") {
+                delete table.k3;
+                Object.defineProperty(table, "k5", { enumerable: false });
+            }
+        }
+        expect(seen.includes("k1")).toBe(true);
+        expect(seen.includes("k2")).toBe(true);
+        expect(seen.includes("k3")).toBe(false);
+        expect(seen.includes("k5")).toBe(false);
+        expect(seen.length).toBe(31);
+        expect(table.k2).toBe(200);
+        expect("k4" in table).toBe(false);
+
+        const sealed = {};
+        Object.defineProperty(sealed, "fixed", { value: 7, configurable: false });
+        const fixedKey = "fixed";
+        const sloppyDelete = (function () { return delete sealed[fixedKey]; })();
+        const strictDelete = (function () {
+            "use strict";
+            try { delete sealed[fixedKey]; return "ok"; } catch (error) { return error.name; }
+        })();
+        expect([sloppyDelete, strictDelete, sealed.fixed]).toEqual([false, "TypeError", 7]);
+    });
+
+    test("packed element writes respect inherited non-writable data and setters", () => {
+        const proto = {};
+        Object.defineProperty(proto, "ro", { value: 1, writable: false });
+        let setterCalls = 0;
+        Object.defineProperty(proto, "acc", { set(value) { setterCalls += value; } });
+        const child = Object.create(proto);
+        const keyRo = "ro";
+        const keyAcc = "acc";
+        child[keyRo] = 9;
+        child[keyAcc] = 5;
+        expect(child.ro).toBe(1);
+        expect(Object.hasOwn(child, "ro")).toBe(false);
+        expect(setterCalls).toBe(5);
+        expect(Object.hasOwn(child, "acc")).toBe(false);
+    });
+
+    test("long computed string keys work across insertion, overwrite, and deletion", () => {
+        const map = {};
+        const keys = [];
+        for (let i = 0; i < 40; i++) {
+            const key = "long_computed_property_key_" + i;
+            keys.push(key);
+            map[key] = i;
+        }
+        for (let i = 0; i < 40; i++) map[keys[i]] += 100;
+        for (let i = 0; i < 40; i += 2) delete map[keys[i]];
+        let sum = 0;
+        for (let i = 1; i < 40; i += 2) sum += map[keys[i]];
+        expect(sum).toBe(2400);
+        expect(map[keys[0]]).toBe(undefined);
+    });
+
+    test("constant-returning symbol hooks obey redefinition and primitive coercion", () => {
+        const tag = Symbol("tag");
+        const proto = { [tag]: 10 };
+        const box = Object.create(proto);
+        Object.defineProperty(box, Symbol.toStringTag, {
+            get() { return "Alpha"; },
+            configurable: true,
+        });
+        Object.defineProperty(box, Symbol.toPrimitive, {
+            value() { return 4; },
+            configurable: true,
+        });
+        expect(box[tag]).toBe(10);
+        expect(box[Symbol("missing")]).toBe(undefined);
+        expect(box * 3).toBe(12);
+        expect(Object.prototype.toString.call(box)).toBe("[object Alpha]");
+
+        Object.defineProperty(box, Symbol.toStringTag, {
+            get() { return "Beta"; },
+            configurable: true,
+        });
+        Object.defineProperty(box, Symbol.toPrimitive, {
+            value() { return 7; },
+            configurable: true,
+        });
+        expect(box * 3).toBe(21);
+        expect(Object.prototype.toString.call(box)).toBe("[object Beta]");
+
+        const nullish = { [Symbol.toPrimitive]() { return null; } };
+        expect(nullish + 1).toBe(1);
+        const flag = { [Symbol.toPrimitive]() { return true; } };
+        expect(flag + 1).toBe(2);
+        const unset = { [Symbol.toPrimitive]() { return undefined; } };
+        expect(Number.isNaN(unset + 1)).toBe(true);
+    });
+});

@@ -102,8 +102,9 @@ final class JSPropertyEnumeration: JSReferenceHolder {
     /// The index of the next key.
     private var index = 0
     /// The shape that the first holder had when its keys were listed, if each of them is an enumerable
-    /// property for as long as the holder has that shape.
+    /// property for as long as the holder has that shape (and matching `plainVersion` for dictionaries).
     private var plainShape: JSShape?
+    private var plainVersion: UInt32 = 0
     /// All keys of the first holder, and how many of them the loop reached while it had that shape.
     private var plainKeys: [JSString] = []
     private var plainCount = 0
@@ -148,14 +149,21 @@ final class JSPropertyEnumeration: JSReferenceHolder {
         }
         if isFirst {
             let flags = shape.flags
-            guard flags.contains(.allPlain), !flags.contains(.dictionary), !flags.contains(.mayHoldIndexKeys)
-            else {
+            guard flags.contains(.allPlain), !flags.contains(.mayHoldIndexKeys) else {
                 keys = object.ownStringKeys()
+                return
+            }
+            if flags.contains(.dictionary) {
+                keys = object.ownStringKeys()
+                plainKeys = keys
+                plainShape = shape
+                plainVersion = shape.mutationVersion
                 return
             }
             keys = interpreter.enumerationCache.names(of: shape)
             plainKeys = keys
             plainShape = shape
+            plainVersion = 0
             return
         }
         guard interpreter.enumerationCache.hasNoEnumerableName(object) else {
@@ -188,7 +196,9 @@ final class JSPropertyEnumeration: JSReferenceHolder {
                 index += 1
                 try interpreter.step()
                 if let plainShape {
-                    if current.shape === plainShape {
+                    if current.shape === plainShape,
+                        !plainShape.isDictionary || plainShape.mutationVersion == plainVersion
+                    {
                         plainCount += 1
                         return .string(key)
                     }
