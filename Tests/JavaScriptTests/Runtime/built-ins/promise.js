@@ -328,4 +328,70 @@ describe("Promise fast paths preserve spec behavior", () => {
         expect(result).toBe("intercepted");
         expect(saw).toBe(true);
     });
+
+    test("chained promise reactions preserve FIFO interleaving, errors, pass-through, and combinator checks", async () => {
+        // Interleaved sibling chains must execute breadth-first (FIFO), never depth-first.
+        const order = [];
+        const a = Promise.resolve(1)
+            .then(v => { order.push("a1:" + v); return v + 1; })
+            .then(v => { order.push("a2:" + v); return v + 1; })
+            .then(v => { order.push("a3:" + v); return v; });
+        const b = Promise.resolve(10)
+            .then(v => { order.push("b1:" + v); return v + 1; })
+            .then(v => { order.push("b2:" + v); return v + 1; });
+        expect(await Promise.all([a, b])).toEqual([3, 12]);
+        expect(order).toEqual(["a1:1", "b1:10", "a2:2", "b2:11", "a3:3"]);
+
+        // Enqueueing a sibling promise inside a chain step must run before the next chained hop.
+        const midOrder = [];
+        const chained = Promise.resolve(0)
+            .then(v => {
+                midOrder.push("step1");
+                Promise.resolve().then(() => midOrder.push("sibling"));
+                return v + 1;
+            })
+            .then(v => {
+                midOrder.push("step2");
+                return v + 1;
+            })
+            .then(null)
+            .then(v => {
+                midOrder.push("step3");
+                return v + 1;
+            });
+        expect(await chained).toBe(3);
+        expect(midOrder).toEqual(["step1", "sibling", "step2", "step3"]);
+
+        // Long single-owner chain exercises pooling and error propagation mid-chain.
+        let p = Promise.resolve(0);
+        for (let i = 0; i < 64; i++) {
+            p = p.then(x => {
+                if (x === 32) throw "boom-32";
+                return x + 1;
+            });
+        }
+        expect(await p.catch(e => e)).toBe("boom-32");
+
+        // Sparse arrays and patched Promise.prototype.constructor bypass direct combinator fast paths.
+        const sparse = [1, , 3];
+        expect(await Promise.all(sparse)).toEqual([1, undefined, 3]);
+
+        const origCtor = Promise.prototype.constructor;
+        let ctorReads = 0;
+        Object.defineProperty(Promise.prototype, "constructor", {
+            configurable: true,
+            get() { ctorReads++; return origCtor; },
+        });
+        try {
+            const p1 = Promise.resolve(5);
+            expect(await Promise.all([p1, 6])).toEqual([5, 6]);
+            expect(ctorReads > 0).toBe(true);
+        } finally {
+            Object.defineProperty(Promise.prototype, "constructor", {
+                configurable: true,
+                writable: true,
+                value: origCtor,
+            });
+        }
+    });
 });

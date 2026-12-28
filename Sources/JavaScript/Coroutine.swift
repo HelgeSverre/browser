@@ -10,6 +10,7 @@ private final class JSCoroutineBufferPool {
     }
 
     private static let maxEntries = 16
+    private static let maxCoroutines = 16
     private static let key: pthread_key_t = {
         var key = pthread_key_t()
         pthread_key_create(&key) { raw in
@@ -21,10 +22,27 @@ private final class JSCoroutineBufferPool {
     private let entries: UnsafeMutablePointer<Entry>
     private var entryCount = 0
     /// Reusable stack of delegating `yield*` parents for the active `run` trampoline.
-    var delegateChain: [Unmanaged<JSCoroutine>] = []
+    private var chainStorage: UnsafeMutablePointer<Unmanaged<JSCoroutine>>
+    private var chainCapacity = 16
+    var delegateChainCount = 0
+    /// Free list of completed synchronous `JSCoroutine` shells for reuse by inline `yield*`.
+    private var freeCoroutines: [JSCoroutine] = []
 
     init() {
         entries = .allocate(capacity: Self.maxEntries)
+        chainStorage = .allocate(capacity: 16)
+        freeCoroutines.reserveCapacity(Self.maxCoroutines)
+    }
+
+    @inline(__always)
+    func popCoroutine() -> JSCoroutine? {
+        freeCoroutines.popLast()
+    }
+
+    @inline(__always)
+    func pushCoroutine(_ coroutine: JSCoroutine) {
+        guard freeCoroutines.count < Self.maxCoroutines else { return }
+        freeCoroutines.append(coroutine)
     }
 
     deinit {
@@ -32,6 +50,30 @@ private final class JSCoroutineBufferPool {
             JSSlotBuffer.free(entries[index].pointer, entries[index].slotClass)
         }
         entries.deallocate()
+        chainStorage.deallocate()
+    }
+
+    @inline(__always)
+    func pushDelegate(_ coroutine: JSCoroutine) {
+        if delegateChainCount == chainCapacity { growChain() }
+        chainStorage[delegateChainCount] = .passUnretained(coroutine)
+        delegateChainCount &+= 1
+    }
+
+    @inline(__always)
+    func popDelegate() -> JSCoroutine {
+        delegateChainCount &-= 1
+        return chainStorage[delegateChainCount].takeUnretainedValue()
+    }
+
+    @inline(never)
+    private func growChain() {
+        let nextCapacity = chainCapacity &* 2
+        let next = UnsafeMutablePointer<Unmanaged<JSCoroutine>>.allocate(capacity: nextCapacity)
+        next.initialize(from: chainStorage, count: delegateChainCount)
+        chainStorage.deallocate()
+        chainStorage = next
+        chainCapacity = nextCapacity
     }
 
     @inline(__always)
@@ -118,14 +160,18 @@ final class JSCoroutine {
     fileprivate(set) var operation = JSIteratorOperation.next
     /// `ExecutionState.strict` where the function has stopped.
     fileprivate var strict = false
-    fileprivate let slotClass: UInt8
-    fileprivate let registerCount: Int
+    fileprivate var slotClass: UInt8
+    fileprivate var registerCount: Int
     fileprivate var scopeDepth: Int32 = 0
     /// The function in the first register keeps the code.
-    fileprivate let code: Unmanaged<JSBytecode>
+    fileprivate var code: Unmanaged<JSBytecode>
     /// Unretained pointer to the active synchronous generator delegated to via `yield*`.
-    /// Valid only while `state == .yielded`, during which `registers` strongly retains the delegate object.
+    /// Valid only while `state == .yielded`, during which `registers` or `ownedDelegate` strongly retains it.
     fileprivate var delegate: Unmanaged<JSCoroutine>?
+    /// Strongly-owned child coroutine for an inline `yield*` that has not needed a generator JSObject.
+    fileprivate var ownedDelegate: JSCoroutine?
+    /// Captured `function.prototype` for lazy JSObject materialization if `.return()`/`.throw()` arrives.
+    fileprivate var generatorPrototype: JSObject?
     fileprivate var instruction: UnsafePointer<Int32>
     /// The innermost environment record. Holds a reference while `scopeDepth` is not zero.
     fileprivate var scope: UnsafeMutableRawPointer
@@ -144,12 +190,46 @@ final class JSCoroutine {
         code = frame.pointee.code
         scope = frame.pointee.scope
         instruction = frame.pointee.instruction.unsafelyUnwrapped
+        let (totalRegisters, isAsyncGenerator) = code._withUnsafeGuaranteedRef {
+            ($0.registerCount, $0.entry.isAsyncGenerator)
+        }
+        registerCount = totalRegisters
+        let capacity = totalRegisters - JSBytecode.functionRegister
+        slotClass = JSSlotBuffer.sizeClass(for: capacity)
+        registers = JSCoroutineBufferPool.allocate(slotClass)
+        requests = isAsyncGenerator ? JSGeneratorRequests() : nil
+    }
+
+    @inline(__always)
+    fileprivate static func takeSync(_ frame: JSFramePointer, prototype: JSObject? = nil) -> JSCoroutine {
+        let pool = JSCoroutineBufferPool.current()
+        if let reused = pool.popCoroutine() {
+            reused.reinitSync(frame, prototype: prototype)
+            return reused
+        }
+        let created = JSCoroutine(frame)
+        created.generatorPrototype = prototype
+        return created
+    }
+
+    @inline(__always)
+    private func reinitSync(_ frame: JSFramePointer, prototype: JSObject?) {
+        assert(requests == nil && count == 0 && registers == nil && ownedDelegate == nil)
+        state = .start
+        operation = .next
+        strict = false
+        scopeDepth = 0
+        code = frame.pointee.code
+        delegate = nil
+        generatorPrototype = prototype
+        instruction = frame.pointee.instruction.unsafelyUnwrapped
+        scope = frame.pointee.scope
         let totalRegisters = code._withUnsafeGuaranteedRef { $0.registerCount }
         registerCount = totalRegisters
         let capacity = totalRegisters - JSBytecode.functionRegister
         slotClass = JSSlotBuffer.sizeClass(for: capacity)
         registers = JSCoroutineBufferPool.allocate(slotClass)
-        requests = code._withUnsafeGuaranteedRef { $0.entry.isAsyncGenerator } ? JSGeneratorRequests() : nil
+        promise = nil
     }
 
     var isAsyncGenerator: Bool { requests != nil }
@@ -171,6 +251,8 @@ final class JSCoroutine {
     fileprivate func complete() {
         state = .completed
         delegate = nil
+        ownedDelegate = nil
+        generatorPrototype = nil
         if count > 0 { releaseContents() }
         releaseRegisters()
     }
@@ -178,6 +260,8 @@ final class JSCoroutine {
     /// Releases what a stopped function holds, without nesting for values that hold others.
     private func releaseContents() {
         delegate = nil
+        ownedDelegate = nil
+        generatorPrototype = nil
         guard let registers else {
             count = 0
             return
@@ -202,6 +286,8 @@ extension JSCoroutine: JSReferenceHolder {
             for index in 0..<count { graph.visit(registers[index]) }
         }
         if scopeDepth > 0 { graph.visit(JSScope.record(of: scope)) }
+        graph.visit(record: ownedDelegate)
+        graph.visit(generatorPrototype)
         graph.visit(promise)
         requests?.visitReferences(&graph)
     }
@@ -256,6 +342,8 @@ extension JSFrame.Flags {
     /// A `return` that has reached a `yield*` has resumed the generator. When it returns, so does the
     /// generator that delegates to it.
     static let isReturning = JSFrame.Flags(rawValue: 64)
+    /// A synchronous generator entered directly from a `yield*` call site without allocating a JSObject.
+    static let isInlineYieldStar = JSFrame.Flags(rawValue: 512)
 }
 
 extension JSInterpreter {
@@ -349,6 +437,8 @@ extension JSInterpreter {
         frame.pointee.coroutine._withUnsafeGuaranteedRef {
             if $0.state != .draining {
                 $0.state = .completed
+                $0.ownedDelegate = nil
+                $0.generatorPrototype = nil
                 $0.releaseRegisters()
             }
         }
@@ -482,7 +572,38 @@ extension JSInterpreter {
         _ value: JSValue,
         result: UnsafeMutablePointer<JSValue>
     ) throws -> JSFramePointer {
-        try enter(coroutine, .next, value, result: result, flags: .none)
+        if coroutine.state == .yielded, !coroutine.isAsyncGenerator,
+            coroutine.operation == .next, coroutine.delegate != nil
+        {
+            return try enterDelegated(coroutine, value, result: result)
+        }
+        return try enter(coroutine, .next, value, result: result, flags: .none)
+    }
+
+    /// Fast path for calling `.next()` on a generator suspended inside a synchronous `yield*` chain.
+    /// Avoids tearing down and re-entering every ancestor generator frame on each yield.
+    @inline(never)
+    private func enterDelegated(
+        _ coroutine: JSCoroutine,
+        _ value: JSValue,
+        result: UnsafeMutablePointer<JSValue>
+    ) throws -> JSFramePointer {
+        try checkStack()
+        let slot = try executionState.pointee.frameStack.reserve(1)
+        defer { executionState.pointee.frameStack.release(slot, count: 1) }
+        let output = try runDelegated(coroutine, value, slot: slot)
+        let outcome = deliveredOutcome
+        let caller = executionState.pointee.frame.unsafelyUnwrapped
+        let pc = caller.pointee.instruction.unsafelyUnwrapped
+        switch unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self) {
+        case .iteratorNext, .iteratorValue:
+            try deliver(output, outcome, toIteration: caller, pc, result)
+            return caller
+        default:
+            result.store(outcome == .result ? output : iteratorResult(output, done: outcome == .returned))
+            caller.pointee.instruction = pc + callStep(of: pc)
+            return caller
+        }
     }
 
     /// Resumes a generator from other code and returns what it hands over.
@@ -563,7 +684,7 @@ extension JSInterpreter {
     ) throws -> JSValue {
         try step()
         let pool = JSCoroutineBufferPool.current()
-        let base = pool.delegateChain.count
+        let base = pool.delegateChainCount
         var current = coroutine
         while let next = current.delegate?.takeUnretainedValue() {
             guard next.state == .yielded, !next.isAsyncGenerator, next.operation == .next else {
@@ -571,12 +692,12 @@ extension JSInterpreter {
                 break
             }
             current.state = .running
-            pool.delegateChain.append(.passUnretained(current))
+            pool.pushDelegate(current)
             current = next
         }
         defer {
-            while pool.delegateChain.count > base {
-                let parent = pool.delegateChain.removeLast().takeUnretainedValue()
+            while pool.delegateChainCount > base {
+                let parent = pool.popDelegate()
                 parent.state = .yielded
             }
         }
@@ -607,9 +728,19 @@ extension JSInterpreter {
                     try execute(frame)
                 }
                 let output = slot.take()
-                if deliveredOutcome == .returned, pool.delegateChain.count > base {
-                    let parent = pool.delegateChain.removeLast().takeUnretainedValue()
+                if deliveredOutcome == .returned, pool.delegateChainCount > base {
+                    let parent = pool.popDelegate()
                     parent.delegate = nil
+                    if var finished = parent.ownedDelegate {
+                        parent.ownedDelegate = nil
+                        if finished.state == .completed, finished.requests == nil,
+                            finished.count == 0, finished.registers == nil,
+                            finished.ownedDelegate == nil, finished.generatorPrototype == nil,
+                            finished.pendingErrors.isEmpty, isKnownUniquelyReferenced(&finished)
+                        {
+                            pool.pushCoroutine(finished)
+                        }
+                    }
                     parent.state = .yielded
                     current = parent
                     currentOp = .next
@@ -620,9 +751,19 @@ extension JSInterpreter {
                 }
                 return output
             } catch {
-                if pool.delegateChain.count > base, let thrown = catchValue(for: error) {
-                    let parent = pool.delegateChain.removeLast().takeUnretainedValue()
+                if pool.delegateChainCount > base, let thrown = catchValue(for: error) {
+                    let parent = pool.popDelegate()
                     parent.delegate = nil
+                    if var finished = parent.ownedDelegate {
+                        parent.ownedDelegate = nil
+                        if finished.state == .completed, finished.requests == nil,
+                            finished.count == 0, finished.registers == nil,
+                            finished.ownedDelegate == nil, finished.generatorPrototype == nil,
+                            finished.pendingErrors.isEmpty, isKnownUniquelyReferenced(&finished)
+                        {
+                            pool.pushCoroutine(finished)
+                        }
+                    }
                     parent.state = .yielded
                     current = parent
                     currentOp = .next
@@ -631,8 +772,8 @@ extension JSInterpreter {
                     throwingAtYieldStar = true
                     continue
                 }
-                while pool.delegateChain.count > base {
-                    let parent = pool.delegateChain.removeLast().takeUnretainedValue()
+                while pool.delegateChainCount > base {
+                    let parent = pool.popDelegate()
                     parent.delegate = nil
                     parent.state = .yielded
                 }
@@ -645,15 +786,26 @@ extension JSInterpreter {
     func plainNext(of generator: JSObject) -> JSValue? {
         guard generator.coroutine != nil, let iteratorIdentity else { return nil }
         let state = executionState
+        let protoMatches: Bool
+        if let ownProto = generator.prototypeRef {
+            protoMatches =
+                ownProto._withUnsafeGuaranteedRef {
+                    $0.prototypeRef?.toOpaque()
+                        == Unmanaged.passUnretained(generatorPrototypeObject).toOpaque()
+                }
+                && generatorPrototypeObject.prototypeRef?.toOpaque()
+                    == Unmanaged.passUnretained(iteratorPrototype).toOpaque()
+        } else {
+            protoMatches = false
+        }
         let isKnown =
-            generator.shapeID == state.pointee.plainGenerator.receiver
+            protoMatches && generator.shapeID == state.pointee.plainGenerator.receiver
             && withUnsafeBytes(of: state.pointee.plainGenerator.hops) { hops in
                 generator.end(
                     of: hops.baseAddress.unsafelyUnwrapped.assumingMemoryBound(to: UInt32.self),
                     depth: 3
                 )
-            } != nil && generator.prototype?.prototype === generatorPrototypeObject
-            && generatorPrototypeObject.prototype === iteratorPrototype
+            } != nil
         guard isKnown || rememberPlainGenerator(generator),
             case .object(let method)? = data(
                 of: iteratorPrototype,
@@ -683,6 +835,49 @@ extension JSInterpreter {
         return true
     }
 
+    /// Whether a freshly created generator object with `proto` can skip `GetIterator` and
+    /// `Generator.prototype.next` lookup because the prototype chain and methods are unmodified.
+    @inline(__always)
+    private func isPlainGeneratorPrototype(_ proto: JSObject) -> Bool {
+        guard let iteratorIdentity, !proto.isProxy,
+            proto.prototypeRef?.toOpaque() == Unmanaged.passUnretained(generatorPrototypeObject).toOpaque(),
+            !generatorPrototypeObject.isProxy,
+            generatorPrototypeObject.prototypeRef?.toOpaque()
+                == Unmanaged.passUnretained(iteratorPrototype).toOpaque(),
+            proto.shape.isEmptyRoot
+                || (proto.ownProperty(.string("next")) == nil
+                    && proto.ownProperty(.symbol(symbols.iterator)) == nil),
+            generatorPrototypeObject.ownProperty(.symbol(symbols.iterator)) == nil
+        else { return false }
+        let state = executionState
+        guard
+            case .object(let iterMethod)? = data(
+                of: iteratorPrototype,
+                .symbol(symbols.iterator),
+                &state.pointee.generatorIterator
+            ), iterMethod === iteratorIdentity,
+            case .object(let nextMethod)? = data(
+                of: generatorPrototypeObject,
+                .string("next"),
+                &state.pointee.generatorNext
+            ), nextMethod.asFunction?.forwarding == .resume
+        else { return false }
+        return true
+    }
+
+    /// Takes the captured prototype stored in `caller`'s `yieldStar` iteration slot when an
+    /// `.isInlineYieldStar` frame first needs to materialize a `JSCoroutine`.
+    @inline(__always)
+    private func takeInlineGeneratorPrototype(of frame: JSFramePointer) -> JSObject? {
+        guard let caller = frame.pointee.caller, let callerPC = caller.pointee.instruction,
+            UInt8(truncatingIfNeeded: callerPC.pointee) == JSOpcode.yieldStar.rawValue
+        else { return nil }
+        let slot = register(2, caller, callerPC)
+        guard case .object(let proto) = slot.pointee else { return nil }
+        slot.store(.undefined)
+        return proto
+    }
+
     // MARK: Handing over
 
     /// Hands a value to the code that has resumed the function that has just been left. Returns the frame to
@@ -693,11 +888,13 @@ extension JSInterpreter {
         to result: UnsafeMutablePointer<JSValue>,
         isEntry: Bool,
         isReturning: Bool = false,
-        from yielded: Unmanaged<JSCoroutine>? = nil
+        from yielded: Unmanaged<JSCoroutine>? = nil,
+        ownedYielded: JSCoroutine? = nil
     ) -> JSFramePointer? {
         var result = result
         var isEntry = isEntry
         var previous = yielded
+        var ownedPrevious = ownedYielded
         var previousReleased: Unmanaged<JSCoroutine>?
         defer { previousReleased?.release() }
         let execution = executionState
@@ -710,26 +907,44 @@ extension JSInterpreter {
                 }
                 return caller
             case .yieldStar where outcome == .returned:
+                let iteration = register(2, caller, pc)
+                if !iteration.isPlain { iteration.store(.undefined) }
+                if !(iteration + 1).isPlain { (iteration + 1).store(.undefined) }
                 result.store(value)
                 caller.pointee.instruction = pc + (isReturning ? JSBytecode.yieldStarLength : Int(pc[4]))
                 return caller
             case .yieldStar:
                 // What a generator yields to a delegation leaves the outer generator the same way.
-                let outerRef = caller.pointee.coroutine
-                let outer = outerRef.takeUnretainedValue()
+                let outer: JSCoroutine
+                let outerRef: Unmanaged<JSCoroutine>
+                let nextOwned: JSCoroutine?
+                if caller.pointee.flags.contains(.isCoroutine) {
+                    outerRef = caller.pointee.coroutine
+                    outer = outerRef.takeUnretainedValue()
+                    nextOwned = nil
+                } else {
+                    // Caller itself was entered via inline `yield*`; materialize its coroutine lazily.
+                    let outerProto = takeInlineGeneratorPrototype(of: caller)
+                    outer = JSCoroutine.takeSync(caller, prototype: outerProto)
+                    outerRef = .passUnretained(outer)
+                    nextOwned = outer
+                }
                 if outcome == .value, !caller.pointee.flags.contains(.isReturning),
                     outer.operation == .next,
                     let prev = previous?.takeUnretainedValue(),
                     prev.state == .yielded, !prev.isAsyncGenerator, prev.operation == .next
                 {
                     outer.delegate = .passUnretained(prev)
+                    outer.ownedDelegate = ownedPrevious
                 } else {
                     outer.delegate = nil
+                    outer.ownedDelegate = ownedPrevious
                 }
                 let oldReleased = previousReleased
                 previousReleased = nil
                 oldReleased?.release()
                 previous = outerRef
+                ownedPrevious = nextOwned
                 result = caller.pointee.result
                 isEntry = caller.pointee.flags.contains(.isEntry)
                 previousReleased = suspend(
@@ -799,11 +1014,48 @@ extension JSInterpreter {
         let window = frame.pointee.registers + JSBytecode.functionRegister
         guard case .object(let function) = window.pointee else { return frame }
         let known = data(of: function, .string("prototype"), &executionState.pointee.generatorPrototype)
+        let isAsync = bytecode(of: frame).entry.isAsyncGenerator
+        let isEntry = frame.pointee.flags.contains(.isEntry)
+
+        // Direct `yield*` fast path: if the caller immediately feeds this fresh sync generator
+        // into `getIterator -> loadUndefined -> yieldStar` and the generator prototype chain is
+        // unmodified, run the body inline without allocating a generator JSObject or JSCoroutine.
+        // If it returns without yielding, zero heap objects are allocated; if it suspends, its
+        // JSCoroutine is materialized lazily and owned directly by the delegating parent.
+        if !isAsync, !isEntry, case .object(let proto)? = known,
+            let caller = frame.pointee.caller,
+            caller.pointee.code._withUnsafeGuaranteedRef({ $0.jitEntry == nil }),
+            let callerPC = caller.pointee.instruction
+        {
+            let getIterPC = callerPC + callStep(of: callerPC)
+            if UInt8(truncatingIfNeeded: getIterPC.pointee) == JSOpcode.getIterator.rawValue {
+                let loadUndefPC = getIterPC + 3
+                let yieldStarPC = loadUndefPC + 2
+                if UInt8(truncatingIfNeeded: loadUndefPC.pointee) == JSOpcode.loadUndefined.rawValue,
+                    UInt8(truncatingIfNeeded: yieldStarPC.pointee) == JSOpcode.yieldStar.rawValue,
+                    getIterPC[2] == loadUndefPC[1],
+                    loadUndefPC[1] == yieldStarPC[1],
+                    getIterPC[1] == yieldStarPC[2],
+                    frame.pointee.result == register(2, caller, getIterPC),
+                    isPlainGeneratorPrototype(proto)
+                {
+                    try step()
+                    let iteration = register(2, caller, yieldStarPC)
+                    iteration.store(.object(proto))
+                    (iteration + 1).store(.undefined)
+                    caller.pointee.instruction = yieldStarPC
+                    frame.pointee.result = register(1, caller, yieldStarPC)
+                    frame.pointee.flags = frame.pointee.flags.union(.isInlineYieldStar)
+                    frame.pointee.instruction = pc + JSBytecode.createGeneratorLength
+                    return frame
+                }
+            }
+        }
+
         let proto: JSObject
         if case .object(let prototype)? = known {
             proto = prototype
         } else {
-            let isAsync = bytecode(of: frame).entry.isAsyncGenerator
             proto = try prototype(forNew: function, default: generatorPrototype(isAsync: isAsync))
         }
         let iterator: JSObject
@@ -813,9 +1065,8 @@ extension JSInterpreter {
         } else {
             iterator = makeObject(prototype: proto)
         }
-        let coroutine = JSCoroutine(frame)
+        let coroutine = isAsync ? JSCoroutine(frame) : JSCoroutine.takeSync(frame)
         let result = frame.pointee.result
-        let isEntry = frame.pointee.flags.contains(.isEntry)
         _ = suspend(frame, to: coroutine, .start, live: Int(pc[1]), at: pc + JSBytecode.createGeneratorLength)
         iterator.coroutine = coroutine
         return returned(iterator, to: result, isEntry: isEntry)
@@ -840,7 +1091,8 @@ extension JSInterpreter {
         let slot = register(1, frame, pc)
         let result = frame.pointee.result
         let isEntry = frame.pointee.flags.contains(.isEntry)
-        if !isEntry, let caller = frame.pointee.caller, let next = caller.pointee.instruction,
+        if !isEntry, frame.pointee.flags.contains(.isCoroutine), let caller = frame.pointee.caller,
+            let next = caller.pointee.instruction,
             UInt8(truncatingIfNeeded: next.pointee) == JSOpcode.iteratorNext.rawValue
         {
             // The value of a loop moves from one register to the other.
@@ -855,13 +1107,33 @@ extension JSInterpreter {
             return caller
         }
         let value = slot.take()
-        let yieldedRef = frame.pointee.coroutine
-        let released = yieldedRef._withUnsafeGuaranteedRef {
-            suspend(frame, to: $0, .yielded, live: Int(pc[2]), at: pc)
+        if frame.pointee.flags.contains(.isCoroutine) {
+            let yieldedRef = frame.pointee.coroutine
+            let released = yieldedRef._withUnsafeGuaranteedRef {
+                suspend(frame, to: $0, .yielded, live: Int(pc[2]), at: pc)
+            }
+            if isEntry {
+                deliveredOutcome = .value
+                result.store(value)
+                released?.release()
+                return nil
+            }
+            let next = deliver(value, .value, to: result, isEntry: false, from: yieldedRef)
+            released?.release()
+            return next
         }
-        let next = deliver(value, .value, to: result, isEntry: isEntry, from: yieldedRef)
-        released?.release()
-        return next
+        // Inline `yield*` generator suspending for the first time: materialize its coroutine lazily.
+        let proto = takeInlineGeneratorPrototype(of: frame)
+        let coroutine = JSCoroutine.takeSync(frame, prototype: proto)
+        _ = suspend(frame, to: coroutine, .yielded, live: Int(pc[2]), at: pc)
+        return deliver(
+            value,
+            .value,
+            to: result,
+            isEntry: isEntry,
+            from: .passUnretained(coroutine),
+            ownedYielded: coroutine
+        )
     }
 
     /// Resumes the iterator that a generator delegates to, the way the generator was resumed.
@@ -870,12 +1142,35 @@ extension JSInterpreter {
         _ = begin(frame, pc)
         let slot = register(1, frame, pc)
         let iteration = register(2, frame, pc)
-        guard case .object(let iterator) = iteration.pointee else { return frame }
-        let operation = frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
-            let operation = coroutine.operation
-            coroutine.operation = .next
-            return operation
+        let hasCoroutine = frame.pointee.flags.contains(.isCoroutine)
+        // If an inline `yield*` delegate receives `.return()` or `.throw()`, materialize its
+        // generator JSObject lazily using the captured `function.prototype` before forwarding.
+        if case .undefined = iteration.pointee, hasCoroutine,
+            let owned = frame.pointee.coroutine._withUnsafeGuaranteedRef({ coroutine -> JSCoroutine? in
+                let owned = coroutine.ownedDelegate
+                coroutine.ownedDelegate = nil
+                return owned
+            })
+        {
+            let proto = owned.generatorPrototype ?? generatorPrototypeObject
+            owned.generatorPrototype = nil
+            let materialized = makeObject(prototype: proto)
+            materialized.coroutine = owned
+            iteration.store(.object(materialized))
+            let nextMethod =
+                data(of: generatorPrototypeObject, .string("next"), &executionState.pointee.generatorNext)
+                ?? .undefined
+            (iteration + 1).store(nextMethod)
         }
+        guard case .object(let iterator) = iteration.pointee else { return frame }
+        let operation: JSIteratorOperation =
+            hasCoroutine
+            ? frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
+                let operation = coroutine.operation
+                coroutine.operation = .next
+                return operation
+            }
+            : .next
         let received = slot.take()
         if case .number(let position) = iteration[1] {
             if operation == .next {
@@ -893,7 +1188,58 @@ extension JSInterpreter {
         }
         try step()
         if operation == .next, let inner = resumableUnretained(iterator, iteration + 1) {
-            return try inner._withUnsafeGuaranteedRef { try enter($0, received, result: slot) }
+            return try inner._withUnsafeGuaranteedRef { coroutine in
+                if coroutine.state == .yielded, !coroutine.isAsyncGenerator,
+                    coroutine.operation == .next, coroutine.delegate != nil
+                {
+                    try checkStack()
+                    let temp = try executionState.pointee.frameStack.reserve(1)
+                    defer { executionState.pointee.frameStack.release(temp, count: 1) }
+                    let output = try runDelegated(coroutine, received, slot: temp)
+                    let outcome = deliveredOutcome
+                    if outcome == .returned {
+                        slot.store(output)
+                        frame.pointee.instruction = pc + Int(pc[4])
+                        return frame
+                    }
+                    let outer: JSCoroutine
+                    let outerRef: Unmanaged<JSCoroutine>
+                    let ownedOuter: JSCoroutine?
+                    if hasCoroutine {
+                        outerRef = frame.pointee.coroutine
+                        outer = outerRef.takeUnretainedValue()
+                        ownedOuter = nil
+                    } else {
+                        let proto = takeInlineGeneratorPrototype(of: frame)
+                        outer = JSCoroutine.takeSync(frame, prototype: proto)
+                        outerRef = .passUnretained(outer)
+                        ownedOuter = outer
+                    }
+                    if outcome == .value, !frame.pointee.flags.contains(.isReturning),
+                        outer.operation == .next,
+                        coroutine.state == .yielded, !coroutine.isAsyncGenerator,
+                        coroutine.operation == .next
+                    {
+                        outer.delegate = .passUnretained(coroutine)
+                    } else {
+                        outer.delegate = nil
+                    }
+                    let outerResult = frame.pointee.result
+                    let outerIsEntry = frame.pointee.flags.contains(.isEntry)
+                    let released = suspend(frame, to: outer, .yielded, live: Int(pc[3]), at: pc)
+                    let next = deliver(
+                        output,
+                        outcome,
+                        to: outerResult,
+                        isEntry: outerIsEntry,
+                        from: outerRef,
+                        ownedYielded: ownedOuter
+                    )
+                    released?.release()
+                    return next
+                }
+                return try enter(coroutine, .next, received, result: slot, flags: .none)
+            }
         }
         return try resumeDelegate(iterator, operation, received, frame, pc)
     }
@@ -962,11 +1308,24 @@ extension JSInterpreter {
     ) -> JSFramePointer? {
         let result = frame.pointee.result
         let isEntry = frame.pointee.flags.contains(.isEntry)
-        let released = frame.pointee.coroutine._withUnsafeGuaranteedRef {
-            suspend(frame, to: $0, .yielded, live: Int(pc[3]), at: pc)
+        if frame.pointee.flags.contains(.isCoroutine) {
+            let released = frame.pointee.coroutine._withUnsafeGuaranteedRef {
+                suspend(frame, to: $0, .yielded, live: Int(pc[3]), at: pc)
+            }
+            released?.release()
+            return deliver(value, outcome, to: result, isEntry: isEntry)
         }
-        released?.release()
-        return deliver(value, outcome, to: result, isEntry: isEntry)
+        let proto = takeInlineGeneratorPrototype(of: frame)
+        let coroutine = JSCoroutine.takeSync(frame, prototype: proto)
+        _ = suspend(frame, to: coroutine, .yielded, live: Int(pc[3]), at: pc)
+        return deliver(
+            value,
+            outcome,
+            to: result,
+            isEntry: isEntry,
+            from: .passUnretained(coroutine),
+            ownedYielded: coroutine
+        )
     }
 
     @inline(never)
@@ -978,7 +1337,12 @@ extension JSInterpreter {
         if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
         completeCoroutine(of: frame)
         pop(frame)
-        return deliver(value, .returned, to: result, isEntry: isEntry, isReturning: isReturning)
+        if isEntry {
+            deliveredOutcome = .returned
+            result.store(value)
+            return nil
+        }
+        return deliver(value, .returned, to: result, isEntry: false, isReturning: isReturning)
     }
 
     // MARK: Async functions
