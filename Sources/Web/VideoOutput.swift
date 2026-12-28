@@ -18,6 +18,14 @@ enum VideoOutputEvent: Sendable {
     case failed
 }
 
+/// A decoded picture together with the media timestamp selected by the native
+/// output for presentation. The image stays within the retained paint path;
+/// the document coordinator receives only the timestamp.
+struct VideoPlaybackFrame: @unchecked Sendable {
+    let image: CGImage
+    let presentationTime: Double
+}
+
 /// The subset of native playback consumed by the document media state.
 protocol VideoPlayback: AnyObject {
     var duration: Double? { get }
@@ -28,7 +36,9 @@ protocol VideoPlayback: AnyObject {
     var buffered: [ClosedRange<Double>] { get }
     var playing: Bool { get }
     var playbackStateSource: @Sendable () -> Bool { get }
-    var frameSource: @Sendable () -> CGImage? { get }
+    var frameSource: @Sendable () -> VideoPlaybackFrame? { get }
+    /// Nil means the native pipeline does not expose a reliable drop counter.
+    var droppedFrameSource: @Sendable () -> UInt64? { get }
 
     /// A nil route asks macOS to use the current default output device.
     func setOutputDevice(_ routingID: String?) throws
@@ -37,8 +47,8 @@ protocol VideoPlayback: AnyObject {
     func pause()
     func stop()
     func seek(to seconds: Double)
-    /// Returns a decoded image only when the item has reached a newer frame.
-    func copyFrame() -> CGImage?
+    /// Returns a decoded picture only when the item has reached a newer frame.
+    func copyFrame() -> VideoPlaybackFrame?
 }
 
 /// A native player for a resource whose loader has already applied the
@@ -141,8 +151,19 @@ final class VideoOutput: NSObject, VideoPlayback, @unchecked Sendable {
 
     var playbackStateSource: @Sendable () -> Bool { { [weak self] in self?.playing ?? false } }
 
-    var frameSource: @Sendable () -> CGImage? {
+    var frameSource: @Sendable () -> VideoPlaybackFrame? {
         { [weak self] in self?.copyFrame() }
+    }
+
+    var droppedFrameSource: @Sendable () -> UInt64? {
+        { [weak self] in
+            guard let self, !self.isStopped,
+                let count = self.item.accessLog()?.events.reversed().first(where: {
+                    $0.numberOfDroppedVideoFrames >= 0
+                })?.numberOfDroppedVideoFrames
+            else { return nil }
+            return UInt64(count)
+        }
     }
 
     func setOutputDevice(_ routingID: String?) throws {
@@ -186,7 +207,7 @@ final class VideoOutput: NSObject, VideoPlayback, @unchecked Sendable {
 
     /// A caller may reuse its prior image when this returns nil. This keeps
     /// repainting an unchanged frame from allocating another CGImage.
-    func copyFrame() -> CGImage? {
+    func copyFrame() -> VideoPlaybackFrame? {
         state.withLock { state in
             guard !state.stopped else { return nil }
             // Item time is mapped from the compositor's host clock, rather
@@ -204,8 +225,9 @@ final class VideoOutput: NSObject, VideoPlayback, @unchecked Sendable {
             guard !extent.isEmpty, let rendered = imageContext.createCGImage(image, from: extent) else {
                 return nil
             }
+            guard let presentationTime = usableSeconds(displayTime) else { return nil }
             state.lastFrameTime = displayTime
-            return rendered
+            return VideoPlaybackFrame(image: rendered, presentationTime: presentationTime)
         }
     }
 

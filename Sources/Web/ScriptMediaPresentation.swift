@@ -307,7 +307,7 @@ final class ScriptMediaPresentation: @unchecked Sendable {
                 sizeChanged = changed || sizeChanged
                 guard let image = binding.surface.decodedImage() else { continue }
                 let element = bridge.video.element(for: binding.node)
-                element.totalVideoFrames &+= 1
+                element.recordPresentedFrame()
                 if element.naturalSize != image.naturalSize {
                     element.naturalSize = image.naturalSize
                     sizeChanged = true
@@ -332,7 +332,7 @@ final class ScriptMediaPresentation: @unchecked Sendable {
                     mediaTime: current,
                     width: Int(element.naturalSize.width.rounded(.towardZero)),
                     height: Int(element.naturalSize.height.rounded(.towardZero)),
-                    presentedFrames: element.totalVideoFrames,
+                    presentedFrames: element.presentedVideoFrames,
                     in: bridge
                 )
             }

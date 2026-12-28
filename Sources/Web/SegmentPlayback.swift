@@ -192,7 +192,11 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
 
     var playing: Bool { serialized { running } }
     var playbackStateSource: @Sendable () -> Bool { { [weak self] in self?.playing ?? false } }
-    var frameSource: @Sendable () -> CGImage? { { [weak self] in self?.copyFrame() } }
+    var frameSource: @Sendable () -> VideoPlaybackFrame? { { [weak self] in self?.copyFrame() } }
+
+    // Sample-buffer playback owns its decoder. It has no AVPlayer access log
+    // from which to obtain the native dropped-frame count.
+    var droppedFrameSource: @Sendable () -> UInt64? { { nil } }
 
     var buffered: [ClosedRange<Double>] { serialized { playableRanges() } }
 
@@ -461,17 +465,20 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         }
     }
 
-    func copyFrame() -> CGImage? {
+    func copyFrame() -> VideoPlaybackFrame? {
         let time = currentTime
-        let pixel = frames.withLock { frames -> CVPixelBuffer? in
+        let frame = frames.withLock { frames -> Frame? in
             guard let index = frames.lastIndex(where: { $0.time <= time }) else { return nil }
-            let pixel = frames[index].buffer
+            let frame = frames[index]
             frames.removeFirst(index + 1)
-            return pixel
+            return frame
         }
-        guard let pixel else { return nil }
-        let image = CIImage(cvPixelBuffer: pixel)
-        return imageContext.createCGImage(image, from: image.extent.integral)
+        guard let frame else { return nil }
+        let image = CIImage(cvPixelBuffer: frame.buffer)
+        guard let rendered = imageContext.createCGImage(image, from: image.extent.integral) else {
+            return nil
+        }
+        return VideoPlaybackFrame(image: rendered, presentationTime: frame.time)
     }
 
     private func resetDecoder() {

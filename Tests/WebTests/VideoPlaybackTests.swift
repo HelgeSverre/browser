@@ -279,6 +279,41 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func aNativeFrameDrivesQualityAndVideoFrameCallbacksWithoutAPaint() async throws {
+        let page = Page(
+            html: """
+                <video muted autoplay src="clip.mp4" style="width: 32px"></video>
+                <script>
+                const video = document.querySelector('video');
+                video.requestVideoFrameCallback((_, metadata) => {
+                  const quality = video.getVideoPlaybackQuality();
+                  document.title = `${metadata.mediaTime}/${metadata.presentedFrames}/${quality.totalVideoFrames}/${quality.droppedVideoFrames}`;
+                });
+                </script>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let output = RecordingVideo()
+        let bridge = try #require(page.scripts)
+        bridge.video.makeOutput = { _, _, _, callback in
+            output.notify = callback
+            return output
+        }
+
+        try await drain(page, session)
+        output.droppedVideoFrames = 2
+        output.notify?(.ready(duration: 3, naturalSize: CGSize(width: 32, height: 16), hasAudio: false))
+        while !output.playing { _ = try #require(try await page.runDueTask(session: session)) }
+        output.notify?(.playing)
+        try await drain(page, session)
+
+        #expect(page.title == "0/1/3/2")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func pausedVideoKeepsTheFallbackInsteadOfShowingNativePreroll() async throws {
         let page = Page(
             html: "<video src=\"clip.mp4\" style=\"width: 32px\"></video>",
@@ -376,7 +411,13 @@ private final class RecordingVideo: VideoPlayback {
     }
 
     var notify: (@Sendable (VideoOutputEvent) -> Void)?
-    var currentTime = 0.0
+    private let clock = Mutex(0.0)
+    private let lastFrameTime = Mutex<Double?>(nil)
+    private let reportedDrops = Mutex<UInt64?>(nil)
+    var currentTime: Double {
+        get { clock.withLock { $0 } }
+        set { clock.withLock { $0 = newValue } }
+    }
     var duration: Double? = 4
     var muted = false
     var volume = 1.0
@@ -386,12 +427,31 @@ private final class RecordingVideo: VideoPlayback {
     private let nativePlaying = Flag()
     var playing: Bool { nativePlaying.value.withLock { $0 } }
     var stopped = false
+    var droppedVideoFrames: UInt64? {
+        get { reportedDrops.withLock { $0 } }
+        set { reportedDrops.withLock { $0 = newValue } }
+    }
     var playbackStateSource: @Sendable () -> Bool {
         let flag = nativePlaying
         return { flag.value.withLock { $0 } }
     }
-    var frameSource: @Sendable () -> CGImage? { { VideoPlaybackTests.frame } }
-    func copyFrame() -> CGImage? { VideoPlaybackTests.frame }
+    var frameSource: @Sendable () -> VideoPlaybackFrame? {
+        let clock = clock
+        let lastFrameTime = lastFrameTime
+        return {
+            let time = clock.withLock { $0 }
+            return lastFrameTime.withLock { previous in
+                guard previous != time else { return nil }
+                previous = time
+                return VideoPlaybackFrame(image: VideoPlaybackTests.frame, presentationTime: time)
+            }
+        }
+    }
+    var droppedFrameSource: @Sendable () -> UInt64? {
+        let reportedDrops = reportedDrops
+        return { reportedDrops.withLock { $0 } }
+    }
+    func copyFrame() -> VideoPlaybackFrame? { frameSource() }
     func setOutputDevice(_ routingID: String?) throws { outputDeviceID = routingID }
 
     func play() -> Bool {
