@@ -356,6 +356,7 @@ import Testing
             secondLine.setStart(text, 3);
             secondLine.setEnd(text, 5);
             const before = secondLine.getBoundingClientRect();
+            check(secondLine.getClientRects().length === 1 && Math.abs(before.width - fragment.width) < 1, "second line offsets");
             scroller.scrollTop = 18;
             const after = secondLine.getBoundingClientRect();
             check(after.y < before.y && after.width > 0, "scrolled text fragment: " + [before.y, after.y]);

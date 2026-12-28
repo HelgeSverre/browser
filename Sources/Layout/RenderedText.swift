@@ -526,7 +526,7 @@ final class RenderedText {
 
         if startContainer === endContainer, startContainer.tag == "#text" {
             return textNodeSelection(
-                nodeID: ObjectIdentifier(startContainer),
+                node: startContainer,
                 startOffset: startOffset,
                 endOffset: endOffset
             )
@@ -574,14 +574,26 @@ final class RenderedText {
     }
 
     private func textNodeSelection(
-        nodeID: ObjectIdentifier,
+        node: Node,
         startOffset: Int,
         endOffset: Int
     ) -> TextSelection? {
         var consumed = 0
         var anchor: Int?
         var focus: Int?
+        let source = node.data as NSString
+        let nodeID = ObjectIdentifier(node)
         for (span, run) in runs where run.source.node == nodeID {
+            // Line breaking and white-space collapsing can omit source spaces
+            // between shaped runs. DOM offsets still include those UTF-16 units.
+            if let first = run.text.utf16.first {
+                while consumed < source.length {
+                    let unit = source.character(at: consumed)
+                    guard unit != first, unit == 32 || (9...10).contains(unit) || unit == 12 || unit == 13
+                    else { break }
+                    consumed += 1
+                }
+            }
             let localStart = max(0, startOffset - consumed)
             let localEnd = min(run.length, endOffset - consumed)
             if localStart < localEnd {
