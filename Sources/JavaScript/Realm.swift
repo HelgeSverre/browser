@@ -1,8 +1,14 @@
 import CoreFoundation
+import Synchronization
 
 /// One identity and strong registry per context. Objects retain this identity
 /// so a stale callback cannot be reused by a later context.
 final class JSRealm {
+    /// Process-unique identifier for this realm, used to scope monotonic IDs such as rejection tokens.
+    private static let nextRealmID = Atomic<UInt64>(1)
+    let id: UInt64 = JSRealm.nextRealmID.wrappingAdd(1, ordering: .relaxed).newValue
+    private var nextRejectionID: UInt64 = 0
+
     /// The fewest allocations between two cycle passes.
     static let minimumCollectionInterval = 16_384
 
@@ -451,6 +457,14 @@ final class JSRealm {
         functionPool.pushUnmanaged(unmanaged)
     }
 
+    /// Returns a monotonic non-zero identifier for tracking an unhandled promise rejection in this realm.
+    @inline(__always)
+    func allocateRejectionID() -> UInt64 {
+        nextRejectionID &+= 1
+        if nextRejectionID == 0 { nextRejectionID = 1 }
+        return nextRejectionID
+    }
+
     /// Recycles a uniquely owned, resettable ordinary, array, or non-native script function object into
     /// this realm's pool. Must only be called when the caller holds the sole strong reference (never from
     /// `deinit`).
@@ -465,24 +479,36 @@ final class JSRealm {
         guard allowsObjectPooling, object._withUnsafeGuaranteedRef({ $0.isPoolable }) else {
             return object.release()
         }
+        let heap = JSThreadHeap.unretained.takeUnretainedValue()
+        recyclePoolableUnmanaged(object, in: heap)
+    }
+
+    /// Zero-ARC version reusing a caller-fetched `JSThreadHeap` to avoid per-object TLS lookups.
+    @inline(__always)
+    func recycleUnmanaged(_ object: Unmanaged<JSObject>, in heap: JSThreadHeap) {
+        guard allowsObjectPooling, object._withUnsafeGuaranteedRef({ $0.isPoolable }) else {
+            return object.release()
+        }
+        recyclePoolableUnmanaged(object, in: heap)
+    }
+
+    @inline(__always)
+    private func recyclePoolableUnmanaged(_ object: Unmanaged<JSObject>, in heap: JSThreadHeap) {
         let kind = object._withUnsafeGuaranteedRef { $0.kind }
         switch kind {
         case .ordinary:
             guard !ordinaryPool.isFull else { return object.release() }
-            let heap = JSThreadHeap.unretained.takeUnretainedValue()
             object._withUnsafeGuaranteedRef { $0.resetForPool(heap, recycleInto: self) }
             guard allowsObjectPooling, !ordinaryPool.isFull else { return object.release() }
             ordinaryPool.pushUnmanaged(object)
         case .array:
             guard !arrayPool.isFull else { return object.release() }
-            let heap = JSThreadHeap.unretained.takeUnretainedValue()
             object._withUnsafeGuaranteedRef { $0.resetForPool(heap, recycleInto: self) }
             guard allowsObjectPooling, !arrayPool.isFull else { return object.release() }
             arrayPool.pushUnmanaged(object)
         case .function:
             guard !functionPool.isFull else { return object.release() }
             let function = Unmanaged<JSFunction>.fromOpaque(object.toOpaque())
-            let heap = JSThreadHeap.unretained.takeUnretainedValue()
             function._withUnsafeGuaranteedRef { $0.resetFunctionForPool(heap) }
             guard allowsObjectPooling, !functionPool.isFull else { return function.release() }
             functionPool.pushUnmanaged(function)
@@ -822,7 +848,7 @@ final class JSRealm {
                 droppedObjects += objects.dropRecent()
                 droppedScopes += scopes.dropRecent()
             } else if objects.isWindowFull {
-                droppedObjects += objects.dropRecent()
+                objects.settleRecent()
             }
             sweepingClosureCycles = false
         }
@@ -845,7 +871,13 @@ final class JSRealm {
     func add(_ scope: JSScope) {
         // This can run code of the host, so it comes first.
         if scopes.isWindowFull {
-            let dropped = scopes.dropRecent()
+            // Sweep dead recent objects first so dead closures release their scopes before
+            // `scopes.dropRecent()` settles survivors (matching `dropDeadReturningDropped()`).
+            var dropped = 0
+            if objects.hasRecentEntries {
+                dropped += objects.dropRecent(allowSettle: false)
+            }
+            dropped += scopes.dropRecent()
             if dropped > 0 { quartersSinceCollection = max(0, quartersSinceCollection - dropped * 4) }
         }
         guard !scope.registeredInRealm, !isClosed else { return }

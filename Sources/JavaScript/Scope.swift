@@ -284,6 +284,8 @@ final class JSScope {
             return extra?.object.map { Unmanaged.passUnretained($0).toOpaque() }
         }
     }
+    @inline(__always)
+    var hasResources: Bool { extra?.resources.isEmpty == false }
     var resources: [JSDisposableResource] {
         _read {
             if let extra { yield extra.resources } else { yield[] }
@@ -534,11 +536,12 @@ final class JSScope {
         let scopeRef = Unmanaged.passUnretained(self)
         let externalRefs =
             JSRealm.rawScopeRetainCount(scopeRef) - (JSRealm.singleScopeRetainCount - 1) - 1 - callerRetains
-        guard externalRefs > 0 else { return false }
+        guard externalRefs > 0, externalRefs <= bindings.count else { return false }
         let scopeOpaque = scopeRef.toOpaque()
         var matched: [(fn: Unmanaged<JSFunction>, count: Int)] = []
+        var aborted = false
         bindings.forEachStoredValue { value in
-            guard case .object(let object) = value, object.kind == .function,
+            guard !aborted, case .object(let object) = value, object.kind == .function,
                 object.extra == nil, object.builtinSlots == nil, object.hasNoStoredValues,
                 !object.isWeakKey
             else { return }
@@ -549,9 +552,11 @@ final class JSScope {
                 matched[index].count += 1
                 return
             }
+            if matched.isEmpty { matched.reserveCapacity(externalRefs) }
             matched.append((fnRef, 1))
+            if matched.count > externalRefs { aborted = true }
         }
-        guard matched.count == externalRefs else { return false }
+        guard !aborted, matched.count == externalRefs else { return false }
         let objectBaseline = JSRealm.singleObjectRetainCount - 1
         for entry in matched {
             let expected =
