@@ -296,6 +296,8 @@ public class JSObject: CustomStringConvertible {
         static let holdsObjects = Flags(rawValue: 512)
         /// Everything that says how the object is called.
         static let anyCall = Flags(rawValue: 64 | 128)
+        // Bit 10 (1024) is free. Bits 11...15 (`BuiltinSlotTag.mask = 0xF800`) store the active
+        // `BuiltinSlots` tag for `builtinSlotRef`.
 
         // Every object reads and sets flags. Without the optimizer, the versions of the standard library
         // go through many generic calls.
@@ -374,55 +376,199 @@ public class JSObject: CustomStringConvertible {
             prototypeRef: prototypeRef
         )
     }
+    private enum BuiltinSlotTag: UInt16 {
+        static let mask: UInt16 = 0xF800
+
+        case none = 0x0000
+        case numberFormat = 0x0800
+        case dateTimeFormat = 0x1000
+        case intl = 0x1800
+        case disposableStack = 0x2000
+        case regExpIteration = 0x2800
+        case arrayBuffer = 0x3000
+        case dataView = 0x3800
+        case classElements = 0x4000
+        case iteration = 0x4800
+        case generator = 0x5000
+        case coroutine = 0x5800
+        case collection = 0x6000
+        case weakCollection = 0x6800
+        case weakRef = 0x7000
+        case finalizationRegistry = 0x7800
+        case promise = 0x8000
+        case iteratorHelper = 0x8800
+        case wrappedIterator = 0x9000
+        case synchronousIterator = 0x9800
+        case enumeration = 0xA000
+        case regExp = 0xA800
+        case typedArray = 0xB000
+        case proxy = 0xB800
+    }
+
     /// The position that a cycle pass gave this object. It says nothing about any other pass.
     final var graphPosition: Int32 = 0
-    private(set) final var builtinSlots: BuiltinSlots? {
-        willSet {
-            // `RegExp.prototype.compile` gives an object another pattern.
-            assert(
-                builtinSlots == nil || newValue == nil || regExp != nil,
-                "a built-in record is already installed"
-            )
-        }
-        didSet {
-            switch builtinSlots {
-            case nil:
-                proxyRef = nil
-                collectionRef = nil
-                weakCollectionRef = nil
-            case .proxy(let record):
-                proxyRef = .passUnretained(record)
-                collectionRef = nil
-                weakCollectionRef = nil
-            case .collection(let collection):
-                proxyRef = nil
-                collectionRef = .passUnretained(collection)
-                weakCollectionRef = nil
-                collection.owner = .passUnretained(self)
-            case .weakCollection(let collection):
-                proxyRef = nil
-                collectionRef = nil
-                weakCollectionRef = .passUnretained(collection)
-                collection.holder = .passUnretained(self)
-            default:
-                proxyRef = nil
-                collectionRef = nil
-                weakCollectionRef = nil
-            }
-            if holdsRecord { registerInRealm() }
-        }
-    }
-    /// Unretained cache of `.proxy(record)` in `builtinSlots` so proxy checks and trap lookups avoid
-    /// copying/retaining `BuiltinSlots?`. Kept in sync by `builtinSlots.didSet`.
-    private(set) final var proxyRef: Unmanaged<JSProxy>? = nil
-    /// Unretained cache of `.collection(record)` in `builtinSlots` so keyed collection direct calls
-    /// avoid copying/retaining `BuiltinSlots?`. Kept in sync by `builtinSlots.didSet`.
-    private(set) final var collectionRef: Unmanaged<JSCollection>? = nil
-    /// Unretained cache of `.weakCollection(record)` in `builtinSlots` so weak collection direct calls
-    /// avoid copying/retaining `BuiltinSlots?`. Kept in sync by `builtinSlots.didSet`.
-    private(set) final var weakCollectionRef: Unmanaged<JSWeakCollection>? = nil
+    /// Owns the single retained built-in record when `builtinSlotTagBits != 0`. Packing the tag in
+    /// `flags` keeps `JSObject` at 80 bytes and lets hot proxy/collection checks read this pointer
+    /// without constructing `BuiltinSlots`.
+    private final var builtinSlotRef: Unmanaged<AnyObject>? = nil
     /// The values that few objects have.
     final var extra: JSObjectExtra?
+
+    @inline(__always)
+    private final var builtinSlotTagBits: UInt16 {
+        flags.rawValue & BuiltinSlotTag.mask
+    }
+
+    @inline(__always)
+    private final func hasBuiltinSlot(_ tag: BuiltinSlotTag) -> Bool {
+        builtinSlotTagBits == tag.rawValue
+    }
+
+    @inline(__always)
+    private final func setBuiltinSlot(_ record: AnyObject, tag: BuiltinSlotTag) {
+        builtinSlotRef = .passRetained(record)
+        flags = Flags(rawValue: (flags.rawValue & ~BuiltinSlotTag.mask) | tag.rawValue)
+    }
+
+    @inline(__always)
+    private final func takeBuiltinSlotRef() -> Unmanaged<AnyObject>? {
+        let previous = builtinSlotRef
+        builtinSlotRef = nil
+        flags = Flags(rawValue: flags.rawValue & ~BuiltinSlotTag.mask)
+        return previous
+    }
+
+    /// The active built-in internal slot record, if any. Backed by `builtinSlotRef` and the 5-bit
+    /// tag in `flags`.
+    private(set) final var builtinSlots: BuiltinSlots? {
+        @inline(__always)
+        get {
+            let tag = builtinSlotTagBits
+            guard tag != 0, let ref = builtinSlotRef else { return nil }
+            let ptr = ref.toOpaque()
+            switch tag {
+            case BuiltinSlotTag.numberFormat.rawValue:
+                return .numberFormat(Unmanaged<JSNumberFormatState>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.dateTimeFormat.rawValue:
+                return .dateTimeFormat(
+                    Unmanaged<JSDateTimeFormatState>.fromOpaque(ptr).takeUnretainedValue()
+                )
+            case BuiltinSlotTag.intl.rawValue:
+                return .intl(Unmanaged<JSIntlRecord>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.disposableStack.rawValue:
+                return .disposableStack(Unmanaged<JSDisposableStack>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.regExpIteration.rawValue:
+                return .regExpIteration(Unmanaged<JSRegExpIteration>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.arrayBuffer.rawValue:
+                return .arrayBuffer(Unmanaged<JSArrayBuffer>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.dataView.rawValue:
+                return .dataView(Unmanaged<JSDataView>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.classElements.rawValue:
+                return .classElements(Unmanaged<JSClassElements>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.iteration.rawValue:
+                return .iteration(Unmanaged<JSIterationState>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.generator.rawValue:
+                return .generator(Unmanaged<JSGeneratorExecution>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.coroutine.rawValue:
+                return .coroutine(Unmanaged<JSCoroutine>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.collection.rawValue:
+                return .collection(Unmanaged<JSCollection>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.weakCollection.rawValue:
+                return .weakCollection(Unmanaged<JSWeakCollection>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.weakRef.rawValue:
+                return .weakRef(Unmanaged<JSWeakRef>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.finalizationRegistry.rawValue:
+                return .finalizationRegistry(
+                    Unmanaged<JSFinalizationRegistry>.fromOpaque(ptr).takeUnretainedValue()
+                )
+            case BuiltinSlotTag.promise.rawValue:
+                return .promise(Unmanaged<JSPromise>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.iteratorHelper.rawValue:
+                return .iteratorHelper(Unmanaged<JSIteratorHelper>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.wrappedIterator.rawValue:
+                return .wrappedIterator(Unmanaged<JSIteratorRecord>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.synchronousIterator.rawValue:
+                return .synchronousIterator(
+                    Unmanaged<JSIteratorRecord>.fromOpaque(ptr).takeUnretainedValue()
+                )
+            case BuiltinSlotTag.enumeration.rawValue:
+                return .enumeration(Unmanaged<JSPropertyEnumeration>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.regExp.rawValue:
+                return .regExp(Unmanaged<JSRegExpState>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.typedArray.rawValue:
+                return .typedArray(Unmanaged<JSTypedArray>.fromOpaque(ptr).takeUnretainedValue())
+            case BuiltinSlotTag.proxy.rawValue:
+                return .proxy(Unmanaged<JSProxy>.fromOpaque(ptr).takeUnretainedValue())
+            default:
+                preconditionFailure("invalid built-in slot tag: \(tag)")
+            }
+        }
+        set {
+            // `RegExp.prototype.compile` gives an object another pattern.
+            assert(
+                builtinSlotTagBits == 0 || newValue == nil || hasBuiltinSlot(.regExp),
+                "a built-in record is already installed"
+            )
+            let previous = takeBuiltinSlotRef()
+            if let newValue {
+                switch newValue {
+                case .numberFormat(let record): setBuiltinSlot(record, tag: .numberFormat)
+                case .dateTimeFormat(let record): setBuiltinSlot(record, tag: .dateTimeFormat)
+                case .intl(let record): setBuiltinSlot(record, tag: .intl)
+                case .disposableStack(let record): setBuiltinSlot(record, tag: .disposableStack)
+                case .regExpIteration(let record): setBuiltinSlot(record, tag: .regExpIteration)
+                case .arrayBuffer(let record): setBuiltinSlot(record, tag: .arrayBuffer)
+                case .dataView(let record): setBuiltinSlot(record, tag: .dataView)
+                case .classElements(let record): setBuiltinSlot(record, tag: .classElements)
+                case .iteration(let record): setBuiltinSlot(record, tag: .iteration)
+                case .generator(let record): setBuiltinSlot(record, tag: .generator)
+                case .coroutine(let record): setBuiltinSlot(record, tag: .coroutine)
+                case .collection(let collection):
+                    setBuiltinSlot(collection, tag: .collection)
+                    collection.owner = .passUnretained(self)
+                case .weakCollection(let collection):
+                    setBuiltinSlot(collection, tag: .weakCollection)
+                    collection.holder = .passUnretained(self)
+                case .weakRef(let record): setBuiltinSlot(record, tag: .weakRef)
+                case .finalizationRegistry(let record): setBuiltinSlot(record, tag: .finalizationRegistry)
+                case .promise(let record): setBuiltinSlot(record, tag: .promise)
+                case .iteratorHelper(let record): setBuiltinSlot(record, tag: .iteratorHelper)
+                case .wrappedIterator(let record): setBuiltinSlot(record, tag: .wrappedIterator)
+                case .synchronousIterator(let record): setBuiltinSlot(record, tag: .synchronousIterator)
+                case .enumeration(let record): setBuiltinSlot(record, tag: .enumeration)
+                case .regExp(let record): setBuiltinSlot(record, tag: .regExp)
+                case .typedArray(let record): setBuiltinSlot(record, tag: .typedArray)
+                case .proxy(let record): setBuiltinSlot(record, tag: .proxy)
+                }
+                if holdsRecord { registerInRealm() }
+            }
+            previous?.release()
+        }
+    }
+    /// Unretained view of `.proxy(record)` in `builtinSlotRef` so proxy checks and trap lookups avoid
+    /// copying/retaining `BuiltinSlots?`.
+    final var proxyRef: Unmanaged<JSProxy>? {
+        @inline(__always) get {
+            guard hasBuiltinSlot(.proxy), let ref = builtinSlotRef else { return nil }
+            return Unmanaged<JSProxy>.fromOpaque(ref.toOpaque())
+        }
+    }
+    /// Unretained view of `.collection(record)` in `builtinSlotRef` so keyed collection direct calls
+    /// avoid copying/retaining `BuiltinSlots?`.
+    final var collectionRef: Unmanaged<JSCollection>? {
+        @inline(__always) get {
+            guard hasBuiltinSlot(.collection), let ref = builtinSlotRef else { return nil }
+            return Unmanaged<JSCollection>.fromOpaque(ref.toOpaque())
+        }
+    }
+    /// Unretained view of `.weakCollection(record)` in `builtinSlotRef` so weak collection direct calls
+    /// avoid copying/retaining `BuiltinSlots?`.
+    final var weakCollectionRef: Unmanaged<JSWeakCollection>? {
+        @inline(__always) get {
+            guard hasBuiltinSlot(.weakCollection), let ref = builtinSlotRef else { return nil }
+            return Unmanaged<JSWeakCollection>.fromOpaque(ref.toOpaque())
+        }
+    }
 
     /// The realm that the object belongs to for good. Nil until a host object is first given to one.
     final var realm: JSRealm? { @inline(__always) get { shape.realm } }
@@ -437,21 +583,30 @@ public class JSObject: CustomStringConvertible {
     /// Whether there are built-in slots that may hold a script value. Collections without an object do not.
     @inline(__always)
     final var holdsRecord: Bool {
-        switch builtinSlots {
-        case nil: false
-        case .collection(let collection): collection.holdsObjects
-        case .weakCollection(let collection): collection.holdsObjects
-        case .promise(let promise): promise.holdsObjects
+        switch builtinSlotTagBits {
+        case 0: false
+        case BuiltinSlotTag.collection.rawValue:
+            Unmanaged<JSCollection>.fromOpaque(builtinSlotRef.unsafelyUnwrapped.toOpaque())
+                ._withUnsafeGuaranteedRef { $0.holdsObjects }
+        case BuiltinSlotTag.weakCollection.rawValue:
+            Unmanaged<JSWeakCollection>.fromOpaque(builtinSlotRef.unsafelyUnwrapped.toOpaque())
+                ._withUnsafeGuaranteedRef { $0.holdsObjects }
+        case BuiltinSlotTag.promise.rawValue:
+            Unmanaged<JSPromise>.fromOpaque(builtinSlotRef.unsafelyUnwrapped.toOpaque())
+                ._withUnsafeGuaranteedRef { $0.holdsObjects }
         default: true
         }
     }
     /// Lets a collection that others may keep for longer forget this object.
     @inline(__always)
     final func leaveCollection() {
-        switch builtinSlots {
-        case nil: break
-        case .collection(let collection): collection.owner = nil
-        case .weakCollection(let collection): collection.holder = nil
+        switch builtinSlotTagBits {
+        case BuiltinSlotTag.collection.rawValue:
+            Unmanaged<JSCollection>.fromOpaque(builtinSlotRef.unsafelyUnwrapped.toOpaque())
+                ._withUnsafeGuaranteedRef { $0.owner = nil }
+        case BuiltinSlotTag.weakCollection.rawValue:
+            Unmanaged<JSWeakCollection>.fromOpaque(builtinSlotRef.unsafelyUnwrapped.toOpaque())
+                ._withUnsafeGuaranteedRef { $0.holder = nil }
         default: break
         }
     }
@@ -1008,7 +1163,7 @@ public class JSObject: CustomStringConvertible {
     }
 
     @inline(__always)
-    final var isProxy: Bool { proxyRef != nil }
+    final var isProxy: Bool { hasBuiltinSlot(.proxy) }
 
     /// An array whose elements all are plain data in `elements` and whose length can change.
     final var isPlainArray: Bool {
@@ -1598,10 +1753,8 @@ public class JSObject: CustomStringConvertible {
                 == 0,
             kind == .ordinary || kind == .array || isNonNativeFunction
         {
-            switch builtinSlots {
-            case nil, .classElements: canStage = true
-            default: canStage = false
-            }
+            let tag = builtinSlotTagBits
+            canStage = tag == 0 || tag == BuiltinSlotTag.classElements.rawValue
         } else {
             canStage = false
         }
@@ -1956,21 +2109,22 @@ extension JSObject {
                     | Flags.refusesPrivateElements.rawValue))
                 == 0
         else { return false }
-        if let builtinSlots {
-            guard kind == .ordinary, case .collection = builtinSlots else { return false }
-            return true
+        let tag = builtinSlotTagBits
+        if tag != 0 {
+            return kind == .ordinary && tag == BuiltinSlotTag.collection.rawValue
         }
         if kind == .ordinary || kind == .array { return true }
         return kind == .function && !unsafeDowncast(self, to: JSFunction.self).isNative
     }
 
-    /// Extracts a `.collection` record and returns its retained reference without keeping an extra
-    /// local binding alive at the caller's uniqueness check.
+    /// Extracts a `.collection` record and transfers its retained reference to the caller without
+    /// adding an extra retain or keeping a local binding alive at the uniqueness check.
     @inline(never)
     final func takeCollectionForPool() -> Unmanaged<JSCollection>? {
-        guard case .collection(let collection) = builtinSlots else { return nil }
-        collection.owner = nil
-        return Unmanaged.passRetained(collection)
+        guard hasBuiltinSlot(.collection), let ref = takeBuiltinSlotRef() else { return nil }
+        let collection = Unmanaged<JSCollection>.fromOpaque(ref.toOpaque())
+        collection._withUnsafeGuaranteedRef { $0.owner = nil }
+        return collection
     }
 
     /// Resets every `JSObject` field without draining `heap`, so callers can also recycle a
@@ -1983,14 +2137,14 @@ extension JSObject {
             assertHoldsNoObject()
             destroyStoredValues(in: heap)
         }
-        if builtinSlots != nil, let ref = takeCollectionForPool() {
-            builtinSlots = nil
+        if hasBuiltinSlot(.collection), let ref = takeCollectionForPool() {
             if let realm, realm.allowsObjectPooling, ref.isOnlyReference {
                 realm.recycleCollectionUnmanaged(ref, in: heap)
             } else {
                 ref.release()
             }
         }
+        assert(builtinSlotRef == nil && builtinSlotTagBits == 0)
         elements = JSDenseElements(holes: 0)
         slots = nil
         slotClass = 0
@@ -2012,6 +2166,7 @@ extension JSObject {
     @inline(__always)
     final func resetEmptyObjectFieldsForPool(_ heap: JSThreadHeap) -> Bool {
         assert(!holdsObjects && slots == nil && elements.isEmpty && elements.length == 0)
+        assert(builtinSlotRef == nil && builtinSlotTagBits == 0)
         slotClass = 0
         shape = JSShapeTable.detachedRoot(kind.shapeClass)
         shapeID = 0
@@ -2032,7 +2187,7 @@ extension JSObject {
     /// the realm, prototype, slots, or elements.
     @inline(__always)
     final func resetForPool(_ heap: JSThreadHeap, recycleInto realm: JSRealm? = nil) {
-        if !holdsObjects && hasNoStoredValues && prototypeRef == nil && builtinSlots == nil {
+        if !holdsObjects && hasNoStoredValues && prototypeRef == nil && builtinSlotTagBits == 0 {
             _ = resetEmptyObjectFieldsForPool(heap)
             return
         }
@@ -2054,16 +2209,14 @@ extension JSObject {
             (slots + 2).isObject,
             (slots + 2).knownObject.toOpaque() == Unmanaged.passUnretained(prototype).toOpaque()
         else { return false }
-        switch builtinSlots {
-        case nil, .classElements: return true
-        default: return false
-        }
+        let tag = builtinSlotTagBits
+        return tag == 0 || tag == BuiltinSlotTag.classElements.rawValue
     }
 
     /// Whether `self` is a registered, poolable class prototype holding `constructor` in slot 0.
     @inline(__always)
     final func isClassPrototypePairCandidate(linking constructor: JSObject) -> Bool {
-        guard isRegistered, extra == nil, builtinSlots == nil, kind == .ordinary,
+        guard isRegistered, extra == nil, builtinSlotTagBits == 0, kind == .ordinary,
             (flags.rawValue
                 & (Flags.weakKey.rawValue | Flags.permanent.rawValue
                     | Flags.usesIntrinsicPrototype.rawValue | Flags.htmlDDA.rawValue
@@ -2096,10 +2249,9 @@ extension JSObject {
             scriptNode = refs.node
             scriptClosure = refs.closure
         }
-        var recycledElements: JSClassElements?
-        if case .classElements(let elements) = builtinSlots {
-            builtinSlots = nil
-            recycledElements = elements
+        var recycledElements: Unmanaged<JSClassElements>?
+        if hasBuiltinSlot(.classElements), let ref = takeBuiltinSlotRef() {
+            recycledElements = Unmanaged<JSClassElements>.fromOpaque(ref.toOpaque())
         }
         let storedElements: JSDenseElements? =
             (!elements.isEmpty || elements.length != 0) ? elements.take() : nil
@@ -2130,9 +2282,7 @@ extension JSObject {
             }
             JSSlotBuffer.free(storedSlots, storedClass, in: heap)
         }
-        if recycledElements != nil {
-            let elementsRef = Unmanaged.passRetained(recycledElements.unsafelyUnwrapped)
-            recycledElements = nil
+        if let elementsRef = recycledElements {
             elementsRef._withUnsafeGuaranteedRef { elements in
                 if !elements.fields.isEmpty {
                     for index in 0..<elements.fields.count {
@@ -2187,7 +2337,7 @@ extension JSObject {
     @inline(__always)
     final func detachForPoolAfterCollection() {
         assert(slots == nil && slotClass == 0 && prototypeRef == nil)
-        assert(extra == nil && builtinSlots == nil && elements.isEmpty)
+        assert(extra == nil && builtinSlotRef == nil && builtinSlotTagBits == 0 && elements.isEmpty)
         elements = JSDenseElements(holes: 0)
         shape = JSShapeTable.detachedRoot(kind.shapeClass)
         shapeID = 0
@@ -2253,8 +2403,8 @@ extension JSObject {
     ) {
         assert(self.slots == nil && self.slotClass == 0 && self.prototypeRef == nil)
         assert(
-            self.extra == nil && self.builtinSlots == nil && self.elements.isEmpty
-                && self.elements.length == 0
+            self.extra == nil && self.builtinSlotRef == nil && self.builtinSlotTagBits == 0
+                && self.elements.isEmpty && self.elements.length == 0
         )
         self.shape = shape
         self.shapeID = shape.id
@@ -2274,7 +2424,9 @@ extension JSObject {
         return prototypeRef
     }
 
-    func clearBuiltinSlots() { builtinSlots = nil }
+    func clearBuiltinSlots() {
+        takeBuiltinSlotRef()?.release()
+    }
 
     /// Replaces an element that the array has. Returns false when `index` is out of range.
     @inline(__always)

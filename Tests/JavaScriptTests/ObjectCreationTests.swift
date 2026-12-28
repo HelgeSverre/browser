@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import JavaScript
@@ -1087,5 +1088,70 @@ struct ObjectCreationTests {
             """
         )
         #expect(result.description == "ok")
+    }
+
+    @Test("JSObject fits in 80 bytes and keeps packed built-in slot refs accurate across reuse")
+    func jsObjectSizeAndPackedBuiltinSlotRefs() throws {
+        #expect(class_getInstanceSize(JSObject.self) == 80)
+
+        let context = JSContext()
+        let proxyValue = try context.evaluate("new Proxy({ x: 1 }, { get: (t, k) => k === 'x' ? 42 : t[k] })")
+        let setValue = try context.evaluate("new Set([1, 2])")
+        let weakMapValue = try context.evaluate("new WeakMap()")
+        let plainValue = try context.evaluate("({ a: 1 })")
+
+        guard case .object(let proxyObj) = proxyValue,
+            case .object(let setObj) = setValue,
+            case .object(let weakMapObj) = weakMapValue,
+            case .object(let plainObj) = plainValue
+        else {
+            Issue.record("expected object values")
+            return
+        }
+
+        #expect(proxyObj.isProxy)
+        #expect(proxyObj.proxyRef != nil)
+        #expect(proxyObj.collectionRef == nil)
+        #expect(proxyObj.weakCollectionRef == nil)
+
+        #expect(!setObj.isProxy)
+        #expect(setObj.proxyRef == nil)
+        #expect(setObj.collectionRef != nil)
+        #expect(setObj.weakCollectionRef == nil)
+
+        #expect(!weakMapObj.isProxy)
+        #expect(weakMapObj.proxyRef == nil)
+        #expect(weakMapObj.collectionRef == nil)
+        #expect(weakMapObj.weakCollectionRef != nil)
+
+        #expect(!plainObj.isProxy)
+        #expect(plainObj.proxyRef == nil)
+        #expect(plainObj.collectionRef == nil)
+        #expect(plainObj.weakCollectionRef == nil)
+
+        let reused = try context.evaluate(
+            """
+            (() => {
+                for (let i = 0; i < 200; i++) {
+                    const s = new Set([i, i + 1]);
+                    if (!s.has(i) || s.size !== 2) return 'set';
+                    const m = new Map([['k', i]]);
+                    if (m.get('k') !== i || m.size !== 1) return 'map';
+                    const p = new Proxy({ v: i }, { get: (t, k) => t[k] + 1 });
+                    if (p.v !== i + 1) return 'proxy';
+                    const wm = new WeakMap();
+                    const key = { i };
+                    wm.set(key, i);
+                    if (wm.get(key) !== i) return 'weakmap';
+                    const o = { n: i };
+                    if (typeof o.size !== 'undefined' || o.n !== i) return 'plain';
+                }
+                const rx = /abc/g;
+                rx.compile('xyz', 'i');
+                return rx.test('XYZ') && !rx.global ? 'ok' : 'regexp';
+            })();
+            """
+        )
+        #expect(reused.description == "ok")
     }
 }
