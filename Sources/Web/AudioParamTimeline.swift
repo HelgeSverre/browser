@@ -235,19 +235,21 @@ struct AudioParamTimeline: Sendable {
         return lower + (Double(values[index + 1]) - lower) * (position - Double(index))
     }
 
-    /// Fill one block. A single element means that the value is constant.
-    mutating func render(from frame: Int, count: Int, sampleRate: Double) -> [Float] {
+    /// Fill one render quantum, preserving an unchanging value inline.
+    mutating func render(from frame: Int, count: Int, sampleRate: Double) -> AudioGraph.Signal {
         let start = Double(frame) / sampleRate
         advance(to: start)
         let first = Float(value(at: start))
-        guard changes(before: Double(frame + count) / sampleRate) else { return [first] }
+        guard count > 1, changes(before: Double(frame + count) / sampleRate) else {
+            return AudioGraph.Signal(first)
+        }
         var output = [Float](repeating: first, count: count)
         for offset in 1..<count {
             let time = Double(frame + offset) / sampleRate
             advance(to: time)
             output[offset] = Float(value(at: time))
         }
-        return output
+        return AudioGraph.Signal(varying: output)
     }
 
     private func changes(before end: Double) -> Bool {
