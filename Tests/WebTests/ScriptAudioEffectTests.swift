@@ -80,6 +80,7 @@ extension ScriptWebAudioTests {
               respond({ type: 'bandpass', Q: 2 }, 3000), respond({ type: 'notch' }, 3000),
               respond({ type: 'allpass' }, 5000), respond({ type: 'peaking', gain: 6 }, 3000),
               respond({ type: 'lowshelf', gain: 6 }, 0), respond({ type: 'highshelf', gain: 6 }, 24000),
+              respond({ type: 'highshelf', gain: 6 }, 6000),
               respond({ type: 'lowpass', frequency: 1500, detune: 1200, Q: 6 }, 3000),
             ].map(level => round(level, 3));
 
@@ -109,7 +110,7 @@ extension ScriptWebAudioTests {
             """
         )
         #expect(
-            title == "1.995|1.995|1.000|0.000|1.000|1.995|1.995|1.995|1.995|"
+            title == "1.995|1.995|1.000|0.000|1.000|1.995|1.995|1.995|1.922|1.995|"
                 + "NaN|NaN||lowpass|350|InvalidAccessError|TypeError"
         )
     }
