@@ -1219,11 +1219,13 @@ struct LanguageSemanticsTests {
                     static get p() { return this.#p; }
                     get x() { return this.#v; }
                     set x(n) { this.#v = n; }
+                    over() { return 1; }
+                    get over() { return 2; }
                 };
                 const inst = new C();
                 inst.x = 9;
                 okSymbols && afterDelete && order.join(",") === "a,b:1:true,c,d"
-                    && C.a === 11 && C.dyn === 5 && C.p === 2 && inst.x === 9;
+                    && C.a === 11 && C.dyn === 5 && C.p === 2 && inst.x === 9 && inst.over === 2;
                 """
             ).description == "true"
         )

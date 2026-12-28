@@ -538,7 +538,12 @@ final class JSScope {
     /// Whether a binding or a private record holds an object that `isDeep` accepts, or can hold one.
     @inline(__always)
     func holdsValue(where isDeep: (JSObject) -> Bool) -> Bool {
-        if extra != nil { return true }
+        if let extra,
+            extra.object != nil || extra.importMeta != nil || !extra.imports.isEmpty
+                || !extra.resources.isEmpty
+        {
+            return true
+        }
         if let activation {
             if case .object(let object) = activation.thisValue, isDeep(object) { return true }
             if let function = activation.function, isDeep(function) { return true }
@@ -574,7 +579,7 @@ final class JSScope {
         }
         if extra != nil {
             takeExtraReferences(heap)
-            extra = nil
+            // Keep the empty `Extra` container so pooled `with` scopes avoid reallocating it.
         }
         varScopeRaw = nil
         layoutID = nil

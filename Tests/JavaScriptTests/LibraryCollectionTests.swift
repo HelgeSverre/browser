@@ -266,6 +266,26 @@ struct LibraryCollectionTests {
             map.get(untouched) === undefined && !set.has(untouched) && map.get(keys[0]).replaced === true
                 && keys.slice(1).every((k, i) => map.get(k) === i + 1 && set.has(k) === Boolean((i + 1) & 1))
             """,
+            """
+            let ok = true;
+            for (let round = 0; round < 3; round++) {
+                const wm = new WeakMap(), ws = new WeakSet(), strong = new Map(), keys = [];
+                for (let i = 0; i < 300; i++) {
+                    const k = { i, round };
+                    keys.push(k);
+                    wm.set(k, i % 3 === 0 ? 's' + i : i);
+                    strong.set(k, i * 2);
+                    if (i & 1) ws.add(k);
+                }
+                for (let i = 0; i < 300; i += 2) ws.delete(keys[i]);
+                ws.delete(keys[1]);
+                if (ws.has(keys[1]) || !ws.has(keys[3])) ok = false;
+                if (wm.get(keys[0]) !== 's0' || wm.get(keys[1]) !== 1 || strong.get(keys[299]) !== 598) ok = false;
+                strong.clear();
+                if (strong.size !== 0) ok = false;
+            }
+            ok
+            """,
         ])
     }
 

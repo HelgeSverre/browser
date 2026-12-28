@@ -3288,10 +3288,29 @@ final class JSInterpreter {
 
     /// Whether the `Symbol.unscopables` object of a `with` target hides `name`.
     private func isUnscopable(_ name: String, in scope: JSScope, _ object: JSObject) throws -> Bool {
-        guard scope.isWith, case .object(let blocked) = try get(object, .symbol(symbols.unscopables)) else {
+        guard scope.isWith, !hasNoUnscopablesOnChain(object),
+            case .object(let blocked) = try get(object, .symbol(symbols.unscopables))
+        else {
             return false
         }
         return JSInterpreter.toBoolean(try get(blocked, name))
+    }
+
+    /// True when no object on `object`'s prototype chain can supply `Symbol.unscopables`: no proxies,
+    /// no host properties, no symbol keys, and no lazy properties.
+    @inline(__always)
+    func hasNoUnscopablesOnChain(_ object: JSObject) -> Bool {
+        var current: JSObject? = object
+        while let candidate = current {
+            if candidate.isProxy || candidate.hostProperties != nil
+                || candidate.shape.flags.contains(.hasSymbols)
+                || candidate.shape.flags.contains(.hasLazy)
+            {
+                return false
+            }
+            current = candidate.prototypeRef?.takeUnretainedValue()
+        }
+        return true
     }
 
     func readBinding(_ identifier: JSIdentifier, in holder: JSScope) throws -> JSValue {

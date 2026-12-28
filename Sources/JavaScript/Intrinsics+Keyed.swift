@@ -317,20 +317,26 @@ private enum JSKeyedDirect {
 
     static let weakMapHas: JSDirectBody = { arguments, count, result, _ in
         withWeak(arguments, count, isSet: false) { collection, key in
-            result.assumingMemoryBound(to: JSValue.self).setBoolean(collection.contains(key))
+            let found = key.isObject ? collection.containsObject(key.knownObject) : collection.contains(key)
+            result.assumingMemoryBound(to: JSValue.self).setBoolean(found)
             return true
         }
     }
     static let weakSetHas: JSDirectBody = { arguments, count, result, _ in
         withWeak(arguments, count, isSet: true) { collection, key in
-            result.assumingMemoryBound(to: JSValue.self).setBoolean(collection.contains(key))
+            let found = key.isObject ? collection.containsObject(key.knownObject) : collection.contains(key)
+            result.assumingMemoryBound(to: JSValue.self).setBoolean(found)
             return true
         }
     }
     static let weakMapGet: JSDirectBody = { arguments, count, result, _ in
         withWeak(arguments, count, isSet: false) { collection, key in
             let result = result.assumingMemoryBound(to: JSValue.self)
-            if !collection.copyValue(for: key, to: result) { result.setUndefined() }
+            let found =
+                key.isObject
+                ? collection.copyValue(forObject: key.knownObject, to: result)
+                : collection.copyValue(for: key, to: result)
+            if !found { result.setUndefined() }
             return true
         }
     }
@@ -340,7 +346,7 @@ private enum JSKeyedDirect {
         guard count > 1 else { return false }
         return withWeak(arguments, count, isSet: false) { collection, key in
             guard key.isObject else { return false }
-            collection.set(key, key + 1)
+            collection.setObject(key.knownObject, key + 1)
             result.assumingMemoryBound(to: JSValue.self).initializeCopy(of: receiver(arguments))
             return true
         }
@@ -348,7 +354,7 @@ private enum JSKeyedDirect {
     static let weakSetAdd: JSDirectBody = { arguments, count, result, _ in
         withWeak(arguments, count, isSet: true) { collection, key in
             guard key.isObject else { return false }
-            collection.set(key, key)
+            collection.setObject(key.knownObject, key)
             result.assumingMemoryBound(to: JSValue.self).initializeCopy(of: receiver(arguments))
             return true
         }
