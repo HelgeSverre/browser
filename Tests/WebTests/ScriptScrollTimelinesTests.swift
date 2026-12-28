@@ -134,5 +134,6 @@ import Testing
         )
         #expect(page.diagnostics.isEmpty)
         #expect(page.title == "ok")
+        #expect(page.scripts?.animations.nextDeadline == nil)
     }
 }

@@ -763,7 +763,9 @@ final class ScriptAnimation: ScriptEventTarget {
     func completionDeadline(using clock: PerformanceClock, origin: ContinuousClock.Instant)
         -> ContinuousClock.Instant?
     {
-        guard hasPendingFinishNotification else { return nil }
+        // Scroll progress has no wall-clock finish time. Scheduling its range
+        // end as a time deadline can continually preempt the next timer.
+        guard !usesProgressTimeline, hasPendingFinishNotification else { return nil }
         if let delegate {
             let state = delegate.playState
             if state == "finished" {
