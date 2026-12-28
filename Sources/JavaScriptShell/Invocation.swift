@@ -48,7 +48,7 @@ enum Invocation {
     private static let jit = Option<JSJITMode>(
         "jit",
         valueName: "mode",
-        help: "Baseline JIT mode: auto, off, or force."
+        help: "JIT mode: auto, off, force, or tier2."
     ) { JSJITMode(rawValue: $0.lowercased()) }
     private static let file = Argument<String>(
         "file|-",

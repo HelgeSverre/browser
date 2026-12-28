@@ -771,6 +771,14 @@ final class JSBytecode {
     /// Whether compiled ARM64 code is a small straight-line leaf (no loops, no calls, small body)
     /// where interpreted callers stay in the interpreter in `.auto` mode to avoid trampoline bounce.
     var jitIsSmallLeaf: Bool = false
+    /// Entry point of Tier-2 optimizing ARM64 code for this bytecode, or nil while not Tier-2 compiled.
+    var jitTier2Entry: UnsafeRawPointer? = nil
+    /// Speculative deoptimization metadata table for `jitTier2Entry`, or nil when unused.
+    var jitTier2DeoptTable: JSJITDeoptTable? = nil
+    /// Lazily allocated Tier-2 profiling feedback (nil for cold functions).
+    var tier2Feedback: JSTier2Feedback? = nil
+    /// Number of speculative Tier-2 deoptimizations experienced by this bytecode.
+    var tier2DeoptCount: UInt32 = 0
     private let callees: [JSCallee]
 
     /// The registers in front of register 0, which every call provides.
@@ -878,6 +886,23 @@ final class JSBytecode {
         for index in 0..<writeCaches.count { writeCaches.start[index].removeAll() }
         writeCaches.deallocate()
         jitOffsets?.deallocate()
+        jitTier2Entry = nil
+        jitTier2DeoptTable = nil
+        tier2Feedback = nil
+    }
+
+    /// Returns this bytecode's Tier-2 feedback store, allocating it lazily on first use.
+    @inline(__always)
+    func ensureTier2Feedback() -> JSTier2Feedback {
+        if let existing = tier2Feedback { return existing }
+        return allocateTier2Feedback()
+    }
+
+    @inline(never)
+    private func allocateTier2Feedback() -> JSTier2Feedback {
+        let created = JSTier2Feedback(for: self)
+        tier2Feedback = created
+        return created
     }
 
     /// The operand word of a register or constant.

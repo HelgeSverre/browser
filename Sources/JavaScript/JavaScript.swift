@@ -50,22 +50,28 @@ public struct JSCallback: Hashable {
     }
 }
 
-/// Controls baseline ARM64 JIT compilation of hot JavaScript bytecode.
+/// Controls ARM64 JIT compilation of hot JavaScript bytecode.
 public enum JSJITMode: String, Sendable, Equatable {
     case auto
     case off
     case force
+    case tier2
 
     private static let configured = Mutex<JSJITMode?>(nil)
 
-    /// Reads `BROWSER_JS_JIT` (`auto`, `off`, or `force`), falling back to `.auto`.
-    public static var defaultFromEnvironment: JSJITMode {
+    /// Parses a JIT mode string (`auto`, `off`, `force`, or `tier2`), falling back to `.auto`.
+    static func parse(_ raw: String?) -> JSJITMode {
         guard
-            let raw = ProcessInfo.processInfo.environment["BROWSER_JS_JIT"]?
+            let normalized = raw?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
         else { return .auto }
-        return JSJITMode(rawValue: raw) ?? .auto
+        return JSJITMode(rawValue: normalized) ?? .auto
+    }
+
+    /// Reads `BROWSER_JS_JIT` (`auto`, `off`, `force`, or `tier2`), falling back to `.auto`.
+    public static var defaultFromEnvironment: JSJITMode {
+        parse(ProcessInfo.processInfo.environment["BROWSER_JS_JIT"])
     }
 
     /// The default mode used when `JSExecutionLimits` does not specify one explicitly.
