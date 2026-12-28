@@ -47,7 +47,10 @@ final class LinkedSheetPreparation {
         let ordered = inputs.map { Job($0.content, preferences: preferences) }
         jobs = Dictionary(uniqueKeysWithValues: zip(inputs.map(\.identifier), ordered))
         worker = Task(executorPreference: DocumentExecutor.shared) {
-            for job in ordered {
+            // The synchronous style read consumes sheet order from the front.
+            // Starting at the end lets its independent immutable parse overlap
+            // that first read instead of contending for the same sheet lock.
+            for job in ordered.reversed() {
                 guard !Task.isCancelled else { return }
                 _ = job.parse(at: viewportWidth)
             }

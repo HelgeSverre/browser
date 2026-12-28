@@ -1858,10 +1858,10 @@ public final class Page {
             try becomeInteractive(using: network, bridge: bridge)
         }
         if pendingFrameScripts.isEmpty { try await runTask(using: bridge, session: session, interactive) }
-        if !deferred.isEmpty, loadedSheets.contains(where: { $0.sheet != nil }) {
-            let inputs = authorSheets.current.inputs.filter {
-                $0.source?.href != nil && parsedAuthorSheets[$0.identifier]?.content != $0.content
-            }
+        let inputs = authorSheets.current.inputs.filter {
+            $0.source?.href != nil && parsedAuthorSheets[$0.identifier]?.content != $0.content
+        }
+        if !deferred.isEmpty || inputs.count > 1 {
             linkedSheetPreparation = LinkedSheetPreparation(
                 inputs,
                 viewportWidth: viewportWidth,
