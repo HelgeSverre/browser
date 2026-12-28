@@ -46,6 +46,24 @@ struct LibraryTextTests {
             "'stra\\u00dfe \\ufb01'.toUpperCase() === 'STRASSE FI' && '\\u0130'.toLowerCase() === 'i\\u0307'",
             "'\\u039f\\u03a3 \\u03a3 \\u039f\\u03a3.\\u0391'.toLowerCase() === '\\u03bf\\u03c2 \\u03c3 \\u03bf\\u03c3.\\u03b1'",
             "'THE QUICK BROWN FOX @[`{'.toLowerCase() === 'the quick brown fox @[`{'",
+            """
+            "a-b-c".replaceAll("-", "") === "abc" && "---".replaceAll("-", "") === ""
+                && "abc".replaceAll("-", "x") === "abc" && "a-b-c".replaceAll("-", ":") === "a:b:c"
+                && "ab".replaceAll("", "-") === "-a-b-"
+                && "a-b-c-d-e-f-g-h".replaceAll("-", "X") === "aXbXcXdXeXfXgXh"
+                && "5".padStart(4, "0") === "0005" && "5".padEnd(4, "0") === "5000"
+                && "5".padStart(6, "ab") === "ababa5" && "5".padEnd(6, "ab") === "5ababa"
+                && "".padStart(4, "x") === "xxxx" && "x".padStart(1, "0") === "x"
+                && "ab,cd,ef".split(",").join("|") === "ab|cd|ef"
+                && ",a,,b,".split(",").join("|") === "|a||b|"
+                && "a,b,c".split(",", 2).join("|") === "a|b"
+                && "a,b,c".split(",", 0).length === 0
+                && "01234567890123456".lastIndexOf("0") === 10
+                && "01234567890123456".lastIndexOf("z") === -1
+                && "abcdefghij".indexOf("def") === 3 && "abcdefghij".indexOf("j") === 9
+                && "abcdefghij".indexOf("z") === -1 && "a$b".replaceAll("$", "x") === "axb"
+                && "a-b".replaceAll("-", "$$") === "a$b"
+            """,
         ])
     }
 
@@ -199,6 +217,21 @@ struct LibraryTextTests {
             BigInt(value.toString()) === value && BigInt("0x" + (-value).toString(16)) === -value
                 && (2n ** 128n).toString() === "340282366920938463463374607431768211456"
                 && (10n ** 40n).toString() === "1" + "0".repeat(40) && (35n ** 30n).toString(35) === "1" + "0".repeat(30)
+            """,
+            """
+            const maxWord = (1n << 64n) - 1n;
+            const carry = (maxWord << 128n) | (maxWord << 64n) | maxWord;
+            (carry + 1n === (1n << 192n)) && ((1n << 192n) - 1n === carry)
+                && (-(carry) - 1n === -(1n << 192n)) && (-(1n << 192n) + 1n === -carry)
+                && (carry * 3n === (1n << 192n) * 3n - 3n) && (3n * carry === carry * 3n)
+                && (carry * -1n === -carry) && (carry * 0n === 0n)
+                && ((1n << 112n) - 1n === (1n << 112n) + (-1n))
+                && ((-(1n << 112n)) + 1n === -((1n << 112n) - 1n))
+                && ((carry + 0n) === carry) && ((0n - carry) === -carry)
+                && ((carry + 7n) % 1000003n === ((carry % 1000003n) + 7n) % 1000003n)
+                && ((carry ^ (1n << 190n)) === carry - (1n << 190n))
+                && ((1n << 130n) - ((1n << 130n) - 5n) === 5n)
+                && (5n - (1n << 130n) === -((1n << 130n) - 5n))
             """,
             """
             Number(2n ** 53n + 1n) === 2 ** 53 && Number(2n ** 200n + 2n ** 147n) === 2 ** 200

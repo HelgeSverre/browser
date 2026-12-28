@@ -130,7 +130,16 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     }
 
     /// The number of words of the magnitude.
-    var wordCount: Int { withMagnitude { $0.count } }
+    var wordCount: Int {
+        @inline(__always) get {
+            switch value {
+            case .large(let storage): return storage.header.count
+            case .small(let low, let mid, let high):
+                let magnitude = (Int128(high) << 96 | Int128(mid) << 64 | Int128(low)).magnitude
+                return magnitude >> 64 != 0 ? 2 : magnitude != 0 ? 1 : 0
+            }
+        }
+    }
 
     // MARK: Comparison
 
@@ -371,24 +380,143 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         return try sum(other, negated: true)
     }
 
+    /// Allocates a storage known to be large (`used > 2` words, or caller ensures `fitsSmall` is false)
+    /// and initializes all `count` words via `body`.
+    @inline(__always)
+    private static func makeLarge(count: Int, _ body: (UnsafeMutablePointer<UInt64>) throws -> Bool) throws
+        -> Self
+    {
+        guard count <= maximumBits / 64 + 1 else { throw tooLarge }
+        let storage = JSBigIntStorage.make(count: count)
+        let isNegative = try body(storage.words)
+        var used = count
+        while used > 0, storage.words[used - 1] == 0 { used -= 1 }
+        if used <= 2, let small = small(storage.words, used, isNegative) { return small }
+        storage.finish(count: used, isNegative)
+        guard storage.magnitude.bitCount <= maximumBits else { throw tooLarge }
+        return Self(storage)
+    }
+
+    @inline(__always)
+    private static func smallWord(_ value: Self) -> (word: UInt64, isNegative: Bool)? {
+        guard case .small(let low, let mid, let high) = value.value else { return nil }
+        let sign = Int64(bitPattern: low) >> 63
+        if mid == UInt32(truncatingIfNeeded: sign), high == Int16(truncatingIfNeeded: sign) {
+            let signed = Int64(bitPattern: low)
+            return (signed.magnitude, signed < 0)
+        }
+        return nil
+    }
+
     private func sum(_ other: Self, negated: Bool) throws -> Self {
-        try withMagnitude { a in
-            try other.withMagnitude { b in
-                let sign = b.isNegative != negated
-                if a.isNegative == sign {
-                    let (long, short) = a.count >= b.count ? (a, b) : (b, a)
-                    return try Self.make(count: long.count + 1) { words in
-                        long.add(short, into: words)
-                        return sign
-                    }
-                }
-                let isLarger = a.compare(b) >= 0
-                let (long, short) = isLarger ? (a, b) : (b, a)
-                return try Self.make(count: long.count) { words in
-                    long.subtract(short, into: words)
-                    return isLarger ? a.isNegative : sign
+        if case .large(let aStorage) = value, let b = Self.smallWord(other) {
+            if b.word == 0 { return self }
+            let sign = b.isNegative != negated
+            return try withExtendedLifetime(aStorage) {
+                try Self.sum(aStorage.magnitude, word: b.word, sign: sign)
+            }
+        }
+        if case .large(let bStorage) = other.value, let a = Self.smallWord(self) {
+            if a.word == 0 { return negated ? -other : other }
+            let b = bStorage.magnitude
+            let sign = b.isNegative != negated
+            return try withExtendedLifetime(bStorage) {
+                try Self.sum(b, word: a.word, sign: a.isNegative, resultSignIfFlipped: sign)
+            }
+        }
+        if case .large(let aStorage) = value, case .large(let bStorage) = other.value {
+            return try withExtendedLifetime(aStorage) {
+                try withExtendedLifetime(bStorage) {
+                    try Self.sum(aStorage.magnitude, bStorage.magnitude, negated: negated)
                 }
             }
+        }
+        return try withMagnitude { a in
+            try other.withMagnitude { b in
+                try Self.sum(a, b, negated: negated)
+            }
+        }
+    }
+
+    @inline(__always)
+    private static func sum(_ a: JSMagnitude, _ b: JSMagnitude, negated: Bool) throws -> Self {
+        let sign = b.isNegative != negated
+        if a.isNegative == sign {
+            let (long, short) = a.count >= b.count ? (a, b) : (b, a)
+            let canOverflow: Bool
+            if short.count == long.count {
+                let (topSum, overflow) = long.words[long.count - 1].addingReportingOverflow(
+                    short.words[short.count - 1]
+                )
+                canOverflow = overflow || topSum == .max
+            } else {
+                canOverflow = long.words[long.count - 1] == .max
+            }
+            let capacity = canOverflow ? long.count + 1 : long.count
+            if long.count > 2 {
+                return try Self.makeLarge(count: capacity) { words in
+                    long.add(short, into: words, capacity: capacity)
+                    return sign
+                }
+            }
+            return try Self.make(count: capacity) { words in
+                long.add(short, into: words, capacity: capacity)
+                return sign
+            }
+        }
+        let isLarger = a.compare(b) >= 0
+        let (long, short) = isLarger ? (a, b) : (b, a)
+        return try Self.make(count: long.count) { words in
+            long.subtract(short, into: words)
+            return isLarger ? a.isNegative : sign
+        }
+    }
+
+    /// Adds or subtracts a single `UInt64` word with `sign` to/from a large magnitude `a`.
+    @inline(__always)
+    private static func sum(
+        _ a: JSMagnitude,
+        word: UInt64,
+        sign: Bool,
+        resultSignIfFlipped: Bool? = nil
+    ) throws -> Self {
+        let aSign = resultSignIfFlipped ?? a.isNegative
+        if aSign == sign {
+            let canOverflow = a.words[a.count - 1] == .max
+            let capacity = canOverflow ? a.count + 1 : a.count
+            return try Self.makeLarge(count: capacity) { words in
+                let (first, carry0) = a.words[0].addingReportingOverflow(word)
+                words[0] = first
+                var carry: UInt64 = carry0 ? 1 : 0
+                var index = 1
+                while carry != 0, index < a.count {
+                    let (sum, overflow) = a.words[index].addingReportingOverflow(1)
+                    words[index] = sum
+                    carry = overflow ? 1 : 0
+                    index += 1
+                }
+                if index < a.count {
+                    (words + index).update(from: a.words + index, count: a.count - index)
+                }
+                if canOverflow { words[a.count] = carry }
+                return sign
+            }
+        }
+        return try Self.make(count: a.count) { words in
+            let (first, borrow0) = a.words[0].subtractingReportingOverflow(word)
+            words[0] = first
+            var borrow: UInt64 = borrow0 ? 1 : 0
+            var index = 1
+            while borrow != 0, index < a.count {
+                let (diff, underflow) = a.words[index].subtractingReportingOverflow(1)
+                words[index] = diff
+                borrow = underflow ? 1 : 0
+                index += 1
+            }
+            if index < a.count {
+                (words + index).update(from: a.words + index, count: a.count - index)
+            }
+            return aSign
         }
     }
 
@@ -405,15 +533,63 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
                 return Self.fromInt128(Int128(product.high) << 64 | Int128(product.low))
             }
         }
+        if case .large(let aStorage) = value, let b = Self.smallWord(other) {
+            if b.word == 0 { return .zero }
+            if b.word == 1 { return b.isNegative ? -self : self }
+            return try withExtendedLifetime(aStorage) {
+                try Self.multiplied(aStorage.magnitude, by: b.word, isNegative: b.isNegative)
+            }
+        }
+        if case .large(let bStorage) = other.value, let a = Self.smallWord(self) {
+            if a.word == 0 { return .zero }
+            if a.word == 1 { return a.isNegative ? -other : other }
+            return try withExtendedLifetime(bStorage) {
+                try Self.multiplied(bStorage.magnitude, by: a.word, isNegative: a.isNegative)
+            }
+        }
         return try withMagnitude { a in
             try other.withMagnitude { b in
                 if a.count == 0 || b.count == 0 { return .zero }
+                if b.count == 1 {
+                    return try Self.multiplied(a, by: b[0], isNegative: b.isNegative)
+                }
+                if a.count == 1 {
+                    return try Self.multiplied(b, by: a[0], isNegative: a.isNegative)
+                }
                 guard a.bitCount - 1 <= Self.maximumBits - b.bitCount else { throw Self.tooLarge }
-                return try Self.make(count: a.count + b.count) { words in
+                return try Self.makeLarge(count: a.count + b.count) { words in
                     a.multiply(b, into: words)
                     return a.isNegative != b.isNegative
                 }
             }
+        }
+    }
+
+    @inline(__always)
+    private static func multiplied(_ a: JSMagnitude, by word: UInt64, isNegative: Bool) throws -> Self {
+        let wordBits = UInt64.bitWidth - word.leadingZeroBitCount
+        guard a.bitCount - 1 <= Self.maximumBits - wordBits else { throw Self.tooLarge }
+        let topProduct = a.words[a.count - 1].multipliedFullWidth(by: word)
+        let canCarryOut: Bool
+        if topProduct.high != 0 {
+            canCarryOut = true
+        } else if a.count > 1 {
+            let (_, overflow) = topProduct.low.addingReportingOverflow(word &- 1)
+            canCarryOut = overflow
+        } else {
+            canCarryOut = false
+        }
+        let capacity = canCarryOut ? a.count + 1 : a.count
+        let resultSign = a.isNegative != isNegative
+        if a.count > 2 {
+            return try Self.makeLarge(count: capacity) { words in
+                a.multiply(by: word, into: words, capacity: capacity)
+                return resultSign
+            }
+        }
+        return try Self.make(count: capacity) { words in
+            a.multiply(by: word, into: words, capacity: capacity)
+            return resultSign
         }
     }
 
@@ -464,7 +640,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
                 if a.compare(b) < 0 { return wantsRemainder ? self : .zero }
                 if b.count == 1 {
                     if wantsRemainder {
-                        let remainder = Int128(a.divide(by: b[0], quotient: nil))
+                        let remainder = Int128(a.remainder(by: b[0]))
                         return Self(small: a.isNegative ? -remainder : remainder)
                     }
                     return try Self.make(count: a.count) { words in
@@ -580,6 +756,17 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         }
         return try withMagnitude { a in
             try other.withMagnitude { b in
+                if !a.isNegative && !b.isNegative {
+                    let count = max(a.count, b.count)
+                    return try Self.make(count: count) { words in
+                        for index in 0..<count {
+                            let left = index < a.count ? a[index] : 0
+                            let right = index < b.count ? b[index] : 0
+                            words[index] = operation.apply(left, right)
+                        }
+                        return false
+                    }
+                }
                 let count = max(a.count, b.count) + 1
                 return try Self.make(count: count) { words in
                     var left = JSTwosComplement(a)
@@ -675,33 +862,64 @@ private struct JSMagnitude {
         return 0
     }
 
-    /// Writes one word more than this magnitude has, which is not shorter than the other one.
+    /// Writes `capacity` words (`count` or `count + 1`), where this magnitude is not shorter than `other`.
     @inline(__always)
-    func add(_ other: Self, into result: UnsafeMutablePointer<UInt64>) {
+    func add(_ other: Self, into result: UnsafeMutablePointer<UInt64>, capacity: Int) {
         var carry: UInt64 = 0
-        for index in 0..<count {
-            let (sum, first) = words[index].addingReportingOverflow(
-                index < other.count ? other.words[index] : 0
-            )
+        let shared = other.count
+        for index in 0..<shared {
+            let (sum, first) = words[index].addingReportingOverflow(other.words[index])
             let (total, second) = sum.addingReportingOverflow(carry)
             result[index] = total
             carry = first || second ? 1 : 0
         }
-        result[count] = carry
+        var index = shared
+        while carry != 0, index < count {
+            let (total, overflow) = words[index].addingReportingOverflow(1)
+            result[index] = total
+            carry = overflow ? 1 : 0
+            index += 1
+        }
+        if index < count {
+            (result + index).update(from: words + index, count: count - index)
+        }
+        if capacity > count { result[count] = carry }
     }
 
     /// Writes as many words as this magnitude has, which is not less than the other one.
     @inline(__always)
     func subtract(_ other: Self, into result: UnsafeMutablePointer<UInt64>) {
         var borrow: UInt64 = 0
-        for index in 0..<count {
-            let (difference, first) = words[index].subtractingReportingOverflow(
-                index < other.count ? other.words[index] : 0
-            )
+        let shared = other.count
+        for index in 0..<shared {
+            let (difference, first) = words[index].subtractingReportingOverflow(other.words[index])
             let (total, second) = difference.subtractingReportingOverflow(borrow)
             result[index] = total
             borrow = first || second ? 1 : 0
         }
+        var index = shared
+        while borrow != 0, index < count {
+            let (total, underflow) = words[index].subtractingReportingOverflow(1)
+            result[index] = total
+            borrow = underflow ? 1 : 0
+            index += 1
+        }
+        if index < count {
+            (result + index).update(from: words + index, count: count - index)
+        }
+    }
+
+    /// Single-limb multiplication without inner loop or zero-initialization.
+    @inline(__always)
+    func multiply(by word: UInt64, into result: UnsafeMutablePointer<UInt64>, capacity: Int) {
+        var carry: UInt64 = 0
+        for index in 0..<count {
+            let product = words[index].multipliedFullWidth(by: word)
+            let (low, overflow) = product.low.addingReportingOverflow(carry)
+            result[index] = low
+            carry = product.high &+ (overflow ? 1 : 0)
+        }
+        if capacity > count { result[count] = carry }
     }
 
     /// Writes as many words as both have together.
@@ -720,6 +938,29 @@ private struct JSMagnitude {
             }
             result[index + other.count] = carry
         }
+    }
+
+    /// Returns the remainder without writing a quotient.
+    func remainder(by divisor: UInt64) -> UInt64 {
+        var remainder: UInt64 = 0
+        if divisor >> 32 == 0 {
+            for index in stride(from: count - 1, through: 0, by: -1) {
+                let upper = remainder << 32 | words[index] >> 32
+                let remHigh = upper % divisor
+                let lower = remHigh << 32 | words[index] & 0xFFFF_FFFF
+                remainder = lower % divisor
+            }
+            return remainder
+        }
+        let divisor = JSWordDivisor(divisor)
+        let shift = divisor.shift
+        remainder = shift == 0 ? 0 : words[count - 1] >> (64 - shift)
+        for index in stride(from: count - 1, through: 0, by: -1) {
+            var word = words[index] << shift
+            if shift > 0, index > 0 { word |= words[index - 1] >> (64 - shift) }
+            remainder = divisor.divide(high: remainder, low: word).remainder
+        }
+        return remainder >> shift
     }
 
     /// Returns the remainder, and writes a quotient with as many words if there is a place for it.

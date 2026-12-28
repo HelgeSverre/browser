@@ -68,6 +68,14 @@ public struct JSString: Hashable, Sendable, ExpressibleByStringLiteral, CustomSt
         Int(low) | Int(high) << 32
     }
 
+    static let empty = JSString(storage: .empty)
+    static let space = JSString(unit: 0x20)
+
+    @inline(__always)
+    static func packed(word0: UInt64, word1: UInt64, length: Int) -> JSString {
+        JSString(storage: makePacked(word0, word1, length))
+    }
+
     @inline(__always)
     private static func makePacked(_ word0: UInt64, _ word1: UInt64, _ count: Int) -> Storage {
         assert(count >= 1 && count <= maxInlineASCII)
