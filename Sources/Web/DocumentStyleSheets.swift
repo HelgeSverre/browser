@@ -93,19 +93,23 @@ extension ScriptBridge {
         return root === document || root === framePage(rendering: node)?.document
     }
 
-    func invalidateLayout(rendering node: Node, reason: String = "dom") {
+    func invalidateLayout(
+        rendering node: Node,
+        reason: String = "dom",
+        inlineStyleTarget: Node? = nil
+    ) {
         guard isInRenderedDocument(node) else {
             changedOutsideDocument()
             return
         }
         guard let page = framePage(rendering: node) else {
-            invalidateLayout(reason: reason)
+            invalidateLayout(reason: reason, inlineStyleTarget: inlineStyleTarget)
             return
         }
         if let realm = page.scripts, realm !== self {
-            realm.invalidateLayout(reason: reason)
+            realm.invalidateLayout(reason: reason, inlineStyleTarget: inlineStyleTarget)
         } else {
-            page.clientGeometry?.invalidate(reason: reason)
+            page.clientGeometry?.invalidate(reason: reason, inlineStyleTarget: inlineStyleTarget)
         }
         frameContentChanged(page)
     }

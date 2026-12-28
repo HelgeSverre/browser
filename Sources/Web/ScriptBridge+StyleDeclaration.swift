@@ -332,8 +332,11 @@ extension ScriptBridge {
                 let text = value.cssText
                 cached = (text, value)
                 node.setAttribute("style", value: text)
-                if node.root(composed: true) === document { styleAttributesChanged = true }
-                invalidateLayout(rendering: node, reason: "style-attribute")
+                invalidateLayout(
+                    rendering: node,
+                    reason: "style-attribute",
+                    inlineStyleTarget: node
+                )
             }
         )
     }
