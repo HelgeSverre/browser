@@ -1,11 +1,31 @@
 import CoreGraphics
 import DOM
+import Foundation
 import Testing
 
 @testable import CSS
 
 @Suite("CSS declaration recovery")
 struct DeclarationTests {
+    @Test func numberSerializationPreservesPrecisionAndExponentSpelling() {
+        #expect(CSSPropertyValue.serialize(-0.0) == "0")
+        #expect(CSSPropertyValue.serialize(-1) == "-1")
+        #expect(CSSPropertyValue.serialize(0) == "0")
+        #expect(CSSPropertyValue.serialize(1) == "1")
+        #expect(CSSPropertyValue.serialize(2) == "2")
+
+        // Short fixed decimals avoid Foundation formatting without changing output.
+        #expect(CSSPropertyValue.serialize(0.2) == "0.2")
+        #expect(CSSPropertyValue.serialize(0.0001) == "0.0001")
+        #expect(CSSPropertyValue.serialize(1.0 / 3.0) == "0.333333333333333")
+
+        // Exponent case depends on the platform's locale formatter.
+        let locale = Locale(identifier: "en_US_POSIX")
+        for value in [0.00001, 0.1234567890123456, 1e200, Double.greatestFiniteMagnitude] {
+            #expect(CSSPropertyValue.serialize(value) == String(format: "%.15g", locale: locale, value))
+        }
+    }
+
     @Test("recovery keeps declarations after an escaped closing brace")
     func escapedBraceDoesNotCloseRule() {
         let node = Node(tag: "div", attributes: ["class": "parser"])
