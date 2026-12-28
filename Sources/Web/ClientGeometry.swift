@@ -140,6 +140,7 @@ final class ClientGeometry {
     /// Hit regions can follow the narrow fixed-leaf transform fast path only
     /// when LayoutEngine can recreate the exact single unclipped region.
     private var retainedHitRegions: [HitRegion]?
+    private var retainedHitNodes: [ObjectIdentifier: Node]?
     private var textChange: (parent: Node, previous: [Node])?
     private(set) var viewport: LayoutViewport?
     /// A script can measure a frame before the embedding page first paints it.
@@ -148,7 +149,13 @@ final class ClientGeometry {
         didSet { if boxes == nil { svgText = nil } }
     }
     private var svgText: (element: Node, layout: SVGTextLayout)?
-    private var cachedHitRegions: [HitRegion]?
+    private var cachedHitRegions: [HitRegion]? {
+        didSet { cachedHitNodes = nil }
+    }
+    /// A hit region stores an object identity so the layout result stays independent
+    /// from the DOM. Resolve those identities once per painted region cache rather
+    /// than walking the flat tree for every CSSOM hit test.
+    private var cachedHitNodes: [ObjectIdentifier: Node]?
     /// A direct inline style mutation since the retained layout. Kept weakly
     /// so a removed element cannot be retained by geometry caching.
     private weak var inlineStyleTarget: Node?
@@ -309,6 +316,7 @@ final class ClientGeometry {
         measurementCandidate = nil
         retainedBoxes = nil
         retainedHitRegions = nil
+        retainedHitNodes = nil
         textChange = nil
         self.layout = layout
         awaitsPresentation = false
@@ -337,6 +345,7 @@ final class ClientGeometry {
         let currentMeasurement = measurement
         let currentBoxes = boxes
         let currentHitRegions = cachedHitRegions
+        let currentHitNodes = cachedHitNodes
         layout = nil
         awaitsPresentation = true
         boxes = nil
@@ -354,11 +363,13 @@ final class ClientGeometry {
                 measurementCandidate = nil
                 retainedBoxes = currentBoxes
                 retainedHitRegions = currentHitRegions
+                retainedHitNodes = currentHitNodes
             } else if let currentMeasurement {
                 presentedCandidate = nil
                 measurementCandidate = currentMeasurement
                 retainedBoxes = currentBoxes
                 retainedHitRegions = currentHitRegions
+                retainedHitNodes = currentHitNodes
             }
             measurement = nil
             if let target {
@@ -383,6 +394,7 @@ final class ClientGeometry {
         measurementCandidate = nil
         retainedBoxes = nil
         retainedHitRegions = nil
+        retainedHitNodes = nil
         inlineStyleTarget = nil
         // Only a provisional layout can be reflowed in place. Remember the
         // original children across textContent writes and detached insertions.
@@ -547,10 +559,12 @@ final class ClientGeometry {
             let wasPresented = candidate === presentedCandidate
             let savedBoxes = retainedBoxes
             let savedHitRegions = retainedHitRegions
+            let savedHitNodes = retainedHitNodes
             presentedCandidate = nil
             measurementCandidate = nil
             retainedBoxes = nil
             retainedHitRegions = nil
+            retainedHitNodes = nil
             let targetedInlineStyle = inlineStyleTarget
             self.inlineStyleTarget = nil
             switch candidate.updateForGeometry(inlineStyleTarget: targetedInlineStyle) {
@@ -572,6 +586,7 @@ final class ClientGeometry {
                     candidate.refreshUpdatedViewportFixedHitRegion(in: &savedHitRegions)
                 {
                     cachedHitRegions = savedHitRegions
+                    cachedHitNodes = savedHitNodes
                 } else {
                     cachedHitRegions = nil
                 }
@@ -809,15 +824,24 @@ final class ClientGeometry {
             let regions = hitRegions()
         else { return [] }
 
-        var nodesByID: [ObjectIdentifier: Node] = [:]
-        for node in document.flatTreeDescendants where node.isElement {
-            nodesByID[ObjectIdentifier(node)] = node
+        let nodesByID: [ObjectIdentifier: Node]
+        if let cachedHitNodes {
+            nodesByID = cachedHitNodes
+        } else {
+            var resolved: [ObjectIdentifier: Node] = [:]
+            for node in document.flatTreeDescendants where node.isElement {
+                resolved[ObjectIdentifier(node)] = node
+            }
+            cachedHitNodes = resolved
+            nodesByID = resolved
         }
 
         var result: [Node] = []
         var seen = Set<ObjectIdentifier>()
         for region in regions.reversed() where region.contains(point) {
-            guard let node = nodesByID[region.nodeID] else { continue }
+            guard let node = nodesByID[region.nodeID], node.isConnected,
+                node.root(composed: true) === document
+            else { continue }
             if node.namespace == .svg, node.tag == "svg",
                 let svgTransform = box(for: node, reader: "elementFromPoint")?.svgTransform,
                 let layout = currentLayout(reader: "elementFromPoint")

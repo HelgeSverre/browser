@@ -500,6 +500,40 @@ struct DOMRectTests {
         )
     }
 
+    @Test func cachedHitNodesRetargetShadowContentAndDiscardRemovedNodes() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #under, #host { position: fixed; left: 20px; top: 30px; width: 80px; height: 40px; }
+                </style>
+                <div id=under></div><div id=host></div>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 200, height: 100)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        #expect(
+            try context.evaluate(
+                """
+                const host = document.querySelector('#host');
+                const shadow = host.attachShadow({mode: 'open'});
+                shadow.innerHTML = '<div id=inside style="width:80px;height:40px"></div>';
+                [document.elementFromPoint(30, 40)?.id, shadow.elementFromPoint(30, 40)?.id].join(',')
+                """
+            ).description == "host,inside"
+        )
+
+        #expect(
+            try context.evaluate(
+                "host.remove(); document.elementFromPoint(30, 40)?.id"
+            ).description == "under"
+        )
+    }
+
     @Test func inlineTransformRespectsStyleAttributeSelectors() async throws {
         let session = BrowserSession()
         let trace = ForcedLayoutTrace()
