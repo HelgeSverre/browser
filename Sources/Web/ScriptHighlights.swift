@@ -1,3 +1,4 @@
+import CoreGraphics
 import DOM
 import JavaScript
 
@@ -324,6 +325,100 @@ extension ScriptBridge {
                 let state = try requireRegistry(receiver)
                 if state.clear() { state.onChange?() }
                 return .undefined
+            }
+            interface.method("highlightsFromPoint", length: 2) {
+                [weak self, weak context] receiver, arguments in
+                guard let self, let context else { return .undefined }
+                let state = try requireRegistry(receiver)
+                guard arguments.count >= 2 else {
+                    throw JSError.type("highlightsFromPoint requires x and y coordinates")
+                }
+                let x = try context.number(arguments[0])
+                let y = try context.number(arguments[1])
+                guard x.isFinite, y.isFinite else {
+                    throw JSError.type("highlightsFromPoint coordinates must be finite")
+                }
+
+                var allowedShadowRoots = Set<ObjectIdentifier>()
+                if let options = arguments.dropFirst(2).first {
+                    switch options {
+                    case .undefined, .null:
+                        break
+                    case .object:
+                        let rootsValue = try context.property("shadowRoots", of: options)
+                        if case .undefined = rootsValue { break }
+                        for value in try context.iterate(rootsValue) {
+                            guard let root = try self.treeNode(from: value), root.shadowOptions != nil else {
+                                throw JSError.type(
+                                    "HighlightsFromPointOptions.shadowRoots must contain ShadowRoot objects"
+                                )
+                            }
+                            allowedShadowRoots.insert(ObjectIdentifier(root))
+                        }
+                    default:
+                        throw JSError.type("HighlightsFromPointOptions must be an object")
+                    }
+                }
+
+                guard let geometry = self.clientGeometry,
+                    let viewport = geometry.viewport,
+                    x >= 0, y >= 0,
+                    x < viewport.size.width, y < viewport.size.height
+                else {
+                    return try context.makeArray([])
+                }
+                let point = CGPoint(x: x, y: y)
+                guard
+                    let hits = geometry.measureText({ layout, scroll in
+                        var result: [(index: Int, highlight: JSObject, priority: Int32, ranges: [JSObject])] =
+                            []
+                        for (index, highlight) in state.values.enumerated() {
+                            guard let highlightState = highlight.hostState as? HighlightState else {
+                                continue
+                            }
+                            var ranges: [JSObject] = []
+                            for range in highlightState.ranges {
+                                guard let endpoints = RangeInterfaces.endpoints(of: range),
+                                    endpoints.startContainer.root(composed: true) === self.document,
+                                    endpoints.endContainer.root(composed: true) === self.document
+                                else { continue }
+                                let rangeRoot = endpoints.startContainer.root(composed: false)
+                                guard rangeRoot === endpoints.endContainer.root(composed: false),
+                                    rangeRoot.shadowOptions == nil
+                                        || allowedShadowRoots.contains(ObjectIdentifier(rangeRoot)),
+                                    let selection = layout.textSelection(
+                                        startContainer: endpoints.startContainer,
+                                        startOffset: endpoints.startOffset,
+                                        endContainer: endpoints.endContainer,
+                                        endOffset: endpoints.endOffset,
+                                        scroll: scroll
+                                    ),
+                                    layout.selectionRects(for: selection, scroll: scroll).contains(where: {
+                                        $0.contains(point)
+                                    })
+                                else { continue }
+                                ranges.append(range)
+                            }
+                            guard !ranges.isEmpty else { continue }
+                            result.append((index, highlight, highlightState.priority, ranges))
+                        }
+                        return result
+                    })
+                else {
+                    return try context.makeArray([])
+                }
+
+                let ordered = hits.sorted {
+                    $0.priority != $1.priority ? $0.priority > $1.priority : $0.index > $1.index
+                }
+                return try context.makeArray(
+                    ordered.map { hit in
+                        let result = try context.makeObject()
+                        result["highlight"] = .object(hit.highlight)
+                        result["ranges"] = try context.makeArray(hit.ranges.map(JSValue.object))
+                        return .object(result)
+                    }
+                )
             }
             context.installPairIteration(
                 "HighlightRegistry",
