@@ -133,10 +133,14 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         var dropped: UInt64 = 0
         var generation: UInt64 = 0
 
-        mutating func discard(_ count: Int) {
-            guard count > 0 else { return }
-            let (next, overflow) = dropped.addingReportingOverflow(UInt64(count))
-            dropped = overflow ? .max : next
+        mutating func latestDue(at time: Double, consume: Bool) -> Frame? {
+            guard let index = pending.lastIndex(where: { $0.time <= time }) else { return nil }
+            let latest = pending[index]
+            for frame in pending.prefix(index) where frame.countsAsDrop && dropped < .max {
+                dropped += 1
+            }
+            pending.removeFirst(consume ? index + 1 : index)
+            return latest
         }
     }
 
@@ -470,14 +474,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         // Keep only the newest due picture while occluded, plus pictures
         // waiting for their presentation time. A hidden tab cannot accumulate
         // an entire movie's worth of decoded buffers.
-        frames.withLock { frames in
-            if let index = frames.pending.lastIndex(where: { $0.time <= time }), index > 0 {
-                let skipped = frames.pending.prefix(index)
-                    .reduce(into: 0) { count, frame in if frame.countsAsDrop { count += 1 } }
-                frames.pending.removeFirst(index)
-                frames.discard(skipped)
-            }
-        }
+        frames.withLock { _ = $0.latestDue(at: time, consume: false) }
         guard wantsPlay else { return }
         if ended, let end, time >= end {
             running = false
@@ -503,15 +500,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
 
     func copyFrame() -> VideoPlaybackFrame? {
         let time = currentTime
-        let frame = frames.withLock { frames -> Frame? in
-            guard let index = frames.pending.lastIndex(where: { $0.time <= time }) else { return nil }
-            let frame = frames.pending[index]
-            let skipped = frames.pending.prefix(index)
-                .reduce(into: 0) { count, frame in if frame.countsAsDrop { count += 1 } }
-            frames.pending.removeFirst(index + 1)
-            frames.discard(skipped)
-            return frame
-        }
+        let frame = frames.withLock { $0.latestDue(at: time, consume: true) }
         guard let frame else { return nil }
         let image = CIImage(cvPixelBuffer: frame.buffer)
         guard let rendered = imageContext.createCGImage(image, from: image.extent.integral) else {

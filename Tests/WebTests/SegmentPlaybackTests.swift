@@ -190,15 +190,15 @@ private func retimed(
         sampleBufferOut: &copy
     )
     try #require(status == noErr)
-    let copy = try #require(copy)
+    let result = try #require(copy)
     if nonSync,
-        let attachments = CMSampleBufferGetSampleAttachmentsArray(copy, createIfNecessary: true)
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(result, createIfNecessary: true)
             as? [NSMutableDictionary],
         let attachment = attachments.first
     {
         attachment[kCMSampleAttachmentKey_NotSync] = true
     }
-    return copy
+    return result
 }
 
 private func silentSamples(rate: Int, start: Int, count: Int) throws -> CMSampleBuffer {
