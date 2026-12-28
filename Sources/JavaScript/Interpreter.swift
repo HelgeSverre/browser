@@ -239,6 +239,9 @@ final class JSInterpreter {
     var generatorPrototypeObject = JSObject(prototype: nil)
     var generatorFunctionPrototype = JSObject(prototype: nil)
     var promiseConstructor: JSObject?
+    var promiseConstructorGuard: JSPropertyGuard?
+    var promiseSpeciesGuard: JSPropertyGuard?
+    var promiseThenGuard: JSPropertyGuard?
     /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
     /// `%Iterator.prototype%`, and the prototypes of iterator helpers and of `Iterator.from` wrappers.
@@ -567,6 +570,9 @@ final class JSInterpreter {
         arrayPush = nil
         argumentsShapes = []
         promiseConstructor = nil
+        promiseConstructorGuard = nil
+        promiseSpeciesGuard = nil
+        promiseThenGuard = nil
         iteratorIdentity = nil
         iteratorConstructor = nil
         regExpConstructor = nil

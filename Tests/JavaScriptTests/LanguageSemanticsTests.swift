@@ -1230,4 +1230,63 @@ struct LanguageSemanticsTests {
             ).description == "true"
         )
     }
+
+    @Test("Promise[Symbol.species] and object literal class expression name inference")
+    func promiseSpeciesAndClassNameInference() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            const desc = Object.getOwnPropertyDescriptor(Promise, Symbol.species);
+            const getterOk = typeof desc.get === "function"
+                && desc.get.name === "get [Symbol.species]"
+                && desc.get.call(42) === 42
+                && desc.enumerable === false
+                && desc.configurable === true;
+
+            let speciesCalls = 0;
+            class Sub extends Promise {
+                static get [Symbol.species]() {
+                    speciesCalls += 1;
+                    return Promise;
+                }
+            }
+            const sub = Sub.resolve(1);
+            const thenOut = sub.then(x => x + 1);
+            const finallyOut = sub.finally(() => {});
+            let customThenCalled = false;
+            Promise.prototype.catch.call({ then(a, b) { customThenCalled = a === undefined && typeof b === "function"; return 7; } }, () => {});
+
+            const anonSym = Symbol();
+            const namedSym = Symbol("desc");
+            const emptySym = Symbol("");
+            const keepSym = Symbol("keep");
+            const o = {
+                xId: class x {},
+                id: class {},
+                [anonSym]: class {},
+                [namedSym]: class {},
+                [emptySym]: class {},
+                withStatic: class { static name() {} },
+                [keepSym]: class { static name() {} },
+            };
+            const nameDesc = Object.getOwnPropertyDescriptor(o[namedSym], "name");
+            const namesOk = o.xId.name === "x"
+                && o.id.name === "id"
+                && o[anonSym].name === ""
+                && o[namedSym].name === "[desc]"
+                && o[emptySym].name === "[]"
+                && nameDesc.writable === false
+                && nameDesc.enumerable === false
+                && nameDesc.configurable === true
+                && typeof o.withStatic.name === "function"
+                && typeof o[keepSym].name === "function";
+
+            getterOk && speciesCalls === 3
+                && !(thenOut instanceof Sub) && thenOut instanceof Promise
+                && !(finallyOut instanceof Sub) && finallyOut instanceof Promise
+                && customThenCalled && namesOk;
+            """
+        )
+        #expect(result.description == "true")
+    }
 }

@@ -449,12 +449,14 @@ enum JSReactionHandler {
 enum JSPromiseReactionDestination {
     case none
     case promise(JSObject)
+    case capability(JSPromiseCapability)
     case combinator(JSPromiseCombinatorState, Int)
 
     func visitReferences(_ graph: inout JSReferenceGraph) {
         switch self {
         case .none: break
         case .promise(let promise): graph.visit(promise)
+        case .capability(let capability): graph.visit(record: capability)
         case .combinator(let state, _): graph.visit(record: state)
         }
     }
@@ -531,17 +533,22 @@ private final class JSPromiseCapabilityExecutor: JSReferenceHolder {
     }
 }
 
-/// What a `finally` reaction keeps: the callback, then the settlement it passes on.
+/// What a `finally` reaction keeps: the callback, its species constructor, then the settlement it passes on.
 private final class JSPromiseFinally: JSReferenceHolder {
     let value: JSValue
+    let constructor: JSObject?
     let forwardsRejection: Bool
 
-    init(_ value: JSValue, forwardsRejection: Bool) {
+    init(_ value: JSValue, constructor: JSObject? = nil, forwardsRejection: Bool) {
         self.value = value
+        self.constructor = constructor
         self.forwardsRejection = forwardsRejection
     }
 
-    func visitReferences(_ graph: inout JSReferenceGraph) { graph.visit(value) }
+    func visitReferences(_ graph: inout JSReferenceGraph) {
+        graph.visit(value)
+        graph.visit(constructor)
+    }
 }
 
 private struct JSPromiseResolvers {
@@ -949,7 +956,7 @@ extension JSInterpreter {
             promise,
             onFulfilled: onFulfilled,
             onRejected: onRejected,
-            target: capability?.promise,
+            destination: capability.map { .capability($0) } ?? .none,
             referrerCache: nil
         )
     }
@@ -961,8 +968,23 @@ extension JSInterpreter {
         target: JSObject?,
         referrerCache: JSReferrerCache?
     ) throws {
+        try performPromiseThen(
+            promise,
+            onFulfilled: onFulfilled,
+            onRejected: onRejected,
+            destination: target.map { .promise($0) } ?? .none,
+            referrerCache: referrerCache
+        )
+    }
+
+    private func performPromiseThen(
+        _ promise: JSObject,
+        onFulfilled: JSValue,
+        onRejected: JSValue,
+        destination: JSPromiseReactionDestination,
+        referrerCache: JSReferrerCache?
+    ) throws {
         let slots = try requirePromise(.object(promise), "Promise.prototype.then").slots
-        let destination: JSPromiseReactionDestination = target.map { .promise($0) } ?? .none
         let fulfillHandler = JSReactionHandler(onFulfilled)
         let rejectHandler = JSReactionHandler(onRejected)
         switch slots.state {
@@ -1066,6 +1088,43 @@ extension JSInterpreter {
                     fulfilled: currentKind == .fulfill,
                     value: currentArgument
                 )
+                return
+            }
+            if case .capability(let capability) = currentDestination {
+                currentDestination = .none
+                let value: JSValue
+                if case .function(let handler) = currentHandler {
+                    currentHandler = .none
+                    let needsCodeState =
+                        currentReferrer != nil || state.pointee.referrer != nil
+                        || state.pointee.frame != state.pointee.referrerFrame
+                    if needsCodeState {
+                        let saved = beginCode(strict: strict, referrer: currentReferrer?.value)
+                        defer { endCode(saved) }
+                        do {
+                            value = try invokeReactionHandler(handler, argument: currentArgument)
+                        } catch {
+                            guard let reason = catchValue(for: error) else { throw error }
+                            try callResolver(capability.reject, with: reason)
+                            return
+                        }
+                    } else {
+                        do {
+                            value = try invokeReactionHandler(handler, argument: currentArgument)
+                        } catch {
+                            guard let reason = catchValue(for: error) else { throw error }
+                            try callResolver(capability.reject, with: reason)
+                            return
+                        }
+                    }
+                    try callResolver(capability.resolve, with: value)
+                } else {
+                    currentHandler = .none
+                    switch currentKind {
+                    case .fulfill: try callResolver(capability.resolve, with: currentArgument)
+                    case .reject: try callResolver(capability.reject, with: currentArgument)
+                    }
+                }
                 return
             }
             var target = Self.extractPromise(from: &currentDestination)
@@ -1189,23 +1248,30 @@ extension JSInterpreter {
         }
     }
 
-    private func makeFinallyHandler(_ onFinally: JSValue, forwardsRejection: Bool) -> JSObject {
-        let callback = JSPromiseFinally(onFinally, forwardsRejection: forwardsRejection)
-        return makeBuiltin("", 0, capturing: callback) { callback, interpreter, arguments in
+    private func makeFinallyHandler(
+        _ onFinally: JSValue,
+        constructor: JSObject,
+        forwardsRejection: Bool
+    ) -> JSObject {
+        let callback = JSPromiseFinally(
+            onFinally,
+            constructor: constructor,
+            forwardsRejection: forwardsRejection
+        )
+        return makeBuiltin("", 1, capturing: callback) { callback, interpreter, arguments in
             let result = try interpreter.call(callback.value, this: .undefined, [])
-            let settled = try interpreter.promiseResolve(result)
-            let settlement = JSPromiseFinally(arguments.at(0), forwardsRejection: callback.forwardsRejection)
+            let targetConstructor = callback.constructor ?? interpreter.promiseConstructor!
+            let settled = try interpreter.promiseResolve(.object(targetConstructor), result)
+            let settlement = JSPromiseFinally(
+                arguments.at(0),
+                forwardsRejection: callback.forwardsRejection
+            )
             let forward = interpreter.makeBuiltin("", 0, capturing: settlement) { settlement, _, _ in
                 if settlement.forwardsRejection { throw JSThrow(value: settlement.value) }
                 return settlement.value
             }
-            return .object(
-                try interpreter.performPromiseThen(
-                    settled,
-                    onFulfilled: .object(forward),
-                    onRejected: .undefined
-                )
-            )
+            let then = try interpreter.getValue(.object(settled), "then")
+            return try interpreter.call(then, this: .object(settled), [.object(forward)])
         }
     }
 
@@ -1552,7 +1618,13 @@ extension JSInterpreter {
         guard receiver.isObject else { return false }
         let interpreter = Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter).takeUnretainedValue()
         return receiver.knownObject._withUnsafeGuaranteedRef { promise in
-            guard promise.kind == .promise, let slots = promise.promise else { return false }
+            guard promise.kind == .promise,
+                promise.shape.isEmptyRoot,
+                promise.prototype === interpreter.promisePrototype,
+                interpreter.promiseConstructorGuard?.holds() == true,
+                interpreter.promiseSpeciesGuard?.holds() == true,
+                let slots = promise.promise
+            else { return false }
             switch slots.state {
             case .pending:
                 guard slots.pendingReactionCount < interpreter.limits.maximumQueuedJobs else {
@@ -1638,6 +1710,8 @@ extension JSInterpreter {
     }
 
     private static let directPromiseCatch: JSDirectBody = { arguments, count, result, rawInterpreter in
+        let interpreter = Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter).takeUnretainedValue()
+        guard interpreter.promiseThenGuard?.holds() == true else { return false }
         let args = arguments.assumingMemoryBound(to: JSValue.self)
         return JSInterpreter.directPerformThen(
             args - 1,
@@ -1797,6 +1871,9 @@ extension JSInterpreter {
             return .object(capability.promise)
         }
         promiseConstructor = promise
+        defineSpeciesGetter(on: promise)
+        promiseConstructorGuard = JSPropertyGuard(promisePrototype, ["constructor"])
+        promiseSpeciesGuard = JSPropertyGuard(promise, [.symbol(symbols.species)])
 
         let intrinsicResolve = method(promise, "resolve", 1, direct: Self.directPromiseResolve) {
             interpreter,
@@ -1844,15 +1921,37 @@ extension JSInterpreter {
             arguments,
             _ in
             let record = try interpreter.requirePromise(this, "Promise.prototype.then")
-            return .object(
-                try interpreter.performPromiseThen(
-                    record.object,
-                    onFulfilled: arguments.at(0),
-                    onRejected: arguments.at(1),
-                    referrerCache: referrerCache
+            let ctor: JSObject
+            if record.object.shape.isEmptyRoot,
+                record.object.prototype === interpreter.promisePrototype,
+                interpreter.promiseConstructorGuard?.holds() == true,
+                interpreter.promiseSpeciesGuard?.holds() == true
+            {
+                ctor = promise
+            } else {
+                ctor = try interpreter.speciesConstructor(record.object, default: promise)
+            }
+            if ctor === promise {
+                return .object(
+                    try interpreter.performPromiseThen(
+                        record.object,
+                        onFulfilled: arguments.at(0),
+                        onRejected: arguments.at(1),
+                        referrerCache: referrerCache
+                    )
                 )
+            }
+            let capability = try interpreter.newPromiseCapability(.object(ctor))
+            try interpreter.performPromiseThen(
+                record.object,
+                onFulfilled: arguments.at(0),
+                onRejected: arguments.at(1),
+                destination: .capability(capability),
+                referrerCache: referrerCache
             )
+            return .object(capability.promise)
         }
+        promiseThenGuard = JSPropertyGuard(promisePrototype, ["then"])
         method(
             promise,
             "all",
@@ -1942,39 +2041,25 @@ extension JSInterpreter {
             this,
             arguments,
             _ in
-            let record = try interpreter.requirePromise(this, "Promise.prototype.catch")
-            return .object(
-                try interpreter.performPromiseThen(
-                    record.object,
-                    onFulfilled: .undefined,
-                    onRejected: arguments.at(0),
-                    referrerCache: referrerCache
-                )
-            )
+            let then = try interpreter.getValue(this, "then")
+            return try interpreter.call(then, this: this, [.undefined, arguments.at(0)])
         }
         method(promisePrototype, "finally", 1) { interpreter, this, arguments, _ in
-            let promise = try interpreter.requirePromise(this, "Promise.prototype.finally").object
-            guard JSInterpreter.isCallable(arguments.at(0)) else {
-                return .object(
-                    try interpreter.performPromiseThen(
-                        promise,
-                        onFulfilled: arguments.at(0),
-                        onRejected: arguments.at(0),
-                        referrerCache: referrerCache
-                    )
-                )
-            }
+            let promiseObject = try interpreter.requireObject(this, "Promise.prototype.finally")
+            let ctor = try interpreter.speciesConstructor(promiseObject, default: promise)
             let onFinally = arguments.at(0)
-            let fulfill = interpreter.makeFinallyHandler(onFinally, forwardsRejection: false)
-            let reject = interpreter.makeFinallyHandler(onFinally, forwardsRejection: true)
-            return .object(
-                try interpreter.performPromiseThen(
-                    promise,
-                    onFulfilled: .object(fulfill),
-                    onRejected: .object(reject),
-                    referrerCache: referrerCache
-                )
+            guard JSInterpreter.isCallable(onFinally) else {
+                let then = try interpreter.getValue(this, "then")
+                return try interpreter.call(then, this: this, [onFinally, onFinally])
+            }
+            let fulfill = interpreter.makeFinallyHandler(
+                onFinally,
+                constructor: ctor,
+                forwardsRejection: false
             )
+            let reject = interpreter.makeFinallyHandler(onFinally, constructor: ctor, forwardsRejection: true)
+            let then = try interpreter.getValue(this, "then")
+            return try interpreter.call(then, this: this, [.object(fulfill), .object(reject)])
         }
     }
 
