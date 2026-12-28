@@ -450,6 +450,87 @@ struct LibraryCollectionTests {
             try { 'a' in proxy; } catch (e) { revokedHas = e instanceof TypeError; }
             first && second && third && fourth && notFnErr && revokedGet && revokedSet && revokedHas
             """,
+            // Nested yield* delegation preserves throws, returns, external inner steps, and outer close.
+            """
+            const log = [];
+            function* innerThrow() { yield 1; throw "boom"; }
+            function* middleThrow() {
+                try { yield* innerThrow(); } catch (e) { log.push("caught:" + e); yield 2; } finally { log.push("fin"); }
+                return 9;
+            }
+            function* outerThrow() { const r = yield* middleThrow(); log.push("ret:" + r); yield 3; }
+            const g1 = outerThrow();
+            const vals1 = [g1.next().value, g1.next().value, g1.next().value, g1.next().done];
+
+            function* leaf(n) { yield n; return n * 10; }
+            function* wrap(it) { return yield* it; }
+            const sub = leaf(4);
+            const g2 = wrap(wrap(sub));
+            const a = g2.next().value;
+            const b = sub.return(7);
+            const c = g2.next();
+
+            const sub2 = (function* () { try { yield 10; yield 20; } finally { log.push("closed"); } })();
+            const g3 = wrap(wrap(sub2));
+            const d = g3.next().value;
+            const e = g3.return(99);
+
+            vals1.join() === "1,2,3,true"
+                && log.join() === "caught:boom,fin,ret:9,closed"
+                && a === 4 && b.done && b.value === 7 && c.done && c.value === undefined
+                && d === 10 && e.done && e.value === 99
+            """,
+            // Custom iterator result recycling leaves escaped and reused result objects intact.
+            """
+            const saved = [];
+            const escaped = {
+                [Symbol.iterator]() {
+                    let i = 0;
+                    return {
+                        next() {
+                            const r = { value: i++, done: i > 3 };
+                            saved.push(r);
+                            return r;
+                        },
+                    };
+                },
+            };
+            const out1 = [];
+            for (const x of escaped) out1.push(x);
+            const shared = { value: 0, done: false };
+            const reused = {
+                [Symbol.iterator]() {
+                    let i = 0;
+                    return {
+                        next() {
+                            if (i < 3) { shared.value = ++i; shared.done = false; }
+                            else { shared.value = undefined; shared.done = true; }
+                            return shared;
+                        },
+                    };
+                },
+            };
+            const out2 = [];
+            for (const x of reused) out2.push(x);
+            let selfRef;
+            const getterEscape = {
+                [Symbol.iterator]() {
+                    let done = false;
+                    return {
+                        next() {
+                            if (done) return { value: undefined, done: true };
+                            done = true;
+                            return { get value() { selfRef = this; return 42; }, done: false };
+                        },
+                    };
+                },
+            };
+            const out3 = [...getterEscape];
+            out1.join() === "0,1,2"
+                && saved.length === 4 && saved[0].value === 0 && saved[2].value === 2 && saved[3].done === true
+                && out2.join() === "1,2,3"
+                && out3.join() === "42" && selfRef.value === 42
+            """,
         ])
     }
 }

@@ -32,16 +32,19 @@ extension JSInterpreter {
         let slots = JSSlotBuffer.allocate(slotClass)
         slots.initialize(to: value)
         (slots + 1).initialize(to: .boolean(done))
+        let shape = realm.shapes.iteratorResult
         if let pooled = realm.takeOrdinaryObject(
             prototype: objectPrototype,
-            shape: realm.shapes.iteratorResult,
+            shape: shape,
             slots: slots,
             slotClass: slotClass
         ) {
             realm.add(pooled)
             return .object(pooled)
         }
-        return .object(makeObject(shape: realm.shapes.iteratorResult, slots, slotClass))
+        let object = JSObject(prototype: objectPrototype, shape: shape, slots, slotClass)
+        realm.add(object)
+        return .object(object)
     }
 
     /// Whether iterating an object with this method takes its values in order, and nothing that a script
