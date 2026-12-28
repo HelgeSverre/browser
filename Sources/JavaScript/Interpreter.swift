@@ -134,6 +134,10 @@ final class JSInterpreter {
     let jitMode: JSJITMode
     /// Executable memory pool for baseline JIT code, allocated lazily on first compilation.
     var jitCodePool: JSJITCodePool? = nil
+    /// Per-interpreter baseline JIT telemetry counters (zero hot-path cost).
+    var jitTelemetry = JSJITTelemetry()
+    /// Whether `BROWSER_JS_JIT_STATS=1` was set when this interpreter was initialized.
+    let printsJITStats: Bool
     let realm = JSRealm()
     let executionState: UnsafeMutablePointer<ExecutionState>
     let lookupCache = JSLookupCache()
@@ -275,6 +279,7 @@ final class JSInterpreter {
     init(limits: JSExecutionLimits) {
         self.limits = limits
         self.jitMode = limits.jitMode
+        self.printsJITStats = JSJITTelemetry.isEnabledInEnvironment
         executionState = UnsafeMutablePointer<ExecutionState>.allocate(capacity: 1)
         executionState.initialize(to: ExecutionState())
         executionState.pointee.maximumCallDepth = limits.maximumCallDepth
@@ -348,6 +353,9 @@ final class JSInterpreter {
     }
 
     deinit {
+        if printsJITStats {
+            fputs("\(jitTelemetry.summaryLine)\n", stderr)
+        }
         realm.prototypeBases = nil
         lookupCache.deallocate()
         executionState.pointee.frameStack.deallocate()
@@ -802,19 +810,32 @@ final class JSInterpreter {
         guard !code.jitAttempted else { return nil }
         code.jitAttempted = true
         guard jitMode != .off, JSJITCodePool.isSupported else { return nil }
-        let pool: JSJITCodePool
-        if let existing = jitCodePool {
-            pool = existing
-        } else {
+        let startNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let outcome = JSBaselineCompiler.compile(
+            code,
+            checkEligibility: jitMode == .auto
+        ) {
+            if let existing = jitCodePool { return existing }
             let created = JSJITCodePool()
             jitCodePool = created
-            pool = created
+            return created
         }
-        guard let compiled = JSBaselineCompiler.compile(code, into: pool) else { return nil }
-        code.jitCodePool = pool
-        code.jitOffsets = compiled.offsets
-        code.jitEntry = compiled.entry
-        return compiled.entry
+        let elapsedNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- startNs
+        switch outcome {
+        case .skipped:
+            jitTelemetry.skippedFunctions &+= 1
+            return nil
+        case .failed:
+            return nil
+        case .compiled(let compiled):
+            jitTelemetry.compiledFunctions &+= 1
+            jitTelemetry.emittedCodeBytes &+= compiled.codeBytes
+            jitTelemetry.compileTimeNanoseconds &+= elapsedNs
+            code.jitCodePool = jitCodePool
+            code.jitOffsets = compiled.offsets
+            code.jitEntry = compiled.entry
+            return compiled.entry
+        }
     }
 
     @inline(never) private func checkPeriodicGuards(_ remaining: Int) throws {

@@ -754,6 +754,10 @@ final class JSBytecode {
     var jitCodePool: JSJITCodePool? = nil
     /// Whether JIT compilation has already been attempted for this bytecode.
     var jitAttempted: Bool = false
+    /// Fallback calls executed while this bytecode ran under the baseline JIT (used for `.auto` deopt).
+    var jitSlowCalls: UInt32 = 0
+    /// Fast-path progress ticks (JIT entries and periodic 64-step loop polls) for `.auto` deopt ratio.
+    var jitFastTicks: UInt32 = 0
     private let callees: [JSCallee]
 
     /// The registers in front of register 0, which every call provides.
