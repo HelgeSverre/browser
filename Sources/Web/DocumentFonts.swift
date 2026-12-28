@@ -15,6 +15,9 @@ final class DocumentFonts {
     private var files: [String: FontFile] = [:]
     private var localFiles: [String: FontFile?] = [:]
     private var failed = Set<String>()
+    /// Layout can discover faces before preparation has supplied a policy.
+    /// Keep that fact separate from network work until the final used set is known.
+    private var earlyDemand = Set<String>()
     private var pending = Set<String>()
     private var active = Set<String>()
     private let inbox = DocumentInbox<[String: Response]>()
@@ -110,6 +113,10 @@ final class DocumentFonts {
     func load(_ paths: Set<String>) async throws -> Bool {
         guard let policy else { throw CancellationError() }
         let requested = Set(paths.map(key))
+        // A synchronous initial load supersedes a demand recorded by a layout
+        // read before the page had a policy with which to start it.
+        earlyDemand.subtract(requested)
+        pending.subtract(requested)
         let fetch = batch(requested, policy: policy)
         let replies = try await fetch()
         try Task.checkCancellation()
@@ -128,13 +135,37 @@ final class DocumentFonts {
     }
 
     func request(_ paths: Set<String>) {
-        guard policy != nil else { return }
-        for path in paths {
-            let id = key(path)
+        let requested = Set(paths.map(key))
+        guard policy != nil else {
+            earlyDemand.formUnion(requested)
+            return
+        }
+        for id in requested {
             guard !active.contains(id), !failed.contains(id), files[id] == nil else { continue }
             pending.insert(id)
         }
         startNextBatch()
+    }
+
+    /// Whether a matching face was demanded before a later preparation pass.
+    /// A request made by a synchronous layout can precede the final policy;
+    /// keep that discovery rather than treating it as a new asynchronous load.
+    func hasOutstandingRequest(for paths: Set<String>) -> Bool {
+        let requested = Set(paths.map(key))
+        return !requested.isDisjoint(with: earlyDemand)
+            || !requested.isDisjoint(with: pending)
+            || !requested.isDisjoint(with: active)
+            || preloads.hasAvailableTransfer(for: requested)
+    }
+
+    func hasOutstandingRequest(for path: String) -> Bool {
+        hasOutstandingRequest(for: [path])
+    }
+
+    /// A pre-policy layout can be invalidated before final asset preparation.
+    /// Do not retain its demand merely because the old layout happened first.
+    func retainEarlyDemand(for paths: Set<String>) {
+        earlyDemand.formIntersection(Set(paths.map(key)))
     }
 
     private func startNextBatch() {
@@ -151,13 +182,20 @@ final class DocumentFonts {
     var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
     var isLoading: Bool { task != nil || preloads.isLoading }
 
-    func observe(_ wake: AsyncStream<Void>.Continuation) {
+    func observe(_ wake: AsyncStream<Void>.Continuation?) {
         preloads.observe(wake)
-        inbox.observe { wake.yield() }
+        inbox.observe { wake?.yield() }
     }
 
     func finish() -> Bool {
-        guard let replies = inbox.take(before: nil)?.message else { return false }
+        finishAvailable() ?? false
+    }
+
+    /// Delivers a completed transfer without waiting for one. Initial
+    /// preparation uses this to retain an already-available complete layout
+    /// while slow external fonts continue after the load event.
+    func finishAvailable() -> Bool? {
+        guard let replies = inbox.take(before: nil)?.message else { return nil }
         let success = install(replies, for: active)
         active.removeAll()
         task = nil
