@@ -392,7 +392,7 @@ struct DOMRectTests {
         #expect(trace.count == 2)
     }
 
-    @Test func inlineFixedLeafTransformRefreshesRectButRepaintsHitRegions() async throws {
+    @Test func inlineFixedLeafTransformRefreshesRectAndUpdatesHitRegions() async throws {
         let session = BrowserSession()
         let trace = ForcedLayoutTrace()
         let page = Page(
@@ -430,6 +430,74 @@ struct DOMRectTests {
             ).description == "20,panel,"
         )
         #expect(trace.count == 1)
+
+        // A cached region that crosses the viewport edge must still exclude
+        // its old position and keep the visible portion targetable.
+        #expect(
+            try context.evaluate(
+                "panel.style.transform = 'translateX(-60px)'; [panel.getBoundingClientRect().left, document.elementFromPoint(10, 40)?.id, document.elementFromPoint(70, 40)?.id].join(',')"
+            ).description == "-40,panel,under"
+        )
+        #expect(trace.count == 1)
+    }
+
+    @Test func fixedLeafTransformRepaintsHitRegionsWhenAnAncestorClips() async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #under { position: fixed; inset: 0; }
+                  #clipper { clip-path: inset(0); width: 80px; height: 80px; }
+                  #panel { position: fixed; left: 10px; top: 10px; width: 30px; height: 30px; }
+                </style>
+                <div id=under></div><div id=clipper><div id=panel></div></div>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        page.forcedLayoutTrace = trace
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 200, height: 100)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        #expect(
+            try context.evaluate(
+                "const panel = document.querySelector('#panel'); document.elementFromPoint(20, 20)?.id"
+            ).description == "panel"
+        )
+        #expect(trace.count == 1)
+
+        #expect(
+            try context.evaluate(
+                "panel.style.transform = 'translateX(60px)'; [document.elementFromPoint(75, 20)?.id, document.elementFromPoint(95, 20)?.id].join(',')"
+            ).description == "panel,under"
+        )
+        #expect(trace.count == 1)
+    }
+
+    @Test func fixedLeafTransformHitTestsCorrectlyWithoutARecordedRegion() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <style>
+                  body { margin: 0; }
+                  #under, #panel { position: fixed; left: 20px; top: 30px; width: 80px; height: 40px; }
+                </style>
+                <div id=under></div><div id=panel></div>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 300, height: 200)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        // This is the first geometry operation. No previous hit-region cache exists.
+        #expect(
+            try context.evaluate(
+                "const panel = document.querySelector('#panel'); panel.style.transform = 'translateX(120px)'; document.elementFromPoint(150, 40)?.id"
+            ).description == "panel"
+        )
     }
 
     @Test func inlineTransformRespectsStyleAttributeSelectors() async throws {

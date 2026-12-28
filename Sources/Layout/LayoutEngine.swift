@@ -50,6 +50,7 @@ public final class LayoutEngine {
     /// Set only while servicing an isolated fixed-leaf transform write.
     /// ClientGeometry consumes it immediately to refresh an existing rect cache.
     private var geometryUpdatedViewportFixedBox: Box?
+    private var geometryUpdatedViewportFixedHitRegionIsUnclipped = false
     package var requiresPaintRebuild: Bool { needsRebuildForPaint }
     private var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
     private let interactionCandidates: [Node]
@@ -87,6 +88,43 @@ public final class LayoutEngine {
             )
         else { return false }
         cached[id] = client
+        return true
+    }
+
+    /// Refresh the one cached hit region that belongs to the same isolated
+    /// fixed leaf as `refreshUpdatedViewportFixedClientBox`. This path is
+    /// intentionally narrower because a transformed clip, curve, generated
+    /// box, or multiple painted fragments needs the regular paint traversal.
+    package func refreshUpdatedViewportFixedHitRegion(in cached: inout [HitRegion]) -> Bool {
+        guard let box = geometryUpdatedViewportFixedBox,
+            geometryUpdatedViewportFixedHitRegionIsUnclipped,
+            !box.hasTransformEffect, !box.hasClipPath, !box.hasImageMask,
+            box.cornerRadii(in: box.frame.size) == .zero
+        else { return false }
+
+        let id = ObjectIdentifier(box.node)
+        let matching = cached.indices.filter { cached[$0].nodeID == id }
+        guard matching.count == 1 else { return false }
+
+        let bounds = PaintSpace(scale: engine.scale).translated(by: box).map(box.frame)
+        let clip = HitClip(bounds: CGRect(origin: .zero, size: engine.viewport))
+            .intersecting(bounds, radii: .zero)
+        let rect = clip.projectedBounds()
+        guard !rect.isNull, !rect.isEmpty else { return false }
+
+        let index = matching[0]
+        let previous = cached[index]
+        cached[index] = HitRegion(
+            nodeID: id,
+            clip: clip,
+            rect: rect,
+            linkHref: previous.linkHref,
+            focusID: previous.focusID,
+            cursor: previous.cursor,
+            containsEmbeddedContent: previous.containsEmbeddedContent,
+            hasWheelTarget: previous.hasWheelTarget,
+            isVideo: previous.isVideo
+        )
         return true
     }
 
@@ -709,8 +747,10 @@ public final class LayoutEngine {
         engine.clearMatches()
         userActionMatcher = nil
         geometryUpdatedViewportFixedBox = nil
+        geometryUpdatedViewportFixedHitRegionIsUnclipped = false
         let result = engine.updateGeometryStyles(root, inlineStyleTarget: inlineStyleTarget)
         geometryUpdatedViewportFixedBox = result.updatedViewportFixedBox
+        geometryUpdatedViewportFixedHitRegionIsUnclipped = result.updatedViewportFixedHitRegionIsUnclipped
         switch result.update {
         case .unchanged:
             return .unchanged
