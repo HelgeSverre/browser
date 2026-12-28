@@ -982,10 +982,48 @@ enum CSSPropertyValue {
         return (number.value, String(input[number.end...]).asciiLowercased)
     }
 
+    private static let serializationLocale = Locale(identifier: "en_US_POSIX")
+
     static func serialize(_ number: Double) -> String {
         let cleaned = number == 0 ? 0 : number
         if let integer = Int(exactly: cleaned) { return String(integer) }
-        return String(format: "%.15g", locale: Locale(identifier: "en_US_POSIX"), cleaned)
+        // Swift produces the shortest round-trippable decimal without invoking
+        // Foundation's locale formatter. It agrees with %.15g for ordinary
+        // fixed-point decimals with at most 15 significant digits. Keep the
+        // formatter for scientific notation and every value near its boundary.
+        let shortest = String(cleaned)
+        if shortestFixedDecimalMatchesFormatter(shortest) { return shortest }
+        return String(format: "%.15g", locale: serializationLocale, cleaned)
+    }
+
+    private static func shortestFixedDecimalMatchesFormatter(_ text: String) -> Bool {
+        let bytes = text.utf8
+        var digitsBeforeDecimal = 0
+        var digitPosition = 0
+        var firstSignificant: Int?
+        var significantDigits = 0
+        var afterDecimal = false
+        for byte in bytes {
+            switch byte {
+            case 0x2D:  // -
+                guard digitPosition == 0, !afterDecimal else { return false }
+            case 0x2E:  // .
+                guard !afterDecimal else { return false }
+                afterDecimal = true
+            case 0x30...0x39:
+                if !afterDecimal { digitsBeforeDecimal += 1 }
+                if byte != 0x30, firstSignificant == nil { firstSignificant = digitPosition }
+                if firstSignificant != nil { significantDigits += 1 }
+                digitPosition += 1
+            default:
+                // Preserve %.15g's exponent spelling and non-finite output.
+                return false
+            }
+        }
+        guard let firstSignificant, significantDigits <= 15 else { return false }
+        let exponent = digitsBeforeDecimal - firstSignificant - 1
+        // C's %g selects fixed notation for this inclusive/exclusive range.
+        return (-4..<15).contains(exponent)
     }
 
     static func normalizedContainerName(_ input: String) -> String? {

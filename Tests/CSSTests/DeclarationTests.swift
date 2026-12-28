@@ -6,6 +6,25 @@ import Testing
 
 @Suite("CSS declaration recovery")
 struct DeclarationTests {
+    @Test func numberSerializationKeepsTheGeneralFormatterOutsideCommonIntegers() {
+        #expect(CSSPropertyValue.serialize(-0.0) == "0")
+        #expect(CSSPropertyValue.serialize(-1) == "-1")
+        #expect(CSSPropertyValue.serialize(0) == "0")
+        #expect(CSSPropertyValue.serialize(1) == "1")
+        #expect(CSSPropertyValue.serialize(2) == "2")
+
+        // Short fixed decimals avoid Foundation formatting without changing output.
+        #expect(CSSPropertyValue.serialize(0.2) == "0.2")
+        #expect(CSSPropertyValue.serialize(0.0001) == "0.0001")
+        #expect(CSSPropertyValue.serialize(1.0 / 3.0) == "0.333333333333333")
+
+        // Keep the formatter's precision, exponent spelling, and noninteger behavior.
+        #expect(CSSPropertyValue.serialize(0.00001) == "1e-05")
+        #expect(CSSPropertyValue.serialize(0.1234567890123456) == "0.123456789012346")
+        #expect(CSSPropertyValue.serialize(1e200) == "1e+200")
+        #expect(CSSPropertyValue.serialize(Double.greatestFiniteMagnitude) == "1.79769313486232e+308")
+    }
+
     @Test("recovery keeps declarations after an escaped closing brace")
     func escapedBraceDoesNotCloseRule() {
         let node = Node(tag: "div", attributes: ["class": "parser"])
