@@ -156,7 +156,7 @@ export function createServer(provider, options = {}) {
       const name = event.get('event')
       const elapsedText = event.get('elapsed')
       const elapsed = Number(elapsedText)
-      if (!allowedEvents.has(name) || elapsedText === null || !Number.isInteger(elapsed) || elapsed < 0 || elapsed > 300_000) {
+      if (!allowedEvents.has(name) || elapsedText === null || elapsedText.trim() === '' || !Number.isSafeInteger(elapsed) || elapsed < 0) {
         return response(serverResponse, 400, '')
       }
       log(`event ${name} +${elapsed}ms`)

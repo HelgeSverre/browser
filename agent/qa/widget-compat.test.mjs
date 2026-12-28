@@ -59,6 +59,15 @@ test('rejects incomplete lifecycle reports', async () => withServer(async ({ por
   assert.equal(event.status, 400)
 }))
 
+test('accepts a long manual-check duration', async () => withServer(async ({ port, logged }) => {
+  const origin = `http://127.0.0.1:${port}`
+  const event = await fetch(`${origin}/event`, {
+    method: 'POST', headers: { Origin: origin }, body: new URLSearchParams({ event: 'callback', elapsed: '600000' })
+  })
+  assert.equal(event.status, 204)
+  assert.deepEqual(logged, ['event callback +600000ms'])
+}))
+
 test('reports an occupied listener without an uncaught error', async () => {
   const first = await startServer('google', { port: 0 })
   const port = first.server.address().port
