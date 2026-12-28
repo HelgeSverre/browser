@@ -516,7 +516,7 @@ final class TimelineAnimationDelegate: ScriptAnimationDelegate {
 }
 
 /// Host state for Web Animations 1 `Animation`, `CSSAnimation`, and `CSSTransition`.
-private struct ScriptAnimationRange {
+struct ScriptAnimationRange {
     var name: String = "normal"
     var offset: Double = 0
 
@@ -2996,8 +2996,8 @@ final class ScriptAnimations {
     }
 
     private func percentage(_ value: JSValue) throws -> Double {
-        if case .string(let text) = value, text.hasSuffix("%"),
-            let number = Double(text.dropLast())
+        if case .string(let text) = value, text.text.hasSuffix("%"),
+            let number = Double(text.text.dropLast())
         {
             return number
         }
@@ -3016,7 +3016,7 @@ final class ScriptAnimations {
         switch value {
         case .undefined: return ScriptAnimationRange()
         case .string(let text):
-            let parts = text.split(whereSeparator: \.isWhitespace)
+            let parts = text.text.split(whereSeparator: \.isWhitespace)
             guard !parts.isEmpty, parts.count <= 2 else {
                 throw JSError.type("Invalid animation range")
             }
@@ -3038,7 +3038,7 @@ final class ScriptAnimations {
                     name
                 )
             else { throw JSError.type("Invalid animation range") }
-            let offset = if case .undefined = offsetValue { 0 } else { try percentage(offsetValue) }
+            let offset = if case .undefined = offsetValue { 0.0 } else { try percentage(offsetValue) }
             return ScriptAnimationRange(name: name, offset: offset)
         default: throw JSError.type("Invalid animation range")
         }
