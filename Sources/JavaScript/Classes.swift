@@ -218,11 +218,42 @@ extension JSInterpreter {
     /// `InitializeInstanceElements`.
     func initializeInstance(_ object: JSObject, of constructor: JSObject) throws {
         guard let elements = constructor.classElements else { return }
-        for index in 0..<elements.privateMethods.count {
-            try addPrivateMethod(elements.privateMethods[index], to: object)
+        if !elements.privateMethods.isEmpty {
+            for index in 0..<elements.privateMethods.count {
+                try addPrivateMethod(elements.privateMethods[index], to: object)
+            }
         }
-        for index in 0..<elements.fields.count {
-            try defineField(elements, at: index, on: object)
+        let fieldCount = elements.fields.count
+        guard fieldCount > 0 else { return }
+        let allowsPrivate = object.allowsPrivateElements
+        if fieldCount == 1, allowsPrivate {
+            let hasInit = elements.fields[0].initializer != nil
+            if !hasInit, !elements.fields[0].namesFunction {
+                let added = elements.fields.withUnsafeMutableBufferPointer { fields in
+                    object.addConstantField(&fields.baseAddress.unsafelyUnwrapped.pointee, realm)
+                }
+                if added { return }
+            }
+        }
+        for index in 0..<fieldCount {
+            if elements.fields[index].initializer != nil {
+                try defineField(elements, at: index, on: object)
+                continue
+            }
+            if !elements.fields[index].namesFunction, allowsPrivate {
+                let added = elements.fields.withUnsafeMutableBufferPointer { fields in
+                    let field = fields.baseAddress.unsafelyUnwrapped + index
+                    return object.addConstantField(&field.pointee, realm)
+                }
+                if added { continue }
+            }
+            let field = elements.fields[index]
+            try defineFieldValue(
+                key: field.key,
+                value: field.constant,
+                namesFunction: field.namesFunction,
+                on: object
+            )
         }
     }
 
@@ -278,6 +309,7 @@ extension JSInterpreter {
             }
         }
 
+        let plan = realm.classPlan(for: node)
         let prototype: JSObject
         if let prototypeParent,
             let pooled = realm.takeOrdinaryObject(
@@ -285,22 +317,29 @@ extension JSInterpreter {
                 shape: realm.shapes.root(.ordinary)
             )
         {
-            realm.add(pooled)
+            realm.addUnregisteredObject()
             prototype = pooled
         } else {
             prototype = makeObject(prototype: prototypeParent)
         }
-        let constructor = makePooledFunction(node.constructor, scope: classScope)
+        if !classScope.registeredInRealm { registerScope(classScope) }
+        let fnProto = functionPrototype
+        let fnRoot = realm.shapes.functionRoot
+        let constructor = makeClassFunction(
+            node.constructor,
+            closure: classScope,
+            functionPrototype: fnProto,
+            functionRoot: fnRoot,
+            hasWith: classScope.hasWith
+        )
         if heritage != nil || node.constructor.isAsync || node.constructor.isGenerator {
             constructor.prototype = constructorParent
         }
         if node.constructor.needsHomeObject { constructor.homeObject = prototype }
-        if constructor.shape === realm.shapes.constructorRoot,
-            let cached = realm.classConstructorShape()
-        {
+        if constructor.shape === fnRoot, let cached = realm.classConstructorShape() {
             constructor.installClassLinkShape(
                 cached.shape,
-                slotClass: cached.slotClass,
+                slotClass: max(cached.slotClass, plan.constructorSlotClass),
                 slotIndex: 2,
                 prototype
             )
@@ -315,7 +354,7 @@ extension JSInterpreter {
         {
             prototype.installClassLinkShape(
                 cached.shape,
-                slotClass: cached.slotClass,
+                slotClass: max(cached.slotClass, plan.prototypeSlotClass),
                 slotIndex: 0,
                 constructor
             )
@@ -325,6 +364,7 @@ extension JSInterpreter {
                 realm.cacheClassPrototypeShape(prototype.shape, slotClass: prototype.slotClass)
             }
         }
+        realm.trackClassPair(constructor, prototype)
 
         return (constructor, prototype)
     }
@@ -346,41 +386,164 @@ extension JSInterpreter {
         prototype: JSObject,
         keys: [JSPropertyKey]
     ) throws {
+        let plan = realm.classPlan(for: node)
         var elements: JSClassElements?
         var keys = keys[...]
         var staticPrivateMethods: [JSClassElements.PrivateMethod] = []
-        var staticCount = 0
-        var staticSlot0: JSObject?
-        var staticSlot1: JSObject?
-        var staticOverflow: [JSObject]?
         var staticComputedKeys: [JSPropertyKey] = []
-        var prototypeSlotNeed = 0
-        var staticSlotNeed = 0
         var sawPrototypeAccessor = false
         var sawStaticAccessor = false
-        for member in node.members {
-            guard member.privateName == nil, member.kind != .staticBlock else { continue }
-            let slots =
-                switch member.kind {
-                case .getter, .setter: 2
-                case .method: 1
-                case .field: member.isStatic ? 1 : 0
-                case .staticBlock: 0
-                }
-            if member.isStatic { staticSlotNeed += slots } else { prototypeSlotNeed += slots }
+        let shapesGen = realm.shapes.generation.pointee
+        let fastProtoShape: JSShape?
+        if plan.canFastPrototype,
+            let cachedProto = realm.classPrototypeShape(),
+            prototype.shape === cachedProto.shape,
+            let cachedFast = plan.validFastPrototypeShape(generation: shapesGen)
+        {
+            if plan.prototypeSlotNeed > 0 { prototype.reserveSlots(plan.prototypeSlotNeed) }
+            fastProtoShape = cachedFast
+        } else {
+            if plan.prototypeSlotNeed > 0 { prototype.reserveSlots(plan.prototypeSlotNeed) }
+            fastProtoShape = nil
         }
-        if prototypeSlotNeed > 0 { prototype.reserveSlots(prototypeSlotNeed) }
-        if staticSlotNeed > 0 { constructor.reserveSlots(staticSlotNeed) }
+        if plan.staticSlotNeed > 0 { constructor.reserveSlots(plan.staticSlotNeed) }
+        var nextFastProtoSlot = 1
+        let shouldCacheFastProto =
+            plan.canFastPrototype && fastProtoShape == nil
+            && prototype.shape === realm.classPrototypeShape()?.shape
 
-        func recordStaticFunction(_ function: JSObject) {
-            if staticSlot0 == nil {
-                staticSlot0 = function
-            } else if staticSlot1 == nil {
-                staticSlot1 = function
-            } else {
-                if staticOverflow == nil { staticOverflow = [] }
-                staticOverflow?.append(function)
+        if !classScope.registeredInRealm { registerScope(classScope) }
+        let fnProto = functionPrototype
+        let fnRoot = realm.shapes.functionRoot
+        let scopeHasWith = classScope.hasWith
+
+        if let fastProtoShape, plan.canFastClass {
+            var nextSlot = 1
+            for step in plan.fastProtoMembers {
+                let function = step.node._withUnsafeGuaranteedRef { body in
+                    makeClassFunction(
+                        body,
+                        closure: classScope,
+                        functionPrototype: fnProto,
+                        functionRoot: fnRoot,
+                        hasWith: scopeHasWith,
+                        isSimple: step.isSimpleFunction
+                    )
+                }
+                if step.needsHomeObject { function.homeObject = prototype }
+                switch step.kind {
+                case .method:
+                    prototype.initializeFastClassSlot(nextSlot, .object(function))
+                    nextSlot += 1
+                case .getter:
+                    prototype.initializeFastClassSlot(nextSlot, .object(function))
+                    prototype.initializeFastClassSlot(nextSlot + 1, .undefined)
+                    nextSlot += 2
+                case .setter:
+                    prototype.initializeFastClassSlot(nextSlot, .undefined)
+                    prototype.initializeFastClassSlot(nextSlot + 1, .object(function))
+                    nextSlot += 2
+                default: break
+                }
             }
+            assert(nextSlot == Int(fastProtoShape.slotCount))
+            prototype.installFastPrototypeShape(fastProtoShape)
+            if !plan.fastInstanceFields.isEmpty {
+                let elements = realm.takeClassElements()
+                for index in plan.fastInstanceFields.indices {
+                    let field = plan.fastInstanceFields[index]
+                    let initFn: JSObject?
+                    if let initNode = field.initializer {
+                        let fn = initNode._withUnsafeGuaranteedRef { body in
+                            makeClassFunction(
+                                body,
+                                closure: classScope,
+                                functionPrototype: fnProto,
+                                functionRoot: fnRoot,
+                                hasWith: scopeHasWith,
+                                isSimple: field.isSimpleFunction
+                            )
+                        }
+                        if field.needsHomeObject { fn.homeObject = prototype }
+                        initFn = fn
+                    } else {
+                        initFn = nil
+                    }
+                    let addition =
+                        index == 0
+                        ? plan.instanceFieldAddition(for: field.key, realm: realm)
+                        : JSRememberedAddition()
+                    elements.fields.append(
+                        JSClassElements.Field(
+                            key: .property(.string(field.key)),
+                            initializer: initFn,
+                            constant: field.constant,
+                            namesFunction: false,
+                            addition: addition
+                        )
+                    )
+                }
+                constructor.classElements = elements
+            }
+            if classScope.layoutID == Unmanaged.passUnretained(node.layout).toOpaque(), let name = node.name {
+                _ = classScope.withBinding(packed: name.packedASCII, name: name) {
+                    $0.value = .object(constructor)
+                    $0.flags.insert(.initialized)
+                }
+            }
+            var isFirstFixedStatic = true
+            for step in plan.fastStaticSteps {
+                if step.isBlock {
+                    if let initNode = step.initializer {
+                        let function = initNode._withUnsafeGuaranteedRef { body in
+                            makeClassFunction(
+                                body,
+                                closure: classScope,
+                                functionPrototype: fnProto,
+                                functionRoot: fnRoot,
+                                hasWith: scopeHasWith,
+                                isSimple: step.isSimpleFunction
+                            )
+                        }
+                        if step.needsHomeObject { function.homeObject = constructor }
+                        _ = try callClassInitializer(function, receiver: .object(constructor))
+                        realm.recycleStaticInitializer(function)
+                    }
+                    continue
+                }
+                let value: JSValue
+                if let initNode = step.initializer {
+                    let initializer = initNode._withUnsafeGuaranteedRef { body in
+                        makeClassFunction(
+                            body,
+                            closure: classScope,
+                            functionPrototype: fnProto,
+                            functionRoot: fnRoot,
+                            hasWith: scopeHasWith,
+                            isSimple: step.isSimpleFunction
+                        )
+                    }
+                    if step.needsHomeObject { initializer.homeObject = constructor }
+                    value = try callClassInitializer(initializer, receiver: .object(constructor))
+                    realm.recycleStaticInitializer(initializer)
+                } else {
+                    value = step.constant
+                }
+                let name = step.key.unsafelyUnwrapped
+                if isFirstFixedStatic {
+                    isFirstFixedStatic = false
+                    if constructor.addCachedStaticField(name, value, &plan.firstStaticFieldAddition, realm) {
+                        continue
+                    }
+                }
+                try defineFieldValue(
+                    key: .property(.string(name)),
+                    value: value,
+                    namesFunction: false,
+                    on: constructor
+                )
+            }
+            return
         }
 
         func memberNamesFunction(_ member: JSClassMember) -> Bool {
@@ -395,39 +558,41 @@ extension JSInterpreter {
         }
 
         for member in node.members {
+            if member.kind == .staticBlock { continue }
+            if member.isStatic, member.kind == .field {
+                if member.privateName == nil, case .computed = member.key {
+                    staticComputedKeys.append(keys.removeFirst())
+                }
+                continue
+            }
             let target = member.isStatic ? constructor : prototype
             var function: JSObject?
             let constant = member.fieldConstant
-            if constant == nil, let body = member.function {
-                let created = makePooledFunction(body, scope: classScope)
+            let body = member.function
+            if constant == nil, let body {
+                let created = makeClassFunction(
+                    body,
+                    closure: classScope,
+                    functionPrototype: fnProto,
+                    functionRoot: fnRoot,
+                    hasWith: scopeHasWith
+                )
                 if body.needsHomeObject { created.homeObject = target }
                 function = created
-            }
-            if member.kind == .staticBlock {
-                if let function {
-                    recordStaticFunction(function)
-                    staticCount += 1
-                }
-                continue
             }
 
             if let privateName = member.privateName, let name = classScope.privateName(privateName) {
                 switch member.kind {
                 case .field:
-                    if member.isStatic {
-                        if let function { recordStaticFunction(function) }
-                        staticCount += 1
-                    } else {
-                        let targetElements = elements ?? JSClassElements()
-                        elements = targetElements
-                        targetElements.fields.append(
-                            JSClassElements.Field(
-                                key: .private(name),
-                                initializer: function,
-                                constant: constant ?? .undefined
-                            )
+                    let targetElements = elements ?? realm.takeClassElements()
+                    elements = targetElements
+                    targetElements.fields.append(
+                        JSClassElements.Field(
+                            key: .private(name),
+                            initializer: function,
+                            constant: constant ?? .undefined
                         )
-                    }
+                    )
                 case .method, .getter, .setter:
                     guard let function else { continue }
                     let slot: JSProperty.Slot =
@@ -443,7 +608,7 @@ extension JSInterpreter {
                     if member.isStatic {
                         merge(into: &staticPrivateMethods)
                     } else {
-                        let targetElements = elements ?? JSClassElements()
+                        let targetElements = elements ?? realm.takeClassElements()
                         elements = targetElements
                         merge(into: &targetElements.privateMethods)
                     }
@@ -458,26 +623,37 @@ extension JSInterpreter {
             case .computed: key = keys.removeFirst()
             }
             if member.kind == .field {
-                if member.isStatic {
-                    if case .computed = member.key { staticComputedKeys.append(key) }
-                    if let function { recordStaticFunction(function) }
-                    staticCount += 1
-                } else {
-                    let targetElements = elements ?? JSClassElements()
-                    elements = targetElements
-                    targetElements.fields.append(
-                        JSClassElements.Field(
-                            key: .property(key),
-                            initializer: function,
-                            constant: constant ?? .undefined,
-                            namesFunction: memberNamesFunction(member)
-                        )
+                let targetElements = elements ?? realm.takeClassElements()
+                elements = targetElements
+                targetElements.fields.append(
+                    JSClassElements.Field(
+                        key: .property(key),
+                        initializer: function,
+                        constant: constant ?? .undefined,
+                        namesFunction: memberNamesFunction(member)
                     )
-                }
+                )
                 continue
             }
             guard let function else { continue }
-            if member.function?.memberName == nil {
+            if !member.isStatic, fastProtoShape != nil {
+                switch member.kind {
+                case .method:
+                    prototype.initializeFastClassSlot(nextFastProtoSlot, .object(function))
+                    nextFastProtoSlot += 1
+                case .getter:
+                    prototype.initializeFastClassSlot(nextFastProtoSlot, .object(function))
+                    prototype.initializeFastClassSlot(nextFastProtoSlot + 1, .undefined)
+                    nextFastProtoSlot += 2
+                case .setter:
+                    prototype.initializeFastClassSlot(nextFastProtoSlot, .undefined)
+                    prototype.initializeFastClassSlot(nextFastProtoSlot + 1, .object(function))
+                    nextFastProtoSlot += 2
+                default: break
+                }
+                continue
+            }
+            if body?.memberName == nil {
                 let prefix = member.kind == .getter ? "get " : member.kind == .setter ? "set " : ""
                 setFunctionName(function, key: key, prefix: prefix)
             }
@@ -511,7 +687,14 @@ extension JSInterpreter {
             }
         }
 
-        if let name = node.name, classScope.layoutID == Unmanaged.passUnretained(node.layout).toOpaque() {
+        if let fastProtoShape {
+            assert(nextFastProtoSlot == Int(fastProtoShape.slotCount))
+            prototype.installFastPrototypeShape(fastProtoShape)
+        } else if shouldCacheFastProto {
+            plan.cacheFastPrototypeShape(prototype.shape, generation: realm.shapes.generation.pointee)
+        }
+
+        if classScope.layoutID == Unmanaged.passUnretained(node.layout).toOpaque(), let name = node.name {
             _ = classScope.withBinding(packed: name.packedASCII, name: name) {
                 $0.value = .object(constructor)
                 $0.flags.insert(.initialized)
@@ -520,70 +703,73 @@ extension JSInterpreter {
         if let elements {
             constructor.classElements = elements
         }
-        for method in staticPrivateMethods { try addPrivateMethod(method, to: constructor) }
-        guard staticCount > 0 else { return }
-        var staticFunctionIndex = 0
+        if !staticPrivateMethods.isEmpty {
+            for method in staticPrivateMethods { try addPrivateMethod(method, to: constructor) }
+        }
+        guard plan.hasStaticWork else { return }
         var staticKeyIndex = 0
-        func takeStaticFunction() -> JSObject {
-            let index = staticFunctionIndex
-            staticFunctionIndex += 1
-            if index == 0, let first = staticSlot0 {
-                staticSlot0 = nil
-                return first
-            }
-            if index == 1, let second = staticSlot1 {
-                staticSlot1 = nil
-                return second
-            }
-            let overflowIndex = index - 2
-            let overflow = staticOverflow.unsafelyUnwrapped
-            let fn = overflow[overflowIndex]
-            if overflowIndex == overflow.count - 1 { staticOverflow = nil }
-            return fn
-        }
-        @inline(__always)
-        func recycleIfUnique(_ function: consuming JSObject) {
-            var candidate = function
-            if isKnownUniquelyReferenced(&candidate), candidate.isPoolable, realm.allowsObjectPooling {
-                realm.recycle(candidate)
-            }
-        }
+        var isFirstFixedStaticField = true
         for member in node.members where member.isStatic {
             if member.kind == .staticBlock {
-                if member.fieldConstant == nil, member.function != nil {
-                    let function = takeStaticFunction()
+                if member.fieldConstant == nil, let body = member.function {
+                    let function = makeClassFunction(
+                        body,
+                        closure: classScope,
+                        functionPrototype: fnProto,
+                        functionRoot: fnRoot,
+                        hasWith: scopeHasWith
+                    )
+                    if body.needsHomeObject { function.homeObject = constructor }
                     _ = try callClassInitializer(function, receiver: .object(constructor))
-                    recycleIfUnique(function)
+                    realm.recycleStaticInitializer(function)
                 }
                 continue
             }
             guard member.kind == .field else { continue }
             let constant = member.fieldConstant
-            let initializer = (constant == nil && member.function != nil) ? takeStaticFunction() : nil
             let value: JSValue
-            if let initializer {
+            if constant == nil, let body = member.function {
+                let initializer = makeClassFunction(
+                    body,
+                    closure: classScope,
+                    functionPrototype: fnProto,
+                    functionRoot: fnRoot,
+                    hasWith: scopeHasWith
+                )
+                if body.needsHomeObject { initializer.homeObject = constructor }
                 value = try callClassInitializer(initializer, receiver: .object(constructor))
-                recycleIfUnique(initializer)
+                realm.recycleStaticInitializer(initializer)
             } else {
                 value = constant ?? .undefined
             }
-            let fieldKey: JSClassElements.FieldKey
             if let privateName = member.privateName, let name = classScope.privateName(privateName) {
-                fieldKey = .private(name)
-            } else {
-                switch member.key {
-                case .fixed(let name): fieldKey = .property(.string(name))
-                case .computed:
-                    fieldKey = .property(staticComputedKeys[staticKeyIndex])
-                    staticKeyIndex += 1
-                }
+                try addPrivate(name, .data(value), to: constructor, isField: true)
+                continue
             }
-            try defineFieldValue(
-                key: fieldKey,
-                value: value,
-                namesFunction: memberNamesFunction(member),
-                on: constructor
-            )
+            switch member.key {
+            case .fixed(let name):
+                if isFirstFixedStaticField {
+                    isFirstFixedStaticField = false
+                    if constructor.addCachedStaticField(name, value, &plan.firstStaticFieldAddition, realm) {
+                        continue
+                    }
+                }
+                try defineFieldValue(
+                    key: .property(.string(name)),
+                    value: value,
+                    namesFunction: false,
+                    on: constructor
+                )
+            case .computed:
+                let fieldKey = staticComputedKeys[staticKeyIndex]
+                staticKeyIndex += 1
+                try defineFieldValue(
+                    key: .property(fieldKey),
+                    value: value,
+                    namesFunction: memberNamesFunction(member),
+                    on: constructor
+                )
+            }
         }
     }
 }

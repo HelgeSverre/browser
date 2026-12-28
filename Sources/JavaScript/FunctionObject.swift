@@ -74,8 +74,8 @@ class JSFunction: JSObject {
 
     /// Reports what the function holds besides the references of every object.
     final func visitTarget(_ graph: inout JSReferenceGraph) {
-        graph.visit(closure)
-        native?.visitCallee(&graph)
+        if let closureRef { closureRef._withUnsafeGuaranteedRef { graph.visit($0) } }
+        if isNative { unsafeDowncast(self, to: JSNativeFunction.self).visitCallee(&graph) }
     }
 
     /// False once the function has given up its references.
@@ -119,8 +119,57 @@ class JSFunction: JSObject {
     /// Resets a uniquely owned non-native script function for its realm's pool and drains `heap` if needed.
     @inline(__always)
     final func resetFunctionForPool(_ heap: JSThreadHeap) {
+        assert(!isNative && extra == nil && builtinSlots == nil)
+        if nodeRef == nil && closureRef == nil && !holdsObjects && hasNoStoredValues && prototypeRef == nil {
+            code = nil
+            forwarding = .none
+            _ = resetEmptyObjectFieldsForPool(heap)
+            return
+        }
         resetFunctionFieldsForPool(heap)
         heap.drainIfNeeded()
+    }
+
+    /// Fast pool reset for a short-lived non-native class static initializer/block function that has
+    /// no stored slots or elements and whose closure is still held by the class.
+    @inline(__always)
+    final func resetSimpleFunctionForPool(_ heap: JSThreadHeap) {
+        assert(!isNative && extra == nil && builtinSlots == nil)
+        if !holdsObjects && hasNoStoredValues {
+            nodeRef?.release()
+            nodeRef = nil
+            code = nil
+            forwarding = .none
+            var needsDrain = false
+            if let closure = closureRef {
+                closureRef = nil
+                if closure.isOnlyReference {
+                    heap.discard(closure)
+                    needsDrain = true
+                } else {
+                    closure.release()
+                }
+            }
+            if resetEmptyObjectFieldsForPool(heap) { needsDrain = true }
+            if needsDrain { heap.drainIfNeeded() }
+            return
+        }
+        resetFunctionForPool(heap)
+    }
+
+    /// Reinitializes a pooled non-native script function with an explicit root shape.
+    @inline(__always)
+    final func reinitFromPool(
+        _ node: JSFunctionNode,
+        closure: JSScope,
+        prototype: JSObject,
+        shape: JSShape
+    ) {
+        assert(nodeRef == nil && closureRef == nil && code == nil && forwarding == .none)
+        assert(!isNative && extra == nil && builtinSlots == nil)
+        nodeRef = .passRetained(node)
+        closureRef = .passRetained(closure)
+        reinitFromPool(prototype: prototype, shape: shape, flags: .callable)
     }
 
     /// Reinitializes a pooled non-native script function for immediate reuse within its realm.
@@ -131,12 +180,20 @@ class JSFunction: JSObject {
         prototype: JSObject,
         shapes: JSShapeTable
     ) {
-        assert(nodeRef == nil && closureRef == nil && code == nil && forwarding == .none)
-        assert(!isNative && extra == nil && builtinSlots == nil)
-        nodeRef = .passRetained(node)
-        closureRef = .passRetained(closure)
         let shape = node.hasPrototypeProperty ? shapes.constructorRoot : shapes.functionRoot
-        reinitFromPool(prototype: prototype, shape: shape, flags: .callable)
+        reinitFromPool(node, closure: closure, prototype: prototype, shape: shape)
+    }
+
+    /// Clears a non-native script function's target without constructing a `Target` record.
+    /// Caller owns the returned references and must release them once the object is consistent.
+    @inline(__always)
+    final func takeScriptTarget() -> (node: Unmanaged<JSFunctionNode>?, closure: Unmanaged<JSScope>?) {
+        assert(!isNative)
+        let refs = (nodeRef, closureRef)
+        nodeRef = nil
+        closureRef = nil
+        code = nil
+        return refs
     }
 
     /// Leaves a function that does nothing, for one that is being destroyed or gives up its references.
@@ -189,6 +246,16 @@ final class JSNativeFunction: JSFunction {
     /// The script values a builtin function works with. Its closure reaches them through this
     /// record, which the cycle pass can enumerate, and holds no strong reference of its own.
     private(set) var captures: (any JSReferenceHolder)?
+    /// Cached `JSString` for the lazy `name` property of this native function.
+    private var cachedInitialName: JSString?
+
+    @inline(__always)
+    final var initialNameString: JSString {
+        if let cached = cachedInitialName { return cached }
+        let value = JSString(callee.initialName)
+        cachedInitialName = value
+        return value
+    }
 
     /// With a `length`, the function has the properties `length` and `name`, whose values are created
     /// when they are needed.
@@ -259,6 +326,7 @@ final class JSNativeFunction: JSFunction {
         directConstruct = nil
         swap(&target.boundArguments, &boundArguments)
         swap(&target.captures, &captures)
+        cachedInitialName = nil
     }
 }
 
@@ -312,6 +380,35 @@ extension JSObject {
 }
 
 extension JSInterpreter {
+    /// Creates or reuses a pooled non-native script function for a class member (constructor, method,
+    /// accessor, field initializer, or static block) whose `closure` is already registered in `realm`.
+    @inline(__always)
+    func makeClassFunction(
+        _ node: JSFunctionNode,
+        closure: JSScope,
+        functionPrototype: JSObject,
+        functionRoot: JSShape,
+        hasWith: Bool,
+        isSimple: Bool = false
+    ) -> JSObject {
+        assert(!node.bindsOwnName && closure.registeredInRealm)
+        let prototype =
+            (isSimple || (!node.isAsync && !node.isGenerator))
+            ? functionPrototype : self.functionPrototype(for: node)
+        let shape = (isSimple || !node.hasPrototypeProperty) ? functionRoot : realm.shapes.constructorRoot
+        let function: JSFunction
+        if let pooled = realm.takeFunction(node, closure: closure, prototype: prototype, shape: shape) {
+            function = pooled
+        } else {
+            function = JSFunction(node, closure: closure, prototype: prototype, shapes: realm.shapes)
+        }
+        realm.addUnregisteredObject()
+        if let code = node.compiledRaw, !hasWith {
+            function.code = Unmanaged.fromOpaque(code)
+        }
+        return function
+    }
+
     /// Creates or reuses a pooled non-native script function in the current realm.
     @inline(__always)
     func makePooledFunction(_ node: JSFunctionNode, scope: JSScope) -> JSObject {
