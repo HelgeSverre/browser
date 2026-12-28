@@ -36,6 +36,10 @@ extension Engine {
         var updatedViewportFixedBox: Box?
         /// True only when the target's ancestors cannot alter its fixed hit clip.
         var updatedViewportFixedHitRegionIsUnclipped = false
+        /// A single untransformed, out-of-flow leaf that only changed origin.
+        /// Client geometry can translate its cached border rect without walking
+        /// the rest of the box tree.
+        var updatedOutOfFlowClientBox: (box: Box, oldOrigin: CGPoint)?
     }
 
     private struct GeometryRollbackEntry {
@@ -73,6 +77,8 @@ extension Engine {
         var requiresPaintRebuild = false
         var invalidatesScrollGeometry = false
         var effectsChanged = false
+        var updatedOutOfFlowClientBox: (box: Box, oldOrigin: CGPoint)?
+        var hasMultipleOutOfFlowClientBoxUpdates = false
 
         func restoreAll() {
             for entry in rollback.reversed() {
@@ -382,6 +388,26 @@ extension Engine {
                     box.margin = placed.margin
                     box.preparedState = nil
                     repositioned = true
+                    let canRefreshClientBox =
+                        box.node.isElement && !box.isGenerated && box.pseudoElement == nil
+                        && box.children.isEmpty && box.styleChildren.isEmpty
+                        && !box.isInlineContainer && !box.hasTransformEffect
+                        && !box.preserves3D && !box.hidesBackface
+                        && ancestors.allSatisfy {
+                            !$0.box.hasTransformEffect && !$0.box.preserves3D
+                                && !$0.box.hidesBackface
+                        }
+                    if canRefreshClientBox, !hasMultipleOutOfFlowClientBoxUpdates {
+                        if updatedOutOfFlowClientBox == nil {
+                            updatedOutOfFlowClientBox = (box, oldOrigin)
+                        } else {
+                            updatedOutOfFlowClientBox = nil
+                            hasMultipleOutOfFlowClientBoxUpdates = true
+                        }
+                    } else {
+                        updatedOutOfFlowClientBox = nil
+                        hasMultipleOutOfFlowClientBoxUpdates = true
+                    }
                     if localPaintRebuild { requiresPaintRebuild = true }
                     invalidatesScrollGeometry = true
                     if box.isGenerated || box.pseudoElement != nil || box.node.isElement {
@@ -548,7 +574,8 @@ extension Engine {
                 requiresPaintRebuild: false,
                 invalidatesScrollGeometry: false,
                 effectsChanged: false,
-                updatedViewportFixedBox: nil
+                updatedViewportFixedBox: nil,
+                updatedOutOfFlowClientBox: nil
             )
         }
 
@@ -562,7 +589,8 @@ extension Engine {
                     requiresPaintRebuild: false,
                     invalidatesScrollGeometry: false,
                     effectsChanged: false,
-                    updatedViewportFixedBox: nil
+                    updatedViewportFixedBox: nil,
+                    updatedOutOfFlowClientBox: nil
                 )
             case .paint:
                 effectsChanged = true
@@ -582,7 +610,9 @@ extension Engine {
                 effectsChanged: effectsChanged,
                 updatedViewportFixedBox: updatedInlineTransform ? inlineChange?.box : nil,
                 updatedViewportFixedHitRegionIsUnclipped: updatedInlineTransform
-                    && inlineChange?.hasPotentialHitClipAncestor == false
+                    && inlineChange?.hasPotentialHitClipAncestor == false,
+                updatedOutOfFlowClientBox: transformedFixedBox
+                    ? nil : updatedOutOfFlowClientBox
             )
         }
         if paintChanged || effectsChanged {
@@ -595,7 +625,8 @@ extension Engine {
                 requiresPaintRebuild: requiresPaintRebuild,
                 invalidatesScrollGeometry: invalidatesScrollGeometry,
                 effectsChanged: effectsChanged,
-                updatedViewportFixedBox: nil
+                updatedViewportFixedBox: nil,
+                updatedOutOfFlowClientBox: nil
             )
         }
         return GeometryStyleResult(
@@ -603,7 +634,8 @@ extension Engine {
             requiresPaintRebuild: false,
             invalidatesScrollGeometry: false,
             effectsChanged: false,
-            updatedViewportFixedBox: nil
+            updatedViewportFixedBox: nil,
+            updatedOutOfFlowClientBox: nil
         )
     }
 

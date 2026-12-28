@@ -122,6 +122,30 @@ private struct InlineRects {
 }
 
 extension ClientBox {
+    /// Refreshes a cached border rect after a single, untransformed out-of-flow
+    /// leaf changed only its origin. Geometry damage has ruled out descendants,
+    /// generated fragments and transformed ancestors before reaching here.
+    mutating func refreshOutOfFlowLeafRect(from box: Box, oldOrigin: CGPoint) -> Bool {
+        guard box.outOfFlow, box.node.isElement, !box.isGenerated,
+            !box.displayKind.isContents, box.children.isEmpty, box.styleChildren.isEmpty,
+            !box.isInlineContainer, !box.hasTransformEffect, !box.preserves3D,
+            !box.hidesBackface, transform.isIdentity, untransformedRects == nil,
+            rects.count == 1
+        else { return false }
+
+        let delta = CGVector(
+            dx: box.frame.origin.x - oldOrigin.x,
+            dy: box.frame.origin.y - oldOrigin.y
+        )
+        guard delta.dx.isFinite, delta.dy.isFinite else { return false }
+        rects = rects.map { $0.offsetBy(dx: delta.dx, dy: delta.dy) }
+        pageOrigin.x += delta.dx
+        pageOrigin.y += delta.dy
+        offset.x += delta.dx
+        offset.y += delta.dy
+        return true
+    }
+
     /// Refreshes only the transformed border rect of a cached, isolated fixed
     /// leaf. The caller has already proved the same restrictions used by the
     /// direct inline-transform geometry path.

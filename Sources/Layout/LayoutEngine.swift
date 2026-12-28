@@ -50,6 +50,9 @@ public final class LayoutEngine {
     /// Set only while servicing an isolated fixed-leaf transform write.
     /// ClientGeometry consumes it immediately to refresh an existing rect cache.
     private var geometryUpdatedViewportFixedBox: Box?
+    /// Set only while servicing an isolated out-of-flow inset write.
+    /// ClientGeometry consumes it immediately to translate one cached rect.
+    private var geometryUpdatedOutOfFlowClientBox: (box: Box, oldOrigin: CGPoint)?
     private var geometryUpdatedViewportFixedHitRegionIsUnclipped = false
     package var requiresPaintRebuild: Bool { needsRebuildForPaint }
     private var scrollPorts: [ObjectIdentifier: ScrollPort] = [:]
@@ -75,24 +78,30 @@ public final class LayoutEngine {
         )
     }
 
-    package func refreshUpdatedViewportFixedClientBox(
-        in cached: inout [ObjectIdentifier: ClientBox]
-    ) -> Bool {
-        guard let box = geometryUpdatedViewportFixedBox else { return false }
-        let id = ObjectIdentifier(box.node)
+    package func refreshUpdatedClientBox(in cached: inout [ObjectIdentifier: ClientBox]) -> Bool {
+        if let box = geometryUpdatedViewportFixedBox {
+            let id = ObjectIdentifier(box.node)
+            guard var client = cached[id],
+                client.refreshViewportFixedLeafRect(
+                    from: box,
+                    scale: engine.scale,
+                    transforms: engine.positionedOrder != nil
+                )
+            else { return false }
+            cached[id] = client
+            return true
+        }
+        guard let update = geometryUpdatedOutOfFlowClientBox else { return false }
+        let id = ObjectIdentifier(update.box.node)
         guard var client = cached[id],
-            client.refreshViewportFixedLeafRect(
-                from: box,
-                scale: engine.scale,
-                transforms: engine.positionedOrder != nil
-            )
+            client.refreshOutOfFlowLeafRect(from: update.box, oldOrigin: update.oldOrigin)
         else { return false }
         cached[id] = client
         return true
     }
 
     /// Refresh the one cached hit region that belongs to the same isolated
-    /// fixed leaf as `refreshUpdatedViewportFixedClientBox`. This path is
+    /// fixed leaf as `refreshUpdatedClientBox`. This path is
     /// intentionally narrower because a transformed clip, curve, generated
     /// box, or multiple painted fragments needs the regular paint traversal.
     package func refreshUpdatedViewportFixedHitRegion(in cached: inout [HitRegion]) -> Bool {
@@ -748,9 +757,11 @@ public final class LayoutEngine {
         userActionMatcher = nil
         geometryUpdatedViewportFixedBox = nil
         geometryUpdatedViewportFixedHitRegionIsUnclipped = false
+        geometryUpdatedOutOfFlowClientBox = nil
         let result = engine.updateGeometryStyles(root, inlineStyleTarget: inlineStyleTarget)
         geometryUpdatedViewportFixedBox = result.updatedViewportFixedBox
         geometryUpdatedViewportFixedHitRegionIsUnclipped = result.updatedViewportFixedHitRegionIsUnclipped
+        geometryUpdatedOutOfFlowClientBox = result.updatedOutOfFlowClientBox
         switch result.update {
         case .unchanged:
             return .unchanged
