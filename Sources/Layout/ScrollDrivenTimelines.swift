@@ -156,7 +156,7 @@ extension DocumentTimeline {
             }
 
             let targetNode = box.isGenerated ? box.node.parent : box.node
-            if !box.isGenerated, let targetNode = box.node, targetNode.isElement {
+            if !box.isGenerated, let targetNode, targetNode.isElement {
                 let identity = ObjectIdentifier(targetNode)
                 if requestedSources.contains(identity) || requestedSubjects.contains(identity) {
                     explicitGeometry[identity] = ExplicitTimelineGeometry(
