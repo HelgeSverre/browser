@@ -79,3 +79,27 @@ test("template substitutions distinguish regex delimiters from division", () => 
     }
     expect(read()).toBe("3");
 });
+
+test("tagged templates cache site objects and handle sparse integer reads and substitutions", () => {
+    function tag(strings, ...values) {
+        return [strings, strings.raw.length, strings[0], strings[-0], values[0]];
+    }
+    const seen = [];
+    for (let i = 0; i < 8; i++) {
+        const [site, rawLen, first, zero, value] = tag`k${i}v${i * 2}`;
+        seen.push(site);
+        expect([rawLen, first, zero, value]).toEqual([3, "k", "k", i]);
+        expect(Object.isFrozen(site) && Object.isFrozen(site.raw)).toBe(true);
+    }
+    expect(seen.every(site => site === seen[0])).toBe(true);
+
+    const sparse = [];
+    Object.defineProperty(sparse, 0, { value: "own", enumerable: true });
+    Object.defineProperty(sparse, 2, { get() { return "getter"; } });
+    const withProto = Object.create([, "proto"]);
+    const plain = { 0: "numkey" };
+    expect([sparse[0], sparse[2], withProto[1], plain[0]]).toEqual(["own", "getter", "proto", "numkey"]);
+
+    const custom = { toString() { return "obj"; } };
+    expect(`n=${42}:s=${"hi"}:u=${"é"}:o=${custom}`).toBe("n=42:s=hi:u=é:o=obj");
+});

@@ -1750,6 +1750,64 @@ private func runGetCallVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C
     return runSlowly(s, pc, r, f, k, c, v, t)
 }
 
+private let instanceOfPrototypePacked = "prototype".packedASCII.unsafelyUnwrapped
+
+/// Zero-ARC fast path for ordinary `instanceof`: walks both prototype chains using unretained
+/// `Unmanaged<JSObject>` pointers and reads `constructor.prototype` via `ownDataSlot`.
+/// Returns `1` for true, `0` for false, or `-1` when the general slow path must run.
+@inline(__always)
+private func tryOrdinaryInstanceOfUnretained(
+    _ value: Unmanaged<JSObject>,
+    _ constructor: Unmanaged<JSObject>,
+    functionPrototype: Unmanaged<JSObject>
+) -> Int8 {
+    let functionProtoOpaque = functionPrototype.toOpaque()
+    let expectedOpaque: UnsafeMutableRawPointer? = constructor._withUnsafeGuaranteedRef { ctor in
+        guard !ctor.isProxy, ctor.isCallable, ctor.hostProperties?.value == nil,
+            !ctor.shape.flags.contains(.hasSymbols)
+        else { return nil }
+        if let native = ctor.asFunction?.native, case .bound = native.callee { return nil }
+        var meta = ctor.prototypeRef
+        var metaRemaining = 8
+        while let current = meta {
+            if current.toOpaque() == functionProtoOpaque { break }
+            let ok = current._withUnsafeGuaranteedRef { obj -> Bool in
+                guard metaRemaining > 0, !obj.isProxy, obj.hostProperties?.value == nil,
+                    !obj.shape.flags.contains(.hasSymbols)
+                else { return false }
+                metaRemaining -= 1
+                meta = obj.prototypeRef
+                return true
+            }
+            guard ok else { return nil }
+        }
+        guard meta?.toOpaque() == functionProtoOpaque,
+            !functionPrototype._withUnsafeGuaranteedRef({ $0.isProxy }),
+            let slot = ctor.ownDataSlot(packed: instanceOfPrototypePacked)
+        else { return nil }
+        let source = ctor.cachedStorage(at: slot)
+        guard source.isObject else { return nil }
+        return source.knownObject.toOpaque()
+    }
+    guard let expectedOpaque else { return -1 }
+    return value._withUnsafeGuaranteedRef { obj in
+        guard !obj.isProxy else { return -1 }
+        var current = obj.prototypeRef
+        var remaining = 128
+        while let candidate = current {
+            if candidate.toOpaque() == expectedOpaque { return 1 }
+            let ok = candidate._withUnsafeGuaranteedRef { proto -> Bool in
+                guard remaining > 0, !proto.isProxy else { return false }
+                remaining -= 1
+                current = proto.prototypeRef
+                return true
+            }
+            guard ok else { return -1 }
+        }
+        return 0
+    }
+}
+
 @inline(__always)
 private func runInstanceOf(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let left = pc.register(2, r)
@@ -1759,13 +1817,14 @@ private func runInstanceOf(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
         return runSlowly(s, pc, r, f, k, c, v, t)
     }
     let interpreter = state(s).pointee.interpreter.unsafelyUnwrapped
-    let hit = interpreter._withUnsafeGuaranteedRef { vm in
-        left.knownObject._withUnsafeGuaranteedRef { leftObject in
-            right.knownObject._withUnsafeGuaranteedRef { rightObject in
-                vm.tryOrdinaryInstanceOf(leftObject, rightObject)
-            }
-        }
+    let functionPrototype = interpreter._withUnsafeGuaranteedRef {
+        Unmanaged.passUnretained($0.functionPrototype)
     }
+    let hit = tryOrdinaryInstanceOfUnretained(
+        left.knownObject,
+        right.knownObject,
+        functionPrototype: functionPrototype
+    )
     guard hit >= 0 else { return runSlowly(s, pc, r, f, k, c, v, t) }
     guard target.isPlain else { return runStoreBoolean4(s, pc, f, target, hit != 0) }
     target.setBoolean(hit != 0)
@@ -2347,7 +2406,7 @@ private func runSetNamed(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: 
     let source = pc.register(3, r)
     guard object.isObject else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
     let cache = pc.writeCache(4, writeCaches(of: frame(f)))
-    guard source.isPlain, object.shapeID == cache.pointee.ownShape else {
+    guard object.shapeID == cache.pointee.ownShape else {
         if cache.pointee.hasEntries { return runSetNamedOther(s, pc, r, f, k, c, v, t) }
         if object.knownObject._withUnsafeGuaranteedRef({ $0.isProxy }) {
             return runSetNamedProxy(s, pc, r, f, k, c, v, t)
@@ -2355,10 +2414,35 @@ private func runSetNamed(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: 
         return runFrequentSlowly(s, pc, r, f, k, c, v, t)
     }
     let target = object.cachedStorage(at: cache.pointee.ownSlot)
-    // A store of plain data over plain data counts no reference and registers nothing.
-    guard target.isPlain else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
-    target.words.pointee = source.words.pointee
-    next(s, pc + 5, r, f, k, c, v, t)
+    if source.isPlain, target.isPlain {
+        // A store of plain data over plain data counts no reference and registers nothing.
+        target.words.pointee = source.words.pointee
+        next(s, pc + 5, r, f, k, c, v, t)
+        return
+    }
+    // Overwriting non-object storage with a non-object value (e.g. string over string) cannot affect
+    // object-reference tracking (`holdsObjects`).
+    guard !source.isObject, !target.isObject else {
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    }
+    return runSetNamedNonObject(s, pc, r, f, k, c, v, t, target: target, source: source)
+}
+
+@inline(never)
+private func runSetNamedNonObject(
+    _ s: S,
+    _ pc: PC,
+    _ r: R,
+    _ f: F,
+    _ k: K,
+    _ c: C,
+    _ v: V,
+    _ t: T,
+    target: UnsafeMutablePointer<JSValue>,
+    source: UnsafeMutablePointer<JSValue>
+) {
+    target.store(source.pointee)
+    resume(s, pc + 5, frame(f))
 }
 
 @inline(never)
@@ -2462,10 +2546,37 @@ private func runSetNamedProxy(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, 
 }
 
 @inline(never)
+private func tryAddNamedProperty(
+    _ object: Unmanaged<JSObject>,
+    _ source: UnsafeMutablePointer<JSValue>,
+    _ cache: UnsafeMutablePointer<JSWriteCache>,
+    _ generation: UInt32
+) -> Bool {
+    object._withUnsafeGuaranteedRef { obj in
+        JSWriteCache.firstMatch(cache, obj.shapeID) { entry -> Bool? in
+            guard entry.pointee.kind == .add,
+                entry.pointee.generation == generation,
+                let next = entry.pointee.next,
+                let end = obj.end(of: JSWriteEntry.hops(of: entry), depth: entry.pointee.depth),
+                !entry.pointee.endsChain || end._withUnsafeGuaranteedRef({ $0.prototypeRef == nil })
+            else { return nil }
+            next._withUnsafeGuaranteedRef { obj.appendCached(source.pointee, reaching: $0) }
+            return true
+        } ?? false
+    }
+}
+
+@inline(never)
 private func runSetNamedOther(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let object = pc.register(1, r)
     let source = pc.register(3, r)
     let cache = pc.writeCache(4, writeCaches(of: frame(f)))
+    let generation = state(s).pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+        $0.realm.shapes.generation.pointee
+    }
+    if tryAddNamedProperty(object.knownObject, source, cache, generation) {
+        return resume(s, pc + 5, frame(f))
+    }
     guard let setter = JSWriteCache.findSetter(cache, of: object.knownObject),
         let code = setter._withUnsafeGuaranteedRef({ $0.codeToEnter }),
         code.isPlainGetter
@@ -2587,11 +2698,41 @@ private func runGetElement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
     guard object.isObject else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
     if key.isNumber {
         guard let element = object.arrayElement(at: key.number) ?? object.argumentsElement(at: key.number)
-        else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+        else { return runGetElementSparseIndex(s, pc, r, f, k, c, v, t) }
         return copy(element, to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
     }
     if key.words.pointee.tag == JSValueWords.stringTag {
         return runGetElementString(s, pc, r, f, k, c, v, t)
+    }
+    return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+}
+
+@inline(never)
+private func loadSparseIndex(
+    _ object: Unmanaged<JSObject>,
+    _ number: Double
+) -> UnsafeMutablePointer<JSValue>? {
+    guard number >= 0, number < 1_000_000 else { return nil }
+    let index = Int(number)
+    guard Double(index) == number, let packed = PackedASCII.integer(index) else { return nil }
+    return object._withUnsafeGuaranteedRef { obj -> UnsafeMutablePointer<JSValue>? in
+        guard obj.kind == .array || obj.kind == .ordinary, !obj.isProxy,
+            obj.hostProperties?.value == nil,
+            obj.kind != .array || index >= obj.elements.count,
+            let propIndex = obj.shape.index(packed: packed)
+        else { return nil }
+        let property = obj.shape.property(at: propIndex)
+        guard property.attributes.isData else { return nil }
+        return obj.cachedStorage(at: property.slot)
+    }
+}
+
+/// Fast path for own data properties keyed by small non-negative integer indices on sparse arrays
+/// (such as frozen tagged-template arrays) and ordinary objects.
+@inline(never)
+private func runGetElementSparseIndex(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    if let source = loadSparseIndex(pc.register(2, r).knownObject, pc.register(3, r).number) {
+        return copy(UnsafePointer(source), to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
     }
     return runFrequentSlowly(s, pc, r, f, k, c, v, t)
 }
@@ -2704,6 +2845,305 @@ private func runBindThis(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: 
 @_transparent
 private func thisRegister(_ registers: UnsafeMutableRawPointer) -> UnsafeMutablePointer<JSValue> {
     registers.assumingMemoryBound(to: JSValue.self) + JSBytecode.thisRegister
+}
+
+// MARK: Templates and constructors
+
+@inline(never)
+private func storeTemplateObject(
+    _ target: UnsafeMutablePointer<JSValue>,
+    _ cached: Unmanaged<JSObject>
+) {
+    if !target.isPlain { target.end() }
+    target.initialize(to: .object(cached.takeUnretainedValue()))
+}
+
+/// Returns the cached frozen template array for a call site without going through `runSlowly`.
+/// Reuses an existing identical object reference in the destination register with zero ARC.
+@inline(__always)
+private func runTemplateObject(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let cached = frame(f).pointee.code._withUnsafeGuaranteedRef { code -> Unmanaged<JSObject>? in
+        code.templates[pc[2]].pointee.object.map(Unmanaged.passUnretained)
+    }
+    guard let cached else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    let target = pc.register(1, r)
+    if !target.isObject || target.knownObject.toOpaque() != cached.toOpaque() {
+        storeTemplateObject(target, cached)
+    }
+    next(s, pc + 3, r, f, k, c, v, t)
+}
+
+@inline(never)
+private func appendSubstitutionFast(_ pc: PC, _ r: R, _ k: K) -> Bool {
+    let result = pc.register(1, r)
+    let sub = pc.register(2, r)
+    let suffix = pc.constant(3, k)
+    let subIsNumber = sub.isNumber
+    guard result.words.pointee.tag == JSValueWords.stringTag,
+        suffix.words.pointee.tag == JSValueWords.stringTag,
+        subIsNumber || sub.words.pointee.tag == JSValueWords.stringTag
+    else { return false }
+    guard case .string(let text) = result.move() else {
+        preconditionFailure("a template starts with a string")
+    }
+    result.setUndefined()
+    let subText: JSString
+    if subIsNumber {
+        subText = JSNumber.text(from: sub.number)
+    } else if case .string(let existing) = sub.pointee {
+        subText = existing
+    } else {
+        preconditionFailure("substitution tag matched string")
+    }
+    guard case .string(let suffixText) = suffix.pointee else {
+        preconditionFailure("the constant is a string")
+    }
+    let combined = text.appending(subText, suffixText)
+    guard combined.byteCount <= JSInterpreter.maximumMaterializedBytes else {
+        result.initialize(to: .string(text))
+        return false
+    }
+    result.initialize(to: .string(combined))
+    return true
+}
+
+/// Fast path for template-literal substitution concatenation when the substitution is a number or
+/// string. Moves the destination string out to keep it uniquely referenced for in-place growth.
+@inline(__always)
+private func runAppendSubstitution(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    guard appendSubstitutionFast(pc, r, k) else {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    next(s, pc + 4, r, f, k, c, v, t)
+}
+
+/// Fast path for `getSuperConstructor` inside a derived constructor body.
+@inline(__always)
+private func runGetSuperConstructor(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    guard frame(f).pointee.code._withUnsafeGuaranteedRef({ $0.entry.isDerived }) else {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    let target = pc.register(1, r)
+    let fn = (frame(f).pointee.registers + JSBytecode.functionRegister).knownObject
+    guard let parent = fn._withUnsafeGuaranteedRef({ $0.prototypeRef }) else {
+        if !target.isPlain { target.end() }
+        target.setNull()
+        return next(s, pc + 2, r, f, k, c, v, t)
+    }
+    if target.isObject, target.knownObject.toOpaque() == parent.toOpaque() {
+        return next(s, pc + 2, r, f, k, c, v, t)
+    }
+    if !target.isPlain { target.end() }
+    target.initialize(to: .object(parent.takeUnretainedValue()))
+    next(s, pc + 2, r, f, k, c, v, t)
+}
+
+@inline(never)
+private func constructFast(_ s: S, _ pc: PC, _ r: R, _ f: F, isSuper: Bool) -> JSFramePointer? {
+    let window = pc.register(2, r)
+    guard window.isObject, !isSuper || (window + 1).isObject else { return nil }
+    let fnUnmanaged = window.knownObject
+    let targetUnmanaged = isSuper ? (window + 1).knownObject : fnUnmanaged
+    guard let codeUnmanaged = fnUnmanaged._withUnsafeGuaranteedRef({ $0.enteredCode }) else { return nil }
+    let code = codeUnmanaged._withUnsafeGuaranteedRef { $0 }
+    guard code.entry.isConstructor, code.isConstructedPlainly else { return nil }
+    let state = state(s)
+    let count = Int(pc[3])
+    let registers = window - JSBytecode.functionRegister
+    let registerCount = code.registerCount
+    let end = registers + registerCount
+    let depth = state.pointee.callDepth
+    let remaining = state.pointee.stepsRemaining
+    let steps = code.entrySteps &+ 2
+    guard depth < state.pointee.maximumCallDepth, count <= registerCount, remaining & 63 >= steps,
+        state.pointee.frameStack.holdsRegisters(upTo: end), let entered = state.pointee.frameStack.openFrame
+    else { return nil }
+    let top = state.pointee.frameStack.top
+    let used = top < end ? top : end
+    let parameterCount = code.parameterCount
+    let isNewTarget = targetUnmanaged.toOpaque() == fnUnmanaged.toOpaque()
+    var flags: JSFrame.Flags = isNewTarget ? .constructs.union(.isNewTarget) : .constructs
+    if code.entry.isDerived {
+        guard !code.entry.forwardsArguments else { return nil }
+        flags = flags.union(.isDerived)
+        // Only clear caller's stale registers after all bailout guards have passed.
+        var clear = registers + (count < parameterCount ? count : parameterCount)
+        while clear < used {
+            if !clear.isPlain { clear.end() }
+            clear.setUndefined()
+            clear += 1
+        }
+        while clear < end {
+            clear.setUndefined()
+            clear += 1
+        }
+        if !(window + 1).isPlain { (window + 1).end() }
+        (window + 1).setUndefined()
+    } else {
+        guard !code.entry.returnsObject else { return nil }
+        let elementsUnmanaged = fnUnmanaged._withUnsafeGuaranteedRef { $0.classElements }
+        if let elements = elementsUnmanaged {
+            guard elements.privateMethods.isEmpty, elements.fields.count == 1,
+                elements.fields[0].initializer == nil, !elements.fields[0].namesFunction
+            else { return nil }
+        }
+        let protoUnmanaged = targetUnmanaged._withUnsafeGuaranteedRef { ctor -> Unmanaged<JSObject>? in
+            guard let slot = ctor.ownDataSlot(packed: instanceOfPrototypePacked) else { return nil }
+            let source = ctor.cachedStorage(at: slot)
+            return source.isObject ? source.knownObject : nil
+        }
+        guard let protoUnmanaged else { return nil }
+        let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+        let instance: JSObject? = interpreter._withUnsafeGuaranteedRef { vm in
+            let realm = vm.realm
+            let obj = protoUnmanaged._withUnsafeGuaranteedRef { proto in
+                if let pooled = realm.takeOrdinaryObject(
+                    prototype: proto,
+                    shape: realm.shapes.root(.ordinary)
+                ) {
+                    realm.add(pooled)
+                    return pooled
+                }
+                return vm.makeObject(prototype: proto)
+            }
+            obj.reserveSlots(targetUnmanaged._withUnsafeGuaranteedRef { $0.instanceSlots })
+            if let elements = elementsUnmanaged {
+                let added = elements.fields.withUnsafeMutableBufferPointer { fields in
+                    obj.addConstantField(&fields.baseAddress.unsafelyUnwrapped.pointee, realm)
+                }
+                guard added else { return nil }
+            }
+            return obj
+        }
+        guard let instance else { return nil }
+        // Only clear caller's stale registers after all bailout guards have passed.
+        var clear = registers + (count < parameterCount ? count : parameterCount)
+        while clear < used {
+            if !clear.isPlain { clear.end() }
+            clear.setUndefined()
+            clear += 1
+        }
+        while clear < end {
+            clear.setUndefined()
+            clear += 1
+        }
+        if let ntReg = code.entry.newTargetRegister {
+            (registers + ntReg).initialize(to: .object(targetUnmanaged.takeUnretainedValue()))
+        }
+        if !(window + 1).isPlain { (window + 1).end() }
+        (window + 1).initialize(to: .object(instance))
+        state.pointee.stepsRemaining = remaining &- steps
+        frame(f).pointee.instruction = pc
+        if top < end { state.pointee.frameStack.top = end }
+        entered.start(
+            codeUnmanaged,
+            at: code.words,
+            registers: registers,
+            scope: fnUnmanaged._withUnsafeGuaranteedRef { $0.closureToEnter },
+            flags: flags,
+            callerIsStrict: state.pointee.strict,
+            callerStep: 4,
+            callerTop: top,
+            result: pc.register(1, r),
+            caller: frame(f),
+            sourceDepth: state.pointee.sourceDepth
+        )
+        state.pointee.frameStack.enter(entered)
+        state.pointee.callDepth = depth &+ 1
+        state.pointee.strict = code.strict
+        state.pointee.frame = entered
+        return entered
+    }
+    if let ntReg = code.entry.newTargetRegister {
+        (registers + ntReg).initialize(to: .object(targetUnmanaged.takeUnretainedValue()))
+    }
+    state.pointee.stepsRemaining = remaining &- steps
+    frame(f).pointee.instruction = pc
+    if top < end { state.pointee.frameStack.top = end }
+    entered.start(
+        codeUnmanaged,
+        at: code.words,
+        registers: registers,
+        scope: fnUnmanaged._withUnsafeGuaranteedRef { $0.closureToEnter },
+        flags: flags,
+        callerIsStrict: state.pointee.strict,
+        callerStep: 4,
+        callerTop: top,
+        result: pc.register(1, r),
+        caller: frame(f),
+        sourceDepth: state.pointee.sourceDepth
+    )
+    state.pointee.frameStack.enter(entered)
+    state.pointee.callDepth = depth &+ 1
+    state.pointee.strict = code.strict
+    state.pointee.frame = entered
+    return entered
+}
+
+/// Fast path for `new C(args)` and `super(args)` when the constructor is a script constructor with
+/// plain frame entry. Handles ordinary constructors (with at most one constant instance field) and
+/// non-forwarding derived constructors.
+@inline(__always)
+private func runConstruct(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let isSuper = UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.superCall.rawValue
+    guard let entered = constructFast(s, pc, r, f, isSuper: isSuper) else {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    let (registers, constants, readCaches, variables, first) = parts(of: entered)
+    next(s, first, registers, UnsafeMutableRawPointer(entered), constants, readCaches, variables, t)
+}
+
+@inline(never)
+private func finishLeavingConstructor(_ s: S, _ pc: PC, _ r: R, _ f: F) -> (JSFramePointer, Int)? {
+    let frame = frame(f)
+    let flags = frame.pointee.flags.rawValue
+    let ret = pc.register(1, r)
+    let registers = frame.pointee.registers
+    let this = registers + JSBytecode.thisRegister
+    guard ret.isPlain, (flags & JSFrame.Flags.isDerived.rawValue) == 0 || ret.isUndefined, this.isObject
+    else { return nil }
+    if (flags & JSFrame.Flags.isNewTarget.rawValue) != 0 {
+        (registers + JSBytecode.functionRegister).knownObject._withUnsafeGuaranteedRef { constructor in
+            let node = unsafeDowncast(constructor, to: JSFunction.self).nodeRef
+            this.knownObject._withUnsafeGuaranteedRef { object in
+                node?._withUnsafeGuaranteedRef { node in
+                    if !object.matchesInstanceLayout(of: node) { node.noteInstance(object) }
+                }
+            }
+        }
+    }
+    let result = frame.pointee.result
+    let step = Int(frame.pointee.callerStep)
+    let end = registers + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
+    // Save `this` and clear its slot before ending the window: for `super()`, `result` IS
+    // `registers + JSBytecode.functionRegister`, so writing `result` before ending would drop it.
+    let objectWord = this.words.pointee
+    this.setUndefined()
+    var register = registers + JSBytecode.functionRegister
+    while register < end {
+        if !register.isPlain { register.end() }
+        register += 1
+    }
+    if !result.isPlain { result.end() }
+    result.words.pointee = objectWord
+    let state = state(s)
+    let caller = frame.pointee.caller
+    state.pointee.frameStack.top = frame.pointee.callerTop.unsafelyUnwrapped
+    state.pointee.callDepth = state.pointee.callDepth &- 1
+    state.pointee.strict = frame.pointee.callerIsStrict
+    state.pointee.frame = caller
+    state.pointee.frameStack.leave(frame)
+    guard let caller else { return nil }
+    return (caller, step)
+}
+
+/// Fast path for returning from a plain constructor (non-entry, non-proxy) with a primitive return value.
+@inline(never)
+private func runLeavingConstructor(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    guard let (caller, step) = finishLeavingConstructor(s, pc, r, f) else {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    resume(s, caller.pointee.instruction.unsafelyUnwrapped + step, caller)
 }
 
 // MARK: Calls
@@ -3006,6 +3446,9 @@ private func runLeaving(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V
     if flags >= JSFrame.Flags.isProxyGet.rawValue {
         return runLeavingProxy(s, pc, r, f, k, c, v, t)
     }
+    if (flags & JSFrame.Flags.constructs.rawValue) != 0, (flags & JSFrame.Flags.isEntry.rawValue) == 0 {
+        return runLeavingConstructor(s, pc, r, f, k, c, v, t)
+    }
     guard
         flags <= JSFrame.Flags.isEntry.rawValue || flags == JSFrame.Flags.isGetter.rawValue
             || flags == JSFrame.Flags.isSetter.rawValue
@@ -3261,6 +3704,10 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .endFinally: runEndFinally
     case .checkThis: runCheckThis
     case .bindThis: runBindThis
+    case .getSuperConstructor: runGetSuperConstructor
+    case .templateObject: runTemplateObject
+    case .appendSubstitution: runAppendSubstitution
+    case .construct, .superCall: runConstruct
     case .newObject, .newArray, .newObjectFromPlan, .newFunction, .appendSpread, .pushScope, .popScope,
         .copyScope:
         runFastLiteralOrScope
@@ -3273,9 +3720,9 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
         .getSuperNamed, .getSuper, .setSuper, .deleteMember,
         .toPropertyKey, .appendElements, .appendHoles,
         .defineProperty, .defineComputedProperty, .newRegExp,
-        .appendSubstitution, .templateObject, .dynamicImport, .callWithSpread, .applyElements,
-        .applyElementsTo, .construct,
-        .constructWithSpread, .superCall, .superCallWithSpread, .getSuperConstructor, .bindOuterThis,
+        .dynamicImport, .callWithSpread, .applyElements,
+        .applyElementsTo,
+        .constructWithSpread, .superCallWithSpread, .bindOuterThis,
         .matchPattern, .throw, .getIterator, .iteratorRest,
         .iteratorClose, .forInStart, .forInNext, .restObject, .getDisposer, .dispose, .createGenerator,
         .yield,
