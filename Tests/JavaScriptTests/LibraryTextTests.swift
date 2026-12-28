@@ -238,6 +238,25 @@ struct LibraryTextTests {
                 && Number(2n ** 200n + 2n ** 147n + 1n) === 2 ** 200 + 2 ** 148 && Number(-(2n ** 1024n)) === -Infinity
                 && Number(2n ** 1024n - 2n ** 970n) === Infinity && Number(2n ** 1024n - 2n ** 970n - 1n) === Number.MAX_VALUE
             """,
+            """
+            const max4 = (1n << 256n) - 1n;
+            const five = 1n << 256n;
+            const negMinSmall = -(1n << 111n);
+            const justOverSmall = 1n << 111n;
+            const a4 = (0x123456789abcdef0n << 192n) | (0xfedcba9876543210n << 128n) | (1n << 64n) | 7n;
+            const b4 = (0x0000000000000001n << 192n) | (0x0123456789abcdefn << 128n) | (2n << 64n) | 9n;
+            (max4 + 1n === five) && (five - 1n === max4) && (five - max4 === 1n)
+                && (-max4 - 1n === -five) && (-five + 1n === -max4) && (negMinSmall - 1n === -(justOverSmall + 1n))
+                && (a4 * 2n === a4 << 1n) && (max4 * 3n === (five * 3n) - 3n) && (3n * max4 === max4 * 3n)
+                && (max4 * -1n === -max4) && ((-max4) * (-2n) === max4 << 1n) && (max4 > a4) && (a4 < max4)
+                && (-max4 < -a4) && (-a4 > -max4) && (a4 === ((a4 + b4) - b4))
+                && ((a4 ^ b4) === ((a4 | b4) - (a4 & b4))) && ((max4 ^ max4) === 0n)
+                && ((five - five) === 0n) && ((five ^ (five | 5n)) === 5n)
+                && (((a4 << 64n) >> 64n) === a4) && (BigInt.asIntN(32, a4 ^ b4) === 14n)
+                && ((negMinSmall + negMinSmall) === -(1n << 112n))
+                && ((justOverSmall + justOverSmall) === (1n << 112n))
+                && ((max4 + 1n) - 1n === max4) && ((1n << 255n) + (1n << 255n) === five)
+            """,
         ])
     }
 

@@ -47,11 +47,9 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         let low = UInt64(truncatingIfNeeded: magnitude)
         let high = UInt64(truncatingIfNeeded: magnitude >> 64)
         let count = high != 0 ? 2 : 1
-        let storage = JSBigIntStorage.make(count: count)
-        storage.words[0] = low
-        if count == 2 { storage.words[1] = high }
-        storage.finish(count: count, number < 0)
-        return Self(storage)
+        return Self(
+            JSBigIntStorage(inline: (low, high, 0, 0), count: count, isNegative: number < 0)
+        )
     }
 
     /// The integer, if it is stored in the value.
@@ -74,7 +72,16 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
                 return try body(JSMagnitude(words: words, count: count, isNegative: high < 0))
             }
         case .large(let storage):
-            return try withExtendedLifetime(storage) { try body(storage.magnitude) }
+            if storage.isInline {
+                let inline = storage.inline
+                return try withUnsafeBytes(of: inline) { bytes in
+                    let words = bytes.baseAddress.unsafelyUnwrapped.assumingMemoryBound(to: UInt64.self)
+                    return try body(
+                        JSMagnitude(words: words, count: storage.count, isNegative: storage.isNegative)
+                    )
+                }
+            }
+            return try withExtendedLifetime(storage) { try body(storage.overflowMagnitude) }
         }
     }
 
@@ -83,29 +90,50 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     @inline(__always)
     private static func make(count: Int, _ body: (UnsafeMutablePointer<UInt64>) throws -> Bool) throws -> Self
     {
-        if count <= 2 {
-            return try withUnsafeTemporaryAllocation(of: UInt64.self, capacity: 2) { words in
-                let words = words.baseAddress.unsafelyUnwrapped
-                words.initialize(repeating: 0, count: 2)
+        if count <= 4 {
+            var inline: (UInt64, UInt64, UInt64, UInt64) = (0, 0, 0, 0)
+            return try withUnsafeMutablePointer(to: &inline) { pointer in
+                let words = UnsafeMutableRawPointer(pointer).assumingMemoryBound(to: UInt64.self)
                 let isNegative = try body(words)
                 var used = count
                 while used > 0, words[used - 1] == 0 { used -= 1 }
-                if let small = small(words, used, isNegative) { return small }
-                let storage = JSBigIntStorage.make(count: used)
-                storage.words.update(from: words, count: used)
-                storage.finish(count: used, isNegative)
-                return Self(storage)
+                if used <= 2, let small = small(words, used, isNegative) { return small }
+                for index in used..<4 { words[index] = 0 }
+                return Self(
+                    JSBigIntStorage(
+                        inline: (words[0], words[1], words[2], words[3]),
+                        count: used,
+                        isNegative: isNegative
+                    )
+                )
             }
         }
         guard count <= maximumBits / 64 + 1 else { throw tooLarge }
-        let storage = JSBigIntStorage.make(count: count)
-        let isNegative = try body(storage.words)
+        let buffer = UnsafeMutablePointer<UInt64>.allocate(capacity: count)
+        let isNegative: Bool
+        do {
+            isNegative = try body(buffer)
+        } catch {
+            buffer.deallocate()
+            throw error
+        }
         var used = count
-        while used > 0, storage.words[used - 1] == 0 { used -= 1 }
-        if let small = small(storage.words, used, isNegative) { return small }
-        storage.finish(count: used, isNegative)
-        guard storage.magnitude.bitCount <= maximumBits else { throw tooLarge }
-        return Self(storage)
+        while used > 0, buffer[used - 1] == 0 { used -= 1 }
+        if used <= 4 {
+            defer { buffer.deallocate() }
+            if used <= 2, let small = small(buffer, used, isNegative) { return small }
+            let w0 = used > 0 ? buffer[0] : 0
+            let w1 = used > 1 ? buffer[1] : 0
+            let w2 = used > 2 ? buffer[2] : 0
+            let w3 = used > 3 ? buffer[3] : 0
+            return Self(JSBigIntStorage(inline: (w0, w1, w2, w3), count: used, isNegative: isNegative))
+        }
+        let bitCount = used * 64 - buffer[used - 1].leadingZeroBitCount
+        guard bitCount <= maximumBits else {
+            buffer.deallocate()
+            throw tooLarge
+        }
+        return Self(JSBigIntStorage(overflow: buffer, count: used, isNegative: isNegative))
     }
 
     private init(_ storage: JSBigIntStorage) { value = .large(storage) }
@@ -133,7 +161,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     var wordCount: Int {
         @inline(__always) get {
             switch value {
-            case .large(let storage): return storage.header.count
+            case .large(let storage): return storage.count
             case .small(let low, let mid, let high):
                 let magnitude = (Int128(high) << 96 | Int128(mid) << 64 | Int128(low)).magnitude
                 return magnitude >> 64 != 0 ? 2 : magnitude != 0 ? 1 : 0
@@ -148,13 +176,38 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         case (.small(let low, let mid, let high), .small(let otherLow, let otherMid, let otherHigh)):
             return low == otherLow && mid == otherMid && high == otherHigh
         case (.large(let a), .large(let b)):
-            return a.magnitude.isNegative == b.magnitude.isNegative && a.magnitude.compare(b.magnitude) == 0
+            guard a.countAndSign == b.countAndSign else { return false }
+            if a.isInline {
+                return a.inline.0 == b.inline.0 && a.inline.1 == b.inline.1
+                    && a.inline.2 == b.inline.2 && a.inline.3 == b.inline.3
+            }
+            return a.overflowMagnitude.compare(b.overflowMagnitude) == 0
         default: return false
         }
     }
 
     public static func < (a: Self, b: Self) -> Bool {
         if let a = a.small, let b = b.small { return a < b }
+        if case .large(let aStorage) = a.value, case .large(let bStorage) = b.value,
+            aStorage.isInline, bStorage.isInline
+        {
+            if aStorage.isNegative != bStorage.isNegative { return aStorage.isNegative }
+            let cmp: Int
+            if aStorage.count != bStorage.count {
+                cmp = aStorage.count < bStorage.count ? -1 : 1
+            } else if aStorage.inline.3 != bStorage.inline.3 {
+                cmp = aStorage.inline.3 < bStorage.inline.3 ? -1 : 1
+            } else if aStorage.inline.2 != bStorage.inline.2 {
+                cmp = aStorage.inline.2 < bStorage.inline.2 ? -1 : 1
+            } else if aStorage.inline.1 != bStorage.inline.1 {
+                cmp = aStorage.inline.1 < bStorage.inline.1 ? -1 : 1
+            } else if aStorage.inline.0 != bStorage.inline.0 {
+                cmp = aStorage.inline.0 < bStorage.inline.0 ? -1 : 1
+            } else {
+                cmp = 0
+            }
+            return aStorage.isNegative ? cmp > 0 : cmp < 0
+        }
         return a.withMagnitude { a in
             b.withMagnitude { b in
                 if a.isNegative != b.isNegative { return a.isNegative }
@@ -228,8 +281,8 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         switch value {
         case .small(let low, _, _): return low
         case .large(let storage):
-            let magnitude = storage.magnitude
-            return magnitude.isNegative ? 0 &- magnitude[0] : magnitude[0]
+            let first = storage.isInline ? storage.inline.0 : storage.overflow.unsafelyUnwrapped[0]
+            return storage.isNegative ? 0 &- first : first
         }
     }
 
@@ -386,15 +439,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     private static func makeLarge(count: Int, _ body: (UnsafeMutablePointer<UInt64>) throws -> Bool) throws
         -> Self
     {
-        guard count <= maximumBits / 64 + 1 else { throw tooLarge }
-        let storage = JSBigIntStorage.make(count: count)
-        let isNegative = try body(storage.words)
-        var used = count
-        while used > 0, storage.words[used - 1] == 0 { used -= 1 }
-        if used <= 2, let small = small(storage.words, used, isNegative) { return small }
-        storage.finish(count: used, isNegative)
-        guard storage.magnitude.bitCount <= maximumBits else { throw tooLarge }
-        return Self(storage)
+        try make(count: count, body)
     }
 
     @inline(__always)
@@ -408,27 +453,101 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         return nil
     }
 
+    /// Same-sign addition of two non-zero 4-word-or-smaller magnitudes where at least one is `.large`.
+    /// Because `|a + b| = |a| + |b| >= max(|a|, |b|)`, the result never fits in signed 112-bit `.small`.
+    @inline(__always)
+    private static func addInlineSameSign(
+        _ a: (UInt64, UInt64, UInt64, UInt64),
+        _ b: (UInt64, UInt64, UInt64, UInt64),
+        isNegative: Bool
+    ) -> Self {
+        let (r0, c0) = a.0.addingReportingOverflow(b.0)
+        let (s1, c1a) = a.1.addingReportingOverflow(b.1)
+        let (r1, c1b) = s1.addingReportingOverflow(c0 ? 1 : 0)
+        let (s2, c2a) = a.2.addingReportingOverflow(b.2)
+        let (r2, c2b) = s2.addingReportingOverflow(c1a || c1b ? 1 : 0)
+        let (s3, c3a) = a.3.addingReportingOverflow(b.3)
+        let (r3, c3b) = s3.addingReportingOverflow(c2a || c2b ? 1 : 0)
+        if !(c3a || c3b) {
+            let used = r3 != 0 ? 4 : r2 != 0 ? 3 : r1 != 0 ? 2 : 1
+            return Self(
+                JSBigIntStorage(inline: (r0, r1, r2, r3), count: used, isNegative: isNegative)
+            )
+        }
+        let buffer = UnsafeMutablePointer<UInt64>.allocate(capacity: 5)
+        buffer[0] = r0
+        buffer[1] = r1
+        buffer[2] = r2
+        buffer[3] = r3
+        buffer[4] = 1
+        return Self(JSBigIntStorage(overflow: buffer, count: 5, isNegative: isNegative))
+    }
+
+    /// Single-limb multiplication of an inline 4-word-or-smaller `.large` magnitude by `word >= 2`.
+    @inline(__always)
+    private static func multiplyInline(
+        _ a: (UInt64, UInt64, UInt64, UInt64),
+        by word: UInt64,
+        isNegative: Bool
+    ) -> Self {
+        let p0 = a.0.multipliedFullWidth(by: word)
+        let r0 = p0.low
+        let p1 = a.1.multipliedFullWidth(by: word)
+        let (r1, o1) = p1.low.addingReportingOverflow(p0.high)
+        let c1 = p1.high &+ (o1 ? 1 : 0)
+        let p2 = a.2.multipliedFullWidth(by: word)
+        let (r2, o2) = p2.low.addingReportingOverflow(c1)
+        let c2 = p2.high &+ (o2 ? 1 : 0)
+        let p3 = a.3.multipliedFullWidth(by: word)
+        let (r3, o3) = p3.low.addingReportingOverflow(c2)
+        let c3 = p3.high &+ (o3 ? 1 : 0)
+        if c3 == 0 {
+            let used = r3 != 0 ? 4 : r2 != 0 ? 3 : r1 != 0 ? 2 : 1
+            return Self(
+                JSBigIntStorage(inline: (r0, r1, r2, r3), count: used, isNegative: isNegative)
+            )
+        }
+        let buffer = UnsafeMutablePointer<UInt64>.allocate(capacity: 5)
+        buffer[0] = r0
+        buffer[1] = r1
+        buffer[2] = r2
+        buffer[3] = r3
+        buffer[4] = c3
+        return Self(JSBigIntStorage(overflow: buffer, count: 5, isNegative: isNegative))
+    }
+
     private func sum(_ other: Self, negated: Bool) throws -> Self {
+        if case .large(let aStorage) = value, case .large(let bStorage) = other.value {
+            if aStorage.isInline, bStorage.isInline {
+                let sign = bStorage.isNegative != negated
+                if aStorage.isNegative == sign {
+                    return Self.addInlineSameSign(aStorage.inline, bStorage.inline, isNegative: sign)
+                }
+            }
+            return try withMagnitude { a in
+                try other.withMagnitude { b in
+                    try Self.sum(a, b, negated: negated)
+                }
+            }
+        }
         if case .large(let aStorage) = value, let b = Self.smallWord(other) {
             if b.word == 0 { return self }
             let sign = b.isNegative != negated
-            return try withExtendedLifetime(aStorage) {
-                try Self.sum(aStorage.magnitude, word: b.word, sign: sign)
+            if aStorage.isInline, aStorage.isNegative == sign {
+                return Self.addInlineSameSign(aStorage.inline, (b.word, 0, 0, 0), isNegative: sign)
+            }
+            return try withMagnitude { a in
+                try Self.sum(a, word: b.word, sign: sign)
             }
         }
         if case .large(let bStorage) = other.value, let a = Self.smallWord(self) {
             if a.word == 0 { return negated ? -other : other }
-            let b = bStorage.magnitude
-            let sign = b.isNegative != negated
-            return try withExtendedLifetime(bStorage) {
-                try Self.sum(b, word: a.word, sign: a.isNegative, resultSignIfFlipped: sign)
+            let bSign = bStorage.isNegative != negated
+            if bStorage.isInline, bSign == a.isNegative {
+                return Self.addInlineSameSign(bStorage.inline, (a.word, 0, 0, 0), isNegative: a.isNegative)
             }
-        }
-        if case .large(let aStorage) = value, case .large(let bStorage) = other.value {
-            return try withExtendedLifetime(aStorage) {
-                try withExtendedLifetime(bStorage) {
-                    try Self.sum(aStorage.magnitude, bStorage.magnitude, negated: negated)
-                }
+            return try other.withMagnitude { b in
+                try Self.sum(b, word: a.word, sign: a.isNegative, resultSignIfFlipped: bSign)
             }
         }
         return try withMagnitude { a in
@@ -536,15 +655,29 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         if case .large(let aStorage) = value, let b = Self.smallWord(other) {
             if b.word == 0 { return .zero }
             if b.word == 1 { return b.isNegative ? -self : self }
+            if aStorage.isInline {
+                return Self.multiplyInline(
+                    aStorage.inline,
+                    by: b.word,
+                    isNegative: aStorage.isNegative != b.isNegative
+                )
+            }
             return try withExtendedLifetime(aStorage) {
-                try Self.multiplied(aStorage.magnitude, by: b.word, isNegative: b.isNegative)
+                try Self.multiplied(aStorage.overflowMagnitude, by: b.word, isNegative: b.isNegative)
             }
         }
         if case .large(let bStorage) = other.value, let a = Self.smallWord(self) {
             if a.word == 0 { return .zero }
             if a.word == 1 { return a.isNegative ? -other : other }
+            if bStorage.isInline {
+                return Self.multiplyInline(
+                    bStorage.inline,
+                    by: a.word,
+                    isNegative: bStorage.isNegative != a.isNegative
+                )
+            }
             return try withExtendedLifetime(bStorage) {
-                try Self.multiplied(bStorage.magnitude, by: a.word, isNegative: a.isNegative)
+                try Self.multiplied(bStorage.overflowMagnitude, by: a.word, isNegative: a.isNegative)
             }
         }
         return try withMagnitude { a in
@@ -754,6 +887,19 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
                 )
             )
         }
+        if case .large(let aStorage) = value, case .large(let bStorage) = other.value,
+            aStorage.isInline, bStorage.isInline, !aStorage.isNegative, !bStorage.isNegative
+        {
+            let r0 = operation.apply(aStorage.inline.0, bStorage.inline.0)
+            let r1 = operation.apply(aStorage.inline.1, bStorage.inline.1)
+            let r2 = operation.apply(aStorage.inline.2, bStorage.inline.2)
+            let r3 = operation.apply(aStorage.inline.3, bStorage.inline.3)
+            let used = r3 != 0 ? 4 : r2 != 0 ? 3 : r1 != 0 ? 2 : r0 != 0 ? 1 : 0
+            if used <= 2, r1 >> 47 == 0 {
+                return Self(small: Int128(UInt128(r1) << 64 | UInt128(r0)))
+            }
+            return Self(JSBigIntStorage(inline: (r0, r1, r2, r3), count: used, isNegative: false))
+        }
         return try withMagnitude { a in
             try other.withMagnitude { b in
                 if !a.isNegative && !b.isNegative {
@@ -813,29 +959,51 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
 }
 
 /// The words of an integer that does not fit into its value.
-private final class JSBigIntStorage: ManagedBuffer<JSBigIntStorage.Header, UInt64> {
-    struct Header {
-        var count: Int
-        var isNegative: Bool
+///
+/// Integers with up to 4 magnitude words (256 bits) store them inline with `overflow == nil`;
+/// larger integers keep their magnitude in a heap-allocated `overflow` buffer of `count` words.
+private final class JSBigIntStorage: @unchecked Sendable {
+    /// Packed `count << 1 | (isNegative ? 1 : 0)`.
+    let countAndSign: Int
+    /// Words 0..3 when `count <= 4` (unused words are always 0); `(0, 0, 0, 0)` when `count > 4`.
+    let inline: (UInt64, UInt64, UInt64, UInt64)
+    /// Non-nil iff `count > 4`.
+    let overflow: UnsafeMutablePointer<UInt64>?
+
+    @inline(__always)
+    init(inline: (UInt64, UInt64, UInt64, UInt64), count: Int, isNegative: Bool) {
+        assert(count > 0 && count <= 4)
+        self.countAndSign = count << 1 | (isNegative ? 1 : 0)
+        self.inline = inline
+        self.overflow = nil
     }
 
     @inline(__always)
-    static func make(count: Int) -> JSBigIntStorage {
-        let storage = create(minimumCapacity: count) { _ in Header(count: count, isNegative: false) }
-        return unsafeDowncast(storage, to: JSBigIntStorage.self)
+    init(overflow: UnsafeMutablePointer<UInt64>, count: Int, isNegative: Bool) {
+        assert(count > 4)
+        self.countAndSign = count << 1 | (isNegative ? 1 : 0)
+        self.inline = (0, 0, 0, 0)
+        self.overflow = overflow
     }
 
-    /// They stay where they are for as long as the storage lives.
-    @inline(__always)
-    var words: UnsafeMutablePointer<UInt64> { withUnsafeMutablePointerToElements { $0 } }
-
-    @inline(__always)
-    var magnitude: JSMagnitude {
-        JSMagnitude(words: words, count: header.count, isNegative: header.isNegative)
+    deinit {
+        overflow?.deallocate()
     }
 
     @inline(__always)
-    func finish(count: Int, _ isNegative: Bool) { header = Header(count: count, isNegative: isNegative) }
+    var count: Int { countAndSign >> 1 }
+
+    @inline(__always)
+    var isNegative: Bool { countAndSign & 1 != 0 }
+
+    @inline(__always)
+    var isInline: Bool { countAndSign <= 9 }
+
+    /// Only valid when `!isInline` and while `self` is kept alive.
+    @inline(__always)
+    var overflowMagnitude: JSMagnitude {
+        JSMagnitude(words: overflow.unsafelyUnwrapped, count: count, isNegative: isNegative)
+    }
 }
 
 /// The magnitude and the sign of an integer. The lowest word comes first, and the highest one is not zero.
