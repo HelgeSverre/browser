@@ -1,7 +1,13 @@
 /// The `[[ProxyTarget]]` and `[[ProxyHandler]]` of a proxy. Both are nil once the proxy is revoked.
 final class JSProxy {
-    var target: JSObject?
-    var handler: JSObject?
+    var target: JSObject? {
+        didSet { targetRef = target.map(Unmanaged.passUnretained) }
+    }
+    var handler: JSObject? {
+        didSet { handlerRef = handler.map(Unmanaged.passUnretained) }
+    }
+    private(set) var targetRef: Unmanaged<JSObject>?
+    private(set) var handlerRef: Unmanaged<JSObject>?
     /// The host shows an object of another realm. That object keeps the invariants itself, and the
     /// target is a placeholder.
     let isView: Bool
@@ -14,13 +20,106 @@ final class JSProxy {
     var setTrapSlot: UInt32 = 0
     var hasTrapShape: UInt32 = 0
     var hasTrapSlot: UInt32 = 0
+    var ownKeysTrapShape: UInt32 = 0
+    var ownKeysTrapSlot: UInt32 = 0
     /// The object of another realm behind a view. Built-ins find its internal slots here.
     var viewed: JSObject? { foreign?.object }
 
     init(target: JSObject, handler: JSObject, isView: Bool = false) {
         self.target = target
         self.handler = handler
+        self.targetRef = .passUnretained(target)
+        self.handlerRef = .passUnretained(handler)
         self.isView = isView
+    }
+
+    static let getTrapPacked = "get".packedASCII.unsafelyUnwrapped
+    static let setTrapPacked = "set".packedASCII.unsafelyUnwrapped
+    static let hasTrapPacked = "has".packedASCII.unsafelyUnwrapped
+    static let ownKeysTrapPacked = "ownKeys".packedASCII.unsafelyUnwrapped
+
+    /// Resolves a plain, enterable own-data trap function on a non-proxy, non-host handler without
+    /// allocating or retaining intermediate values. Returns nil when the general path must run.
+    @inline(__always)
+    func resolvePlainTrap(
+        packed: PackedASCII,
+        cachedShape: inout UInt32,
+        cachedSlot: inout UInt32
+    ) -> (
+        target: Unmanaged<JSObject>,
+        handler: Unmanaged<JSObject>,
+        trap: Unmanaged<JSObject>,
+        code: Unmanaged<JSBytecode>
+    )? {
+        guard let targetRef, let handlerRef else { return nil }
+        let storage: UnsafeMutablePointer<JSValue>? = handlerRef._withUnsafeGuaranteedRef { handler in
+            guard handler.hostProperties == nil, !handler.isProxy else { return nil }
+            let shapeID = handler.shapeID
+            if shapeID != 0, shapeID == cachedShape {
+                return handler.cachedStorage(at: cachedSlot)
+            }
+            guard let index = handler.shape.index(packed: packed),
+                case let property = handler.shape.property(at: index),
+                property.attributes.isData,
+                property.attributes.isDisjoint(with: [.host, .lazy])
+            else { return nil }
+            if shapeID != 0 {
+                cachedShape = shapeID
+                cachedSlot = property.slot
+            }
+            return handler.cachedStorage(at: property.slot)
+        }
+        guard let storage, storage.isObject else { return nil }
+        let trap = storage.knownObject
+        guard let code = trap._withUnsafeGuaranteedRef({ $0.codeToEnter }),
+            code._withUnsafeGuaranteedRef({ $0.isPlainGetter })
+        else { return nil }
+        return (targetRef, handlerRef, trap, code)
+    }
+}
+
+extension JSObject {
+    typealias ResolvedPlainProxyTrap = (
+        target: Unmanaged<JSObject>,
+        handler: Unmanaged<JSObject>,
+        trap: Unmanaged<JSObject>,
+        code: Unmanaged<JSBytecode>
+    )
+
+    @inline(__always)
+    func resolvePlainProxyGetTrap() -> ResolvedPlainProxyTrap? {
+        guard let proxyRef else { return nil }
+        return proxyRef._withUnsafeGuaranteedRef {
+            $0.resolvePlainTrap(
+                packed: JSProxy.getTrapPacked,
+                cachedShape: &$0.getTrapShape,
+                cachedSlot: &$0.getTrapSlot
+            )
+        }
+    }
+
+    @inline(__always)
+    func resolvePlainProxySetTrap() -> ResolvedPlainProxyTrap? {
+        guard let proxyRef else { return nil }
+        return proxyRef._withUnsafeGuaranteedRef {
+            $0.resolvePlainTrap(
+                packed: JSProxy.setTrapPacked,
+                cachedShape: &$0.setTrapShape,
+                cachedSlot: &$0.setTrapSlot
+            )
+        }
+    }
+
+    @inline(__always)
+    func resolvePlainProxyHasTrap() -> ResolvedPlainProxyTrap? {
+        guard let proxyRef else { return nil }
+        return proxyRef._withUnsafeGuaranteedRef {
+            $0.resolvePlainTrap(
+                packed: JSProxy.hasTrapPacked,
+                cachedShape: &$0.hasTrapShape,
+                cachedSlot: &$0.hasTrapSlot
+            )
+        }
     }
 }
 
@@ -386,38 +485,87 @@ extension JSInterpreter {
         _ proxy: JSProxy,
         _ name: StaticString,
         packed: PackedASCII,
-        cachedShape: ReferenceWritableKeyPath<JSProxy, UInt32>,
-        cachedSlot: ReferenceWritableKeyPath<JSProxy, UInt32>
+        cachedShape: inout UInt32,
+        cachedSlot: inout UInt32
     ) throws -> (target: JSObject, handler: JSObject, trap: JSObject?) {
         guard let target = proxy.target, let handler = proxy.handler else {
             throw JSError.type("cannot perform '\(name)' on a revoked proxy")
         }
         try step()
-        let raw: JSValue
         if handler.hostProperties == nil, !handler.isProxy {
             let shapeID = handler.shapeID
-            if shapeID != 0, shapeID == proxy[keyPath: cachedShape] {
-                raw = handler.cachedValue(at: proxy[keyPath: cachedSlot])
+            var storage: UnsafeMutablePointer<JSValue>?
+            if shapeID != 0, shapeID == cachedShape {
+                storage = handler.cachedStorage(at: cachedSlot)
             } else if let index = handler.shape.index(packed: packed),
                 case let property = handler.shape.property(at: index),
                 property.attributes.isData,
                 property.attributes.isDisjoint(with: [.host, .lazy])
             {
                 if shapeID != 0 {
-                    proxy[keyPath: cachedShape] = shapeID
-                    proxy[keyPath: cachedSlot] = property.slot
+                    cachedShape = shapeID
+                    cachedSlot = property.slot
                 }
-                raw = handler.cachedValue(at: property.slot)
-            } else {
-                raw = try get(handler, String(describing: name))
+                storage = handler.cachedStorage(at: property.slot)
             }
-        } else {
-            raw = try get(handler, String(describing: name))
+            if let storage {
+                if storage.isObject {
+                    let fn = storage.knownObject.takeUnretainedValue()
+                    if fn.isCallable { return (target, handler, fn) }
+                    throw JSError.type("the proxy trap '\(name)' is not a function")
+                }
+                if storage.isNullish { return (target, handler, nil) }
+                throw JSError.type("the proxy trap '\(name)' is not a function")
+            }
         }
+        let raw = try get(handler, String(describing: name))
         switch raw {
         case .object(let fn) where fn.isCallable: return (target, handler, fn)
         case .undefined, .null: return (target, handler, nil)
         default: throw JSError.type("the proxy trap '\(name)' is not a function")
+        }
+    }
+
+    func checkProxyHasInvariant(target: JSObject, key: JSPropertyKey) throws {
+        guard !hasNoFixedOwnProperty(target, key, requiresExtensible: true),
+            let current = try getOwnProperty(target, key)
+        else { return }
+        guard current.configurable, try isExtensible(target) else {
+            throw JSError.type("the 'has' trap hid the property '\(key)'")
+        }
+    }
+
+    func checkProxyGetInvariant(target: JSObject, key: JSPropertyKey, result: JSValue) throws {
+        guard !hasNoFixedOwnProperty(target, key),
+            let current = try getOwnProperty(target, key), !current.configurable
+        else { return }
+        switch current.slot {
+        case .data(let value) where !current.writable:
+            guard JSInterpreter.sameValue(result, value) else {
+                throw JSError.type("the 'get' trap changed the read-only property '\(key)'")
+            }
+        case .accessor(nil, _):
+            guard case .undefined = result else {
+                throw JSError.type(
+                    "the 'get' trap returned a value for '\(key)', which has no getter"
+                )
+            }
+        default: break
+        }
+    }
+
+    func checkProxySetInvariant(target: JSObject, key: JSPropertyKey, value: JSValue) throws {
+        guard !hasNoFixedOwnProperty(target, key),
+            let current = try getOwnProperty(target, key), !current.configurable
+        else { return }
+        switch current.slot {
+        case .data(let existing) where !current.writable:
+            guard JSInterpreter.sameValue(value, existing) else {
+                throw JSError.type("the 'set' trap changed the read-only property '\(key)'")
+            }
+        case .accessor(_, nil):
+            throw JSError.type("the 'set' trap accepted '\(key)', which has no setter")
+        default: break
         }
     }
 
@@ -427,18 +575,12 @@ extension JSInterpreter {
             proxy,
             "has",
             packed: Self.hasTrapPacked,
-            cachedShape: \.hasTrapShape,
-            cachedSlot: \.hasTrapSlot
+            cachedShape: &proxy.hasTrapShape,
+            cachedSlot: &proxy.hasTrapSlot
         )
         guard let trap else { return try hasProperty(target, key) }
         let result = JSInterpreter.toBoolean(try callTrap2(trap, handler: handler, target, key.value))
-        if !result, !hasNoFixedOwnProperty(target, key, requiresExtensible: true),
-            let current = try getOwnProperty(target, key)
-        {
-            guard current.configurable, try isExtensible(target) else {
-                throw JSError.type("the 'has' trap hid the property '\(key)'")
-            }
-        }
+        if !result { try checkProxyHasInvariant(target: target, key: key) }
         return result
     }
 
@@ -448,28 +590,12 @@ extension JSInterpreter {
             proxy,
             "get",
             packed: Self.getTrapPacked,
-            cachedShape: \.getTrapShape,
-            cachedSlot: \.getTrapSlot
+            cachedShape: &proxy.getTrapShape,
+            cachedSlot: &proxy.getTrapSlot
         )
         guard let trap else { return try get(target, key, receiver: receiver) }
         let result = try callTrap3(trap, handler: handler, target, key.value, receiver)
-        if !hasNoFixedOwnProperty(target, key),
-            let current = try getOwnProperty(target, key), !current.configurable
-        {
-            switch current.slot {
-            case .data(let value) where !current.writable:
-                guard JSInterpreter.sameValue(result, value) else {
-                    throw JSError.type("the 'get' trap changed the read-only property '\(key)'")
-                }
-            case .accessor(nil, _):
-                guard case .undefined = result else {
-                    throw JSError.type(
-                        "the 'get' trap returned a value for '\(key)', which has no getter"
-                    )
-                }
-            default: break
-            }
-        }
+        try checkProxyGetInvariant(target: target, key: key, result: result)
         return result
     }
 
@@ -479,8 +605,8 @@ extension JSInterpreter {
             proxy,
             "set",
             packed: Self.setTrapPacked,
-            cachedShape: \.setTrapShape,
-            cachedSlot: \.setTrapSlot
+            cachedShape: &proxy.setTrapShape,
+            cachedSlot: &proxy.setTrapSlot
         )
         guard let trap else {
             return try set(target, key, value, receiver: receiver, origin: .data)
@@ -490,19 +616,7 @@ extension JSInterpreter {
         else {
             return false
         }
-        if !hasNoFixedOwnProperty(target, key),
-            let current = try getOwnProperty(target, key), !current.configurable
-        {
-            switch current.slot {
-            case .data(let existing) where !current.writable:
-                guard JSInterpreter.sameValue(value, existing) else {
-                    throw JSError.type("the 'set' trap changed the read-only property '\(key)'")
-                }
-            case .accessor(_, nil):
-                throw JSError.type("the 'set' trap accepted '\(key)', which has no setter")
-            default: break
-            }
-        }
+        try checkProxySetInvariant(target: target, key: key, value: value)
         return true
     }
 
@@ -522,51 +636,73 @@ extension JSInterpreter {
     /// `[[OwnPropertyKeys]]`.
     func ownPropertyKeys(_ object: JSObject) throws -> [JSPropertyKey] {
         guard let proxy = object.proxy else { return object.allOwnKeys() }
-        return try withTrap(proxy, "ownKeys", packed: Self.ownKeysTrapPacked) { trap in
-            guard trap.function != nil else { return try ownPropertyKeys(trap.target) }
-            var keys: [JSPropertyKey] = []
-            var seen: Set<JSPropertyKey> = []
-            for element in try list(fromArrayLike: try trap.call(self)) {
-                let key: JSPropertyKey
-                switch element {
-                case .string(let name): key = .string(name)
-                case .symbol(let symbol): key = .symbol(symbol)
-                default: throw JSError.type("the 'ownKeys' trap may only return strings and symbols")
-                }
-                guard seen.insert(key).inserted else {
-                    throw JSError.type("the 'ownKeys' trap returned '\(key)' twice")
-                }
-                keys.append(key)
-            }
-            if proxy.isView { return keys }
-            let extensible = try isExtensible(trap.target)
-            var fixed: [JSPropertyKey] = []
-            var configurable: [JSPropertyKey] = []
-            for key in try ownPropertyKeys(trap.target) {
-                try step()
-                if try getOwnProperty(trap.target, key)?.configurable == false {
-                    fixed.append(key)
-                } else {
-                    configurable.append(key)
+        let (target, handler, trap) = try resolveTrapFunction(
+            proxy,
+            "ownKeys",
+            packed: Self.ownKeysTrapPacked,
+            cachedShape: &proxy.ownKeysTrapShape,
+            cachedSlot: &proxy.ownKeysTrapSlot
+        )
+        guard let trap else { return try ownPropertyKeys(target) }
+        let rawList: JSValue
+        if let code = trap.enteredCode {
+            rawList = try code._withUnsafeGuaranteedRef { code in
+                let count = code.entry.takesEveryArgument ? 1 : min(1, code.parameterCount)
+                return try run(code, trap, count: count) { registers in
+                    if count > 0 { registers.initialize(to: .object(target)) }
+                    return .object(handler)
                 }
             }
-            if extensible, fixed.isEmpty { return keys }
-            for key in fixed {
-                guard seen.remove(key) != nil else {
-                    throw JSError.type("the 'ownKeys' trap omitted the fixed property '\(key)'")
-                }
+        } else {
+            rawList = try callBack(.object(trap), this: .object(handler), count: 1) { _ in
+                .object(target)
             }
-            if extensible { return keys }
-            for key in configurable {
-                guard seen.remove(key) != nil else {
-                    throw JSError.type("the 'ownKeys' trap omitted '\(key)' of a non-extensible target")
-                }
+        }
+        var keys: [JSPropertyKey] = []
+        var seen: Set<JSPropertyKey> = []
+        for element in try list(fromArrayLike: rawList) {
+            let key: JSPropertyKey
+            switch element {
+            case .string(let name): key = .string(name)
+            case .symbol(let symbol): key = .symbol(symbol)
+            default: throw JSError.type("the 'ownKeys' trap may only return strings and symbols")
             }
-            guard seen.isEmpty else {
-                throw JSError.type("the 'ownKeys' trap added keys to a non-extensible target")
+            guard seen.insert(key).inserted else {
+                throw JSError.type("the 'ownKeys' trap returned '\(key)' twice")
             }
+            keys.append(key)
+        }
+        if proxy.isView { return keys }
+        if target.storesEveryNamedProperty, target.extensible, target.shape.flags.contains(.allPlain) {
             return keys
         }
+        let extensible = try isExtensible(target)
+        var fixed: [JSPropertyKey] = []
+        var configurable: [JSPropertyKey] = []
+        for key in try ownPropertyKeys(target) {
+            try step()
+            if try getOwnProperty(target, key)?.configurable == false {
+                fixed.append(key)
+            } else {
+                configurable.append(key)
+            }
+        }
+        if extensible, fixed.isEmpty { return keys }
+        for key in fixed {
+            guard seen.remove(key) != nil else {
+                throw JSError.type("the 'ownKeys' trap omitted the fixed property '\(key)'")
+            }
+        }
+        if extensible { return keys }
+        for key in configurable {
+            guard seen.remove(key) != nil else {
+                throw JSError.type("the 'ownKeys' trap omitted '\(key)' of a non-extensible target")
+            }
+        }
+        guard seen.isEmpty else {
+            throw JSError.type("the 'ownKeys' trap added keys to a non-extensible target")
+        }
+        return keys
     }
 
     /// The own string keys of an object, in property order.

@@ -2594,6 +2594,23 @@ struct BytecodeExecutionTests {
             #expect(!words(value).isInlineString)
             #expect(!words(value).isReferenceFree)
         }
+        // inlinePackedASCII matches JSString.packedASCII for 1..13-byte ASCII strings and returns nil elsewhere.
+        for length in 1...13 {
+            let text = String(repeating: "a", count: length)
+            let js = JSString(text)
+            let packed = try #require(words(.string(js)).inlinePackedASCII)
+            let expected = try #require(js.packedASCII)
+            #expect(packed.word0 == expected.word0)
+            #expect(packed.word1 == expected.word1)
+            #expect(packed.length == expected.length)
+        }
+        for value: JSValue in [
+            .string(""), .string("é"), .string("héllo!"), .string("0123456789abcd"),
+            .string("héllo!!"), .undefined, .null, .boolean(true), .number(1),
+            .object(object), .symbol(JSSymbol("k")), .bigInt(try JSBigInt(1)),
+        ] {
+            #expect(words(value).inlinePackedASCII == nil)
+        }
         #expect(words(.bigInt(try JSBigInt(1))).isReferenceFree)
         #expect(!words(.bigInt(try JSBigInt(1).shifted(by: try JSBigInt(112), right: false))).isReferenceFree)
         #expect(!words(.object(JSObject())).isReferenceFree)

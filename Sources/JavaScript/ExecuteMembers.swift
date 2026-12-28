@@ -88,14 +88,20 @@ extension JSInterpreter {
     @inline(never)
     func setElement(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
-        if try storeTypedElement(register(1, frame, pc), register(2, frame, pc), register(3, frame, pc)) {
+        let base = register(1, frame, pc)
+        let key = register(2, frame, pc)
+        let value = register(3, frame, pc)
+        if base.isObject, let packed = key.words.pointee.inlinePackedASCII,
+            base.knownObject._withUnsafeGuaranteedRef({
+                $0.replaceOwnWritableData(packed: packed, from: UnsafePointer(value))
+            })
+        {
             return
         }
-        try writeElement(
-            register(1, frame, pc).pointee,
-            register(2, frame, pc).pointee,
-            register(3, frame, pc).pointee
-        )
+        if try storeTypedElement(base, key, value) {
+            return
+        }
+        try writeElement(base.pointee, key.pointee, value.pointee)
     }
 
     /// The element of a typed array, or nil if there is none or the object is another one. The registers keep
