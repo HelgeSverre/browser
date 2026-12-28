@@ -69,6 +69,7 @@ struct JSJITOffsets: Sendable {
         let code: Int
         let caller: Int
         let sourceDepth: Int
+        let callerNativeResume: Int
         let stride: Int
     }
 
@@ -142,6 +143,7 @@ struct JSJITOffsets: Sendable {
         let code: Int
         let closureRef: Int
         let isNative: Int
+        let forwarding: Int
         let nativeDirect: Int
         let instanceSize: Int
     }
@@ -162,6 +164,7 @@ struct JSJITOffsets: Sendable {
         let jitEntry: Int
         let jitOffsets: Int
         let jitAttempted: Int
+        let jitUsesCalleeSavedFP: Int
         let instanceSize: Int
     }
 
@@ -238,6 +241,7 @@ struct JSJITOffsets: Sendable {
             code: MemoryLayout<JSFrame>.offset(of: \.code)!,
             caller: MemoryLayout<JSFrame>.offset(of: \.caller)!,
             sourceDepth: MemoryLayout<JSFrame>.offset(of: \.sourceDepth)!,
+            callerNativeResume: MemoryLayout<JSFrame>.offset(of: \.callerNativeResume)!,
             stride: MemoryLayout<JSFrame>.stride
         )
 
@@ -313,11 +317,17 @@ struct JSJITOffsets: Sendable {
         )
 
         let functionLayout = JSFunction.jitFunctionFieldOffsets()
+        let functionProbe = JSNativeFunction(.released, length: 0, prototype: nil)
+        let functionProbeBase = UnsafeRawPointer(Unmanaged.passUnretained(functionProbe).toOpaque())
+        let forwardingOffset = withUnsafeMutablePointer(to: &functionProbe.forwarding) {
+            UnsafeRawPointer($0) - functionProbeBase
+        }
         let functionSize = class_getInstanceSize(JSFunction.self)
         let function = FunctionOffsets(
             code: functionLayout.code,
             closureRef: functionLayout.closureRef,
             isNative: functionLayout.isNative,
+            forwarding: forwardingOffset,
             nativeDirect: functionLayout.nativeDirect,
             instanceSize: functionSize
         )
@@ -636,6 +646,9 @@ struct JSJITOffsets: Sendable {
         let jitAttemptedOffset = withUnsafeMutablePointer(to: &varSample.jitAttempted) {
             UnsafeRawPointer($0) - varBase
         }
+        let jitUsesCalleeSavedFPOffset = withUnsafeMutablePointer(to: &varSample.jitUsesCalleeSavedFP) {
+            UnsafeRawPointer($0) - varBase
+        }
 
         return BytecodeOffsets(
             words: wordsOffset,
@@ -653,6 +666,7 @@ struct JSJITOffsets: Sendable {
             jitEntry: jitEntryOffset,
             jitOffsets: jitOffsetsOffset,
             jitAttempted: jitAttemptedOffset,
+            jitUsesCalleeSavedFP: jitUsesCalleeSavedFPOffset,
             instanceSize: size
         )
     }
@@ -719,15 +733,91 @@ typealias JSJITClearValueFn =
         _ target: UnsafeMutableRawPointer
     ) -> Void
 
-/// Ends a non-plain `result` and all non-plain registers in `regs ..< regs + count` except `skip`
-/// (setting them to `undefined`). Used by JIT `return` when a frame or call-window result holds objects.
+/// Ends all non-plain registers in `regs ..< regs + count` except `skip` (setting them to
+/// `undefined`). `result` is cleared separately via `clearValue` when non-plain.
 typealias JSJITClearFrameRegistersFn =
     @convention(c) (
         _ regs: UnsafeMutableRawPointer,
         _ count: Int,
-        _ skip: UnsafeRawPointer,
-        _ result: UnsafeMutableRawPointer
+        _ skip: UnsafeRawPointer
     ) -> Void
+
+/// Non-throwing in-place helper taking `(state, frame, pc)`.
+typealias JSJITVoidPCFn =
+    @convention(c) (
+        _ state: UnsafeMutableRawPointer,
+        _ frame: UnsafeMutableRawPointer,
+        _ pc: UnsafePointer<Int32>
+    ) -> Void
+
+/// Non-throwing in-place helper taking `(state, frame)`.
+typealias JSJITVoidFrameFn =
+    @convention(c) (
+        _ state: UnsafeMutableRawPointer,
+        _ frame: UnsafeMutableRawPointer
+    ) -> Void
+
+/// Throwing in-place helper taking `(state, frame, pc, outFrame, outPC)`.
+/// Returns `true` if the instruction completed in-frame with no exception, or `false` on error
+/// with `outFrame`/`outPC` populated (`non-nil` if caught by a JS handler, `nil` if uncaught).
+typealias JSJITTryPCFn =
+    @convention(c) (
+        _ state: UnsafeMutableRawPointer,
+        _ frame: UnsafeMutableRawPointer,
+        _ pc: UnsafePointer<Int32>,
+        _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+        _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+    ) -> Bool
+
+/// Reads the UTF-16 length of a `JSValue.string` in-place, or returns `-1` if not a string.
+typealias JSJITStringLengthFn =
+    @convention(c) (
+        _ src: UnsafeRawPointer
+    ) -> Int
+
+/// Reads an own data element from an unmapped `arguments` object at `index` into `dst`.
+/// Returns `true` if handled in-place, or `false` to fall back to `performOne`.
+typealias JSJITGetArgumentsElementFn =
+    @convention(c) (
+        _ obj: UnsafeRawPointer,
+        _ index: Double,
+        _ dst: UnsafeMutableRawPointer
+    ) -> Bool
+
+/// In-place `forInNext` helper. Returns `1` to continue to next instruction, `0` to jump to the
+/// loop exit target, or `-1` on exception (with `outFrame`/`outPC` populated).
+typealias JSJITForInNextFn =
+    @convention(c) (
+        _ state: UnsafeMutableRawPointer,
+        _ frame: UnsafeMutableRawPointer,
+        _ pc: UnsafePointer<Int32>,
+        _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+        _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+    ) -> Int8
+
+/// In-place slow `getNamed` helper supporting polymorphic data/absent caches, direct getters, and
+/// JIT-to-JIT script getter frames without leaving the JIT trampoline.
+typealias JSJITGetNamedSlowFn =
+    @convention(c) (
+        _ state: UnsafeMutableRawPointer,
+        _ frame: UnsafeMutableRawPointer,
+        _ pc: UnsafePointer<Int32>,
+        _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+        _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+    ) -> Bool
+
+/// In-place slow call helper for `.call`, `.callMethod`, `.callNamed`, `.applyElements`, and
+/// `.callWithSpread`. Returns `false` on uncaught error (`outFrame == nil`), or `true` with
+/// `(outFrame, outPC)` set to either `(frame, pc + step)` (completed in-place), a newly pushed
+/// callee frame (which the caller may jump into directly if `jitEntry != nil`), or a catch handler.
+typealias JSJITCallSlowFn =
+    @convention(c) (
+        _ state: UnsafeMutableRawPointer,
+        _ frame: UnsafeMutableRawPointer,
+        _ pc: UnsafePointer<Int32>,
+        _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+        _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+    ) -> Bool
 
 /// Tier-up helper: bumps `code.callCount` and compiles `code` once `callCount >= jitThreshold`.
 /// Returns the compiled ARM64 entry pointer, or `nil` if cold or compilation failed.
@@ -763,6 +853,26 @@ struct JSJITRuntime: Sendable {
     var callDirect: JSJITCallDirectFn
     var clearValue: JSJITClearValueFn
     var clearFrameRegisters: JSJITClearFrameRegistersFn
+    var newObject: JSJITVoidPCFn
+    var newArray: JSJITVoidPCFn
+    var newObjectFromPlan: JSJITVoidPCFn
+    var newFunction: JSJITVoidPCFn
+    var pushScope: JSJITVoidPCFn
+    var popScope: JSJITVoidFrameFn
+    var copyScope: JSJITVoidFrameFn
+    var leaveScopes: JSJITVoidFrameFn
+    var templateObject: JSJITVoidPCFn
+    var appendSubstitution: JSJITTryPCFn
+    var getIterator: JSJITTryPCFn
+    var iteratorClose: JSJITTryPCFn
+    var stringLength: JSJITStringLengthFn
+    var getArgumentsElement: JSJITGetArgumentsElementFn
+    var appendSpread: JSJITTryPCFn
+    var appendElements: JSJITVoidPCFn
+    var forInStart: JSJITTryPCFn
+    var forInNext: JSJITForInNextFn
+    var getNamedSlow: JSJITGetNamedSlowFn
+    var callSlow: JSJITCallSlowFn
 
     static let shared = JSJITRuntime(
         performOne: jsJITPerformOne,
@@ -772,7 +882,27 @@ struct JSJITRuntime: Sendable {
         chargeLoop: jsJITChargeLoop,
         callDirect: jsJITCallDirect,
         clearValue: jsJITClearValue,
-        clearFrameRegisters: jsJITClearFrameRegisters
+        clearFrameRegisters: jsJITClearFrameRegisters,
+        newObject: jsJITNewObject,
+        newArray: jsJITNewArray,
+        newObjectFromPlan: jsJITNewObjectFromPlan,
+        newFunction: jsJITNewFunction,
+        pushScope: jsJITPushScope,
+        popScope: jsJITPopScope,
+        copyScope: jsJITCopyScope,
+        leaveScopes: jsJITLeaveScopes,
+        templateObject: jsJITTemplateObject,
+        appendSubstitution: jsJITAppendSubstitution,
+        getIterator: jsJITGetIterator,
+        iteratorClose: jsJITIteratorClose,
+        stringLength: jsJITStringLength,
+        getArgumentsElement: jsJITGetArgumentsElement,
+        appendSpread: jsJITAppendSpread,
+        appendElements: jsJITAppendElements,
+        forInStart: jsJITForInStart,
+        forInNext: jsJITForInNext,
+        getNamedSlow: jsJITGetNamedSlow,
+        callSlow: jsJITCallSlow
     )
 
     /// Stable heap-allocated pointer to `JSJITRuntime.shared` passed in `x5`/`x28` to compiled code.
@@ -799,6 +929,7 @@ private func recordJITSlowCall(
             (fast <= 2 && slow >= 32) || (slow >= 128 && slow > (fast &+ 1) &* 4)
         {
             code.jitEntry = nil
+            code.callCount = UInt32.max
             return true
         }
         return false
@@ -987,6 +1118,14 @@ private func jsJITPerformOne(
 
         case .getNamed, .getLength:
             let object = pc.register(2, registers)
+            if opcode == .getLength, case .string(let text) = object.pointee {
+                let dst = pc.register(1, registers)
+                if !dst.isPlain { dst.end() }
+                dst.setNumber(Double(text.length))
+                outFrame.pointee = rawFrame
+                outPC.pointee = pc + 5
+                return true
+            }
             if object.isObject {
                 let cache = frame.pointee.code._withUnsafeGuaranteedRef {
                     pc.readCache(4, UnsafeMutableRawPointer($0.readCaches.start))
@@ -1059,6 +1198,20 @@ private func jsJITPerformOne(
             }
             target = frame
             nextPC = pc + 5
+
+        case .getElement:
+            let object = pc.register(2, registers)
+            let key = pc.register(3, registers)
+            if object.isObject, key.isNumber,
+                let source = object.argumentsElement(at: key.number)
+            {
+                jsJITCopyValueSlow(UnsafeMutableRawPointer(pc.register(1, registers)), source)
+                outFrame.pointee = rawFrame
+                outPC.pointee = pc + 4
+                return true
+            }
+            recordJITSlowCall(state, frame, interpreter)
+            (target, nextPC) = try interpreter._withUnsafeGuaranteedRef { try $0.perform(pc, frame) }
 
         case .setNamed:
             let object = pc.register(1, registers)
@@ -1375,36 +1528,563 @@ private func jsJITCallDirect(
 }
 
 private func jsJITClearValue(_ rawTarget: UnsafeMutableRawPointer) {
-    rawTarget.assumingMemoryBound(to: JSValue.self).end()
+    let target = rawTarget.assumingMemoryBound(to: JSValue.self)
+    if target.isObject {
+        let object = target.knownObject
+        target.setUndefined()
+        releaseOrRecycle(object)
+    } else if !target.isPlain {
+        target.clear()
+    }
 }
 
 private func jsJITClearFrameRegisters(
     _ rawRegs: UnsafeMutableRawPointer,
     _ count: Int,
-    _ rawSkip: UnsafeRawPointer,
-    _ rawResult: UnsafeMutableRawPointer
+    _ rawSkip: UnsafeRawPointer
 ) {
     var reg = rawRegs.assumingMemoryBound(to: JSValue.self)
     let end = reg + count
     let skip = UnsafeMutableRawPointer(mutating: rawSkip).assumingMemoryBound(to: JSValue.self)
-    let result = rawResult.assumingMemoryBound(to: JSValue.self)
-    if result.isObject {
-        let object = result.knownObject
-        result.setUndefined()
-        releaseOrRecycle(object)
-    } else if !result.isPlain {
-        result.clear()
-    }
     while reg < end {
-        if reg != skip {
+        if !reg.isPlain, reg != skip {
             if reg.isObject {
                 let object = reg.knownObject
                 reg.setUndefined()
                 releaseOrRecycle(object)
-            } else if !reg.isPlain {
+            } else {
                 reg.clear()
             }
         }
         reg += 1
     }
+}
+
+private func jsJITNewObject(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { $0.newObjectFast(frame, pc) }
+}
+
+private func jsJITNewArray(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { $0.newArrayFast(frame, pc) }
+}
+
+private func jsJITNewObjectFromPlan(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+        $0.newObjectFromPlanFast(frame, pc)
+    }
+}
+
+private func jsJITNewFunction(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+        $0.newPooledFunction(frame, pc)
+    }
+}
+
+private func jsJITPushScope(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+        try! $0.pushScope(frame, pc)
+    }
+}
+
+private func jsJITPopScope(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+        try! $0.popScope(frame)
+    }
+}
+
+private func jsJITCopyScope(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+        try! $0.copyScope(frame)
+    }
+}
+
+private func jsJITLeaveScopes(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+        $0.leaveScopes(frame)
+    }
+}
+
+private func jsJITTemplateObject(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+        try! $0.templateObject(frame, pc)
+    }
+}
+
+private func jsJITAppendSubstitution(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    do {
+        try interpreter._withUnsafeGuaranteedRef { try $0.appendSubstitution(frame, pc) }
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        outFrame.pointee = target.map { UnsafeMutableRawPointer($0) }
+        outPC.pointee = target?.pointee.instruction
+        return false
+    }
+}
+
+private func jsJITGetIterator(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    do {
+        try interpreter._withUnsafeGuaranteedRef { try $0.getIterator(frame, pc) }
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        outFrame.pointee = target.map { UnsafeMutableRawPointer($0) }
+        outPC.pointee = target?.pointee.instruction
+        return false
+    }
+}
+
+private func jsJITIteratorClose(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    do {
+        try interpreter._withUnsafeGuaranteedRef { try $0.iteratorClose(frame, pc) }
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        outFrame.pointee = target.map { UnsafeMutableRawPointer($0) }
+        outPC.pointee = target?.pointee.instruction
+        return false
+    }
+}
+
+private func jsJITStringLength(_ rawSrc: UnsafeRawPointer) -> Int {
+    guard case .string(let text) = rawSrc.assumingMemoryBound(to: JSValue.self).pointee else {
+        return -1
+    }
+    return text.length
+}
+
+private func jsJITGetArgumentsElement(
+    _ rawObj: UnsafeRawPointer,
+    _ index: Double,
+    _ rawDst: UnsafeMutableRawPointer
+) -> Bool {
+    let objPtr = UnsafeMutableRawPointer(mutating: rawObj).assumingMemoryBound(to: JSValue.self)
+    guard let source = objPtr.argumentsElement(at: index) else { return false }
+    jsJITCopyValueSlow(rawDst, source)
+    return true
+}
+
+private func jsJITAppendSpread(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    do {
+        try interpreter._withUnsafeGuaranteedRef { try $0.appendSpreadFast(frame, pc) }
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        outFrame.pointee = target.map { UnsafeMutableRawPointer($0) }
+        outPC.pointee = target?.pointee.instruction
+        return false
+    }
+}
+
+private func jsJITAppendElements(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+        try! $0.appendElements(frame, pc)
+    }
+}
+
+private func jsJITForInStart(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    do {
+        try interpreter._withUnsafeGuaranteedRef { try $0.forInStart(frame, pc) }
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        outFrame.pointee = target.map { UnsafeMutableRawPointer($0) }
+        outPC.pointee = target?.pointee.instruction
+        return false
+    }
+}
+
+private func jsJITForInNext(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Int8 {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    do {
+        let hasNext = try interpreter._withUnsafeGuaranteedRef { try $0.forInNext(frame, pc) }
+        return hasNext ? 1 : 0
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        outFrame.pointee = target.map { UnsafeMutableRawPointer($0) }
+        outPC.pointee = target?.pointee.instruction
+        return -1
+    }
+}
+
+private func jsJITGetNamedSlow(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    let registers = UnsafeMutableRawPointer(frame.pointee.registers)
+    let object = pc.register(2, registers)
+
+    if object.isObject {
+        let cache = frame.pointee.code._withUnsafeGuaranteedRef {
+            pc.readCache(4, UnsafeMutableRawPointer($0.readCaches.start))
+        }
+        if let hit = JSReadCache.findEntry(cache, of: object.knownObject) {
+            switch hit.kind {
+            case .data:
+                let source = hit.holder._withUnsafeGuaranteedRef { $0.cachedStorage(at: hit.slot) }
+                jsJITCopyValueSlow(UnsafeMutableRawPointer(pc.register(1, registers)), source)
+                outFrame.pointee = rawFrame
+                outPC.pointee = pc + JSBytecode.getNamedLength
+                return true
+            case .absent:
+                let dst = pc.register(1, registers)
+                if !dst.isPlain { dst.end() }
+                dst.setUndefined()
+                outFrame.pointee = rawFrame
+                outPC.pointee = pc + JSBytecode.getNamedLength
+                return true
+            case .getter:
+                let getter = hit.holder._withUnsafeGuaranteedRef { $0.cachedStorage(at: hit.slot) }
+                if getter.isUndefined {
+                    let dst = pc.register(1, registers)
+                    if !dst.isPlain { dst.end() }
+                    dst.setUndefined()
+                    outFrame.pointee = rawFrame
+                    outPC.pointee = pc + JSBytecode.getNamedLength
+                    return true
+                }
+                if getter.isObject {
+                    if let entered = tryPushFastGetterFrame(
+                        getter: getter,
+                        receiver: object,
+                        result: pc.register(1, registers),
+                        caller: frame,
+                        pc: pc,
+                        state: state
+                    ) {
+                        let shouldRecordSlow: Bool = entered.pointee.code._withUnsafeGuaranteedRef { code in
+                            if code.jitEntry != nil { return false }
+                            if code.jitAttempted { return true }
+                            let threshold = state.pointee.jitThreshold
+                            guard threshold != .max else { return false }
+                            let next = code.callCount &+ 1
+                            code.callCount = next
+                            guard next >= threshold else { return false }
+                            return interpreter._withUnsafeGuaranteedRef { $0.compileForJIT(code) == nil }
+                        }
+                        if shouldRecordSlow {
+                            recordJITSlowCall(state, frame, interpreter)
+                        }
+                        outFrame.pointee = UnsafeMutableRawPointer(entered)
+                        outPC.pointee = entered.pointee.instruction.unsafelyUnwrapped
+                        return true
+                    }
+                    if let direct = getter.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
+                        callGetterDirectly(
+                            direct,
+                            getter.words.pointee,
+                            object.words.pointee,
+                            pc.register(1, registers),
+                            state
+                        )
+                    {
+                        outFrame.pointee = rawFrame
+                        outPC.pointee = pc + JSBytecode.getNamedLength
+                        return true
+                    }
+                }
+            case .none:
+                break
+            }
+        }
+    }
+
+    recordJITSlowCall(state, frame, interpreter)
+    do {
+        try interpreter._withUnsafeGuaranteedRef { try $0.getNamed(frame, pc) }
+        outFrame.pointee = rawFrame
+        outPC.pointee = pc + JSBytecode.getNamedLength
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        guard let target else {
+            outFrame.pointee = nil
+            outPC.pointee = nil
+            return false
+        }
+        outFrame.pointee = UnsafeMutableRawPointer(target)
+        outPC.pointee = target.pointee.instruction
+        return true
+    }
+}
+
+private func jsJITCallSlow(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    let registers = UnsafeMutableRawPointer(frame.pointee.registers)
+    let opcode = unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self)
+
+    var target: JSFramePointer?
+    var nextPC = pc
+    do {
+        switch opcode {
+        case .callNamed:
+            let window = pc.register(2, registers)
+            let receiver = window + 1
+            if receiver.isObject {
+                let cache = frame.pointee.code._withUnsafeGuaranteedRef {
+                    pc.readCache(5, UnsafeMutableRawPointer($0.readCaches.start))
+                }
+                if let source = JSReadCache.findData(cache, of: receiver.knownObject), source.isObject {
+                    if !window.isObject
+                        || window.words.pointee.payload.bitPattern
+                            != source.words.pointee.payload.bitPattern
+                    {
+                        _ = source.knownObject.retain()
+                        if window.isObject {
+                            let old = window.knownObject
+                            window.words.pointee = source.words.pointee
+                            releaseOrRecycle(old)
+                        } else {
+                            if !window.isPlain { window.clear() }
+                            window.words.pointee = source.words.pointee
+                        }
+                    }
+                    if let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
+                        callDirectly(direct, state, pc, registers)
+                    {
+                        outFrame.pointee = rawFrame
+                        outPC.pointee = pc + JSBytecode.callNamedLength
+                        return true
+                    }
+                    let entered = try interpreter._withUnsafeGuaranteedRef { try $0.callMethod(frame, pc) }
+                    target = entered
+                    nextPC = entered.pointee.instruction.unsafelyUnwrapped
+                    break
+                }
+            }
+            let entered = try interpreter._withUnsafeGuaranteedRef { try $0.callNamed(frame, pc) }
+            target = entered
+            nextPC = entered.pointee.instruction.unsafelyUnwrapped
+
+        case .call, .callMethod:
+            let window = pc.register(2, registers)
+            if window.isObject,
+                let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
+                callDirectly(direct, state, pc, registers)
+            {
+                outFrame.pointee = rawFrame
+                outPC.pointee = pc + JSBytecode.callLength
+                return true
+            }
+            let entered = try interpreter._withUnsafeGuaranteedRef { vm in
+                opcode == .callMethod ? try vm.callMethod(frame, pc) : try vm.call(frame, pc)
+            }
+            target = entered
+            nextPC = entered.pointee.instruction.unsafelyUnwrapped
+
+        case .applyElements:
+            let entered = try interpreter._withUnsafeGuaranteedRef { try $0.applyElements(frame, pc) }
+            target = entered
+            nextPC = entered.pointee.instruction.unsafelyUnwrapped
+
+        case .callWithSpread:
+            let window = pc.register(2, registers)
+            if pc[3] == 0, window.isObject,
+                let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody })
+            {
+                let first = window - JSBytecode.functionRegister
+                let handled = try interpreter._withUnsafeGuaranteedRef { vm -> Bool in
+                    guard let array = vm.pristineArray(first.pointee, reading: 0),
+                        array.elements.isComplete
+                    else { return false }
+                    try vm.charge(2)
+                    let count = array.elements.count
+                    let result = pc.register(1, registers)
+                    if !result.isPlain { result.end() }
+                    let ok: Bool
+                    if count == 0 {
+                        ok = direct(
+                            UnsafeRawPointer(first),
+                            0,
+                            UnsafeMutableRawPointer(result),
+                            Unmanaged.passUnretained(vm).toOpaque()
+                        )
+                    } else {
+                        ok = direct(
+                            UnsafeRawPointer(array.elements.storage(at: 0)),
+                            count,
+                            UnsafeMutableRawPointer(result),
+                            Unmanaged.passUnretained(vm).toOpaque()
+                        )
+                    }
+                    if ok { first.end() }
+                    return ok
+                }
+                if handled {
+                    outFrame.pointee = rawFrame
+                    outPC.pointee = pc + JSBytecode.callLength
+                    return true
+                }
+            }
+            let entered = try interpreter._withUnsafeGuaranteedRef { try $0.callWithSpread(frame, pc) }
+            target = entered
+            nextPC = entered.pointee.instruction.unsafelyUnwrapped
+
+        default:
+            (target, nextPC) = try interpreter._withUnsafeGuaranteedRef { try $0.perform(pc, frame) }
+        }
+    } catch {
+        target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        if let target { nextPC = target.pointee.instruction.unsafelyUnwrapped }
+    }
+
+    guard let target else {
+        outFrame.pointee = nil
+        outPC.pointee = nil
+        return false
+    }
+
+    // If we pushed a fresh callee frame at word 0, attempt hot tier-up immediately so the caller
+    // can stay inside the JIT trampoline and jump straight to the callee's native entry.
+    if target != frame {
+        let shouldRecordSlow: Bool = target.pointee.code._withUnsafeGuaranteedRef { code in
+            if code.jitEntry != nil { return false }
+            if code.jitAttempted {
+                // Callee was skipped or previously deopted: repeated bounces to interpreted code
+                // should count against this caller's deopt budget.
+                return true
+            }
+            guard nextPC == UnsafePointer(code.words) else { return false }
+            let threshold = state.pointee.jitThreshold
+            guard threshold != .max else { return false }
+            let next = code.callCount &+ 1
+            code.callCount = next
+            guard next >= threshold else {
+                // Callee is still warming up toward `jitThreshold`; do not punish the caller.
+                return false
+            }
+            return interpreter._withUnsafeGuaranteedRef { $0.compileForJIT(code) == nil }
+        }
+        if shouldRecordSlow {
+            recordJITSlowCall(state, frame, interpreter)
+        }
+    }
+
+    outFrame.pointee = UnsafeMutableRawPointer(target)
+    outPC.pointee = nextPC
+    return true
 }

@@ -1427,6 +1427,219 @@ struct BaselineJITTests {
         let deoptCode = try #require(fn.scriptFunction?.node.takeUnretainedValue().compiled)
         #expect(deoptCode.jitAttempted == true)
         #expect(deoptCode.jitEntry == nil, "non-looping fallback-heavy function must deopt by 32 slow calls")
+        #expect(deoptCode.callCount == UInt32.max, "deopted function must saturate callCount")
         #expect(deoptCtx.interpreter.jitTelemetry.deoptimizedFunctions >= 1)
+    }
+
+    @Test("Promoted loops preserve d8..d15 across leaf/promoting calls, builtins, getters, and for-of")
+    func promotedLoopCallsGettersAndForOf() throws {
+        let source = """
+            function leafAdd(a, b) { return a + b; }
+            function innerPromote(n) {
+                let s = 0;
+                for (let k = 0; k < n; k++) s += k * 1.5;
+                return s;
+            }
+            const proto = {
+                get doubled() { return this.v * 2; },
+                get looped() {
+                    let t = 0;
+                    for (let j = 0; j < 4; j++) t += this.v + j;
+                    return t;
+                }
+            };
+            const items = [];
+            for (let i = 0; i < 16; i++) items.push(Object.setPrototypeOf({ v: i + 1 }, proto));
+
+            function runAll(rounds) {
+                let acc = 0;
+                for (let i = 0; i < rounds; i++) {
+                    acc = leafAdd(acc, i) & 0x7fffffff;
+                }
+                let nested = 0;
+                for (let i = 0; i < 40; i++) {
+                    nested += innerPromote(6) + Math.sqrt(i + 1);
+                }
+                let gsum = 0;
+                for (let i = 0; i < 320; i++) {
+                    const obj = items[i & 15];
+                    gsum += obj.doubled + (i % 17 === 0 ? obj.looped : 0);
+                }
+                let fsum = 0;
+                for (let r = 0; r < 20; r++) {
+                    for (const it of items) fsum += it.doubled;
+                }
+                // Sparse array hole in for..of must fall back cleanly to prototype.
+                const sparse = [1, , 3];
+                let ssum = 0;
+                for (const x of sparse) ssum += x === undefined ? 10 : x;
+                return [acc, Math.round(nested * 100), gsum, fsum, ssum].join("|");
+            }
+            let last = "";
+            for (let t = 0; t < 4; t++) last = runAll(320);
+            // Exception inside a promoted-loop callee must preserve outer spilled locals.
+            function throwAt(limit) {
+                function step(x) {
+                    if (x === limit) throw new Error("stop:" + x);
+                    return x + 1;
+                }
+                let total = 0;
+                try {
+                    for (let i = 0; i < 350; i++) total += step(i);
+                } catch (e) {
+                    return total + ":" + e.message;
+                }
+                return "none:" + total;
+            }
+            last + "|" + throwAt(290);
+            """
+        _ = try expectDifferential(source)
+    }
+
+    @Test("Call forwarding, applyElements, spread, bound, closures, destructuring, templates, and for-in")
+    func callForwardingSpreadClosuresDestructuringAndTemplates() throws {
+        let source = """
+            // Self-recursion + distinct closures sharing bytecode must keep distinct scopes.
+            function makeAdder(bias) {
+                function rec(n) { return n <= 0 ? bias : rec(n - 1) + 1; }
+                return rec;
+            }
+            const addA = makeAdder(10), addB = makeAdder(100);
+            let recOut = 0;
+            for (let i = 0; i < 300; i++) recOut += (i & 1 ? addA(4) : addB(4));
+
+            // Function.prototype.call, applyElements, overridden apply, spread, and bound calls.
+            function mix(a, b) { return this.k + a * 3 + b; }
+            const box = { k: 5 };
+            const bound1 = mix.bind(box, 2);
+            const bound2 = bound1.bind({ k: 99 });
+            const customApply = { apply(ctx, args) { return ctx.k + args.length * 10 + args[0]; } };
+            let fwdOut = 0;
+            for (let i = 0; i < 320; i++) {
+                fwdOut += mix.call(box, i & 7, 1)
+                    + mix.apply(box, [i & 7, 2])
+                    + bound1(i & 7)
+                    + bound2(i & 7)
+                    + customApply.apply(box, [i & 3, 9]);
+            }
+
+            // arguments[i], rest params, single-spread direct builtin, empty spread, multi spread.
+            function sumArgs() {
+                let s = 0;
+                for (let i = 0; i < arguments.length; i++) s += arguments[i];
+                return s;
+            }
+            const restFn = (head, ...tail) => head + tail.length + (tail[0] || 0);
+            const nums = [3, 9, 2, 7];
+            const empty = [];
+            let spreadOut = 0;
+            for (let i = 0; i < 300; i++) {
+                spreadOut += sumArgs(i & 7, 1, 2)
+                    + restFn(i & 7, 4, 5)
+                    + sumArgs(...nums, i & 3)
+                    + Math.max(...nums)
+                    + (Math.max(...empty) === -Infinity ? 1 : 0);
+            }
+
+            // Loop captures (pushScope/copyScope/popScope/newFunction) + leaveScopes on return.
+            function makeClosed(base) {
+                let n = base;
+                return () => ++n;
+            }
+            const fns = [];
+            for (let i = 0; i < 300; i++) fns.push(() => i);
+            let capOut = 0;
+            for (const f of fns) capOut += f();
+            for (let i = 0; i < 300; i++) {
+                const inc = makeClosed(i & 3);
+                capOut += inc() + inc();
+            }
+
+            // Defaults, object/array destructuring (requireObject, iteratorValue end, iteratorClose).
+            function destr({ x = 1, y: { z = 2 } = {} } = {}, [a, , b = 3] = [4, 5], k = x + a) {
+                return x + z + a + b + k;
+            }
+            let dOut = 0;
+            for (let i = 0; i < 300; i++) {
+                dOut += destr() + destr({ x: i & 7 }) + destr({ y: { z: i & 3 } }, [i & 7, 0, 1]);
+            }
+            let closedCount = 0;
+            const closable = {
+                [Symbol.iterator]() {
+                    let i = 0;
+                    return {
+                        next() { return { value: i++, done: i > 5 }; },
+                        return() { closedCount++; return { done: true }; }
+                    };
+                }
+            };
+            const [firstOnly] = closable;
+
+            // Tagged templates, appendSubstitution, string .length, inline-string ===, for-in.
+            function tag(strs, ...vals) { return strs.raw.length + strs[0].length + vals[0]; }
+            const recObj = { a: 1, b: 2, c: 3 };
+            let tplOut = 0;
+            for (let i = 0; i < 300; i++) {
+                const s = `v=${i & 7}:${(i & 3) * 2}`;
+                const eq = (s === "v=0:0") ? 1 : 0;
+                const ne = (s !== "v=0:0") ? 1 : 0;
+                tplOut += tag`p${i & 7}q` + s.length + eq + ne;
+                for (const k in recObj) tplOut += recObj[k];
+            }
+            [recOut, fwdOut, spreadOut, capOut, dOut, firstOnly, closedCount, tplOut].join("|");
+            """
+        _ = try expectDifferential(source)
+    }
+
+    @Test("JSFrame/JSFunction/JSBytecode B4 metadata offsets and .auto skip rules")
+    func b4MetadataAndAutoSkipRules() throws {
+        let offsets = JSJITOffsets.shared
+        #expect(offsets.frame.callerNativeResume == MemoryLayout<JSFrame>.offset(of: \.callerNativeResume)!)
+        #expect(
+            offsets.function.forwarding > 0 && offsets.function.forwarding < offsets.function.instanceSize
+        )
+        #expect(
+            offsets.bytecode.jitUsesCalleeSavedFP > 0
+                && offsets.bytecode.jitUsesCalleeSavedFP < offsets.bytecode.instanceSize
+        )
+
+        // Functions with `with` statements or pure-yield generators are skipped in `.auto`.
+        let ctx = JSContext(limits: JSExecutionLimits(jitMode: .auto))
+        defer { ctx.invalidate() }
+        guard
+            case .object(let arr) = try ctx.evaluate(
+                """
+                function withFn(o) {
+                    var s = 0;
+                    for (var i = 0; i < 50; i++) with (o) { a = a + 1; s += a; }
+                    return s;
+                }
+                function* genFn(n) {
+                    for (let i = 0; i < n; i++) yield i;
+                }
+                const obj = { a: 0 };
+                for (let k = 0; k < 300; k++) {
+                    withFn(obj);
+                    for (const v of genFn(4)) {}
+                }
+                [withFn, genFn];
+                """
+            )
+        else {
+            Issue.record("expected array")
+            return
+        }
+        guard case .object(let withFn) = arr.elements[0],
+            case .object(let genFn) = arr.elements[1]
+        else {
+            Issue.record("expected function objects")
+            return
+        }
+        let withCode = try #require(withFn.scriptFunction?.node.takeUnretainedValue().compiled)
+        let genCode = try #require(genFn.scriptFunction?.node.takeUnretainedValue().compiled)
+        #expect(withCode.jitEntry == nil, "with-statement function must be skipped in .auto")
+        #expect(withCode.callCount == UInt32.max, "skipped function must saturate callCount")
+        #expect(genCode.jitEntry == nil, "pure-yield generator must be skipped in .auto")
+        #expect(genCode.callCount == UInt32.max, "skipped generator must saturate callCount")
     }
 }
