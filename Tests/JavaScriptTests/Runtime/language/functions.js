@@ -67,3 +67,13 @@ test("continue advances a for loop and break exits it", () => {
     while (count < 3) count += 1;
     expect(count).toBe(3);
 });
+
+test("loop closures keep independent per-iteration bindings across repeated array recycling", () => {
+    let total = 0;
+    for (let round = 0; round < 6; round++) {
+        const closures = [];
+        for (let i = 0; i < 120; i++) closures.push(() => i + round);
+        for (let i = 0; i < closures.length; i++) total += closures[i]();
+    }
+    expect(total).toBe(6 * (119 * 120 / 2) + (0 + 1 + 2 + 3 + 4 + 5) * 120);
+});

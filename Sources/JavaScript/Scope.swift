@@ -563,10 +563,7 @@ final class JSScope {
     @inline(__always)
     func resetForPool(_ heap: JSThreadHeap) -> Unmanaged<JSScope>? {
         let takenParent = takeParent()
-        if !bindings.isEmpty {
-            bindings.forEachStoredValue { heap.takeObject(from: &$0) }
-            bindings.removeAll()
-        }
+        bindings.resetForPool(heap)
         if let activation {
             heap.takeObject(from: &activation.function)
             heap.takeObject(from: &activation.newTarget)

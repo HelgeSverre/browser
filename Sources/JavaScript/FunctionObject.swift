@@ -423,8 +423,17 @@ extension JSInterpreter {
             }
             setStaticLayout(closure, node.ownNameScopeLayout())
         }
-        if !closure.registeredInRealm { registerScope(closure) }
-        let prototype = functionPrototype(for: node)
+        if !closure.registeredInRealm {
+            if let parentRaw = closure.parentRaw,
+                Unmanaged<JSScope>.fromOpaque(parentRaw)._withUnsafeGuaranteedRef({ $0.registeredInRealm })
+            {
+                realm.add(closure)
+            } else {
+                registerScope(closure)
+            }
+        }
+        let prototype =
+            (!node.isAsync && !node.isGenerator) ? functionPrototype : self.functionPrototype(for: node)
         let function: JSFunction
         if let pooled = realm.takeFunction(node, closure: closure, prototype: prototype, shapes: realm.shapes)
         {
@@ -432,7 +441,7 @@ extension JSInterpreter {
         } else {
             function = JSFunction(node, closure: closure, prototype: prototype, shapes: realm.shapes)
         }
-        realm.add(function)
+        realm.addUnregisteredObject()
         if let code = node.compiledRaw, !closure.hasWith {
             function.code = Unmanaged.fromOpaque(code)
         }
@@ -451,8 +460,13 @@ extension JSInterpreter {
     @inline(never)
     func newPooledFunction(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) {
         _ = begin(frame, pc)
-        let node = bytecode(of: frame).functions[pc[2]].pointee
-        let function = makePooledFunction(node, scope: frame.pointee.environment)
+        let nodeRef = Unmanaged.passUnretained(bytecode(of: frame).functions[pc[2]].pointee)
+        let scopeRef = Unmanaged<JSScope>.fromOpaque(frame.pointee.scope)
+        let function = nodeRef._withUnsafeGuaranteedRef { node in
+            scopeRef._withUnsafeGuaranteedRef { scope in
+                makePooledFunction(node, scope: scope)
+            }
+        }
         let target = register(1, frame, pc)
         if !target.isPlain { target.end() }
         target.initialize(to: .object(function))

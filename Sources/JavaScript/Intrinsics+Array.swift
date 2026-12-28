@@ -415,30 +415,142 @@ extension JSInterpreter {
         }
         method(array, "from", 1) { interpreter, this, arguments, _ in
             let items = arguments.at(0)
-            let mapped = try interpreter.arrayFromMapper(arguments, operation: "Array.from")
+            let mapper = arguments.at(1)
+            let hasMapper: Bool
+            if case .undefined = mapper {
+                hasMapper = false
+            } else {
+                _ = try interpreter.requireCallable(mapper, "Array.from")
+                hasMapper = true
+            }
+            let thisArg = arguments.at(2)
             let iteratorMethod = try interpreter.getValue(items, .symbol(interpreter.symbols.iterator))
             if !JSInterpreter.isNullish(iteratorMethod) {
                 _ = try interpreter.requireCallable(iteratorMethod, "Array.from")
                 let result = try interpreter.arrayFromConstructor(this, length: nil)
                 var index = 0.0
-                try interpreter.forEachValue(of: items, method: iteratorMethod) { value in
-                    try interpreter.createElement(index, of: result, try mapped(value, index))
-                    index += 1
+                if hasMapper {
+                    try interpreter.withCallbackSession(mapper, this: thisArg, maxArguments: 2) { session in
+                        try interpreter.forEachValue(of: items, method: iteratorMethod) { value in
+                            let resultSlot = try session.invoke(2) { args, used in
+                                if used > 0 { args.initialize(to: value) }
+                                if used > 1 { (args + 1).setNumber(index) }
+                            }
+                            if result.acceptsDenseElements(1, at: index) {
+                                result.moveElements(from: resultSlot, count: 1)
+                                resultSlot.setUndefined()
+                            } else {
+                                try interpreter.createElement(index, of: result, resultSlot.take())
+                            }
+                            index += 1
+                        }
+                    }
+                } else {
+                    try interpreter.forEachValue(of: items, method: iteratorMethod) { value in
+                        try interpreter.createElement(index, of: result, value)
+                        index += 1
+                    }
                 }
                 try interpreter.setLength(result, index)
                 return .object(result)
             }
             let source = try interpreter.toObject(items)
             let length = try interpreter.lengthOfArrayLike(source)
-            let result = try interpreter.arrayFromConstructor(this, length: length)
-            var index = 0.0
-            while index < length {
-                try interpreter.step()
-                let value = try mapped(try interpreter.element(of: source, at: index), index)
-                try interpreter.createElement(index, of: result, value)
-                index += 1
+            let isDefaultArrayCtor: Bool
+            if case .object(let constructor) = this {
+                isDefaultArrayCtor =
+                    constructor === interpreter.arrayIntrinsics.array
+                    || !JSInterpreter.isConstructor(constructor)
+            } else {
+                isDefaultArrayCtor = true
             }
-            try interpreter.setLength(result, length)
+            let result: JSObject
+            if isDefaultArrayCtor {
+                guard length <= 4_294_967_295 else { throw JSError.range("invalid array length") }
+                result = interpreter.makeArray()
+                if length > 0, length <= 65_536 { result.reserveElements(Int(length)) }
+            } else {
+                result = try interpreter.arrayFromConstructor(this, length: length)
+            }
+
+            let objProto = interpreter.objectPrototype
+            let isPlainEmptySource =
+                length <= 4_294_967_295
+                && source.kind == .ordinary && !source.isProxy && source.hostProperties == nil
+                && source.elements.isEmpty && !source.mayHoldIndexKeys
+                && (source.prototype == nil
+                    || (source.prototype === objProto && objProto.prototype == nil
+                        && objProto.hostProperties == nil && objProto.elements.isEmpty
+                        && !objProto.mayHoldIndexKeys))
+            let sourceProto = source.prototype
+
+            if hasMapper {
+                try interpreter.withCallbackSession(mapper, this: thisArg, maxArguments: 2) { session in
+                    if isDefaultArrayCtor, length <= 4_294_967_295 {
+                        let count = Int(length)
+                        var index = 0
+                        while index < count {
+                            try interpreter.step()
+                            let resultSlot: UnsafeMutablePointer<JSValue>
+                            if isPlainEmptySource, source.elements.isEmpty, !source.mayHoldIndexKeys,
+                                source.prototype === sourceProto,
+                                sourceProto == nil
+                                    || (objProto.prototype == nil && objProto.elements.isEmpty
+                                        && !objProto.mayHoldIndexKeys)
+                            {
+                                // `args[0]` is already `.undefined` from `reserve` / `runLeaving`.
+                                resultSlot = try session.invoke(2) { args, used in
+                                    if used > 1 { (args + 1).setNumber(Double(index)) }
+                                }
+                            } else if source.kind == .array, !source.isProxy,
+                                index < source.elements.count, source.elements.isComplete
+                            {
+                                let elemPtr = source.elements.storage(at: index)
+                                resultSlot = try session.invoke(2) { args, used in
+                                    if used > 0 { args.initializeCopy(of: elemPtr) }
+                                    if used > 1 { (args + 1).setNumber(Double(index)) }
+                                }
+                            } else {
+                                let dIndex = Double(index)
+                                let elem = try interpreter.element(of: source, at: dIndex)
+                                resultSlot = try session.invoke(2) { args, used in
+                                    if used > 0 { args.initialize(to: elem) }
+                                    if used > 1 { (args + 1).setNumber(dIndex) }
+                                }
+                            }
+                            result.moveElements(from: resultSlot, count: 1)
+                            resultSlot.setUndefined()
+                            index &+= 1
+                        }
+                        return
+                    }
+                    var index = 0.0
+                    while index < length {
+                        try interpreter.step()
+                        let elem = try interpreter.element(of: source, at: index)
+                        let resultSlot = try session.invoke(2) { args, used in
+                            if used > 0 { args.initialize(to: elem) }
+                            if used > 1 { (args + 1).setNumber(index) }
+                        }
+                        if result.acceptsDenseElements(1, at: index) {
+                            result.moveElements(from: resultSlot, count: 1)
+                            resultSlot.setUndefined()
+                        } else {
+                            try interpreter.createElement(index, of: result, resultSlot.take())
+                        }
+                        index += 1
+                    }
+                }
+            } else {
+                var index = 0.0
+                while index < length {
+                    try interpreter.step()
+                    let value = try interpreter.element(of: source, at: index)
+                    try interpreter.createElement(index, of: result, value)
+                    index += 1
+                }
+            }
+            if !isDefaultArrayCtor { try interpreter.setLength(result, length) }
             return .object(result)
         }
         method(array, "fromAsync", 1) { interpreter, this, arguments, _ in
@@ -583,18 +695,147 @@ extension JSInterpreter {
             return .object(result)
         }
         method(arrayPrototype, "flatMap", 1) { interpreter, this, arguments, _ in
-            let object = try interpreter.toObject(this)
-            let length = try interpreter.lengthOfArrayLike(object)
+            let object: JSObject
+            let length: Double
+            let isFastDenseSource: Bool
+            if case .object(let array) = this, array.kind == .array, !array.isProxy,
+                array.elements.isComplete
+            {
+                object = array
+                length = Double(array.elements.count)
+                isFastDenseSource = true
+            } else {
+                object = try interpreter.toObject(this)
+                length = try interpreter.lengthOfArrayLike(object)
+                isFastDenseSource = false
+            }
             let callback = try interpreter.requireCallable(arguments.at(0), "Array.prototype.flatMap")
-            let result = try interpreter.arraySpeciesCreate(object, 0)
-            _ = try interpreter.flatten(
-                into: result,
-                object,
-                length: length,
-                at: 0,
-                depth: 1,
-                mapper: (callback, arguments.at(1))
-            )
+            let isFreshOrdinaryTarget =
+                object.isUnmodifiedArray(interpreter.arrayPrototype)
+                && interpreter.arrayIntrinsics.speciesIsIntact
+            let result =
+                isFreshOrdinaryTarget
+                ? interpreter.makeArray()
+                : try interpreter.arraySpeciesCreate(object, 0)
+            if isFreshOrdinaryTarget, isFastDenseSource, length > 0, length <= 4096 {
+                result.reserveElements(Int(length))
+            }
+            let thisArg = arguments.at(1)
+            var position = 0.0
+            try interpreter.withCallbackSession(callback, this: thisArg, maxArguments: 3) { session in
+                if isFastDenseSource {
+                    let count = Int(length)
+                    var index = 0
+                    while index < count {
+                        try interpreter.step()
+                        let currentIndex = index
+                        index &+= 1
+                        let resultSlot: UnsafeMutablePointer<JSValue>
+                        if currentIndex < object.elements.count, object.elements.isComplete {
+                            let elemPtr = object.elements.storage(at: currentIndex)
+                            resultSlot = try session.invoke(3) { args, used in
+                                if used > 0 { args.initializeCopy(of: elemPtr) }
+                                if used > 1 { (args + 1).setNumber(Double(currentIndex)) }
+                                if used > 2 { (args + 2).initialize(to: .object(object)) }
+                            }
+                        } else if let present = try interpreter.elementIfPresent(
+                            of: object,
+                            at: Double(currentIndex)
+                        ) {
+                            resultSlot = try session.invoke(3) { args, used in
+                                if used > 0 { args.initialize(to: present) }
+                                if used > 1 { (args + 1).setNumber(Double(currentIndex)) }
+                                if used > 2 { (args + 2).initialize(to: .object(object)) }
+                            }
+                        } else {
+                            continue
+                        }
+                        if resultSlot.isObject {
+                            let innerRef = resultSlot.knownObject
+                            let isFastPlainInner = innerRef._withUnsafeGuaranteedRef { inner in
+                                inner.kind == .array && inner !== result && inner.elements.isComplete
+                                    && !inner.isProxy && !inner.hasStoredNames
+                            }
+                            if isFastPlainInner {
+                                let innerCount = innerRef._withUnsafeGuaranteedRef { $0.elements.count }
+                                try interpreter.step(count: innerCount)
+                                if isFreshOrdinaryTarget
+                                    || result.acceptsDenseElements(Double(innerCount), at: position)
+                                {
+                                    guard position + Double(innerCount) <= 4_294_967_295 else {
+                                        let inner = innerRef.takeUnretainedValue()
+                                        resultSlot.setUndefined()
+                                        position = try interpreter.flatten(
+                                            into: result,
+                                            inner,
+                                            length: Double(innerCount),
+                                            at: position,
+                                            depth: 0,
+                                            nesting: 1
+                                        )
+                                        innerRef.release()
+                                        continue
+                                    }
+                                    resultSlot.setUndefined()
+                                    innerRef._withUnsafeGuaranteedRef {
+                                        result.appendElements(of: $0, from: 0, count: innerCount)
+                                    }
+                                    position += Double(innerCount)
+                                    if innerRef.isOnlyReference, interpreter.realm.allowsObjectPooling,
+                                        innerRef._withUnsafeGuaranteedRef({
+                                            $0.isPoolable && $0.realm === interpreter.realm
+                                        })
+                                    {
+                                        interpreter.realm.recycleUnmanaged(innerRef)
+                                    } else {
+                                        innerRef.release()
+                                    }
+                                    continue
+                                }
+                            }
+                            let element = resultSlot.take()
+                            if case .object(let inner) = element,
+                                inner.kind == .array ? !inner.isProxy : try interpreter.isArray(element)
+                            {
+                                position = try interpreter.flatten(
+                                    into: result,
+                                    inner,
+                                    length: try interpreter.lengthOfArrayLike(inner),
+                                    at: position,
+                                    depth: 0,
+                                    nesting: 1
+                                )
+                            } else {
+                                guard position < JSInterpreter.maximumSafeInteger else {
+                                    throw JSError.type("the flattened array is too long")
+                                }
+                                try interpreter.createElement(position, of: result, element)
+                                position += 1
+                            }
+                        } else {
+                            guard position < JSInterpreter.maximumSafeInteger else {
+                                throw JSError.type("the flattened array is too long")
+                            }
+                            if isFreshOrdinaryTarget || result.acceptsDenseElements(1, at: position) {
+                                result.moveElements(from: resultSlot, count: 1)
+                                resultSlot.setUndefined()
+                            } else {
+                                try interpreter.createElement(position, of: result, resultSlot.take())
+                            }
+                            position += 1
+                        }
+                    }
+                    return
+                }
+                position = try interpreter.flatten(
+                    into: result,
+                    object,
+                    length: length,
+                    at: 0,
+                    depth: 1,
+                    mapper: (callback, thisArg)
+                )
+            }
             return .object(result)
         }
         for (name, returnsIndex) in [("findLast", false), ("findLastIndex", true)] {

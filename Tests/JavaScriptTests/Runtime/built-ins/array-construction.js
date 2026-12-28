@@ -298,4 +298,78 @@ describe("Array.fromAsync", () => {
         expect(syncCtorClosed).toBe(1);
         expect(caughtSyncCtor.message).toBe("ctor-failed");
     });
+
+    test("Array.from observes mid-loop mutations on array-like sources and prototypes", () => {
+        const source = { length: 4 };
+        const fromMutated = Array.from(source, (value, index) => {
+            if (index === 0) source[2] = "added";
+            return `${index}:${value}`;
+        });
+        expect(fromMutated).toEqual(["0:undefined", "1:undefined", "2:added", "3:undefined"]);
+
+        const protoSource = { length: 3 };
+        const fromProtoShift = Array.from(protoSource, (value, index) => {
+            if (index === 0) Object.setPrototypeOf(protoSource, { 2: "inherited" });
+            return `${index}:${value}`;
+        });
+        expect(fromProtoShift).toEqual(["0:undefined", "1:undefined", "2:inherited"]);
+
+        const strictThis = Array.from({ length: 2 }, function (_, index) {
+            "use strict";
+            return this + index;
+        }, 10);
+        expect(strictThis).toEqual([10, 11]);
+    });
+
+    test("array callback methods handle mutation, scoped returns, rest params, and shared flatMap arrays", () => {
+        const shared = [10, 20];
+        const flattened = [1, 2, 3].flatMap(x => (x === 2 ? shared : [x, x + 1]));
+        expect(flattened).toEqual([1, 2, 10, 20, 3, 4]);
+        expect(shared).toEqual([10, 20]);
+
+        const selfRef = [];
+        selfRef.push(selfRef);
+        const flatSelf = [0].flatMap(() => selfRef);
+        expect(flatSelf.length).toBe(1);
+        expect(flatSelf[0]).toBe(selfRef);
+
+        // Callback returning from inside a block scope exercises the slow leave/pop path.
+        const scoped = [1, 2, 3, 4].map(x => {
+            {
+                let doubled = x * 2;
+                const offset = () => doubled;
+                if (x > 0) return offset() + 1;
+            }
+            return 0;
+        });
+        expect(scoped).toEqual([3, 5, 7, 9]);
+
+        // Rest-parameter callback exercises non-plain bytecode callback session path.
+        const restMapped = [5, 6].map((...args) => args[0] + args[1] + args[2].length);
+        expect(restMapped).toEqual([7, 9]);
+
+        // Filter preserves the element read before the callback mutates the source array.
+        const mutable = [10, 20, 30, 40];
+        const kept = mutable.filter((value, index, arr) => {
+            if (index === 0) arr[0] = 999;
+            if (index === 1) delete arr[2];
+            return value >= 10;
+        });
+        expect(kept).toEqual([10, 20, 40]);
+
+        // Reduce with zero-parameter callback and object initial value.
+        const initObj = { count: 1 };
+        expect([1, 2].reduce(() => 7, initObj)).toBe(7);
+        expect([1, 2, 3].reduceRight((acc, x) => acc + x, "")).toBe("321");
+
+        // Direct push/pop preserve non-writable length and frozen array errors.
+        const list = [1, 2];
+        expect(list.push(3, 4)).toBe(4);
+        expect(list.pop()).toBe(4);
+        expect(list.push()).toBe(3);
+        expect(list).toEqual([1, 2, 3]);
+        expect(() => Object.freeze([1]).push(2)).toThrow(TypeError);
+        expect(() => Object.freeze([1]).pop()).toThrow(TypeError);
+        expect([].pop()).toBe(undefined);
+    });
 });
