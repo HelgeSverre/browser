@@ -868,6 +868,52 @@ struct ResourceLoadingTests {
         #expect(log.milestones.domContentLoaded != nil)
     }
 
+    @Test("Independent external sheets prepare concurrently without changing cascade or diagnostics")
+    func independentExternalSheetsKeepCascadeAndDiagnosticOrder() async throws {
+        ResourceWindowProtocol.reset()
+        let session = BrowserSession(configuration: .mocked(by: ResourceWindowProtocol.self))
+        let preparation = Task {
+            let page = Page(
+                html: """
+                    <link rel=stylesheet href=/first.css><link rel=stylesheet href=/second.css>
+                    <p id=target>sample</p>
+                    """,
+                url: URL(string: "https://example.test/")!
+            )
+            defer { page.close() }
+            try await page.prepare(session: session)
+            let target = try #require(page.document.descendants.first { $0["id"] == "target" })
+            let height = page.layout(viewport: CGSize(width: 200, height: 100)).frames[
+                ObjectIdentifier(target)
+            ]?.height
+            let diagnostics = page.console.snapshot.filter { $0.category == .css }
+            return (height, diagnostics)
+        }
+        defer { preparation.cancel() }
+
+        try await ResourceWindowProtocol.waitForRequests(2)
+        let requests = ResourceWindowProtocol.pending.withLock { $0 }
+        try #require(requests.first { $0.path == "/first.css" }).finish(
+            source: "#target { height: 17px; first-unknown: 1 }"
+        )
+        try #require(requests.first { $0.path == "/second.css" }).finish(
+            source: "#target { height: 29px; second-unknown: 1 }"
+        )
+
+        let (height, diagnostics) = try await preparation.value
+        #expect(height == 29)
+        #expect(
+            diagnostics.map(\.text) == [
+                "Unsupported CSS property: first-unknown", "Unsupported CSS property: second-unknown",
+            ]
+        )
+        #expect(
+            diagnostics.map(\.position?.address) == [
+                "https://example.test/first.css", "https://example.test/second.css",
+            ]
+        )
+    }
+
     @Test func cancelingAScriptFreeStyleSheetLoadDoesNotCompleteTheDocument() async throws {
         ResourceWindowProtocol.reset()
         let session = BrowserSession(configuration: .mocked(by: ResourceWindowProtocol.self))
