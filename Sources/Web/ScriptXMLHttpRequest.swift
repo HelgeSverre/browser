@@ -1,5 +1,6 @@
 import DOM
 import Foundation
+import HTML
 import JavaScript
 import Networking
 
@@ -36,6 +37,11 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
         let length: Int
         var progress = RequestBodyProgress()
         var lastEvent: ContinuousClock.Instant?
+    }
+
+    private enum RequestBody {
+        case document(data: Data, contentType: String)
+        case standard(ScriptBodyInit)
     }
 
     private let settings: () -> ScriptRequest.Settings
@@ -245,13 +251,11 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
                 throw JSHostException("InvalidStateError", "Cannot override MIME type while loading or done")
             }
             let raw = try context.string(first)
-            let type = Response.mediaType([raw])
-            xhr.overrideCharset = type.charset
-            if let essence = type.essence {
-                xhr.overrideMIME = essence
-            } else {
-                xhr.overrideMIME = "application/octet-stream"
-            }
+            // The XHR standard substitutes application/octet-stream when MIME parsing fails.
+            // Keep the serialized value, including parameters, so Blob.type observes the override.
+            let serialized = Response.serializedMediaType(raw)
+            xhr.overrideMIME = serialized.isEmpty ? "application/octet-stream" : serialized
+            xhr.overrideCharset = Response.mediaType([xhr.overrideMIME ?? "application/octet-stream"]).charset
             return .undefined
         }
         interface.method("getResponseHeader", length: 1) { [weak context] receiver, arguments in
@@ -264,6 +268,7 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
         }
         interface.method("getAllResponseHeaders", length: 0) { receiver, _ in
             let fields = try request(receiver).head?.headers ?? [:]
+            // XHR retains this legacy ASCII-uppercase comparison for web compatibility.
             let sorted = fields.sorted { $0.key.uppercased() < $1.key.uppercased() }
             return .string(sorted.map { "\($0.key): \($0.value.joined(separator: ", "))\r\n" }.joined())
         }
@@ -282,7 +287,9 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
             value = try context.makeArrayBuffer(copying: Array(bytes))
         case .blob:
             guard let prototype = fetches?.bodyPrototypes?.blob else { return .null }
-            let type = Response.serializedMediaType(head.headers["content-type"]?.joined(separator: ", "))
+            let type =
+                overrideMIME
+                ?? Response.serializedMediaType(head.headers["content-type"]?.joined(separator: ", "))
             value = ScriptBlob.value(
                 bytes: bytes,
                 type: type.isEmpty ? "text/xml" : type,
@@ -308,8 +315,9 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
     private func documentResponse() -> JSValue {
         guard state == .done, let head, let fetches else { return .null }
         if let cachedDocument { return cachedDocument }
-        let headerMIME = head.headers["content-type"].flatMap { MediaType.extract(from: $0)?.essence }
-        let resolvedMIME = overrideMIME ?? headerMIME ?? ""
+        let headerMIME = head.headers["content-type"].flatMap { Response.mediaType($0).essence }
+        let overrideEssence = overrideMIME.flatMap { Response.mediaType([$0]).essence }
+        let resolvedMIME = overrideEssence ?? headerMIME ?? ""
         let finalMIME = resolvedMIME.isEmpty ? "text/xml" : resolvedMIME
         let isXML = finalMIME == "text/xml" || finalMIME == "application/xml" || finalMIME.hasSuffix("+xml")
         let isHTML = finalMIME == "text/html" && responseType == .document
@@ -358,12 +366,25 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
         if state != .opened { try change(to: .opened) }
     }
 
-    private func requestBody(_ input: JSValue, in context: JSContext) throws -> ScriptBodyInit? {
-        if case .object(let object) = input, (object.hostState as? Node)?.tag == "#document" {
+    private func requestBody(_ input: JSValue, in context: JSContext) throws -> RequestBody? {
+        if case .object(let object) = input, let document = object.hostState as? Node,
+            document.tag == "#document"
+        {
             guard method.allowsBody else { return nil }
-            throw JSHostException("NotSupportedError", "Document request bodies are unavailable")
+            let markup: String
+            let contentType: String
+            if document.isHTMLDocument {
+                markup = try HTMLSerializer.serialize(document, includingElement: false)
+                contentType = "text/html;charset=UTF-8"
+            } else {
+                markup = try XMLSerializer().serializeToString(document).text
+                contentType = "application/xml;charset=UTF-8"
+            }
+            return .document(data: Data(markup.utf8), contentType: contentType)
         }
-        return try ScriptBodyInit(input, in: context)
+        // This conversion can run author code, which can call open() and change the method.
+        // Defer extracting bytes until send() has rechecked the resulting request state.
+        return try ScriptBodyInit(input, in: context).map(RequestBody.standard)
     }
 
     private func send(_ input: JSValue) throws {
@@ -377,8 +398,14 @@ final class ScriptXMLHttpRequest: ScriptXMLHttpRequestEventTarget {
         var fields = headers
         var upload: Upload?
         if method.allowsBody, let body {
-            let (data, type) = try body.extract(in: context)
-            let isText = if case .part(.text) = body { true } else { false }
+            let (data, type, isText): (Data, String?, Bool)
+            switch body {
+            case .document(let documentData, let documentType):
+                (data, type, isText) = (documentData, documentType, true)
+            case .standard(let standard):
+                (data, type) = try standard.extract(in: context)
+                isText = if case .part(.text) = standard { true } else { false }
+            }
             fields.prepareBody(contentType: type, isText: isText)
             outgoing = FetchMethod(method.name, body: data)!
             // XHR §3.5.6 decides here whether the upload is observed. Later listeners do not change that.
