@@ -80,6 +80,7 @@ struct InlineWhitespace: Equatable {
 /// collapsed spaces still depend on the surrounding line each time.
 final class InlineTextCache {
     let source: String
+    let styleGeneration: UInt64
     let transform: TextTransform
     let continuesWord: Bool
     let writingMode: WritingMode
@@ -97,6 +98,7 @@ final class InlineTextCache {
         pieces: [InlinePiece]
     ) {
         source = box.node.data
+        styleGeneration = box.styleGeneration
         self.transform = transform
         continuesWord = box.continuesWord
         writingMode = box.writingModeKind

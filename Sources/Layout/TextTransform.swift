@@ -17,6 +17,10 @@ package struct TextTransform: Equatable {
     }
 
     init(_ kind: TextTransformKind, of element: @autoclosure () -> Node?) {
+        self.init(kind, language: element().flatMap(contentLanguage))
+    }
+
+    init(_ kind: TextTransformKind, language: @autoclosure () -> String?) {
         mapping =
             switch kind.caseTransform {
             case .uppercase: .uppercase
@@ -27,13 +31,13 @@ package struct TextTransform: Equatable {
         fullWidth = kind.fullWidth
         fullSizeKana = kind.fullSizeKana
         guard mapping != .none,
-            let language = element().flatMap(contentLanguage)?.prefix(while: { $0 != "-" }),
-            ["az", "el", "lt", "nl", "tr"].contains(language)
+            let primary = language()?.prefix(while: { $0 != "-" }),
+            ["az", "el", "lt", "nl", "tr"].contains(primary)
         else {
             self.language = nil
             return
         }
-        self.language = String(language)
+        self.language = String(primary)
     }
 
     private var locale: Locale { Locale(identifier: language ?? "en") }
@@ -276,7 +280,7 @@ extension Character {
 
 extension Box {
     var textTransform: TextTransform {
-        TextTransform(textTransformKind, of: node.elementAncestors.first)
+        TextTransform(textTransformKind, language: contentLanguage)
     }
 }
 

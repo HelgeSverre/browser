@@ -466,19 +466,34 @@ extension Box {
     var isViewportFixed: Bool { positioning == .fixed && !isCapturedFixed }
 
     var establishesFixedContainingBlock: Bool {
-        if !isInlineContainer {
-            if transformEffect != nil { return true }
-            for name in ["translate", "transform", "rotate", "scale", "perspective"] {
-                if let value = style[name], value != "none" { return true }
-            }
+        let isInline = isInlineContainer
+        let hasEffect = transformEffect != nil
+        if let cached = cachedFixedContainingBlock,
+            cached.generation == styleGeneration,
+            cached.inline == isInline,
+            cached.hasTransformEffect == hasEffect
+        {
+            return cached.value
         }
-        if isInlineContainer ? fixedContainingBlockHint.inline : fixedContainingBlockHint.block {
+        let value = computeEstablishesFixedContainingBlock(isInline: isInline, hasTransformEffect: hasEffect)
+        cachedFixedContainingBlock = (styleGeneration, isInline, hasEffect, value)
+        return value
+    }
+
+    private func computeEstablishesFixedContainingBlock(isInline: Bool, hasTransformEffect: Bool) -> Bool {
+        if !isInline {
+            if hasTransformEffect { return true }
+            if let value = style["translate"], value != "none" { return true }
+            if let value = style["transform"], value != "none" { return true }
+            if let value = style["rotate"], value != "none" { return true }
+            if let value = style["scale"], value != "none" { return true }
+            if let value = style["perspective"], value != "none" { return true }
+        }
+        if isInline ? fixedContainingBlockHint.inline : fixedContainingBlockHint.block {
             return true
         }
-        for name in ["filter", "backdrop-filter"] {
-            // CSS Filter Effects 1 §5. The root element's filter covers the whole canvas.
-            if let value = style[name], value != "none" { return node.parent?.tag != "#document" }
-        }
+        if let value = style["filter"], value != "none" { return node.parent?.tag != "#document" }
+        if let value = style["backdrop-filter"], value != "none" { return node.parent?.tag != "#document" }
         return false
     }
 

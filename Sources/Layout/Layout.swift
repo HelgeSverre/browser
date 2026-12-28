@@ -204,6 +204,7 @@ final class Box {
     let scale: Double
     var fontMetrics: FontMetrics { fontCascade.metrics(scale: scale) }
     let rootFontSize: Double
+    fileprivate let isHTMLRoot: Bool
     fileprivate weak var rootBox: Box?
     var zeroAdvance: Double { fontCascade.zeroAdvance }
     var capHeight: Double { fontCascade.capHeight }
@@ -217,6 +218,12 @@ final class Box {
     var styleGeneration: UInt64 = 0
     var inlineTextCache: InlineTextCache?
     var inlineLayoutCache: InlineLayoutCache?
+    var cachedFixedContainingBlock:
+        (
+            generation: UInt64, inline: Bool, hasTransformEffect: Bool, value: Bool
+        )?
+    let contentLanguage: String?
+    private let cjkLanguage: String?
     /// Whether the text before this one ends inside a word.
     var continuesWord = false
     var color: Color
@@ -463,7 +470,7 @@ final class Box {
         style.resolvedColorProperty(property, currentColor: color) ?? fallback
     }
     var lengths: CSSLength {
-        let root = node.tag == "html" ? self : rootBox
+        let root = isHTMLRoot ? self : rootBox
         return CSSLength(
             fontSize: fontSize,
             viewport: viewport,
@@ -739,7 +746,9 @@ final class Box {
         )
         if node.tag == "#text", style.textTransformKind.isCapitalize { engine.capitalizesText = true }
         let parentSize = parent?.fontSize ?? 16
-        let inheritedRoot = parent?.node.tag == "html" ? parent : parent?.rootBox
+        let isRoot = node.tag == "html"
+        isHTMLRoot = isRoot
+        let inheritedRoot = parent?.isHTMLRoot == true ? parent : parent?.rootBox
         let size: Double
         if let px = style.fontSizeDimension?.pixelValue {
             size = px
@@ -767,15 +776,29 @@ final class Box {
                 ) ?? parentSize
         }
         fontSize = max(size, 0)
-        rootFontSize = node.tag == "html" ? fontSize : parent?.rootFontSize ?? 16
-        rootBox = node.tag == "html" ? nil : inheritedRoot
+        rootFontSize = isRoot ? fontSize : parent?.rootFontSize ?? 16
+        rootBox = isRoot ? nil : inheritedRoot
         scale = engine.scale
-        fontCascade = Self.cascade(
-            style: style,
-            size: fontSize,
-            fonts: engine.fonts,
-            language: node.elementAncestors.first.flatMap(contentLanguage)
-        )
+        let resolvedLanguage = Self.resolveContentLanguage(of: node, parent: parent)
+        contentLanguage = resolvedLanguage
+        let resolvedCJKLanguage = FontRequest.cjkLanguageBucket(resolvedLanguage)
+        cjkLanguage = resolvedCJKLanguage
+        if let parent,
+            parent.animatedBaseStyle.isEmpty,
+            parent.inheritedAnimatedBaseStyle.isEmpty,
+            fontSize == parent.fontSize,
+            resolvedCJKLanguage == parent.cjkLanguage,
+            style.sharesInheritedStorage(with: parent.cascadedStyle)
+        {
+            fontCascade = parent.fontCascade
+        } else {
+            fontCascade = engine.fontCascade(
+                for: style,
+                size: fontSize,
+                language: resolvedLanguage,
+                cjkLanguage: resolvedCJKLanguage
+            )
+        }
         // CSS Values 4 §6.1.1: `lh` in `line-height` resolves against the parent's line-height,
         // and `rlh` on the root element uses the initial fallback rather than itself.
         let root = node.tag == "html" ? nil : rootBox
@@ -916,6 +939,38 @@ final class Box {
         }
     }
 
+    private static let xmlLangAttribute = QualifiedName(
+        "lang",
+        namespace: QualifiedName.xml,
+        prefix: "xml"
+    )
+
+    static func resolveContentLanguage(of node: Node, parent: Box?) -> String? {
+        if !node.tag.hasPrefix("#") {
+            if !node.attributeList.entries.isEmpty {
+                if let value = node.attributeList[xmlLangAttribute] {
+                    return value.lowercased()
+                }
+                if node.namespace == .html, let value = node.attributeList["lang"] {
+                    return value.lowercased()
+                }
+            }
+            if let parent, node.parent === parent.node, node.flatTreeParent == nil {
+                return parent.contentLanguage
+            }
+            let next = node.flatTreeParent ?? node.parent
+            return next.flatMap(CSS.contentLanguage(of:))
+        }
+        if let parent, node.parent === parent.node {
+            return parent.contentLanguage
+        }
+        var current = node.parent
+        while let candidate = current, candidate.tag.hasPrefix("#") {
+            current = candidate.parent
+        }
+        return current.flatMap(CSS.contentLanguage(of:))
+    }
+
     static func cascade(
         style: ComputedStyle,
         size fontSize: Double,
@@ -930,7 +985,7 @@ final class Box {
             style: style,
             size: fontSize,
             fonts: fonts,
-            language: node.elementAncestors.first.flatMap(contentLanguage)
+            language: contentLanguage
         )
         styleGeneration &+= 1
     }
@@ -1180,7 +1235,7 @@ final class Box {
                 style: style,
                 size: fontSize,
                 fonts: fonts,
-                language: node.elementAncestors.first.flatMap(contentLanguage)
+                language: contentLanguage
             )
         }
         let root = node.tag == "html" ? nil : rootBox
@@ -1316,6 +1371,34 @@ final class Engine {
     var textMeasurements: [TextMeasurementKey: Double] = [:]
     var textFallbackFonts: [TextMeasurementKey: [CTFont]] = [:]
     var asciiFontCoverage: [ObjectIdentifier: Bool] = [:]
+    var lineBreakCache: [LineBreakCacheKey: (breaks: [Int], autoHyphens: [Int])] = [:]
+    private var recentFontCascades:
+        [(style: ComputedStyle, fontSize: Double, cjkLanguage: String?, cascade: FontCascade)] = []
+
+    func fontCascade(
+        for style: ComputedStyle,
+        size fontSize: Double,
+        language: String?,
+        cjkLanguage: String?
+    ) -> FontCascade {
+        for index in recentFontCascades.indices {
+            let entry = recentFontCascades[index]
+            if entry.fontSize == fontSize,
+                entry.cjkLanguage == cjkLanguage,
+                style.sharesInheritedStorage(with: entry.style)
+            {
+                if index != 0 {
+                    recentFontCascades.remove(at: index)
+                    recentFontCascades.insert(entry, at: 0)
+                }
+                return entry.cascade
+            }
+        }
+        let resolved = Box.cascade(style: style, size: fontSize, fonts: fonts, language: language)
+        if recentFontCascades.count >= 16 { recentFontCascades.removeLast() }
+        recentFontCascades.insert((style, fontSize, cjkLanguage, resolved), at: 0)
+        return resolved
+    }
 
     func clearTextMeasurements() {
         textMeasurements.removeAll(keepingCapacity: true)
@@ -1474,7 +1557,10 @@ final class Engine {
             hasPositionedBoxes = false
         }
         defer {
-            if parent == nil { stylePool.clear() }
+            if parent == nil {
+                stylePool.clear()
+                recentFontCascades.removeAll(keepingCapacity: true)
+            }
         }
         let cascaded = cascadedStyle(for: node, parent: parent, siblings: siblings)
         let responsiveFont = hasViewportTypography(cascaded)
@@ -2209,6 +2295,7 @@ final class Engine {
         sticky?.reset()
         hasScrollContainers = false
         prepareGeneration &+= 1
+        recentFontCascades.removeAll(keepingCapacity: true)
         columnMinimums.removeAll(keepingCapacity: true)
         intrinsicWidths.removeAll(keepingCapacity: true)
         minimumWidths.removeAll(keepingCapacity: true)
