@@ -1,4 +1,3 @@
-import Dispatch
 import Foundation
 import JavaScript
 import Networking
@@ -387,7 +386,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
         }
     }
 
-    private let queue = DispatchQueue(label: "browser.dedicated-worker")
+    private let executor = WorkerExecutor()
     private let state = Mutex(State())
     private let realm: Realm
     private let onClose: @Sendable () -> Void
@@ -416,7 +415,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
     deinit {
         let retainedRealm = realm
-        queue.async { retainedRealm.invalidate() }
+        executor.submit { retainedRealm.invalidate() }
     }
 
     /// Schedules a task without moving JavaScript objects across realms.
@@ -490,7 +489,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             state.work.append(work)
             guard !state.draining else { return true }
             state.draining = true
-            queue.async { self.drain() }
+            scheduleDrain()
             return true
         }
     }
@@ -504,12 +503,18 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
             state.draining = true
             return true
         }
-        if shouldSchedule { queue.async { self.drain() } }
+        if shouldSchedule { scheduleDrain() }
     }
 
     package var isExecuting: Bool { state.withLock { $0.executing } }
 
     package var pendingTaskCount: Int { state.withLock { $0.work.count } }
+
+    var hasWorkerThread: Bool { executor.isRunning }
+
+    private func scheduleDrain() {
+        executor.submit { [self] in drain() }
+    }
 
     private enum Next {
         case work(Work)

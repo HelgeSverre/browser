@@ -1,5 +1,4 @@
 import DOM
-import Dispatch
 import Foundation
 import JavaScript
 import Networking
@@ -382,7 +381,7 @@ final class SharedWorkerRuntime: @unchecked Sendable {
         }
     }
 
-    private let queue = DispatchQueue(label: "browser.shared-worker")
+    private let executor = WorkerExecutor()
     private let state = Mutex(State())
     private let realm: Realm
     private let onClose: @Sendable () -> Void
@@ -409,7 +408,7 @@ final class SharedWorkerRuntime: @unchecked Sendable {
 
     deinit {
         let retainedRealm = realm
-        queue.async { retainedRealm.invalidate() }
+        executor.submit { retainedRealm.invalidate() }
     }
 
     func run(_ script: WorkerScript) async -> DedicatedWorkerTaskResult {
@@ -476,7 +475,7 @@ final class SharedWorkerRuntime: @unchecked Sendable {
             state.work.append(work)
             guard !state.draining else { return true }
             state.draining = true
-            queue.async { self.drain() }
+            scheduleDrain()
             return true
         }
     }
@@ -489,7 +488,11 @@ final class SharedWorkerRuntime: @unchecked Sendable {
             state.draining = true
             return true
         }
-        if shouldSchedule { queue.async { self.drain() } }
+        if shouldSchedule { scheduleDrain() }
+    }
+
+    private func scheduleDrain() {
+        executor.submit { [self] in drain() }
     }
 
     private enum Next {
