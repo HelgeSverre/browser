@@ -8,6 +8,10 @@ import Graphics
 package final class PreparedLayout {
     let engine: Engine
     private(set) var root: Box
+    // Initial asset preparation can ask for matching faces again while images
+    // settle. The cascade and text are unchanged until a font refresh or a
+    // rebuilt replaced subtree, so retain the first traversal's demand.
+    private var cachedRequestedFonts: Set<String>?
 
     package init(
         _ document: Node,
@@ -48,6 +52,7 @@ package final class PreparedLayout {
     /// The initial load runs before line breaking. Consult the same cluster
     /// matcher used for shaping on transformed text, including pseudo boxes.
     package func requestedFonts() -> Set<String> {
+        if let cachedRequestedFonts { return cachedRequestedFonts }
         let hasPendingFaces = engine.fonts.hasPendingFaces
         var stack = [root]
         while let box = stack.popLast() {
@@ -88,12 +93,15 @@ package final class PreparedLayout {
             }
             box.fontCascade.requestFonts(in: text)
         }
-        return engine.fonts.demand.sources
+        let paths = engine.fonts.demand.sources
+        cachedRequestedFonts = paths
+        return paths
     }
 
     /// A download can narrow the advertised range or fail to decode. Refresh
     /// affected cascades before looking for the next candidate.
     package func updateFonts(_ sources: [FontSource]) {
+        cachedRequestedFonts = nil
         engine.fonts = FontBook(
             sources: sources,
             viewport: engine.viewport,
@@ -114,6 +122,7 @@ package final class PreparedLayout {
     ) {
         if engine.updateImages(in: root, images: images, provider: provider) == .rebuild {
             root = engine.build(root.node)
+            cachedRequestedFonts = nil
         }
     }
 }

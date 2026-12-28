@@ -11,6 +11,31 @@ import Testing
 
 @Suite("CSS font resolution")
 struct FontsTests {
+    @Test("Prepared font demand refreshes after a font source changes")
+    func preparedFontDemandRefreshesAfterSourceChange() throws {
+        let document = HTMLParser.parse("<p>A</p>")
+        let sheet = StyleSheet(
+            "@font-face { font-family: Pending; src: url(first.woff2) } p { font-family: Pending }",
+            viewportWidth: 320
+        )
+        let face = try #require(sheet.fontFaces.first)
+        let layout = PreparedLayout(
+            document,
+            sheet: sheet,
+            viewport: CGSize(width: 320, height: 80),
+            fontSources: [FontSource(rule: face, pending: "first.woff2")],
+            scale: 1,
+            scrollbarStyle: .overlay,
+            scrollOffsets: ElementScrollOffsets()
+        )
+
+        #expect(layout.requestedFonts() == ["first.woff2"])
+        #expect(layout.requestedFonts() == ["first.woff2"])
+
+        layout.updateFonts([FontSource(rule: face, pending: "second.woff2")])
+        #expect(layout.requestedFonts() == ["second.woff2"])
+    }
+
     @Test("CSS font-family parser retains quoted commas and removes quotes")
     func parsesFamilyList() {
         #expect(
