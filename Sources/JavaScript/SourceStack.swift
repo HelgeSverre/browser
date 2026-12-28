@@ -235,16 +235,76 @@ extension JSContext {
 }
 
 extension JSInterpreter {
+    private static let errorMessageKey = JSPropertyKey.string("message")
+    private static let errorStackKey = JSPropertyKey.string("stack")
+    private static let plainErrorName = JSString("Error")
+    private static let plainErrorPrefix = JSString("Error: ")
+    private static let typeErrorName = JSString("TypeError")
+    private static let typeErrorPrefix = JSString("TypeError: ")
+    private static let rangeErrorName = JSString("RangeError")
+    private static let rangeErrorPrefix = JSString("RangeError: ")
+    private static let referenceErrorName = JSString("ReferenceError")
+    private static let referenceErrorPrefix = JSString("ReferenceError: ")
+    private static let syntaxErrorName = JSString("SyntaxError")
+    private static let syntaxErrorPrefix = JSString("SyntaxError: ")
+    private static let uriErrorName = JSString("URIError")
+    private static let uriErrorPrefix = JSString("URIError: ")
+    private static let evalErrorName = JSString("EvalError")
+    private static let evalErrorPrefix = JSString("EvalError: ")
+    private static let aggregateErrorName = JSString("AggregateError")
+    private static let aggregateErrorPrefix = JSString("AggregateError: ")
+    private static let suppressedErrorName = JSString("SuppressedError")
+    private static let suppressedErrorPrefix = JSString("SuppressedError: ")
+
+    @inline(__always)
+    private static func errorName(for name: String) -> JSString {
+        switch name {
+        case "Error": plainErrorName
+        case "TypeError": typeErrorName
+        case "RangeError": rangeErrorName
+        case "ReferenceError": referenceErrorName
+        case "SyntaxError": syntaxErrorName
+        case "URIError": uriErrorName
+        case "EvalError": evalErrorName
+        case "AggregateError": aggregateErrorName
+        case "SuppressedError": suppressedErrorName
+        default: JSString(name)
+        }
+    }
+
+    @inline(__always)
+    private static func errorTitlePrefix(for name: String) -> JSString? {
+        switch name {
+        case "Error": plainErrorPrefix
+        case "TypeError": typeErrorPrefix
+        case "RangeError": rangeErrorPrefix
+        case "ReferenceError": referenceErrorPrefix
+        case "SyntaxError": syntaxErrorPrefix
+        case "URIError": uriErrorPrefix
+        case "EvalError": evalErrorPrefix
+        case "AggregateError": aggregateErrorPrefix
+        case "SuppressedError": suppressedErrorPrefix
+        default: nil
+        }
+    }
+
     /// Snapshot at construction, before a later throw or a change to the error's
     /// prototype. Reading own data slots avoids running user-defined getters.
     func captureStack(on error: JSObject, name: String, unwinding: Bool = false) {
-        var title = JSString(name)
-        if case .data(.string(let message)) = error.storedProperty(.string("message"))?.slot,
+        let title: JSString
+        if case .data(.string(let message)) = error.storedProperty(Self.errorMessageKey)?.slot,
             message.length > 0
         {
-            title = title.appending(": ", message)
+            title =
+                if let prefix = Self.errorTitlePrefix(for: name) {
+                    prefix + message
+                } else {
+                    JSString(name).appending(": ", message)
+                }
+        } else {
+            title = Self.errorName(for: name)
         }
-        guard let sourceStack else { return error.defineOwn("stack", .hidden(.string(title))) }
+        guard let sourceStack else { return error.defineOwn(Self.errorStackKey, .hidden(.string(title))) }
         let trace = (unwinding ? sourceStack.unwinding : nil) ?? sourceStack.trace
         error.defineStack(JSErrorStack(title: title.text, trace))
     }

@@ -14,58 +14,132 @@ package struct JSPendingRejections<Payload> {
     /// The promises, each with its payload at the same place of the other list. Finding one in a list of
     /// its own needs no type at run time that depends on `Payload`.
     private var candidates = JSRejectedPromises()
-    private var payloads: [Payload] = []
+    private var payloads: ContiguousArray<Payload> = []
     private let limit: Int
     package private(set) var overflowed = false
 
     package init(limit: Int = .max) { self.limit = limit }
 
+    @_specialize(exported:true,where Payload == JSValue)
     package mutating func track(_ event: JSPromiseRejectionEvent, snapshot: (JSValue) -> Payload) {
         switch event {
         case .rejected(let promise, let reason):
-            guard payloads.count < limit else {
+            guard candidates.count < limit else {
                 overflowed = true
                 return
             }
             candidates.append(promise)
             payloads.append(snapshot(reason))
         case .handled(let promise):
-            if let index = candidates.remove(promise) { payloads.remove(at: index) }
+            if let index = candidates.remove(promise) {
+                if index == payloads.count - 1 {
+                    payloads.removeLast()
+                } else {
+                    payloads.remove(at: index)
+                }
+            }
         }
     }
 
+    @_specialize(exported:true,where Payload == JSValue)
     package mutating func drain() -> [Payload] {
         defer {
             candidates.removeAll()
             payloads.removeAll(keepingCapacity: true)
             overflowed = false
         }
-        return payloads
+        return Array(payloads)
     }
 }
 
 /// A promise is rejected once, so it is here at most once.
+///
+/// Tracks real promises by monotonic `(realmID, rejectionID)` integers instead of `weak var` so
+/// rejected promises never form Swift weak side tables or pay slow-path ARC for their lifetime.
 private struct JSRejectedPromises {
-    private struct Entry { weak var promise: JSObject? }
+    private struct Entry {
+        let realmID: UInt64
+        let id: UInt64
+    }
+    private struct FallbackEntry {
+        var index: Int
+        weak var promise: JSObject?
+    }
 
-    private var entries: [Entry] = []
+    private var entries: ContiguousArray<Entry> = []
+    private var fallbacks: [FallbackEntry] = []
 
-    mutating func append(_ promise: JSObject) { entries.append(Entry(promise: promise)) }
+    @inline(__always)
+    var count: Int { entries.count }
+
+    @inline(__always)
+    mutating func append(_ promise: JSObject) {
+        if let slots = promise.promise, let realm = promise.realm {
+            let id = slots.ensureRejectionID(in: realm)
+            entries.append(Entry(realmID: realm.id, id: id))
+            return
+        }
+        appendFallback(promise)
+    }
+
+    @inline(never)
+    private mutating func appendFallback(_ promise: JSObject) {
+        let index = entries.count
+        entries.append(Entry(realmID: 0, id: 0))
+        fallbacks.append(FallbackEntry(index: index, promise: promise))
+    }
 
     /// Removes a promise and returns the place that it had. Most promises are handled right after they
     /// have been rejected, so the search starts with the last one.
+    @inline(__always)
     mutating func remove(_ promise: JSObject) -> Int? {
-        var index = entries.count
-        while index > 0 {
-            index -= 1
-            guard entries[index].promise === promise else { continue }
+        if let slots = promise.promise, let realm = promise.realm {
+            let id = slots.rejectionID
+            guard id != 0 else { return nil }
+            let realmID = realm.id
+            var index = entries.count
+            while index > 0 {
+                index -= 1
+                let entry = entries[index]
+                guard entry.id == id && entry.realmID == realmID else { continue }
+                if index == entries.count - 1 {
+                    entries.removeLast()
+                } else {
+                    entries.remove(at: index)
+                }
+                if !fallbacks.isEmpty { adjustFallbacks(afterRemoving: index) }
+                return index
+            }
+            return nil
+        }
+        return removeFallback(promise)
+    }
+
+    @inline(never)
+    private mutating func removeFallback(_ promise: JSObject) -> Int? {
+        var fallbackIndex = fallbacks.count
+        while fallbackIndex > 0 {
+            fallbackIndex -= 1
+            guard fallbacks[fallbackIndex].promise === promise else { continue }
+            let index = fallbacks[fallbackIndex].index
+            fallbacks.remove(at: fallbackIndex)
             entries.remove(at: index)
+            if !fallbacks.isEmpty { adjustFallbacks(afterRemoving: index) }
             return index
         }
         return nil
     }
 
-    mutating func removeAll() { entries.removeAll(keepingCapacity: true) }
+    private mutating func adjustFallbacks(afterRemoving removed: Int) {
+        for index in fallbacks.indices where fallbacks[index].index > removed {
+            fallbacks[index].index -= 1
+        }
+    }
+
+    mutating func removeAll() {
+        entries.removeAll(keepingCapacity: true)
+        if !fallbacks.isEmpty { fallbacks.removeAll(keepingCapacity: true) }
+    }
 }
 
 /// Heap-shared wrapper so a script/module referrer costs one pointer instead of a String copy inside
@@ -170,6 +244,8 @@ final class JSPromise {
     var state: State = .pending
     var isHandled = false
     private(set) var hasFirst = false
+    /// Non-zero monotonic rejection token assigned when reported as unhandled, avoiding weak side tables.
+    private(set) var rejectionID: UInt64 = 0
     var result: JSValue = .undefined
     private(set) var firstFulfill: JSReactionHandler = .none
     private(set) var firstReject: JSReactionHandler = .none
@@ -206,10 +282,17 @@ final class JSPromise {
     }
 
     @inline(__always)
+    func ensureRejectionID(in realm: JSRealm) -> UInt64 {
+        if rejectionID == 0 { rejectionID = realm.allocateRejectionID() }
+        return rejectionID
+    }
+
+    @inline(__always)
     func resetForPool() {
         assert(!hasFirst && extra == nil)
         state = .pending
         isHandled = false
+        rejectionID = 0
         result = .undefined
     }
 
@@ -576,8 +659,9 @@ extension JSInterpreter {
 
     @inline(__always)
     func makePromise(prototype: JSObject? = nil) -> JSObject {
+        if prototype == nil { return makeNativePromise() }
         let promise = JSObject(
-            prototype: prototype ?? promisePrototype,
+            prototype: prototype!,
             kind: .promise,
             shapes: realm.shapes
         )

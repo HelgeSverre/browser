@@ -643,13 +643,14 @@ extension JSInterpreter {
         _ count: Int,
         _ entry: JSBytecodeEntry
     ) -> JSObject? {
-        guard case .object(let function) = window.pointee, let node = window.pointee.scriptNode else {
-            return nil
+        guard window.isObject else { return nil }
+        return window.knownObject._withUnsafeGuaranteedRef { function in
+            guard let node = function.asFunction?.node else { return nil }
+            let start = window - JSBytecode.functionRegister
+            let isStrict = node.strict || node.formals != nil
+            let values = UnsafeBufferPointer(start: UnsafePointer(start), count: count)
+            return makeArguments(values, callee: isStrict ? nil : function)
         }
-        let start = window - JSBytecode.functionRegister
-        let isStrict = node.strict || node.formals != nil
-        let values = UnsafeBufferPointer(start: UnsafePointer(start), count: count)
-        return makeArguments(values, callee: isStrict ? nil : function)
     }
 
     /// Makes registers plain.
@@ -1164,46 +1165,65 @@ extension JSInterpreter {
         let window = register(2, frame, pc)
         let first = window - JSBytecode.functionRegister
         let isRawSingleSpread = pc[3] == 0
-        let array: JSObject?
+        let count: Int
         if isRawSingleSpread {
-            array = pristineArray(first.pointee, reading: 0)
-            guard let array, array.elements.isComplete else {
+            guard let array = pristineArray(first.pointee, reading: 0), array.elements.isComplete else {
                 let values = try iterate(first.take())
-                guard window.pointee.isCallable else { throw notCallable(frame, pc) }
+                guard window.isObject && window.knownObject._withUnsafeGuaranteedRef({ $0.isCallable }) else {
+                    throw notCallable(frame, pc)
+                }
                 try charge(2)
                 return try call(window, values, frame, pc)
             }
-            guard window.pointee.isCallable else { throw notCallable(frame, pc) }
+            guard window.isObject && window.knownObject._withUnsafeGuaranteedRef({ $0.isCallable }) else {
+                throw notCallable(frame, pc)
+            }
             try charge(2)
+            count = array.elements.count
         } else {
-            guard window.pointee.isCallable else { throw notCallable(frame, pc) }
+            guard window.isObject && window.knownObject._withUnsafeGuaranteedRef({ $0.isCallable }) else {
+                throw notCallable(frame, pc)
+            }
             try charge(2)
-            if case .object(let built) = first.pointee, built.kind == .array, !built.isProxy,
-                built.elements.isComplete
+            if first.isObject,
+                let builtCount = first.knownObject._withUnsafeGuaranteedRef({ built -> Int? in
+                    guard built.kind == .array, !built.isProxy, built.elements.isComplete else { return nil }
+                    return built.elements.count
+                })
             {
-                array = built
+                count = builtCount
             } else {
                 return try call(window, takeSpread(window), frame, pc)
             }
         }
-        let count = array.unsafelyUnwrapped.elements.count
         try executionState.pointee.frameStack.grow(to: first + max(count, 1))
-        // Keep `array` alive while copying into registers, then clear its slot before calling.
-        let held = first.take()
+        // Take ownership of the spread source while copying its elements into registers.
+        var held = first.take()
         if count > 0, case .object(let source) = held {
             let elements = source.elements.buffer
-            if !source.holdsObjects {
-                for index in 0..<count {
-                    let destination = first + index
-                    let element = elements.baseAddress.unsafelyUnwrapped + index
-                    if element.holdsPlainData, destination.isPlain {
-                        destination.words.pointee = element.words.pointee
-                    } else {
-                        destination.store(element.pointee)
+            if let base = elements.baseAddress {
+                if !source.holdsObjects {
+                    for index in 0..<count {
+                        let destination = first + index
+                        let element = base + index
+                        if element.holdsPlainData, destination.isPlain {
+                            destination.words.pointee = element.words.pointee
+                        } else {
+                            destination.store(element.pointee)
+                        }
                     }
+                } else {
+                    for index in 0..<count { (first + index).store(base[index]) }
                 }
-            } else {
-                for index in 0..<count { (first + index).store(elements[index]) }
+            }
+        }
+        // Recycle temporary spread literal arrays directly instead of dropping them to malloc/free.
+        if !isRawSingleSpread, case .object(var source) = held {
+            held = .undefined
+            if isKnownUniquelyReferenced(&source), source.isPoolable, source.realm === realm,
+                realm.allowsObjectPooling
+            {
+                realm.recycle(source)
             }
         }
         return try enter(window, count, frame, pc, steps: 0)
@@ -1336,6 +1356,25 @@ extension JSInterpreter {
         guard let code = try enterableCode(of: object),
             code._withUnsafeGuaranteedRef({ $0.entry.isConstructor })
         else {
+            if let native = object.asFunction?.native, case .builtin(constructs: true, _) = native.callee,
+                let body = native.body
+            {
+                try checkStack()
+                let arguments = window - JSBytecode.functionRegister
+                let buffer = UnsafeBufferPointer(start: UnsafePointer(arguments), count: count)
+                defer {
+                    for index in 0..<count {
+                        let slot = arguments + index
+                        if !slot.isPlain { slot.end() }
+                    }
+                }
+                return complete(
+                    try body(self, .undefined, buffer, newTarget ?? object),
+                    window,
+                    frame,
+                    pc
+                )
+            }
             let values = takeWindow(window - JSBytecode.functionRegister, count)
             return complete(try construct(object, values, newTarget: newTarget), window, frame, pc)
         }

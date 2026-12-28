@@ -7,8 +7,14 @@
 /// Most entries die young. The latest ones form a window, which is searched for dead entries now and
 /// then. Those that survive a search of a full window are searched again when their number has doubled.
 final class JSRegistry<Value: AnyObject> {
-    private static var windowSize: Int { 256 }
-    private static var minimumCompactionThreshold: Int { 4096 }
+    /// Matches `JSRealm.searchInterval` so short-lived working sets stay in the recent window and
+    /// are reclaimed in one linear sweep instead of settling into `compact()`.
+    private static var windowSize: Int { 1024 }
+    /// Keep compactions within per-realm / thread pool caps (4096 for scopes & objects) so dead
+    /// entries recycle instead of overflowing into `deinit` / `malloc` / `madvise`.
+    private static var minimumCompactionThreshold: Int {
+        Value.self == JSScope.self ? 2048 : 4096
+    }
 
     private var entries = UnsafeMutableBufferPointer<Value>(start: nil, count: 0)
     private(set) var count = 0
@@ -74,6 +80,13 @@ final class JSRegistry<Value: AnyObject> {
         return dropped
     }
 
+    /// Settles an already-swept recent window without re-scanning `settledCount..<count`.
+    func settleRecent() {
+        guard hole == nil, isWindowFull else { return }
+        settledCount = count
+        if count >= compactionThreshold { compact() }
+    }
+
     /// Drops all entries that nothing else keeps alive.
     func compact() {
         guard hole == nil else { return }
@@ -101,6 +114,7 @@ final class JSRegistry<Value: AnyObject> {
         let end = count
         var first = end
         var index = end
+        var cachedHeap: JSThreadHeap?
         while index > start {
             index -= 1
             // Dropping an entry can add others, and so replace the storage.
@@ -108,7 +122,7 @@ final class JSRegistry<Value: AnyObject> {
             if isKnownUniquelyReferenced(&entry.pointee) {
                 hole = index..<first
                 let dead = UnsafeRawPointer(entry).load(as: Unmanaged<Value>.self)
-                Self.releaseDead(dead)
+                Self.releaseDead(dead, heap: &cachedHeap)
                 // Whoever has taken all entries has left nothing to search.
                 guard hole != nil else { return 0 }
             } else {
@@ -131,10 +145,10 @@ final class JSRegistry<Value: AnyObject> {
     /// Releases or recycles a dead entry before `search(from:)` checks whether `hole` was cleared by
     /// re-entrant host code.
     @inline(__always)
-    private static func releaseDead(_ dead: Unmanaged<Value>) {
+    private static func releaseDead(_ dead: Unmanaged<Value>, heap: inout JSThreadHeap?) {
         if Value.self == JSScope.self {
             let scope = Unmanaged<JSScope>.fromOpaque(dead.toOpaque())
-            if scope._withUnsafeGuaranteedRef({ $0.resources.isEmpty }) {
+            if scope._withUnsafeGuaranteedRef({ !$0.hasResources }) {
                 JSThreadHeap.keepScopeUnmanaged(scope)
                 return
             }
@@ -143,7 +157,14 @@ final class JSRegistry<Value: AnyObject> {
             if let realm = object._withUnsafeGuaranteedRef({ $0.isPoolable ? $0.realm : nil }),
                 realm.allowsObjectPooling
             {
-                realm.recycleUnmanaged(object)
+                let resolved =
+                    heap
+                    ?? {
+                        let fetched = JSThreadHeap.unretained.takeUnretainedValue()
+                        heap = fetched
+                        return fetched
+                    }()
+                realm.recycleUnmanaged(object, in: resolved)
                 return
             }
         }

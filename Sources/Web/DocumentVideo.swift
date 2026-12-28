@@ -15,12 +15,18 @@ private final class VideoSurface: Sendable {
     }
 
     private let state = Mutex(State())
-    private let copyFrame: @Sendable () -> CGImage?
+    private let copyFrame: @Sendable () -> VideoPlaybackFrame?
     private let playbackState: @Sendable () -> Bool
+    private let didPresent: @Sendable (Double) -> Void
 
-    init(_ player: any VideoPlayback) {
+    init(
+        _ player: any VideoPlayback,
+        didPresent: @escaping @Sendable (Double, UInt64?) -> Void
+    ) {
         copyFrame = player.frameSource
         playbackState = player.playbackStateSource
+        let droppedFrameCount = player.droppedFrameSource
+        self.didPresent = { presentationTime in didPresent(presentationTime, droppedFrameCount()) }
     }
 
     /// A seek establishes a new paused picture. Before that first seek or
@@ -29,10 +35,15 @@ private final class VideoSurface: Sendable {
 
     func sample() -> (CGImage?, Bool) {
         let playing = playbackState()
-        return state.withLock {
-            if playing || $0.acceptsPausedFrame, let frame = copyFrame() { $0.image = frame }
-            return ($0.image, playing)
+        let sample = state.withLock { state -> (image: CGImage?, presentationTime: Double?) in
+            guard playing || state.acceptsPausedFrame, let frame = copyFrame() else {
+                return (state.image, nil)
+            }
+            state.image = frame.image
+            return (state.image, frame.presentationTime)
         }
+        if let presentationTime = sample.presentationTime { didPresent(presentationTime) }
+        return (sample.image, playing)
     }
 
     static let placeholder: CGImage? = {
@@ -70,6 +81,7 @@ final class DocumentVideo {
         var generation = 0
         var promises: [JSHostPromise] = []
         var surface: VideoSurface?
+        var framePoll: ContinuousClock.Instant?
         var timeUpdate: ContinuousClock.Instant?
         var connected = false
         var hasAudio = false
@@ -82,6 +94,7 @@ final class DocumentVideo {
         init(_ node: Node) { element = VideoElement(node) }
 
         func stop() {
+            framePoll = nil
             timeUpdate = nil
             started = false
             surface = nil
@@ -96,6 +109,7 @@ final class DocumentVideo {
         case select
         case dispatch(String)
         case output(VideoOutputEvent)
+        case presented(mediaTime: Double, droppedVideoFrames: UInt64?)
     }
 
     private typealias Message = (id: ObjectIdentifier, generation: Int, task: Task)
@@ -139,6 +153,7 @@ final class DocumentVideo {
     var nextDeadline: ContinuousClock.Instant? {
         var deadline = inbox.nextDeadline
         for track in tracks.values {
+            if let time = track.framePoll { deadline = min(deadline ?? time, time) }
             if let time = track.timeUpdate { deadline = min(deadline ?? time, time) }
         }
         return deadline
@@ -287,6 +302,10 @@ final class DocumentVideo {
         element.networkState = 0
         element.duration = .nan
         element.naturalSize = .zero
+        element.totalVideoFrames = 0
+        element.presentedVideoFrames = 0
+        element.droppedVideoFrames = 0
+        element.corruptedVideoFrames = 0
         bridge.audio.updatePlaying()
         if previous != 0 {
             if previous == 2 { post(.dispatch("abort"), for: track, in: bridge) }
@@ -399,6 +418,12 @@ final class DocumentVideo {
             let notify: @Sendable (VideoOutputEvent) -> Void = { [inbox] event in
                 inbox.post((id, load, .output(event)), at: now())
             }
+            let didPresent: @Sendable (Double, UInt64?) -> Void = { [inbox] mediaTime, droppedVideoFrames in
+                inbox.post(
+                    (id, load, .presented(mediaTime: mediaTime, droppedVideoFrames: droppedVideoFrames)),
+                    at: now()
+                )
+            }
             do {
                 let player: any VideoPlayback
                 if let blob {
@@ -422,7 +447,7 @@ final class DocumentVideo {
                 }
                 element.player = player
                 try player.setOutputDevice(track.outputRoutingID)
-                track.surface = VideoSurface(player)
+                track.surface = VideoSurface(player, didPresent: didPresent)
                 player.muted = bridge.audio.muted || element.muted
                 player.volume = element.volume
                 player.playbackRate = element.playbackRate
@@ -452,6 +477,7 @@ final class DocumentVideo {
 
     private func setPlaying(_ value: Bool, _ track: Track, in bridge: ScriptBridge) {
         track.started = value
+        track.framePoll = value ? bridge.timers.now() : nil
         track.timeUpdate = value ? bridge.timers.now() + .milliseconds(250) : nil
         bridge.audio.updatePlaying()
         bridge.needsPaint = true
@@ -470,13 +496,25 @@ final class DocumentVideo {
                 try track.element.node.dispatchEvent(DOMEvent(type: name))
             case .output(let event):
                 try handle(event, for: track, in: bridge, session: session)
+            case .presented(let mediaTime, let droppedVideoFrames):
+                guard track.element.readyState >= 2 else { return }
+                track.element.recordPresentedFrame(droppedVideoFrames: droppedVideoFrames)
+                bridge.needsPaint = true
+                bridge.videoFrames.notifyFrame(
+                    for: track.element.node,
+                    mediaTime: mediaTime,
+                    width: Int(track.element.naturalSize.width.rounded(.towardZero)),
+                    height: Int(track.element.naturalSize.height.rounded(.towardZero)),
+                    presentedFrames: track.element.presentedVideoFrames,
+                    in: bridge
+                )
             }
             return
         }
         for track in tracks.values {
             guard let due = track.timeUpdate, due <= now else { continue }
-            // Frame presentation is driven by the display link. Only HTML's
-            // lower-frequency timeupdate event and controls need a script turn.
+            // HTML's lower-frequency timeupdate event and controls need a
+            // separate script turn from native frame presentation.
             track.timeUpdate = now + .milliseconds(250)
             if track.element.node["controls"] != nil { bridge.needsPaint = true }
             try bridge.textTracks.updateActiveCues(
@@ -484,18 +522,17 @@ final class DocumentVideo {
                 currentTime: track.element.currentTime,
                 in: bridge
             )
-            if !track.element.paused && track.element.readyState >= 2 {
-                track.element.totalVideoFrames &+= 1
-                bridge.videoFrames.notifyFrame(
-                    for: track.element.node,
-                    mediaTime: track.element.currentTime,
-                    width: Int(track.element.naturalSize.width.rounded(.towardZero)),
-                    height: Int(track.element.naturalSize.height.rounded(.towardZero)),
-                    presentedFrames: track.element.totalVideoFrames,
-                    in: bridge
-                )
-            }
             try track.element.node.dispatchEvent(DOMEvent(type: "timeupdate"))
+            return
+        }
+        for track in tracks.values {
+            guard let due = track.framePoll, due <= now else { continue }
+            // The document executor samples at compositor cadence even when
+            // no visible paint pulls this retained surface. The native output
+            // supplies the actual media timestamp and returns nil unless a
+            // newer decoded picture is available.
+            track.framePoll = track.started ? now + .nanoseconds(16_666_667) : nil
+            _ = track.surface?.sample()
             return
         }
     }
@@ -563,6 +600,11 @@ final class DocumentVideo {
             guard element.seeking else { return }
             element.seeking = false
             element.pendingSeek = nil
+            // Painting pulls the paused picture on demand. Only force a
+            // headless sample when script is waiting for that presentation.
+            if track.started || bridge.videoFrames.hasPending(for: element.node) {
+                track.framePoll = bridge.timers.now()
+            }
             bridge.needsPaint = true
             try bridge.textTracks.updateActiveCues(
                 for: element.node,
