@@ -165,7 +165,7 @@ final class RenderedText {
                 if characters.overlaps(range.location...(NSMaxRange(range) - 1)) {
                     selected = (selected?.start ?? previous.offset, offset)
                 } else if let interval = selected {
-                    rects.append(rect(from: interval.start, to: interval.end, clipped: clipped))
+                    rects.append(self.rect(from: interval.start, to: interval.end, clipped: clipped))
                     selected = nil
                 }
             }
