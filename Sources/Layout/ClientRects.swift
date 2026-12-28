@@ -121,6 +121,33 @@ private struct InlineRects {
     var rects: [CGRect] = []
 }
 
+extension ClientBox {
+    /// Refreshes only the transformed border rect of a cached, isolated fixed
+    /// leaf. The caller has already proved the same restrictions used by the
+    /// direct inline-transform geometry path.
+    mutating func refreshViewportFixedLeafRect(
+        from box: Box,
+        scale: Double,
+        transforms: Bool
+    ) -> Bool {
+        guard box.isViewportFixed, box.node.isElement, !box.isGenerated,
+            !box.displayKind.isContents, box.children.isEmpty, box.styleChildren.isEmpty,
+            !box.isInlineContainer, box.transformEffect == nil, !box.preserves3D, !box.hidesBackface,
+            layoutRects.count == 1
+        else { return false }
+
+        // A viewport-fixed leaf begins in viewport space with no ancestor
+        // transform. Its border frame remains stable across transform writes.
+        let bounds = PaintSpace(scale: scale).translated(by: box).map(box.frame)
+        let transform = transforms ? box.resolvedTransform(in: bounds, parentPerspective: nil) : .identity
+        rects = []
+        untransformedRects = nil
+        self.transform = .identity
+        append([bounds], transform: transform)
+        return true
+    }
+}
+
 extension Box {
     func positionedFrame(at point: CGPoint, parentSize: @autoclosure () -> CGSize) -> CGRect {
         var local = frame.offsetBy(dx: point.x, dy: point.y)
