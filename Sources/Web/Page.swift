@@ -3129,7 +3129,6 @@ public final class Page {
         }
         async let imageFiles = resources.fetchImages(remainingSources, policy: policy)
         guard let fonts = documentFonts else { throw CancellationError() }
-        fonts.policy = policy
         let target = viewport ?? LayoutViewport(size: .zero)
         let selectors = document.selectorRevision
         let sheets = authorSheets.revision
@@ -3151,12 +3150,24 @@ public final class Page {
                 videoControlsProvider: videoControlsProvider
             )
         }
+        let initialFontPaths = tree?.requestedFonts() ?? []
+        fonts.retainEarlyDemand(for: initialFontPaths)
+        fonts.policy = policy
+        var asynchronousInitialFonts = Set<String>()
+        var fontDisplayDeadline: ContinuousClock.Instant?
         // Defer initial font prefetch when unresolved `<object data>` elements exist so
         // fonts referenced only by `<object>` fallback content are not fetched before image
         // resolution determines whether the fallback is replaced.
         let deferFontsForObjects = nodes.contains { $0.tag == "object" && $0["data"] != nil }
         if let tree, !deferFontsForObjects {
-            try await loadRequestedFonts(in: tree, fonts: fonts, sheet: sheet)
+            try await prepareFonts(
+                in: tree,
+                fonts: fonts,
+                sheet: sheet,
+                paths: initialFontPaths,
+                asynchronous: &asynchronousInitialFonts,
+                displayDeadline: &fontDisplayDeadline
+            )
         }
         var (files, failedImages, blocked) = try await imageFiles
         if !preloadedImageTasks.isEmpty {
@@ -3209,25 +3220,114 @@ public final class Page {
                 tree.updateImages(images, provider: imageProvider)
             }
             if deferFontsForObjects || !images.isEmpty || !responsiveImages.isEmpty {
-                try await loadRequestedFonts(in: tree, fonts: fonts, sheet: sheet)
+                try await prepareFonts(
+                    in: tree,
+                    fonts: fonts,
+                    sheet: sheet,
+                    paths: tree.requestedFonts(),
+                    asynchronous: &asynchronousInitialFonts,
+                    displayDeadline: &fontDisplayDeadline
+                )
+            }
+            // A local or cached external response can finish while the other
+            // initial assets settle. Install only replies already available;
+            // this preserves a complete first snapshot without waiting for a
+            // delayed external font.
+            if let deadline = fontDisplayDeadline, !asynchronousInitialFonts.isEmpty {
+                try await waitForInitialFontReply(fonts, until: deadline)
+                guard documentFonts === fonts else { throw CancellationError() }
+                while let loaded = fonts.finishAvailable() {
+                    if !loaded { record(.resourceLoadFailure) }
+                    tree.updateFonts(fontSources(for: sheet))
+                    clientGeometry?.invalidate(reason: "fonts")
+                    try await prepareFonts(
+                        in: tree,
+                        fonts: fonts,
+                        sheet: sheet,
+                        paths: tree.requestedFonts(),
+                        asynchronous: &asynchronousInitialFonts,
+                        displayDeadline: &fontDisplayDeadline
+                    )
+                }
             }
             preparedLayout = (tree, target, selectors, sheets)
         }
     }
 
+    /// Fonts first needed during final asset preparation can continue after
+    /// load when they come from an external sheet and no earlier layout or
+    /// matching preload has demanded them. Every other demand stays on the
+    /// synchronous path, including mixed sheets and fallback sources.
+    private func prepareFonts(
+        in tree: PreparedLayout,
+        fonts: DocumentFonts,
+        sheet: StyleSheet,
+        paths: Set<String>,
+        asynchronous: inout Set<String>,
+        displayDeadline: inout ContinuousClock.Instant?
+    ) async throws {
+        let candidates = paths.subtracting(asynchronous)
+        let deferred = Set(
+            candidates.filter {
+                fonts.referrers[$0] != nil && !fonts.hasOutstandingRequest(for: $0)
+            }
+        )
+        if !deferred.isEmpty, displayDeadline == nil {
+            displayDeadline = ContinuousClock.now.advanced(by: .milliseconds(17))
+        }
+        fonts.request(deferred)
+        asynchronous.formUnion(deferred)
+        try await loadRequestedFonts(
+            in: tree,
+            fonts: fonts,
+            sheet: sheet,
+            paths: candidates.subtracting(deferred),
+            excluding: asynchronous
+        )
+    }
+
+    /// Wait only until the first asynchronous font reply or one display frame,
+    /// whichever comes first. A reply already in the inbox wins the race.
+    private func waitForInitialFontReply(_ fonts: DocumentFonts, until deadline: ContinuousClock.Instant)
+        async throws
+    {
+        guard fonts.nextDeadline == nil, ContinuousClock.now < deadline else { return }
+        let (signals, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        fonts.observe(wake)
+        defer {
+            fonts.observe(nil)
+            wake.finish()
+        }
+        guard fonts.nextDeadline == nil, ContinuousClock.now < deadline else { return }
+        let alarm = Task {
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard !Task.isCancelled else { return }
+            wake.yield()
+        }
+        defer { alarm.cancel() }
+        var iterator = signals.makeAsyncIterator()
+        _ = await withTaskCancellationHandler(
+            operation: { await iterator.next() },
+            onCancel: { wake.finish() }
+        )
+        try Task.checkCancellation()
+    }
+
     private func loadRequestedFonts(
         in tree: PreparedLayout,
         fonts: DocumentFonts,
-        sheet: StyleSheet
+        sheet: StyleSheet,
+        paths initial: Set<String>? = nil,
+        excluding: Set<String> = []
     ) async throws {
-        var paths = tree.requestedFonts()
+        var paths = initial ?? tree.requestedFonts()
         while !paths.isEmpty {
             let loaded = try await fonts.load(paths)
             guard documentFonts === fonts else { throw CancellationError() }
             if !loaded { record(.resourceLoadFailure) }
             tree.updateFonts(fontSources(for: sheet))
             clientGeometry?.invalidate(reason: "fonts")
-            paths = tree.requestedFonts()
+            paths = tree.requestedFonts().subtracting(excluding)
         }
     }
 

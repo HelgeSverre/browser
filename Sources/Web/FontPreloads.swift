@@ -142,11 +142,20 @@ final class FontPreloads {
         return result
     }
 
+    /// A matching preload has already discovered this font, even though CSS
+    /// has not consumed its bytes yet.
+    func hasAvailableTransfer(for paths: Set<String>) -> Bool {
+        paths.contains { path in
+            guard let url = URL(string: path) else { return false }
+            return available[url] != nil
+        }
+    }
+
     var nextDeadline: ContinuousClock.Instant? { inbox.nextDeadline }
     var isLoading: Bool { links.values.contains { $0.delivery != nil } }
 
-    func observe(_ wake: AsyncStream<Void>.Continuation) {
-        inbox.observe { wake.yield() }
+    func observe(_ wake: AsyncStream<Void>.Continuation?) {
+        inbox.observe { wake?.yield() }
     }
 
     func take() -> (node: Node, success: Bool)? {

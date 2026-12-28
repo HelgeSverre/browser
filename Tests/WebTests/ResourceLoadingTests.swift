@@ -12,6 +12,12 @@ import Testing
 
 @Suite("Subresource loading", .serialized)
 struct ResourceLoadingTests {
+    private static func menloFontBytes() throws -> Data {
+        let font = CTFontCreateWithName("Menlo" as CFString, 16, nil)
+        let url = try #require(CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL)
+        return try Data(contentsOf: url)
+    }
+
     @Test(
         "rebaseStyleSheet resolves bare string and url() entries inside image-set() without touching type()"
     )
@@ -2083,6 +2089,115 @@ struct ResourceLoadingTests {
         try await ResourceWindowProtocol.waitForRequests(0)
     }
 
+    @Test("A newly discovered external stylesheet font does not delay window load")
+    func externalStylesheetFontDoesNotDelayLoad() async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
+        let session = BrowserSession(configuration: configuration)
+        let fontBytes = try Self.menloFontBytes()
+        let loaded = Mutex(false)
+        let (release, resume) = AsyncStream<Void>.makeStream()
+        let task = Task {
+            let page = Page(
+                html: """
+                    <link rel=stylesheet href=/sheet.css>
+                    <script>window.onload = () => document.title = 'loaded';</script><p>A</p>
+                    """,
+                url: URL(string: "https://example.test/doc")!
+            )
+            defer { page.close() }
+            try await page.prepare(session: session, viewport: .init(size: CGSize(width: 320, height: 120)))
+            loaded.withLock { $0 = true }
+            let titleAtLoad = page.title
+            for await _ in release { break }
+            var relaidOut = false
+            try await drainImports(on: page, session: session) { relaidOut = relaidOut || $0.needsLayout }
+            return (titleAtLoad, page.fonts["Face"], relaidOut)
+        }
+        defer {
+            resume.finish()
+            task.cancel()
+        }
+
+        try await ResourceWindowProtocol.waitForRequests(1)
+        try #require(ResourceWindowProtocol.pending.withLock { $0.first { $0.path == "/sheet.css" } })
+            .finish(source: "@font-face { font-family: Face; src: url(/held.ttf) } p { font-family: Face }")
+        try await ResourceWindowProtocol.waitForRequests(1)
+        #expect(ResourceWindowProtocol.pending.withLock { $0.first?.path } == "/held.ttf")
+        try await waitUntil { loaded.withLock { $0 } }
+        #expect(loaded.withLock { $0 })
+
+        try #require(ResourceWindowProtocol.pending.withLock { $0.first { $0.path == "/held.ttf" } })
+            .finish(data: fontBytes)
+        resume.yield()
+        let (titleAtLoad, installed, relaidOut) = try await task.value
+        #expect(titleAtLoad == "loaded")
+        #expect(installed?.isEmpty == false)
+        #expect(relaidOut)
+        try await ResourceWindowProtocol.waitForRequests(0)
+    }
+
+    @Test("An inline font first requested during asset preparation still delays window load")
+    func inlineFontDelaysLoad() async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
+        let session = BrowserSession(configuration: configuration)
+        let loaded = Mutex(false)
+        let task = Task {
+            let page = Page(
+                html: """
+                    <style>@font-face { font-family: Face; src: url(/held.ttf) } p { font-family: Face }</style>
+                    <p>A</p>
+                    """,
+                url: URL(string: "https://example.test/doc")!
+            )
+            defer { page.close() }
+            try await page.prepare(session: session, viewport: .init(size: CGSize(width: 320, height: 120)))
+            loaded.withLock { $0 = true }
+        }
+        defer { task.cancel() }
+
+        try await ResourceWindowProtocol.waitForRequests(1)
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(!loaded.withLock { $0 })
+        try #require(ResourceWindowProtocol.pending.withLock { $0.first { $0.path == "/held.ttf" } }).finish()
+        try await task.value
+        #expect(loaded.withLock { $0 })
+        try await ResourceWindowProtocol.waitForRequests(0)
+    }
+
+    @Test("A prior synchronous layout keeps an external stylesheet font load-blocking")
+    func synchronousLayoutKeepsExternalFontLoadBlocking() async throws {
+        ResourceWindowProtocol.reset()
+        let configuration = URLSessionConfiguration.mocked(by: ResourceWindowProtocol.self)
+        let session = BrowserSession(configuration: configuration)
+        let loaded = Mutex(false)
+        let task = Task {
+            let page = Page(
+                html: """
+                    <link rel=stylesheet href=/sheet.css>
+                    <script>document.addEventListener('DOMContentLoaded', () => document.querySelector('p').offsetWidth);</script><p>A</p>
+                    """,
+                url: URL(string: "https://example.test/doc")!
+            )
+            defer { page.close() }
+            try await page.prepare(session: session, viewport: .init(size: CGSize(width: 320, height: 120)))
+            loaded.withLock { $0 = true }
+        }
+        defer { task.cancel() }
+
+        try await ResourceWindowProtocol.waitForRequests(1)
+        try #require(ResourceWindowProtocol.pending.withLock { $0.first { $0.path == "/sheet.css" } })
+            .finish(source: "@font-face { font-family: Face; src: url(/held.ttf) } p { font-family: Face }")
+        try await ResourceWindowProtocol.waitForRequests(1)
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(!loaded.withLock { $0 })
+        try #require(ResourceWindowProtocol.pending.withLock { $0.first { $0.path == "/held.ttf" } }).finish()
+        try await task.value
+        #expect(loaded.withLock { $0 })
+        try await ResourceWindowProtocol.waitForRequests(0)
+    }
+
     @Test("Only matching faces used by visible text and generated content are fetched")
     func unusedFontFacesAreNotFetched() async throws {
         ResourceSelectionProtocol.reset()
@@ -2888,9 +3003,10 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
     struct Request: Sendable {
         let id: ObjectIdentifier
         let path: String
-        let complete: @Sendable (String?) -> Void
+        let complete: @Sendable (String?, Data?) -> Void
 
-        func finish(source: String? = nil) { complete(source) }
+        func finish(source: String? = nil) { complete(source, nil) }
+        func finish(data: Data) { complete(nil, data) }
     }
     static let pending = Mutex<[Request]>([])
 
@@ -2933,8 +3049,8 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         let request = Request(id: ObjectIdentifier(self), path: request.url?.path ?? "") {
-            [weak self] source in
-            self?.finish(source: source)
+            [weak self] source, data in
+            self?.finish(source: source, data: data)
         }
         Self.pending.withLock { $0.append(request) }
     }
@@ -2944,7 +3060,7 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
         Self.pending.withLock { $0.removeAll { $0.id == id } }
     }
 
-    func finish(source: String?) {
+    func finish(source: String?, data: Data? = nil) {
         stopLoading()
         switch request.url?.pathExtension {
         case "js":
@@ -2958,13 +3074,17 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
                 source: source ?? "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'></svg>"
             )
         case "ttf":
-            respond("font/ttf", source: source ?? "")
+            respond("font/ttf", data: data ?? Data((source ?? "").utf8))
         default:
             respond("text/css", source: source ?? "body {}")
         }
     }
 
     private func respond(_ mime: String, source: String) {
+        respond(mime, data: Data(source.utf8))
+    }
+
+    private func respond(_ mime: String, data: Data) {
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: 200,
@@ -2972,7 +3092,7 @@ private final class ResourceWindowProtocol: URLProtocol, @unchecked Sendable {
             headerFields: ["Content-Type": mime]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(source.utf8))
+        client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }
 }
