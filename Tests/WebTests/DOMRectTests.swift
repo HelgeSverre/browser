@@ -275,18 +275,20 @@ struct DOMRectTests {
         #expect(trace.count == 2)
     }
 
-    @Test func classListPaintOnlyChangesReuseGeometryAndLayoutChangesRebuild() async throws {
+    @Test(arguments: [true, false])
+    func classListPaintOnlyChangesReuseGeometryAndLayoutChangesRebuild(quirks: Bool) async throws {
         let session = BrowserSession()
         let trace = ForcedLayoutTrace()
         let page = Page(
             html: """
+                \(quirks ? "" : "<!doctype html>")
                 <style>
                   body { margin: 0; }
                   #card { width: 120px; height: 40px; }
                   #card.tone { color: rgb(10, 20, 30); background-color: rgb(240, 240, 240); }
                   #card.wide { width: 180px; }
                   #card.linked + #sibling { width: 90px; }
-                  #outer.MARKED #card { width: 210px; }
+                  #outer.\(quirks ? "MARKED" : "marked") #card { width: 210px; }
                   #outer:has(#card.flagged) #sibling { width: 70px; }
                   #sibling { width: 30px; height: 20px; }
                 </style>
@@ -331,7 +333,7 @@ struct DOMRectTests {
         )
         #expect(trace.count == 3)
 
-        // In this quirks-mode document, class selectors are ASCII
+        // In quirks mode, class selectors are ASCII
         // case-insensitive. A class on an ancestor can alter the target's
         // matched selector, so it must clear the regular cache.
         #expect(
