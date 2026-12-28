@@ -114,6 +114,13 @@ extension JSInterpreter {
         _ right: UnsafePointer<JSValue>,
         into result: UnsafeMutablePointer<JSValue>
     ) throws {
+        if (left.words.pointee.tag & 0xFE) == JSValueWords.smallBigIntTag,
+            (right.words.pointee.tag & 0xFE) == JSValueWords.smallBigIntTag,
+            let value = JSBigInt.applyBorrowed(operation, left, right)
+        {
+            result.store(.bigInt(value))
+            return
+        }
         result.store(try applyBinary(operation, left.pointee, right.pointee))
     }
 

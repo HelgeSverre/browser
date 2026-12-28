@@ -1,3 +1,7 @@
+#if canImport(ObjectiveC)
+    import ObjectiveC
+#endif
+
 /// An ECMAScript integer.
 ///
 /// Those that fit into 112 signed bits are stored in the value itself (15 bytes, stride 16, keeping
@@ -133,7 +137,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
             buffer.deallocate()
             throw tooLarge
         }
-        return Self(JSBigIntStorage(overflow: buffer, count: used, isNegative: isNegative))
+        return Self(JSBigIntOverflowStorage(overflow: buffer, count: used, isNegative: isNegative))
     }
 
     private init(_ storage: JSBigIntStorage) { value = .large(storage) }
@@ -281,7 +285,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         switch value {
         case .small(let low, _, _): return low
         case .large(let storage):
-            let first = storage.isInline ? storage.inline.0 : storage.overflow.unsafelyUnwrapped[0]
+            let first = storage.isInline ? storage.inline.0 : storage.overflowWords[0]
             return storage.isNegative ? 0 &- first : first
         }
     }
@@ -480,7 +484,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         buffer[2] = r2
         buffer[3] = r3
         buffer[4] = 1
-        return Self(JSBigIntStorage(overflow: buffer, count: 5, isNegative: isNegative))
+        return Self(JSBigIntOverflowStorage(overflow: buffer, count: 5, isNegative: isNegative))
     }
 
     /// Single-limb multiplication of an inline 4-word-or-smaller `.large` magnitude by `word >= 2`.
@@ -513,7 +517,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
         buffer[2] = r2
         buffer[3] = r3
         buffer[4] = c3
-        return Self(JSBigIntStorage(overflow: buffer, count: 5, isNegative: isNegative))
+        return Self(JSBigIntOverflowStorage(overflow: buffer, count: 5, isNegative: isNegative))
     }
 
     private func sum(_ other: Self, negated: Bool) throws -> Self {
@@ -768,6 +772,11 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
                 if b != -1 { return Self(small: Int128(wantsRemainder ? a % b : a / b)) }
             }
         }
+        if case .large(let aStorage) = value, aStorage.isInline, wantsRemainder,
+            let b = Self.smallWord(divisor), b.word <= 0xFFFF_FFFF
+        {
+            return Self.remainderInline32(aStorage.inline, isNegative: aStorage.isNegative, by: b.word)
+        }
         return try withMagnitude { a in
             try divisor.withMagnitude { b in
                 if a.compare(b) < 0 { return wantsRemainder ? self : .zero }
@@ -795,6 +804,179 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
                         return a.isNegative != b.isNegative
                     }
                 }
+            }
+        }
+    }
+
+    /// Remainder of an inline 4-word magnitude divided by a non-zero 32-bit divisor.
+    @inline(__always)
+    private static func remainderInline32(
+        _ w: (UInt64, UInt64, UInt64, UInt64),
+        isNegative: Bool,
+        by d: UInt64
+    ) -> Self {
+        var rem: UInt64 = 0
+        if w.3 != 0 {
+            let u = rem << 32 | w.3 >> 32
+            rem = ((u % d) << 32 | (w.3 & 0xFFFF_FFFF)) % d
+        }
+        if w.2 != 0 || rem != 0 {
+            let u = rem << 32 | w.2 >> 32
+            rem = ((u % d) << 32 | (w.2 & 0xFFFF_FFFF)) % d
+        }
+        if w.1 != 0 || rem != 0 {
+            let u = rem << 32 | w.1 >> 32
+            rem = ((u % d) << 32 | (w.1 & 0xFFFF_FFFF)) % d
+        }
+        let u = rem << 32 | w.0 >> 32
+        rem = ((u % d) << 32 | (w.0 & 0xFFFF_FFFF)) % d
+        return Self(small: isNegative ? -Int128(rem) : Int128(rem))
+    }
+
+    /// Reads an inline small signed 64-bit word from unpacked `JSValueWords`, if it fits in `Int64`.
+    @inline(__always)
+    private static func smallWord(low: UInt64, mid: UInt32, high: Int16) -> (word: UInt64, isNegative: Bool)?
+    {
+        let sign = Int64(bitPattern: low) >> 63
+        guard mid == UInt32(truncatingIfNeeded: sign), high == Int16(truncatingIfNeeded: sign) else {
+            return nil
+        }
+        let signed = Int64(bitPattern: low)
+        return (signed.magnitude, signed < 0)
+    }
+
+    /// Fast zero-ARC binary BigInt path for inline (`<= 4`-limb) operands where budget charging cannot
+    /// trigger. Returns `nil` to fall back to the general path.
+    @inline(__always)
+    static func applyBorrowed(
+        _ operation: JSBinaryOperator,
+        _ left: UnsafePointer<JSValue>,
+        _ right: UnsafePointer<JSValue>
+    ) -> Self? {
+        let lw = left.words.pointee
+        let rw = right.words.pointee
+        let leftSmall = lw.tag == JSValueWords.smallBigIntTag
+        let rightSmall = rw.tag == JSValueWords.smallBigIntTag
+        if leftSmall && rightSmall {
+            let lLow = lw.payload.bitPattern
+            let lMid = lw.upper
+            let lHigh = Int16(bitPattern: lw.high)
+            let rLow = rw.payload.bitPattern
+            let rMid = rw.upper
+            let rHigh = Int16(bitPattern: rw.high)
+            switch operation {
+            case .add:
+                let a = Int128(lHigh) << 96 | Int128(lMid) << 64 | Int128(lLow)
+                let b = Int128(rHigh) << 96 | Int128(rMid) << 64 | Int128(rLow)
+                return fromInt128(a &+ b)
+            case .subtract:
+                let a = Int128(lHigh) << 96 | Int128(lMid) << 64 | Int128(lLow)
+                let b = Int128(rHigh) << 96 | Int128(rMid) << 64 | Int128(rLow)
+                return fromInt128(a &- b)
+            case .multiply:
+                guard smallWord(low: lLow, mid: lMid, high: lHigh) != nil,
+                    smallWord(low: rLow, mid: rMid, high: rHigh) != nil
+                else { return nil }
+                let product = Int64(bitPattern: lLow).multipliedFullWidth(by: Int64(bitPattern: rLow))
+                return fromInt128(Int128(product.high) << 64 | Int128(product.low))
+            case .bitwiseAnd:
+                return Self(low: lLow & rLow, mid: lMid & rMid, high: lHigh & rHigh)
+            case .bitwiseOr:
+                return Self(low: lLow | rLow, mid: lMid | rMid, high: lHigh | rHigh)
+            case .bitwiseXor:
+                return Self(low: lLow ^ rLow, mid: lMid ^ rMid, high: lHigh ^ rHigh)
+            case .remainder:
+                guard smallWord(low: lLow, mid: lMid, high: lHigh) != nil,
+                    smallWord(low: rLow, mid: rMid, high: rHigh) != nil
+                else { return nil }
+                let b = Int64(bitPattern: rLow)
+                guard b != 0 else { return nil }
+                if b == -1 { return .zero }
+                return Self(small: Int128(Int64(bitPattern: lLow) % b))
+            default:
+                return nil
+            }
+        }
+        if !leftSmall && !rightSmall {
+            let lRaw = UnsafeRawPointer(bitPattern: UInt(lw.payload.bitPattern)).unsafelyUnwrapped
+            let rRaw = UnsafeRawPointer(bitPattern: UInt(rw.payload.bitPattern)).unsafelyUnwrapped
+            return Unmanaged<JSBigIntStorage>.fromOpaque(lRaw)._withUnsafeGuaranteedRef { a in
+                Unmanaged<JSBigIntStorage>.fromOpaque(rRaw)._withUnsafeGuaranteedRef { b in
+                    guard a.isInline, b.isInline else { return nil }
+                    switch operation {
+                    case .add:
+                        guard a.isNegative == b.isNegative else { return nil }
+                        return addInlineSameSign(a.inline, b.inline, isNegative: a.isNegative)
+                    case .subtract:
+                        guard a.isNegative != b.isNegative else { return nil }
+                        return addInlineSameSign(a.inline, b.inline, isNegative: a.isNegative)
+                    case .bitwiseAnd, .bitwiseOr, .bitwiseXor:
+                        guard !a.isNegative, !b.isNegative else { return nil }
+                        let op: BitwiseOperation =
+                            operation == .bitwiseAnd ? .and : operation == .bitwiseOr ? .or : .xor
+                        let r0 = op.apply(a.inline.0, b.inline.0)
+                        let r1 = op.apply(a.inline.1, b.inline.1)
+                        let r2 = op.apply(a.inline.2, b.inline.2)
+                        let r3 = op.apply(a.inline.3, b.inline.3)
+                        let used = r3 != 0 ? 4 : r2 != 0 ? 3 : r1 != 0 ? 2 : r0 != 0 ? 1 : 0
+                        if used <= 2, r1 >> 47 == 0 {
+                            return Self(small: Int128(UInt128(r1) << 64 | UInt128(r0)))
+                        }
+                        return Self(
+                            JSBigIntStorage(inline: (r0, r1, r2, r3), count: used, isNegative: false)
+                        )
+                    default:
+                        return nil
+                    }
+                }
+            }
+        }
+        if !leftSmall && rightSmall {
+            guard
+                let b = smallWord(
+                    low: rw.payload.bitPattern,
+                    mid: rw.upper,
+                    high: Int16(bitPattern: rw.high)
+                )
+            else { return nil }
+            let lRaw = UnsafeRawPointer(bitPattern: UInt(lw.payload.bitPattern)).unsafelyUnwrapped
+            return Unmanaged<JSBigIntStorage>.fromOpaque(lRaw)._withUnsafeGuaranteedRef { a in
+                guard a.isInline else { return nil }
+                switch operation {
+                case .add:
+                    guard b.word != 0, a.isNegative == b.isNegative else { return nil }
+                    return addInlineSameSign(a.inline, (b.word, 0, 0, 0), isNegative: a.isNegative)
+                case .subtract:
+                    guard b.word != 0, a.isNegative != b.isNegative else { return nil }
+                    return addInlineSameSign(a.inline, (b.word, 0, 0, 0), isNegative: a.isNegative)
+                case .multiply:
+                    if b.word == 0 { return .zero }
+                    if b.word == 1 { return b.isNegative ? nil : Self(a) }
+                    return multiplyInline(a.inline, by: b.word, isNegative: a.isNegative != b.isNegative)
+                case .remainder:
+                    guard b.word != 0, b.word <= 0xFFFF_FFFF else { return nil }
+                    return remainderInline32(a.inline, isNegative: a.isNegative, by: b.word)
+                default:
+                    return nil
+                }
+            }
+        }
+        guard
+            let a = smallWord(low: lw.payload.bitPattern, mid: lw.upper, high: Int16(bitPattern: lw.high))
+        else { return nil }
+        let rRaw = UnsafeRawPointer(bitPattern: UInt(rw.payload.bitPattern)).unsafelyUnwrapped
+        return Unmanaged<JSBigIntStorage>.fromOpaque(rRaw)._withUnsafeGuaranteedRef { b in
+            guard b.isInline else { return nil }
+            switch operation {
+            case .add:
+                guard a.word != 0, b.isNegative == a.isNegative else { return nil }
+                return addInlineSameSign(b.inline, (a.word, 0, 0, 0), isNegative: a.isNegative)
+            case .multiply:
+                if a.word == 0 { return .zero }
+                if a.word == 1 { return a.isNegative ? nil : Self(b) }
+                return multiplyInline(b.inline, by: a.word, isNegative: b.isNegative != a.isNegative)
+            default:
+                return nil
             }
         }
     }
@@ -960,49 +1142,109 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
 
 /// The words of an integer that does not fit into its value.
 ///
-/// Integers with up to 4 magnitude words (256 bits) store them inline with `overflow == nil`;
-/// larger integers keep their magnitude in a heap-allocated `overflow` buffer of `count` words.
-private final class JSBigIntStorage: @unchecked Sendable {
-    /// Packed `count << 1 | (isNegative ? 1 : 0)`.
-    let countAndSign: Int
-    /// Words 0..3 when `count <= 4` (unused words are always 0); `(0, 0, 0, 0)` when `count > 4`.
-    let inline: (UInt64, UInt64, UInt64, UInt64)
-    /// Non-nil iff `count > 4`.
-    let overflow: UnsafeMutablePointer<UInt64>?
+/// Integers with up to 4 magnitude words (256 bits) store them inline with no `deinit` and no
+/// overflow pointer; larger integers use `JSBigIntOverflowStorage` so inline allocations avoid
+/// destructor overhead. On Darwin, inheriting from `NSObject` routes allocation through `libobjc`
+/// (`calloc`) instead of Swift's typed-malloc metadata lookup path.
+#if canImport(ObjectiveC)
+    private class JSBigIntStorage: NSObject, @unchecked Sendable {
+        /// Packed `count << 1 | (isNegative ? 1 : 0)`.
+        let countAndSign: Int
+        /// Words 0..3 when `count <= 4` (unused words are always 0); `(0, 0, 0, 0)` when `count > 4`.
+        let inline: (UInt64, UInt64, UInt64, UInt64)
 
-    @inline(__always)
-    init(inline: (UInt64, UInt64, UInt64, UInt64), count: Int, isNegative: Bool) {
-        assert(count > 0 && count <= 4)
-        self.countAndSign = count << 1 | (isNegative ? 1 : 0)
-        self.inline = inline
-        self.overflow = nil
+        @inline(__always)
+        init(inline: (UInt64, UInt64, UInt64, UInt64), count: Int, isNegative: Bool) {
+            assert(count > 0 && count <= 4)
+            self.countAndSign = count << 1 | (isNegative ? 1 : 0)
+            self.inline = inline
+            super.init()
+        }
+
+        @inline(__always)
+        fileprivate init(overflowCount count: Int, isNegative: Bool) {
+            assert(count > 4)
+            self.countAndSign = count << 1 | (isNegative ? 1 : 0)
+            self.inline = (0, 0, 0, 0)
+            super.init()
+        }
+
+        @inline(__always)
+        var count: Int { countAndSign >> 1 }
+
+        @inline(__always)
+        var isNegative: Bool { countAndSign & 1 != 0 }
+
+        @inline(__always)
+        var isInline: Bool { countAndSign <= 9 }
+
+        /// Only valid when `!isInline` and while `self` is kept alive.
+        @inline(__always)
+        var overflowWords: UnsafeMutablePointer<UInt64> {
+            unsafeDowncast(self, to: JSBigIntOverflowStorage.self).overflow
+        }
+
+        /// Only valid when `!isInline` and while `self` is kept alive.
+        @inline(__always)
+        var overflowMagnitude: JSMagnitude {
+            JSMagnitude(words: overflowWords, count: count, isNegative: isNegative)
+        }
     }
+#else
+    private class JSBigIntStorage: @unchecked Sendable {
+        /// Packed `count << 1 | (isNegative ? 1 : 0)`.
+        let countAndSign: Int
+        /// Words 0..3 when `count <= 4` (unused words are always 0); `(0, 0, 0, 0)` when `count > 4`.
+        let inline: (UInt64, UInt64, UInt64, UInt64)
+
+        @inline(__always)
+        init(inline: (UInt64, UInt64, UInt64, UInt64), count: Int, isNegative: Bool) {
+            assert(count > 0 && count <= 4)
+            self.countAndSign = count << 1 | (isNegative ? 1 : 0)
+            self.inline = inline
+        }
+
+        @inline(__always)
+        fileprivate init(overflowCount count: Int, isNegative: Bool) {
+            assert(count > 4)
+            self.countAndSign = count << 1 | (isNegative ? 1 : 0)
+            self.inline = (0, 0, 0, 0)
+        }
+
+        @inline(__always)
+        var count: Int { countAndSign >> 1 }
+
+        @inline(__always)
+        var isNegative: Bool { countAndSign & 1 != 0 }
+
+        @inline(__always)
+        var isInline: Bool { countAndSign <= 9 }
+
+        /// Only valid when `!isInline` and while `self` is kept alive.
+        @inline(__always)
+        var overflowWords: UnsafeMutablePointer<UInt64> {
+            unsafeDowncast(self, to: JSBigIntOverflowStorage.self).overflow
+        }
+
+        /// Only valid when `!isInline` and while `self` is kept alive.
+        @inline(__always)
+        var overflowMagnitude: JSMagnitude {
+            JSMagnitude(words: overflowWords, count: count, isNegative: isNegative)
+        }
+    }
+#endif
+
+private final class JSBigIntOverflowStorage: JSBigIntStorage, @unchecked Sendable {
+    let overflow: UnsafeMutablePointer<UInt64>
 
     @inline(__always)
     init(overflow: UnsafeMutablePointer<UInt64>, count: Int, isNegative: Bool) {
-        assert(count > 4)
-        self.countAndSign = count << 1 | (isNegative ? 1 : 0)
-        self.inline = (0, 0, 0, 0)
         self.overflow = overflow
+        super.init(overflowCount: count, isNegative: isNegative)
     }
 
     deinit {
-        overflow?.deallocate()
-    }
-
-    @inline(__always)
-    var count: Int { countAndSign >> 1 }
-
-    @inline(__always)
-    var isNegative: Bool { countAndSign & 1 != 0 }
-
-    @inline(__always)
-    var isInline: Bool { countAndSign <= 9 }
-
-    /// Only valid when `!isInline` and while `self` is kept alive.
-    @inline(__always)
-    var overflowMagnitude: JSMagnitude {
-        JSMagnitude(words: overflow.unsafelyUnwrapped, count: count, isNegative: isNegative)
+        overflow.deallocate()
     }
 }
 
@@ -1258,6 +1500,40 @@ private struct JSMagnitude {
 
     /// Writes digits in front of `start`.
     func write(radix: UInt64, into bytes: UnsafeMutablePointer<UInt8>, endingAt start: inout Int) {
+        if radix == 10, count <= 4 {
+            var r0 = words[0]
+            var r1 = count > 1 ? words[1] : 0
+            var r2 = count > 2 ? words[2] : 0
+            var r3 = count > 3 ? words[3] : 0
+            var used = count
+            let divisor = JSWordDivisor.largestDecimal
+            while used > 0 {
+                var chunk: UInt64
+                if used == 1, r0 < 10_000_000_000_000_000_000 {
+                    chunk = r0
+                    used = 0
+                } else {
+                    var remainder: UInt64 = 0
+                    if used > 3 { (r3, remainder) = divisor.divide(high: remainder, low: r3) }
+                    if used > 2 { (r2, remainder) = divisor.divide(high: remainder, low: r2) }
+                    if used > 1 { (r1, remainder) = divisor.divide(high: remainder, low: r1) }
+                    (r0, remainder) = divisor.divide(high: remainder, low: r0)
+                    chunk = remainder
+                    if used == 4, r3 == 0 { used = 3 }
+                    if used == 3, r2 == 0 { used = 2 }
+                    if used == 2, r1 == 0 { used = 1 }
+                    if used == 1, r0 == 0 { used = 0 }
+                }
+                let end = start - 19
+                while used > 0 ? start > end : chunk > 0 {
+                    let next = chunk / 10
+                    start -= 1
+                    bytes[start] = Self.digit(chunk &- next &* 10)
+                    chunk = next
+                }
+            }
+            return
+        }
         // The largest power of the radix in a word gives several digits for each division.
         var width = 19
         var divisor = JSWordDivisor.largestDecimal
