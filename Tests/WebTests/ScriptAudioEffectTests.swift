@@ -224,6 +224,26 @@ extension ScriptWebAudioTests {
         #expect(title == "true|true|true")
     }
 
+    @Test func constantOscillatorKeepsPhaseAcrossRenderQuanta() async throws {
+        let title = try await render(
+            """
+            const start = 64;
+            const frequency = 440;
+            const [output] = await offline(1, 384, context => {
+              const oscillator = context.createOscillator();
+              oscillator.frequency.value = frequency;
+              oscillator.start(start / rate);
+              return oscillator;
+            });
+            const expected = frame => frame < start ? 0
+              : Math.sin(2 * Math.PI * (frame - start) * frequency / rate);
+            document.title = [0, 63, 64, 127, 128, 255, 256, 383].every(frame =>
+              Math.abs(output[frame] - expected(frame)) < 1e-6);
+            """
+        )
+        #expect(title == "true")
+    }
+
     @Test func analyserReportsTheLatestSignal() async throws {
         let title = try await render(
             """
