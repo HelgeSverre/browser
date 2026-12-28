@@ -12,7 +12,7 @@ class JSFunction: JSObject {
     private(set) final var closureRef: Unmanaged<JSScope>?
     /// The code of `nodeRef`, once a call has found that nothing but the code decides how to run it.
     final var code: Unmanaged<JSBytecode>?
-    final let isNative: Bool
+    private(set) final var isNative: Bool
     /// Only a native function has another value.
     final var forwarding = Forwarding.none
     /// The value of a lazy `length` property of a native function.
@@ -54,13 +54,15 @@ class JSFunction: JSObject {
         super.init(prototype: prototype, kind: .function, shape: shape, flags: .callable)
     }
 
-    /// Runtime-probed byte offsets of hot `JSFunction` stored fields for JIT code generation.
-    static func jitFunctionFieldOffsets() -> (code: Int, closureRef: Int) {
+    /// Runtime-probed byte offsets of hot `JSFunction` and `JSNativeFunction` stored fields for JIT code generation.
+    static func jitFunctionFieldOffsets() -> (code: Int, closureRef: Int, isNative: Int, nativeDirect: Int) {
         let probe = JSNativeFunction(.released, length: 0, prototype: nil)
         let base = UnsafeRawPointer(Unmanaged.passUnretained(probe).toOpaque())
         let code = withUnsafeMutablePointer(to: &probe.code) { UnsafeRawPointer($0) - base }
         let closureRef = withUnsafeMutablePointer(to: &probe.closureRef) { UnsafeRawPointer($0) - base }
-        return (code: code, closureRef: closureRef)
+        let isNative = withUnsafeMutablePointer(to: &probe.isNative) { UnsafeRawPointer($0) - base }
+        let nativeDirect = withUnsafeMutablePointer(to: &probe.direct) { UnsafeRawPointer($0) - base }
+        return (code: code, closureRef: closureRef, isNative: isNative, nativeDirect: nativeDirect)
     }
 
     final var node: JSFunctionNode? { nodeRef?.takeUnretainedValue() }

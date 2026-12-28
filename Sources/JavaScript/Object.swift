@@ -309,20 +309,44 @@ public class JSObject: CustomStringConvertible {
 
     /// Runtime-probed byte offsets of hot `JSObject` stored fields for JIT code generation.
     static func jitFieldOffsets() -> (
+        kind: Int,
+        kindArray: UInt8,
+        kindFunction: UInt8,
         shapeID: Int,
         slots: Int,
         elements: Int,
         flags: Int,
         prototypeRef: Int
     ) {
-        let probe = JSObject(prototype: nil)
+        let shape = JSShapeTable.detachedRoot(.ordinary)
+        let probe = JSObject(prototype: nil, kind: .ordinary, shape: shape)
+        let arrayProbe = JSObject(prototype: nil, kind: .array, shape: shape)
+        let fnProbe = JSNativeFunction(.released, length: 0, prototype: nil)
         let base = UnsafeRawPointer(Unmanaged.passUnretained(probe).toOpaque())
+        let arrayBase = UnsafeRawPointer(Unmanaged.passUnretained(arrayProbe).toOpaque())
+        let fnBase = UnsafeRawPointer(Unmanaged.passUnretained(fnProbe).toOpaque())
+        let instanceSize = class_getInstanceSize(JSObject.self)
+        var kindOffsets: [Int] = []
+        for offset in 16..<instanceSize {
+            if base.load(fromByteOffset: offset, as: UInt8.self)
+                != arrayBase.load(fromByteOffset: offset, as: UInt8.self)
+            {
+                kindOffsets.append(offset)
+            }
+        }
+        precondition(kindOffsets.count == 1, "expected unique JSObject.kind offset, found \(kindOffsets)")
+        let kind = kindOffsets[0]
+        let kindArray = arrayBase.load(fromByteOffset: kind, as: UInt8.self)
+        let kindFunction = fnBase.load(fromByteOffset: kind, as: UInt8.self)
         let shapeID = withUnsafeMutablePointer(to: &probe.shapeID) { UnsafeRawPointer($0) - base }
         let slots = withUnsafeMutablePointer(to: &probe.slots) { UnsafeRawPointer($0) - base }
         let elements = withUnsafeMutablePointer(to: &probe.elements) { UnsafeRawPointer($0) - base }
         let flags = withUnsafeMutablePointer(to: &probe.flags) { UnsafeRawPointer($0) - base }
         let prototypeRef = withUnsafeMutablePointer(to: &probe.prototypeRef) { UnsafeRawPointer($0) - base }
         return (
+            kind: kind,
+            kindArray: kindArray,
+            kindFunction: kindFunction,
             shapeID: shapeID,
             slots: slots,
             elements: elements,

@@ -189,6 +189,21 @@ struct JSBindings: ~Copyable {
 
     init() {}
 
+    /// Verified byte offsets of `JSBindings` stored fields for JIT fixed-layout variable access.
+    static var jitLayoutOffsets: (values: Int, isFixed: Int) {
+        var sample = JSBindings()
+        return withUnsafeMutablePointer(to: &sample) { basePtr in
+            let base = UnsafeRawPointer(basePtr)
+            let valuesOffset = withUnsafeMutablePointer(to: &basePtr.pointee.values) {
+                UnsafeRawPointer($0) - base
+            }
+            let isFixedOffset = withUnsafeMutablePointer(to: &basePtr.pointee.isFixed) {
+                UnsafeRawPointer($0) - base
+            }
+            return (values: valuesOffset, isFixed: isFixedOffset)
+        }
+    }
+
     deinit {
         if let values { Self.destroy(values, sizeClass, count: Int(slotCount)) }
     }

@@ -738,7 +738,7 @@ final class JSBytecode {
     /// Whether a call only has to fill the registers.
     let isCalledPlainly: Bool
     /// The same if the receiver is an object.
-    let isCalledPlainlyOnObjects: Bool
+    var isCalledPlainlyOnObjects: Bool
     /// The same for a getter that runs to completion without suspending.
     let isPlainGetter: Bool
     /// The same for `new`.

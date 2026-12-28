@@ -33,6 +33,13 @@
             let continueLabel: ARM64Assembler.Label?
         }
 
+        private struct ChargeLoopStub {
+            let label: ARM64Assembler.Label
+            let wordIndex: Int
+            let steps: Int
+            let targetLabel: ARM64Assembler.Label
+        }
+
         private enum BinaryFPKind {
             case add, subtract, multiply, divide
         }
@@ -92,6 +99,12 @@
             let offsets: UnsafeMutablePointer<UInt32>
             let jitOffsets = JSJITOffsets.shared
             let performOneOffset = MemoryLayout<JSJITRuntime>.offset(of: \.performOne)!
+            let copyValueSlowOffset = MemoryLayout<JSJITRuntime>.offset(of: \.copyValueSlow)!
+            let chargeLoopOffset = MemoryLayout<JSJITRuntime>.offset(of: \.chargeLoop)!
+            let callDirectOffset = MemoryLayout<JSJITRuntime>.offset(of: \.callDirect)!
+            let compileIfHotOffset = MemoryLayout<JSJITRuntime>.offset(of: \.compileIfHot)!
+            let clearValueOffset = MemoryLayout<JSJITRuntime>.offset(of: \.clearValue)!
+            let clearFrameRegistersOffset = MemoryLayout<JSJITRuntime>.offset(of: \.clearFrameRegisters)!
 
             /// Hardware AArch64 `b.cond`/`cbz`/`cbnz` displacement is ±1 MiB (±262,144 instructions).
             /// Functions above 4,000 bytecode words use long branches (`b.cond !cond, skip; b target`)
@@ -103,6 +116,7 @@
             let epilogueFalse: ARM64Assembler.Label
             let epilogueTrue: ARM64Assembler.Label
             var slowStubs: [SlowStub] = []
+            var chargeLoopStubs: [ChargeLoopStub] = []
             var lastStubFlushWord = 0
 
             // Pinned register aliases.
@@ -149,7 +163,9 @@
                     offsets[insn.start] = UInt32(asm.byteOffset)
                     emitInstruction(insn, index: index)
 
-                    if useLongBranches && !slowStubs.isEmpty && (asm.wordCount - lastStubFlushWord) > 30_000 {
+                    if useLongBranches && (!slowStubs.isEmpty || !chargeLoopStubs.isEmpty)
+                        && (asm.wordCount - lastStubFlushWord) > 30_000
+                    {
                         let skip = asm.makeLabel()
                         asm.b(skip)
                         flushSlowStubs()
@@ -231,6 +247,23 @@
                 return label
             }
 
+            private mutating func addChargeLoopStub(
+                wordIndex: Int,
+                steps: Int,
+                targetLabel: ARM64Assembler.Label
+            ) -> ARM64Assembler.Label {
+                let label = asm.makeLabel()
+                chargeLoopStubs.append(
+                    ChargeLoopStub(
+                        label: label,
+                        wordIndex: wordIndex,
+                        steps: steps,
+                        targetLabel: targetLabel
+                    )
+                )
+                return label
+            }
+
             private mutating func flushSlowStubs() {
                 for stub in slowStubs {
                     asm.bind(stub.label)
@@ -242,6 +275,35 @@
                     )
                 }
                 slowStubs.removeAll(keepingCapacity: true)
+                for stub in chargeLoopStubs {
+                    asm.bind(stub.label)
+                    emitChargeLoopCall(
+                        wordIndex: stub.wordIndex,
+                        steps: stub.steps,
+                        targetLabel: stub.targetLabel
+                    )
+                }
+                chargeLoopStubs.removeAll(keepingCapacity: true)
+            }
+
+            private mutating func emitChargeLoopCall(
+                wordIndex: Int,
+                steps: Int,
+                targetLabel: ARM64Assembler.Label
+            ) {
+                asm.mov(.x0, Self.rState)
+                asm.mov(.x1, Self.rFrame)
+                emitAddress(into: .x2, base: Self.rWords, offset: wordIndex * MemoryLayout<Int32>.stride)
+                asm.movImmediate(.x3, Int64(steps))
+                asm.mov(.x4, Self.rOutFrame)
+                asm.mov(.x5, Self.rOutPC)
+                asm.ldr(.x9, base: Self.rRuntime, offset: chargeLoopOffset)
+                asm.blr(.x9)
+
+                emitCBNZ(.x0, width: .w32, to: targetLabel)
+                asm.ldr(.x9, base: Self.rOutFrame, offset: 0)
+                emitCBZ(.x9, width: .x64, to: epilogueFalse)
+                asm.b(epilogueTrue)
             }
 
             private mutating func emitPerformOneCall(
@@ -504,6 +566,22 @@
                 guardTagIsPlain(scratch, tmp: tmp, slow: slow)
             }
 
+            /// Ensures `[rRegs + offset]` holds a plain value, clearing any object/string in-place
+            /// via `JSJITRuntime.clearValue` so numeric/literal ops never exit to `performOne` when
+            /// overwriting a recycled call-window or temporary register.
+            /// Clobbers caller-saved registers if the slow clear runs.
+            private mutating func ensurePlainDst(offset: Int) {
+                let done = asm.makeLabel()
+                load8(.x9, base: Self.rRegs, offset: offset + tagOffset)
+                asm.add(.x10, .x9, imm12: UInt32(JSValueWords.otherTags), width: .w32)
+                asm.tst(.x10, bitmask: 0x80, width: .w32)
+                asm.b(.eq, done)
+                emitAddress(into: .x0, base: Self.rRegs, offset: offset)
+                asm.ldr(.x9, base: Self.rRuntime, offset: clearValueOffset)
+                asm.blr(.x9)
+                asm.bind(done)
+            }
+
             /// Writes `dVal` as a number to `[base + offset]` (which must already hold a plain value).
             private mutating func storeNumber(
                 _ dVal: ARM64FPReg,
@@ -579,17 +657,39 @@
                 store8(tagReg, base: dstBase, offset: dstOffset + tagOffset)
             }
 
-            /// Copies a plain value into a plain destination, or performs a no-op when both source and
-            /// destination already hold the exact same object reference; otherwise branches to `slow`.
-            /// Preserves `x4` (safe when `srcBase == .x4`).
+            /// Calls `JSJITRuntime.copyValueSlow(dst, src)` in-place without leaving JIT.
+            private mutating func emitCopyValueSlowCall(
+                dstBase: ARM64Reg,
+                dstOffset: Int,
+                srcBase: ARM64Reg,
+                srcOffset: Int
+            ) {
+                if dstBase == .x1 && srcBase == .x0 {
+                    asm.mov(.x2, .x0)
+                    emitAddress(into: .x0, base: .x1, offset: dstOffset)
+                    emitAddress(into: .x1, base: .x2, offset: srcOffset)
+                } else if srcBase == .x0 {
+                    emitAddress(into: .x1, base: srcBase, offset: srcOffset)
+                    emitAddress(into: .x0, base: dstBase, offset: dstOffset)
+                } else {
+                    emitAddress(into: .x0, base: dstBase, offset: dstOffset)
+                    emitAddress(into: .x1, base: srcBase, offset: srcOffset)
+                }
+                asm.ldr(.x9, base: Self.rRuntime, offset: copyValueSlowOffset)
+                asm.blr(.x9)
+            }
+
+            /// Copies a plain value into a plain destination, performs a no-op when both source and
+            /// destination already hold the exact same object reference, or calls `copyValueSlow`
+            /// in-place without leaving JIT. Preserves byte 15 of `dst` (safe for `JSScope.Binding`).
             private mutating func emitCopyValue(
                 srcBase: ARM64Reg,
                 srcOffset: Int,
                 dstBase: ARM64Reg,
-                dstOffset: Int,
-                slow: ARM64Assembler.Label
+                dstOffset: Int
             ) {
                 let dstNotPlain = asm.makeLabel()
+                let slowCopy = asm.makeLabel()
                 let done = asm.makeLabel()
 
                 load8(.x9, base: dstBase, offset: dstOffset + tagOffset)
@@ -599,7 +699,9 @@
                 asm.b(.ne, dstNotPlain)
 
                 // Destination is plain: fast path requires source to also be plain.
-                guardTagIsPlain(.x10, tmp: .x11, slow: slow)
+                asm.add(.x11, .x10, imm12: UInt32(JSValueWords.otherTags), width: .w32)
+                asm.tst(.x11, bitmask: 0x80, width: .w32)
+                asm.b(.ne, slowCopy)
                 copy15Bytes(
                     srcBase: srcBase,
                     srcOffset: srcOffset,
@@ -609,16 +711,24 @@
                 )
                 asm.b(done)
 
-                // Destination is non-plain: fast no-op only if both are the exact same JSObject.
+                // Destination is non-plain: fast no-op if both are the exact same JSObject.
                 asm.bind(dstNotPlain)
                 asm.cmp(.x9, imm12: UInt32(JSValueWords.objectTag), width: .w32)
-                emitBranch(.ne, to: slow)
+                asm.b(.ne, slowCopy)
                 asm.cmp(.x10, imm12: UInt32(JSValueWords.objectTag), width: .w32)
-                emitBranch(.ne, to: slow)
+                asm.b(.ne, slowCopy)
                 load64(.x11, base: dstBase, offset: dstOffset)
                 load64(.x12, base: srcBase, offset: srcOffset)
                 asm.cmp(.x11, .x12)
-                emitBranch(.ne, to: slow)
+                asm.b(.eq, done)
+
+                asm.bind(slowCopy)
+                emitCopyValueSlowCall(
+                    dstBase: dstBase,
+                    dstOffset: dstOffset,
+                    srcBase: srcBase,
+                    srcOffset: srcOffset
+                )
 
                 asm.bind(done)
             }
@@ -635,26 +745,22 @@
                 // MARK: Moves & Literals
                 case .loadUndefined:
                     let dst = Int(insn.operands[0].word)
-                    let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
-                    guardIsPlain(base: Self.rRegs, offset: dst, slow: slow)
+                    ensurePlainDst(offset: dst)
                     storeUndefined(base: Self.rRegs, offset: dst)
 
                 case .loadNull:
                     let dst = Int(insn.operands[0].word)
-                    let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
-                    guardIsPlain(base: Self.rRegs, offset: dst, slow: slow)
+                    ensurePlainDst(offset: dst)
                     storeNull(base: Self.rRegs, offset: dst)
 
                 case .loadTrue:
                     let dst = Int(insn.operands[0].word)
-                    let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
-                    guardIsPlain(base: Self.rRegs, offset: dst, slow: slow)
+                    ensurePlainDst(offset: dst)
                     storeBooleanConstant(true, base: Self.rRegs, offset: dst)
 
                 case .loadFalse:
                     let dst = Int(insn.operands[0].word)
-                    let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
-                    guardIsPlain(base: Self.rRegs, offset: dst, slow: slow)
+                    ensurePlainDst(offset: dst)
                     storeBooleanConstant(false, base: Self.rRegs, offset: dst)
 
                 case .loadConstant:
@@ -664,13 +770,11 @@
                     let dst = Int(insn.operands[0].word)
                     let src = Int(insn.operands[1].word)
                     if dst != src {
-                        let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
                         emitCopyValue(
                             srcBase: Self.rRegs,
                             srcOffset: src,
                             dstBase: Self.rRegs,
-                            dstOffset: dst,
-                            slow: slow
+                            dstOffset: dst
                         )
                     }
 
@@ -818,15 +922,41 @@
                 case .jumpIfStrictlyNotEqualNumber:
                     emitCompareJump(cond: .ne, insn: insn, rhsIsConst: true, nextWord: nextWord)
 
-                // MARK: Loops
+                // MARK: Switches & Loops
+                case .switchInteger:
+                    emitSwitchInteger(insn)
                 case .loop:
                     emitLoop(insn)
 
-                // MARK: Property ICs
+                // MARK: Variables
+                case .getVariable:
+                    emitGetVariable(insn, nextWord: nextWord)
+                case .setVariable:
+                    emitSetVariable(insn, nextWord: nextWord)
+                case .getCallVariable:
+                    emitGetCallVariable(insn, nextWord: nextWord)
+
+                // MARK: Property & Array ICs
                 case .getNamed:
                     emitGetNamed(insn, nextWord: nextWord)
+                case .getLength:
+                    emitGetLength(insn, nextWord: nextWord)
                 case .setNamed:
                     emitSetNamed(insn, nextWord: nextWord)
+                case .getElement:
+                    emitGetElement(insn, nextWord: nextWord)
+                case .setElement:
+                    emitSetElement(insn, nextWord: nextWord)
+
+                // MARK: Calls & Return
+                case .call:
+                    emitCall(insn, isMethod: false, nextWord: nextWord)
+                case .callMethod:
+                    emitCall(insn, isMethod: true, nextWord: nextWord)
+                case .callNamed:
+                    emitCallNamed(insn, nextWord: nextWord)
+                case .return:
+                    emitReturn(insn)
 
                 // MARK: Fallback for all other opcodes
                 default:
@@ -849,8 +979,12 @@
                 if constOffset >= 0 && constOffset % stride == 0 && constIndex < code.constantCount {
                     let constantWords = (code.constants + constIndex).words.pointee
                     if constantWords.isPlain {
-                        let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
-                        guardIsPlain(base: Self.rRegs, offset: dst, slow: slow)
+                        let slowCopy = asm.makeLabel()
+                        let done = asm.makeLabel()
+                        load8(.x9, base: Self.rRegs, offset: dst + tagOffset)
+                        asm.add(.x10, .x9, imm12: UInt32(JSValueWords.otherTags), width: .w32)
+                        asm.tst(.x10, bitmask: 0x80, width: .w32)
+                        asm.b(.ne, slowCopy)
                         if constantWords.tag < JSValueWords.otherTags {
                             load64(.x11, base: Self.rConsts, offset: constOffset)
                             store64(.x11, base: Self.rRegs, offset: dst)
@@ -868,17 +1002,23 @@
                                 dstOffset: dst
                             )
                         }
+                        asm.b(done)
+                        asm.bind(slowCopy)
+                        emitCopyValueSlowCall(
+                            dstBase: Self.rRegs,
+                            dstOffset: dst,
+                            srcBase: Self.rConsts,
+                            srcOffset: constOffset
+                        )
+                        asm.bind(done)
                         return
                     }
                 }
-                // Non-plain constant (e.g. string or BigInt): fall back directly to performOne.
-                let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
                 emitCopyValue(
                     srcBase: Self.rConsts,
                     srcOffset: constOffset,
                     dstBase: Self.rRegs,
-                    dstOffset: dst,
-                    slow: slow
+                    dstOffset: dst
                 )
             }
 
@@ -899,7 +1039,7 @@
                 }
                 let dstKnownNumber = (dst == lhs) || (!rhsIsConst && dst == rhs)
                 if !dstKnownNumber {
-                    guardIsPlain(base: Self.rRegs, offset: dst, slow: slow)
+                    ensurePlainDst(offset: dst)
                 }
 
                 loadFP(.d0, base: Self.rRegs, offset: lhs)
@@ -933,7 +1073,7 @@
                 }
                 let dstKnownNumber = (dst == lhs) || (!rhsIsConst && dst == rhs)
                 if !dstKnownNumber {
-                    guardIsPlain(base: Self.rRegs, offset: dst, slow: slow)
+                    ensurePlainDst(offset: dst)
                 }
 
                 loadFP(.d0, base: Self.rRegs, offset: lhs)
@@ -945,16 +1085,31 @@
                 emitBranch(.ne, to: slow)
 
                 if rhsIsConst {
-                    loadFP(.d1, base: Self.rConsts, offset: rhs)
+                    let stride = jitOffsets.valueWords.stride
+                    let constIndex = rhs / stride
+                    if rhs >= 0 && rhs % stride == 0 && constIndex < code.constantCount,
+                        let divisor = Int32(exactly: (code.constants + constIndex).words.pointee.payload),
+                        divisor > 0
+                    {
+                        asm.movImmediate(.x1, UInt64(UInt32(bitPattern: divisor)))
+                    } else {
+                        loadFP(.d1, base: Self.rConsts, offset: rhs)
+                        asm.fcvtzs(.x1, .d1, width: .w32)
+                        asm.cmp(.x1, imm12: 0, width: .w32)
+                        emitBranch(.le, to: slow)
+                        asm.scvtf(.d2, .x1, width: .w32)
+                        asm.fcmp(.d1, .d2)
+                        emitBranch(.ne, to: slow)
+                    }
                 } else {
                     loadFP(.d1, base: Self.rRegs, offset: rhs)
+                    asm.fcvtzs(.x1, .d1, width: .w32)
+                    asm.cmp(.x1, imm12: 0, width: .w32)
+                    emitBranch(.le, to: slow)
+                    asm.scvtf(.d2, .x1, width: .w32)
+                    asm.fcmp(.d1, .d2)
+                    emitBranch(.ne, to: slow)
                 }
-                asm.fcvtzs(.x1, .d1, width: .w32)
-                asm.cmp(.x1, imm12: 0, width: .w32)
-                emitBranch(.le, to: slow)
-                asm.scvtf(.d2, .x1, width: .w32)
-                asm.fcmp(.d1, .d2)
-                emitBranch(.ne, to: slow)
 
                 asm.udiv(.x2, .x0, .x1, width: .w32)
                 asm.msub(.x0, .x2, .x1, .x0, width: .w32)
@@ -969,7 +1124,7 @@
 
                 guardIsNumber(base: Self.rRegs, offset: src, slow: slow)
                 if dst != src {
-                    guardIsPlain(base: Self.rRegs, offset: dst, slow: slow)
+                    ensurePlainDst(offset: dst)
                 }
                 loadFP(.d0, base: Self.rRegs, offset: src)
                 asm.fneg(.d0, .d0)
@@ -983,7 +1138,7 @@
 
                 guardIsNumber(base: Self.rRegs, offset: src, slow: slow)
                 if dst != src {
-                    guardIsPlain(base: Self.rRegs, offset: dst, slow: slow)
+                    ensurePlainDst(offset: dst)
                     loadFP(.d0, base: Self.rRegs, offset: src)
                     storeNumber(.d0, base: Self.rRegs, offset: dst, writeTag: true)
                 }
@@ -1001,7 +1156,7 @@
 
                 guardIsNumber(base: Self.rRegs, offset: target, slow: slow)
                 if post && dst != target {
-                    guardIsPlain(base: Self.rRegs, offset: dst, slow: slow)
+                    ensurePlainDst(offset: dst)
                 }
 
                 loadFP(.d0, base: Self.rRegs, offset: target)
@@ -1093,7 +1248,7 @@
                 }
                 let dstKnownNumber = (dst == lhs) || (!rhsIsConst && dst == rhs)
                 if !dstKnownNumber {
-                    guardIsPlain(base: Self.rRegs, offset: dst, slow: slow)
+                    ensurePlainDst(offset: dst)
                 }
 
                 // Exact Int32 double fast path for lhs: fcvtzs w0, d0; scvtf d2, w0; fcmp d0, d2; b.ne slow.
@@ -1157,7 +1312,7 @@
 
                 guardIsNumber(base: Self.rRegs, offset: src, slow: slow)
                 if dst != src {
-                    guardIsPlain(base: Self.rRegs, offset: dst, slow: slow)
+                    ensurePlainDst(offset: dst)
                 }
                 loadFP(.d0, base: Self.rRegs, offset: src)
                 asm.fcvtzs(.x0, .d0, width: .w32)
@@ -1183,7 +1338,7 @@
                 guardIsNumber(base: Self.rRegs, offset: lhs, slow: slow)
                 guardIsNumber(base: Self.rRegs, offset: rhs, slow: slow)
                 if dst != lhs && dst != rhs {
-                    guardIsPlain(base: Self.rRegs, offset: dst, slow: slow)
+                    ensurePlainDst(offset: dst)
                 }
                 loadFP(.d0, base: Self.rRegs, offset: lhs)
                 loadFP(.d1, base: Self.rRegs, offset: rhs)
@@ -1290,6 +1445,96 @@
                 emitBranch(cond, to: targetLabel)
             }
 
+            private mutating func emitSwitchInteger(_ insn: JSInstruction) {
+                let src = Int(insn.operands[0].word)
+                let tableOffset = Int(insn.operands[1].word)
+                guard tableOffset >= 0, tableOffset + 3 <= code.jumpTables.count else {
+                    emitPerformOneCall(
+                        wordIndex: insn.start,
+                        continueWordIndex: nil,
+                        continueLabel: nil,
+                        fallthroughOnContinue: false
+                    )
+                    return
+                }
+                let table = code.jumpTables.start + tableOffset
+                let minVal = table[0]
+                let entryCount = Int(table[1])
+                let defaultWord = insn.start + Int(table[2])
+                guard entryCount >= 0,
+                    tableOffset + 3 + entryCount <= code.jumpTables.count,
+                    wordToIndex[defaultWord] != nil
+                else {
+                    emitPerformOneCall(
+                        wordIndex: insn.start,
+                        continueWordIndex: nil,
+                        continueLabel: nil,
+                        fallthroughOnContinue: false
+                    )
+                    return
+                }
+                var targets: [ARM64Assembler.Label] = []
+                targets.reserveCapacity(entryCount)
+                for idx in 0..<entryCount {
+                    let targetWord = insn.start + Int(table[3 + idx])
+                    guard let targetIndex = wordToIndex[targetWord] else {
+                        emitPerformOneCall(
+                            wordIndex: insn.start,
+                            continueWordIndex: nil,
+                            continueLabel: nil,
+                            fallthroughOnContinue: false
+                        )
+                        return
+                    }
+                    targets.append(insnLabels[targetIndex])
+                }
+
+                let defaultLabel = label(forWord: defaultWord)
+                if entryCount == 0 {
+                    asm.b(defaultLabel)
+                    return
+                }
+
+                // Non-numbers always jump to default (matches `switchDistance`).
+                load8(.x9, base: Self.rRegs, offset: src + tagOffset)
+                asm.cmp(.x9, imm12: UInt32(JSValueWords.numberTag), width: .w32)
+                emitBranch(.ne, to: defaultLabel)
+
+                // Exact Int32 conversion (handles -0.0 == 0, rejects NaN/Infinity/fractions).
+                loadFP(.d0, base: Self.rRegs, offset: src)
+                asm.fcvtzs(.x0, .d0, width: .w32)
+                asm.scvtf(.d1, .x0, width: .w32)
+                asm.fcmp(.d0, .d1)
+                emitBranch(.ne, to: defaultLabel)
+
+                // Wrapping 32-bit `index = integer &- minVal`; writing w0 zero-extends x0.
+                if minVal > 0 && minVal <= 0xFFF {
+                    asm.sub(.x0, .x0, imm12: UInt32(minVal), width: .w32)
+                } else if minVal < 0 && -Int64(minVal) <= 0xFFF {
+                    asm.add(.x0, .x0, imm12: UInt32(-Int64(minVal)), width: .w32)
+                } else if minVal != 0 {
+                    asm.movImmediate(.x1, UInt64(UInt32(bitPattern: minVal)))
+                    asm.sub(.x0, .x0, .x1, width: .w32)
+                }
+
+                if entryCount <= 0xFFF {
+                    asm.cmp(.x0, imm12: UInt32(entryCount), width: .w32)
+                } else {
+                    asm.movImmediate(.x1, UInt64(UInt32(entryCount)))
+                    asm.cmp(.x0, .x1, width: .w32)
+                }
+                emitBranch(.hs, to: defaultLabel)
+
+                let tableStart = asm.makeLabel()
+                asm.adr(.x9, tableStart)
+                asm.add(.x9, .x9, .x0, shift: .lsl, amount: 2)
+                asm.br(.x9)
+                asm.bind(tableStart)
+                for target in targets {
+                    asm.b(target)
+                }
+            }
+
             private mutating func emitLoop(_ insn: JSInstruction) {
                 let targetWord = insn.start + Int(insn.operands[0].word)
                 let steps = Int(insn.operands[1].word)
@@ -1297,16 +1542,19 @@
 
                 // A single loop iteration costing >= 64 steps always triggers a periodic poll.
                 if steps <= 0 || steps > 63 {
-                    emitPerformOneCall(
+                    emitChargeLoopCall(
                         wordIndex: insn.start,
-                        continueWordIndex: targetWord,
-                        continueLabel: targetLabel,
-                        fallthroughOnContinue: false
+                        steps: steps,
+                        targetLabel: targetLabel
                     )
                     return
                 }
 
-                let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: targetWord)
+                let slow = addChargeLoopStub(
+                    wordIndex: insn.start,
+                    steps: steps,
+                    targetLabel: targetLabel
+                )
                 asm.ldr(.x9, base: Self.rState, offset: jitOffsets.executionState.stepsRemaining)
                 asm.and(.x10, .x9, bitmask: 63)
                 asm.cmp(.x10, imm12: UInt32(steps))
@@ -1315,6 +1563,180 @@
                 asm.str(.x9, base: Self.rState, offset: jitOffsets.executionState.stepsRemaining)
                 asm.b(targetLabel)
             }
+
+            // MARK: - Variables
+
+            /// Resolves a `JSEnvironmentCache` fixed-layout binding into `x4`, or branches to `miss`.
+            /// Expects `x0` to hold `JSEnvironmentCache*` (preserved). Clobbers `x1`–`x5`.
+            private mutating func emitFixedBindingLookup(miss: ARM64Assembler.Label) {
+                let env = jitOffsets.environmentCache
+                let scope = jitOffsets.scope
+                let checkTarget = asm.makeLabel()
+                let walkLoop = asm.makeLabel()
+
+                load64(.x1, base: .x0, offset: env.fixedStart)
+                emitCBZ(.x1, width: .x64, to: miss)
+                load64(.x2, base: Self.rFrame, offset: jitOffsets.frame.scope)
+                load32(.x3, base: .x0, offset: env.distance)
+                asm.cmp(.x3, imm12: 0, width: .w32)
+                asm.b(.le, checkTarget)
+
+                // distance > 0: verify start layout and walk `distance` parent links.
+                load64(.x4, base: .x2, offset: scope.layoutID)
+                asm.cmp(.x4, .x1)
+                emitBranch(.ne, to: miss)
+
+                asm.bind(walkLoop)
+                load64(.x2, base: .x2, offset: scope.parentRef)
+                emitCBZ(.x2, width: .x64, to: miss)
+                asm.subs(.x3, .x3, imm12: 1, width: .w32)
+                asm.b(.gt, walkLoop)
+
+                asm.bind(checkTarget)
+                load64(.x4, base: .x2, offset: scope.layoutID)
+                load64(.x5, base: .x0, offset: env.targetLayout)
+                asm.cmp(.x4, .x5)
+                emitBranch(.ne, to: miss)
+                load8(.x4, base: .x2, offset: scope.bindingsIsFixed)
+                emitCBZ(.x4, width: .w32, to: miss)
+                load64(.x4, base: .x2, offset: scope.bindingsValues)
+                emitCBZ(.x4, width: .x64, to: miss)
+                load32(.x5, base: .x0, offset: env.slot)
+                asm.add(.x4, .x4, .x5, shift: .lsl, amount: 4)
+            }
+
+            /// Resolves a `JSEnvironmentCache` cached global-object slot into `x4`, or branches to `miss`.
+            /// Expects `x0` to hold `JSEnvironmentCache*` (preserved). Clobbers `x1`–`x5`.
+            private mutating func emitGlobalSlotLookup(isWrite: Bool, miss: ARM64Assembler.Label) {
+                let env = jitOffsets.environmentCache
+                let scope = jitOffsets.scope
+                let state = jitOffsets.executionState
+                let obj = jitOffsets.object
+
+                load8(.x1, base: .x0, offset: env.isGlobal)
+                emitCBZ(.x1, width: .w32, to: miss)
+                load64(.x1, base: .x0, offset: env.generalLayout)
+                emitCBZ(.x1, width: .x64, to: miss)
+                load64(.x2, base: .x0, offset: env.generalEpoch)
+                load64(.x3, base: Self.rState, offset: state.bindingEpoch)
+                asm.cmp(.x2, .x3)
+                emitBranch(.ne, to: miss)
+                load64(.x2, base: Self.rFrame, offset: jitOffsets.frame.scope)
+                load64(.x3, base: .x2, offset: scope.layoutID)
+                asm.cmp(.x1, .x3)
+                emitBranch(.ne, to: miss)
+                load64(.x2, base: Self.rState, offset: state.globalObject)
+                load32(.x3, base: .x2, offset: obj.shapeID)
+                load32(.x5, base: .x0, offset: isWrite ? env.globalWritePlaceShape : env.globalPlaceShape)
+                asm.cmp(.x3, .x5, width: .w32)
+                emitBranch(.ne, to: miss)
+                load32(.x5, base: .x0, offset: isWrite ? env.globalWritePlaceSlot : env.globalPlaceSlot)
+                load64(.x4, base: .x2, offset: obj.slots)
+                asm.add(.x4, .x4, .x5, shift: .lsl, amount: 4)
+            }
+
+            private mutating func emitGetVariable(_ insn: JSInstruction, nextWord: Int?) {
+                let dst = Int(insn.operands[0].word)
+                let varOffset = Int(insn.operands[1].word)
+                let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
+                let tryGlobal = asm.makeLabel()
+                let copyValue = asm.makeLabel()
+
+                let cachePtr = UnsafeRawPointer(code.variables.start) + varOffset
+                asm.movImmediate(.x0, cachePtr)
+
+                emitFixedBindingLookup(miss: tryGlobal)
+                load8(.x9, base: .x4, offset: jitOffsets.binding.flags)
+                asm.tst(.x9, bitmask: UInt64(JSScope.Binding.Flags.initialized.rawValue), width: .w32)
+                emitBranch(.eq, to: slow)
+                asm.b(copyValue)
+
+                asm.bind(tryGlobal)
+                emitGlobalSlotLookup(isWrite: false, miss: slow)
+
+                asm.bind(copyValue)
+                emitCopyValue(
+                    srcBase: .x4,
+                    srcOffset: 0,
+                    dstBase: Self.rRegs,
+                    dstOffset: dst
+                )
+            }
+
+            private mutating func emitSetVariable(_ insn: JSInstruction, nextWord: Int?) {
+                let varOffset = Int(insn.operands[0].word)
+                let src = Int(insn.operands[1].word)
+                let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
+                let tryGlobal = asm.makeLabel()
+                let done = asm.makeLabel()
+
+                let cachePtr = UnsafeRawPointer(code.variables.start) + varOffset
+                asm.movImmediate(.x0, cachePtr)
+
+                emitFixedBindingLookup(miss: tryGlobal)
+                // Writable iff initialized (bit 0) AND mutable (bit 1) -> `(flags & 3) == 3`.
+                load8(.x9, base: .x4, offset: jitOffsets.binding.flags)
+                asm.and(.x9, .x9, bitmask: 3, width: .w32)
+                asm.cmp(.x9, imm12: 3, width: .w32)
+                emitBranch(.ne, to: slow)
+                emitCopyValue(
+                    srcBase: Self.rRegs,
+                    srcOffset: src,
+                    dstBase: .x4,
+                    dstOffset: 0
+                )
+                asm.b(done)
+
+                asm.bind(tryGlobal)
+                // Global write fast path: plain source over plain global slot (matches `runSetVariable`).
+                load8(.x10, base: Self.rRegs, offset: src + tagOffset)
+                guardTagIsPlain(.x10, tmp: .x11, slow: slow)
+                emitGlobalSlotLookup(isWrite: true, miss: slow)
+                load8(.x9, base: .x4, offset: tagOffset)
+                guardTagIsPlain(.x9, tmp: .x11, slow: slow)
+                copy15Bytes(
+                    srcBase: Self.rRegs,
+                    srcOffset: src,
+                    dstBase: .x4,
+                    dstOffset: 0,
+                    knownTagReg: .x10
+                )
+
+                asm.bind(done)
+            }
+
+            private mutating func emitGetCallVariable(_ insn: JSInstruction, nextWord: Int?) {
+                let dst = Int(insn.operands[0].word)
+                let receiver = Int(insn.operands[1].word)
+                let varOffset = Int(insn.operands[2].word)
+                let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
+                let tryGlobal = asm.makeLabel()
+                let copyValue = asm.makeLabel()
+
+                guardIsPlain(base: Self.rRegs, offset: receiver, slow: slow)
+                let cachePtr = UnsafeRawPointer(code.variables.start) + varOffset
+                asm.movImmediate(.x0, cachePtr)
+
+                emitFixedBindingLookup(miss: tryGlobal)
+                load8(.x9, base: .x4, offset: jitOffsets.binding.flags)
+                asm.tst(.x9, bitmask: UInt64(JSScope.Binding.Flags.initialized.rawValue), width: .w32)
+                emitBranch(.eq, to: slow)
+                asm.b(copyValue)
+
+                asm.bind(tryGlobal)
+                emitGlobalSlotLookup(isWrite: false, miss: slow)
+
+                asm.bind(copyValue)
+                storeUndefined(base: Self.rRegs, offset: receiver)
+                emitCopyValue(
+                    srcBase: .x4,
+                    srcOffset: 0,
+                    dstBase: Self.rRegs,
+                    dstOffset: dst
+                )
+            }
+
+            // MARK: - Property & Dense Array ICs
 
             private mutating func emitGetNamed(_ insn: JSInstruction, nextWord: Int?) {
                 let dst = Int(insn.operands[0].word)
@@ -1339,14 +1761,79 @@
                 load64(.x4, base: .x0, offset: jitOffsets.object.slots)
                 asm.add(.x4, .x4, .x3, shift: .lsl, amount: 4)
 
-                // Copy plain value into plain dst (or same-object no-op); otherwise fall back.
+                // Copy value into dst (using copyValueSlow in-place for objects/strings/BigInts).
                 emitCopyValue(
                     srcBase: .x4,
                     srcOffset: 0,
                     dstBase: Self.rRegs,
-                    dstOffset: dst,
-                    slow: slow
+                    dstOffset: dst
                 )
+            }
+
+            private mutating func emitGetLength(_ insn: JSInstruction, nextWord: Int?) {
+                let dst = Int(insn.operands[0].word)
+                let obj = Int(insn.operands[1].word)
+                let cacheOffset = Int(insn.operands[3].word)
+                let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
+                let notArray = asm.makeLabel()
+                let nonPlainDst = asm.makeLabel()
+                let done = asm.makeLabel()
+
+                load8(.x9, base: Self.rRegs, offset: obj + tagOffset)
+                asm.cmp(.x9, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                emitBranch(.ne, to: slow)
+
+                load64(.x0, base: Self.rRegs, offset: obj)
+                load8(.x1, base: .x0, offset: jitOffsets.object.kind)
+                asm.cmp(.x1, imm12: UInt32(jitOffsets.object.kindArray), width: .w32)
+                asm.b(.ne, notArray)
+
+                // Dense/sparse array length lives in `elements.storedLength` (UInt32).
+                load32(
+                    .x2,
+                    base: .x0,
+                    offset: jitOffsets.object.elements + jitOffsets.denseElements.storedLength
+                )
+                asm.scvtf(.d0, .x2, width: .x64)
+
+                load8(.x9, base: Self.rRegs, offset: dst + tagOffset)
+                asm.add(.x10, .x9, imm12: UInt32(JSValueWords.otherTags), width: .w32)
+                asm.tst(.x10, bitmask: 0x80, width: .w32)
+                asm.b(.ne, nonPlainDst)
+                storeNumber(.d0, base: Self.rRegs, offset: dst, writeTag: true)
+                asm.b(done)
+
+                // Common when `dst == obj` (e.g. overwriting the array register with its length).
+                asm.bind(nonPlainDst)
+                asm.sub(.sp, .sp, imm12: 16)
+                asm.str(.d0, base: .sp, offset: 0)
+                asm.str(.xzr, base: .sp, offset: 8)
+                asm.movz(.x9, UInt16(JSValueWords.numberTag), width: .w32)
+                asm.strb(.x9, base: .sp, offset: tagOffset)
+                emitAddress(into: .x0, base: Self.rRegs, offset: dst)
+                asm.mov(.x1, .sp)
+                asm.ldr(.x9, base: Self.rRuntime, offset: copyValueSlowOffset)
+                asm.blr(.x9)
+                asm.add(.sp, .sp, imm12: 16)
+                asm.b(done)
+
+                // Non-array object: check monomorphic own-data readCache hit.
+                asm.bind(notArray)
+                load32(.x1, base: .x0, offset: jitOffsets.object.shapeID)
+                load32(.x2, base: Self.rReadCaches, offset: cacheOffset + jitOffsets.readCache.ownShape)
+                asm.cmp(.x1, .x2, width: .w32)
+                emitBranch(.ne, to: slow)
+                load32(.x3, base: Self.rReadCaches, offset: cacheOffset + jitOffsets.readCache.ownSlot)
+                load64(.x4, base: .x0, offset: jitOffsets.object.slots)
+                asm.add(.x4, .x4, .x3, shift: .lsl, amount: 4)
+                emitCopyValue(
+                    srcBase: .x4,
+                    srcOffset: 0,
+                    dstBase: Self.rRegs,
+                    dstOffset: dst
+                )
+
+                asm.bind(done)
             }
 
             private mutating func emitSetNamed(_ insn: JSInstruction, nextWord: Int?) {
@@ -1385,6 +1872,655 @@
                     dstOffset: 0,
                     knownTagReg: .x10
                 )
+            }
+
+            /// Guards `obj` is a dense `JSObject.Kind.array` and `key` is an exact non-negative Int32
+            /// `< header.count`, producing the array `JSObject*` in `x0` and element `JSValue*` in `x4`.
+            private mutating func emitDenseArrayElementAddress(
+                obj: Int,
+                key: Int,
+                slow: ARM64Assembler.Label
+            ) {
+                load8(.x9, base: Self.rRegs, offset: obj + tagOffset)
+                asm.cmp(.x9, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                emitBranch(.ne, to: slow)
+                guardIsNumber(base: Self.rRegs, offset: key, scratch: .x9, slow: slow)
+
+                load64(.x0, base: Self.rRegs, offset: obj)
+                load8(.x1, base: .x0, offset: jitOffsets.object.kind)
+                asm.cmp(.x1, imm12: UInt32(jitOffsets.object.kindArray), width: .w32)
+                emitBranch(.ne, to: slow)
+
+                // Exact non-negative Int32 index (matches `Execute.swift` `arrayElement`/`storeArrayElement`).
+                loadFP(.d0, base: Self.rRegs, offset: key)
+                asm.fcvtzs(.x1, .d0, width: .w32)
+                asm.cmp(.x1, imm12: 0, width: .w32)
+                emitBranch(.lt, to: slow)
+                asm.scvtf(.d1, .x1, width: .w32)
+                asm.fcmp(.d0, .d1)
+                emitBranch(.ne, to: slow)
+
+                // storage != nil && index < header.count
+                load64(
+                    .x2,
+                    base: .x0,
+                    offset: jitOffsets.object.elements + jitOffsets.denseElements.storage
+                )
+                emitCBZ(.x2, width: .x64, to: slow)
+                load32(.x3, base: .x2, offset: jitOffsets.denseElements.headerCount)
+                asm.cmp(.x1, .x3, width: .w32)
+                emitBranch(.hs, to: slow)
+
+                // element = storage + (1 + header.vacant + index) * 16
+                load32(.x3, base: .x2, offset: jitOffsets.denseElements.headerVacant)
+                asm.add(.x1, .x1, .x3)
+                asm.add(.x1, .x1, imm12: 1)
+                asm.add(.x4, .x2, .x1, shift: .lsl, amount: 4)
+            }
+
+            private mutating func emitGetElement(_ insn: JSInstruction, nextWord: Int?) {
+                let dst = Int(insn.operands[0].word)
+                let obj = Int(insn.operands[1].word)
+                let key = Int(insn.operands[2].word)
+                let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
+
+                emitDenseArrayElementAddress(obj: obj, key: key, slow: slow)
+                emitCopyValue(
+                    srcBase: .x4,
+                    srcOffset: 0,
+                    dstBase: Self.rRegs,
+                    dstOffset: dst
+                )
+            }
+
+            private mutating func emitSetElement(_ insn: JSInstruction, nextWord: Int?) {
+                let obj = Int(insn.operands[0].word)
+                let key = Int(insn.operands[1].word)
+                let src = Int(insn.operands[2].word)
+                let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
+                let nonPlainStore = asm.makeLabel()
+                let doSlowCopy = asm.makeLabel()
+                let done = asm.makeLabel()
+
+                emitDenseArrayElementAddress(obj: obj, key: key, slow: slow)
+
+                load8(.x10, base: Self.rRegs, offset: src + tagOffset)
+                load8(.x9, base: .x4, offset: tagOffset)
+                asm.add(.x11, .x10, imm12: UInt32(JSValueWords.otherTags), width: .w32)
+                asm.tst(.x11, bitmask: 0x80, width: .w32)
+                asm.b(.ne, nonPlainStore)
+                asm.add(.x11, .x9, imm12: UInt32(JSValueWords.otherTags), width: .w32)
+                asm.tst(.x11, bitmask: 0x80, width: .w32)
+                asm.b(.ne, doSlowCopy)
+
+                // Plain source over plain element: direct 15-byte store.
+                copy15Bytes(
+                    srcBase: Self.rRegs,
+                    srcOffset: src,
+                    dstBase: .x4,
+                    dstOffset: 0,
+                    knownTagReg: .x10
+                )
+                asm.b(done)
+
+                // If storing a JSObject, require `holdsObjects` to already be set so cycle registration
+                // is never skipped; otherwise fall back to `performOne` to run `beginHoldingObjects()`.
+                asm.bind(nonPlainStore)
+                asm.cmp(.x10, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                asm.b(.ne, doSlowCopy)
+                load16(.x11, base: .x0, offset: jitOffsets.object.flags)
+                asm.tst(.x11, bitmask: UInt64(JSObject.Flags.holdsObjects.rawValue), width: .w32)
+                emitBranch(.eq, to: slow)
+
+                asm.bind(doSlowCopy)
+                emitCopyValueSlowCall(
+                    dstBase: .x4,
+                    dstOffset: 0,
+                    srcBase: Self.rRegs,
+                    srcOffset: src
+                )
+
+                asm.bind(done)
+            }
+
+            // MARK: - Calls & Return
+
+            private mutating func emitCall(_ insn: JSInstruction, isMethod: Bool, nextWord: Int?) {
+                let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
+                emitCallDispatch(
+                    insn: insn,
+                    isMethod: isMethod,
+                    callerStep: UInt8(JSBytecode.callLength),
+                    calleePreloadedInX0: false,
+                    slow: slow
+                )
+            }
+
+            private mutating func emitCallNamed(_ insn: JSInstruction, nextWord: Int?) {
+                let window = Int(insn.operands[1].word)
+                let cacheOffset = Int(insn.operands[4].word)
+                let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nextWord)
+                let rc = jitOffsets.readCache
+                let obj = jitOffsets.object
+
+                let checkInherited = asm.makeLabel()
+                let depthZero = asm.makeLabel()
+                let hopLoop = asm.makeLabel()
+                let loadFromHolder = asm.makeLabel()
+                let haveMethodSlot = asm.makeLabel()
+                let updateWindow = asm.makeLabel()
+                let haveCallee = asm.makeLabel()
+
+                // Receiver lives in `window + 1` (byte offset `window + 16`).
+                load8(.x9, base: Self.rRegs, offset: window + 16 + tagOffset)
+                asm.cmp(.x9, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                emitBranch(.ne, to: slow)
+
+                load64(.x0, base: Self.rRegs, offset: window + 16)
+                load32(.x1, base: .x0, offset: obj.shapeID)
+                load32(.x2, base: Self.rReadCaches, offset: cacheOffset + rc.ownShape)
+                asm.cmp(.x1, .x2, width: .w32)
+                asm.b(.ne, checkInherited)
+
+                // Monomorphic own-data hit (e.g. `Math.sqrt`, `Math.abs`).
+                load32(.x3, base: Self.rReadCaches, offset: cacheOffset + rc.ownSlot)
+                load64(.x4, base: .x0, offset: obj.slots)
+                asm.add(.x4, .x4, .x3, shift: .lsl, amount: 4)
+                asm.b(haveMethodSlot)
+
+                // Monomorphic inherited-data hit on `readCache.first` (e.g. `Array.prototype.push`).
+                asm.bind(checkInherited)
+                emitAddress(into: .x8, base: Self.rReadCaches, offset: cacheOffset + rc.first)
+                load32(.x2, base: .x8, offset: rc.entryReceiver)
+                asm.cmp(.x1, .x2, width: .w32)
+                emitBranch(.ne, to: slow)
+                load8(.x2, base: .x8, offset: rc.entryKind)
+                asm.cmp(.x2, imm12: UInt32(JSReadEntry.Kind.data.rawValue), width: .w32)
+                emitBranch(.ne, to: slow)
+                load8(.x3, base: .x8, offset: rc.entryDepth)
+                asm.cbz(.x3, depthZero, width: .w32)
+
+                asm.mov(.x5, .x0)
+                emitAddress(into: .x6, base: .x8, offset: rc.entryHops)
+                asm.bind(hopLoop)
+                load64(.x5, base: .x5, offset: obj.prototypeRef)
+                emitCBZ(.x5, width: .x64, to: slow)
+                load32(.x2, base: .x5, offset: obj.shapeID)
+                load32(.x7, base: .x6, offset: 0)
+                asm.cmp(.x2, .x7, width: .w32)
+                emitBranch(.ne, to: slow)
+                asm.add(.x6, .x6, imm12: 4)
+                asm.subs(.x3, .x3, imm12: 1, width: .w32)
+                asm.b(.ne, hopLoop)
+                asm.b(loadFromHolder)
+
+                asm.bind(depthZero)
+                asm.mov(.x5, .x0)
+
+                asm.bind(loadFromHolder)
+                load32(.x3, base: .x8, offset: rc.entrySlot)
+                load64(.x4, base: .x5, offset: obj.slots)
+                asm.add(.x4, .x4, .x3, shift: .lsl, amount: 4)
+
+                // Method slot in `x4`: require `.object`, reuse `window[0]` when same callee.
+                asm.bind(haveMethodSlot)
+                load8(.x9, base: .x4, offset: tagOffset)
+                asm.cmp(.x9, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                emitBranch(.ne, to: slow)
+                load64(.x0, base: .x4, offset: 0)
+
+                load8(.x9, base: Self.rRegs, offset: window + tagOffset)
+                asm.cmp(.x9, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                asm.b(.ne, updateWindow)
+                load64(.x10, base: Self.rRegs, offset: window)
+                asm.cmp(.x10, .x0)
+                asm.b(.eq, haveCallee)
+
+                asm.bind(updateWindow)
+                emitCopyValueSlowCall(
+                    dstBase: Self.rRegs,
+                    dstOffset: window,
+                    srcBase: .x4,
+                    srcOffset: 0
+                )
+                load64(.x0, base: Self.rRegs, offset: window)
+
+                asm.bind(haveCallee)
+                emitCallDispatch(
+                    insn: insn,
+                    isMethod: true,
+                    callerStep: UInt8(JSBytecode.callNamedLength),
+                    calleePreloadedInX0: true,
+                    slow: slow
+                )
+            }
+
+            private mutating func emitCallDispatch(
+                insn: JSInstruction,
+                isMethod: Bool,
+                callerStep: UInt8,
+                calleePreloadedInX0: Bool,
+                slow: ARM64Assembler.Label
+            ) {
+                let result = Int(insn.operands[0].word)
+                let window = Int(insn.operands[1].word)
+                let argCount = Int(insn.operands[2].word)
+
+                let state = jitOffsets.executionState
+                let fs = jitOffsets.frameStack
+                let fr = jitOffsets.frame
+                let bc = jitOffsets.bytecode
+                let fn = jitOffsets.function
+                let obj = jitOffsets.object
+
+                let tryDirectBuiltin = asm.makeLabel()
+                let haveJitEntry = asm.makeLabel()
+                let callDirectHelper = asm.makeLabel()
+                let done = asm.makeLabel()
+
+                if !calleePreloadedInX0 {
+                    load8(.x9, base: Self.rRegs, offset: window + tagOffset)
+                    asm.cmp(.x9, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                    emitBranch(.ne, to: slow)
+                    load64(.x0, base: Self.rRegs, offset: window)
+                }
+
+                // Require `calleeObj.kind == .function`.
+                load8(.x1, base: .x0, offset: obj.kind)
+                asm.cmp(.x1, imm12: UInt32(obj.kindFunction), width: .w32)
+                emitBranch(.ne, to: slow)
+
+                // Load `calleeObj.code`; nil means native/uncompiled function (check direct built-in).
+                load64(.x1, base: .x0, offset: fn.code)
+                asm.cbz(.x1, tryDirectBuiltin)
+
+                // MARK: Direct JIT-to-JIT JS Function Call (`x0 = calleeObj`, `x1 = calleeCode`)
+                load64(.x2, base: .x1, offset: bc.jitEntry)
+                asm.cbnz(.x2, haveJitEntry)
+
+                // Callee not yet JIT-compiled: compile in-place if hot (`callCount + 1 >= threshold`).
+                load8(.x3, base: .x1, offset: bc.jitAttempted)
+                emitCBNZ(.x3, width: .w32, to: slow)
+                load32(.x3, base: Self.rState, offset: state.jitThreshold)
+                asm.cmn(.x3, imm12: 1, width: .w32)
+                emitBranch(.eq, to: slow)
+                load32(.x4, base: .x1, offset: bc.callCount)
+                asm.add(.x4, .x4, imm12: 1, width: .w32)
+                asm.cmp(.x4, .x3, width: .w32)
+                emitBranch(.lo, to: slow)
+
+                asm.mov(.x0, Self.rState)
+                // x1 already holds `calleeCode`.
+                asm.ldr(.x9, base: Self.rRuntime, offset: compileIfHotOffset)
+                asm.blr(.x9)
+                emitCBZ(.x0, width: .x64, to: slow)
+                asm.mov(.x2, .x0)
+                load64(.x0, base: Self.rRegs, offset: window)
+                load64(.x1, base: .x0, offset: fn.code)
+
+                asm.bind(haveJitEntry)
+                // Live: x0 = calleeObj, x1 = calleeCode, x2 = jitEntry.
+                load8(.x3, base: .x1, offset: bc.isCalledPlainly)
+                if isMethod {
+                    let plainOk = asm.makeLabel()
+                    asm.cbnz(.x3, plainOk, width: .w32)
+                    load8(.x3, base: .x1, offset: bc.isCalledPlainlyOnObjects)
+                    emitCBZ(.x3, width: .w32, to: slow)
+                    load8(.x3, base: Self.rRegs, offset: window + 16 + tagOffset)
+                    asm.cmp(.x3, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                    emitBranch(.ne, to: slow)
+                    asm.bind(plainOk)
+                } else {
+                    emitCBZ(.x3, width: .w32, to: slow)
+                    guardIsPlain(base: Self.rRegs, offset: window + 16, scratch: .x3, tmp: .x4, slow: slow)
+                }
+
+                // depth < maximumCallDepth
+                load64(.x3, base: Self.rState, offset: state.callDepth)
+                load64(.x4, base: Self.rState, offset: state.maximumCallDepth)
+                asm.cmp(.x3, .x4)
+                emitBranch(.ge, to: slow)
+
+                // argCount <= registerCount
+                load64(.x4, base: .x1, offset: bc.registerCount)
+                asm.movImmediate(.x5, Int64(argCount))
+                asm.cmp(.x5, .x4)
+                emitBranch(.gt, to: slow)
+
+                // frameStack.holdsRegisters(upTo: end) && frameStack.openFrame != nil
+                emitAddress(into: .x7, base: Self.rRegs, offset: window + 32)
+                asm.add(.x8, .x7, .x4, shift: .lsl, amount: 4)
+                load64(.x9, base: Self.rState, offset: state.frameStack + fs.registersEnd)
+                asm.cmp(.x8, .x9)
+                emitBranch(.hi, to: slow)
+
+                load64(.x9, base: Self.rState, offset: state.frameStack + fs.framesTop)
+                load64(.x10, base: Self.rState, offset: state.frameStack + fs.framesEnd)
+                asm.sub(.x10, .x10, .x9)
+                asm.cmp(.x10, imm12: UInt32(fr.stride))
+                emitBranch(.le, to: slow)
+
+                // Live: x0=calleeObj, x1=calleeCode, x2=jitEntry, x3=depth, x4=registerCount,
+                //       x7=calleeRegs, x8=end, x9=entered.
+                load64(.x10, base: Self.rState, offset: state.frameStack + fs.registersTop)
+                load64(.x11, base: .x1, offset: bc.parameterCount)
+                asm.movImmediate(.x12, Int64(argCount))
+                asm.cmp(.x12, .x11)
+                asm.csel(.x11, .x12, .x11, .lt)
+                asm.add(.x11, .x7, .x11, shift: .lsl, amount: 4)
+                asm.cmp(.x10, .x8)
+                asm.csel(.x12, .x10, .x8, .lo)
+
+                // Pass 1: verify every previously-used trailing register in [x11, used) is plain
+                // before mutating anything or charging steps.
+                let checkDone = asm.makeLabel()
+                let checkLoop = asm.makeLabel()
+                asm.mov(.x13, .x11)
+                asm.cmp(.x13, .x12)
+                asm.b(.hs, checkDone)
+                asm.bind(checkLoop)
+                asm.ldrb(.x14, base: .x13, offset: tagOffset)
+                guardTagIsPlain(.x14, tmp: .x15, slow: slow)
+                asm.add(.x13, .x13, imm12: 16)
+                asm.cmp(.x13, .x12)
+                asm.b(.lo, checkLoop)
+                asm.bind(checkDone)
+
+                // All call guards passed: charge `entrySteps + 2`. If the charge crosses a 64-step
+                // poll boundary, invoke `chargeLoop` in-place so periodic polls never exit JIT.
+                let chargeSlow = asm.makeLabel()
+                let stepsCharged = asm.makeLabel()
+                load64(.x5, base: .x1, offset: bc.entrySteps)
+                asm.add(.x5, .x5, imm12: 2)
+                load64(.x6, base: Self.rState, offset: state.stepsRemaining)
+                asm.and(.x13, .x6, bitmask: 63)
+                asm.cmp(.x13, .x5)
+                asm.b(.lo, chargeSlow)
+                asm.sub(.x6, .x6, .x5)
+                store64(.x6, base: Self.rState, offset: state.stepsRemaining)
+                asm.b(stepsCharged)
+
+                asm.bind(chargeSlow)
+                asm.mov(.x0, Self.rState)
+                asm.mov(.x1, Self.rFrame)
+                emitAddress(
+                    into: .x2,
+                    base: Self.rWords,
+                    offset: insn.start * MemoryLayout<Int32>.stride
+                )
+                asm.mov(.x3, .x5)
+                asm.mov(.x4, Self.rOutFrame)
+                asm.mov(.x5, Self.rOutPC)
+                asm.ldr(.x9, base: Self.rRuntime, offset: chargeLoopOffset)
+                asm.blr(.x9)
+                let chargeOk = asm.makeLabel()
+                asm.cbnz(.x0, chargeOk, width: .w32)
+                asm.ldr(.x9, base: Self.rOutFrame, offset: 0)
+                emitCBZ(.x9, width: .x64, to: epilogueFalse)
+                asm.b(epilogueTrue)
+
+                asm.bind(chargeOk)
+                // Reload call registers after periodic guard call.
+                load64(.x0, base: Self.rRegs, offset: window)
+                load64(.x1, base: .x0, offset: fn.code)
+                load64(.x2, base: .x1, offset: bc.jitEntry)
+                load64(.x3, base: Self.rState, offset: state.callDepth)
+                load64(.x4, base: .x1, offset: bc.registerCount)
+                emitAddress(into: .x7, base: Self.rRegs, offset: window + 32)
+                asm.add(.x8, .x7, .x4, shift: .lsl, amount: 4)
+                load64(.x9, base: Self.rState, offset: state.frameStack + fs.framesTop)
+                load64(.x10, base: Self.rState, offset: state.frameStack + fs.registersTop)
+                load64(.x11, base: .x1, offset: bc.parameterCount)
+                asm.movImmediate(.x12, Int64(argCount))
+                asm.cmp(.x12, .x11)
+                asm.csel(.x11, .x12, .x11, .lt)
+                asm.add(.x11, .x7, .x11, shift: .lsl, amount: 4)
+
+                asm.bind(stepsCharged)
+
+                // Nothing can fail from here on.
+                // Pass 2: initialize trailing registers [x11, end) to `undefined`.
+                let initDone = asm.makeLabel()
+                let initLoop = asm.makeLabel()
+                asm.movz(.x14, 0x00C0, shift: 48)
+                asm.cmp(.x11, .x8)
+                asm.b(.hs, initDone)
+                asm.bind(initLoop)
+                asm.stp(.xzr, .x14, base: .x11, offset: 0)
+                asm.add(.x11, .x11, imm12: 16)
+                asm.cmp(.x11, .x8)
+                asm.b(.lo, initLoop)
+                asm.bind(initDone)
+
+                // Commit caller pc, non-method undefined receiver, and frameStack.top.
+                emitAddress(
+                    into: .x11,
+                    base: Self.rWords,
+                    offset: insn.start * MemoryLayout<Int32>.stride
+                )
+                store64(.x11, base: Self.rFrame, offset: fr.instruction)
+                if !isMethod {
+                    emitAddress(into: .x15, base: Self.rRegs, offset: window + 16)
+                    asm.stp(.xzr, .x14, base: .x15, offset: 0)
+                }
+                asm.cmp(.x10, .x8)
+                asm.csel(.x11, .x8, .x10, .lo)
+                store64(.x11, base: Self.rState, offset: state.frameStack + fs.registersTop)
+
+                // Push `JSFrame` at `entered` (`x9`).
+                store64(.x7, base: .x9, offset: fr.registers)
+                load64(.x11, base: .x0, offset: fn.closureRef)
+                store64(.x11, base: .x9, offset: fr.scope)
+                load64(.x11, base: .x1, offset: bc.words)
+                store64(.x11, base: .x9, offset: fr.instruction)
+                store32(.xzr, base: .x9, offset: fr.scopeDepth)
+                store16(.xzr, base: .x9, offset: fr.flags)
+                load8(.x12, base: Self.rState, offset: state.strict)
+                store8(.x12, base: .x9, offset: fr.callerIsStrict)
+                asm.movz(.x12, UInt16(callerStep), width: .w32)
+                store8(.x12, base: .x9, offset: fr.callerStep)
+                store64(.x10, base: .x9, offset: fr.callerTop)
+                emitAddress(into: .x12, base: Self.rRegs, offset: result)
+                store64(.x12, base: .x9, offset: fr.result)
+                store64(.x1, base: .x9, offset: fr.code)
+                store64(Self.rFrame, base: .x9, offset: fr.caller)
+                load64(.x12, base: Self.rState, offset: state.sourceDepth)
+                store64(.x12, base: .x9, offset: fr.sourceDepth)
+
+                // Update `ExecutionState` for entered frame.
+                asm.add(.x12, .x9, imm12: UInt32(fr.stride))
+                store64(.x12, base: Self.rState, offset: state.frameStack + fs.framesTop)
+                asm.add(.x3, .x3, imm12: 1)
+                store64(.x3, base: Self.rState, offset: state.callDepth)
+                load8(.x12, base: .x1, offset: bc.strict)
+                store8(.x12, base: Self.rState, offset: state.strict)
+                store64(.x9, base: Self.rState, offset: state.frame)
+
+                // Switch pinned registers to callee and jump straight to callee's word-0 native code.
+                asm.mov(Self.rFrame, .x9)
+                asm.mov(Self.rRegs, .x7)
+                load64(Self.rConsts, base: .x1, offset: bc.constants)
+                load64(Self.rReadCaches, base: .x1, offset: bc.readCaches)
+                asm.mov(Self.rWords, .x11)
+                load64(Self.rWriteCaches, base: .x1, offset: bc.writeCaches)
+
+                load64(.x12, base: .x1, offset: bc.jitOffsets)
+                load32(.x13, base: .x12, offset: 0)
+                asm.add(.x12, .x2, .x13)
+                asm.br(.x12)
+
+                // MARK: Direct Built-In Call (`code == nil`)
+                asm.bind(tryDirectBuiltin)
+                load8(.x2, base: .x0, offset: fn.isNative)
+                emitCBZ(.x2, width: .w32, to: slow)
+                load64(.x10, base: .x0, offset: fn.nativeDirect)
+                emitCBZ(.x10, width: .x64, to: slow)
+
+                // Inline `callDirectly` fast path when `remaining & 63 >= 2` and plain target/receiver.
+                load64(.x11, base: Self.rState, offset: state.stepsRemaining)
+                asm.and(.x12, .x11, bitmask: 63)
+                asm.cmp(.x12, imm12: 2)
+                emitBranch(.lo, to: slow)
+
+                if !isMethod {
+                    guardIsPlain(
+                        base: Self.rRegs,
+                        offset: window + 16,
+                        scratch: .x9,
+                        tmp: .x12,
+                        slow: callDirectHelper
+                    )
+                }
+                guardIsPlain(
+                    base: Self.rRegs,
+                    offset: result,
+                    scratch: .x9,
+                    tmp: .x12,
+                    slow: callDirectHelper
+                )
+                if !isMethod {
+                    emitAddress(into: .x15, base: Self.rRegs, offset: window + 16)
+                    asm.movz(.x14, 0x00C0, shift: 48)
+                    asm.stp(.xzr, .x14, base: .x15, offset: 0)
+                }
+
+                emitAddress(into: .x0, base: Self.rRegs, offset: window + 32)
+                asm.movImmediate(.x1, Int64(argCount))
+                emitAddress(into: .x2, base: Self.rRegs, offset: result)
+                load64(.x3, base: Self.rState, offset: state.interpreter)
+                asm.blr(.x10)
+                emitCBZ(.x0, width: .w32, to: slow)
+
+                load64(.x11, base: Self.rState, offset: state.stepsRemaining)
+                asm.sub(.x11, .x11, imm12: 2)
+                store64(.x11, base: Self.rState, offset: state.stepsRemaining)
+                asm.b(done)
+
+                // Non-plain result or receiver: invoke `JSJITRuntime.callDirect` in-place.
+                asm.bind(callDirectHelper)
+                asm.mov(.x0, Self.rState)
+                emitAddress(
+                    into: .x1,
+                    base: Self.rWords,
+                    offset: insn.start * MemoryLayout<Int32>.stride
+                )
+                asm.mov(.x2, Self.rRegs)
+                asm.ldr(.x9, base: Self.rRuntime, offset: callDirectOffset)
+                asm.blr(.x9)
+                emitCBZ(.x0, width: .w32, to: slow)
+
+                asm.bind(done)
+            }
+
+            private mutating func emitReturn(_ insn: JSInstruction) {
+                let src = Int(insn.operands[0].word)
+                let slow = addSlowStub(wordIndex: insn.start, continueWordIndex: nil)
+                let fr = jitOffsets.frame
+                let state = jitOffsets.executionState
+                let fs = jitOffsets.frameStack
+                let bc = jitOffsets.bytecode
+
+                // Mirror `runReturn` guards: `scopeDepth == 0`, `flags == 0`.
+                // Non-plain `result` (common when `result == window[0]`) and non-plain local/window
+                // registers are released in-place via `clearFrameRegisters` without leaving JIT.
+                load32(.x0, base: Self.rFrame, offset: fr.scopeDepth)
+                emitCBNZ(.x0, width: .w32, to: slow)
+                load16(.x0, base: Self.rFrame, offset: fr.flags)
+                emitCBNZ(.x0, width: .w32, to: slow)
+
+                let clearRegs = asm.makeLabel()
+                let regsCleared = asm.makeLabel()
+
+                load64(.x1, base: Self.rFrame, offset: fr.result)
+                emitAddress(into: .x2, base: Self.rRegs, offset: src)
+
+                load8(.x3, base: .x1, offset: tagOffset)
+                asm.add(.x4, .x3, imm12: UInt32(JSValueWords.otherTags), width: .w32)
+                asm.tst(.x4, bitmask: 0x80, width: .w32)
+                asm.b(.ne, clearRegs)
+
+                let regCount = code.registerCount
+                if regCount > 0 {
+                    let checkLoop = asm.makeLabel()
+                    let checkNext = asm.makeLabel()
+                    asm.mov(.x3, Self.rRegs)
+                    emitAddress(into: .x4, base: Self.rRegs, offset: regCount * MemoryLayout<JSValue>.stride)
+                    asm.bind(checkLoop)
+                    asm.cmp(.x3, .x2)
+                    asm.b(.eq, checkNext)
+                    asm.ldrb(.x5, base: .x3, offset: tagOffset)
+                    asm.add(.x6, .x5, imm12: UInt32(JSValueWords.otherTags), width: .w32)
+                    asm.tst(.x6, bitmask: 0x80, width: .w32)
+                    asm.b(.ne, clearRegs)
+                    asm.bind(checkNext)
+                    asm.add(.x3, .x3, imm12: 16)
+                    asm.cmp(.x3, .x4)
+                    asm.b(.lo, checkLoop)
+                }
+                asm.b(regsCleared)
+
+                // Release non-plain `result` and/or frame registers in-place without leaving JIT.
+                asm.bind(clearRegs)
+                asm.mov(.x3, .x1)  // result
+                asm.mov(.x0, Self.rRegs)
+                asm.movImmediate(.x1, Int64(regCount))
+                // x2 already holds `source` (`rRegs + src`).
+                asm.ldr(.x9, base: Self.rRuntime, offset: clearFrameRegistersOffset)
+                asm.blr(.x9)
+                // Reload `result` (`x1`) and `source` (`x2`) after C call.
+                load64(.x1, base: Self.rFrame, offset: fr.result)
+                emitAddress(into: .x2, base: Self.rRegs, offset: src)
+
+                asm.bind(regsCleared)
+
+                // Move `source` -> `result` without refcounting, then clear `source` to `undefined`.
+                copy15Bytes(srcBase: .x2, srcOffset: 0, dstBase: .x1, dstOffset: 0)
+                asm.movz(.x14, 0x00C0, shift: 48)
+                asm.stp(.xzr, .x14, base: .x2, offset: 0)
+
+                // Pop `JSFrame` and restore `ExecutionState` to `caller`.
+                load64(.x0, base: Self.rFrame, offset: fr.caller)
+                load8(.x3, base: Self.rFrame, offset: fr.callerStep)
+                load64(.x4, base: Self.rFrame, offset: fr.callerTop)
+                store64(.x4, base: Self.rState, offset: state.frameStack + fs.registersTop)
+                load64(.x4, base: Self.rState, offset: state.callDepth)
+                asm.sub(.x4, .x4, imm12: 1)
+                store64(.x4, base: Self.rState, offset: state.callDepth)
+                load8(.x4, base: Self.rFrame, offset: fr.callerIsStrict)
+                store8(.x4, base: Self.rState, offset: state.strict)
+                store64(.x0, base: Self.rState, offset: state.frame)
+                store64(Self.rFrame, base: Self.rState, offset: state.frameStack + fs.framesTop)
+
+                // Compute caller resume PC (`caller.instruction + callerStep * 4`).
+                let returnToInterpreter = asm.makeLabel()
+                load64(.x4, base: .x0, offset: fr.instruction)
+                asm.add(.x5, .x4, .x3, shift: .lsl, amount: 2)
+                load64(.x6, base: .x0, offset: fr.code)
+                load64(.x7, base: .x6, offset: bc.jitEntry)
+                asm.cbz(.x7, returnToInterpreter)
+
+                // Caller is JIT-compiled: look up native resume offset and `br` directly.
+                load64(.x8, base: .x6, offset: bc.words)
+                asm.sub(.x9, .x5, .x8)
+                load64(.x11, base: .x6, offset: bc.jitOffsets)
+                asm.ldr(.x10, base: .x11, index: .x9, extend: .lsl, scaled: false, width: .w32)
+                asm.cmn(.x10, imm12: 1, width: .w32)
+                asm.b(.eq, returnToInterpreter)
+
+                asm.mov(Self.rFrame, .x0)
+                load64(Self.rRegs, base: .x0, offset: fr.registers)
+                load64(Self.rConsts, base: .x6, offset: bc.constants)
+                load64(Self.rReadCaches, base: .x6, offset: bc.readCaches)
+                asm.mov(Self.rWords, .x8)
+                load64(Self.rWriteCaches, base: .x6, offset: bc.writeCaches)
+                asm.add(.x10, .x7, .x10)
+                asm.br(.x10)
+
+                // Caller is interpreted: hand `(caller, callerResumePC)` back to `executeJITLoop`.
+                asm.bind(returnToInterpreter)
+                store64(.x0, base: Self.rOutFrame, offset: 0)
+                store64(.x5, base: Self.rOutPC, offset: 0)
+                asm.b(epilogueTrue)
             }
         }
     }

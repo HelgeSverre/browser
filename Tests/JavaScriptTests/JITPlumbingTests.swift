@@ -86,6 +86,34 @@ struct JITPlumbingTests {
             limit: size
         )
         checkFieldRange(
+            "sourceDepth",
+            offset: offsets.sourceDepth,
+            size: MemoryLayout<Int>.size,
+            alignment: MemoryLayout<Int>.alignment,
+            limit: size
+        )
+        checkFieldRange(
+            "bindingEpoch",
+            offset: offsets.bindingEpoch,
+            size: MemoryLayout<UInt64>.size,
+            alignment: MemoryLayout<UInt64>.alignment,
+            limit: size
+        )
+        checkFieldRange(
+            "interpreter",
+            offset: offsets.interpreter,
+            size: MemoryLayout<Unmanaged<JSInterpreter>?>.size,
+            alignment: MemoryLayout<Unmanaged<JSInterpreter>?>.alignment,
+            limit: size
+        )
+        checkFieldRange(
+            "globalObject",
+            offset: offsets.globalObject,
+            size: MemoryLayout<Unmanaged<JSObject>?>.size,
+            alignment: MemoryLayout<Unmanaged<JSObject>?>.alignment,
+            limit: size
+        )
+        checkFieldRange(
             "failure",
             offset: offsets.failure,
             size: MemoryLayout<(any Error)?>.size,
@@ -98,6 +126,12 @@ struct JITPlumbingTests {
 
         raw.storeBytes(of: 42, toByteOffset: offsets.callDepth, as: Int.self)
         #expect(state.pointee.callDepth == 42)
+
+        raw.storeBytes(of: 19, toByteOffset: offsets.sourceDepth, as: Int.self)
+        #expect(state.pointee.sourceDepth == 19)
+
+        raw.storeBytes(of: UInt64(777), toByteOffset: offsets.bindingEpoch, as: UInt64.self)
+        #expect(state.pointee.bindingEpoch == 777)
 
         raw.storeBytes(of: true, toByteOffset: offsets.strict, as: Bool.self)
         #expect(state.pointee.strict == true)
@@ -213,6 +247,7 @@ struct JITPlumbingTests {
     func valueCacheAndElementsOffsets() {
         let vw = JSJITOffsets.shared.valueWords
         #expect(vw.stride == 16)
+        #expect(MemoryLayout<JSValueWords>.size == 15)
         var value = JSValue.number(3.25)
         withUnsafeMutablePointer(to: &value) { ptr in
             let raw = UnsafeMutableRawPointer(ptr)
@@ -234,6 +269,21 @@ struct JITPlumbingTests {
             raw.storeBytes(of: UInt32(7), toByteOffset: rc.ownSlot, as: UInt32.self)
             #expect(ptr.pointee.ownShape == 123)
             #expect(ptr.pointee.ownSlot == 7)
+            var entry = JSReadEntry()
+            entry.receiver = 88
+            entry.slot = 3
+            entry.kind = .data
+            entry.depth = 1
+            entry.hops = (99, 0, 0, 0, 0)
+            ptr.pointee.add(entry)
+            #expect(raw.load(fromByteOffset: rc.first + rc.entryReceiver, as: UInt32.self) == 88)
+            #expect(raw.load(fromByteOffset: rc.first + rc.entrySlot, as: UInt32.self) == 3)
+            #expect(
+                raw.load(fromByteOffset: rc.first + rc.entryKind, as: UInt8.self)
+                    == JSReadEntry.Kind.data.rawValue
+            )
+            #expect(raw.load(fromByteOffset: rc.first + rc.entryDepth, as: UInt8.self) == 1)
+            #expect(raw.load(fromByteOffset: rc.first + rc.entryHops, as: UInt32.self) == 99)
         }
         var readEntry = JSReadEntry()
         withUnsafeMutablePointer(to: &readEntry) { ptr in
@@ -308,6 +358,14 @@ struct JITPlumbingTests {
         obj.defineOwn("a", JSProperty(slot: .data(.number(10))))
         let objBase = Unmanaged.passUnretained(obj).toOpaque()
         checkFieldRange(
+            "JSObject.kind",
+            offset: objOffsets.kind,
+            size: 1,
+            alignment: 1,
+            start: 16,
+            limit: objOffsets.instanceSize
+        )
+        checkFieldRange(
             "JSObject.shapeID",
             offset: objOffsets.shapeID,
             size: MemoryLayout<UInt32>.size,
@@ -348,12 +406,15 @@ struct JITPlumbingTests {
             limit: objOffsets.instanceSize
         )
         checkNoOverlap([
+            ("kind", objOffsets.kind..<(objOffsets.kind + 1)),
             ("shapeID", objOffsets.shapeID..<(objOffsets.shapeID + 4)),
             ("slots", objOffsets.slots..<(objOffsets.slots + 8)),
             ("elements", objOffsets.elements..<(objOffsets.elements + MemoryLayout<JSDenseElements>.size)),
             ("flags", objOffsets.flags..<(objOffsets.flags + 2)),
             ("prototypeRef", objOffsets.prototypeRef..<(objOffsets.prototypeRef + 8)),
         ])
+        #expect(objBase.load(fromByteOffset: objOffsets.kind, as: UInt8.self) != objOffsets.kindArray)
+        #expect(objBase.load(fromByteOffset: objOffsets.kind, as: UInt8.self) != objOffsets.kindFunction)
         #expect(objBase.load(fromByteOffset: objOffsets.shapeID, as: UInt32.self) == obj.shapeID)
         #expect(
             objBase.load(fromByteOffset: objOffsets.prototypeRef, as: Unmanaged<JSObject>?.self)?
@@ -369,13 +430,14 @@ struct JITPlumbingTests {
         #expect((updatedFlags & JSObject.Flags.registered.rawValue) != 0)
         let arr = context.interpreter.makeArray([.number(1), .number(2), .number(3)])
         let arrBase = Unmanaged.passUnretained(arr).toOpaque()
+        #expect(arrBase.load(fromByteOffset: objOffsets.kind, as: UInt8.self) == objOffsets.kindArray)
         let arrElementsLen = arrBase.load(
             fromByteOffset: objOffsets.elements + JSJITOffsets.shared.denseElements.storedLength,
             as: UInt32.self
         )
         #expect(arrElementsLen == 3)
 
-        // JSFunction
+        // JSFunction & JSNativeFunction
         guard case .object(let fnObj) = try context.evaluate("(function sample(x) { return x + 1; })") else {
             Issue.record("expected function")
             return
@@ -388,6 +450,8 @@ struct JITPlumbingTests {
         fn.code = Unmanaged.passUnretained(code)
         let fnOffsets = JSJITOffsets.shared.function
         let fnBase = Unmanaged.passUnretained(fn).toOpaque()
+        #expect(fnBase.load(fromByteOffset: objOffsets.kind, as: UInt8.self) == objOffsets.kindFunction)
+        #expect(fnBase.load(fromByteOffset: fnOffsets.isNative, as: Bool.self) == false)
         checkFieldRange(
             "JSFunction.code",
             offset: fnOffsets.code,
@@ -404,10 +468,27 @@ struct JITPlumbingTests {
             start: objOffsets.instanceSize,
             limit: fnOffsets.instanceSize
         )
+        checkFieldRange(
+            "JSFunction.isNative",
+            offset: fnOffsets.isNative,
+            size: 1,
+            alignment: 1,
+            start: objOffsets.instanceSize,
+            limit: fnOffsets.instanceSize
+        )
         checkNoOverlap([
             ("code", fnOffsets.code..<(fnOffsets.code + 8)),
             ("closureRef", fnOffsets.closureRef..<(fnOffsets.closureRef + 8)),
+            ("isNative", fnOffsets.isNative..<(fnOffsets.isNative + 1)),
         ])
+        guard case .object(let sqrtObj) = try context.evaluate("Math.sqrt") else {
+            Issue.record("expected Math.sqrt")
+            return
+        }
+        let sqrtBase = Unmanaged.passUnretained(sqrtObj).toOpaque()
+        #expect(sqrtBase.load(fromByteOffset: objOffsets.kind, as: UInt8.self) == objOffsets.kindFunction)
+        #expect(sqrtBase.load(fromByteOffset: fnOffsets.isNative, as: Bool.self) == true)
+        #expect(sqrtBase.load(fromByteOffset: fnOffsets.nativeDirect, as: JSDirectBody?.self) != nil)
         #expect(
             fnBase.load(fromByteOffset: fnOffsets.code, as: Unmanaged<JSBytecode>?.self)?
                 .takeUnretainedValue() === code
@@ -430,9 +511,15 @@ struct JITPlumbingTests {
             ("parameterCount", bcOffsets.parameterCount..<(bcOffsets.parameterCount + 8)),
             ("entrySteps", bcOffsets.entrySteps..<(bcOffsets.entrySteps + 8)),
             ("isCalledPlainly", bcOffsets.isCalledPlainly..<(bcOffsets.isCalledPlainly + 1)),
+            (
+                "isCalledPlainlyOnObjects",
+                bcOffsets.isCalledPlainlyOnObjects..<(bcOffsets.isCalledPlainlyOnObjects + 1)
+            ),
             ("strict", bcOffsets.strict..<(bcOffsets.strict + 1)),
             ("callCount", bcOffsets.callCount..<(bcOffsets.callCount + 4)),
             ("jitEntry", bcOffsets.jitEntry..<(bcOffsets.jitEntry + 8)),
+            ("jitOffsets", bcOffsets.jitOffsets..<(bcOffsets.jitOffsets + 8)),
+            ("jitAttempted", bcOffsets.jitAttempted..<(bcOffsets.jitAttempted + 1)),
         ])
         #expect(
             bcBase.load(fromByteOffset: bcOffsets.words, as: UnsafeMutablePointer<Int32>.self) == code.words
@@ -459,6 +546,10 @@ struct JITPlumbingTests {
         #expect(bcBase.load(fromByteOffset: bcOffsets.parameterCount, as: Int.self) == code.parameterCount)
         #expect(bcBase.load(fromByteOffset: bcOffsets.entrySteps, as: Int.self) == code.entrySteps)
         #expect(bcBase.load(fromByteOffset: bcOffsets.isCalledPlainly, as: Bool.self) == code.isCalledPlainly)
+        #expect(
+            bcBase.load(fromByteOffset: bcOffsets.isCalledPlainlyOnObjects, as: Bool.self)
+                == code.isCalledPlainlyOnObjects
+        )
         #expect(bcBase.load(fromByteOffset: bcOffsets.strict, as: Bool.self) == code.strict)
         bcBase.storeBytes(of: UInt32(42), toByteOffset: bcOffsets.callCount, as: UInt32.self)
         #expect(code.callCount == 42)
@@ -466,6 +557,74 @@ struct JITPlumbingTests {
         bcBase.storeBytes(of: fakeEntry, toByteOffset: bcOffsets.jitEntry, as: UnsafeRawPointer?.self)
         #expect(code.jitEntry == fakeEntry)
         code.jitEntry = nil
+        bcBase.storeBytes(of: true, toByteOffset: bcOffsets.jitAttempted, as: Bool.self)
+        #expect(code.jitAttempted == true)
+        code.jitAttempted = false
+        let fakeOffsets = UnsafeMutablePointer<UInt32>(bitPattern: 0xCAFE_BAB0)
+        bcBase.storeBytes(
+            of: fakeOffsets,
+            toByteOffset: bcOffsets.jitOffsets,
+            as: UnsafeMutablePointer<UInt32>?.self
+        )
+        #expect(code.jitOffsets == fakeOffsets)
+        code.jitOffsets = nil
+
+        // JSScope, JSScope.Binding, and JSEnvironmentCache
+        let scopeOffsets = JSJITOffsets.shared.scope
+        let parentScope = JSScope(parent: nil)
+        let childScope = JSScope(parent: parentScope)
+        let layoutToken = JSLayoutToken()
+        let tokenRaw = Unmanaged.passUnretained(layoutToken).toOpaque()
+        childScope.layoutID = tokenRaw
+        childScope.bindings["x"] = JSScope.Binding(value: .number(77), mutable: true)
+        childScope.fixLayout()
+        let childBase = Unmanaged.passUnretained(childScope).toOpaque()
+        #expect(
+            childBase.load(fromByteOffset: scopeOffsets.parentRef, as: Unmanaged<JSScope>?.self)?
+                .takeUnretainedValue() === parentScope
+        )
+        #expect(
+            childBase.load(fromByteOffset: scopeOffsets.layoutID, as: UnsafeMutableRawPointer?.self)
+                == tokenRaw
+        )
+        #expect(childBase.load(fromByteOffset: scopeOffsets.bindingsIsFixed, as: Bool.self) == true)
+        let bindingsPtr = childBase.load(
+            fromByteOffset: scopeOffsets.bindingsValues,
+            as: UnsafeMutablePointer<JSScope.Binding>?.self
+        )
+        #expect(bindingsPtr != nil)
+        let bindOffsets = JSJITOffsets.shared.binding
+        #expect(bindOffsets.value == 0)
+        #expect(bindOffsets.flags == 15)
+        #expect(bindOffsets.stride == 16)
+        if let bindingsPtr {
+            let bindRaw = UnsafeRawPointer(bindingsPtr)
+            #expect(bindRaw.load(fromByteOffset: bindOffsets.value, as: Double.self) == 77)
+            let flagsByte = bindRaw.load(fromByteOffset: bindOffsets.flags, as: UInt8.self)
+            #expect((flagsByte & 3) == 3)
+        }
+
+        let envOffsets = JSJITOffsets.shared.environmentCache
+        var envCache = JSEnvironmentCache(
+            "x".packedASCII!,
+            from: layoutToken,
+            to: layoutToken,
+            distance: 2,
+            slot: 5
+        )
+        withUnsafeMutablePointer(to: &envCache) { ptr in
+            let raw = UnsafeMutableRawPointer(ptr)
+            #expect(
+                raw.load(fromByteOffset: envOffsets.fixedStart, as: UnsafeMutableRawPointer?.self) == tokenRaw
+            )
+            #expect(
+                raw.load(fromByteOffset: envOffsets.targetLayout, as: UnsafeMutableRawPointer?.self)
+                    == tokenRaw
+            )
+            #expect(raw.load(fromByteOffset: envOffsets.distance, as: Int32.self) == 2)
+            #expect(raw.load(fromByteOffset: envOffsets.slot, as: Int32.self) == 5)
+            #expect(raw.load(fromByteOffset: envOffsets.isGlobal, as: Bool.self) == false)
+        }
     }
 
     @Test("JSJITMode parses environment and respects explicit overrides")
@@ -505,7 +664,9 @@ struct JITPlumbingTests {
 
     @Test("JSJITRuntime performOne, chargeSteps, and compileIfHot round-trip cleanly")
     func runtimeBridgeRoundTrip() throws {
-        let context = JSContext(limits: JSExecutionLimits(maximumSteps: 500))
+        var limits = JSExecutionLimits(maximumSteps: 500)
+        limits.jitMode = .auto
+        let context = JSContext(limits: limits)
         defer { context.invalidate() }
         let interpreter = context.interpreter
         let state = interpreter.executionState
@@ -639,6 +800,94 @@ struct JITPlumbingTests {
             #expect(!exhausted)
             #expect(state.pointee.failure as? JSError != nil)
             state.pointee.failure = nil
+
+            // chargeLoop returns true under budget, false with nil outFrame on exhaustion.
+            state.pointee.stepsRemaining = 100
+            let loopOk = JSJITRuntime.shared.chargeLoop(
+                UnsafeMutableRawPointer(state),
+                UnsafeMutableRawPointer(frame2),
+                entryPC,
+                4,
+                &outFrame,
+                &outPC
+            )
+            #expect(loopOk)
+            #expect(state.pointee.stepsRemaining == 96)
+
+            outFrame = UnsafeMutableRawPointer(frame2)
+            outPC = entryPC
+            let loopExhausted = JSJITRuntime.shared.chargeLoop(
+                UnsafeMutableRawPointer(state),
+                UnsafeMutableRawPointer(frame2),
+                entryPC,
+                500,
+                &outFrame,
+                &outPC
+            )
+            #expect(!loopExhausted)
+            #expect(outFrame == nil)
+            #expect(outPC == nil)
+            #expect(state.pointee.failure as? JSError != nil)
+            state.pointee.failure = nil
+
+            // copyValueSlow preserves byte 15 on JSScope.Binding across object/string/plain copies.
+            let objA = interpreter.makeObject()
+            let objB = interpreter.makeObject()
+            var binding = JSScope.Binding(value: .number(1), mutable: true)
+            let expectedFlags = binding.flags.rawValue
+            var srcObjA = JSValue.object(objA)
+            var srcObjB = JSValue.object(objB)
+            var srcStr = JSValue.string(JSString("a long heap-allocated string value for copyValueSlow"))
+            var srcNum = JSValue.number(99.5)
+            withUnsafeMutablePointer(to: &binding) { bindPtr in
+                let dstRaw = UnsafeMutableRawPointer(bindPtr)
+                withUnsafePointer(to: &srcObjA) {
+                    JSJITRuntime.shared.copyValueSlow(dstRaw, UnsafeRawPointer($0))
+                }
+                #expect(bindPtr.pointee.flags.rawValue == expectedFlags)
+                withUnsafePointer(to: &srcObjA) {
+                    JSJITRuntime.shared.copyValueSlow(dstRaw, UnsafeRawPointer($0))
+                }
+                #expect(bindPtr.pointee.flags.rawValue == expectedFlags)
+                withUnsafePointer(to: &srcObjB) {
+                    JSJITRuntime.shared.copyValueSlow(dstRaw, UnsafeRawPointer($0))
+                }
+                #expect(bindPtr.pointee.flags.rawValue == expectedFlags)
+                withUnsafePointer(to: &srcStr) {
+                    JSJITRuntime.shared.copyValueSlow(dstRaw, UnsafeRawPointer($0))
+                }
+                #expect(bindPtr.pointee.flags.rawValue == expectedFlags)
+                withUnsafePointer(to: &srcNum) {
+                    JSJITRuntime.shared.copyValueSlow(dstRaw, UnsafeRawPointer($0))
+                }
+                #expect(bindPtr.pointee.flags.rawValue == expectedFlags)
+                if case .number(let n) = bindPtr.pointee.value {
+                    #expect(n == 99.5)
+                } else {
+                    Issue.record("expected 99.5 after copyValueSlow")
+                }
+            }
+
+            // compileIfHot compiles once callCount reaches jitThreshold.
+            state.pointee.jitThreshold = 2
+            code.callCount = 0
+            code.jitAttempted = false
+            code.jitEntry = nil
+            #expect(
+                JSJITRuntime.shared.compileIfHot(
+                    UnsafeMutableRawPointer(state),
+                    Unmanaged.passUnretained(code).toOpaque()
+                ) == nil
+            )
+            let compiledEntry = JSJITRuntime.shared.compileIfHot(
+                UnsafeMutableRawPointer(state),
+                Unmanaged.passUnretained(code).toOpaque()
+            )
+            #if arch(arm64) && os(macOS)
+                #expect(compiledEntry != nil)
+                #expect(code.jitEntry == compiledEntry)
+            #endif
+
             state.pointee.frame = savedFrame
         }
     }
