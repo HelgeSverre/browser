@@ -948,7 +948,7 @@ private func runCallNamedSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C
 /// holds a string or an object, which is then none of their operands.
 @inline(never)
 private func runClearingTarget(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
-    pc.register(1, r).clear()
+    pc.register(1, r).end()
     resume(s, pc, frame(f))
 }
 
