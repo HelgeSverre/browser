@@ -510,7 +510,7 @@ package final class DedicatedWorkerRuntime: @unchecked Sendable {
 
     package var pendingTaskCount: Int { state.withLock { $0.work.count } }
 
-    package var hasWorkerThread: Bool { executor.isRunning }
+    var hasWorkerThread: Bool { executor.isRunning }
 
     private func scheduleDrain() {
         executor.submit { [self] in drain() }
