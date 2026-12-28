@@ -210,7 +210,10 @@ struct ScriptPolicy: Sendable {
                     $0.matchesNonce(nonce) || $0.allowsExternal(url, documentURL: documentURL)
                 }
             },
-            checkResponse: { cors || matchesCSPOrigin($0.url, documentURL) || allowsEmbedding($0) },
+            checkResponse: {
+                $0.url.hasScheme(.data) || cors || matchesCSPOrigin($0.url, documentURL)
+                    || allowsEmbedding($0)
+            },
             filter: network?.filter
         )
     }

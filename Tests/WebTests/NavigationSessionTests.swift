@@ -634,6 +634,67 @@ struct NavigationSessionTests {
         #expect(page.diagnostics == (allowed ? [] : [.scriptPolicyRejected]))
     }
 
+    @Test func dataResourcesBypassRequireCorpButNotCSP() async throws {
+        let session = BrowserSession(configuration: configuration())
+        let dataImage =
+            "data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%221%22%20height=%221%22/%3E"
+        let loadDataImage = """
+            <script>
+              const image = new Image();
+              image.onload = () => { document.title = 'loaded'; };
+              image.onerror = () => { document.title = 'blocked'; };
+              image.src = '\(dataImage)';
+            </script>
+            """
+        let dataPage = Page(
+            html: loadDataImage,
+            url: URL(string: "https://origin.example.test/")!
+        )
+        try await dataPage.prepare(session: session, embedderPolicy: "require-corp")
+        try await drainImports(on: dataPage, session: session)
+        #expect(dataPage.title == "loaded")
+        #expect(dataPage.diagnostics.isEmpty)
+
+        let cspPage = Page(
+            html: loadDataImage,
+            url: URL(string: "https://origin.example.test/")!
+        )
+        try await cspPage.prepare(
+            session: session,
+            policyHeaders: ["img-src 'self'"],
+            embedderPolicy: "require-corp"
+        )
+        try await drainImports(on: cspPage, session: session)
+        #expect(cspPage.title == "blocked")
+        #expect(cspPage.diagnostics == [.resourceLoadFailure])
+
+        let loadCrossOriginImage = """
+            <script>
+              const image = new Image();
+              image.onload = () => { document.title = 'loaded'; };
+              image.onerror = () => { document.title = 'blocked'; };
+              image.src = 'https://assets.other.test/unmarked.svg';
+            </script>
+            """
+        let unisolatedPage = Page(
+            html: loadCrossOriginImage,
+            url: URL(string: "https://origin.example.test/")!
+        )
+        try await unisolatedPage.prepare(session: session)
+        try await drainImports(on: unisolatedPage, session: session)
+        #expect(unisolatedPage.title == "loaded")
+        #expect(unisolatedPage.diagnostics.isEmpty)
+
+        let crossOriginPage = Page(
+            html: loadCrossOriginImage,
+            url: URL(string: "https://origin.example.test/")!
+        )
+        try await crossOriginPage.prepare(session: session, embedderPolicy: "require-corp")
+        try await drainImports(on: crossOriginPage, session: session)
+        #expect(crossOriginPage.title == "blocked")
+        #expect(crossOriginPage.diagnostics == [.resourceLoadFailure])
+    }
+
     @Test(arguments: [
         ("unknown-value", true),
         ("?option SHA256-invalid", true),
@@ -1039,6 +1100,13 @@ private final class NavigationProtocol: URLProtocol, @unchecked Sendable {
                 headers = ["Content-Type": "text/plain", "X-Content-Type-Options": "NoSniff"]
             }
             result = response(url, 200, headers, Data("document.title='authorized'".utf8))
+        case ("assets.other.test", "/unmarked.svg"):
+            result = response(
+                url,
+                200,
+                ["Content-Type": "image/svg+xml"],
+                Data("<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>".utf8)
+            )
         case ("origin.example.test", "/entry.js"):
             result = response(url, 302, ["Location": "https://assets.example.test/js/main.js"])
         case ("assets.example.test", "/js/main.js"):
