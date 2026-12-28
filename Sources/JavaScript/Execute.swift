@@ -688,9 +688,10 @@ private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
             let shouldEnterJIT: Bool = target.pointee.code._withUnsafeGuaranteedRef { code in
                 if code.jitEntry != nil { return true }
                 if !code.jitAttempted {
-                    // Each periodic `.loop` poll represents ~64 step charges; bump toward threshold so
-                    // hot loops OSR-compile promptly without adding any instructions to `runLoop`.
-                    let bumped = code.callCount > UInt32.max - 16 ? UInt32.max - 1 : code.callCount &+ 16
+                    // Each periodic `.loop` poll represents ~64 step charges; bump by 128 so hot
+                    // loops OSR-compile after ~2 polls (~128 steps) while cold functions wait for
+                    // 256 entries, without adding any instructions to `runLoop`.
+                    let bumped = code.callCount > UInt32.max - 128 ? UInt32.max - 1 : code.callCount &+ 128
                     code.callCount = bumped
                     return bumped >= jitThreshold
                 }

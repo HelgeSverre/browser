@@ -71,11 +71,16 @@ struct BaselineJITTests {
                 s = s++;
                 let s2 = 42;
                 s2 = s2--;
+                let pows = [
+                    a ** 0, a ** -0, a ** 1, a ** 2, a ** 3,
+                    NaN ** 0, NaN ** 1, NaN ** 2,
+                    (-0) ** 1, (-0) ** 2, (-Infinity) ** 2, Infinity ** 0,
+                ].map(v => Object.is(v, -0) ? "-0" : String(v)).join(",");
                 let nots = [
                     !0, !-0, !NaN, !1, !-1, !Infinity,
                     !true, !false, !null, !undefined, !"", !"hi", !{}
                 ].map(v => v ? 1 : 0).join(",");
-                return [x, y, z, w, n, p, r, c, c1, c2, c3, c4, s, s2, nots].join("|");
+                return [x, y, z, w, n, p, r, c, c1, c2, c3, c4, s, s2, pows, nots].join("|");
             }
             let out = "";
             for (let i = 0; i < 80; i++) {
@@ -194,21 +199,21 @@ struct BaselineJITTests {
             Issue.record("expected function")
             return
         }
-        // Cold call (< 64): should not compile or allocate MAP_JIT slabs yet.
-        _ = try autoCtx.evaluate("addOne(1);")
+        // Cold calls (< 256): should not compile or allocate MAP_JIT slabs yet.
+        _ = try autoCtx.evaluate("addOne(1); addOne(2); addOne(3);")
         let code = try #require(fn.scriptFunction?.node.takeUnretainedValue().compiled)
-        #expect(code.jitEntry == nil)
+        #expect(code.jitEntry == nil, "cold function under 256 calls must not compile in .auto")
         #expect(autoCtx.interpreter.jitCodePool == nil)
 
-        // Warm past 64 calls: should compile and populate jitEntry + jitOffsets.
+        // Warm past 256 calls: should compile and populate jitEntry + jitOffsets.
         let sum = try autoCtx.evaluate(
             """
             let s = 0;
-            for (let i = 0; i < 100; i++) s += addOne(i);
+            for (let i = 0; i < 350; i++) s += addOne(i);
             s;
             """
         )
-        #expect(sameJSValue(sum, .number(5050)))
+        #expect(sameJSValue(sum, .number(61425)))
         #expect(code.jitEntry != nil)
         #expect(code.jitOffsets != nil)
         #expect(autoCtx.interpreter.jitCodePool != nil)
@@ -846,7 +851,7 @@ struct BaselineJITTests {
             }
             const b = new Box();
             let sum = 0;
-            for (let i = 0; i < 120; i++) {
+            for (let i = 0; i < 360; i++) {
                 sum += b.swapPrivate();
             }
             ({ fn: Box.prototype.swapPrivate, sum });
@@ -857,7 +862,7 @@ struct BaselineJITTests {
         defer { autoCtx.invalidate() }
         let autoRes = try autoCtx.evaluate(source)
         let autoSum = try autoCtx.property("sum", of: autoRes)
-        #expect(sameJSValue(autoSum, .number(240)))
+        #expect(sameJSValue(autoSum, .number(720)))
         guard case .object(let autoFn) = try autoCtx.property("fn", of: autoRes) else {
             Issue.record("expected function")
             return
@@ -872,7 +877,7 @@ struct BaselineJITTests {
         defer { forceCtx.invalidate() }
         let forceRes = try forceCtx.evaluate(source)
         let forceSum = try forceCtx.property("sum", of: forceRes)
-        #expect(sameJSValue(forceSum, .number(240)))
+        #expect(sameJSValue(forceSum, .number(720)))
         guard case .object(let forceFn) = try forceCtx.property("fn", of: forceRes) else {
             Issue.record("expected function")
             return
@@ -1134,7 +1139,7 @@ struct BaselineJITTests {
                 }
             }
             const sec = new Secret();
-            for (let i = 0; i < 80; i++) sec.swap();
+            for (let i = 0; i < 350; i++) sec.swap();
             hot(1000);
             """
         )
@@ -1147,5 +1152,281 @@ struct BaselineJITTests {
         #expect(stats.summaryLine.contains("skipped="))
         #expect(stats.summaryLine.contains("deopts="))
         #expect(stats.summaryLine.contains("fallbacks="))
+    }
+
+    @Test("Basic-block register cache invalidation across branches, exceptions, and slow paths")
+    func blockCacheInvalidationBranchesExceptionsAndSlowPaths() throws {
+        let source = """
+            function branchJoin(x, flag) {
+                let a = x + 1;
+                let b = a * 2;
+                let c = b - 3;
+                if (flag) {
+                    a = a + 10;
+                    b = b ^ 5;
+                } else {
+                    a = a - 10;
+                    c = c * 3;
+                }
+                return a + b + c;
+            }
+            function tryMidChain(x, shouldThrow) {
+                let a = x + 5;
+                let b = a * 3;
+                let acc = 0;
+                try {
+                    acc = a + b;
+                    if (shouldThrow) throw acc + 1;
+                    acc = acc + (a << 2);
+                } catch (e) {
+                    acc = e + a + b;
+                }
+                return acc;
+            }
+            function slowMidChain(a, b, c) {
+                let x = a + 1;
+                let y = x * 2;
+                let z = y + b; // slow string concat when b is string
+                return String(z) + ":" + (x + y) + ":" + (c | 0);
+            }
+            let out = [];
+            for (let i = 0; i < 300; i++) {
+                out.push(branchJoin(i, (i & 1) === 0));
+                out.push(tryMidChain(i, (i % 7) === 0));
+            }
+            out.push(slowMidChain(10, 5, 3));
+            out.push(slowMidChain(10, "str", 1.5));
+            out.push(slowMidChain(10, "hi", 1e20));
+            out.join("|");
+            """
+        _ = try expectDifferential(source)
+    }
+
+    @Test("Chained bitwise ops, unsigned >>> 32-bit edge cases, and non-Int32 fallback mid-chain")
+    func chainedBitwiseUnsignedAndFallback() throws {
+        let source = """
+            function chain(a, b) {
+                let x = (a << 5) ^ (a >>> 3) ^ b;
+                let y = (b + (x & 0xffff)) | (a & 7);
+                x ^= ~y >> 2;
+                let u1 = (x >>> 0) + 1;
+                let u2 = (x >>> 1) ^ (y >>> 0);
+                let u3 = (-1 >>> 0) + (0x80000000 >>> 0);
+                return [x, y, u1, u2, u3].join(",");
+            }
+            function unsignedShifts(v) {
+                let a = v >>> 0;
+                let b = a + 1;          // materialize unsigned 32-bit via 64-bit scvtf
+                let c = (v >>> 0) ^ 1;  // keep as 32-bit bit pattern across bitwise op
+                let d = ((v | 0) >>> 0) + ((v << 0) >>> 0);
+                let e = (v >>> 0) >>> 0;
+                return [a, b, c, d, e].join(",");
+            }
+            function midChainFallback(a, b, c) {
+                let t1 = (a ^ 0x55) << 1;
+                let t2 = t1 | (b & 0xff);
+                let t3 = t2 ^ (c | 0); // c can be NaN / 1.5 / 1e20 / string
+                let t4 = (t3 >>> 0) + t1;
+                return [t1, t2, t3, t4].join(",");
+            }
+            let out = [];
+            for (let i = 0; i < 300; i++) {
+                out.push(chain(i * 12345 - 50000, i * 6789));
+            }
+            const edges = [-1, 0, -0, 1, 0x7fffffff, 0x80000000, -0x80000000, 0xffffffff, -2];
+            for (const v of edges) out.push(unsignedShifts(v));
+            const bad = [0, 1.5, -2.7, NaN, Infinity, -Infinity, 1e20, -1e20, 9007199254740991, "42"];
+            for (const c of bad) out.push(midChainFallback(0x1234, 0x5678, c));
+            out.join("|");
+            """
+        let res = try expectDifferential(source)
+        #expect(res.description.contains("4294967295"))
+        #expect(res.description.contains("2147483648"))
+    }
+
+    @Test("Promoted inner loops cover OSR mid-execution, dynamic type bailout, and step/interruption exits")
+    func promotedInnerLoopsOSRBailoutAndInterruption() throws {
+        // 1. OSR mid-execution inside a pure numeric inner loop
+        let osrSource = """
+            function sumOSR(n) {
+                let s = 0;
+                let k = 1;
+                for (let i = 0; i < n; i++) {
+                    s += i * 2 + k;
+                    k = (k + 3) & 255;
+                }
+                return s + k;
+            }
+            sumOSR(5000);
+            """
+        let osrVal = try expectDifferential(osrSource)
+        #expect(sameJSValue(osrVal, .number(25_629_933)))
+
+        // 2. Promoted loop bailout on dynamic type change at iteration 500 (number -> string)
+        let bailoutSource = """
+            function dynamicBailout(arr) {
+                let acc = 0;
+                let extra = 1;
+                for (let i = 0; i < arr.length; i++) {
+                    acc = acc + arr[i];
+                    extra += 2;
+                }
+                return String(acc) + "|" + extra;
+            }
+            const items = [];
+            for (let i = 0; i < 700; i++) items.push(i === 500 ? "SWITCH" : 1);
+            dynamicBailout(items);
+            """
+        let bailVal = try expectDifferential(bailoutSource)
+        #expect(bailVal.description.hasPrefix("500SWITCH111"))
+
+        // 3. Promoted loop where a promoted variable starts non-numeric on iter 0 then becomes numeric
+        let initLaterSource = """
+            function initInside(n) {
+                let x = "init";
+                let sum = 0;
+                for (let i = 0; i < n; i++) {
+                    x = i * 3;
+                    sum += x;
+                }
+                return sum + x;
+            }
+            initInside(1500);
+            """
+        _ = try expectDifferential(initLaterSource)
+
+        // 4. Promoted loop step-limit & interruption exit (and outer catch sees exact loop state)
+        var stepLimits = JSExecutionLimits(maximumSteps: 800)
+        stepLimits.jitMode = .force
+        let stepCtx = JSContext(limits: stepLimits)
+        defer { stepCtx.invalidate() }
+        #expect(throws: JSError.self) {
+            _ = try stepCtx.evaluate(
+                """
+                function spin() {
+                    let s = 0;
+                    for (let i = 0; i < 1000000; i++) s += i;
+                    return s;
+                }
+                spin();
+                """
+            )
+        }
+
+        var intLimits = JSExecutionLimits(maximumSteps: 10_000_000)
+        intLimits.jitMode = .force
+        let intCtx = JSContext(limits: intLimits)
+        defer { intCtx.invalidate() }
+        let polls = Atomic<Int>(0)
+        intCtx.setInterruptionCheck {
+            polls.wrappingAdd(1, ordering: .relaxed).newValue >= 4
+        }
+        #expect(throws: JSError.self) {
+            _ = try intCtx.evaluate(
+                """
+                function hotSpin() {
+                    let a = 1, b = 2;
+                    for (let i = 0; i < 1000000; i++) {
+                        a = (a + b) & 0xffff;
+                        b = (b + i) & 0xffff;
+                    }
+                    return a + b;
+                }
+                hotSpin();
+                """
+            )
+        }
+        #expect(polls.load(ordering: .relaxed) >= 4)
+    }
+
+    @Test("Register aliasing (x += x, y = x++, x = x++) and polymorphic callNamed/getNamed match interpreter")
+    func registerAliasingAndPolymorphicICs() throws {
+        let source = """
+            function aliasTest(seed) {
+                let x = seed;
+                x += x;
+                x *= x;
+                x ^= x;
+                x = seed + 3;
+                let y = x++;
+                let z = x--;
+                let self1 = x;
+                self1 = self1++;
+                let self2 = x;
+                self2 = self2--;
+                let w = seed + 1;
+                w = w + w;
+                w = w << (w & 3);
+                return [x, y, z, self1, self2, w].join(",");
+            }
+            let aliasOut = [];
+            for (let i = 0; i < 300; i++) aliasOut.push(aliasTest(i));
+
+            // 2-way & 3-way polymorphic inherited method calls and property reads
+            class A { constructor(v) { this.v = v; } calc() { return this.v * 2; } }
+            class B { constructor(v) { this.v = v; this.extra = 1; } calc() { return this.v * 3 + 1; } }
+            class C { constructor(v) { this.tag = 0; this.v = v; } calc() { return this.v * 5 + 2; } }
+            const objs = [];
+            for (let i = 0; i < 60; i++) {
+                objs.push(i % 3 === 0 ? new A(i) : i % 3 === 1 ? new B(i) : new C(i));
+            }
+            function polySum(list) {
+                let s = 0;
+                for (let n = 0; n < 20; n++) {
+                    for (let i = 0; i < list.length; i++) {
+                        s += list[i].calc() + list[i].v;
+                    }
+                }
+                return s;
+            }
+            aliasOut.slice(-5).join("|") + "|" + polySum(objs);
+            """
+        _ = try expectDifferential(source)
+    }
+
+    @Test("Cold-threshold non-compilation and fast deopt for non-looping fallback-heavy functions in .auto")
+    func coldThresholdAndFastNonLoopDeopt() throws {
+        // 1. Function called 200 times (< 256) must remain uncompiled in .auto.
+        let coldCtx = JSContext(limits: JSExecutionLimits(jitMode: .auto))
+        defer { coldCtx.invalidate() }
+        guard
+            case .object(let coldFn) = try coldCtx.evaluate(
+                """
+                function coldHelper(x) { return x * 2 + 1; }
+                let total = 0;
+                for (let i = 0; i < 200; i++) total += coldHelper(i);
+                coldHelper;
+                """
+            )
+        else {
+            Issue.record("expected function")
+            return
+        }
+        let coldCode = try #require(coldFn.scriptFunction?.node.takeUnretainedValue().compiled)
+        #expect(coldCode.jitEntry == nil, "200 calls must stay below 256 .auto threshold")
+
+        // 2. Non-looping function with string concat fallback deopts at 32 slow calls (not 128).
+        let deoptCtx = JSContext(limits: JSExecutionLimits(jitMode: .auto))
+        defer { deoptCtx.invalidate() }
+        guard
+            case .object(let fn) = try deoptCtx.evaluate(
+                """
+                function joinPair(a, b) { return a + b; }
+                let acc = 0;
+                // Warm with numbers past 256 so it compiles natively.
+                for (let i = 0; i < 350; i++) acc += joinPair(i, 1);
+                // Now hit 45 string slow calls with zero loops (jitFastTicks <= 2) -> must deopt at 32!
+                for (let i = 0; i < 45; i++) acc += joinPair("a", "b").length;
+                joinPair;
+                """
+            )
+        else {
+            Issue.record("expected function")
+            return
+        }
+        let deoptCode = try #require(fn.scriptFunction?.node.takeUnretainedValue().compiled)
+        #expect(deoptCode.jitAttempted == true)
+        #expect(deoptCode.jitEntry == nil, "non-looping fallback-heavy function must deopt by 32 slow calls")
+        #expect(deoptCtx.interpreter.jitTelemetry.deoptimizedFunctions >= 1)
     }
 }
