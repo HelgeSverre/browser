@@ -145,23 +145,43 @@ final class JSClassElements {
     struct Field {
         let key: FieldKey
         /// Nil if the field starts with `constant`.
-        let initializer: JSObject?
+        var initializer: JSObject?
         let constant: JSValue
         /// The initializer is an anonymous function, which takes the name of a computed key.
         let namesFunction: Bool
-        fileprivate var addition = JSRememberedAddition()
+        fileprivate(set) var addition = JSRememberedAddition()
 
-        init(key: FieldKey, initializer: JSObject?, constant: JSValue, namesFunction: Bool = false) {
+        init(
+            key: FieldKey,
+            initializer: JSObject?,
+            constant: JSValue,
+            namesFunction: Bool = false,
+            addition: JSRememberedAddition = JSRememberedAddition()
+        ) {
             self.key = key
             self.initializer = initializer
             self.constant = constant
             self.namesFunction = namesFunction
+            self.addition = addition
+        }
+    }
+
+    /// Clears references while retaining array capacities for pooling inside `JSRealm`.
+    @inline(__always)
+    func resetForPool() {
+        if !privateMethods.isEmpty { privateMethods.removeAll(keepingCapacity: true) }
+        if !fields.isEmpty {
+            if fields.count == 1 {
+                fields.removeLast()
+            } else {
+                fields.removeAll(keepingCapacity: true)
+            }
         }
     }
 }
 
 /// What the last object that got an element of a class had for a shape before and after.
-private struct JSRememberedAddition {
+struct JSRememberedAddition {
     var before: UInt32 = .max
     /// The shape afterwards is alive while this is still the generation of the shape table.
     var generation: UInt32 = 0
@@ -708,10 +728,8 @@ public class JSObject: CustomStringConvertible {
 
     private final func lazyNameValue(of function: JSFunction) -> JSString? {
         if let override = extra?.functionName { return override }
-        if let node = function.node {
-            return JSString(node.name ?? node.inferredName ?? node.memberName ?? "")
-        }
-        return function.native.map { JSString($0.callee.initialName) }
+        if let node = function.node { return node.nameString }
+        return function.native?.initialNameString
     }
 
     private static let lazyStackKey: JSString = "stack"
@@ -1479,28 +1497,93 @@ public class JSObject: CustomStringConvertible {
     /// Like a date and an error, an array and a regular expression stay what they are: the length and
     /// the pattern refer to no script value.
     package final func releaseReferences() {
+        let currentRealm = realm
+        let isNonNativeFunction = kind == .function && !unsafeDowncast(self, to: JSFunction.self).isNative
+        let canStage: Bool
+        if let currentRealm, currentRealm.isRecyclingOnCollect,
+            extra == nil,
+            (flags.rawValue
+                & (Flags.weakKey.rawValue | Flags.permanent.rawValue
+                    | Flags.usesIntrinsicPrototype.rawValue | Flags.htmlDDA.rawValue
+                    | Flags.refusesPrivateElements.rawValue))
+                == 0,
+            kind == .ordinary || kind == .array || isNonNativeFunction
+        {
+            switch builtinSlots {
+            case nil, .classElements: canStage = true
+            default: canStage = false
+            }
+        } else {
+            canStage = false
+        }
+
         let (storedSlots, storedCount, storedClass) = (slots, Int(shape.slotCount), slotClass)
         slots = nil
         slotClass = 0
-        let previousExtra = extra
-        extra = previousExtra?.withoutReferences
+        var previousExtra: JSObjectExtra?
+        if let existingExtra = extra {
+            previousExtra = existingExtra
+            extra = existingExtra.withoutReferences
+        }
         // The object stays one of its realm, so that no other realm can take it for its own.
-        shape = realm?.shapes.root(kind.shapeClass) ?? JSShapeTable.detachedRoot(kind.shapeClass)
+        shape = currentRealm?.shapes.root(kind.shapeClass) ?? JSShapeTable.detachedRoot(kind.shapeClass)
         flags.set(.anyCall, false)
-        let target = asFunction?.takeTarget()
+        var scriptNode: Unmanaged<JSFunctionNode>?
+        var scriptClosure: Unmanaged<JSScope>?
+        var nativeTarget: JSFunction.Target?
+        if kind == .function {
+            let fn = unsafeDowncast(self, to: JSFunction.self)
+            if fn.isNative {
+                nativeTarget = fn.takeTarget()
+            } else {
+                let refs = fn.takeScriptTarget()
+                scriptNode = refs.node
+                scriptClosure = refs.closure
+            }
+        }
         refreshShapeID()
         if let storedSlots { JSSlotBuffer.destroy(storedSlots, storedClass, initialized: storedCount) }
-        let storedElements = elements.take()
-        prototype = nil
-        collection?.removeAll()
-        weakCollection?.removeAll()
-        weakRef?.clear()
-        finalizationRegistry?.releaseReferences()
-        dateTimeFormat?.releaseReferences()
-        promise?.releaseReferences()
-        leaveCollection()
-        if builtinSlots != nil, regExp == nil { builtinSlots = nil }
-        withExtendedLifetime((previousExtra, target)) {}
+        let storedElements: JSDenseElements? =
+            (!elements.isEmpty || elements.length != 0) ? elements.take() : nil
+        if let prototype = takePrototype() { prototype.release() }
+        if let currentSlots = builtinSlots {
+            switch currentSlots {
+            case .collection(let collection):
+                collection.removeAll()
+                collection.owner = nil
+                builtinSlots = nil
+            case .weakCollection(let weakCollection):
+                weakCollection.removeAll()
+                weakCollection.holder = nil
+                builtinSlots = nil
+            case .weakRef(let weakRef):
+                weakRef.clear()
+                builtinSlots = nil
+            case .finalizationRegistry(let registry):
+                registry.releaseReferences()
+                builtinSlots = nil
+            case .dateTimeFormat(let format):
+                format.releaseReferences()
+                builtinSlots = nil
+            case .promise(let promise):
+                promise.releaseReferences()
+                builtinSlots = nil
+            case .classElements(let classElements):
+                builtinSlots = nil
+                if let currentRealm, currentRealm.isRecyclingOnCollect {
+                    classElements.resetForPool()
+                    currentRealm.stageClassElementsForPool(classElements)
+                }
+            case .regExp:
+                break
+            default:
+                builtinSlots = nil
+            }
+        }
+        if canStage, let currentRealm { currentRealm.stageObjectForPool(self) }
+        scriptNode?.release()
+        scriptClosure?.release()
+        withExtendedLifetime((previousExtra, nativeTarget)) {}
         withExtendedLifetime(storedElements) {}
     }
 }
@@ -1713,6 +1796,16 @@ extension JSObject {
     }
 
     @inline(__always)
+    private func destroyStoredValues(in heap: JSThreadHeap) {
+        if let slots {
+            self.slots = nil
+            slots.deinitializeRegisters(count: Int(shape.slotCount))
+            JSSlotBuffer.free(slots, slotClass, in: heap)
+        }
+        if !elements.isEmpty { elements.destroy() }
+    }
+
+    @inline(__always)
     final var hasNoStoredValues: Bool { slots == nil && elements.isEmpty }
 
     /// Whether this object holds only ordinary, array, or non-native script function state and can be
@@ -1738,7 +1831,7 @@ extension JSObject {
             passOnAndDestroyStoredValues(heap, recycleInto: realm)
         } else {
             assertHoldsNoObject()
-            destroyStoredValues()
+            destroyStoredValues(in: heap)
         }
         elements = JSDenseElements(holes: 0)
         slots = nil
@@ -1756,18 +1849,207 @@ extension JSObject {
         }
     }
 
+    /// Fast reset for an object whose slots and elements are already empty and holds no objects.
+    /// Returns true if a non-intrinsic prototype was queued on `heap` (requiring `drainIfNeeded`).
+    @inline(__always)
+    final func resetEmptyObjectFieldsForPool(_ heap: JSThreadHeap) -> Bool {
+        assert(!holdsObjects && slots == nil && elements.isEmpty)
+        slotClass = 0
+        shape = JSShapeTable.detachedRoot(kind.shapeClass)
+        shapeID = 0
+        flags = .lengthWritable
+        graphPosition = 0
+        if let prototype = takePrototype() {
+            if prototype._withUnsafeGuaranteedRef({ $0.isIntrinsicPrototype }) || !prototype.isOnlyReference {
+                prototype.release()
+                return false
+            }
+            heap.discard(prototype)
+            return true
+        }
+        return false
+    }
+
     /// Resets every field so a uniquely owned object can enter its realm's pool without retaining
     /// the realm, prototype, slots, or elements.
     @inline(__always)
     final func resetForPool(_ heap: JSThreadHeap, recycleInto realm: JSRealm? = nil) {
+        if !holdsObjects && hasNoStoredValues && prototypeRef == nil {
+            _ = resetEmptyObjectFieldsForPool(heap)
+            return
+        }
         resetObjectFieldsForPool(heap, recycleInto: realm)
         heap.drainIfNeeded()
+    }
+
+    /// Whether `self` is a registered, poolable class constructor holding `prototype` in slot 2.
+    @inline(__always)
+    final func isClassConstructorPairCandidate(linking prototype: JSObject) -> Bool {
+        guard isRegistered, extra == nil, kind == .function,
+            !unsafeDowncast(self, to: JSFunction.self).isNative,
+            (flags.rawValue
+                & (Flags.weakKey.rawValue | Flags.permanent.rawValue
+                    | Flags.usesIntrinsicPrototype.rawValue | Flags.htmlDDA.rawValue
+                    | Flags.refusesPrivateElements.rawValue))
+                == 0,
+            let slots, shape.slotCount >= 3,
+            (slots + 2).isObject,
+            (slots + 2).knownObject.toOpaque() == Unmanaged.passUnretained(prototype).toOpaque()
+        else { return false }
+        switch builtinSlots {
+        case nil, .classElements: return true
+        default: return false
+        }
+    }
+
+    /// Whether `self` is a registered, poolable class prototype holding `constructor` in slot 0.
+    @inline(__always)
+    final func isClassPrototypePairCandidate(linking constructor: JSObject) -> Bool {
+        guard isRegistered, extra == nil, builtinSlots == nil, kind == .ordinary,
+            (flags.rawValue
+                & (Flags.weakKey.rawValue | Flags.permanent.rawValue
+                    | Flags.usesIntrinsicPrototype.rawValue | Flags.htmlDDA.rawValue
+                    | Flags.refusesPrivateElements.rawValue))
+                == 0,
+            let slots, shape.slotCount >= 1,
+            slots.isObject,
+            slots.knownObject.toOpaque() == Unmanaged.passUnretained(constructor).toOpaque()
+        else { return false }
+        return true
+    }
+
+    /// Empties a proven-unreachable class constructor or prototype before `JSRegistry.dropRecent()`
+    /// recycles it, immediately recycling uniquely owned shallow children (methods, field initializers,
+    /// and `JSClassElements`) into `realm`'s pools.
+    @inline(__always)
+    final func breakDeadClassObject(_ heap: JSThreadHeap, recycleInto realm: JSRealm) {
+        let (storedSlots, storedCount, storedClass) = (slots, Int(shape.slotCount), slotClass)
+        slots = nil
+        slotClass = 0
+        let rootShape = realm.shapes.root(kind.shapeClass)
+        shape = rootShape
+        shapeID = rootShape.id
+        flags.set(.anyCall, false)
+        flags.set(.holdsObjects, false)
+        var scriptNode: Unmanaged<JSFunctionNode>?
+        var scriptClosure: Unmanaged<JSScope>?
+        if kind == .function {
+            let refs = unsafeDowncast(self, to: JSFunction.self).takeScriptTarget()
+            scriptNode = refs.node
+            scriptClosure = refs.closure
+        }
+        var recycledElements: JSClassElements?
+        if case .classElements(let elements) = builtinSlots {
+            builtinSlots = nil
+            recycledElements = elements
+        }
+        let storedElements: JSDenseElements? =
+            (!elements.isEmpty || elements.length != 0) ? elements.take() : nil
+        let previousPrototype = takePrototype()
+        // Object is now fully consistent; release or recycle taken children.
+        if let storedSlots {
+            for index in 0..<storedCount {
+                let slot = storedSlots + index
+                if slot.holdsPlainData { continue }
+                if slot.isObject {
+                    let taken = slot.knownObject
+                    if taken.isOnlyReference,
+                        taken._withUnsafeGuaranteedRef({
+                            $0.isShallow && $0.hasNoStoredValues && $0.isPoolable && $0.realm === realm
+                        })
+                    {
+                        slot.setUndefined()
+                        realm.recycleShallow(taken, in: heap)
+                        continue
+                    }
+                    if taken._withUnsafeGuaranteedRef({ !$0.isShallow }) {
+                        slot.setUndefined()
+                        heap.discard(taken)
+                        continue
+                    }
+                }
+                slot.deinitialize(count: 1)
+            }
+            JSSlotBuffer.free(storedSlots, storedClass, in: heap)
+        }
+        if recycledElements != nil {
+            let elementsRef = Unmanaged.passRetained(recycledElements.unsafelyUnwrapped)
+            recycledElements = nil
+            elementsRef._withUnsafeGuaranteedRef { elements in
+                if !elements.fields.isEmpty {
+                    for index in 0..<elements.fields.count {
+                        var initFn: JSObject? = nil
+                        swap(&initFn, &elements.fields[index].initializer)
+                        if initFn != nil {
+                            let ref = Unmanaged.passRetained(initFn.unsafelyUnwrapped)
+                            initFn = nil
+                            if ref.isOnlyReference,
+                                ref._withUnsafeGuaranteedRef({
+                                    $0.isShallow && $0.hasNoStoredValues && $0.isPoolable
+                                        && $0.realm === realm
+                                })
+                            {
+                                realm.recycleShallow(ref, in: heap)
+                            } else {
+                                ref.release()
+                            }
+                        }
+                    }
+                }
+                elements.resetForPool()
+            }
+            if elementsRef.isOnlyReference {
+                realm.recycleClassElementsUnmanaged(elementsRef)
+            } else {
+                elementsRef.release()
+            }
+        }
+        if let previousPrototype {
+            if previousPrototype._withUnsafeGuaranteedRef({ $0.isIntrinsicPrototype })
+                || !previousPrototype.isOnlyReference
+            {
+                previousPrototype.release()
+            } else {
+                heap.discard(previousPrototype)
+            }
+        }
+        scriptNode?.release()
+        if let scriptClosure {
+            if scriptClosure.isOnlyReference {
+                heap.discard(scriptClosure)
+            } else {
+                scriptClosure.release()
+            }
+        }
+        withExtendedLifetime(storedElements) {}
+    }
+
+    /// Detaches a uniquely owned, already-emptied object from its realm so it can enter the realm's pool
+    /// after `collectCycles` finishes releasing the graph's references.
+    @inline(__always)
+    final func detachForPoolAfterCollection() {
+        assert(slots == nil && slotClass == 0 && prototypeRef == nil)
+        assert(extra == nil && builtinSlots == nil && elements.isEmpty)
+        shape = JSShapeTable.detachedRoot(kind.shapeClass)
+        shapeID = 0
+        flags = .lengthWritable
+        graphPosition = 0
+        if kind == .function {
+            let fn = unsafeDowncast(self, to: JSFunction.self)
+            assert(!fn.isNative && fn.nodeRef == nil && fn.closureRef == nil && fn.code == nil)
+            fn.forwarding = .none
+        }
     }
 
     /// Installs a cached 1-step class `prototype` or `constructor` shape holding a single object slot,
     /// bypassing `defineOwn` hashing and shape-table lookups for fresh class objects.
     @inline(__always)
-    final func installClassLinkShape(_ shape: JSShape, slotClass: UInt8, slotIndex: Int, _ target: JSObject) {
+    final func installClassLinkShape(
+        _ shape: JSShape,
+        slotClass: UInt8,
+        slotIndex: Int,
+        _ target: JSObject
+    ) {
         assert(slots == nil && self.slotClass == 0)
         let count = Int(shape.slotCount)
         let buffer = JSSlotBuffer.allocate(slotClass)
@@ -1782,6 +2064,23 @@ extension JSObject {
         self.shape = shape
         shapeID = shape.id
         if !holdsObjects { beginHoldingObjects() }
+    }
+
+    /// Initializes an uninitialized slot past `shape.slotCount` before installing a pre-validated class
+    /// prototype shape with `installFastPrototypeShape(_:)`.
+    @inline(__always)
+    final func initializeFastClassSlot(_ index: Int, _ value: JSValue) {
+        assert(slots != nil && index >= Int(shape.slotCount) && index < JSSlotBuffer.capacity(of: slotClass))
+        (slots.unsafelyUnwrapped + index).initialize(to: value)
+    }
+
+    /// Transitions a class prototype whose slots up to `next.slotCount` have been initialized via
+    /// `initializeFastClassSlot` directly to `next`.
+    @inline(__always)
+    final func installFastPrototypeShape(_ next: JSShape) {
+        assert(holdsObjects && slots != nil && Int(next.slotCount) <= JSSlotBuffer.capacity(of: slotClass))
+        shape = next
+        shapeID = next.id
     }
 
     /// Reinitializes a pooled object for immediate reuse within its realm.
@@ -1972,8 +2271,14 @@ extension JSObject {
         swap(&value, &slots.unsafelyUnwrapped[Int(index)])
     }
 
+    @inline(__always)
     private func growSlots(from count: Int, toHold needed: Int) {
-        guard needed > JSSlotBuffer.capacity(of: slotClass) else { return }
+        if needed <= JSSlotBuffer.capacity(of: slotClass) { return }
+        growSlotsSlow(from: count, toHold: needed)
+    }
+
+    @inline(never)
+    private func growSlotsSlow(from count: Int, toHold needed: Int) {
         // Local copies keep every access to the two fields instantaneous, so none is checked at run time.
         var (buffer, sizeClass) = (slots, slotClass)
         JSSlotBuffer.grow(&buffer, &sizeClass, slotCount: count, toHold: needed)
@@ -2005,7 +2310,9 @@ extension JSObject {
     }
 
     /// Makes room for `count` more values.
+    @inline(__always)
     func reserveSlots(_ count: Int) {
+        guard count > 0 else { return }
         let used = Int(shape.slotCount)
         growSlots(from: used, toHold: used + count)
     }
@@ -2264,9 +2571,18 @@ extension JSObject {
     /// It is lazy only if each lookup makes the value anew.
     func createdProperty(_ name: JSString, _ packed: PackedASCII?) -> JSShapeProperty? {
         if let index = storedIndex(name, packed) {
-            // Creating the value changes the shape, but not the index.
-            if shape.property(at: index).attributes.contains(.lazy) { _ = property(at: index) }
-            return shape.property(at: index)
+            let stored = shape.property(at: index)
+            if stored.attributes.contains(.lazy) {
+                let key = shape.key(at: index)
+                if (kind == .error && key == .string(Self.lazyStackKey))
+                    || (kind == .function && key == .string(Self.lazyPrototypeKey))
+                {
+                    // Creating the value changes the shape, but not the index.
+                    _ = property(at: index)
+                    return shape.property(at: index)
+                }
+            }
+            return stored
         }
         guard hostProperties?.lazy != nil, materializeLazyProperty(name, packed: packed) != nil,
             let index = storedIndex(name, packed)
@@ -2617,8 +2933,39 @@ extension JSObject {
 
     // MARK: Class elements
 
+    /// Gives the object a constant-initialized field of its class without an extra value copy on the
+    /// fast remembered-shape path.
+    @inline(__always)
+    func addConstantField(_ field: inout JSClassElements.Field, _ realm: JSRealm) -> Bool {
+        if shapeID == field.addition.before, field.addition.generation == realm.shapes.generation.pointee,
+            let next = field.addition.after
+        {
+            next._withUnsafeGuaranteedRef { nextShape in
+                assert(
+                    nextShape.parent === shape && nextShape.slotCount == shape.slotCount + 1,
+                    "another shape"
+                )
+                noteStored(field.constant)
+                let count = Int(shape.slotCount)
+                growSlots(from: count, toHold: count + 1)
+                (slots.unsafelyUnwrapped + count).initialize(to: field.constant)
+                shape = nextShape
+                shapeID = nextShape.id
+            }
+            return true
+        }
+        return addField(&field, field.constant, realm)
+    }
+
     /// Gives the object a field of its class, or returns false if that takes a definition that can fail.
+    @inline(__always)
     func addField(_ field: inout JSClassElements.Field, _ value: JSValue, _ realm: JSRealm) -> Bool {
+        if shapeID == field.addition.before, field.addition.generation == realm.shapes.generation.pointee,
+            let next = field.addition.after
+        {
+            next._withUnsafeGuaranteedRef { appendCached(value, reaching: $0) }
+            return true
+        }
         let key = field.key
         return add(value, &field.addition, realm) {
             switch key {
@@ -2631,6 +2978,27 @@ extension JSObject {
                 guard privateElement(name) == nil else { return false }
                 addPrivateElement(name, .data(value), isWritable: true)
             }
+            return true
+        }
+    }
+
+    /// Adds a fixed-name static data field using a per-class remembered shape transition when valid.
+    @inline(__always)
+    func addCachedStaticField(
+        _ name: JSString,
+        _ value: JSValue,
+        _ addition: inout JSRememberedAddition,
+        _ realm: JSRealm
+    ) -> Bool {
+        if shapeID == addition.before, addition.generation == realm.shapes.generation.pointee,
+            let next = addition.after
+        {
+            next._withUnsafeGuaranteedRef { appendCached(value, reaching: $0) }
+            return true
+        }
+        return add(value, &addition, realm) {
+            guard canAppendData(name, name.packedASCII) else { return false }
+            appendData(name, value)
             return true
         }
     }

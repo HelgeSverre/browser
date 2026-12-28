@@ -912,4 +912,136 @@ struct ObjectCreationTests {
                 == "9|false|false|false|TypeError|true|TypeError|TypeError|1|3|4|TypeError|true|true|true|true|false|true|true|true|true|false|true|true|false|3|10|2|false|10|4|g,d"
         )
     }
+
+    @Test("cached class plans, lazy function names, and dead class-pair reclamation preserve semantics")
+    func classPlanCachingLazyNamesAndDeadPairReclamation() throws {
+        // 1. Repeated class definitions trigger dead class-pair reclamation while keeping live
+        //    instances, prototypes, constructors, subclasses, escaped methods, and WeakMap keys intact.
+        let context = self.context()
+        let result = try context.evaluate(
+            """
+            (() => {
+                let keptInstance = null;
+                let keptProto = null;
+                let keptCtor = null;
+                let keptMethod = null;
+                let keptSub = null;
+                const wm = new WeakMap();
+                let wmCollisions = 0;
+                let sum = 0;
+
+                for (let i = 0; i < 260; i++) {
+                    if (i === 130) disturb();
+                    const C = class Item {
+                        static count = i;
+                        val = i * 2;
+                        static { this.count += 1; }
+                        read() { return this.val; }
+                        get doubled() { return this.val * 2; }
+                    };
+                    if (wm.has(C) || wm.has(C.prototype)) wmCollisions++;
+                    wm.set(C, i);
+                    wm.set(C.prototype, i + 1000);
+                    sum += C.count + C.name.length + new C().read() + new C().doubled;
+
+                    if (i === 10) keptInstance = new C();
+                    if (i === 20) keptProto = C.prototype;
+                    if (i === 30) keptCtor = C;
+                    if (i === 40) keptMethod = C.prototype.read;
+                    if (i === 50) keptSub = class Child extends C { extra() { return this.read() + 1; } };
+                }
+
+                // Lazy function name caching, override, delete, bind, and native names.
+                const Named = class Alpha { m() {} get g() { return 1; } };
+                const n0 = Named.name;
+                const n1 = Named.name;
+                Object.defineProperty(Named, 'name', { value: 'Beta', configurable: true });
+                const n2 = Named.name;
+                delete Named.name;
+                const n3 = Named.name;
+                const bound = Named.prototype.m.bind(null);
+                const getterDesc = Object.getOwnPropertyDescriptor(Named.prototype, 'g');
+
+                // Edge cases that must bypass fast prototype / static field caches cleanly.
+                let edgeOk = 0;
+                for (let round = 0; round < 3; round++) {
+                    class Pair {
+                        _x = round;
+                        get x() { return this._x; }
+                        set x(v) { this._x = v; }
+                    }
+                    const p = new Pair();
+                    p.x = round + 5;
+                    if (p.x === round + 5) edgeOk++;
+
+                    class Dup {
+                        m() { return 1; }
+                        m() { return 2 + round; }
+                    }
+                    if (new Dup().m() === 2 + round) edgeOk++;
+
+                    class CustomCtorGetter {
+                        get ['constructor']() { return 77 + round; }
+                    }
+                    if (new CustomCtorGetter().constructor === 77 + round) edgeOk++;
+
+                    class StaticName {
+                        static name = 'Custom' + round;
+                    }
+                    if (StaticName.name === 'Custom' + round) edgeOk++;
+
+                    let threw = false;
+                    try {
+                        class FrozenStatic {
+                            static { Object.preventExtensions(this); }
+                            static k = 1;
+                        }
+                        void FrozenStatic;
+                    } catch (e) {
+                        threw = e instanceof TypeError;
+                    }
+                    if (threw) edgeOk++;
+                }
+
+                return [
+                    wmCollisions,
+                    keptInstance.read(),
+                    keptInstance.constructor.count,
+                    keptProto.constructor.count,
+                    new keptProto.constructor().doubled,
+                    new keptCtor().read(),
+                    keptMethod.call({ val: 99 }),
+                    new keptSub().extra(),
+                    n0 === 'Alpha' && n1 === 'Alpha',
+                    n2,
+                    n3,
+                    bound.name,
+                    getterDesc.get.name,
+                    Array.prototype.map.name,
+                    edgeOk,
+                ].join('|');
+            })();
+            """
+        )
+        #expect(
+            result.description
+                == "0|20|11|21|80|60|99|101|true|Beta||bound m|get g|map|15"
+        )
+
+        // 2. WeakRef / FinalizationRegistry disable dead-pair pooling and preserve cycle collection.
+        let weakContext = JSContext()
+        let weakResult = try weakContext.evaluate(
+            """
+            (() => {
+                const refs = [];
+                for (let i = 0; i < 150; i++) {
+                    const C = class Tracked { static k = i; m() { return i; } };
+                    if (i === 75) refs.push(new WeakRef(C));
+                }
+                return refs[0].deref()?.k ?? -1;
+            })();
+            """
+        )
+        #expect(weakResult.description == "75")
+    }
 }

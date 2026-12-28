@@ -112,14 +112,24 @@ final class JSFunctionNode {
     var program: JSProgramCode?
     /// The constructor of a class that declares none.
     var isDefaultConstructor = false
-    var name: String?
+    var name: String? { didSet { cachedNameString = nil } }
     /// Only a default export may declare an anonymous function.
     var declarationName: String { name ?? "*default*" }
     /// A name taken from the binding or property that an anonymous function is assigned to.
-    var inferredName: String?
+    var inferredName: String? { didSet { cachedNameString = nil } }
     /// The name of a class method whose key is not computed, or what the constructor of a class without a
     /// name takes from the place of the class. Traces do not mention it.
-    var memberName: String?
+    var memberName: String? { didSet { cachedNameString = nil } }
+    /// Cached `JSString` for the lazy `name` property of functions created from this node.
+    private var cachedNameString: JSString?
+
+    @inline(__always)
+    var nameString: JSString {
+        if let cached = cachedNameString { return cached }
+        let value = JSString(name ?? inferredName ?? memberName ?? "")
+        cachedNameString = value
+        return value
+    }
     /// A class field initializer or static block, where a direct `eval` may not mention `arguments`.
     var forbidsArguments = false
     /// The names bound by the parameter list, in source order.

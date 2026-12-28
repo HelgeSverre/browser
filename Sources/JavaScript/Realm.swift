@@ -1,3 +1,5 @@
+import CoreFoundation
+
 /// One identity and strong registry per context. Objects retain this identity
 /// so a stale callback cannot be reused by a later context.
 final class JSRealm {
@@ -55,12 +57,46 @@ final class JSRealm {
     var allowsObjectPooling: Bool {
         !hasWeakRefs && finalizationRegistries.isEmpty && !isClosed && !collecting
     }
-    /// Per-realm pools of reset, uniquely owned objects. Cleared on `finishRegistration`, `collectCycles`,
+    /// Per-realm pools of reset, uniquely owned objects. Cleared on `finishRegistration`
     /// and `releaseReferences` so no pooled object outlives a top-level call or keeps the realm alive.
     private static let maximumPoolSize = 4096
+    private static let maximumFunctionPoolSize = 16_384
     private var ordinaryPool = RawObjectPool<JSObject>(maxCount: maximumPoolSize)
     private var arrayPool = RawObjectPool<JSObject>(maxCount: maximumPoolSize)
-    private var functionPool = RawObjectPool<JSFunction>(maxCount: maximumPoolSize)
+    private var functionPool = RawObjectPool<JSFunction>(maxCount: maximumFunctionPoolSize)
+    private var classElementsPool = RawObjectPool<JSClassElements>(maxCount: maximumPoolSize)
+    /// Whether `collectCycles` is currently staging unreachable poolable objects for reuse once
+    /// `graph.releaseHolders()` drops the graph's references.
+    private(set) var isRecyclingOnCollect = false
+    private var stagedObjects = ContiguousArray<Unmanaged<JSObject>>()
+    private var stagedClassElements = ContiguousArray<Unmanaged<JSClassElements>>()
+    private var stagedOrdinaryCount = 0
+    private var stagedArrayCount = 0
+    private var stagedFunctionCount = 0
+    /// Whether any object or scope has been registered since the last `dropDead()`.
+    private var hasRegistrationsSinceDrop = false
+    /// Recent class `(constructor, prototype)` pairs whose sole cycle is `constructor <-> prototype`,
+    /// checked in small batches to reclaim dead short-lived classes without a full cycle pass.
+    private struct ClassPair {
+        let constructor: Unmanaged<JSObject>
+        let prototype: Unmanaged<JSObject>
+    }
+    private static let recentClassPairBatch = 100
+    private var recentClassPairs: ContiguousArray<ClassPair> = []
+    private var sweepClassPairBuffer: ContiguousArray<ClassPair> = []
+    private var sweepingClassPairs = false
+
+    @inline(never)
+    private static func rawRetainCount(_ ref: Unmanaged<JSObject>) -> CFIndex {
+        ref._withUnsafeGuaranteedRef { CFGetRetainCount($0) }
+    }
+
+    /// Calibrated `rawRetainCount` for a `JSObject` with exactly one strong reference.
+    private static let singleRetainCount: CFIndex = {
+        let probe = JSObject()
+        return withExtendedLifetime(probe) { rawRetainCount(.passUnretained(probe)) }
+    }()
+
     /// Cached 1-step shapes for class `prototype` (with `"constructor"`) and `constructor` (with
     /// `"prototype"`), valid while `shapes.generation.pointee == classShapesGeneration`.
     private var classShapesGeneration: UInt32 = 0
@@ -68,6 +104,270 @@ final class JSRealm {
     private var cachedClassConstructorShape: JSShape?
     private var cachedClassPrototypeSlotClass: UInt8 = 0
     private var cachedClassConstructorSlotClass: UInt8 = 0
+
+    /// Cached per-realm layout and shape plan for a `JSClassNode`. Cleared on `finishRegistration`,
+    /// `collectCycles`, and `releaseReferences` so AST nodes never outlive an evaluation.
+    final class ClassPlan {
+        struct FastProtoMember {
+            let kind: JSClassMember.Kind
+            let node: Unmanaged<JSFunctionNode>
+            let needsHomeObject: Bool
+            let isSimpleFunction: Bool
+        }
+        struct FastInstanceField {
+            let key: JSString
+            let initializer: Unmanaged<JSFunctionNode>?
+            let constant: JSValue
+            let needsHomeObject: Bool
+            let isSimpleFunction: Bool
+        }
+        struct FastStaticStep {
+            let isBlock: Bool
+            let key: JSString?
+            let initializer: Unmanaged<JSFunctionNode>?
+            let constant: JSValue
+            let needsHomeObject: Bool
+            let isSimpleFunction: Bool
+        }
+
+        let node: JSClassNode
+        let prototypeSlotNeed: Int
+        let staticSlotNeed: Int
+        let prototypeSlotClass: UInt8
+        let constructorSlotClass: UInt8
+        let totalPrototypeSlots: UInt32
+        let canFastPrototype: Bool
+        let canFastClass: Bool
+        let hasStaticWork: Bool
+        let fastProtoMembers: [FastProtoMember]
+        let fastInstanceFields: [FastInstanceField]
+        let fastStaticSteps: [FastStaticStep]
+        private var fastPrototypeGeneration: UInt32 = 0
+        private var fastPrototypeShape: Unmanaged<JSShape>?
+        var firstStaticFieldAddition = JSRememberedAddition()
+        private var firstInstanceFieldGen: UInt32 = 0
+        private var firstInstanceFieldAddition = JSRememberedAddition()
+
+        @inline(__always)
+        func instanceFieldAddition(for key: JSString, realm: JSRealm) -> JSRememberedAddition {
+            let gen = realm.shapes.generation.pointee
+            if firstInstanceFieldGen == gen, gen != 0 { return firstInstanceFieldAddition }
+            return computeFirstInstanceFieldAddition(for: key, realm: realm, generation: gen)
+        }
+
+        @inline(never)
+        private func computeFirstInstanceFieldAddition(
+            for key: JSString,
+            realm: JSRealm,
+            generation: UInt32
+        ) -> JSRememberedAddition {
+            let root = realm.shapes.root(.ordinary)
+            guard generation != 0, root.id != 0,
+                let next = realm.shapes.child(of: root, .add(.string(key), .plain), origin: .fixed),
+                !next.isDictionary
+            else { return JSRememberedAddition() }
+            let newGen = realm.shapes.generation.pointee
+            guard newGen != 0 else { return JSRememberedAddition() }
+            let addition = JSRememberedAddition(
+                before: root.id,
+                generation: newGen,
+                after: .passUnretained(next)
+            )
+            firstInstanceFieldGen = newGen
+            firstInstanceFieldAddition = addition
+            return addition
+        }
+
+        init(node: JSClassNode) {
+            self.node = node
+            var protoSlots = 0
+            var staticSlots = 0
+            var hasStatic = false
+            var fastProto = true
+            var fastClass = true
+            var seenProtoKeys: Set<JSString> = []
+            var protoMembers: [FastProtoMember] = []
+            var instanceFields: [FastInstanceField] = []
+            var staticSteps: [FastStaticStep] = []
+            for member in node.members {
+                if member.privateName != nil { fastClass = false }
+                if member.isStatic, member.kind == .field || member.kind == .staticBlock {
+                    hasStatic = true
+                }
+                if member.kind == .staticBlock {
+                    if fastClass {
+                        let constant = member.fieldConstant
+                        let body = constant == nil ? member.function : nil
+                        staticSteps.append(
+                            FastStaticStep(
+                                isBlock: true,
+                                key: nil,
+                                initializer: body.map(Unmanaged.passUnretained),
+                                constant: constant ?? .undefined,
+                                needsHomeObject: body?.needsHomeObject ?? false,
+                                isSimpleFunction: body.map {
+                                    !$0.isAsync && !$0.isGenerator && !$0.hasPrototypeProperty
+                                } ?? false
+                            )
+                        )
+                    }
+                    continue
+                }
+                guard member.privateName == nil else { continue }
+                switch member.kind {
+                case .getter, .setter:
+                    if member.isStatic {
+                        staticSlots += 2
+                        fastClass = false
+                    } else {
+                        protoSlots += 2
+                        if fastProto, case .fixed(let name) = member.key, name != "constructor",
+                            let body = member.function, body.memberName != nil,
+                            seenProtoKeys.insert(name).inserted
+                        {
+                            protoMembers.append(
+                                FastProtoMember(
+                                    kind: member.kind,
+                                    node: .passUnretained(body),
+                                    needsHomeObject: body.needsHomeObject,
+                                    isSimpleFunction: !body.isAsync && !body.isGenerator
+                                        && !body.hasPrototypeProperty
+                                )
+                            )
+                        } else {
+                            fastProto = false
+                            fastClass = false
+                        }
+                    }
+                case .method:
+                    if member.isStatic {
+                        staticSlots += 1
+                        fastClass = false
+                    } else {
+                        protoSlots += 1
+                        if fastProto, case .fixed(let name) = member.key, name != "constructor",
+                            let body = member.function, body.memberName != nil,
+                            seenProtoKeys.insert(name).inserted
+                        {
+                            protoMembers.append(
+                                FastProtoMember(
+                                    kind: .method,
+                                    node: .passUnretained(body),
+                                    needsHomeObject: body.needsHomeObject,
+                                    isSimpleFunction: !body.isAsync && !body.isGenerator
+                                        && !body.hasPrototypeProperty
+                                )
+                            )
+                        } else {
+                            fastProto = false
+                            fastClass = false
+                        }
+                    }
+                case .field:
+                    if member.isStatic {
+                        staticSlots += 1
+                        if fastClass, case .fixed(let name) = member.key {
+                            let constant = member.fieldConstant
+                            let body = constant == nil ? member.function : nil
+                            staticSteps.append(
+                                FastStaticStep(
+                                    isBlock: false,
+                                    key: name,
+                                    initializer: body.map(Unmanaged.passUnretained),
+                                    constant: constant ?? .undefined,
+                                    needsHomeObject: body?.needsHomeObject ?? false,
+                                    isSimpleFunction: body.map {
+                                        !$0.isAsync && !$0.isGenerator && !$0.hasPrototypeProperty
+                                    } ?? false
+                                )
+                            )
+                        } else {
+                            fastClass = false
+                        }
+                    } else {
+                        if fastClass, case .fixed(let name) = member.key {
+                            let constant = member.fieldConstant
+                            let body = constant == nil ? member.function : nil
+                            instanceFields.append(
+                                FastInstanceField(
+                                    key: name,
+                                    initializer: body.map(Unmanaged.passUnretained),
+                                    constant: constant ?? .undefined,
+                                    needsHomeObject: body?.needsHomeObject ?? false,
+                                    isSimpleFunction: body.map {
+                                        !$0.isAsync && !$0.isGenerator && !$0.hasPrototypeProperty
+                                    } ?? false
+                                )
+                            )
+                        } else {
+                            fastClass = false
+                        }
+                    }
+                case .staticBlock:
+                    break
+                }
+            }
+            if protoSlots == 0 {
+                fastProto = false
+                fastClass = false
+            }
+            self.prototypeSlotNeed = protoSlots
+            self.staticSlotNeed = staticSlots
+            self.totalPrototypeSlots = UInt32(1 + protoSlots)
+            self.prototypeSlotClass = JSSlotBuffer.sizeClass(for: 1 + protoSlots)
+            self.constructorSlotClass = JSSlotBuffer.sizeClass(for: 3 + staticSlots)
+            self.canFastPrototype = fastProto
+            self.canFastClass = fastProto && fastClass
+            self.hasStaticWork = hasStatic
+            self.fastProtoMembers = self.canFastClass ? protoMembers : []
+            self.fastInstanceFields = self.canFastClass ? instanceFields : []
+            self.fastStaticSteps = self.canFastClass ? staticSteps : []
+        }
+
+        @inline(__always)
+        func validFastPrototypeShape(generation: UInt32) -> JSShape? {
+            guard fastPrototypeGeneration == generation, generation != 0, let shape = fastPrototypeShape
+            else { return nil }
+            return shape.takeUnretainedValue()
+        }
+
+        func cacheFastPrototypeShape(_ shape: JSShape, generation: UInt32) {
+            guard generation != 0, !shape.isDictionary, shape.slotCount == totalPrototypeSlots else {
+                return
+            }
+            fastPrototypeGeneration = generation
+            fastPrototypeShape = .passUnretained(shape)
+        }
+    }
+
+    private static let classPlanCacheMask = 63
+    private var lastClassPlan: ClassPlan?
+    private var classPlanCache: [ClassPlan?] = []
+
+    @inline(__always)
+    func classPlan(for node: JSClassNode) -> ClassPlan {
+        if let last = lastClassPlan, last.node === node { return last }
+        return lookupClassPlan(for: node)
+    }
+
+    @inline(never)
+    private func lookupClassPlan(for node: JSClassNode) -> ClassPlan {
+        if classPlanCache.isEmpty { classPlanCache = [ClassPlan?](repeating: nil, count: 64) }
+        let slot = (Int(bitPattern: ObjectIdentifier(node)) >> 4) & Self.classPlanCacheMask
+        if let existing = classPlanCache[slot], existing.node === node {
+            lastClassPlan = existing
+            return existing
+        }
+        let plan = ClassPlan(node: node)
+        classPlanCache[slot] = plan
+        lastClassPlan = plan
+        return plan
+    }
+
+    private func clearClassPlans() {
+        lastClassPlan = nil
+        if !classPlanCache.isEmpty { classPlanCache.removeAll() }
+    }
 
     @inline(__always)
     func classPrototypeShape() -> (shape: JSShape, slotClass: UInt8)? {
@@ -109,6 +409,21 @@ final class JSRealm {
     private func clearClassShapeCache() {
         cachedClassPrototypeShape = nil
         cachedClassConstructorShape = nil
+        clearClassPlans()
+    }
+
+    /// Fast recycle path for a uniquely owned short-lived class static initializer/block function.
+    @inline(__always)
+    func recycleStaticInitializer(_ function: consuming JSObject) {
+        var candidate = function
+        guard isKnownUniquelyReferenced(&candidate), allowsObjectPooling, !functionPool.isFull,
+            candidate.isPoolable, candidate.kind == .function
+        else { return }
+        let unmanaged = Unmanaged<JSFunction>.passRetained(unsafeDowncast(candidate, to: JSFunction.self))
+        let heap = JSThreadHeap.unretained.takeUnretainedValue()
+        unmanaged._withUnsafeGuaranteedRef { $0.resetSimpleFunctionForPool(heap) }
+        guard allowsObjectPooling, !functionPool.isFull else { return unmanaged.release() }
+        functionPool.pushUnmanaged(unmanaged)
     }
 
     /// Recycles a uniquely owned, resettable ordinary, array, or non-native script function object into
@@ -203,6 +518,18 @@ final class JSRealm {
         _ node: JSFunctionNode,
         closure: JSScope,
         prototype: JSObject,
+        shape: JSShape
+    ) -> JSFunction? {
+        guard let function = functionPool.pop() else { return nil }
+        function.reinitFromPool(node, closure: closure, prototype: prototype, shape: shape)
+        return function
+    }
+
+    @inline(__always)
+    func takeFunction(
+        _ node: JSFunctionNode,
+        closure: JSScope,
+        prototype: JSObject,
         shapes: JSShapeTable
     ) -> JSFunction? {
         guard let function = functionPool.pop() else { return nil }
@@ -210,10 +537,173 @@ final class JSRealm {
         return function
     }
 
+    @inline(__always)
+    func takeClassElements() -> JSClassElements {
+        classElementsPool.pop() ?? JSClassElements()
+    }
+
+    @inline(__always)
+    func recycleClassElementsUnmanaged(_ elements: Unmanaged<JSClassElements>) {
+        guard allowsObjectPooling, !classElementsPool.isFull else { return elements.release() }
+        classElementsPool.pushUnmanaged(elements)
+    }
+
+    /// Records a newly linked class `(constructor, prototype)` pair for fast dead-pair reclamation.
+    @inline(__always)
+    func trackClassPair(_ constructor: JSObject, _ prototype: JSObject) {
+        guard allowsObjectPooling, !sweepingClassPairs, constructor.isRegistered, prototype.isRegistered
+        else { return }
+        if recentClassPairs.count >= Self.recentClassPairBatch {
+            sweepRecentClassPairs(keepTrailing: true)
+        }
+        recentClassPairs.append(
+            ClassPair(constructor: .passRetained(constructor), prototype: .passRetained(prototype))
+        )
+    }
+
+    private func clearRecentClassPairs() {
+        guard !recentClassPairs.isEmpty else { return }
+        var pairs = ContiguousArray<ClassPair>()
+        swap(&pairs, &recentClassPairs)
+        for pair in pairs {
+            pair.constructor.release()
+            pair.prototype.release()
+        }
+    }
+
+    @inline(never)
+    private func sweepRecentClassPairs(keepTrailing: Bool) {
+        guard !sweepingClassPairs, !recentClassPairs.isEmpty else { return }
+        sweepingClassPairs = true
+        defer { sweepingClassPairs = false }
+        swap(&sweepClassPairBuffer, &recentClassPairs)
+        let trailing: ClassPair? =
+            if keepTrailing && sweepClassPairBuffer.count > 1 { sweepClassPairBuffer.removeLast() } else {
+                nil
+            }
+        if let trailing { recentClassPairs.append(trailing) }
+        guard allowsObjectPooling else {
+            for pair in sweepClassPairBuffer {
+                pair.constructor.release()
+                pair.prototype.release()
+            }
+            sweepClassPairBuffer.removeAll(keepingCapacity: true)
+            return
+        }
+        let expectedRetainCount = Self.singleRetainCount + 2
+        let heap = JSThreadHeap.unretained.takeUnretainedValue()
+        var reclaimedPairs = 0
+        for pair in sweepClassPairBuffer {
+            let isDeadPair =
+                allowsObjectPooling
+                && Self.rawRetainCount(pair.constructor) == expectedRetainCount
+                && Self.rawRetainCount(pair.prototype) == expectedRetainCount
+                && pair.constructor._withUnsafeGuaranteedRef { ctor in
+                    pair.prototype._withUnsafeGuaranteedRef { proto in
+                        ctor.isClassConstructorPairCandidate(linking: proto)
+                            && proto.isClassPrototypePairCandidate(linking: ctor)
+                    }
+                }
+            if isDeadPair {
+                pair.prototype._withUnsafeGuaranteedRef { $0.breakDeadClassObject(heap, recycleInto: self) }
+                pair.constructor._withUnsafeGuaranteedRef { $0.breakDeadClassObject(heap, recycleInto: self) }
+                reclaimedPairs += 1
+            }
+            pair.constructor.release()
+            pair.prototype.release()
+        }
+        sweepClassPairBuffer.removeAll(keepingCapacity: true)
+        if reclaimedPairs > 0 {
+            heap.drainIfNeeded()
+            let scopesBefore = scopes.count
+            dropDead()
+            let scopesDropped = max(0, scopesBefore - scopes.count)
+            let credit = reclaimedPairs * 8 + scopesDropped * 4
+            quartersSinceCollection = max(0, quartersSinceCollection - credit)
+        }
+    }
+
     func clearObjectPools() {
         ordinaryPool.clear()
         arrayPool.clear()
         functionPool.clear()
+        classElementsPool.clear()
+    }
+
+    private func beginCollectRecycling(inScript: Bool, hasHostCache: Bool) {
+        if inScript && !hasHostCache && !hasWeakRefs && finalizationRegistries.isEmpty && !isClosed
+            && !isReleaseDue
+        {
+            isRecyclingOnCollect = true
+            stagedOrdinaryCount = 0
+            stagedArrayCount = 0
+            stagedFunctionCount = 0
+        }
+    }
+
+    @inline(__always)
+    func stageObjectForPool(_ object: JSObject) {
+        switch object.kind {
+        case .ordinary:
+            guard stagedOrdinaryCount < Self.maximumPoolSize else { return }
+            stagedOrdinaryCount += 1
+            stagedObjects.append(.passRetained(object))
+        case .array:
+            guard stagedArrayCount < Self.maximumPoolSize else { return }
+            stagedArrayCount += 1
+            stagedObjects.append(.passRetained(object))
+        case .function:
+            guard stagedFunctionCount < Self.maximumFunctionPoolSize else { return }
+            stagedFunctionCount += 1
+            stagedObjects.append(.passRetained(object))
+        default:
+            break
+        }
+    }
+
+    @inline(__always)
+    func stageClassElementsForPool(_ elements: JSClassElements) {
+        guard stagedClassElements.count < Self.maximumPoolSize else { return }
+        stagedClassElements.append(.passRetained(elements))
+    }
+
+    private func finishCollectRecycling() {
+        isRecyclingOnCollect = false
+        let canKeep = !hasWeakRefs && finalizationRegistries.isEmpty && !isClosed && !isReleaseDue
+        if !stagedClassElements.isEmpty {
+            for elements in stagedClassElements {
+                if canKeep && !classElementsPool.isFull && elements.isOnlyReference {
+                    classElementsPool.pushUnmanaged(elements)
+                } else {
+                    elements.release()
+                }
+            }
+            stagedClassElements.removeAll(keepingCapacity: true)
+        }
+        if !stagedObjects.isEmpty {
+            for object in stagedObjects {
+                if canKeep && object.isOnlyReference {
+                    let kind = object._withUnsafeGuaranteedRef { $0.kind }
+                    switch kind {
+                    case .ordinary where !ordinaryPool.isFull:
+                        object._withUnsafeGuaranteedRef { $0.detachForPoolAfterCollection() }
+                        ordinaryPool.pushUnmanaged(object)
+                    case .array where !arrayPool.isFull:
+                        object._withUnsafeGuaranteedRef { $0.detachForPoolAfterCollection() }
+                        arrayPool.pushUnmanaged(object)
+                    case .function where !functionPool.isFull:
+                        let fn = Unmanaged<JSFunction>.fromOpaque(object.toOpaque())
+                        fn._withUnsafeGuaranteedRef { $0.detachForPoolAfterCollection() }
+                        functionPool.pushUnmanaged(fn)
+                    default:
+                        object.release()
+                    }
+                } else {
+                    object.release()
+                }
+            }
+            stagedObjects.removeAll(keepingCapacity: true)
+        }
     }
 
     /// Whether enough has been allocated since the last cycle pass to justify another. Only what is
@@ -221,6 +711,14 @@ final class JSRealm {
     var isDueForCollection: Bool { quartersSinceCollection >= collectionInterval * 4 }
 
     init() { shapes.enter(self) }
+
+    /// Fast accounting path for a fresh object already created with `realm.shapes` that needs no registration.
+    @inline(__always)
+    func addUnregisteredObject() {
+        quartersSinceCollection += 1
+        objectsUntilSearch -= 1
+        if objectsUntilSearch < 0 { dropDead() }
+    }
 
     /// Makes a new object one of this realm. It is registered now or when it first needs to be.
     ///
@@ -237,6 +735,7 @@ final class JSRealm {
     @inline(never)
     private func dropDead() {
         objectsUntilSearch = Self.searchInterval
+        hasRegistrationsSinceDrop = false
         // The functions go first, because they hold scopes.
         objects.dropRecent()
         scopes.dropRecent()
@@ -247,6 +746,7 @@ final class JSRealm {
         assert(object.realm === self && !object.isRegistered)
         guard !isClosed else { return }
         object.markRegistered()
+        hasRegistrationsSinceDrop = true
         quartersSinceCollection += 4
         objects.append(.passRetained(object))
         if objects.isWindowFull { objectsUntilSearch = 0 }
@@ -257,12 +757,17 @@ final class JSRealm {
         if scopes.isWindowFull { scopes.dropRecent() }
         guard !scope.registeredInRealm, !isClosed else { return }
         scope.registeredInRealm = true
+        hasRegistrationsSinceDrop = true
         quartersSinceCollection += 4
         scopes.append(.passRetained(scope))
     }
 
     func finishRegistration() {
-        dropDead()
+        clearRecentClassPairs()
+        clearClassPlans()
+        if hasRegistrationsSinceDrop || !finalizationRegistries.isEmpty || hasWeakRefs {
+            dropDead()
+        }
         clearObjectPools()
         if !finalizationRegistries.isEmpty {
             compactFinalizationRegistries()
@@ -348,18 +853,28 @@ final class JSRealm {
                 )
             )
         }
-        for part in parts { part.realm.clearObjectPools() }
+        for part in parts {
+            part.realm.clearRecentClassPairs()
+            part.realm.clearClassPlans()
+            part.realm.clearObjectPools()
+        }
         for part in parts { part.realm.collecting = true }
         for part in parts { part.prepare() }
         var graph = JSReferenceGraph(registeredCount: parts.reduce(0) { $0 + $1.count })
         for index in parts.indices { parts[index].enroll(in: &graph) }
         for part in parts { if let hold = part.held?.hold { graph.setHold(hold, of: part.region) } }
+        for part in parts {
+            part.realm.beginCollectRecycling(
+                inScript: part.interpreter.activations > 0,
+                hasHostCache: part.cache != nil
+            )
+        }
         let outcome = graph.releaseUnreachable()
         // The graph keeps every holder until each registry has got back those that stay.
         for part in parts { part.restore(from: &graph) }
         graph.releaseHolders()
+        for part in parts { part.realm.finishCollectRecycling() }
         for part in parts {
-            part.realm.clearClassShapeCache()
             part.realm.shapes.prune()
             if !graph.isOpen(part.region) { part.held?.close() }
         }
@@ -436,6 +951,7 @@ final class JSRealm {
     /// Empties everything that the realm has registered, which breaks every reference cycle.
     func releaseReferences() {
         isClosed = true
+        clearRecentClassPairs()
         clearObjectPools()
         clearClassShapeCache()
         finalizationRegistries.removeAll()
