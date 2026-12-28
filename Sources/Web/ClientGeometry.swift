@@ -140,6 +140,7 @@ final class ClientGeometry {
     /// Hit regions can follow the narrow fixed-leaf transform fast path only
     /// when LayoutEngine can recreate the exact single unclipped region.
     private var retainedHitRegions: [HitRegion]?
+    private var retainedHitNodes: [ObjectIdentifier: Node]?
     private var textChange: (parent: Node, previous: [Node])?
     private(set) var viewport: LayoutViewport?
     /// A script can measure a frame before the embedding page first paints it.
@@ -315,6 +316,7 @@ final class ClientGeometry {
         measurementCandidate = nil
         retainedBoxes = nil
         retainedHitRegions = nil
+        retainedHitNodes = nil
         textChange = nil
         self.layout = layout
         awaitsPresentation = false
@@ -343,6 +345,7 @@ final class ClientGeometry {
         let currentMeasurement = measurement
         let currentBoxes = boxes
         let currentHitRegions = cachedHitRegions
+        let currentHitNodes = cachedHitNodes
         layout = nil
         awaitsPresentation = true
         boxes = nil
@@ -360,11 +363,13 @@ final class ClientGeometry {
                 measurementCandidate = nil
                 retainedBoxes = currentBoxes
                 retainedHitRegions = currentHitRegions
+                retainedHitNodes = currentHitNodes
             } else if let currentMeasurement {
                 presentedCandidate = nil
                 measurementCandidate = currentMeasurement
                 retainedBoxes = currentBoxes
                 retainedHitRegions = currentHitRegions
+                retainedHitNodes = currentHitNodes
             }
             measurement = nil
             if let target {
@@ -389,6 +394,7 @@ final class ClientGeometry {
         measurementCandidate = nil
         retainedBoxes = nil
         retainedHitRegions = nil
+        retainedHitNodes = nil
         inlineStyleTarget = nil
         // Only a provisional layout can be reflowed in place. Remember the
         // original children across textContent writes and detached insertions.
@@ -553,10 +559,12 @@ final class ClientGeometry {
             let wasPresented = candidate === presentedCandidate
             let savedBoxes = retainedBoxes
             let savedHitRegions = retainedHitRegions
+            let savedHitNodes = retainedHitNodes
             presentedCandidate = nil
             measurementCandidate = nil
             retainedBoxes = nil
             retainedHitRegions = nil
+            retainedHitNodes = nil
             let targetedInlineStyle = inlineStyleTarget
             self.inlineStyleTarget = nil
             switch candidate.updateForGeometry(inlineStyleTarget: targetedInlineStyle) {
@@ -578,6 +586,7 @@ final class ClientGeometry {
                     candidate.refreshUpdatedViewportFixedHitRegion(in: &savedHitRegions)
                 {
                     cachedHitRegions = savedHitRegions
+                    cachedHitNodes = savedHitNodes
                 } else {
                     cachedHitRegions = nil
                 }
@@ -819,13 +828,9 @@ final class ClientGeometry {
         if let cachedHitNodes {
             nodesByID = cachedHitNodes
         } else {
-            var wanted = Set(regions.map(\.nodeID))
             var resolved: [ObjectIdentifier: Node] = [:]
             for node in document.flatTreeDescendants where node.isElement {
-                let id = ObjectIdentifier(node)
-                guard wanted.remove(id) != nil else { continue }
-                resolved[id] = node
-                if wanted.isEmpty { break }
+                resolved[ObjectIdentifier(node)] = node
             }
             cachedHitNodes = resolved
             nodesByID = resolved
