@@ -993,7 +993,7 @@ final class ScriptAnimation: ScriptEventTarget {
                     timelineObject: timelineObject,
                     rangeStart: rangeStart,
                     rangeEnd: rangeEnd
-                ) || !usesProgressTimeline
+                ).drives || !usesProgressTimeline
             else { return }
             delegate.updateEffect(cssEffect)
             if finishedSettled || finishedEventFired, delegate.playState != "finished" {
@@ -2315,7 +2315,7 @@ final class ScriptAnimations {
             timing: timing,
             composite: parsed.composite ?? "replace"
         )
-        let drivesProgressEffect = configureProgressTimelineEffect(
+        let progressEffect = configureProgressTimelineEffect(
             &effect,
             target: element,
             timelineObject: timelineObject,
@@ -2323,8 +2323,13 @@ final class ScriptAnimations {
             rangeEnd: parsed.rangeEnd
         )
 
-        if let timeline, !hasNullTimeline, !progressTimeline || drivesProgressEffect {
-            let snapshot = timeline.addWebAnimation(on: element, effect: effect, id: id)
+        if let timeline, !hasNullTimeline, !progressTimeline || progressEffect.drives {
+            let snapshot = timeline.addWebAnimation(
+                on: element,
+                effect: effect,
+                id: id,
+                scriptTimeline: progressEffect.binding
+            )
             if progressTimeline { bridge?.clientGeometry?.refreshScrollTimelines() }
             let object = wrapSnapshot(snapshot, in: timeline)
             if let entry = timelineWrappers[snapshot.handle] {
@@ -2463,29 +2468,32 @@ final class ScriptAnimations {
     /// the Web API timeline has the same target/source relationship as its
     /// CSS counterpart. This keeps paint sampling tied to scroll and avoids a
     /// wall-clock animation for a progress timeline.
-    @discardableResult
     func configureProgressTimelineEffect(
         _ effect: inout CSSAnimationEffect,
         target: Node?,
         timelineObject: JSObject?,
         rangeStart: ScriptAnimationRange,
         rangeEnd: ScriptAnimationRange
-    ) -> Bool {
+    ) -> (drives: Bool, binding: DocumentTimeline.ScriptProgressTimelineBinding?) {
         guard let target, let state = timelineObject?.hostState as? TimelineState,
             state.isProgressBased
-        else { return false }
+        else { return (false, nil) }
         let axis = ScrollTimelineAxis(rawValue: (state as? ScrollTimelineState)?.axis ?? "block") ?? .block
+        effect.range = AnimationRange(start: cssRangeEdge(rangeStart), end: cssRangeEdge(rangeEnd))
         if let view = state as? ViewTimelineState {
-            guard view.subjectNode === target else { return false }
-            effect.timeline = .view(
-                axis: axis,
-                inset: ViewTimelineInset(
-                    start: .length(view.inset.start, "px"),
-                    end: .length(view.inset.end, "px")
-                )
+            guard let subject = view.subjectNode else { return (false, nil) }
+            let inset = ViewTimelineInset(
+                start: .length(view.inset.start, "px"),
+                end: .length(view.inset.end, "px")
             )
+            if subject === target {
+                effect.timeline = .view(axis: axis, inset: inset)
+                return (true, nil)
+            }
+            effect.timeline = .view(axis: axis, inset: inset)
+            return (true, .view(subject: ObjectIdentifier(subject), axis: axis, inset: inset))
         } else if let scroll = state as? ScrollTimelineState {
-            guard !scroll.sourceIsNull else { return false }
+            guard !scroll.sourceIsNull else { return (false, nil) }
             let scroller: ScrollTimelineScroller
             if scroll.sourceNode == nil {
                 scroller = .root
@@ -2493,18 +2501,17 @@ final class ScriptAnimations {
                 scroller = .selfElement
             } else if let bridge = scroll.bridge, scroll.isNearestSource(for: target, in: bridge) {
                 scroller = .nearest
+            } else if let source = scroll.sourceNode {
+                effect.timeline = .scroll(scroller: .root, axis: axis)
+                return (true, .scroll(source: ObjectIdentifier(source), axis: axis))
             } else {
-                return false
+                return (false, nil)
             }
             effect.timeline = .scroll(scroller: scroller, axis: axis)
         } else {
-            return false
+            return (false, nil)
         }
-        effect.range = AnimationRange(
-            start: cssRangeEdge(rangeStart),
-            end: cssRangeEdge(rangeEnd)
-        )
-        return true
+        return (true, nil)
     }
 
     private func cssRangeEdge(_ range: ScriptAnimationRange) -> AnimationRangeEdge {

@@ -136,4 +136,70 @@ import Testing
         #expect(page.title == "ok")
         #expect(page.scripts?.animations.nextDeadline == nil)
     }
+
+    @Test func samplesExplicitScrollSourcesAndSeparateViewSubjects() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  #source, #viewport { width: 200px; height: 100px; overflow: auto }
+                  #source-content { height: 300px }
+                  #before { height: 100px }
+                  #subject { height: 100px }
+                  #after { height: 200px }
+                </style>
+                <div id=source><div id=source-content></div></div>
+                <div id=viewport><div id=before></div><div id=subject></div><div id=after></div></div>
+                <div id=scroll-target></div><div id=view-target></div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 240, height: 360))
+        _ = try await page.evaluateConsole(
+            """
+            const source = document.getElementById("source");
+            const viewport = document.getElementById("viewport");
+            const subject = document.getElementById("subject");
+            const scrollTarget = document.getElementById("scroll-target");
+            const viewTarget = document.getElementById("view-target");
+            source.scrollTop = 100;
+            viewport.scrollTop = 100;
+            const scrollAnimation = scrollTarget.animate(
+              [{ opacity: 0 }, { opacity: 1 }],
+              { timeline: new ScrollTimeline({ source }), fill: "both" }
+            );
+            const viewAnimation = viewTarget.animate(
+              [{ opacity: 0 }, { opacity: 1 }],
+              { timeline: new ViewTimeline({ subject }), fill: "both" }
+            );
+            const near = (actual, expected) => Math.abs(Number(actual) - expected) < 0.00001;
+            const first = [
+              near(scrollAnimation.effect.getComputedTiming().progress, .5),
+              near(getComputedStyle(scrollTarget).opacity, .5),
+              near(viewAnimation.effect.getComputedTiming().progress, .5),
+              near(getComputedStyle(viewTarget).opacity, .5),
+            ];
+            source.scrollTop = 140;
+            viewport.scrollTop = 150;
+            const second = [
+              near(scrollAnimation.effect.getComputedTiming().progress, .7),
+              near(getComputedStyle(scrollTarget).opacity, .7),
+              near(viewAnimation.effect.getComputedTiming().progress, .75),
+              near(getComputedStyle(viewTarget).opacity, .75),
+            ];
+            document.title = first.concat(second).every(Boolean) ? "ok" : [
+              scrollAnimation.effect.getComputedTiming().progress,
+              getComputedStyle(scrollTarget).opacity,
+              viewAnimation.effect.getComputedTiming().progress,
+              getComputedStyle(viewTarget).opacity,
+            ].join(":");
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
 }
