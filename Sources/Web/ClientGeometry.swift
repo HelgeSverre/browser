@@ -401,7 +401,7 @@ final class ClientGeometry {
                 {
                     classMutationTarget = nil
                     classMutationNames.removeAll(keepingCapacity: true)
-                } else if let classMutationTarget, classMutationTarget !== classMutation.target {
+                } else if let prior = classMutationTarget, prior !== classMutation.target {
                     classMutationTarget = nil
                     classMutationNames.removeAll(keepingCapacity: true)
                 } else {
