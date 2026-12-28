@@ -1140,7 +1140,6 @@ public struct StyleSheet: Sendable {
                 includeStartingStyle: includeStartingStyle
             )
         }
-        let hasTreeCounting = hasTreeCountingFunctions || (local?.hasTreeCountingFunctions ?? false)
         var result = MatchedRules(
             scope: local == nil ? nil : scope,
             rules: ownRules,
@@ -1148,8 +1147,8 @@ public struct StyleSheet: Sendable {
             presentation: pseudoElement == nil ? presentationDeclarations(node) : [],
             isHTMLTable: pseudoElement == nil && node.namespace == .html && node.tag == "table",
             quirksMode: node.nodeDocument?.quirksMode == true,
-            treeCount: hasTreeCounting ? Self.treeCount(for: node) : .root,
-            hasTreeCounting: hasTreeCounting
+            treeCount: Self.treeCount(for: node),
+            hasTreeCounting: hasTreeCountingFunctions || (local?.hasTreeCountingFunctions ?? false)
         )
         if !node.hidingReasons.isEmpty {
             result.isHidden = pseudoElement == nil
