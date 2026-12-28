@@ -86,16 +86,54 @@ enum ScriptStreams {
         }
     }
 
+    /// Captured before stream author code can replace the AbortController methods
+    /// used to create and abort a writable controller's signal. Some unit tests
+    /// install streams into a bare JSContext, where AbortController is absent.
+    struct WritableAbortControllerIntrinsics {
+        let constructor: JSObject
+        let signalGetter: JSCallback
+        let abort: JSCallback
+
+        init?(in context: JSContext) {
+            guard case .object(let constructor) = context.globalObject["AbortController"],
+                case .object(let prototype) = constructor["prototype"],
+                case .object(let objectConstructor) = context.globalObject["Object"]
+            else { return nil }
+            do {
+                let signalDescriptor = try context.invokeMethod(
+                    "getOwnPropertyDescriptor",
+                    on: .object(objectConstructor),
+                    arguments: [.object(prototype), .string("signal")]
+                )
+                let signalGetter = try context.callback(
+                    from: context.property("get", of: signalDescriptor)
+                )
+                let abort = try context.callback(from: context.property("abort", of: .object(prototype)))
+                self.constructor = constructor
+                self.signalGetter = signalGetter
+                self.abort = abort
+            } catch {
+                return nil
+            }
+        }
+    }
+
     struct Writable {
         let prototype: JSObject
         let controllerPrototype: JSObject
         let endpoint: JSHostSlot
+        let abortController: WritableAbortControllerIntrinsics?
 
         func attach(to object: JSObject, sink: JSObject, in context: JSContext) throws {
             let owner = context.makeHostObject(prototype: controllerPrototype)
             endpoint[object] = .object(owner)
-            try ScriptStream(.writable, controller: owner, arguments: [.object(sink)], context: context)
-                .start()
+            try ScriptStream(
+                .writable,
+                controller: owner,
+                arguments: [.object(sink)],
+                context: context,
+                abortController: abortController
+            ).start()
         }
 
         func stream(_ value: JSValue) throws -> ScriptStream {
@@ -259,10 +297,20 @@ enum ScriptStreams {
         let readSlot = JSHostSlot("readable controller")
         let writeSlot = JSHostSlot("writable controller")
         let read = installReadable(in: context, endpoint: readSlot, destination: writeSlot)
-        let (write, writeController) = installWritable(in: context, endpoint: writeSlot)
+        let abortController = WritableAbortControllerIntrinsics(in: context)
+        let (write, writeController) = installWritable(
+            in: context,
+            endpoint: writeSlot,
+            abortController: abortController
+        )
         let writableHolder = context.makeHostObject(prototype: write)
         writableHolder.hostState = WritableRegistry(
-            Writable(prototype: write, controllerPrototype: writeController, endpoint: writeSlot)
+            Writable(
+                prototype: write,
+                controllerPrototype: writeController,
+                endpoint: writeSlot,
+                abortController: abortController
+            )
         )
         writableRegistrySlot[context.globalObject] = .object(writableHolder)
         if case .object(let holder) = pendingWritableSubclassSlot[context.globalObject],
@@ -343,7 +391,10 @@ enum ScriptStreams {
                 try stream.fail(stream.context.rejectionReason(args.first ?? .undefined))
                 return .undefined
             }
-            guard kind != .writable else { return }
+            if kind == .writable {
+                interface.getter("signal") { try require($0).writableAbortSignal }
+                return
+            }
             interface.getter("desiredSize") { try require($0).desiredReadSize }
             if let request {
                 interface.getter("byobRequest") { receiver in
@@ -580,7 +631,11 @@ enum ScriptStreams {
         }
     }
 
-    private static func installWritable(in context: JSContext, endpoint: JSHostSlot) -> (
+    private static func installWritable(
+        in context: JSContext,
+        endpoint: JSHostSlot,
+        abortController: WritableAbortControllerIntrinsics?
+    ) -> (
         prototype: JSObject, controller: JSObject
     ) {
         let controller = installController(.writable, in: context)
@@ -588,7 +643,13 @@ enum ScriptStreams {
             guard let context else { throw JSError.host("Context closed") }
             let owner = context.makeHostObject(prototype: controller)
             endpoint[object] = .object(owner)
-            try ScriptStream(.writable, controller: owner, arguments: args, context: context).start()
+            try ScriptStream(
+                .writable,
+                controller: owner,
+                arguments: args,
+                context: context,
+                abortController: abortController
+            ).start()
         }
         let lock = JSHostSlot("writer controller")
         func acquire(_ object: JSObject, _ value: JSValue) throws {
