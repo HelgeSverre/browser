@@ -30,26 +30,30 @@ extension ScriptBridge {
     }
 
     func installCharacterData(on prototype: JSHostInterface) {
+        let bridgeRef = selfRef
         prototype.accessor(
             "data",
-            get: { [weak self] receiver in
-                guard let self else { return .undefined }
-                return .domString(try characterData(receiver).domData)
+            get: { receiver in
+                try bridgeRef.withBridge { bridge in
+                    .domString(try bridge.characterData(receiver).domData)
+                } ?? .undefined
             },
-            set: { [weak self] receiver, value in
-                guard let self else { return }
-                let node = try characterData(receiver)
-                if case .null = value {
-                    node.domData = ""
-                } else {
-                    node.domData = try context.domString(value)
+            set: { receiver, value in
+                try bridgeRef.withBridge { bridge in
+                    let node = try bridge.characterData(receiver)
+                    if case .null = value {
+                        node.domData = ""
+                    } else {
+                        node.domData = try bridge.context.domString(value)
+                    }
+                    bridge.characterDataDidChange(on: node)
                 }
-                characterDataDidChange(on: node)
             }
         )
-        prototype.getter("length") { [weak self] receiver in
-            guard let self else { return .undefined }
-            return .number(Double(try characterData(receiver).domData.utf16Count))
+        prototype.getter("length") { receiver in
+            try bridgeRef.withBridge { bridge in
+                .number(Double(try bridge.characterData(receiver).domData.utf16Count))
+            } ?? .undefined
         }
         for (method, length) in [
             ("substringData", 2), ("appendData", 1), ("insertData", 2), ("deleteData", 2), ("replaceData", 3),

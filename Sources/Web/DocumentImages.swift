@@ -228,13 +228,11 @@ final class DocumentImages {
         // every element in a long document.
         var elements: [Node]
         if mutated {
-            elements = document.descendants.filter { $0.tag == "img" }
+            elements = document.matchingElementDescendants { $0.tag == "img" }
             if let bridge {
-                elements.append(
-                    contentsOf: bridge.wrappedNodes.lazy.filter {
-                        $0.tag == "img" && $0.ownerDocument === document
-                    }
-                )
+                for node in bridge.wrappedImageNodes where node.isOwnedBy(document) {
+                    elements.append(node)
+                }
             }
         } else {
             elements = current.values.map(\.node)

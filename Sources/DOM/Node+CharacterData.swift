@@ -1,7 +1,4 @@
 extension Node {
-    package var isText: Bool { tag == "#text" || tag == "#cdata-section" }
-    package var isCharacterData: Bool { isText || tag == "#comment" || tag == "#processing-instruction" }
-
     /// HTML's rendered text fragment replaces each CR, LF or CRLF with one br.
     /// Slice the original code units so lone surrogates survive the conversion.
     package static func renderedTextFragment(_ text: DOMString) -> [Node] {

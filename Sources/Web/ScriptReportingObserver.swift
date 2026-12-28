@@ -109,8 +109,12 @@ final class ReportingQueue {
     private var bufferedReports: [String: [ReportData]] = [:]
     private var insertionOrder: [ReportData] = []
     private var deliveryScheduled = false
+    private var documentRef: Node.DocumentRef?
     /// The document whose violations these are, or nil in a worker.
-    weak var document: Node?
+    var document: Node? {
+        get { documentRef?.node }
+        set { documentRef = newValue?.makeDocumentRef() }
+    }
     /// The HTTP status of that document's response.
     var documentStatus = 0
 

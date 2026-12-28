@@ -84,31 +84,40 @@ package struct AttributeList {
 
     package subscript(dom name: QualifiedName) -> DOMString? {
         get { entry(named: name)?.domValue }
-        set {
-            let index = index(of: name)
-            if let newValue {
-                let entry = Entry(name: name, domValue: newValue)
-                if let index {
-                    entries[index] = entry
-                } else {
-                    if entries.count == 1, entries[0].name.namespace == nil {
-                        indices[entries[0].name.localName] = 0
-                    }
-                    if !entries.isEmpty, name.namespace == nil { indices[name.localName] = entries.count }
-                    entries.append(entry)
+        set { _ = update(dom: name, to: newValue) }
+    }
+
+    @discardableResult
+    package mutating func update(dom name: QualifiedName, to newValue: DOMString?)
+        -> (changed: Bool, oldValue: DOMString?)
+    {
+        let index = index(of: name)
+        let oldValue = index.map { entries[$0].domValue }
+        if let newValue {
+            let entry = Entry(name: name, domValue: newValue)
+            if let index {
+                entries[index] = entry
+            } else {
+                if entries.count == 1, entries[0].name.namespace == nil {
+                    indices[entries[0].name.localName] = 0
                 }
-            } else if let index {
-                entries.remove(at: index)
-                if entries.count < 2 {
-                    indices = [:]
-                    return
-                }
-                if name.namespace == nil { indices[name.localName] = nil }
-                for i in index..<entries.count where entries[i].name.namespace == nil {
-                    indices[entries[i].name.localName] = i
-                }
+                if !entries.isEmpty, name.namespace == nil { indices[name.localName] = entries.count }
+                entries.append(entry)
             }
+            return (true, oldValue)
+        } else if let index {
+            entries.remove(at: index)
+            if entries.count < 2 {
+                indices = [:]
+                return (true, oldValue)
+            }
+            if name.namespace == nil { indices[name.localName] = nil }
+            for i in index..<entries.count where entries[i].name.namespace == nil {
+                indices[entries[i].name.localName] = i
+            }
+            return (true, oldValue)
         }
+        return (false, nil)
     }
 
     package mutating func mergeMissing(_ other: Self) {

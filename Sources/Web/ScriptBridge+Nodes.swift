@@ -18,24 +18,42 @@ extension ScriptBridge {
     }
 
     private func remove(_ child: Node, from parent: Node) throws {
-        let reactions = customElements.removalReactions(child)
+        let reactions = hasCustomElementDefinitions ? customElements.removalReactions(child) : nil
+        let isRendered = isInRenderedDocument(parent)
         let affectsSheets =
-            isInRenderedDocument(parent)
+            isRendered
             && (child.containsStyleSheetAffectingNode || parent.isInsideStyleElement)
         guard parent.remove(child) else { throw JSHostException("NotFoundError", "Node is not a child") }
         if child.namespace == .html, child.tag == "track" {
             textTracks.trackDidDisconnect(child, from: parent)
         }
-        mediaPresentation.detach(in: child)
+        if !mediaPresentation.isEmpty {
+            mediaPresentation.detach(in: child)
+        }
         if affectsSheets { authorSheets(for: parent).invalidate() }
-        invalidateLayout(rendering: parent)
+        if isRendered {
+            invalidateRenderedLayout(for: parent)
+        } else {
+            changedOutsideDocument()
+        }
         reactions?()
     }
 
     private func reconnectMediaPresentation(in roots: [Node]) {
+        let checkVideo = !mediaPresentation.isEmpty
+        if !checkVideo {
+            var hasTrack = false
+            for root in roots {
+                if (root.namespace == .html && root.tag == "track") || !root.children.isEmpty {
+                    hasTrack = true
+                    break
+                }
+            }
+            if !hasTrack { return }
+        }
         var pending = roots
         while let node = pending.popLast() {
-            if node.namespace == .html, node.tag == "video",
+            if checkVideo, node.namespace == .html, node.tag == "video",
                 let element = cachedWrapper(for: node)
             {
                 mediaPresentation.reconnect(node: node, element: element)
@@ -43,20 +61,49 @@ extension ScriptBridge {
             if node.namespace == .html, node.tag == "track", let parent = node.parent {
                 textTracks.trackDidConnect(node, to: parent, in: self)
             }
-            pending.append(contentsOf: node.children)
+            if !node.children.isEmpty { pending.append(contentsOf: node.children) }
         }
     }
 
+    private func reconnectMediaPresentation(inSingle root: Node) {
+        let checkVideo = !mediaPresentation.isEmpty
+        if root.children.isEmpty {
+            if checkVideo, root.namespace == .html, root.tag == "video",
+                let element = cachedWrapper(for: root)
+            {
+                mediaPresentation.reconnect(node: root, element: element)
+            }
+            if root.namespace == .html, root.tag == "track", let parent = root.parent {
+                textTracks.trackDidConnect(root, to: parent, in: self)
+            }
+            return
+        }
+        if root.children.count == 1, !root.children[0].isElement {
+            if checkVideo, root.namespace == .html, root.tag == "video",
+                let element = cachedWrapper(for: root)
+            {
+                mediaPresentation.reconnect(node: root, element: element)
+            }
+            if root.namespace == .html, root.tag == "track", let parent = root.parent {
+                textTracks.trackDidConnect(root, to: parent, in: self)
+            }
+            return
+        }
+        reconnectMediaPresentation(in: [root])
+    }
+
     func installNodePrototype(on prototype: JSHostInterface) {
+        let bridgeRef = selfRef
         installNodeTraversal(on: prototype)
         installNodeValues(on: prototype)
-        prototype.method("removeChild", length: 1) { [weak self] receiver, arguments in
-            guard let self else { return .undefined }
-            let parent = try wrappedNode(from: receiver)
-            guard let value = arguments.first else { throw JSError.type("value is not a Node") }
-            let child = try wrappedNode(from: value)
-            try remove(child, from: parent)
-            return value
+        prototype.method("removeChild", length: 1) { receiver, arguments in
+            try bridgeRef.withBridge { bridge in
+                let parent = try bridge.wrappedNode(from: receiver)
+                guard let value = arguments.first else { throw JSError.type("value is not a Node") }
+                let child = try bridge.wrappedNode(from: value)
+                try bridge.remove(child, from: parent)
+                return value
+            } ?? .undefined
         }
         prototype.method("normalize", length: 0) { [weak self] receiver, _ in
             guard let self else { return .undefined }
@@ -71,21 +118,37 @@ extension ScriptBridge {
                 try treeNode(from: receiver)?.nodeDocument ?? AttributeInterfaces.ownerDocument(of: receiver)
             return .string(baseURL(for: owner)?.href ?? "")
         }
-        for (name, length) in [("appendChild", 1), ("insertBefore", 2), ("replaceChild", 2)] {
-            prototype.method(name, length: length) { [weak self] receiver, arguments in
-                guard let self else { return .undefined }
-                let parent = try treeNode(from: receiver)
-                guard arguments.count >= length else { throw JSError.type("Missing argument to \(name)") }
-                let child = try treeNode(from: arguments[0])
-                let replacing = name == "replaceChild"
-                let referenceValue: JSValue?
-                switch (replacing, length == 2 ? arguments[1] : .null) {
-                case (false, .null), (false, .undefined): referenceValue = nil
-                case (_, let value): referenceValue = value
+        prototype.method("appendChild", length: 1) { receiver, arguments in
+            try bridgeRef.withBridge { bridge in
+                let parent = try bridge.treeNode(from: receiver)
+                guard let childValue = arguments.first else {
+                    throw JSError.type("Missing argument to appendChild")
                 }
-                let reference = try referenceValue.flatMap(treeNode(from:))
-                // An Attr is a Node for Web IDL, but has no place in the tree.
-                // Preserve the DOM order of parent, cycle, reference and node checks.
+                let child = try bridge.treeNode(from: childValue)
+                guard let parent, let child else {
+                    throw Node.InsertionError.hierarchyRequest.exception
+                }
+                if !child.isDocumentFragment, child.parent == nil, !parent.isDocument,
+                    parent.isOwnedBy(bridge.document)
+                {
+                    try bridge.insertSingleDetachedChild(child, into: parent, before: nil)
+                    return childValue
+                }
+                try bridge.insertChildren([child], into: parent, at: .before(nil))
+                return childValue
+            } ?? .undefined
+        }
+        prototype.method("insertBefore", length: 2) { receiver, arguments in
+            try bridgeRef.withBridge { bridge in
+                let parent = try bridge.treeNode(from: receiver)
+                guard arguments.count >= 2 else { throw JSError.type("Missing argument to insertBefore") }
+                let child = try bridge.treeNode(from: arguments[0])
+                let referenceValue: JSValue?
+                switch arguments[1] {
+                case .null, .undefined: referenceValue = nil
+                case let value: referenceValue = value
+                }
+                let reference = try referenceValue.flatMap(bridge.treeNode(from:))
                 guard let parent, let child, referenceValue == nil || reference != nil else {
                     if let parent, parent.isParentNode,
                         child?.isHostIncludingInclusiveAncestor(of: parent) != true,
@@ -95,13 +158,35 @@ extension ScriptBridge {
                     }
                     throw Node.InsertionError.hierarchyRequest.exception
                 }
-                if replacing, let reference {
-                    try insertChildren([child], into: parent, at: .replace(reference))
-                    return arguments[1]
+                if !child.isDocumentFragment, child.parent == nil, !parent.isDocument,
+                    parent.isOwnedBy(bridge.document)
+                {
+                    try bridge.insertSingleDetachedChild(child, into: parent, before: reference)
+                    return arguments[0]
                 }
-                try insertChildren([child], into: parent, at: .before(reference))
+                try bridge.insertChildren([child], into: parent, at: .before(reference))
                 return arguments[0]
-            }
+            } ?? .undefined
+        }
+        prototype.method("replaceChild", length: 2) { receiver, arguments in
+            try bridgeRef.withBridge { bridge in
+                let parent = try bridge.treeNode(from: receiver)
+                guard arguments.count >= 2 else { throw JSError.type("Missing argument to replaceChild") }
+                let child = try bridge.treeNode(from: arguments[0])
+                let referenceValue = arguments[1]
+                let reference = try bridge.treeNode(from: referenceValue)
+                guard let parent, let child, let reference else {
+                    if let parent, parent.isParentNode,
+                        child?.isHostIncludingInclusiveAncestor(of: parent) != true,
+                        reference?.parent !== parent
+                    {
+                        throw Node.InsertionError.notFound.exception
+                    }
+                    throw Node.InsertionError.hierarchyRequest.exception
+                }
+                try bridge.insertChildren([child], into: parent, at: .replace(reference))
+                return arguments[1]
+            } ?? .undefined
         }
         prototype.method("cloneNode", length: 0) { [weak self] receiver, arguments in
             guard let self else { return .undefined }
@@ -111,13 +196,15 @@ extension ScriptBridge {
             guard let self else { return .undefined }
             return try nodeName(of: wrappedNode(from: receiver))
         }
-        prototype.getter("nodeType") { [weak self] receiver in
-            guard let self else { return .undefined }
-            return .number(Double(try wrappedNode(from: receiver).nodeType))
+        prototype.getter("nodeType") { receiver in
+            try bridgeRef.withBridge { bridge in
+                .number(Double(try bridge.wrappedNode(from: receiver).nodeType))
+            } ?? .undefined
         }
-        prototype.getter("isConnected") { [weak self] receiver in
-            guard let self else { return .undefined }
-            return .boolean(try treeNode(from: receiver)?.root(composed: true).tag == "#document")
+        prototype.getter("isConnected") { receiver in
+            try bridgeRef.withBridge { bridge in
+                .boolean(try bridge.treeNode(from: receiver)?.isConnected == true)
+            } ?? .undefined
         }
         for method in ["contains", "isSameNode", "isEqualNode"] {
             prototype.method(method, length: 1) { [weak self] receiver, arguments in
@@ -346,6 +433,32 @@ extension ScriptBridge {
         }
     }
 
+    /// Fast path for inserting a single detached non-fragment child into a non-document parent
+    /// in this bridge's document. Zero intermediate `[Node]` array allocations.
+    private func insertSingleDetachedChild(_ child: Node, into parent: Node, before reference: Node?) throws {
+        let isRendered = parent.isConnected
+        let affectsSheets =
+            isRendered
+            && (parent.isInsideStyleElement || child.containsStyleSheetAffectingNode)
+        let reactions =
+            hasCustomElementDefinitions
+            ? customElements.insertionReactions([child], into: parent, removing: []) : nil
+        do {
+            try parent.insertSingleDetachedChild(child, before: reference)
+        } catch {
+            throw error.exception
+        }
+        reconnectMediaPresentation(inSingle: child)
+        if isRendered {
+            prepareSingleConnectedContent(child, in: parent)
+            if affectsSheets { authorSheets.invalidate() }
+            invalidateLayout(changingChildrenOf: parent)
+        } else {
+            changedOutsideDocument()
+        }
+        reactions?()
+    }
+
     func insertChildren(
         _ children: [Node],
         into parent: Node,
@@ -356,7 +469,7 @@ extension ScriptBridge {
         if parent.nodeDocument !== document, let frames, let page = frames.owner(of: parent),
             let owner = try page.scriptRealm(using: frames.session)
         {
-            let removesLocalContent = children.contains { $0.root(composed: true) === document }
+            let removesLocalContent = children.contains { $0.isConnected && $0.nodeDocument === document }
             let removesLocalSheets =
                 removesLocalContent
                 && children.contains {
@@ -385,11 +498,16 @@ extension ScriptBridge {
                 || children.contains {
                     $0.parent?.isInsideStyleElement == true || $0.containsStyleSheetAffectingNode
                 })
-        let sourceSheets = children.first(where: isInRenderedDocument).map(authorSheets(for:))
-        let reactions = customElements.insertionReactions(children, into: parent, removing: removed)
+        let sourceSheets =
+            affectsSheets ? children.first(where: isInRenderedDocument).map(authorSheets(for:)) : nil
+        let reactions =
+            hasCustomElementDefinitions
+            ? customElements.insertionReactions(children, into: parent, removing: removed) : nil
         do {
             let inserted = try parent.insertChildren(children, at: position)
-            for node in removed { mediaPresentation.detach(in: node) }
+            if !mediaPresentation.isEmpty {
+                for node in removed { mediaPresentation.detach(in: node) }
+            }
             reconnectMediaPresentation(in: inserted)
             if changed {
                 prepareConnectedContent(inserted, in: parent)

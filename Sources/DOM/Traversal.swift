@@ -289,15 +289,23 @@ extension Node {
     package var lastElementChild: Node? { children.last(where: \.isElement) }
     package var childElementCount: Int { children.count(where: \.isElement) }
 
-    package var previousSibling: Node? { sibling(forward: false) }
-    package var nextSibling: Node? { sibling(forward: true) }
+    package var previousSibling: Node? {
+        guard let parent, let index = parent.childIndex(of: self), index > 0 else { return nil }
+        return parent.children[index - 1]
+    }
+    package var nextSibling: Node? {
+        guard let parent, let index = parent.childIndex(of: self) else { return nil }
+        let next = index + 1
+        return next < parent.children.count ? parent.children[next] : nil
+    }
     package var previousElementSibling: Node? { sibling(forward: false, where: \.isElement) }
     package var nextElementSibling: Node? { sibling(forward: true, where: \.isElement) }
 
     fileprivate func sibling(forward: Bool, where matches: (Node) -> Bool = { _ in true }) -> Node? {
-        guard let siblings = parent?.children, let index = siblings.firstIndex(where: { $0 === self }) else {
+        guard let parent, let index = parent.childIndex(of: self) else {
             return nil
         }
+        let siblings = parent.children
         return forward
             ? siblings[(index + 1)...].first(where: matches) : siblings[..<index].last(where: matches)
     }

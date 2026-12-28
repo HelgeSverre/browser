@@ -13,8 +13,7 @@ extension Node {
         func copyChildren(of source: Node, into target: Node) throws {
             for child in source.children {
                 let copy = try duplicate(child, in: target.nodeDocument, deep: true)
-                copy.parent = target
-                target.children.append(copy)
+                target.appendClonedChild(copy)
             }
             if target.namespace == .html, target.tag == "select" {
                 target.updateOptions(adding: target.children, removing: [])

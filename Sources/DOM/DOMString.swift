@@ -1,3 +1,5 @@
+import Foundation
+
 /// Web IDL DOMString is a sequence of UTF-16 code units. Keep the native
 /// String fast path until a value contains an unpaired surrogate.
 package enum DOMString: Hashable, ExpressibleByStringLiteral {
@@ -70,9 +72,27 @@ package enum DOMString: Hashable, ExpressibleByStringLiteral {
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
         switch (lhs, rhs) {
-        case (.unicode(let a), .unicode(let b)): a.utf8.elementsEqual(b.utf8)
-        case (.unpaired(let a), .unpaired(let b)): a == b
-        default: false
+        case (.unicode(var a), .unicode(var b)):
+            return a.withUTF8 { ba in
+                b.withUTF8 { bb in
+                    ba.count == bb.count
+                        && (ba.isEmpty || memcmp(ba.baseAddress!, bb.baseAddress!, ba.count) == 0)
+                }
+            }
+        case (.unpaired(let a), .unpaired(let b)): return a == b
+        default: return false
+        }
+    }
+
+    package func hash(into hasher: inout Hasher) {
+        switch self {
+        case .unicode(let text):
+            hasher.combine(UInt8(0))
+            var copy = text
+            copy.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
+        case .unpaired(let units):
+            hasher.combine(UInt8(1))
+            hasher.combine(units)
         }
     }
 }

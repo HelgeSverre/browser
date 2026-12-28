@@ -22,7 +22,7 @@ final class NodeInterfaces {
     private(set) lazy var unknownHTML: JSObject = ensureHTML(.webHTMLUnknownElement)
     private let svg: SVGInterfaces
     private let mathML: JSObject
-    private let text: JSObject
+    let text: JSObject
     private let cdata: JSObject
     private let instruction: JSObject
     private let comment: JSObject
@@ -374,6 +374,17 @@ final class NodeInterfaces {
         )
     }
 
+    func elementPrototype(for node: Node, htmlInterface: WebInterface?) -> JSObject {
+        switch node.namespace {
+        case .html:
+            htmlInterface.map { ensureHTML($0) }
+                ?? (Node.isValidCustomElementName(node.tag) ? html : unknownHTML)
+        case .svg: svg.prototype(for: node)
+        case .mathML: mathML
+        case .other: element
+        }
+    }
+
     func prototype(for node: Node, htmlInterface: WebInterface?) -> JSObject {
         switch node.tag {
         case "#document":
@@ -385,14 +396,7 @@ final class NodeInterfaces {
         case "#processing-instruction": instruction
         case "#comment": comment
         default:
-            switch node.namespace {
-            case .html:
-                htmlInterface.map { ensureHTML($0) }
-                    ?? (Node.isValidCustomElementName(node.tag) ? html : unknownHTML)
-            case .svg: svg.prototype(for: node)
-            case .mathML: mathML
-            case .other: element
-            }
+            elementPrototype(for: node, htmlInterface: htmlInterface)
         }
     }
 }

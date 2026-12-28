@@ -820,23 +820,37 @@ extension Node {
 
     func notifyRangesWillRemove(_ child: Node, at index: Int) {
         guard DOMRange.hasLiveRanges else { return }
+        if rangeRegistrations.isEmpty && child.rangeRegistrations.isEmpty {
+            let grandChildren = child.children
+            if grandChildren.isEmpty { return }
+            if grandChildren.count == 1,
+                grandChildren[0].rangeRegistrations.isEmpty,
+                grandChildren[0].children.isEmpty
+            {
+                return
+            }
+        }
         var affected: [DOMRange] = []
-        var seen = Set<ObjectIdentifier>()
+        var seen: Set<ObjectIdentifier>?
 
         func collect(from node: Node) {
             guard !node.rangeRegistrations.isEmpty else { return }
+            if seen == nil { seen = Set<ObjectIdentifier>() }
             for (id, registration) in node.rangeRegistrations {
-                if let range = registration.range, seen.insert(id).inserted {
+                if let range = registration.range, seen!.insert(id).inserted {
                     affected.append(range)
                 }
             }
         }
 
         collect(from: self)
-        var pending = [child]
-        while let node = pending.popLast() {
-            collect(from: node)
-            if !node.children.isEmpty { pending.append(contentsOf: node.children) }
+        collect(from: child)
+        if !child.children.isEmpty {
+            var pending = child.children
+            while let node = pending.popLast() {
+                collect(from: node)
+                if !node.children.isEmpty { pending.append(contentsOf: node.children) }
+            }
         }
         for range in affected {
             range.willRemoveChild(child, from: self, at: index)

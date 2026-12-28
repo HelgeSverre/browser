@@ -117,19 +117,34 @@ extension ScriptBridge {
 }
 
 extension ScriptBridge {
+    private static func mayNeedConnectedPreparation(_ node: Node) -> Bool {
+        if node.needsConnectedPrep || node.shadowRoot != nil { return true }
+        for child in node.children where child.isElement {
+            return true
+        }
+        return false
+    }
+
+    /// Fast path for a single newly connected child whose parent is already connected.
+    func prepareSingleConnectedContent(_ child: Node, in parent: Node) {
+        guard parent.tag == "script" || Self.mayNeedConnectedPreparation(child) else { return }
+        prepareInsertedScript(parent)
+        Node.forEachShadowIncluding([child]) { node in
+            if node.tag == "video", node.namespace == .html { _ = video.element(for: node) }
+            if node.isHTMLDialog, node["open"] != nil { node.recordDialogOpening() }
+            prepareInsertedScript(node)
+        }
+    }
+
     /// Use the actual insertion list after fragment expansion and deduplication.
     /// Shadow trees participate in connection, template contents do not.
     func prepareConnectedContent(_ inserted: [Node], in parent: Node) {
         // Adding text to a script can execute it. A newly connected video
         // can select a source before script ever requests its wrapper.
-        guard
-            parent.tag == "script"
-                || inserted.contains(where: { node in
-                    ["script", "video", "dialog"].contains(node.tag) || node.shadowRoot != nil
-                        || node.children.contains(where: { $0.isElement })
-                })
-        else { return }
-        guard parent.root(composed: true).tag == "#document" else { return }
+        guard parent.isConnected else { return }
+        guard parent.tag == "script" || inserted.contains(where: Self.mayNeedConnectedPreparation) else {
+            return
+        }
         prepareInsertedScript(parent)
         Node.forEachShadowIncluding(inserted) { node in
             if node.tag == "video", node.namespace == .html { _ = video.element(for: node) }

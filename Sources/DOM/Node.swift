@@ -41,6 +41,69 @@ package struct ShadowRootOptions {
     }
 }
 
+private final class DocumentState {
+    unowned(unsafe) var owner: Node?
+    var elementsByID: [DOMString: Node]?
+    var namedAccessRevision: UInt64 = 0
+    var selectorRevision: UInt64 = 0
+    var hasExplicitRadioOwners = false
+    var modalDialogs: [WeakNode] = []
+    var topLayerNodes: [WeakNode] = []
+    var designMode = false
+    weak var storedFullscreenElement: Node?
+    weak var pressedPopover: Node?
+    weak var pressedDialog: Node?
+    var dialogOpenings = 0
+    var quirksMode = false
+    var documentCharset: String?
+    var documentLastModified: Double?
+    var isTemplateDocument = false
+    var inertDocument: Node?
+    var changedElementStates: UserActionState = []
+    var editedTextControls = Set<ObjectIdentifier>()
+    weak var targetElement: Node?
+    weak var documentWindow: DOMEventTarget?
+    var hidesNonces = false
+    var mayHaveShadowTrees = false
+    var selectorStateDidChange: ((_ requiresLayout: Bool) -> Void)?
+    var didRemoveSubtree: ((Node) -> Void)?
+    var didAdoptElement: ((Node) -> Void)?
+    var textSelectionDidChange: ((_ control: Node, _ explicit: Bool) -> Void)?
+    var queueToggleEvent: ((Node, ToggleKind, ToggleEventDetails) -> Void)?
+    var popoverFocus: PopoverFocus?
+    var performDialogCommand: ((_ dialog: Node, ButtonCommand, _ button: Node) -> Void)?
+    var resetCustomControl: ((Node) -> Void)?
+    var focusLabeledControl: ((Node) -> Void)?
+    var submitForm: ((Node, FormSubmissionTrigger) -> Void)?
+    var measureDispatch: ((DOMEvent, Node) -> (() -> Void)?)?
+    var compilePattern: ((DOMString) -> ((DOMString) -> Bool)?)?
+    var isAbsoluteURL: ((String) -> Bool)?
+    var sameDocumentFragment: ((String) -> String?)?
+    var signalSlotChange: ((Node) -> Void)?
+
+    init(_ owner: Node) {
+        self.owner = owner
+    }
+}
+
+/// Packed per-node classification and tree-membership flags computed once at init
+/// (except `isConnected` and `isInsideStyle`, which are maintained on attach/detach).
+private struct NodeFlags: OptionSet {
+    let rawValue: UInt16
+    static let isElement = Self(rawValue: 1 << 0)
+    static let isDocument = Self(rawValue: 1 << 1)
+    static let isDocumentFragment = Self(rawValue: 1 << 2)
+    static let isText = Self(rawValue: 1 << 3)
+    static let isStyleElement = Self(rawValue: 1 << 4)
+    static let isStyleSheetAffecting = Self(rawValue: 1 << 5)
+    static let isOptionOrInput = Self(rawValue: 1 << 6)
+    static let isWindowNamedTag = Self(rawValue: 1 << 7)
+    static let needsConnectedPrep = Self(rawValue: 1 << 8)
+    static let isConnected = Self(rawValue: 1 << 9)
+    static let isInsideStyle = Self(rawValue: 1 << 10)
+    static let isCharacterData = Self(rawValue: 1 << 11)
+}
+
 /// A mutable node in a document tree.
 ///
 /// Nodes carry tree data and event listeners. CSS, layout, paint and JavaScript
@@ -55,7 +118,40 @@ public final class Node: DOMEventTarget {
     public let namespace: NodeNamespace
     package var prefix: String?
     package var qualifiedName: String { prefix.map { $0 + ":" + tag } ?? tag }
-    package let isElement: Bool
+    private var flags: NodeFlags
+    package var isElement: Bool { flags.contains(.isElement) }
+    package var isDocument: Bool { flags.contains(.isDocument) }
+    package var isText: Bool { flags.contains(.isText) }
+    package var isCharacterData: Bool { flags.contains(.isCharacterData) }
+    package var isConnected: Bool { flags.contains(.isConnected) }
+    package var isStyleElement: Bool { flags.contains(.isStyleElement) }
+    package var isInsideStyleElement: Bool { flags.contains(.isInsideStyle) }
+    package var isStyleSheetAffectingTag: Bool { flags.contains(.isStyleSheetAffecting) }
+    package var needsConnectedPrep: Bool { flags.contains(.needsConnectedPrep) }
+
+    /// Inline primary JS wrapper cache owned by a single `ScriptBridge`.
+    /// Both fields are cleared before the wrapper or bridge is released.
+    package var primaryWrapperOwnerID: ObjectIdentifier?
+    package unowned(unsafe) var primaryWrapperObject: AnyObject?
+
+    private var documentState: DocumentState?
+    private func ensureDocumentState() -> DocumentState {
+        if let documentState { return documentState }
+        let state = DocumentState(self)
+        documentState = state
+        return state
+    }
+
+    /// Non-owning handle to a document node without creating a Swift weak side-table on `Node`.
+    package final class DocumentRef {
+        private let state: DocumentState
+        fileprivate init(_ state: DocumentState) { self.state = state }
+        package var node: Node? { state.owner }
+    }
+
+    package func makeDocumentRef() -> DocumentRef {
+        DocumentRef(ensureDocumentState())
+    }
     private var storedAttributes: AttributeList
     package var attributeList: AttributeList {
         get { storedAttributes }
@@ -67,34 +163,57 @@ public final class Node: DOMEventTarget {
 
     // Only documents keep an index. Arbitrary edits invalidate it, whereas a
     // known change to an unrelated attribute or an ID-free leaf can retain it.
-    private var elementsByID: [DOMString: Node]?
+    private var elementsByID: [DOMString: Node]? {
+        get { documentState?.elementsByID }
+        set { ensureDocumentState().elementsByID = newValue }
+    }
 
-    package internal(set) var namedAccessRevision: UInt64 = 0
+    package internal(set) var namedAccessRevision: UInt64 {
+        get { documentState?.namedAccessRevision ?? 0 }
+        set { ensureDocumentState().namedAccessRevision = newValue }
+    }
+
+    private var activeDocumentState: DocumentState? {
+        flags.contains(.isDocument) ? documentState : ownerDocumentState
+    }
+
+    var mayHaveDocumentShadowTrees: Bool {
+        if let state = activeDocumentState {
+            return state.mayHaveShadowTrees
+        }
+        return shadowRoot != nil || shadowOptions != nil || treeParent != nil || externalParent != nil
+    }
 
     private func markChanged(affectingIDs: Bool, affectingNames: Bool) {
-        guard let document = nodeDocument else { return }
-        document.selectorRevision &+= 1
-        if affectingIDs { document.elementsByID = nil }
-        if affectingNames { document.namedAccessRevision &+= 1 }
+        guard let state = activeDocumentState else { return }
+        state.selectorRevision &+= 1
+        if affectingIDs { state.elementsByID = nil }
+        if affectingNames { state.namedAccessRevision &+= 1 }
+    }
+
+    package func isOwnedBy(_ document: Node) -> Bool {
+        if flags.contains(.isDocument) { return self === document }
+        guard let state = ownerDocumentState else { return false }
+        return state === document.documentState
     }
 
     package func elementByID(_ id: DOMString) -> Node? {
         guard id != "" else { return nil }
-        if let elementsByID { return elementsByID[id] }
+        if let elementsByID = documentState?.elementsByID { return elementsByID[id] }
         let name = QualifiedName("id")
         var index: [DOMString: Node] = [:]
-        var pending = Array(children.reversed())
+        var pending = Array(storedChildren.reversed())
         while let node = pending.popLast() {
-            if node.isElement, let key = node.attributeList[dom: name], key != "" {
-                if tag != "#document" {
+            if node.isElement, let key = node.storedAttributes[dom: name], key != "" {
+                if !flags.contains(.isDocument) {
                     if key == id { return node }
                 } else if index[key] == nil {
                     index[key] = node
                 }
             }
-            if !node.children.isEmpty { pending.append(contentsOf: node.children.reversed()) }
+            if !node.storedChildren.isEmpty { pending.append(contentsOf: node.storedChildren.reversed()) }
         }
-        if tag == "#document" { elementsByID = index }
+        if flags.contains(.isDocument) { ensureDocumentState().elementsByID = index }
         return index[id]
     }
 
@@ -111,7 +230,10 @@ public final class Node: DOMEventTarget {
     var checkedState = CheckedState()
     var clickInProgress = false
     var resetInProgress = false
-    var hasExplicitRadioOwners = false
+    var hasExplicitRadioOwners: Bool {
+        get { documentState?.hasExplicitRadioOwners ?? false }
+        set { ensureDocumentState().hasExplicitRadioOwners = newValue }
+    }
     var selectionDirty = false
     var valueState: ControlValue?
     package var customValidity: DOMString = "" {
@@ -121,25 +243,50 @@ public final class Node: DOMEventTarget {
     }
     var selectionState: TextControlSelection?
     var dialogState: DialogState?
-    var modalDialogs: [WeakNode] = []
+    var modalDialogs: [WeakNode] {
+        get { documentState?.modalDialogs ?? [] }
+        _modify { yield &ensureDocumentState().modalDialogs }
+    }
     /// The document top layer is ordered by activation, independently of DOM
     /// tree order. Modal dialogs and fullscreen elements both participate.
-    var topLayerNodes: [WeakNode] = []
+    var topLayerNodes: [WeakNode] {
+        get { documentState?.topLayerNodes ?? [] }
+        _modify { yield &ensureDocumentState().topLayerNodes }
+    }
     var isFullscreen = false
-    package var designMode = false
-    weak var storedFullscreenElement: Node?
+    package var designMode: Bool {
+        get { documentState?.designMode ?? false }
+        set { ensureDocumentState().designMode = newValue }
+    }
+    var storedFullscreenElement: Node? {
+        get { documentState?.storedFullscreenElement }
+        set { ensureDocumentState().storedFullscreenElement = newValue }
+    }
     var popoverState: PopoverState?
     /// The popover under the pointer when its button went down.
-    weak var pressedPopover: Node?
+    var pressedPopover: Node? {
+        get { documentState?.pressedPopover }
+        set { ensureDocumentState().pressedPopover = newValue }
+    }
     /// The open dialog under the pointer when its button went down.
-    weak var pressedDialog: Node?
-    var dialogOpenings = 0
+    var pressedDialog: Node? {
+        get { documentState?.pressedDialog }
+        set { ensureDocumentState().pressedDialog = newValue }
+    }
+    var dialogOpenings: Int {
+        get { documentState?.dialogOpenings ?? 0 }
+        set { ensureDocumentState().dialogOpenings = newValue }
+    }
     var explicitReferences: [String: [WeakNode]] = [:]
     package var customElementState: CustomElementState?
     private var storedChildren: [Node] = []
     public var children: [Node] {
         get { storedChildren }
         _modify {
+            for child in storedChildren where child.treeParent === self {
+                child.treeParent = nil
+                child.externalParent = self
+            }
             defer {
                 siblingCache = nil
                 markChanged(affectingIDs: true, affectingNames: true)
@@ -154,59 +301,197 @@ public final class Node: DOMEventTarget {
         }
     }
     private var mayContainNamedElement: Bool {
-        guard isElement else { return false }
+        guard flags.contains(.isElement) else { return false }
         if namespace == .html, !storedAttributes.entries.isEmpty,
             storedAttributes["id"] != nil
-                || (Self.isWindowNamedTag(tag) && storedAttributes["name"] != nil)
+                || (flags.contains(.isWindowNamedTag) && storedAttributes["name"] != nil)
         {
             return true
         }
-        return storedChildren.contains { $0.isElement }
+        for child in storedChildren where child.flags.contains(.isElement) {
+            return true
+        }
+        return false
     }
     private var mayContainID: Bool {
-        isElement
-            && ((!storedAttributes.entries.isEmpty && storedAttributes["id"] != nil)
-                || storedChildren.contains { $0.isElement })
+        guard flags.contains(.isElement) else { return false }
+        if !storedAttributes.entries.isEmpty && storedAttributes["id"] != nil { return true }
+        for child in storedChildren where child.flags.contains(.isElement) {
+            return true
+        }
+        return false
     }
 
     private var siblingCache: SiblingCache?
+    var cachedChildIndex = -1
     fileprivate var cachedElementIndex = -1
     fileprivate var cachedSameTypeIndex = -1
-    public weak var parent: Node? {
-        didSet {
-            if let parent {
-                let document = parent.nodeDocument
-                if ownerDocument !== document { ownerDocument = document }
+
+    /// O(1) validated lookup of `child` inside `storedChildren`, checking the cached
+    /// index and ±1 neighbors before falling back to a linear scan.
+    func childIndex(of child: Node) -> Int? {
+        let count = storedChildren.count
+        guard count > 0 else { return nil }
+        let hint = child.cachedChildIndex
+        if hint >= 0 && hint < count && storedChildren[hint] === child {
+            return hint
+        }
+        let next = hint + 1
+        if next >= 0 && next < count && storedChildren[next] === child {
+            child.cachedChildIndex = next
+            return next
+        }
+        let prev = hint - 1
+        if prev >= 0 && prev < count && storedChildren[prev] === child {
+            child.cachedChildIndex = prev
+            return prev
+        }
+        if storedChildren[count - 1] === child {
+            child.cachedChildIndex = count - 1
+            return count - 1
+        }
+        guard let found = storedChildren.firstIndex(where: { $0 === child }) else { return nil }
+        child.cachedChildIndex = found
+        return found
+    }
+
+    private unowned(unsafe) var treeParent: Node?
+    private weak var externalParent: Node?
+    public var parent: Node? {
+        get { treeParent ?? externalParent }
+        set {
+            treeParent = nil
+            externalParent = newValue
+            if let parent = newValue {
+                let targetState = parent.nodeDocumentState
+                if ownerDocumentState !== targetState { setOwnerDocumentState(targetState) }
+                if parent.isConnected != isConnected { propagateConnected(parent.isConnected) }
+                let insideStyle = parent.isInsideStyleElement || isStyleElement
+                if insideStyle != isInsideStyleElement { propagateInsideStyle(insideStyle) }
+            } else {
+                if isConnected && !isDocument { propagateConnected(false) }
+                if isInsideStyleElement && !isStyleElement { propagateInsideStyle(false) }
             }
         }
     }
+
+    private func setTreeParent(_ parent: Node) {
+        externalParent = nil
+        treeParent = parent
+        let targetState = parent.nodeDocumentState
+        if ownerDocumentState !== targetState {
+            setOwnerDocumentState(targetState)
+        }
+        if parent.isConnected != isConnected {
+            propagateConnected(parent.isConnected)
+        }
+        if parent.isInsideStyleElement && !isInsideStyleElement {
+            propagateInsideStyle(true)
+        } else if !parent.isInsideStyleElement && isInsideStyleElement && !isStyleElement {
+            propagateInsideStyle(false)
+        }
+    }
+
+    private func clearTreeParent() {
+        treeParent = nil
+        externalParent = nil
+        if isConnected && !isDocument {
+            propagateConnected(false)
+        }
+        if isInsideStyleElement && !isStyleElement {
+            propagateInsideStyle(false)
+        }
+    }
+
+    private func propagateConnected(_ connected: Bool) {
+        guard isConnected != connected else { return }
+        if connected { flags.insert(.isConnected) } else { flags.remove(.isConnected) }
+        if storedChildren.isEmpty && shadowRoot == nil { return }
+        if storedChildren.count == 1 && shadowRoot == nil {
+            let only = storedChildren[0]
+            if only.storedChildren.isEmpty && only.shadowRoot == nil {
+                if connected { only.flags.insert(.isConnected) } else { only.flags.remove(.isConnected) }
+                return
+            }
+        }
+        var pending = storedChildren
+        if let shadowRoot { pending.append(shadowRoot) }
+        while let node = pending.popLast() {
+            if connected { node.flags.insert(.isConnected) } else { node.flags.remove(.isConnected) }
+            if !node.storedChildren.isEmpty { pending.append(contentsOf: node.storedChildren) }
+            if let shadow = node.shadowRoot { pending.append(shadow) }
+        }
+    }
+
+    private func propagateInsideStyle(_ inside: Bool) {
+        guard isInsideStyleElement != inside else { return }
+        if inside { flags.insert(.isInsideStyle) } else { flags.remove(.isInsideStyle) }
+        if storedChildren.isEmpty { return }
+        var pending = storedChildren
+        while let node = pending.popLast() {
+            if !inside && node.isStyleElement { continue }
+            if inside { node.flags.insert(.isInsideStyle) } else { node.flags.remove(.isInsideStyle) }
+            if !node.storedChildren.isEmpty { pending.append(contentsOf: node.storedChildren) }
+        }
+    }
+
     /// A parsed document's mode is fixed even if script removes or replaces its doctype.
-    package var quirksMode = false
-    package var documentCharset: String?
+    package var quirksMode: Bool {
+        get { documentState?.quirksMode ?? false }
+        set { ensureDocumentState().quirksMode = newValue }
+    }
+    package var documentCharset: String? {
+        get { documentState?.documentCharset }
+        set { ensureDocumentState().documentCharset = newValue }
+    }
     /// When the server says the document last changed, in seconds since 1970.
-    package var documentLastModified: Double?
+    package var documentLastModified: Double? {
+        get { documentState?.documentLastModified }
+        set { ensureDocumentState().documentLastModified = newValue }
+    }
     var xmlMetadata: XMLMetadata?
     package private(set) var templateContents: Node?
-    package var nodeDocument: Node? { tag == "#document" ? self : ownerDocument }
+    package var nodeDocument: Node? { isDocument ? self : ownerDocumentState?.owner }
+    private var nodeDocumentState: DocumentState? {
+        isDocument ? ensureDocumentState() : ownerDocumentState
+    }
+
+    private var ownerDocumentState: DocumentState?
 
     /// Removal preserves the node document. Insertion adopts the shadow-including
     /// subtree and moves template contents to the new document's inert owner.
-    package weak var ownerDocument: Node? {
-        didSet {
-            guard oldValue !== ownerDocument else { return }
-            if let oldValue, !oldValue.topLayerNodes.isEmpty { oldValue.reconcileModalDialogs() }
-            if isElement && !storedAttributes.entries.isEmpty {
-                ownerDocument?.didAdoptElement?(self)
-            }
-            if shadowOptions != nil { ownerDocument?.mayHaveShadowTrees = true }
-            shadowRoot?.ownerDocument = ownerDocument
-            if let templateContents { templateContents.ownerDocument = ownerDocument?.templateDocument }
-            for child in children { child.ownerDocument = ownerDocument }
-        }
+    package var ownerDocument: Node? {
+        get { ownerDocumentState?.owner }
+        set { setOwnerDocumentState(newValue?.ensureDocumentState()) }
     }
 
-    private var isTemplateDocument = false
-    private var inertDocument: Node?
+    private func setOwnerDocumentState(_ newState: DocumentState?) {
+        let oldValue = ownerDocumentState?.owner
+        let newValue = newState?.owner
+        ownerDocumentState = newState
+        guard oldValue !== newValue else { return }
+        if let oldValue, let state = oldValue.documentState, !state.topLayerNodes.isEmpty {
+            oldValue.reconcileModalDialogs()
+        }
+        if isElement && !storedAttributes.entries.isEmpty {
+            newValue?.didAdoptElement?(self)
+        }
+        if shadowOptions != nil { newValue?.mayHaveShadowTrees = true }
+        shadowRoot?.setOwnerDocumentState(newState)
+        if let templateContents {
+            templateContents.setOwnerDocumentState(newValue?.templateDocument.ensureDocumentState())
+        }
+        for child in storedChildren { child.setOwnerDocumentState(newState) }
+    }
+
+    private var isTemplateDocument: Bool {
+        get { documentState?.isTemplateDocument ?? false }
+        set { ensureDocumentState().isTemplateDocument = newValue }
+    }
+    private var inertDocument: Node? {
+        get { documentState?.inertDocument }
+        set { ensureDocumentState().inertDocument = newValue }
+    }
     private var templateDocument: Node {
         if isTemplateDocument { return self }
         if let inertDocument { return inertDocument }
@@ -219,23 +504,68 @@ public final class Node: DOMEventTarget {
 
     package var mutationRegistrations: [DOMMutationRegistration] = []
     /// Document-wide because a change can affect ancestors and siblings as well as descendants.
-    package internal(set) var selectorRevision: UInt64 = 0
-    package var selectorStateDidChange: ((_ requiresLayout: Bool) -> Void)?
-    package var didRemoveSubtree: ((Node) -> Void)?
-    package var didAdoptElement: ((Node) -> Void)?
-    package var textSelectionDidChange: ((_ control: Node, _ explicit: Bool) -> Void)?
-    package var queueToggleEvent: ((Node, ToggleKind, ToggleEventDetails) -> Void)?
-    package var popoverFocus: PopoverFocus?
-    package var performDialogCommand: ((_ dialog: Node, ButtonCommand, _ button: Node) -> Void)?
-    package var resetCustomControl: ((Node) -> Void)?
-    package var focusLabeledControl: ((Node) -> Void)?
-    package var submitForm: ((Node, FormSubmissionTrigger) -> Void)?
+    package internal(set) var selectorRevision: UInt64 {
+        get { documentState?.selectorRevision ?? 0 }
+        set { ensureDocumentState().selectorRevision = newValue }
+    }
+    package var selectorStateDidChange: ((_ requiresLayout: Bool) -> Void)? {
+        get { documentState?.selectorStateDidChange }
+        set { ensureDocumentState().selectorStateDidChange = newValue }
+    }
+    package var didRemoveSubtree: ((Node) -> Void)? {
+        get { documentState?.didRemoveSubtree }
+        set { ensureDocumentState().didRemoveSubtree = newValue }
+    }
+    package var didAdoptElement: ((Node) -> Void)? {
+        get { documentState?.didAdoptElement }
+        set { ensureDocumentState().didAdoptElement = newValue }
+    }
+    package var textSelectionDidChange: ((_ control: Node, _ explicit: Bool) -> Void)? {
+        get { documentState?.textSelectionDidChange }
+        set { ensureDocumentState().textSelectionDidChange = newValue }
+    }
+    package var queueToggleEvent: ((Node, ToggleKind, ToggleEventDetails) -> Void)? {
+        get { documentState?.queueToggleEvent }
+        set { ensureDocumentState().queueToggleEvent = newValue }
+    }
+    package var popoverFocus: PopoverFocus? {
+        get { documentState?.popoverFocus }
+        set { ensureDocumentState().popoverFocus = newValue }
+    }
+    package var performDialogCommand: ((_ dialog: Node, ButtonCommand, _ button: Node) -> Void)? {
+        get { documentState?.performDialogCommand }
+        set { ensureDocumentState().performDialogCommand = newValue }
+    }
+    package var resetCustomControl: ((Node) -> Void)? {
+        get { documentState?.resetCustomControl }
+        set { ensureDocumentState().resetCustomControl = newValue }
+    }
+    package var focusLabeledControl: ((Node) -> Void)? {
+        get { documentState?.focusLabeledControl }
+        set { ensureDocumentState().focusLabeledControl = newValue }
+    }
+    package var submitForm: ((Node, FormSubmissionTrigger) -> Void)? {
+        get { documentState?.submitForm }
+        set { ensureDocumentState().submitForm = newValue }
+    }
     /// Called before a trusted event of this document is dispatched. The result runs after its listeners.
-    package var measureDispatch: ((DOMEvent, Node) -> (() -> Void)?)?
-    package var compilePattern: ((DOMString) -> ((DOMString) -> Bool)?)?
-    package var isAbsoluteURL: ((String) -> Bool)?
+    package var measureDispatch: ((DOMEvent, Node) -> (() -> Void)?)? {
+        get { documentState?.measureDispatch }
+        set { ensureDocumentState().measureDispatch = newValue }
+    }
+    package var compilePattern: ((DOMString) -> ((DOMString) -> Bool)?)? {
+        get { documentState?.compilePattern }
+        set { ensureDocumentState().compilePattern = newValue }
+    }
+    package var isAbsoluteURL: ((String) -> Bool)? {
+        get { documentState?.isAbsoluteURL }
+        set { ensureDocumentState().isAbsoluteURL = newValue }
+    }
     /// The fragment of a URL reference that resolves to this document, or nil for any other.
-    package var sameDocumentFragment: ((String) -> String?)?
+    package var sameDocumentFragment: ((String) -> String?)? {
+        get { documentState?.sameDocumentFragment }
+        set { ensureDocumentState().sameDocumentFragment = newValue }
+    }
     private var customElementDefined = false
 
     /// DOM #concept-element-defined. Built-in elements are defined, while autonomous
@@ -255,7 +585,9 @@ public final class Node: DOMEventTarget {
     private func invalidateSelectorState(requiresLayout: Bool = true) {
         guard let document = nodeDocument else { return }
         document.selectorRevision &+= 1
-        if root(composed: true) === document { document.selectorStateDidChange?(requiresLayout) }
+        if isConnected && root(composed: true) === document {
+            document.selectorStateDidChange?(requiresLayout)
+        }
     }
 
     // Tentative activation must already be visible to synchronous style and
@@ -268,7 +600,7 @@ public final class Node: DOMEventTarget {
     /// the layout keeps its cascade and only shapes this field again.
     func textControlChanged() {
         guard isTextEntryControl else { return formControlStateChanged() }
-        if let document = nodeDocument, root(composed: true) === document {
+        if let document = nodeDocument, isConnected && root(composed: true) === document {
             document.changedElementStates.insert(.controlValue)
             document.editedTextControls.insert(ObjectIdentifier(self))
         }
@@ -276,26 +608,37 @@ public final class Node: DOMEventTarget {
     }
 
     /// Element states that changed outside the pointer and focus paths, until a layout takes them.
-    private var changedElementStates: UserActionState = []
-    private var editedTextControls = Set<ObjectIdentifier>()
+    private var changedElementStates: UserActionState {
+        get { documentState?.changedElementStates ?? [] }
+        set { ensureDocumentState().changedElementStates = newValue }
+    }
+    private var editedTextControls: Set<ObjectIdentifier> {
+        get { documentState?.editedTextControls ?? [] }
+        _modify { yield &ensureDocumentState().editedTextControls }
+    }
 
     package func takeChangedElementStates() -> UserActionState {
-        defer { changedElementStates = [] }
-        return changedElementStates
+        guard let state = documentState else { return [] }
+        defer { state.changedElementStates = [] }
+        return state.changedElementStates
     }
 
     package func takeEditedTextControls() -> Set<ObjectIdentifier> {
-        defer { editedTextControls = [] }
-        return editedTextControls
+        guard let state = documentState else { return [] }
+        defer { state.editedTextControls = [] }
+        return state.editedTextControls
     }
 
     /// A document's target element, which `:target` selects. Only navigation to a fragment sets it.
-    package weak var targetElement: Node? {
-        didSet {
-            guard targetElement !== oldValue else { return }
-            selectorRevision &+= 1
-            changedElementStates.insert(.target)
-            selectorStateDidChange?(false)
+    package var targetElement: Node? {
+        get { documentState?.targetElement }
+        set {
+            let state = ensureDocumentState()
+            guard state.targetElement !== newValue else { return }
+            state.targetElement = newValue
+            state.selectorRevision &+= 1
+            state.changedElementStates.insert(.target)
+            state.selectorStateDidChange?(false)
         }
     }
 
@@ -312,7 +655,7 @@ public final class Node: DOMEventTarget {
             let current = mediaPlaybackState ?? defaultMediaPlaybackState
             guard previous != current, let document = nodeDocument else { return }
             document.selectorRevision &+= 1
-            if root(composed: true) === document {
+            if isConnected && root(composed: true) === document {
                 document.changedElementStates.insert(.mediaState)
                 document.selectorStateDidChange?(false)
             }
@@ -334,13 +677,19 @@ public final class Node: DOMEventTarget {
             document.selectorStateDidChange?(false)
         }
     }
-    package weak var documentWindow: DOMEventTarget?
+    package var documentWindow: DOMEventTarget? {
+        get { documentState?.documentWindow }
+        set { ensureDocumentState().documentWindow = newValue }
+    }
     /// HTML §4.12.1. Parser-created scripts start with this flag cleared.
     package enum ScriptState {
         case unprepared, parserInserted, parserStarted, started
     }
     package var scriptState: ScriptState = .unprepared
-    package var hidesNonces = false
+    package var hidesNonces: Bool {
+        get { documentState?.hidesNonces ?? false }
+        set { ensureDocumentState().hidesNonces = newValue }
+    }
     private var nonceOverride: DOMString?
 
     /// HTML §2.5.6. The IDL setter updates only the internal nonce. A later
@@ -388,8 +737,10 @@ public final class Node: DOMEventTarget {
                     replacementLength: domData.utf16Count
                 )
             }
-            if oldValue != domData { nodeDocument?.selectorRevision &+= 1 }
-            queueMutation(DOMMutation(type: .characterData, target: self, oldValue: oldValue))
+            if oldValue != domData { activeDocumentState?.selectorRevision &+= 1 }
+            if DOMMutationRegistration.hasObservers {
+                queueMutation(DOMMutation(type: .characterData, target: self, oldValue: oldValue))
+            }
         }
     }
 
@@ -411,36 +762,119 @@ public final class Node: DOMEventTarget {
         self.init(tag: tag, namespace: namespace, attributes: attributes, domData: .unicode(data))
     }
 
-    package init(
+    package convenience init(
         tag: String,
         namespace: NodeNamespace = .html,
         attributes: AttributeList = AttributeList(),
         domData: DOMString
     ) {
+        self.init(
+            tag: tag,
+            namespace: namespace,
+            attributes: attributes,
+            domData: domData,
+            ownerDocumentState: nil
+        )
+    }
+
+    /// Fast path for creating a `#text` or `#comment` node owned by a document.
+    package convenience init(characterDataTag tag: String, domData: DOMString, ownerDocument: Node?) {
+        self.init(
+            tag: tag,
+            namespace: .html,
+            attributes: AttributeList(),
+            domData: domData,
+            ownerDocumentState: ownerDocument?.ensureDocumentState()
+        )
+    }
+
+    private static func computeFlags(tag: String, namespace: NodeNamespace) -> NodeFlags {
+        if tag.utf8.first == 35 {  // '#'
+            switch tag {
+            case "#text", "#cdata-section": return [.isText, .isCharacterData]
+            case "#comment", "#processing-instruction": return [.isCharacterData]
+            case "#document": return [.isDocument, .isConnected]
+            case "#document-fragment": return [.isDocumentFragment]
+            default: return []
+            }
+        }
+        var result: NodeFlags = [.isElement]
+        switch tag {
+        case "style":
+            if namespace == .html || namespace == .svg {
+                result.formUnion([.isStyleElement, .isStyleSheetAffecting, .isInsideStyle])
+            }
+        case "link", "base":
+            if namespace == .html { result.insert(.isStyleSheetAffecting) }
+        case "option", "input":
+            result.insert(.isOptionOrInput)
+        case "embed", "form", "frame", "iframe", "img", "object":
+            if namespace == .html { result.insert(.isWindowNamedTag) }
+        case "script", "video", "dialog":
+            result.insert(.needsConnectedPrep)
+        default:
+            break
+        }
+        return result
+    }
+
+    private init(
+        tag: String,
+        namespace: NodeNamespace,
+        attributes: AttributeList,
+        domData: DOMString,
+        ownerDocumentState: DocumentState?
+    ) {
         self.tag = tag
         self.namespace = namespace
-        self.isElement = !tag.hasPrefix("#")
+        let computed = Self.computeFlags(tag: tag, namespace: namespace)
+        self.flags = computed
         self.storedAttributes = attributes
         self.domData = domData
+        self.ownerDocumentState = ownerDocumentState
         super.init()
-        checkedState.checked = namespace == .html && tag == "input" && attributes["checked"] != nil
-        selected = namespace == .html && tag == "option" && attributes["selected"] != nil
-        if namespace == .html, tag == "template" {
-            let content = Node.documentFragment()
-            content.documentFragmentHost = self
-            templateContents = content
+        if !computed.contains(.isElement) {
+            if computed.contains(.isDocument) {
+                self.documentState = DocumentState(self)
+            }
+            return
+        }
+        if namespace == .html {
+            if !attributes.entries.isEmpty {
+                if tag == "input", attributes["checked"] != nil { checkedState.checked = true }
+                if tag == "option", attributes["selected"] != nil { selected = true }
+            }
+            if tag == "template" {
+                let content = Node.documentFragment()
+                content.documentFragmentHost = self
+                if let owner = ownerDocumentState?.owner {
+                    content.ownerDocumentState = owner.templateDocument.ensureDocumentState()
+                }
+                templateContents = content
+            }
         }
     }
 
     deinit {
+        documentState?.owner = nil
+        // Clear non-owning parent pointers for any surviving children first so
+        // unowned(unsafe) treeParent can never dangle after this node is freed.
+        for child in storedChildren where child.treeParent === self {
+            child.treeParent = nil
+            if child.isConnected { child.propagateConnected(false) }
+            if child.isInsideStyleElement && !child.isStyleElement { child.propagateInsideStyle(false) }
+        }
         // ARC would otherwise destroy a deep tree recursively. Release only
         // uniquely owned subtrees here. A surviving child keeps its entire tree.
-        guard !children.isEmpty || shadowRoot != nil || templateContents != nil else { return }
+        guard !storedChildren.isEmpty || shadowRoot != nil || templateContents != nil else { return }
         var pending: [Node] = []
         func enqueueChildren(of node: Node) {
-            if !node.children.isEmpty {
-                pending.append(contentsOf: node.children)
-                node.children = []
+            if !node.storedChildren.isEmpty {
+                for child in node.storedChildren where child.treeParent === node {
+                    child.treeParent = nil
+                }
+                pending.append(contentsOf: node.storedChildren)
+                node.storedChildren = []
             }
             if let root = node.shadowRoot {
                 pending.append(root)
@@ -523,15 +957,23 @@ public final class Node: DOMEventTarget {
 
     /// A conservative document flag. Adoption of a shadow root sets it on
     /// the destination as well, even when its host is still detached.
-    private(set) var mayHaveShadowTrees = false
+    var mayHaveShadowTrees: Bool {
+        get { documentState?.mayHaveShadowTrees ?? false }
+        set { ensureDocumentState().mayHaveShadowTrees = newValue }
+    }
     package private(set) var shadowRoot: Node?
     package private(set) var shadowOptions: ShadowRootOptions?
     var slotAssignments: SlotAssignments?
-    package var signalSlotChange: ((Node) -> Void)?
+    package var signalSlotChange: ((Node) -> Void)? {
+        get { documentState?.signalSlotChange }
+        set { ensureDocumentState().signalSlotChange = newValue }
+    }
     package weak var documentFragmentHost: Node?
     package static func documentFragment() -> Node { Node(tag: "#document-fragment") }
-    package var isDocumentFragment: Bool { tag == "#document-fragment" }
-    package var isParentNode: Bool { isElement || tag == "#document" || isDocumentFragment }
+    package var isDocumentFragment: Bool { flags.contains(.isDocumentFragment) }
+    package var isParentNode: Bool {
+        !flags.intersection([.isElement, .isDocument, .isDocumentFragment]).isEmpty
+    }
 
     /// DOM §4.2.2. Only shadow trees participate in composed traversal.
     /// Other hosted fragments still participate in cycle checks.
@@ -561,6 +1003,7 @@ public final class Node: DOMEventTarget {
         root.shadowOptions = options
         root.ownerDocument = ownerDocument
         root.documentFragmentHost = self
+        if isConnected { root.propagateConnected(true) }
         shadowRoot = root
         nodeDocument?.selectorRevision &+= 1
         return root
@@ -700,6 +1143,95 @@ public final class Node: DOMEventTarget {
         }
     }
 
+    /// Fast single-node insertion for a detached non-fragment child into a non-document parent.
+    /// Avoids allocating intermediate `[Node]` arrays on the common `appendChild`/`insertBefore` path.
+    package func insertSingleDetachedChild(_ child: Node, before sibling: Node?) throws(InsertionError) {
+        guard isParentNode, !child.isHostIncludingInclusiveAncestor(of: self) else {
+            throw .hierarchyRequest
+        }
+        if let sibling, sibling.parent !== self { throw .notFound }
+        guard child.tag != "#document", child.tag != "#doctype" else { throw .hierarchyRequest }
+        let index: Int
+        if let sibling {
+            index = childIndex(of: sibling) ?? storedChildren.endIndex
+        } else {
+            index = storedChildren.endIndex
+        }
+        let previous = index == 0 ? nil : storedChildren[index - 1]
+        let appendCache = (sibling == nil) ? siblingCache : nil
+        let baseIndex = storedChildren.count
+        child.setTreeParent(self)
+        if index == baseIndex {
+            storedChildren.append(child)
+        } else {
+            storedChildren.insert(child, at: index)
+        }
+        child.cachedChildIndex = index
+        siblingCache = nil
+        let affectsIDs = child.mayContainID
+        let affectsNames = child.mayContainNamedElement
+        markChanged(affectingIDs: affectsIDs, affectingNames: affectsNames)
+        if let cache = appendCache {
+            cache.appendElement(child, at: baseIndex)
+            siblingCache = cache
+        }
+        if !rangeRegistrations.isEmpty {
+            notifyRangesDidInsert(at: index, count: 1)
+        }
+        slotChildrenChanged()
+        if affectsIDs || child.isOptionOrInput {
+            let added = [child]
+            updateOptions(adding: added, removing: [])
+            updateRadioGroups(adding: added, removing: [])
+        }
+        if DOMMutationRegistration.hasObservers {
+            queueMutation(
+                DOMMutation(
+                    type: .childList,
+                    target: self,
+                    addedNodes: [child],
+                    removedNodes: [],
+                    previousSibling: previous,
+                    nextSibling: sibling
+                )
+            )
+        }
+        if let state = activeDocumentState, state.hidesNonces, isConnected {
+            var connected = [child]
+            while let node = connected.popLast() {
+                node.hideNonce()
+                if !node.storedChildren.isEmpty { connected.append(contentsOf: node.storedChildren) }
+                if let shadow = node.shadowRoot { connected.append(shadow) }
+            }
+        }
+    }
+
+    func appendClonedChild(_ child: Node) {
+        child.setTreeParent(self)
+        child.cachedChildIndex = storedChildren.count
+        storedChildren.append(child)
+    }
+
+    func removeMovedChild(at index: Int) {
+        let child = storedChildren.remove(at: index)
+        child.treeParent = nil
+        child.externalParent = nil
+        siblingCache = nil
+        markChanged(affectingIDs: child.mayContainID, affectingNames: child.mayContainNamedElement)
+    }
+
+    func insertMovedChild(_ child: Node, at index: Int) {
+        child.setTreeParent(self)
+        if index == storedChildren.count {
+            storedChildren.append(child)
+        } else {
+            storedChildren.insert(child, at: index)
+        }
+        child.cachedChildIndex = index
+        siblingCache = nil
+        markChanged(affectingIDs: child.mayContainID, affectingNames: child.mayContainNamedElement)
+    }
+
     @discardableResult
     package func insertChildren(_ nodes: [Node], at position: ChildInsertion = .before(nil))
         throws(InsertionError) -> [Node]
@@ -710,8 +1242,7 @@ public final class Node: DOMEventTarget {
         if case .before(let sibling) = position, tag != "#document", nodes.count == 1,
             let child = nodes.first, !child.isDocumentFragment, child.parent == nil
         {
-            try validatePreInsertion(child, before: sibling)
-            insertDetached(nodes, before: sibling)
+            try insertSingleDetachedChild(child, before: sibling)
             return nodes
         }
         // DOM §4.2.3 checks cycles before the reference child's parentage.
@@ -825,17 +1356,29 @@ public final class Node: DOMEventTarget {
         before next: Node?,
         previousSibling: Node? = nil
     ) {
-        let index = next.flatMap { sibling in children.firstIndex { $0 === sibling } } ?? children.endIndex
-        let previous = previousSibling ?? (index == 0 ? nil : children[index - 1])
+        let index = next.flatMap { childIndex(of: $0) } ?? storedChildren.endIndex
+        let previous = previousSibling ?? (index == 0 ? nil : storedChildren[index - 1])
         let appendCache = (removed.isEmpty && next == nil) ? siblingCache : nil
-        let baseIndex = children.count
+        let baseIndex = storedChildren.count
         if added.count == 1 {
             let child = added[0]
-            child.parent = self
-            storedChildren.insert(child, at: index)
+            child.setTreeParent(self)
+            if index == baseIndex {
+                storedChildren.append(child)
+            } else {
+                storedChildren.insert(child, at: index)
+            }
+            child.cachedChildIndex = index
         } else if !added.isEmpty {
-            for child in added { child.parent = self }
-            storedChildren.insert(contentsOf: added, at: index)
+            for (offset, child) in added.enumerated() {
+                child.setTreeParent(self)
+                child.cachedChildIndex = index + offset
+            }
+            if index == baseIndex {
+                storedChildren.append(contentsOf: added)
+            } else {
+                storedChildren.insert(contentsOf: added, at: index)
+            }
         }
         siblingCache = nil
         let affectsIDs = added.contains { $0.mayContainID }
@@ -845,7 +1388,9 @@ public final class Node: DOMEventTarget {
             cache.appendElements(added, baseIndex: baseIndex)
             siblingCache = cache
         }
-        notifyRangesDidInsert(at: index, count: added.count)
+        if !rangeRegistrations.isEmpty {
+            notifyRangesDidInsert(at: index, count: added.count)
+        }
         slotChildrenChanged()
         if affectsIDs || added.contains(where: { $0.isOptionOrInput })
             || removed.contains(where: { $0.mayAffectControls })
@@ -853,21 +1398,23 @@ public final class Node: DOMEventTarget {
             updateOptions(adding: added, removing: removed)
             updateRadioGroups(adding: added, removing: removed)
         }
-        queueMutation(
-            DOMMutation(
-                type: .childList,
-                target: self,
-                addedNodes: added,
-                removedNodes: removed,
-                previousSibling: previous,
-                nextSibling: next
+        if DOMMutationRegistration.hasObservers {
+            queueMutation(
+                DOMMutation(
+                    type: .childList,
+                    target: self,
+                    addedNodes: added,
+                    removedNodes: removed,
+                    previousSibling: previous,
+                    nextSibling: next
+                )
             )
-        )
-        if let document = nodeDocument, document.hidesNonces, root(composed: true) === document {
+        }
+        if let document = nodeDocument, document.hidesNonces, isConnected {
             var connected = added
             while let node = connected.popLast() {
                 node.hideNonce()
-                connected.append(contentsOf: node.children)
+                if !node.storedChildren.isEmpty { connected.append(contentsOf: node.storedChildren) }
                 if let shadow = node.shadowRoot { connected.append(shadow) }
             }
         }
@@ -875,20 +1422,28 @@ public final class Node: DOMEventTarget {
 
     // Options and radio inputs can change selection. An element with an
     // ID can also change which form owns a radio elsewhere in the document.
-    private var isOptionOrInput: Bool { tag == "option" || tag == "input" }
+    private var isOptionOrInput: Bool { flags.contains(.isOptionOrInput) }
     private var mayAffectControls: Bool { isOptionOrInput || mayContainID }
 
     private func detachChild(at index: Int) {
-        let child = children[index]
-        child.installTransientMutationRegistrations(from: self)
-        prepareToRemove(child)
-        notifyRangesWillRemove(child, at: index)
+        let child = storedChildren[index]
+        if DOMMutationRegistration.hasObservers {
+            child.installTransientMutationRegistrations(from: self)
+        }
+        if DOMNodeIterator.hasIterators {
+            prepareToRemove(child)
+        }
+        if DOMRange.hasLiveRanges {
+            notifyRangesWillRemove(child, at: index)
+        }
         storedChildren.remove(at: index)
         siblingCache = nil
         markChanged(affectingIDs: child.mayContainID, affectingNames: child.mayContainNamedElement)
-        child.parent = nil
-        nodeDocument?.didRemoveSubtree?(child)
-        if let document = nodeDocument, !document.topLayerNodes.isEmpty { document.reconcileModalDialogs() }
+        child.clearTreeParent()
+        if let state = activeDocumentState {
+            state.didRemoveSubtree?(child)
+            if !state.topLayerNodes.isEmpty { state.owner?.reconcileModalDialogs() }
+        }
         // A replacement first removes its children. Clamp before the new text arrives.
         if tag == "textarea", valueState == nil { clampTextSelection() }
     }
@@ -896,15 +1451,9 @@ public final class Node: DOMEventTarget {
     /// Removes an immediate child and clears its parent pointer.
     @discardableResult
     public func remove(_ child: Node) -> Bool {
-        let index: Int
-        if storedChildren.last === child {
-            index = storedChildren.count - 1
-        } else {
-            guard let found = storedChildren.firstIndex(where: { $0 === child }) else { return false }
-            index = found
-        }
-        let previous = index > 0 ? children[index - 1] : nil
-        let next = children.indices.contains(index + 1) ? children[index + 1] : nil
+        guard let index = childIndex(of: child) else { return false }
+        let previous = index > 0 ? storedChildren[index - 1] : nil
+        let next = index + 1 < storedChildren.count ? storedChildren[index + 1] : nil
         detachChild(at: index)
         slotChildrenChanged()
         if child.mayAffectControls {
@@ -912,15 +1461,17 @@ public final class Node: DOMEventTarget {
             updateOptions(adding: [], removing: removed)
             updateRadioGroups(adding: [], removing: removed)
         }
-        queueMutation(
-            DOMMutation(
-                type: .childList,
-                target: self,
-                removedNodes: [child],
-                previousSibling: previous,
-                nextSibling: next
+        if DOMMutationRegistration.hasObservers {
+            queueMutation(
+                DOMMutation(
+                    type: .childList,
+                    target: self,
+                    removedNodes: [child],
+                    previousSibling: previous,
+                    nextSibling: next
+                )
             )
-        )
+        }
         return true
     }
 
@@ -985,8 +1536,13 @@ public final class Node: DOMEventTarget {
             parts = QualifiedName(isHTMLDocument ? name.asciiLowercased : name)
         }
         let defaultNamespace: NodeNamespace = isHTMLDocument || contentType == .xhtml ? .html : .other(nil)
-        let node = Node(tag: parts.localName, namespace: namespace ?? defaultNamespace)
-        node.ownerDocument = self
+        let node = Node(
+            tag: parts.localName,
+            namespace: namespace ?? defaultNamespace,
+            attributes: AttributeList(),
+            domData: "",
+            ownerDocumentState: ensureDocumentState()
+        )
         node.prefix = parts.prefix
         node.forceAsync = node.namespace == .html && node.tag == "script"
         return node
@@ -1038,40 +1594,70 @@ public final class Node: DOMEventTarget {
 
     @discardableResult
     package func updateAttribute(_ name: QualifiedName, value: DOMString?) -> Bool {
-        let oldValue = attributeList[dom: name]
-        guard value != nil || oldValue != nil else { return false }
-        storedAttributes[dom: name] = value
+        updateAttributeReturningOld(name, value: value).changed
+    }
+
+    @discardableResult
+    package func updateAttributeReturningOld(_ name: QualifiedName, value: DOMString?)
+        -> (changed: Bool, oldValue: DOMString?)
+    {
+        let (changed, oldValue) = storedAttributes.update(dom: name, to: value)
+        guard changed else { return (false, nil) }
+        let isNullNS = name.namespace == nil
+        let key = name.localName
         markChanged(
-            affectingIDs: name.localName == "id" && name.namespace == nil,
-            affectingNames: name.namespace == nil && namespace == .html
-                && (name.localName == "id" || (name.localName == "name" && Self.isWindowNamedTag(tag)))
+            affectingIDs: isNullNS && key == "id",
+            affectingNames: isNullNS && namespace == .html
+                && (key == "id" || (key == "name" && Self.isWindowNamedTag(tag)))
         )
-        if name.namespace == nil {
-            let key = name.localName
-            if key == "slot" { parent?.shadowRoot?.assignSlots() }
-            if key == "name" && tag == "slot" { root(composed: false).assignSlots() }
-            if key == "async", oldValue == nil { forceAsync = false }
-            if key == "nonce" { nonceOverride = nil }
-            if key == "open", value == nil, isHTMLDialog {
-                clearModalState()
-                dialogState?.previouslyFocused = nil
-            }
-            if key == "open", oldValue == nil, isHTMLDialog { recordDialogOpening() }
-            if key == "open", isHTMLDetails {
-                detailsOpenAttributeChanged(wasOpen: oldValue != nil)
-            }
-            if key == "name", isHTMLDetails, self["open"] != nil {
-                enforceExclusiveDetailsGroup()
+        if isNullNS {
+            switch key {
+            case "slot":
+                parent?.shadowRoot?.assignSlots()
+            case "name":
+                if tag == "slot" { root(composed: false).assignSlots() }
+                if isHTMLDetails, self["open"] != nil { enforceExclusiveDetailsGroup() }
+            case "async":
+                if oldValue == nil { forceAsync = false }
+            case "nonce":
+                nonceOverride = nil
+            case "open":
+                if isHTMLDialog {
+                    if value == nil {
+                        clearModalState()
+                        dialogState?.previouslyFocused = nil
+                    } else if oldValue == nil {
+                        recordDialogOpening()
+                    }
+                }
+                if isHTMLDetails {
+                    detailsOpenAttributeChanged(wasOpen: oldValue != nil)
+                }
+            case "popover":
+                popoverAttributeChanged(from: oldValue?.text)
+            case "id":
+                inputAttributeChanged(key, presenceChanged: oldValue == nil || value == nil)
+            default:
+                break
             }
             if !explicitReferences.isEmpty { explicitReferences[key] = nil }
-            if key == "popover" { popoverAttributeChanged(from: oldValue?.text) }
-            let presenceChanged = oldValue == nil || value == nil
-            selectionAttributeChanged(key, presenceChanged: presenceChanged)
-            inputAttributeChanged(key, presenceChanged: presenceChanged)
+            if namespace == .html {
+                if tag == "select" || tag == "option" {
+                    selectionAttributeChanged(key, presenceChanged: oldValue == nil || value == nil)
+                } else if tag == "input" {
+                    if key != "id" {
+                        inputAttributeChanged(key, presenceChanged: oldValue == nil || value == nil)
+                    }
+                }
+            }
         }
-        queueMutation(DOMMutation(type: .attributes, target: self, attribute: name, oldValue: oldValue))
-        if name.namespace == nil { valueAttributeChanged(name.localName, oldValue: oldValue?.text) }
-        return true
+        if DOMMutationRegistration.hasObservers {
+            queueMutation(DOMMutation(type: .attributes, target: self, attribute: name, oldValue: oldValue))
+        }
+        if isNullNS, namespace == .html, tag == "input" {
+            valueAttributeChanged(key, oldValue: oldValue?.text)
+        }
+        return (true, oldValue)
     }
 
     /// The DOM child text content includes only direct Text children, in tree order.
@@ -1122,6 +1708,47 @@ public final class Node: DOMEventTarget {
     /// Every descendant in document order, excluding this node.
     public var descendants: [Node] {
         descendants(through: \.children)
+    }
+
+    /// Returns the first element descendant in document order matching `predicate`,
+    /// without materializing the entire descendant array.
+    package func firstElementDescendant(where predicate: (Node) -> Bool) -> Node? {
+        guard !storedChildren.isEmpty else { return nil }
+        var pending: [Node] = []
+        pending.reserveCapacity(storedChildren.count)
+        for child in storedChildren.reversed() where child.isElement {
+            pending.append(child)
+        }
+        while let node = pending.popLast() {
+            if predicate(node) { return node }
+            if !node.storedChildren.isEmpty {
+                for child in node.storedChildren.reversed() where child.isElement {
+                    pending.append(child)
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Returns all element descendants in document order matching `predicate`,
+    /// skipping non-element nodes and avoiding an intermediate full descendant array.
+    package func matchingElementDescendants(where predicate: (Node) -> Bool) -> [Node] {
+        guard !storedChildren.isEmpty else { return [] }
+        var result: [Node] = []
+        var pending: [Node] = []
+        pending.reserveCapacity(storedChildren.count)
+        for child in storedChildren.reversed() where child.isElement {
+            pending.append(child)
+        }
+        while let node = pending.popLast() {
+            if predicate(node) { result.append(node) }
+            if !node.storedChildren.isEmpty {
+                for child in node.storedChildren.reversed() where child.isElement {
+                    pending.append(child)
+                }
+            }
+        }
+        return result
     }
 
     /// Visit the roots and their shadow-including subtrees in tree order.
@@ -1331,6 +1958,19 @@ private final class SiblingCache {
 
     init(elementIndices: [Int]) {
         self.elementIndices = elementIndices
+    }
+
+    func appendElement(_ child: Node, at childIndex: Int) {
+        guard child.isElement else { return }
+        child.cachedElementIndex = elementIndices.count
+        elementIndices.append(childIndex)
+        if var counts = typeCounts {
+            let key = NodeTypeKey(namespace: child.namespace, tag: child.tag)
+            let position = counts[key, default: 0]
+            child.cachedSameTypeIndex = position
+            counts[key] = position + 1
+            typeCounts = counts
+        }
     }
 
     func appendElements(_ added: [Node], baseIndex: Int) {

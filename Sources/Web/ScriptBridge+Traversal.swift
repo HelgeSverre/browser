@@ -3,32 +3,52 @@ import JavaScript
 
 extension ScriptBridge {
     func installNodeTraversal(on prototype: JSHostInterface) {
-        let relations: [(String, (Node) -> Node?)] = [
-            ("parentNode", { $0.parent }),
-            ("firstChild", { $0.children.first }),
-            ("lastChild", { $0.children.last }),
-            ("previousSibling", { $0.previousSibling }),
-            ("nextSibling", { $0.nextSibling }),
-        ]
-        for (name, related) in relations {
-            prototype.getter(name) { [weak self] receiver in
-                guard let self else { return .undefined }
-                return try wrap(treeNode(from: receiver).flatMap(related))
-            }
+        let bridgeRef = selfRef
+        prototype.getter("parentNode") { receiver in
+            try bridgeRef.withBridge { bridge in
+                bridge.wrapNode(try bridge.treeNode(from: receiver)?.parent)
+            } ?? .undefined
         }
-        prototype.getter("parentElement") { [weak self] receiver in
-            guard let self else { return .undefined }
-            guard let parent = try treeNode(from: receiver)?.parent, parent.isElement else { return .null }
-            return wrap(parent)
+        prototype.getter("firstChild") { receiver in
+            try bridgeRef.withBridge { bridge in
+                bridge.wrapNode(try bridge.treeNode(from: receiver)?.children.first)
+            } ?? .undefined
         }
-        prototype.getter("ownerDocument") { [weak self] receiver in
-            guard let self else { return .undefined }
-            if let node = try treeNode(from: receiver) { return wrap(node.ownerDocument) }
-            return try wrap(AttributeInterfaces.ownerDocument(of: receiver))
+        prototype.getter("lastChild") { receiver in
+            try bridgeRef.withBridge { bridge in
+                bridge.wrapNode(try bridge.treeNode(from: receiver)?.children.last)
+            } ?? .undefined
         }
-        prototype.method("hasChildNodes", length: 0) { [weak self] receiver, _ in
-            guard let self else { return .undefined }
-            return .boolean(try treeNode(from: receiver)?.children.isEmpty == false)
+        prototype.getter("previousSibling") { receiver in
+            try bridgeRef.withBridge { bridge in
+                bridge.wrapNode(try bridge.treeNode(from: receiver)?.previousSibling)
+            } ?? .undefined
+        }
+        prototype.getter("nextSibling") { receiver in
+            try bridgeRef.withBridge { bridge in
+                bridge.wrapNode(try bridge.treeNode(from: receiver)?.nextSibling)
+            } ?? .undefined
+        }
+        prototype.getter("parentElement") { receiver in
+            try bridgeRef.withBridge { bridge in
+                guard let parent = try bridge.treeNode(from: receiver)?.parent, parent.isElement else {
+                    return .null
+                }
+                return bridge.wrapNode(parent)
+            } ?? .undefined
+        }
+        prototype.getter("ownerDocument") { receiver in
+            try bridgeRef.withBridge { bridge in
+                if let node = try bridge.treeNode(from: receiver) {
+                    return bridge.wrapNode(node.ownerDocument)
+                }
+                return try bridge.wrapNode(AttributeInterfaces.ownerDocument(of: receiver))
+            } ?? .undefined
+        }
+        prototype.method("hasChildNodes", length: 0) { receiver, _ in
+            try bridgeRef.withBridge { bridge in
+                .boolean(try bridge.treeNode(from: receiver)?.children.isEmpty == false)
+            } ?? .undefined
         }
         installChildCollection(on: prototype, parentKind: nil)
     }
@@ -86,48 +106,59 @@ extension ScriptBridge {
     }
 
     func installNodeValues(on prototype: JSHostInterface) {
+        let bridgeRef = selfRef
         for key in ["nodeValue", "textContent"] {
-            func applies(to node: Node) -> Bool {
-                node.isCharacterData || (key == "textContent" && (node.isElement || node.isDocumentFragment))
-            }
+            let isTextContent = key == "textContent"
             prototype.accessor(
                 key,
-                get: { [weak self] receiver in
-                    guard let self else { return .undefined }
-                    guard let node = try treeNode(from: receiver) else {
-                        return try AttributeInterfaces.value(of: receiver)
-                    }
-                    return applies(to: node) ? .domString(node.domTextContent) : .null
+                get: { receiver in
+                    try bridgeRef.withBridge { bridge in
+                        guard let node = try bridge.treeNode(from: receiver) else {
+                            return try AttributeInterfaces.value(of: receiver)
+                        }
+                        if node.isCharacterData
+                            || (isTextContent && (node.isElement || node.isDocumentFragment))
+                        {
+                            return .domString(node.domTextContent)
+                        }
+                        return .null
+                    } ?? .undefined
                 },
-                set: { [weak self] receiver, value in
-                    guard let self else { return }
-                    let node = try treeNode(from: receiver)
-                    guard let node else {
-                        return try AttributeInterfaces.setValue(
-                            rawValue: value,
-                            sink: "Attr value",
-                            nullToEmpty: true,
-                            undefinedToEmpty: true,
-                            of: receiver,
-                            in: self
-                        )
-                    }
-                    let text: DOMString
-                    if key == "textContent", node.namespace == .html, node.tag == "script" {
-                        text = try trustedTypes.enforceDOMString(
-                            .script,
-                            sink: "Node textContent",
-                            value: value,
-                            nullToEmpty: true,
-                            undefinedToEmpty: true
-                        )
-                    } else {
-                        switch value {
-                        case .null, .undefined: text = ""
-                        default: text = try context.domString(value)
+                set: { receiver, value in
+                    try bridgeRef.withBridge { bridge in
+                        let node = try bridge.treeNode(from: receiver)
+                        guard let node else {
+                            return try AttributeInterfaces.setValue(
+                                rawValue: value,
+                                sink: "Attr value",
+                                nullToEmpty: true,
+                                undefinedToEmpty: true,
+                                of: receiver,
+                                in: bridge
+                            )
+                        }
+                        let text: DOMString
+                        if isTextContent, node.namespace == .html, node.tag == "script" {
+                            text = try bridge.trustedTypes.enforceDOMString(
+                                .script,
+                                sink: "Node textContent",
+                                value: value,
+                                nullToEmpty: true,
+                                undefinedToEmpty: true
+                            )
+                        } else {
+                            switch value {
+                            case .null, .undefined: text = ""
+                            case .string(let s) where s.isWellFormed: text = .unicode(s.text)
+                            default: text = try bridge.context.domString(value)
+                            }
+                        }
+                        if node.isCharacterData
+                            || (isTextContent && (node.isElement || node.isDocumentFragment))
+                        {
+                            bridge.setTextContent(text, on: node)
                         }
                     }
-                    if applies(to: node) { setTextContent(text, on: node) }
                 }
             )
         }

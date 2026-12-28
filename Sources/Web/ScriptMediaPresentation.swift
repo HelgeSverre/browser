@@ -190,11 +190,14 @@ final class ScriptMediaPresentation: @unchecked Sendable {
         if let element { sourceObjectSlot[element] = nil }
     }
 
+    var isEmpty: Bool { bindings.isEmpty }
+
     func detach(in subtree: Node) {
+        guard !bindings.isEmpty else { return }
         var pending = [subtree]
         while let node = pending.popLast() {
             detach(node: node)
-            pending.append(contentsOf: node.children)
+            if !node.children.isEmpty { pending.append(contentsOf: node.children) }
         }
     }
 

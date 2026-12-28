@@ -129,25 +129,34 @@ struct CollectionInterfaces {
 
 extension ScriptBridge {
     func installParentSelectors(on prototype: JSHostInterface, for kind: ParentNodeKind) {
-        prototype.method("querySelector", length: 1) { [weak self] receiver, arguments in
-            guard let self else { return .undefined }
-            let scope = try wrappedParent(receiver, as: kind)
-            let selector = try selector(from: arguments)
-            return wrap(scope.descendants.first { selector.matches($0, scope: scope) })
+        let bridgeRef = selfRef
+        prototype.method("querySelector", length: 1) { receiver, arguments in
+            try bridgeRef.withBridge { bridge in
+                let scope = try bridge.wrappedParent(receiver, as: kind)
+                let selector = try bridge.selector(from: arguments)
+                return bridge.wrapNode(scope.firstElementDescendant { selector.matches($0, scope: scope) })
+            } ?? .undefined
         }
-        prototype.method("querySelectorAll", length: 1) { [weak self] receiver, arguments in
-            guard let self else { return .undefined }
-            let scope = try wrappedParent(receiver, as: kind)
-            let selector = try selector(from: arguments)
-            return makeStaticNodeList(scope.descendants.filter { selector.matches($0, scope: scope) })
+        prototype.method("querySelectorAll", length: 1) { receiver, arguments in
+            try bridgeRef.withBridge { bridge in
+                let scope = try bridge.wrappedParent(receiver, as: kind)
+                let selector = try bridge.selector(from: arguments)
+                return bridge.makeStaticNodeList(
+                    scope.matchingElementDescendants { selector.matches($0, scope: scope) }
+                )
+            } ?? .undefined
         }
         if kind != .fragment { installCollectionMethods(on: prototype, for: kind) }
         guard kind != .element else { return }
-        prototype.method("getElementById", length: 1) { [weak self] receiver, arguments in
-            guard let self else { return .undefined }
-            let scope = try wrappedParent(receiver, as: kind)
-            guard let value = arguments.first else { throw JSError.type("Missing element ID") }
-            return try wrap(scope.elementByID(context.domString(value)))
+        prototype.method("getElementById", length: 1) { receiver, arguments in
+            try bridgeRef.withBridge { bridge in
+                let scope = try bridge.wrappedParent(receiver, as: kind)
+                guard let value = arguments.first else { throw JSError.type("Missing element ID") }
+                if case .string(let s) = value, s.isWellFormed {
+                    return bridge.wrapNode(scope.elementByID(.unicode(s.text)))
+                }
+                return bridge.wrapNode(try scope.elementByID(bridge.context.domString(value)))
+            } ?? .undefined
         }
         guard kind == .document else { return }
         prototype.method("getElementsByName", length: 1) { [weak self] receiver, arguments in
