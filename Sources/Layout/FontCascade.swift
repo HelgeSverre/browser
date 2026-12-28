@@ -140,7 +140,7 @@ package final class FontCascade {
     // Pending faces are immutable within one cascade. Cache their resolution
     // for shaping as well as for the initial demand walk.
     private var resolvedASCII: UInt128 = 0
-    private var asciiFonts = [StyledFont?](repeating: nil, count: 128)
+    private var asciiFonts: [StyledFont?]?
     /// The font of all text, if there is no choice.
     private let single: CTFont?
 
@@ -236,10 +236,11 @@ package final class FontCascade {
     private func font(for cluster: Character) -> StyledFont {
         if let code = cluster.asciiValue {
             let bit = UInt128(1) << code
-            if resolvedASCII & bit != 0 { return asciiFonts[Int(code)]! }
+            if resolvedASCII & bit != 0 { return asciiFonts![Int(code)]! }
             let resolved = resolveFont(for: cluster)
             resolvedASCII |= bit
-            asciiFonts[Int(code)] = resolved
+            if asciiFonts == nil { asciiFonts = [StyledFont?](repeating: nil, count: 128) }
+            asciiFonts![Int(code)] = resolved
             return resolved
         }
         return resolveFont(for: cluster)
