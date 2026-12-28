@@ -134,9 +134,9 @@ final class JSInterpreter {
     }
 
     /// Default call-count threshold for Tier-2 optimizing tier-up when `jitMode == .tier2`.
-    static let defaultTier2Threshold: UInt32 = 2048
+    static let defaultTier2Threshold: UInt32 = 512
     /// Maximum speculative Tier-2 deoptimizations before a function stops re-tiering to Tier-2.
-    static let tier2MaxDeoptCount: UInt32 = 8
+    static let tier2MaxDeoptCount: UInt32 = 2
 
     let limits: JSExecutionLimits
     let jitMode: JSJITMode
@@ -870,16 +870,27 @@ final class JSInterpreter {
         guard jitMode == .tier2, JSJITCodePool.isSupported else { return nil }
         guard code.tier2DeoptCount < Self.tier2MaxDeoptCount else { return nil }
         #if arch(arm64) && os(macOS)
+            guard Tier2Codegen.mayBeEligible(code) else {
+                code.tier2DeoptCount = Self.tier2MaxDeoptCount
+                return nil
+            }
             let fb = code.ensureTier2Feedback()
+            defer { fb.clearTransientCallees() }
             guard !fb.tier2Disabled else { return nil }
             let startNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             guard case .success(var ir) = Tier2IRBuilder.build(code: code, feedback: fb) else {
                 fb.tier2Disabled = true
+                code.tier2DeoptCount = Self.tier2MaxDeoptCount
+                code.tier2Feedback = nil
                 return nil
             }
             Tier2Optimizer.optimize(&ir, feedback: fb)
             guard Tier2Codegen.isEligible(ir) else {
-                fb.tier2Disabled = true
+                if fb.profileSamples > 0 {
+                    fb.tier2Disabled = true
+                    code.tier2DeoptCount = Self.tier2MaxDeoptCount
+                    code.tier2Feedback = nil
+                }
                 return nil
             }
             let pool: JSJITCodePool
@@ -892,6 +903,8 @@ final class JSInterpreter {
             }
             guard let compiled = Tier2Codegen.compile(ir, into: pool) else {
                 fb.tier2Disabled = true
+                code.tier2DeoptCount = Self.tier2MaxDeoptCount
+                code.tier2Feedback = nil
                 return nil
             }
             let elapsedNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- startNs

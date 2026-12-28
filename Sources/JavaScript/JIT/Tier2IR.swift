@@ -3,6 +3,37 @@
 
 // MARK: - Feedback Protocol
 
+/// Property read-cache entry kind mirrored from `JSReadEntry.Kind` for Tier-2 speculation.
+enum IRReadEntryKind: UInt8, Equatable, Hashable, Sendable {
+    case data
+    case getter
+    case absent
+}
+
+/// Monomorphic property read (or setter) cache snapshot describing the receiver shape,
+/// up to 5 prototype hop shapes, holder slot, and entry kind.
+struct IRReadCacheEntry: Equatable, Hashable, Sendable {
+    let receiverShapeID: UInt32
+    let slot: Int
+    let depth: UInt8
+    let hop0: UInt32
+    let hop1: UInt32
+    let hop2: UInt32
+    let hop3: UInt32
+    let hop4: UInt32
+    let kind: IRReadEntryKind
+
+    func hop(at index: Int) -> UInt32 {
+        switch index {
+        case 0: hop0
+        case 1: hop1
+        case 2: hop2
+        case 3: hop3
+        default: hop4
+        }
+    }
+}
+
 /// Read-only view of runtime profiling feedback consumed by the Tier-2 IR builder and optimizer.
 ///
 /// Kept deliberately small and decoupled from interpreter storage so any runtime feedback collector
@@ -18,6 +49,13 @@ protocol Tier2IRFeedback {
     /// Returns monomorphic property read cache feedback for read-cache slot `index`, or `nil`.
     func monomorphicReadCache(at index: Int) -> (shapeID: UInt32, slot: Int, isOwn: Bool)?
 
+    /// Returns a full monomorphic read-cache entry (own data, prototype data, own/prototype getter,
+    /// or absent property) for read-cache slot `index`, or `nil`.
+    func monomorphicReadEntry(at index: Int) -> IRReadCacheEntry?
+
+    /// Returns a monomorphic setter entry (own or prototype) for write-cache slot `index`, or `nil`.
+    func monomorphicSetterEntry(at index: Int) -> IRReadCacheEntry?
+
     /// Returns monomorphic property write cache feedback for write-cache slot `index`, or `nil`.
     func monomorphicWriteCache(at index: Int) -> (
         beforeShapeID: UInt32, afterShapeID: UInt32, slot: Int
@@ -31,12 +69,31 @@ protocol Tier2IRFeedback {
 
     /// Optional hint that a `callMethod` site at `word` invokes `Function.prototype.call`.
     func isForwardingCall(at word: Int) -> Bool
+
+    /// Optional monomorphic `Math.*` intrinsic observed at `callNamed` site `word`.
+    func monomorphicMathIntrinsic(at word: Int) -> (intrinsic: IRMathIntrinsic, directPtr: UInt64)?
 }
 
 extension Tier2IRFeedback {
+    func monomorphicReadEntry(at index: Int) -> IRReadCacheEntry? {
+        guard let rc = monomorphicReadCache(at: index), rc.isOwn else { return nil }
+        return IRReadCacheEntry(
+            receiverShapeID: rc.shapeID,
+            slot: rc.slot,
+            depth: 0,
+            hop0: 0,
+            hop1: 0,
+            hop2: 0,
+            hop3: 0,
+            hop4: 0,
+            kind: .data
+        )
+    }
+    func monomorphicSetterEntry(at index: Int) -> IRReadCacheEntry? { nil }
     func calleeFeedback(for code: JSBytecode) -> (any Tier2IRFeedback)? { nil }
     func observedTypedArrayKind(at word: Int) -> JSTypedElementKind? { nil }
     func isForwardingCall(at word: Int) -> Bool { false }
+    func monomorphicMathIntrinsic(at word: Int) -> (intrinsic: IRMathIntrinsic, directPtr: UInt64)? { nil }
 }
 
 // MARK: - IR Types & Value Masks
@@ -212,7 +269,9 @@ enum IROp {
     case guardObject(IRValue, deoptID: Int)
     case guardString(IRValue, deoptID: Int)
     case guardShape(IRValue, shapeID: UInt32, deoptID: Int)
+    case guardProtoChain(IRValue, entry: IRReadCacheEntry, deoptID: Int)
     case guardFunction(IRValue, expectedCode: JSBytecode, deoptID: Int)
+    case guardNativeDirect(IRValue, expectedDirect: UInt64, deoptID: Int)
     case guardDenseArray(IRValue, deoptID: Int)
     case guardTypedArray(IRValue, kind: JSTypedElementKind, deoptID: Int)
     case guardBounds(index: IRValue, length: IRValue, deoptID: Int)
@@ -223,6 +282,7 @@ enum IROp {
     case addI32(IRValue, IRValue, deoptID: Int)
     case subI32(IRValue, IRValue, deoptID: Int)
     case mulI32(IRValue, IRValue, deoptID: Int)
+    case remI32(IRValue, IRValue, deoptID: Int)
     case negI32(IRValue, deoptID: Int)
     case bitAndI32(IRValue, IRValue)
     case bitOrI32(IRValue, IRValue)
@@ -242,6 +302,10 @@ enum IROp {
     case powF64(IRValue, IRValue)
     case negF64(IRValue)
     case cmpF64(IRCompareOp, IRValue, IRValue)
+    case mathUnaryF64(IRMathIntrinsic, IRValue)
+    case mathBinaryF64(IRMathIntrinsic, IRValue, IRValue)
+    case mathClz32(IRValue)
+    case mathImul(IRValue, IRValue)
 
     // MARK: Generic Tagged Arithmetic, Compare & Conversions
     case genericAdd(IRValue, IRValue, deoptID: Int)
@@ -275,6 +339,7 @@ enum IROp {
 
     // MARK: Speculative Property, Array & String Ops
     case loadOwnSlot(object: IRValue, slot: Int)
+    case loadProtoSlot(object: IRValue, depth: UInt8, slot: Int)
     case storeOwnSlot(object: IRValue, slot: Int, value: IRValue, newShapeID: UInt32?)
     case loadDenseElem(storage: IRValue, index: IRValue, deoptID: Int)
     case storeDenseElem(storage: IRValue, index: IRValue, value: IRValue)
@@ -282,8 +347,13 @@ enum IROp {
     case storeTypedElem(storage: IRValue, index: IRValue, value: IRValue, kind: JSTypedElementKind)
     case loadArrayLength(array: IRValue)
     case loadArrayStorage(array: IRValue)
+    case loadStringNarrowBytes(string: IRValue)
+    case loadCharCodeFast(string: IRValue, narrowBytes: IRValue, index: IRValue)
+    case charFromCode(codeUnit: IRValue)
     case loadCharCode(string: IRValue, index: IRValue)
     case stringLength(string: IRValue)
+    /// Speculative cached variable load (fixed lexical slot or cached global own-data slot); deopts on miss.
+    case loadEnvVar(code: JSBytecode, varOffset: Int, isGlobal: Bool, globalSlot: Int32, deoptID: Int)
 
     // MARK: 2-Element Destructuring Array Marker & Iterator Ops
     /// Allocates a 2-element dense array `[elem0, elem1]`, tagged with pre-allocation `deoptID`
@@ -355,8 +425,8 @@ extension IROp {
     var isGuard: Bool {
         switch self {
         case .guardInt32, .guardNumber, .guardBool, .guardObject, .guardString,
-            .guardShape, .guardFunction, .guardDenseArray, .guardTypedArray,
-            .guardBounds, .guardArrayIteratorIntact:
+            .guardShape, .guardProtoChain, .guardFunction, .guardNativeDirect, .guardDenseArray,
+            .guardTypedArray, .guardBounds, .guardArrayIteratorIntact:
             return true
         default:
             return false
@@ -371,21 +441,22 @@ extension IROp {
             .constTagged, .param, .phi,
             .bitAndI32, .bitOrI32, .bitXorI32, .bitNotI32, .shlI32, .shrI32, .cmpI32,
             .addF64, .subF64, .mulF64, .divF64, .remF64, .powF64, .negF64, .cmpF64,
+            .mathUnaryF64, .mathBinaryF64, .mathClz32, .mathImul,
             .strictEq, .strictNe, .isNullish, .isUndefined, .toBool, .logicalNot,
             .boxInt32, .boxFloat64, .boxBool, .i32ToF64, .f64ToI32Trunc,
-            .loadOwnSlot, .loadTypedElem, .loadArrayLength, .loadArrayStorage,
-            .loadCharCode, .stringLength,
-            .allocArray2:
+            .loadOwnSlot, .loadProtoSlot, .loadTypedElem, .loadArrayLength, .loadArrayStorage,
+            .loadStringNarrowBytes, .loadCharCodeFast, .charFromCode, .loadCharCode, .stringLength,
+            .loadEnvVar, .allocArray2:
             return false
-        case .addI32, .subI32, .mulI32, .negI32, .ushrI32,
+        case .addI32, .subI32, .mulI32, .remI32, .negI32, .ushrI32,
             .unboxInt32, .unboxFloat64, .unboxBool, .f64ToI32,
             .loadDenseElem:
             // These ops only read pure/guarded data and can only deopt (never visibly mutate JS state);
             // if unused, omitting them is semantics-preserving.
             return false
         case .guardInt32, .guardNumber, .guardBool, .guardObject, .guardString,
-            .guardShape, .guardFunction, .guardDenseArray, .guardTypedArray,
-            .guardBounds, .guardArrayIteratorIntact,
+            .guardShape, .guardProtoChain, .guardFunction, .guardNativeDirect, .guardDenseArray,
+            .guardTypedArray, .guardBounds, .guardArrayIteratorIntact,
             .genericAdd, .genericSub, .genericMul, .genericDiv, .genericRem, .genericPow,
             .genericNeg, .genericBitOp, .genericBitNot, .genericCmp, .toNumber,
             .storeOwnSlot, .storeDenseElem, .storeTypedElem,
@@ -400,21 +471,23 @@ extension IROp {
         switch self {
         case .constInt32, .constFloat64, .constBool, .constString, .constNull, .constUndefined,
             .constTagged, .param, .phi,
-            .addI32, .subI32, .mulI32, .negI32,
+            .addI32, .subI32, .mulI32, .remI32, .negI32,
             .bitAndI32, .bitOrI32, .bitXorI32, .bitNotI32, .shlI32, .shrI32, .ushrI32, .cmpI32,
             .addF64, .subF64, .mulF64, .divF64, .remF64, .powF64, .negF64, .cmpF64,
+            .mathUnaryF64, .mathBinaryF64, .mathClz32, .mathImul,
             .strictEq, .strictNe, .isNullish, .isUndefined, .toBool, .logicalNot,
             .boxInt32, .boxFloat64, .boxBool, .unboxInt32, .unboxFloat64, .unboxBool,
             .i32ToF64, .f64ToI32, .f64ToI32Trunc,
-            .loadCharCode, .stringLength,
+            .loadStringNarrowBytes, .loadCharCodeFast, .charFromCode, .loadCharCode, .stringLength,
             .allocArray2, .osrEntry, .stepCheck,
             .jump, .branch, .switchI32, .returnVal, .unreachable:
             return .none
         case .guardInt32, .guardNumber, .guardBool, .guardObject, .guardString,
-            .guardShape, .guardFunction, .guardDenseArray, .guardTypedArray,
-            .guardBounds, .guardArrayIteratorIntact:
+            .guardShape, .guardProtoChain, .guardFunction, .guardNativeDirect, .guardDenseArray,
+            .guardTypedArray, .guardBounds, .guardArrayIteratorIntact:
             return .guardCheck
-        case .loadOwnSlot, .loadDenseElem, .loadTypedElem, .loadArrayLength, .loadArrayStorage:
+        case .loadOwnSlot, .loadProtoSlot, .loadDenseElem, .loadTypedElem, .loadArrayLength,
+            .loadArrayStorage, .loadEnvVar:
             return .readHeap
         case .storeOwnSlot(_, let slot, _, let newShapeID):
             return .writeSlot(slot: slot, changesShape: newShapeID != nil)
@@ -433,17 +506,19 @@ extension IROp {
         switch self {
         case .guardInt32(_, let id), .guardNumber(_, let id), .guardBool(_, let id),
             .guardObject(_, let id), .guardString(_, let id),
-            .guardShape(_, _, let id), .guardFunction(_, _, let id),
+            .guardShape(_, _, let id), .guardProtoChain(_, _, let id), .guardFunction(_, _, let id),
+            .guardNativeDirect(_, _, let id),
             .guardDenseArray(_, let id), .guardTypedArray(_, _, let id),
             .guardBounds(_, _, let id), .guardArrayIteratorIntact(let id),
             .addI32(_, _, let id), .subI32(_, _, let id), .mulI32(_, _, let id),
-            .negI32(_, let id), .ushrI32(_, _, let id),
+            .remI32(_, _, let id), .negI32(_, let id), .ushrI32(_, _, let id),
             .genericAdd(_, _, let id), .genericSub(_, _, let id), .genericMul(_, _, let id),
             .genericDiv(_, _, let id), .genericRem(_, _, let id), .genericPow(_, _, let id),
             .genericNeg(_, let id), .genericBitOp(_, _, _, let id), .genericBitNot(_, let id),
             .genericCmp(_, _, _, let id), .toNumber(_, let id),
             .unboxInt32(_, let id), .unboxFloat64(_, let id), .unboxBool(_, let id),
             .f64ToI32(_, let id), .loadDenseElem(_, _, let id),
+            .loadEnvVar(_, _, _, _, let id),
             .allocArray2(_, _, let id), .iterInit(_, let id),
             .iterNextValue(_, _, let id), .iterClose(_, let id),
             .callDirect(_, _, _, _, _, _, let id),
@@ -464,7 +539,10 @@ extension IROp {
         case .guardObject(let v, _): self = .guardObject(v, deoptID: newID)
         case .guardString(let v, _): self = .guardString(v, deoptID: newID)
         case .guardShape(let v, let s, _): self = .guardShape(v, shapeID: s, deoptID: newID)
+        case .guardProtoChain(let v, let e, _): self = .guardProtoChain(v, entry: e, deoptID: newID)
         case .guardFunction(let v, let c, _): self = .guardFunction(v, expectedCode: c, deoptID: newID)
+        case .guardNativeDirect(let v, let p, _):
+            self = .guardNativeDirect(v, expectedDirect: p, deoptID: newID)
         case .guardDenseArray(let v, _): self = .guardDenseArray(v, deoptID: newID)
         case .guardTypedArray(let v, let k, _): self = .guardTypedArray(v, kind: k, deoptID: newID)
         case .guardBounds(let i, let l, _): self = .guardBounds(index: i, length: l, deoptID: newID)
@@ -472,6 +550,7 @@ extension IROp {
         case .addI32(let a, let b, _): self = .addI32(a, b, deoptID: newID)
         case .subI32(let a, let b, _): self = .subI32(a, b, deoptID: newID)
         case .mulI32(let a, let b, _): self = .mulI32(a, b, deoptID: newID)
+        case .remI32(let a, let b, _): self = .remI32(a, b, deoptID: newID)
         case .negI32(let a, _): self = .negI32(a, deoptID: newID)
         case .ushrI32(let a, let b, _): self = .ushrI32(a, b, deoptID: newID)
         case .genericAdd(let a, let b, _): self = .genericAdd(a, b, deoptID: newID)
@@ -490,6 +569,8 @@ extension IROp {
         case .unboxBool(let a, _): self = .unboxBool(a, deoptID: newID)
         case .f64ToI32(let a, _): self = .f64ToI32(a, deoptID: newID)
         case .loadDenseElem(let s, let i, _): self = .loadDenseElem(storage: s, index: i, deoptID: newID)
+        case .loadEnvVar(let c, let off, let g, let gs, _):
+            self = .loadEnvVar(code: c, varOffset: off, isGlobal: g, globalSlot: gs, deoptID: newID)
         case .allocArray2(let a, let b, _): self = .allocArray2(elem0: a, elem1: b, deoptID: newID)
         case .iterInit(let s, _): self = .iterInit(source: s, deoptID: newID)
         case .iterNextValue(let it, let idx, _):
@@ -546,34 +627,40 @@ extension IROp {
     var operands: [IRValue] {
         switch self {
         case .constInt32, .constFloat64, .constBool, .constString, .constNull, .constUndefined,
-            .constTagged, .param, .guardArrayIteratorIntact, .osrEntry, .stepCheck,
+            .constTagged, .param, .guardArrayIteratorIntact, .loadEnvVar, .osrEntry, .stepCheck,
             .jump, .unreachable:
             return []
         case .phi(let incoming):
             return incoming.map(\.value)
         case .guardInt32(let a, _), .guardNumber(let a, _), .guardBool(let a, _),
             .guardObject(let a, _), .guardString(let a, _),
-            .guardShape(let a, _, _), .guardFunction(let a, _, _),
+            .guardShape(let a, _, _), .guardProtoChain(let a, _, _), .guardFunction(let a, _, _),
+            .guardNativeDirect(let a, _, _),
             .guardDenseArray(let a, _), .guardTypedArray(let a, _, _),
             .negI32(let a, _), .bitNotI32(let a), .negF64(let a),
+            .mathUnaryF64(_, let a), .mathClz32(let a),
             .genericNeg(let a, _), .genericBitNot(let a, _),
             .isNullish(let a), .isUndefined(let a), .toNumber(let a, _),
             .toBool(let a), .logicalNot(let a),
             .boxInt32(let a), .boxFloat64(let a), .boxBool(let a),
             .unboxInt32(let a, _), .unboxFloat64(let a, _), .unboxBool(let a, _),
             .i32ToF64(let a), .f64ToI32(let a, _), .f64ToI32Trunc(let a),
-            .loadOwnSlot(let a, _), .loadArrayLength(let a), .loadArrayStorage(let a),
+            .loadOwnSlot(let a, _), .loadProtoSlot(let a, _, _),
+            .loadArrayLength(let a), .loadArrayStorage(let a),
+            .loadStringNarrowBytes(let a), .charFromCode(let a),
             .stringLength(let a), .iterInit(let a, _), .iterNextValue(let a, _, _),
             .iterClose(let a, _), .branch(let a, _, _), .switchI32(let a, _, _, _),
             .returnVal(let a), .throwVal(let a, _):
             return [a]
         case .guardBounds(let a, let b, _),
             .addI32(let a, let b, _), .subI32(let a, let b, _), .mulI32(let a, let b, _),
+            .remI32(let a, let b, _),
             .bitAndI32(let a, let b), .bitOrI32(let a, let b), .bitXorI32(let a, let b),
             .shlI32(let a, let b), .shrI32(let a, let b), .ushrI32(let a, let b, _),
             .cmpI32(_, let a, let b),
             .addF64(let a, let b), .subF64(let a, let b), .mulF64(let a, let b),
             .divF64(let a, let b), .remF64(let a, let b), .powF64(let a, let b),
+            .mathBinaryF64(_, let a, let b), .mathImul(let a, let b),
             .cmpF64(_, let a, let b),
             .genericAdd(let a, let b, _), .genericSub(let a, let b, _),
             .genericMul(let a, let b, _), .genericDiv(let a, let b, _),
@@ -585,7 +672,8 @@ extension IROp {
             return [a, b]
         case .storeOwnSlot(let a, _, let b, _):
             return [a, b]
-        case .storeDenseElem(let a, let b, let c), .storeTypedElem(let a, let b, let c, _):
+        case .storeDenseElem(let a, let b, let c), .storeTypedElem(let a, let b, let c, _),
+            .loadCharCodeFast(let a, let b, let c):
             return [a, b, c]
         case .callDirect(_, let calleeVal, let receiver, let args, _, _, _):
             var result: [IRValue] = []
@@ -606,7 +694,7 @@ extension IROp {
     mutating func mapOperands(_ transform: (IRValue) -> IRValue) {
         switch self {
         case .constInt32, .constFloat64, .constBool, .constString, .constNull, .constUndefined,
-            .constTagged, .param, .guardArrayIteratorIntact, .osrEntry, .stepCheck,
+            .constTagged, .param, .guardArrayIteratorIntact, .loadEnvVar, .osrEntry, .stepCheck,
             .jump, .unreachable:
             break
         case .phi(var incoming):
@@ -618,8 +706,12 @@ extension IROp {
         case .guardObject(let a, let id): self = .guardObject(transform(a), deoptID: id)
         case .guardString(let a, let id): self = .guardString(transform(a), deoptID: id)
         case .guardShape(let a, let s, let id): self = .guardShape(transform(a), shapeID: s, deoptID: id)
+        case .guardProtoChain(let a, let e, let id):
+            self = .guardProtoChain(transform(a), entry: e, deoptID: id)
         case .guardFunction(let a, let c, let id):
             self = .guardFunction(transform(a), expectedCode: c, deoptID: id)
+        case .guardNativeDirect(let a, let p, let id):
+            self = .guardNativeDirect(transform(a), expectedDirect: p, deoptID: id)
         case .guardDenseArray(let a, let id): self = .guardDenseArray(transform(a), deoptID: id)
         case .guardTypedArray(let a, let k, let id):
             self = .guardTypedArray(transform(a), kind: k, deoptID: id)
@@ -628,6 +720,7 @@ extension IROp {
         case .addI32(let a, let b, let id): self = .addI32(transform(a), transform(b), deoptID: id)
         case .subI32(let a, let b, let id): self = .subI32(transform(a), transform(b), deoptID: id)
         case .mulI32(let a, let b, let id): self = .mulI32(transform(a), transform(b), deoptID: id)
+        case .remI32(let a, let b, let id): self = .remI32(transform(a), transform(b), deoptID: id)
         case .negI32(let a, let id): self = .negI32(transform(a), deoptID: id)
         case .bitAndI32(let a, let b): self = .bitAndI32(transform(a), transform(b))
         case .bitOrI32(let a, let b): self = .bitOrI32(transform(a), transform(b))
@@ -645,6 +738,11 @@ extension IROp {
         case .powF64(let a, let b): self = .powF64(transform(a), transform(b))
         case .negF64(let a): self = .negF64(transform(a))
         case .cmpF64(let op, let a, let b): self = .cmpF64(op, transform(a), transform(b))
+        case .mathUnaryF64(let k, let a): self = .mathUnaryF64(k, transform(a))
+        case .mathBinaryF64(let k, let a, let b):
+            self = .mathBinaryF64(k, transform(a), transform(b))
+        case .mathClz32(let a): self = .mathClz32(transform(a))
+        case .mathImul(let a, let b): self = .mathImul(transform(a), transform(b))
         case .genericAdd(let a, let b, let id):
             self = .genericAdd(transform(a), transform(b), deoptID: id)
         case .genericSub(let a, let b, let id):
@@ -680,6 +778,8 @@ extension IROp {
         case .f64ToI32(let a, let id): self = .f64ToI32(transform(a), deoptID: id)
         case .f64ToI32Trunc(let a): self = .f64ToI32Trunc(transform(a))
         case .loadOwnSlot(let obj, let slot): self = .loadOwnSlot(object: transform(obj), slot: slot)
+        case .loadProtoSlot(let obj, let d, let slot):
+            self = .loadProtoSlot(object: transform(obj), depth: d, slot: slot)
         case .storeOwnSlot(let obj, let slot, let val, let shape):
             self = .storeOwnSlot(
                 object: transform(obj),
@@ -697,6 +797,10 @@ extension IROp {
             self = .storeTypedElem(storage: transform(s), index: transform(i), value: transform(v), kind: k)
         case .loadArrayLength(let a): self = .loadArrayLength(array: transform(a))
         case .loadArrayStorage(let a): self = .loadArrayStorage(array: transform(a))
+        case .loadStringNarrowBytes(let s): self = .loadStringNarrowBytes(string: transform(s))
+        case .loadCharCodeFast(let s, let nb, let i):
+            self = .loadCharCodeFast(string: transform(s), narrowBytes: transform(nb), index: transform(i))
+        case .charFromCode(let u): self = .charFromCode(codeUnit: transform(u))
         case .loadCharCode(let s, let i): self = .loadCharCode(string: transform(s), index: transform(i))
         case .stringLength(let s): self = .stringLength(string: transform(s))
         case .allocArray2(let a, let b, let id):
@@ -784,8 +888,12 @@ extension IROp {
         case .guardObject(let v, let d): return "guardObject \(v) deopt#\(d)"
         case .guardString(let v, let d): return "guardString \(v) deopt#\(d)"
         case .guardShape(let v, let s, let d): return "guardShape \(v) shape=\(s) deopt#\(d)"
+        case .guardProtoChain(let v, let e, let d):
+            return "guardProtoChain \(v) shape=\(e.receiverShapeID) depth=\(e.depth) deopt#\(d)"
         case .guardFunction(let v, let c, let d):
             return "guardFunction \(v) code=\(c.name ?? "<anon>") deopt#\(d)"
+        case .guardNativeDirect(let v, let p, let d):
+            return "guardNativeDirect \(v) fn=0x\(String(p, radix: 16)) deopt#\(d)"
         case .guardDenseArray(let v, let d): return "guardDenseArray \(v) deopt#\(d)"
         case .guardTypedArray(let v, let k, let d): return "guardTypedArray \(v) \(k.rawValue) deopt#\(d)"
         case .guardBounds(let i, let l, let d): return "guardBounds \(i) < \(l) deopt#\(d)"
@@ -793,6 +901,7 @@ extension IROp {
         case .addI32(let a, let b, let d): return "add.i32 \(a), \(b) deopt#\(d)"
         case .subI32(let a, let b, let d): return "sub.i32 \(a), \(b) deopt#\(d)"
         case .mulI32(let a, let b, let d): return "mul.i32 \(a), \(b) deopt#\(d)"
+        case .remI32(let a, let b, let d): return "rem.i32 \(a), \(b) deopt#\(d)"
         case .negI32(let a, let d): return "neg.i32 \(a) deopt#\(d)"
         case .bitAndI32(let a, let b): return "and.i32 \(a), \(b)"
         case .bitOrI32(let a, let b): return "or.i32 \(a), \(b)"
@@ -810,6 +919,10 @@ extension IROp {
         case .powF64(let a, let b): return "pow.f64 \(a), \(b)"
         case .negF64(let a): return "neg.f64 \(a)"
         case .cmpF64(let op, let a, let b): return "cmp.f64 \(a) \(op) \(b)"
+        case .mathUnaryF64(let k, let a): return "math.\(k) \(a)"
+        case .mathBinaryF64(let k, let a, let b): return "math.\(k) \(a), \(b)"
+        case .mathClz32(let a): return "math.clz32 \(a)"
+        case .mathImul(let a, let b): return "math.imul \(a), \(b)"
         case .genericAdd(let a, let b, let d): return "genericAdd \(a), \(b) deopt#\(d)"
         case .genericSub(let a, let b, let d): return "genericSub \(a), \(b) deopt#\(d)"
         case .genericMul(let a, let b, let d): return "genericMul \(a), \(b) deopt#\(d)"
@@ -837,6 +950,7 @@ extension IROp {
         case .f64ToI32(let a, let d): return "f64ToI32 \(a) deopt#\(d)"
         case .f64ToI32Trunc(let a): return "f64ToI32Trunc \(a)"
         case .loadOwnSlot(let o, let s): return "loadOwnSlot \(o)[slot \(s)]"
+        case .loadProtoSlot(let o, let d, let s): return "loadProtoSlot \(o)^(\(d))[slot \(s)]"
         case .storeOwnSlot(let o, let s, let v, let ns):
             let suffix = ns.map { " -> shape=\($0)" } ?? ""
             return "storeOwnSlot \(o)[slot \(s)] = \(v)\(suffix)"
@@ -847,8 +961,13 @@ extension IROp {
             return "storeTypedElem.\(k.rawValue) \(s)[\(i)] = \(v)"
         case .loadArrayLength(let a): return "loadArrayLength \(a)"
         case .loadArrayStorage(let a): return "loadArrayStorage \(a)"
+        case .loadStringNarrowBytes(let s): return "loadStringNarrowBytes \(s)"
+        case .loadCharCodeFast(let s, let nb, let i): return "loadCharCodeFast \(s),\(nb)[\(i)]"
+        case .charFromCode(let u): return "charFromCode \(u)"
         case .loadCharCode(let s, let i): return "loadCharCode \(s)[\(i)]"
         case .stringLength(let s): return "stringLength \(s)"
+        case .loadEnvVar(_, let off, let g, let gs, let d):
+            return "loadEnvVar off=\(off) global=\(g) slot=\(gs) deopt#\(d)"
         case .allocArray2(let a, let b, let d): return "allocArray2 [\(a), \(b)] deopt#\(d)"
         case .iterInit(let s, let d): return "iterInit \(s) deopt#\(d)"
         case .iterNextValue(let it, let idx, let d): return "iterNextValue \(it) hint=\(idx) deopt#\(d)"
@@ -954,6 +1073,8 @@ struct IRFunction {
     var rpoOrder: [Int] = []
     /// Next unique block ID to allocate when splitting/inserting blocks.
     private var nextBlockID: Int
+    /// O(1) cache mapping block ID -> index in `blocks`.
+    private var blockIndexByID: [Int: Int]
 
     init(
         rootCode: JSBytecode,
@@ -966,6 +1087,10 @@ struct IRFunction {
         self.values = values
         self.deoptSnapshots = deoptSnapshots
         self.nextBlockID = (blocks.map(\.id).max() ?? -1) + 1
+        var map: [Int: Int] = [:]
+        map.reserveCapacity(blocks.count)
+        for (idx, b) in blocks.enumerated() { map[b.id] = idx }
+        self.blockIndexByID = map
     }
 
     mutating func allocateValue(type: IRType) -> IRValue {
@@ -977,6 +1102,7 @@ struct IRFunction {
     mutating func allocateBlock(bytecodeWord: Int) -> Int {
         let id = nextBlockID
         nextBlockID += 1
+        blockIndexByID[id] = blocks.count
         blocks.append(IRBlock(id: id, bytecodeWord: bytecodeWord))
         return id
     }
@@ -1005,7 +1131,10 @@ struct IRFunction {
     }
 
     func blockIndex(for id: Int) -> Int? {
-        blocks.firstIndex { $0.id == id }
+        if let idx = blockIndexByID[id], idx < blocks.count, blocks[idx].id == id {
+            return idx
+        }
+        return blocks.firstIndex { $0.id == id }
     }
 
     func block(for id: Int) -> IRBlock {
@@ -1024,6 +1153,29 @@ struct IRFunction {
         for sIdx in deoptSnapshots.indices {
             for (reg, val) in deoptSnapshots[sIdx].liveRegisters where val.id == oldID {
                 deoptSnapshots[sIdx].liveRegisters[reg] = replacement
+            }
+        }
+    }
+
+    /// Applies a batch of value replacements across all instructions and snapshots in one pass.
+    mutating func replaceAllUses(mapping: [Int: IRValue]) {
+        guard !mapping.isEmpty else { return }
+        func resolve(_ v: IRValue) -> IRValue {
+            var cur = v
+            while let next = mapping[cur.id] { cur = next }
+            return cur
+        }
+        for bIdx in blocks.indices {
+            for iIdx in blocks[bIdx].instructions.indices {
+                blocks[bIdx].instructions[iIdx].op.mapOperands(resolve)
+            }
+        }
+        for sIdx in deoptSnapshots.indices {
+            for (reg, val) in deoptSnapshots[sIdx].liveRegisters {
+                let resolved = resolve(val)
+                if resolved.id != val.id {
+                    deoptSnapshots[sIdx].liveRegisters[reg] = resolved
+                }
             }
         }
     }
@@ -1050,12 +1202,11 @@ struct IRFunction {
     /// Returns `true` iff block `dom` dominates block `node` using current dominator metadata.
     func dominates(_ dom: Int, _ node: Int) -> Bool {
         if dom == node { return true }
-        let idxByID = Dictionary(uniqueKeysWithValues: blocks.enumerated().map { ($1.id, $0) })
         var cur: Int? = node
         var steps = 0
         while let c = cur, steps <= blocks.count {
             if c == dom { return true }
-            guard let idx = idxByID[c] else { return false }
+            guard let idx = blockIndex(for: c) else { return false }
             let idom = blocks[idx].immediateDominator
             if idom == c { return false }
             cur = idom
@@ -1070,10 +1221,12 @@ struct IRFunction {
         guard !blocks.isEmpty else {
             rpoOrder = []
             loops = []
+            blockIndexByID = [:]
             return
         }
         let entryID = blocks[0].id
         var idxByID = Dictionary(uniqueKeysWithValues: blocks.enumerated().map { ($1.id, $0) })
+        blockIndexByID = idxByID
 
         // 1. Successors from terminators
         for i in blocks.indices {
@@ -1103,6 +1256,7 @@ struct IRFunction {
         if visited.count < blocks.count {
             blocks.removeAll { !visited.contains($0.id) }
             idxByID = Dictionary(uniqueKeysWithValues: blocks.enumerated().map { ($1.id, $0) })
+            blockIndexByID = idxByID
             for i in blocks.indices {
                 for j in blocks[i].instructions.indices {
                     if case .phi(let incoming) = blocks[i].instructions[j].op {
@@ -1775,7 +1929,7 @@ enum Tier2IRBuilder {
             ) -> IRValue {
                 let mask = feedback?.observedTypes(at: word) ?? []
                 switch kind {
-                case .add, .sub, .mul:
+                case .add, .sub, .mul, .rem:
                     if mask.isOnlyInt32 {
                         _ = emit(.guardInt32(lhs, deoptID: deoptID), word: word)
                         _ = emit(.guardInt32(rhs, deoptID: deoptID), word: word)
@@ -1786,6 +1940,7 @@ enum Tier2IRBuilder {
                             case .add: .addI32(l, r, deoptID: deoptID)
                             case .sub: .subI32(l, r, deoptID: deoptID)
                             case .mul: .mulI32(l, r, deoptID: deoptID)
+                            case .rem: .remI32(l, r, deoptID: deoptID)
                             default: unreachableCase()
                             }
                         let res = emitVal(op, type: .int32, word: word)
@@ -1800,6 +1955,7 @@ enum Tier2IRBuilder {
                             case .add: .addF64(l, r)
                             case .sub: .subF64(l, r)
                             case .mul: .mulF64(l, r)
+                            case .rem: .remF64(l, r)
                             default: unreachableCase()
                             }
                         let res = emitVal(op, type: .float64, word: word)
@@ -1810,33 +1966,25 @@ enum Tier2IRBuilder {
                             case .add: .genericAdd(lhs, rhs, deoptID: deoptID)
                             case .sub: .genericSub(lhs, rhs, deoptID: deoptID)
                             case .mul: .genericMul(lhs, rhs, deoptID: deoptID)
+                            case .rem: .genericRem(lhs, rhs, deoptID: deoptID)
                             default: unreachableCase()
                             }
                         return emitVal(op, type: .tagged, word: word)
                     }
-                case .div, .rem, .pow:
+                case .div, .pow:
                     if mask.isOnlyNumber {
                         _ = emit(.guardNumber(lhs, deoptID: deoptID), word: word)
                         _ = emit(.guardNumber(rhs, deoptID: deoptID), word: word)
                         let l = emitVal(.unboxFloat64(lhs, deoptID: deoptID), type: .float64, word: word)
                         let r = emitVal(.unboxFloat64(rhs, deoptID: deoptID), type: .float64, word: word)
-                        let op: IROp =
-                            switch kind {
-                            case .div: .divF64(l, r)
-                            case .rem: .remF64(l, r)
-                            case .pow: .powF64(l, r)
-                            default: unreachableCase()
-                            }
+                        let op: IROp = kind == .div ? .divF64(l, r) : .powF64(l, r)
                         let res = emitVal(op, type: .float64, word: word)
                         return emitVal(.boxFloat64(res), type: .tagged, word: word)
                     } else {
                         let op: IROp =
-                            switch kind {
-                            case .div: .genericDiv(lhs, rhs, deoptID: deoptID)
-                            case .rem: .genericRem(lhs, rhs, deoptID: deoptID)
-                            case .pow: .genericPow(lhs, rhs, deoptID: deoptID)
-                            default: unreachableCase()
-                            }
+                            kind == .div
+                            ? .genericDiv(lhs, rhs, deoptID: deoptID)
+                            : .genericPow(lhs, rhs, deoptID: deoptID)
                         return emitVal(op, type: .tagged, word: word)
                     }
                 }
@@ -2275,7 +2423,78 @@ enum Tier2IRBuilder {
                     let obj = readReg(regOf(ops[1].word))
                     let cacheIdx = Int(ops[3].word) / MemoryLayout<JSReadCache>.stride
                     let deoptID = makeSnapshot(at: w, live: live, env: env)
-                    if let getterCode = feedback?.monomorphicCallee(at: w),
+                    if let entry = feedback?.monomorphicReadEntry(at: cacheIdx) {
+                        switch entry.kind {
+                        case .absent:
+                            _ = emit(.guardProtoChain(obj, entry: entry, deoptID: deoptID), word: w)
+                            env[dst] = emitVal(.constUndefined, type: .tagged, word: w)
+                        case .getter:
+                            if let getterCode = feedback?.monomorphicCallee(at: w) {
+                                if entry.depth == 0 {
+                                    _ = emit(
+                                        .guardShape(obj, shapeID: entry.receiverShapeID, deoptID: deoptID),
+                                        word: w
+                                    )
+                                } else {
+                                    _ = emit(.guardProtoChain(obj, entry: entry, deoptID: deoptID), word: w)
+                                }
+                                let getterVal =
+                                    entry.depth == 0
+                                    ? emitVal(
+                                        .loadOwnSlot(object: obj, slot: entry.slot),
+                                        type: .tagged,
+                                        word: w
+                                    )
+                                    : emitVal(
+                                        .loadProtoSlot(object: obj, depth: entry.depth, slot: entry.slot),
+                                        type: .tagged,
+                                        word: w
+                                    )
+                                _ = emit(
+                                    .guardFunction(getterVal, expectedCode: getterCode, deoptID: deoptID),
+                                    word: w
+                                )
+                                env[dst] = emitVal(
+                                    .callDirect(
+                                        callee: getterCode,
+                                        calleeValue: getterVal,
+                                        receiver: obj,
+                                        args: [],
+                                        resultReg: dst,
+                                        resumeWord: insn.end,
+                                        deoptID: deoptID
+                                    ),
+                                    type: .tagged,
+                                    word: w
+                                )
+                            } else {
+                                env[dst] = emitVal(
+                                    .runtimeFallback(bytecodeWord: w, operands: [obj], deoptID: deoptID),
+                                    type: .tagged,
+                                    word: w
+                                )
+                            }
+                        case .data:
+                            if entry.depth == 0 {
+                                _ = emit(
+                                    .guardShape(obj, shapeID: entry.receiverShapeID, deoptID: deoptID),
+                                    word: w
+                                )
+                                env[dst] = emitVal(
+                                    .loadOwnSlot(object: obj, slot: entry.slot),
+                                    type: .tagged,
+                                    word: w
+                                )
+                            } else {
+                                _ = emit(.guardProtoChain(obj, entry: entry, deoptID: deoptID), word: w)
+                                env[dst] = emitVal(
+                                    .loadProtoSlot(object: obj, depth: entry.depth, slot: entry.slot),
+                                    type: .tagged,
+                                    word: w
+                                )
+                            }
+                        }
+                    } else if let getterCode = feedback?.monomorphicCallee(at: w),
                         let rc = feedback?.monomorphicReadCache(at: cacheIdx)
                     {
                         _ = emit(.guardShape(obj, shapeID: rc.shapeID, deoptID: deoptID), word: w)
@@ -2292,9 +2511,6 @@ enum Tier2IRBuilder {
                             type: .tagged,
                             word: w
                         )
-                    } else if let rc = feedback?.monomorphicReadCache(at: cacheIdx), rc.isOwn {
-                        _ = emit(.guardShape(obj, shapeID: rc.shapeID, deoptID: deoptID), word: w)
-                        env[dst] = emitVal(.loadOwnSlot(object: obj, slot: rc.slot), type: .tagged, word: w)
                     } else {
                         env[dst] = emitVal(
                             .runtimeFallback(bytecodeWord: w, operands: [obj], deoptID: deoptID),
@@ -2347,6 +2563,42 @@ enum Tier2IRBuilder {
                             .storeOwnSlot(object: obj, slot: wc.slot, value: val, newShapeID: newShape),
                             word: w
                         )
+                    } else if let setterCode = feedback?.monomorphicCallee(at: w),
+                        let entry = feedback?.monomorphicSetterEntry(at: cacheIdx)
+                    {
+                        if entry.depth == 0 {
+                            _ = emit(
+                                .guardShape(obj, shapeID: entry.receiverShapeID, deoptID: deoptID),
+                                word: w
+                            )
+                        } else {
+                            _ = emit(.guardProtoChain(obj, entry: entry, deoptID: deoptID), word: w)
+                        }
+                        let setterVal =
+                            entry.depth == 0
+                            ? emitVal(.loadOwnSlot(object: obj, slot: entry.slot), type: .tagged, word: w)
+                            : emitVal(
+                                .loadProtoSlot(object: obj, depth: entry.depth, slot: entry.slot),
+                                type: .tagged,
+                                word: w
+                            )
+                        _ = emit(
+                            .guardFunction(setterVal, expectedCode: setterCode, deoptID: deoptID),
+                            word: w
+                        )
+                        _ = emitVal(
+                            .callDirect(
+                                callee: setterCode,
+                                calleeValue: setterVal,
+                                receiver: obj,
+                                args: [val],
+                                resultReg: -1,
+                                resumeWord: insn.end,
+                                deoptID: deoptID
+                            ),
+                            type: .tagged,
+                            word: w
+                        )
                     } else {
                         _ = emit(
                             .runtimeFallback(bytecodeWord: w, operands: [obj, val], deoptID: deoptID),
@@ -2392,6 +2644,19 @@ enum Tier2IRBuilder {
                             elemType == .int32
                             ? emitVal(.boxInt32(raw), type: .tagged, word: w)
                             : emitVal(.boxFloat64(raw), type: .tagged, word: w)
+                    } else if mask.isOnlyString {
+                        _ = emit(.guardString(obj, deoptID: deoptID), word: w)
+                        _ = emit(.guardInt32(key, deoptID: deoptID), word: w)
+                        let idx = emitVal(.unboxInt32(key, deoptID: deoptID), type: .int32, word: w)
+                        let len = emitVal(.stringLength(string: obj), type: .int32, word: w)
+                        _ = emit(.guardBounds(index: idx, length: len, deoptID: deoptID), word: w)
+                        let narrow = emitVal(.loadStringNarrowBytes(string: obj), type: .rawPtr, word: w)
+                        let ch = emitVal(
+                            .loadCharCodeFast(string: obj, narrowBytes: narrow, index: idx),
+                            type: .int32,
+                            word: w
+                        )
+                        env[dst] = emitVal(.charFromCode(codeUnit: ch), type: .string, word: w)
                     } else {
                         env[dst] = emitVal(
                             .runtimeFallback(bytecodeWord: w, operands: [obj, key], deoptID: deoptID),
@@ -2494,7 +2759,115 @@ enum Tier2IRBuilder {
                     let recv = readReg(win + 1)
                     let args = (0..<argc).map { readReg(win + 2 + $0) }
                     let deoptID = makeSnapshot(at: w, live: live, env: env)
-                    if let targetCode = feedback?.monomorphicCallee(at: w) {
+                    if let mathInfo = feedback?.monomorphicMathIntrinsic(at: w) {
+                        _ = emit(
+                            .guardNativeDirect(
+                                callee,
+                                expectedDirect: mathInfo.directPtr,
+                                deoptID: deoptID
+                            ),
+                            word: w
+                        )
+                        switch mathInfo.intrinsic {
+                        case .imul:
+                            _ = emit(.guardNumber(args[0], deoptID: deoptID), word: w)
+                            _ = emit(.guardNumber(args[1], deoptID: deoptID), word: w)
+                            let f0 = emitVal(
+                                .unboxFloat64(args[0], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let f1 = emitVal(
+                                .unboxFloat64(args[1], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let i0 = emitVal(.f64ToI32Trunc(f0), type: .int32, word: w)
+                            let i1 = emitVal(.f64ToI32Trunc(f1), type: .int32, word: w)
+                            let prod = emitVal(.mathImul(i0, i1), type: .int32, word: w)
+                            env[dst] = emitVal(.boxInt32(prod), type: .tagged, word: w)
+                        case .clz32:
+                            _ = emit(.guardNumber(args[0], deoptID: deoptID), word: w)
+                            let f0 = emitVal(
+                                .unboxFloat64(args[0], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let i0 = emitVal(.f64ToI32Trunc(f0), type: .int32, word: w)
+                            let res = emitVal(.mathClz32(i0), type: .int32, word: w)
+                            env[dst] = emitVal(.boxInt32(res), type: .tagged, word: w)
+                        case .min2, .max2, .hypot2:
+                            _ = emit(.guardNumber(args[0], deoptID: deoptID), word: w)
+                            _ = emit(.guardNumber(args[1], deoptID: deoptID), word: w)
+                            let f0 = emitVal(
+                                .unboxFloat64(args[0], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let f1 = emitVal(
+                                .unboxFloat64(args[1], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let res = emitVal(
+                                .mathBinaryF64(mathInfo.intrinsic, f0, f1),
+                                type: .float64,
+                                word: w
+                            )
+                            env[dst] = emitVal(.boxFloat64(res), type: .tagged, word: w)
+                        case .min3, .max3:
+                            let binKind: IRMathIntrinsic = mathInfo.intrinsic == .min3 ? .min2 : .max2
+                            _ = emit(.guardNumber(args[0], deoptID: deoptID), word: w)
+                            _ = emit(.guardNumber(args[1], deoptID: deoptID), word: w)
+                            _ = emit(.guardNumber(args[2], deoptID: deoptID), word: w)
+                            let f0 = emitVal(
+                                .unboxFloat64(args[0], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let f1 = emitVal(
+                                .unboxFloat64(args[1], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let f2 = emitVal(
+                                .unboxFloat64(args[2], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let t01 = emitVal(.mathBinaryF64(binKind, f0, f1), type: .float64, word: w)
+                            let res = emitVal(.mathBinaryF64(binKind, t01, f2), type: .float64, word: w)
+                            env[dst] = emitVal(.boxFloat64(res), type: .tagged, word: w)
+                        case .pow2:
+                            _ = emit(.guardNumber(args[0], deoptID: deoptID), word: w)
+                            _ = emit(.guardNumber(args[1], deoptID: deoptID), word: w)
+                            let f0 = emitVal(
+                                .unboxFloat64(args[0], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let f1 = emitVal(
+                                .unboxFloat64(args[1], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let res = emitVal(.powF64(f0, f1), type: .float64, word: w)
+                            env[dst] = emitVal(.boxFloat64(res), type: .tagged, word: w)
+                        default:
+                            _ = emit(.guardNumber(args[0], deoptID: deoptID), word: w)
+                            let f0 = emitVal(
+                                .unboxFloat64(args[0], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let res = emitVal(
+                                .mathUnaryF64(mathInfo.intrinsic, f0),
+                                type: .float64,
+                                word: w
+                            )
+                            env[dst] = emitVal(.boxFloat64(res), type: .tagged, word: w)
+                        }
+                    } else if let targetCode = feedback?.monomorphicCallee(at: w) {
                         if feedback?.isForwardingCall(at: w) == true {
                             let actualRecv =
                                 args.isEmpty
@@ -2573,8 +2946,129 @@ enum Tier2IRBuilder {
                         let idx = emitVal(.unboxInt32(args[0], deoptID: deoptID), type: .int32, word: w)
                         let len = emitVal(.stringLength(string: recv), type: .int32, word: w)
                         _ = emit(.guardBounds(index: idx, length: len, deoptID: deoptID), word: w)
-                        let ch = emitVal(.loadCharCode(string: recv, index: idx), type: .int32, word: w)
+                        let narrow = emitVal(.loadStringNarrowBytes(string: recv), type: .rawPtr, word: w)
+                        let ch = emitVal(
+                            .loadCharCodeFast(string: recv, narrowBytes: narrow, index: idx),
+                            type: .int32,
+                            word: w
+                        )
                         env[dst] = emitVal(.boxInt32(ch), type: .tagged, word: w)
+                    } else if let mathInfo = feedback?.monomorphicMathIntrinsic(at: w),
+                        let rc = feedback?.monomorphicReadCache(at: cacheIdx), rc.isOwn
+                    {
+                        _ = emit(.guardShape(recv, shapeID: rc.shapeID, deoptID: deoptID), word: w)
+                        let fnSlot = emitVal(
+                            .loadOwnSlot(object: recv, slot: rc.slot),
+                            type: .tagged,
+                            word: w
+                        )
+                        _ = emit(
+                            .guardNativeDirect(
+                                fnSlot,
+                                expectedDirect: mathInfo.directPtr,
+                                deoptID: deoptID
+                            ),
+                            word: w
+                        )
+                        switch mathInfo.intrinsic {
+                        case .imul:
+                            _ = emit(.guardNumber(args[0], deoptID: deoptID), word: w)
+                            _ = emit(.guardNumber(args[1], deoptID: deoptID), word: w)
+                            let f0 = emitVal(
+                                .unboxFloat64(args[0], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let f1 = emitVal(
+                                .unboxFloat64(args[1], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let i0 = emitVal(.f64ToI32Trunc(f0), type: .int32, word: w)
+                            let i1 = emitVal(.f64ToI32Trunc(f1), type: .int32, word: w)
+                            let prod = emitVal(.mathImul(i0, i1), type: .int32, word: w)
+                            env[dst] = emitVal(.boxInt32(prod), type: .tagged, word: w)
+                        case .clz32:
+                            _ = emit(.guardNumber(args[0], deoptID: deoptID), word: w)
+                            let f0 = emitVal(
+                                .unboxFloat64(args[0], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let i0 = emitVal(.f64ToI32Trunc(f0), type: .int32, word: w)
+                            let res = emitVal(.mathClz32(i0), type: .int32, word: w)
+                            env[dst] = emitVal(.boxInt32(res), type: .tagged, word: w)
+                        case .min2, .max2, .hypot2:
+                            _ = emit(.guardNumber(args[0], deoptID: deoptID), word: w)
+                            _ = emit(.guardNumber(args[1], deoptID: deoptID), word: w)
+                            let f0 = emitVal(
+                                .unboxFloat64(args[0], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let f1 = emitVal(
+                                .unboxFloat64(args[1], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let res = emitVal(
+                                .mathBinaryF64(mathInfo.intrinsic, f0, f1),
+                                type: .float64,
+                                word: w
+                            )
+                            env[dst] = emitVal(.boxFloat64(res), type: .tagged, word: w)
+                        case .min3, .max3:
+                            let binKind: IRMathIntrinsic = mathInfo.intrinsic == .min3 ? .min2 : .max2
+                            _ = emit(.guardNumber(args[0], deoptID: deoptID), word: w)
+                            _ = emit(.guardNumber(args[1], deoptID: deoptID), word: w)
+                            _ = emit(.guardNumber(args[2], deoptID: deoptID), word: w)
+                            let f0 = emitVal(
+                                .unboxFloat64(args[0], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let f1 = emitVal(
+                                .unboxFloat64(args[1], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let f2 = emitVal(
+                                .unboxFloat64(args[2], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let t01 = emitVal(.mathBinaryF64(binKind, f0, f1), type: .float64, word: w)
+                            let res = emitVal(.mathBinaryF64(binKind, t01, f2), type: .float64, word: w)
+                            env[dst] = emitVal(.boxFloat64(res), type: .tagged, word: w)
+                        case .pow2:
+                            _ = emit(.guardNumber(args[0], deoptID: deoptID), word: w)
+                            _ = emit(.guardNumber(args[1], deoptID: deoptID), word: w)
+                            let f0 = emitVal(
+                                .unboxFloat64(args[0], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let f1 = emitVal(
+                                .unboxFloat64(args[1], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let res = emitVal(.powF64(f0, f1), type: .float64, word: w)
+                            env[dst] = emitVal(.boxFloat64(res), type: .tagged, word: w)
+                        default:
+                            _ = emit(.guardNumber(args[0], deoptID: deoptID), word: w)
+                            let f0 = emitVal(
+                                .unboxFloat64(args[0], deoptID: deoptID),
+                                type: .float64,
+                                word: w
+                            )
+                            let res = emitVal(
+                                .mathUnaryF64(mathInfo.intrinsic, f0),
+                                type: .float64,
+                                word: w
+                            )
+                            env[dst] = emitVal(.boxFloat64(res), type: .tagged, word: w)
+                        }
                     } else if propName == "call", let targetCode = feedback?.monomorphicCallee(at: w) {
                         // `fn.call(actualRecv, ...actualArgs)`
                         let actualRecv =
@@ -2602,29 +3096,34 @@ enum Tier2IRBuilder {
                             type: .tagged,
                             word: w
                         )
-                    } else if let targetCode = feedback?.monomorphicCallee(at: w) {
-                        var calleeVal: IRValue?
-                        if let rc = feedback?.monomorphicReadCache(at: cacheIdx) {
-                            _ = emit(.guardShape(recv, shapeID: rc.shapeID, deoptID: deoptID), word: w)
-                            if rc.isOwn {
-                                let loaded = emitVal(
-                                    .loadOwnSlot(object: recv, slot: rc.slot),
-                                    type: .tagged,
-                                    word: w
-                                )
-                                _ = emit(
-                                    .guardFunction(loaded, expectedCode: targetCode, deoptID: deoptID),
-                                    word: w
-                                )
-                                calleeVal = loaded
-                            }
+                    } else if let targetCode = feedback?.monomorphicCallee(at: w),
+                        let entry = feedback?.monomorphicReadEntry(at: cacheIdx),
+                        entry.kind == .data
+                    {
+                        if entry.depth == 0 {
+                            _ = emit(
+                                .guardShape(recv, shapeID: entry.receiverShapeID, deoptID: deoptID),
+                                word: w
+                            )
                         } else {
-                            _ = emit(.guardObject(recv, deoptID: deoptID), word: w)
+                            _ = emit(.guardProtoChain(recv, entry: entry, deoptID: deoptID), word: w)
                         }
+                        let loaded =
+                            entry.depth == 0
+                            ? emitVal(.loadOwnSlot(object: recv, slot: entry.slot), type: .tagged, word: w)
+                            : emitVal(
+                                .loadProtoSlot(object: recv, depth: entry.depth, slot: entry.slot),
+                                type: .tagged,
+                                word: w
+                            )
+                        _ = emit(
+                            .guardFunction(loaded, expectedCode: targetCode, deoptID: deoptID),
+                            word: w
+                        )
                         env[dst] = emitVal(
                             .callDirect(
                                 callee: targetCode,
-                                calleeValue: calleeVal,
+                                calleeValue: loaded,
                                 receiver: recv,
                                 args: args,
                                 resultReg: dst,
@@ -2703,6 +3202,65 @@ enum Tier2IRBuilder {
                     let iter = readReg(pair)
                     let deoptID = makeSnapshot(at: w, live: live, env: env)
                     _ = emit(.iterClose(iterator: iter, deoptID: deoptID), word: w)
+
+                // MARK: Cached Environment Variable Loads
+                case .getVariable, .getCallVariable:
+                    let deoptID = makeSnapshot(at: w, live: live, env: env)
+                    let varOperandIdx = insn.opcode == .getCallVariable ? 2 : 1
+                    let varOffset = Int(ops[varOperandIdx].word)
+                    let cachePtr = UnsafeRawPointer(code.variables.start) + varOffset
+                    let envOff = JSJITOffsets.shared.environmentCache
+                    let fixedStart = cachePtr.load(
+                        fromByteOffset: envOff.fixedStart,
+                        as: UnsafeMutableRawPointer?.self
+                    )
+                    let isGlobal = cachePtr.load(fromByteOffset: envOff.isGlobal, as: UInt8.self) != 0
+                    let globalShape = cachePtr.load(
+                        fromByteOffset: envOff.globalPlaceShape,
+                        as: UInt32.self
+                    )
+                    let globalSlot = cachePtr.load(
+                        fromByteOffset: envOff.globalPlaceSlot,
+                        as: Int32.self
+                    )
+                    let res: IRValue
+                    if fixedStart != nil {
+                        res = emitVal(
+                            .loadEnvVar(
+                                code: code,
+                                varOffset: varOffset,
+                                isGlobal: false,
+                                globalSlot: -1,
+                                deoptID: deoptID
+                            ),
+                            type: .tagged,
+                            word: w
+                        )
+                    } else if isGlobal && globalShape != 0 {
+                        res = emitVal(
+                            .loadEnvVar(
+                                code: code,
+                                varOffset: varOffset,
+                                isGlobal: true,
+                                globalSlot: globalSlot,
+                                deoptID: deoptID
+                            ),
+                            type: .tagged,
+                            word: w
+                        )
+                    } else {
+                        res = emitVal(
+                            .runtimeFallback(bytecodeWord: w, operands: [], deoptID: deoptID),
+                            type: .tagged,
+                            word: w
+                        )
+                    }
+                    if insn.opcode == .getCallVariable {
+                        env[regOf(ops[0].word)] = res
+                        env[regOf(ops[1].word)] = emitVal(.constUndefined, type: .tagged, word: w)
+                    } else {
+                        env[regOf(ops[0].word)] = res
+                    }
 
                 // MARK: Completion
                 case .return:
@@ -2845,7 +3403,7 @@ enum Tier2IRBuilder {
         }
     }
 
-    private static func isUnsupportedOpcode(_ opcode: JSOpcode) -> Bool {
+    static func isUnsupportedOpcode(_ opcode: JSOpcode) -> Bool {
         switch opcode {
         case .pushWith,
             .createGenerator, .yield, .yieldStar, .returnGenerator,
@@ -3386,8 +3944,8 @@ enum IRVerifier {
             }
         case .guardInt32(let v, _):
             try expectVoid()
-            if !v.type.isTaggedCompatible && v.type != .int32 {
-                try fail("guardInt32 operand must be tagged or i32, got \(v.type)")
+            if !v.type.isTaggedCompatible && v.type != .int32 && v.type != .float64 {
+                try fail("guardInt32 operand must be tagged, i32, or f64, got \(v.type)")
             }
         case .guardNumber(let v, _):
             try expectVoid()
@@ -3399,7 +3957,8 @@ enum IRVerifier {
             if !v.type.isTaggedCompatible && v.type != .bool {
                 try fail("guardBool operand must be tagged or bool, got \(v.type)")
             }
-        case .guardObject(let v, _), .guardShape(let v, _, _), .guardFunction(let v, _, _),
+        case .guardObject(let v, _), .guardShape(let v, _, _), .guardProtoChain(let v, _, _),
+            .guardFunction(let v, _, _), .guardNativeDirect(let v, _, _),
             .guardDenseArray(let v, _), .guardTypedArray(let v, _, _):
             try expectVoid()
             try expectTagged(v, "object guard operand")
@@ -3413,6 +3972,7 @@ enum IRVerifier {
         case .guardArrayIteratorIntact:
             try expectVoid()
         case .addI32(let a, let b, _), .subI32(let a, let b, _), .mulI32(let a, let b, _),
+            .remI32(let a, let b, _),
             .bitAndI32(let a, let b), .bitOrI32(let a, let b), .bitXorI32(let a, let b),
             .shlI32(let a, let b), .shrI32(let a, let b), .ushrI32(let a, let b, _):
             try expectType(a, .int32, "lhs")
@@ -3430,9 +3990,20 @@ enum IRVerifier {
             try expectType(a, .float64, "lhs")
             try expectType(b, .float64, "rhs")
             try expectResult(.float64)
-        case .negF64(let a):
+        case .negF64(let a), .mathUnaryF64(_, let a):
             try expectType(a, .float64, "operand")
             try expectResult(.float64)
+        case .mathBinaryF64(_, let a, let b):
+            try expectType(a, .float64, "lhs")
+            try expectType(b, .float64, "rhs")
+            try expectResult(.float64)
+        case .mathClz32(let a):
+            try expectType(a, .int32, "operand")
+            try expectResult(.int32)
+        case .mathImul(let a, let b):
+            try expectType(a, .int32, "lhs")
+            try expectType(b, .int32, "rhs")
+            try expectResult(.int32)
         case .cmpF64(_, let a, let b):
             try expectType(a, .float64, "lhs")
             try expectType(b, .float64, "rhs")
@@ -3480,8 +4051,8 @@ enum IRVerifier {
         case .f64ToI32(let a, _), .f64ToI32Trunc(let a):
             try expectType(a, .float64, "f64ToI32 operand")
             try expectResult(.int32)
-        case .loadOwnSlot(let obj, _):
-            try expectTagged(obj, "loadOwnSlot object")
+        case .loadOwnSlot(let obj, _), .loadProtoSlot(let obj, _, _):
+            try expectTagged(obj, "loadSlot object")
             try expectResult(.tagged)
         case .storeOwnSlot(let obj, _, let val, _):
             try expectVoid()
@@ -3521,6 +4092,17 @@ enum IRVerifier {
         case .loadArrayStorage(let arr):
             try expectTagged(arr, "loadArrayStorage array")
             try expectResult(.rawPtr)
+        case .loadStringNarrowBytes(let str):
+            try expectTagged(str, "loadStringNarrowBytes string")
+            try expectResult(.rawPtr)
+        case .loadCharCodeFast(let str, let nb, let idx):
+            try expectTagged(str, "loadCharCodeFast string")
+            try expectType(nb, .rawPtr, "loadCharCodeFast narrowBytes")
+            try expectType(idx, .int32, "loadCharCodeFast index")
+            try expectResult(.int32)
+        case .charFromCode(let unit):
+            try expectType(unit, .int32, "charFromCode unit")
+            try expectResult(.string)
         case .loadCharCode(let str, let idx):
             try expectTagged(str, "loadCharCode string")
             try expectType(idx, .int32, "loadCharCode index")
@@ -3528,6 +4110,8 @@ enum IRVerifier {
         case .stringLength(let str):
             try expectTagged(str, "stringLength string")
             try expectResult(.int32)
+        case .loadEnvVar:
+            try expectResult(.tagged)
         case .allocArray2(let e0, let e1, _):
             try expectTagged(e0, "allocArray2 elem0")
             try expectTagged(e1, "allocArray2 elem1")

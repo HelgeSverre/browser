@@ -21,7 +21,7 @@
     ///   `spillBase + 0` (`sp + 368`), recycled across non-overlapping live ranges.
     enum Tier2RegAlloc {
         static let allocatableGPRs: [ARM64Reg] = [
-            .x23, .x24, .x27, .x8, .x9, .x10, .x11, .x12, .x13, .x14, .x15,
+            .x23, .x24, .x8, .x9, .x10, .x11, .x12, .x13, .x14, .x15, .x27,
         ]
         static let allocatableFPRs: [ARM64FPReg] = [
             .d8, .d9, .d10, .d11, .d12, .d13, .d14, .d15,
@@ -83,6 +83,8 @@
             let frameSize: Int
             /// Sequentialized phi resolution moves for each `(predBlockID, succBlockID)` edge that has phis.
             let edgeMoves: [EdgeKey: [PhiMove]]
+            /// Exact live-in SSA value IDs at the top of each block (after that block's phis).
+            let liveIn: [Int: Set<Int>]
 
             struct EdgeKey: Hashable, Sendable {
                 let from: Int
@@ -248,11 +250,11 @@
                     }
 
                     if let res = inst.result {
+                        // In SSA RPO, `res` cannot be live before its unique definition site `pos`.
+                        // Truncate any `liveOut` extension from `[bStart, bEnd]` down to `[pos, ...]`.
+                        intervalStart[res.id] = pos
                         if intervalEnd[res.id] < pos + 1 {
                             intervalEnd[res.id] = pos + 1
-                        }
-                        if pos < intervalStart[res.id] {
-                            intervalStart[res.id] = pos
                         }
                         intervalWeight[res.id] = max(intervalWeight[res.id], weight)
                     }
@@ -268,21 +270,45 @@
                 }
             }
 
-            // Clamp every defined value's interval start to at most its definition site.
+            // Ensure every defined value has its interval anchored at its unique definition site.
             for bID in blockOrder {
                 let block = fn.blocks[blockIdxByID[bID]!]
                 let positions = instPos[bID]!
                 for (i, inst) in block.instructions.enumerated() {
                     if let res = inst.result {
                         let defPos = positions[i]
-                        if intervalStart[res.id] > defPos {
-                            intervalStart[res.id] = defPos
-                        }
+                        intervalStart[res.id] = defPos
                         if intervalEnd[res.id] <= defPos {
                             intervalEnd[res.id] = defPos + 1
                         }
                     }
                 }
+            }
+
+            // Build transitive phi-coalescing webs (union-find over all `(phi, incoming)` pairs
+            // sharing a register bank) so sibling branches of switches/if-else coalesce with each
+            // other even before the merge phi is visited.
+            var parent = Array(0..<fn.values.count)
+            func findWeb(_ x: Int) -> Int {
+                var cur = x
+                while parent[cur] != cur {
+                    parent[cur] = parent[parent[cur]]
+                    cur = parent[cur]
+                }
+                return cur
+            }
+            for (vID, neighbors) in phiHints {
+                let rootA = findWeb(vID)
+                for nID in neighbors {
+                    let rootB = findWeb(nID)
+                    if rootA != rootB {
+                        parent[rootB] = rootA
+                    }
+                }
+            }
+            var phiWebRoot = [Int](repeating: 0, count: fn.values.count)
+            for vID in 0..<fn.values.count {
+                phiWebRoot[vID] = findWeb(vID)
             }
 
             // Partition intervals by register bank.
@@ -317,6 +343,7 @@
             let taggedSlotCount = allocateTaggedSlots(
                 intervals: taggedIntervals,
                 phiHints: phiHints,
+                phiWebRoot: phiWebRoot,
                 locations: &locations
             )
             let taggedBytes = taggedSlotCount * MemoryLayout<JSValue>.stride
@@ -327,6 +354,7 @@
                 intervals: gprIntervals,
                 pool: allocatableGPRs.map { Location.gpr($0) },
                 phiHints: phiHints,
+                phiWebRoot: phiWebRoot,
                 scalarBaseOffset: taggedBytes,
                 nextScalarSpillSlot: &nextScalarSpillSlot,
                 locations: &locations
@@ -335,6 +363,7 @@
                 intervals: fprIntervals,
                 pool: allocatableFPRs.map { Location.fpr($0) },
                 phiHints: phiHints,
+                phiWebRoot: phiWebRoot,
                 scalarBaseOffset: taggedBytes,
                 nextScalarSpillSlot: &nextScalarSpillSlot,
                 locations: &locations
@@ -413,7 +442,8 @@
                 totalSpillBytes: totalSpillBytes,
                 calleeSaveOffset: calleeSaveOffset,
                 frameSize: frameSize,
-                edgeMoves: edgeMoves
+                edgeMoves: edgeMoves,
+                liveIn: liveIn
             )
         }
 
@@ -465,6 +495,7 @@
         private static func allocateTaggedSlots(
             intervals: [LiveInterval],
             phiHints: [Int: [Int]],
+            phiWebRoot: [Int],
             locations: inout [Location?]
         ) -> Int {
             let sorted = intervals.sorted {
@@ -473,6 +504,7 @@
             }
             var active: [(interval: LiveInterval, slot: Int)] = []
             var freeSlots: [Int] = []
+            var webPreferredSlot: [Int: Int] = [:]
             var slotCount = 0
 
             for iv in sorted {
@@ -488,7 +520,7 @@
                 }
                 active = kept
 
-                // Prefer phi-coalesced slot if free.
+                // Prefer direct phi-coalesced slot, then transitive phi-web slot, if free.
                 var chosenSlot: Int?
                 if let hints = phiHints[iv.valueID] {
                     for hintID in hints {
@@ -500,6 +532,12 @@
                             }
                         }
                     }
+                }
+                let web = phiWebRoot[iv.valueID]
+                if chosenSlot == nil, let webSlot = webPreferredSlot[web],
+                    let freeIdx = freeSlots.firstIndex(of: webSlot)
+                {
+                    chosenSlot = freeSlots.remove(at: freeIdx)
                 }
                 if chosenSlot == nil {
                     if !freeSlots.isEmpty {
@@ -513,6 +551,9 @@
 
                 let slot = chosenSlot!
                 locations[iv.valueID] = .taggedSpill(slot * MemoryLayout<JSValue>.stride)
+                if webPreferredSlot[web] == nil {
+                    webPreferredSlot[web] = slot
+                }
                 active.append((interval: iv, slot: slot))
             }
             return slotCount
@@ -522,6 +563,7 @@
             intervals: [LiveInterval],
             pool: [Location],
             phiHints: [Int: [Int]],
+            phiWebRoot: [Int],
             scalarBaseOffset: Int,
             nextScalarSpillSlot: inout Int,
             locations: inout [Location?]
@@ -533,6 +575,7 @@
 
             var active: [(interval: LiveInterval, loc: Location)] = []
             var freeRegs = pool
+            var webPreferredLoc: [Int: Location] = [:]
 
             for iv in sorted {
                 // Expire active intervals with end <= iv.start.
@@ -547,8 +590,9 @@
                 }
                 active = kept
 
+                let web = phiWebRoot[iv.valueID]
                 if !freeRegs.isEmpty {
-                    // Check phi-coalescing hint first.
+                    // 1. Direct phi-coalescing hint.
                     var chosen: Location?
                     if let hints = phiHints[iv.valueID] {
                         for hintID in hints {
@@ -560,8 +604,17 @@
                             }
                         }
                     }
+                    // 2. Transitive phi-web preferred register (coalesces sibling branches).
+                    if chosen == nil, let webLoc = webPreferredLoc[web],
+                        let freeIdx = freeRegs.firstIndex(of: webLoc)
+                    {
+                        chosen = freeRegs.remove(at: freeIdx)
+                    }
                     let loc = chosen ?? freeRegs.removeFirst()
                     locations[iv.valueID] = loc
+                    if webPreferredLoc[web] == nil {
+                        webPreferredLoc[web] = loc
+                    }
                     active.append((interval: iv, loc: loc))
                     active.sort { $0.interval.end < $1.interval.end }
                 } else {
@@ -592,6 +645,9 @@
                         let victim = active.remove(at: vIdx)
                         locations[victim.interval.valueID] = .scalarSpill(spillOffset)
                         locations[iv.valueID] = victim.loc
+                        if webPreferredLoc[web] == nil {
+                            webPreferredLoc[web] = victim.loc
+                        }
                         active.append((interval: iv, loc: victim.loc))
                         active.sort { $0.interval.end < $1.interval.end }
                     } else {

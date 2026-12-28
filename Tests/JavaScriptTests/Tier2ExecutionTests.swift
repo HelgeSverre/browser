@@ -566,4 +566,300 @@ struct Tier2ExecutionTests {
         }
         #expect(threwBudget, "expected JSError.budgetExceeded from Tier-2 stepCheck")
     }
+
+    // MARK: - 9. Phase T2-D: Inline remI32, Math Intrinsics, OSR, Prototype ICs & String Indexing
+
+    @Test("Tier-2 inline remI32 handles constants, negative dividends, and -0.0/zero deopts")
+    func inlineRemI32AndEdgeDeopts() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function remConst(n) {
+                let acc = 0;
+                for (let i = 0; i < n; i++) {
+                    acc += (i % 3) + (i % 5) + (i % 8) + (i % 1009);
+                }
+                return acc;
+            }
+            function remDyn(a, b, n) {
+                let last = 0;
+                for (let i = 0; i < n; i++) {
+                    last = (a + i) % b;
+                }
+                return last;
+            }
+            let c = 0;
+            let d = 0;
+            for (let k = 0; k < 25; k++) {
+                c = remConst(600);
+                d = remDyn(10, 7, 200);
+            }
+            // Verify negative non-zero remainder, -0.0 deopt, divisor 0 -> NaN, INT32_MIN % -1 -> -0.0
+            const negRem = remDyn(-7, 3, 1);
+            const negZero = remDyn(-6, 3, 1);
+            const divZero = remDyn(5, 0, 1);
+            const minNegOne = remDyn(-2147483648, -1, 1);
+            [
+                c,
+                d,
+                negRem,
+                Object.is(negZero, -0),
+                Number.isNaN(divZero),
+                Object.is(minNegOne, -0)
+            ].join(",");
+            """
+        )
+        // remConst(600):
+        // sum(i%3, 0..599) = 200*(0+1+2) = 600
+        // sum(i%5, 0..599) = 120*(0+1+2+3+4) = 1200
+        // sum(i%8, 0..599) = 75*(0..7=28) = 2100
+        // sum(i%1009, 0..599) = 599*600/2 = 179700
+        // total = 183600; remDyn(10, 7, 200): (10+199)%7 = 209%7 = 6
+        expectString(result, "183600,6,-1,true,true,true")
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 2)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    @Test("Tier-2 lowers Math.* intrinsics (1/2/3 args, -0.0/NaN) and deopts when Math is patched")
+    func mathIntrinsicsAndMonkeyPatchDeopt() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function mathLoop(n) {
+                let acc = 0;
+                for (let i = 1; i <= n; i++) {
+                    const f = i * 0.5;
+                    acc += Math.floor(f) + Math.ceil(f) + Math.trunc(f) + Math.round(f)
+                        + Math.abs(-i) + Math.sign(50 - i) + Math.clz32(i) + Math.imul(i, 3)
+                        + Math.min(i, 40, 25) + Math.max(i, 10, 20) + Math.sqrt(i * i);
+                }
+                return acc;
+            }
+            function minMaxEdge(a, b) {
+                let r1 = 0, r2 = 0;
+                for (let i = 0; i < 400; i++) {
+                    r1 = Math.min(a, b);
+                    r2 = Math.max(a, b);
+                }
+                return [Object.is(r1, -0), Object.is(r2, +0), Number.isNaN(r1), Number.isNaN(r2)].join(":");
+            }
+            let warm = 0;
+            for (let k = 0; k < 25; k++) {
+                warm = mathLoop(120);
+                minMaxEdge(-0, +0);
+            }
+            const signedZero = minMaxEdge(-0, +0);
+            const nanEdge = minMaxEdge(NaN, 1);
+
+            const origSqrt = Math.sqrt;
+            Math.sqrt = function(x) { return x + 1; };
+            const patched = mathLoop(2);
+            Math.sqrt = origSqrt;
+            [warm, signedZero, nanEdge, patched].join("|");
+            """
+        )
+        // Compare against independent JS calculation with Math.sqrt patched for n=2:
+        // i=1: f=0.5 -> floor=0, ceil=1, trunc=0, round=1, abs=1, sign=1, clz32=31, imul=3, min=1, max=20, sqrt(1)->2 => 61
+        // i=2: f=1.0 -> floor=1, ceil=1, trunc=1, round=1, abs=2, sign=1, clz32=30, imul=6, min=2, max=20, sqrt(4)->5 => 70
+        // patched = 131
+        let expectedWarm = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(
+            """
+            let acc = 0;
+            for (let i = 1; i <= 120; i++) {
+                const f = i * 0.5;
+                acc += Math.floor(f) + Math.ceil(f) + Math.trunc(f) + Math.round(f)
+                    + Math.abs(-i) + Math.sign(50 - i) + Math.clz32(i) + Math.imul(i, 3)
+                    + Math.min(i, 40, 25) + Math.max(i, 10, 20) + Math.sqrt(i * i);
+            }
+            String(acc);
+            """
+        )
+        guard case .string(let expectedStr) = expectedWarm else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, "\(expectedStr.text)|true:true:false:false|false:false:true:true|131")
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 2)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    @Test("Tier-2 Loop OSR enters single-call hot loops mid-execution with exact result")
+    func loopOSREntry() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            const sumPart = (function() {
+                let sum = 0;
+                for (let i = 0; i < 20000; i++) {
+                    sum = (sum + ((i * 3) ^ (i >>> 1))) | 0;
+                }
+                return sum;
+            })();
+            const pushPart = (function() {
+                const out = [];
+                for (let i = 0; i < 40; i++) {
+                    let inner = 0;
+                    for (let j = 0; j < 40; j++) {
+                        inner += i + j;
+                    }
+                    out.push(inner);
+                }
+                return out.length + ":" + out[4] + ":" + out[39];
+            })();
+            sumPart + ":" + pushPart;
+            """
+        )
+        let ref = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(
+            """
+            const sumPart = (function() {
+                let sum = 0;
+                for (let i = 0; i < 20000; i++) {
+                    sum = (sum + ((i * 3) ^ (i >>> 1))) | 0;
+                }
+                return sum;
+            })();
+            const pushPart = (function() {
+                const out = [];
+                for (let i = 0; i < 40; i++) {
+                    let inner = 0;
+                    for (let j = 0; j < 40; j++) {
+                        inner += i + j;
+                    }
+                    out.push(inner);
+                }
+                return out.length + ":" + out[4] + ":" + out[39];
+            })();
+            sumPart + ":" + pushPart;
+            """
+        )
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+        #endif
+    }
+
+    @Test("Tier-2 specializes prototype getters, setters, absent properties and deopts on prototype mutation")
+    func prototypeAccessorsAbsentAndMutationDeopt() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            const proto = {
+                get doubled() { return this.x * 2; },
+                set doubled(v) { this.x = v >> 1; }
+            };
+            function runAccessors(obj, empty, n) {
+                let sum = 0;
+                for (let i = 0; i < n; i++) {
+                    obj.doubled = i;
+                    sum += obj.doubled + (empty.missing ?? 3);
+                }
+                return sum;
+            }
+            const item = Object.create(proto);
+            item.x = 0;
+            const bare = {};
+            let warm = 0;
+            for (let k = 0; k < 25; k++) {
+                warm = runAccessors(item, bare, 400);
+            }
+            // Mutate prototype: redefine getter and add previously-absent property on Object.prototype.
+            Object.defineProperty(proto, "doubled", {
+                get() { return this.x * 3; },
+                set(v) { this.x = v >> 1; },
+                configurable: true
+            });
+            bare.missing = 10;
+            const afterMutation = runAccessors(item, bare, 4);
+            [warm, afterMutation].join(",");
+            """
+        )
+        // warm: sum_{i=0..399} (((i >> 1) * 2) + 3) = 2 * sum(0,0,1,1,...,199,199) + 1200
+        //     = 4 * (199*200/2) + 1200 = 79600 + 1200 = 80800
+        // afterMutation (n=4): i=0->0+10=10, i=1->0+10=10, i=2->3+10=13, i=3->3+10=13 => 46
+        expectString(result, "80800,46")
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+            #expect(context.interpreter.jitTelemetry.tier2InlinedCalls >= 2)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    @Test("Tier-2 fast ASCII charCodeAt and s[i] indexing handle narrow, packed, and non-ASCII strings")
+    func stringCharCodeAndIndexingFastPath() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function scanString(s) {
+                let codeSum = 0;
+                let spaces = 0;
+                let nonSpaces = 0;
+                for (let i = 0; i < s.length; i++) {
+                    codeSum += s.charCodeAt(i);
+                    const ch = s[i];
+                    if (ch === " ") spaces++;
+                    else if (ch !== "!") nonSpaces++;
+                }
+                return codeSum + ":" + spaces + ":" + nonSpaces;
+            }
+            const narrow = "the quick brown fox jumps over the lazy dog! ".repeat(8);
+            const packed = "a b!c";
+            const shortWide = "α β!γ";
+            const longWide = "α β!γ ".repeat(8);
+            let rNarrow = "";
+            for (let k = 0; k < 25; k++) {
+                rNarrow = scanString(narrow);
+            }
+            const rPacked = scanString(packed);
+            const rShortWide = scanString(shortWide);
+            const rLongWide = scanString(longWide);
+            const rEmpty = scanString("");
+            [rNarrow, rPacked, rShortWide, rLongWide, rEmpty].join("|");
+            """
+        )
+        let ref = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(
+            """
+            function scanString(s) {
+                let codeSum = 0;
+                let spaces = 0;
+                let nonSpaces = 0;
+                for (let i = 0; i < s.length; i++) {
+                    codeSum += s.charCodeAt(i);
+                    const ch = s[i];
+                    if (ch === " ") spaces++;
+                    else if (ch !== "!") nonSpaces++;
+                }
+                return codeSum + ":" + spaces + ":" + nonSpaces;
+            }
+            const narrow = "the quick brown fox jumps over the lazy dog! ".repeat(8);
+            const longWide = "α β!γ ".repeat(8);
+            [scanString(narrow), scanString("a b!c"), scanString("α β!γ"), scanString(longWide), scanString("")].join("|");
+            """
+        )
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+        #endif
+    }
 }

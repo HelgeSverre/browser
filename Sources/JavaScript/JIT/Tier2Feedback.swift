@@ -140,20 +140,114 @@ enum JSTier2ElementKind: UInt8, Sendable, Equatable {
     }
 }
 
+/// Built-in `Math.*` intrinsic recognized at a monomorphic `callNamed` site.
+enum IRMathIntrinsic: UInt8, Equatable, Hashable, Sendable, CustomStringConvertible {
+    case sqrt
+    case abs
+    case floor
+    case ceil
+    case trunc
+    case fround
+    case round
+    case sign
+    case clz32
+    case imul
+    case min2
+    case max2
+    case min3
+    case max3
+    case sin
+    case cos
+    case log
+    case log2
+    case exp
+    case cbrt
+    case hypot2
+    case pow2
+
+    var description: String {
+        switch self {
+        case .sqrt: "sqrt"
+        case .abs: "abs"
+        case .floor: "floor"
+        case .ceil: "ceil"
+        case .trunc: "trunc"
+        case .fround: "fround"
+        case .round: "round"
+        case .sign: "sign"
+        case .clz32: "clz32"
+        case .imul: "imul"
+        case .min2, .min3: "min"
+        case .max2, .max3: "max"
+        case .sin: "sin"
+        case .cos: "cos"
+        case .log: "log"
+        case .log2: "log2"
+        case .exp: "exp"
+        case .cbrt: "cbrt"
+        case .hypot2: "hypot"
+        case .pow2: "pow"
+        }
+    }
+
+    static func match(name: String, argCount: Int) -> IRMathIntrinsic? {
+        switch (name, argCount) {
+        case ("sqrt", 1): return .sqrt
+        case ("abs", 1): return .abs
+        case ("floor", 1): return .floor
+        case ("ceil", 1): return .ceil
+        case ("trunc", 1): return .trunc
+        case ("fround", 1): return .fround
+        case ("round", 1): return .round
+        case ("sign", 1): return .sign
+        case ("clz32", 1): return .clz32
+        case ("sin", 1): return .sin
+        case ("cos", 1): return .cos
+        case ("log", 1): return .log
+        case ("log2", 1): return .log2
+        case ("exp", 1): return .exp
+        case ("cbrt", 1): return .cbrt
+        case ("imul", 2): return .imul
+        case ("min", 2): return .min2
+        case ("max", 2): return .max2
+        case ("min", 3): return .min3
+        case ("max", 3): return .max3
+        case ("hypot", 2): return .hypot2
+        case ("pow", 2): return .pow2
+        default: return nil
+        }
+    }
+}
+
 /// Lazily allocated per-function profiling feedback for the Tier-2 optimizing JIT.
 ///
 /// Cold functions leave `JSBytecode.tier2Feedback == nil` and pay zero memory cost. When enabled,
 /// flat byte arrays index directly by bytecode word for O(1) type/element recording while call
 /// sites live in a compact sparse map.
+///
+/// Uses `unowned(unsafe)` rather than `weak` for `ownerCode` so attaching feedback never forces
+/// Swift's runtime to allocate a weak-reference side table on `JSBytecode` (which would slow down
+/// every `swift_retain`/`swift_release` on that `JSBytecode` in the interpreter).
 final class JSTier2Feedback {
-    private weak var ownerCode: JSBytecode?
+    private enum TransientCalleeState {
+        case monomorphic(callee: JSBytecode, callCount: UInt32)
+        case megamorphic
+    }
+
+    private unowned(unsafe) let ownerCode: JSBytecode
     let wordCount: Int
     private var typeMasks: [UInt8]
     private var elementKinds: [UInt8]
     /// Per-word observed `JSTypedElementKind` (`0` = uninitialized, `1...12` = kind index + 1, `255` = polymorphic).
     private var typedArrayKinds: [UInt8]
     private var calleeSites: [Int: JSTier2CalleeState] = [:]
+    /// Short-lived strong callee observations collected during a synchronous `profileTier2Burst`
+    /// and cleared immediately after `compileForTier2JIT` so runtime profiling never attaches a
+    /// Swift weak-reference side table to `JSBytecode`.
+    private var transientCalleeSites: [Int: TransientCalleeState] = [:]
     private var forwardingCallSites: Set<Int> = []
+    /// Per-word observed monomorphic `Math.*` intrinsic (`directPtr == 0` means megamorphic).
+    private var mathSites: [Int: (intrinsic: IRMathIntrinsic, directPtr: UInt64)] = [:]
     /// Number of warmup profiling bursts executed for this function.
     var profileSamples: UInt16 = 0
     /// Set to `true` when Tier-2 compilation permanently declines this function (e.g. unsupported IR).
@@ -180,6 +274,17 @@ final class JSTier2Feedback {
     /// Records an observed JS bytecode callee at call/construct bytecode word `word`.
     func recordCallee(at word: Int, code calleeCode: JSBytecode) {
         guard word >= 0, word < wordCount else { return }
+        // Never attach a `JSWeakBytecodeBox` (and its Swift weak-reference side table) to a callee
+        // that Tier-2 cannot speculatively inline.
+        guard calleeCode.isCalledPlainlyOnObjects,
+            !calleeCode.entry.isAsync,
+            !calleeCode.entry.isGenerator,
+            !calleeCode.entry.isAsyncGenerator,
+            calleeCode.environment == nil
+        else {
+            calleeSites[word] = .megamorphic
+            return
+        }
         switch calleeSites[word] {
         case nil, .uninitialized:
             calleeSites[word] = .monomorphic(callee: JSWeakBytecodeBox(calleeCode), callCount: 1)
@@ -201,18 +306,62 @@ final class JSTier2Feedback {
         calleeSites[word] = .megamorphic
     }
 
+    /// Records a transient strong callee observation during `profileTier2Burst` (avoiding Swift
+    /// weak-reference side-table allocation on `calleeCode`). Cleared right after compilation.
+    func recordTransientCallee(at word: Int, code calleeCode: JSBytecode) {
+        guard word >= 0, word < wordCount else { return }
+        guard calleeCode.wordCount <= 250, Tier2Optimizer.isInlinableCallee(calleeCode) else {
+            transientCalleeSites[word] = .megamorphic
+            return
+        }
+        switch transientCalleeSites[word] {
+        case nil:
+            transientCalleeSites[word] = .monomorphic(callee: calleeCode, callCount: 1)
+        case .monomorphic(let existing, let count):
+            if existing === calleeCode {
+                let bumped = count == UInt32.max ? UInt32.max : count &+ 1
+                transientCalleeSites[word] = .monomorphic(callee: existing, callCount: bumped)
+            } else {
+                transientCalleeSites[word] = .megamorphic
+            }
+        case .megamorphic:
+            break
+        }
+    }
+
+    /// Marks call/construct site `word` as megamorphic in transient burst feedback.
+    func recordTransientNonBytecodeCall(at word: Int) {
+        guard word >= 0, word < wordCount else { return }
+        transientCalleeSites[word] = .megamorphic
+    }
+
+    /// Releases all transient strong callee references recorded during a profiling burst.
+    func clearTransientCallees() {
+        transientCalleeSites.removeAll(keepingCapacity: false)
+    }
+
     /// Inspects a live function register at call/construct site `word` and records its callee state.
-    func recordCallTarget(at word: Int, function ptr: UnsafePointer<JSValue>) {
+    func recordCallTarget(at word: Int, function ptr: UnsafePointer<JSValue>, transient: Bool = false) {
         guard word >= 0, word < wordCount else { return }
         guard ptr.words.pointee.tag == JSValueWords.objectTag else {
-            recordNonBytecodeCall(at: word)
+            if transient {
+                recordTransientNonBytecodeCall(at: word)
+            } else {
+                recordNonBytecodeCall(at: word)
+            }
             return
         }
         let targetCode: JSBytecode? = ptr.knownObject._withUnsafeGuaranteedRef { object in
             object.codeToEnter?.takeUnretainedValue()
         }
         if let targetCode {
-            recordCallee(at: word, code: targetCode)
+            if transient {
+                recordTransientCallee(at: word, code: targetCode)
+            } else {
+                recordCallee(at: word, code: targetCode)
+            }
+        } else if transient {
+            recordTransientNonBytecodeCall(at: word)
         } else {
             recordNonBytecodeCall(at: word)
         }
@@ -223,10 +372,28 @@ final class JSTier2Feedback {
         calleeSites[word] ?? .uninitialized
     }
 
+    /// Returns whether any callee feedback (persistent or transient) was recorded at `word`.
+    func hasAnyCalleeObservation(at word: Int) -> Bool {
+        if let t = transientCalleeSites[word] {
+            switch t {
+            case .monomorphic, .megamorphic: return true
+            }
+        }
+        if let s = calleeSites[word] {
+            if case .uninitialized = s { return false }
+            return true
+        }
+        return false
+    }
+
     /// Returns the monomorphic callee `JSBytecode` at `word`, or `nil` if uninitialized,
     /// megamorphic, or deallocated.
     func monomorphicCallee(at word: Int) -> JSBytecode? {
-        calleeSites[word]?.monomorphicCode
+        if let transient = transientCalleeSites[word] {
+            if case .monomorphic(let code, _) = transient { return code }
+            return nil
+        }
+        return calleeSites[word]?.monomorphicCode
     }
 
     // MARK: Value type feedback
@@ -313,6 +480,23 @@ final class JSTier2Feedback {
         return Self.allTypedKinds[Int(raw) - 1]
     }
 
+    /// Records a monomorphic `Math.*` native direct-body intrinsic at `callNamed` site `word`.
+    func recordMathIntrinsic(at word: Int, intrinsic: IRMathIntrinsic, directPtr: UInt64) {
+        guard word >= 0, word < wordCount, directPtr != 0 else { return }
+        if let existing = mathSites[word] {
+            if existing.directPtr != directPtr || existing.intrinsic != intrinsic {
+                mathSites[word] = (intrinsic, 0)
+            }
+        } else {
+            mathSites[word] = (intrinsic, directPtr)
+        }
+    }
+
+    func monomorphicMathIntrinsic(at word: Int) -> (intrinsic: IRMathIntrinsic, directPtr: UInt64)? {
+        guard let entry = mathSites[word], entry.directPtr != 0 else { return nil }
+        return entry
+    }
+
     /// Marks `word` as a forwarding `Function.prototype.call` invocation site.
     func recordForwardingCall(at word: Int) {
         guard word >= 0, word < wordCount else { return }
@@ -335,16 +519,30 @@ final class JSTier2Feedback {
     /// Returns monomorphic own-data read cache feedback for read-cache slot `index`, or `nil` if
     /// uninitialized or polymorphic.
     func monomorphicReadCache(at index: Int) -> (shapeID: UInt32, slot: Int, isOwn: Bool)? {
-        guard let code = ownerCode, index >= 0, index < code.readCaches.count else { return nil }
+        let code = ownerCode
+        guard index >= 0, index < code.readCaches.count else { return nil }
         let cache = code.readCaches.start[index]
         guard cache.ownShape != .max, !cache.hasEntries else { return nil }
         return (shapeID: cache.ownShape, slot: Int(cache.ownSlot), isOwn: true)
     }
 
+    /// Returns a monomorphic read-cache entry (own data, prototype data, own/prototype getter, or
+    /// absent property) for read-cache slot `index`, or `nil` if uninitialized or polymorphic.
+    func monomorphicReadEntry(at index: Int) -> IRReadCacheEntry? {
+        Self.readEntry(from: ownerCode, at: index)
+    }
+
+    /// Returns a monomorphic setter entry (own or prototype) for write-cache slot `index`, or `nil`.
+    /// The returned entry's `slot` points directly at the setter slot (`entry.slot + 1`).
+    func monomorphicSetterEntry(at index: Int) -> IRReadCacheEntry? {
+        Self.setterEntry(from: ownerCode, at: index)
+    }
+
     /// Returns monomorphic own-data overwrite cache feedback for write-cache slot `index`, or `nil`
     /// if uninitialized or polymorphic.
     func monomorphicWriteCache(at index: Int) -> (beforeShapeID: UInt32, afterShapeID: UInt32, slot: Int)? {
-        guard let code = ownerCode, index >= 0, index < code.writeCaches.count else { return nil }
+        let code = ownerCode
+        guard index >= 0, index < code.writeCaches.count else { return nil }
         let cache = code.writeCaches.start[index]
         guard cache.ownShape != .max, !cache.hasEntries else { return nil }
         return (beforeShapeID: cache.ownShape, afterShapeID: cache.ownShape, slot: Int(cache.ownSlot))
@@ -356,13 +554,126 @@ final class JSTier2Feedback {
         for i in 0..<elementKinds.count { elementKinds[i] = 0 }
         for i in 0..<typedArrayKinds.count { typedArrayKinds[i] = 0 }
         calleeSites.removeAll(keepingCapacity: true)
+        transientCalleeSites.removeAll(keepingCapacity: false)
         forwardingCallSites.removeAll(keepingCapacity: true)
+        mathSites.removeAll(keepingCapacity: true)
         profileSamples = 0
         tier2Disabled = false
     }
 }
 
+// MARK: - Lightweight Read-Only Cache View for Unprofiled Inlined Callees
+
+/// Exposes already-warmed `JSReadCache` and `JSWriteCache` slots on an inlined callee `JSBytecode`
+/// even before the callee itself allocates a full `JSTier2Feedback` object.
+struct JSReadOnlyCacheFeedback: Tier2IRFeedback {
+    private unowned(unsafe) let code: JSBytecode
+
+    init(code: JSBytecode) {
+        self.code = code
+    }
+
+    func monomorphicCallee(at word: Int) -> JSBytecode? { nil }
+    func observedTypes(at word: Int) -> IRTypeMask { [] }
+
+    func monomorphicReadCache(at index: Int) -> (shapeID: UInt32, slot: Int, isOwn: Bool)? {
+        guard index >= 0, index < code.readCaches.count else { return nil }
+        let cache = code.readCaches.start[index]
+        guard cache.ownShape != .max, !cache.hasEntries else { return nil }
+        return (shapeID: cache.ownShape, slot: Int(cache.ownSlot), isOwn: true)
+    }
+
+    func monomorphicReadEntry(at index: Int) -> IRReadCacheEntry? {
+        JSTier2Feedback.readEntry(from: code, at: index)
+    }
+
+    func monomorphicSetterEntry(at index: Int) -> IRReadCacheEntry? {
+        JSTier2Feedback.setterEntry(from: code, at: index)
+    }
+
+    func monomorphicWriteCache(at index: Int) -> (
+        beforeShapeID: UInt32, afterShapeID: UInt32, slot: Int
+    )? {
+        guard index >= 0, index < code.writeCaches.count else { return nil }
+        let cache = code.writeCaches.start[index]
+        guard cache.ownShape != .max, !cache.hasEntries else { return nil }
+        return (beforeShapeID: cache.ownShape, afterShapeID: cache.ownShape, slot: Int(cache.ownSlot))
+    }
+
+    func calleeFeedback(for nestedCode: JSBytecode) -> (any Tier2IRFeedback)? {
+        nestedCode.tier2Feedback ?? JSReadOnlyCacheFeedback(code: nestedCode)
+    }
+}
+
 // MARK: - Tier2IRFeedback Conformance
+
+extension JSTier2Feedback {
+    static func readEntry(from code: JSBytecode, at index: Int) -> IRReadCacheEntry? {
+        guard index >= 0, index < code.readCaches.count else { return nil }
+        let cachePtr = code.readCaches.start + index
+        let cache = cachePtr.pointee
+        if cache.ownShape != .max && !cache.hasEntries {
+            return IRReadCacheEntry(
+                receiverShapeID: cache.ownShape,
+                slot: Int(cache.ownSlot),
+                depth: 0,
+                hop0: 0,
+                hop1: 0,
+                hop2: 0,
+                hop3: 0,
+                hop4: 0,
+                kind: .data
+            )
+        }
+        guard cache.ownShape == .max, cache.hasEntries, !cache.hasMore else { return nil }
+        let entry = UnsafeRawPointer(cachePtr).load(
+            fromByteOffset: JSReadCache.jitFirstOffset,
+            as: JSReadEntry.self
+        )
+        guard entry.receiver != .max, entry.depth <= 5 else { return nil }
+        let irKind: IRReadEntryKind
+        switch entry.kind {
+        case .data: irKind = .data
+        case .getter: irKind = .getter
+        case .absent: irKind = .absent
+        case .none: return nil
+        }
+        return IRReadCacheEntry(
+            receiverShapeID: entry.receiver,
+            slot: Int(entry.slot),
+            depth: entry.depth,
+            hop0: entry.hops.0,
+            hop1: entry.hops.1,
+            hop2: entry.hops.2,
+            hop3: entry.hops.3,
+            hop4: entry.hops.4,
+            kind: irKind
+        )
+    }
+
+    static func setterEntry(from code: JSBytecode, at index: Int) -> IRReadCacheEntry? {
+        guard index >= 0, index < code.writeCaches.count else { return nil }
+        let cachePtr = code.writeCaches.start + index
+        let cache = cachePtr.pointee
+        guard cache.ownShape == .max, cache.hasEntries, !cache.hasMore else { return nil }
+        let entry = UnsafeRawPointer(cachePtr).load(
+            fromByteOffset: JSWriteCache.jitFirstOffset,
+            as: JSWriteEntry.self
+        )
+        guard entry.receiver != .max, entry.kind == .setter, entry.depth <= 5 else { return nil }
+        return IRReadCacheEntry(
+            receiverShapeID: entry.receiver,
+            slot: Int(entry.slot) + 1,
+            depth: entry.depth,
+            hop0: entry.hops.0,
+            hop1: entry.hops.1,
+            hop2: entry.hops.2,
+            hop3: entry.hops.3,
+            hop4: entry.hops.4,
+            kind: .getter
+        )
+    }
+}
 
 extension JSTier2Feedback: Tier2IRFeedback {
     /// Adapts `JSTier2Feedback` observations into the SSA IR builder's `IRTypeMask`.
@@ -393,7 +704,7 @@ extension JSTier2Feedback: Tier2IRFeedback {
     }
 
     func calleeFeedback(for code: JSBytecode) -> (any Tier2IRFeedback)? {
-        code.tier2Feedback
+        code.tier2Feedback ?? JSReadOnlyCacheFeedback(code: code)
     }
 }
 
@@ -431,7 +742,8 @@ func jsJITRecordNonBytecodeCallFeedback(
 @inline(never)
 func jsJITRecordInstructionFeedback(
     frame: JSFramePointer,
-    pc: UnsafePointer<Int32>
+    pc: UnsafePointer<Int32>,
+    isProfileBurst: Bool = false
 ) {
     frame.pointee.code._withUnsafeGuaranteedRef { code in
         let word = pc - UnsafePointer(code.words)
@@ -499,12 +811,47 @@ func jsJITRecordInstructionFeedback(
             )
 
         // Call / construct sites (records target from call window in pc[2]).
-        case .call, .callMethod, .construct:
+        case .call, .construct:
+            guard isProfileBurst else { return }
             let window = pc.register(2, registers)
-            code.ensureTier2Feedback().recordCallTarget(at: word, function: UnsafePointer(window))
+            code.ensureTier2Feedback().recordCallTarget(
+                at: word,
+                function: UnsafePointer(window),
+                transient: true
+            )
+
+        case .callMethod:
+            let window = pc.register(2, registers)
+            let argc = Int(pc[3])
+            let receiver = window + 1
+            let fb = code.ensureTier2Feedback()
+            if window.isObject, receiver.isObject,
+                let (mathKind, directPtr) = window.knownObject._withUnsafeGuaranteedRef({
+                    fnObj -> (IRMathIntrinsic, UInt64)? in
+                    guard let direct = fnObj.directBody,
+                        let nativeName = fnObj.asFunction?.native?.callee.initialName,
+                        let kind = IRMathIntrinsic.match(name: nativeName, argCount: argc)
+                    else { return nil }
+                    let isMathRecv = receiver.knownObject._withUnsafeGuaranteedRef { recvObj in
+                        if case .data(.string(let tag))? = recvObj.ownProperty(
+                            .symbol(JSWellKnownSymbols.shared.toStringTag)
+                        )?.slot {
+                            return tag.text == "Math"
+                        }
+                        return false
+                    }
+                    return isMathRecv ? (kind, unsafeBitCast(direct, to: UInt64.self)) : nil
+                })
+            {
+                fb.recordMathIntrinsic(at: word, intrinsic: mathKind, directPtr: directPtr)
+                if isProfileBurst { fb.recordTransientNonBytecodeCall(at: word) }
+            } else if isProfileBurst {
+                fb.recordCallTarget(at: word, function: UnsafePointer(window), transient: true)
+            }
 
         case .callNamed:
             let window = pc.register(2, registers)
+            let argc = Int(pc[3])
             let receiver = window + 1
             let fb = code.ensureTier2Feedback()
             if receiver.words.pointee.tag == JSValueWords.stringTag {
@@ -516,23 +863,67 @@ func jsJITRecordInstructionFeedback(
                     if propName == "call",
                         source.knownObject._withUnsafeGuaranteedRef({ $0.asFunction?.forwarding == .call })
                     {
-                        fb.recordCallTarget(at: word, function: UnsafePointer(receiver))
-                        fb.recordForwardingCall(at: word)
-                    } else {
-                        fb.recordCallTarget(at: word, function: UnsafePointer(source))
+                        if isProfileBurst {
+                            fb.recordCallTarget(
+                                at: word,
+                                function: UnsafePointer(receiver),
+                                transient: true
+                            )
+                            fb.recordForwardingCall(at: word)
+                        }
+                    } else if let mathKind = IRMathIntrinsic.match(name: propName, argCount: argc),
+                        let directPtr = source.knownObject._withUnsafeGuaranteedRef({ fnObj -> UInt64? in
+                            guard let direct = fnObj.directBody,
+                                let nativeName = fnObj.asFunction?.native?.callee.initialName,
+                                nativeName == propName
+                            else { return nil }
+                            let isMathRecv = receiver.knownObject._withUnsafeGuaranteedRef { recvObj in
+                                if case .data(.string(let tag))? = recvObj.ownProperty(
+                                    .symbol(JSWellKnownSymbols.shared.toStringTag)
+                                )?.slot {
+                                    return tag.text == "Math"
+                                }
+                                return false
+                            }
+                            return isMathRecv ? unsafeBitCast(direct, to: UInt64.self) : nil
+                        })
+                    {
+                        fb.recordMathIntrinsic(at: word, intrinsic: mathKind, directPtr: directPtr)
+                        if isProfileBurst { fb.recordTransientNonBytecodeCall(at: word) }
+                    } else if isProfileBurst {
+                        fb.recordCallTarget(at: word, function: UnsafePointer(source), transient: true)
                     }
                 }
             }
 
         case .getNamed:
+            guard isProfileBurst else { return }
             let receiver = pc.register(2, registers)
             if receiver.isObject {
                 let cache = pc.readCache(4, UnsafeMutableRawPointer(code.readCaches.start))
                 if let hit = JSReadCache.findEntry(cache, of: receiver.knownObject), hit.kind == .getter {
                     let getter = hit.holder._withUnsafeGuaranteedRef { $0.cachedStorage(at: hit.slot) }
                     if getter.isObject {
-                        code.ensureTier2Feedback().recordCallTarget(at: word, function: UnsafePointer(getter))
+                        code.ensureTier2Feedback().recordCallTarget(
+                            at: word,
+                            function: UnsafePointer(getter),
+                            transient: true
+                        )
                     }
+                }
+            }
+
+        case .setNamed:
+            guard isProfileBurst else { return }
+            let receiver = pc.register(1, registers)
+            if receiver.isObject {
+                let cache = pc.writeCache(4, UnsafeMutableRawPointer(code.writeCaches.start))
+                if let setter = JSWriteCache.findSetter(cache, of: receiver.knownObject),
+                    let setterCode = setter._withUnsafeGuaranteedRef({
+                        $0.codeToEnter?.takeUnretainedValue()
+                    })
+                {
+                    code.ensureTier2Feedback().recordTransientCallee(at: word, code: setterCode)
                 }
             }
 

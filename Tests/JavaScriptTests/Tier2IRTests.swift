@@ -1033,7 +1033,14 @@ struct Tier2IRTests {
         try Tier2Optimizer.optimizeAndVerify(&strIR, feedback: strFB)
         #expect(
             loopOps(in: strIR).contains {
+                if case .loadCharCodeFast = $0 { return true }
                 if case .loadCharCode = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !loopOps(in: strIR).contains {
+                if case .loadStringNarrowBytes = $0 { return true }
                 return false
             }
         )
