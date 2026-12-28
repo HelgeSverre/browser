@@ -50,3 +50,17 @@ The address of a hovered link, the picture of a dragged tab and the start page's
 ## Sharing the machine
 
 Keep bursts to a few seconds. Change the system appearance only for the "Match system" check, record the value first and restore it in a `trap`. Quit the build and stop the server when done, and check `pgrep -fl ShellUnderTest`.
+
+## Public CAPTCHA widget compatibility checks
+
+`widget-compat.mjs` serves isolated local pages for Google reCAPTCHA v2 and hCaptcha using the providers' published test keys. It does not use production credentials, submit a real form or log response tokens. The browser must have network access to the provider's API. These pages test widget initialization, the success or error callback, response-field installation and server-side verification.
+
+```sh
+node --test agent/qa/widget-compat.test.mjs
+node agent/qa/widget-compat.mjs --provider google
+node agent/qa/widget-compat.mjs --provider hcaptcha
+```
+
+Open `http://127.0.0.1:18464/` for reCAPTCHA and `http://localtest.me:18465/` for hCaptcha. `localtest.me` must resolve to loopback. It is required because hCaptcha excludes `localhost` and literal IP addresses. The Checkbox page requires a person to click it. The Invisible page calls the provider API after it initializes. A successful run prints `callback`, `field-ok` and `Siteverify 200 success=true`. The event log includes elapsed milliseconds from page creation, which supports Browser and Chrome comparisons. It omits the response token. A loaded frame alone does not establish compatibility.
+
+Use `--port N` to avoid a local port already used by another QA run. Substitute that port in the local URL.
