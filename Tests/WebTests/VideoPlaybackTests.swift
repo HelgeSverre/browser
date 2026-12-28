@@ -411,12 +411,15 @@ private final class RecordingVideo: VideoPlayback {
     }
 
     var notify: (@Sendable (VideoOutputEvent) -> Void)?
-    private let clock = Mutex(0.0)
-    private let lastFrameTime = Mutex<Double?>(nil)
-    private let reportedDrops = Mutex<UInt64?>(nil)
+    private final class FrameState: Sendable {
+        let clock = Mutex(0.0)
+        let lastFrameTime = Mutex<Double?>(nil)
+        let reportedDrops = Mutex<UInt64?>(nil)
+    }
+    private let frames = FrameState()
     var currentTime: Double {
-        get { clock.withLock { $0 } }
-        set { clock.withLock { $0 = newValue } }
+        get { frames.clock.withLock { $0 } }
+        set { frames.clock.withLock { $0 = newValue } }
     }
     var duration: Double? = 4
     var muted = false
@@ -428,19 +431,18 @@ private final class RecordingVideo: VideoPlayback {
     var playing: Bool { nativePlaying.value.withLock { $0 } }
     var stopped = false
     var droppedVideoFrames: UInt64? {
-        get { reportedDrops.withLock { $0 } }
-        set { reportedDrops.withLock { $0 = newValue } }
+        get { frames.reportedDrops.withLock { $0 } }
+        set { frames.reportedDrops.withLock { $0 = newValue } }
     }
     var playbackStateSource: @Sendable () -> Bool {
         let flag = nativePlaying
         return { flag.value.withLock { $0 } }
     }
     var frameSource: @Sendable () -> VideoPlaybackFrame? {
-        let clock = clock
-        let lastFrameTime = lastFrameTime
+        let frames = frames
         return {
-            let time = clock.withLock { $0 }
-            return lastFrameTime.withLock { previous in
+            let time = frames.clock.withLock { $0 }
+            return frames.lastFrameTime.withLock { previous in
                 guard previous != time else { return nil }
                 previous = time
                 return VideoPlaybackFrame(image: VideoPlaybackTests.frame, presentationTime: time)
@@ -448,8 +450,8 @@ private final class RecordingVideo: VideoPlayback {
         }
     }
     var droppedFrameSource: @Sendable () -> UInt64? {
-        let reportedDrops = reportedDrops
-        return { reportedDrops.withLock { $0 } }
+        let frames = frames
+        return { frames.reportedDrops.withLock { $0 } }
     }
     func copyFrame() -> VideoPlaybackFrame? { frameSource() }
     func setOutputDevice(_ routingID: String?) throws { outputDeviceID = routingID }
