@@ -184,6 +184,27 @@ enum JSArrayDirect {
         array.isUnmodifiedArray(interpreter.arrayPrototype) && interpreter.arrayIntrinsics.speciesIsIntact
     }
 
+    static let push: JSDirectBody = { arguments, count, result, interpreter in
+        withArray(arguments, interpreter) { interpreter, array in
+            guard interpreter.appendsPlainly(count, to: array) else { return false }
+            if count > 0 {
+                if count > 1, !takeSteps(interpreter, for: count) { return false }
+                array.appendElements(UnsafeBufferPointer(start: values(arguments), count: count))
+            }
+            return JSDirect.store(.number(Double(array.arrayLength)), in: result)
+        }
+    }
+
+    static let pop: JSDirectBody = { arguments, _, result, interpreter in
+        withArray(arguments, interpreter) { _, array in
+            guard array.isPlainArray else { return false }
+            guard let last = array.popElement() else {
+                return JSDirect.store(.undefined, in: result)
+            }
+            return JSDirect.store(last, in: result)
+        }
+    }
+
     static let at: JSDirectBody = { arguments, count, result, interpreter in
         withArray(arguments, interpreter) { _, array in
             let length = array.elements.count
@@ -398,9 +419,99 @@ enum JSArrayDirect {
     static let flat: JSDirectBody = { arguments, count, result, interpreter in
         withArray(arguments, interpreter) { interpreter, array in
             // Deeper arrays go through the general body, which limits the nesting.
-            guard let depth = JSDirect.integer(arguments, 0, of: count, 0, 32, fallback: 1), depth < 32,
-                hasOrdinarySpecies(array, interpreter)
-            else { return false }
+            let depth: Int
+            if count == 0 {
+                depth = 1
+            } else {
+                guard let parsed = JSDirect.integer(arguments, 0, of: count, 0, 32, fallback: 1),
+                    parsed < 32
+                else { return false }
+                depth = parsed
+            }
+            guard hasOrdinarySpecies(array, interpreter) else { return false }
+            if depth == 1 {
+                let elements = array.elements.buffer
+                let outerCount = elements.count
+                if outerCount == 0 {
+                    return store(interpreter.makeArray(), in: result)
+                }
+                guard let base = elements.baseAddress else { return false }
+                if outerCount == 1 {
+                    if base.isObject {
+                        let status = base.knownObject._withUnsafeGuaranteedRef { inner -> Int in
+                            if inner.isProxy { return -1 }
+                            if inner.kind == .array {
+                                return inner.elements.isComplete ? inner.elements.count : -1
+                            }
+                            return -2
+                        }
+                        if status == -1 { return false }
+                        if status >= 0 {
+                            guard status <= 254, takeSteps(interpreter, for: status + 2) else { return false }
+                            let flattened = interpreter.makeArray()
+                            if status > 0 {
+                                base.knownObject._withUnsafeGuaranteedRef { inner in
+                                    flattened.appendElements(of: inner, from: 0, count: status)
+                                }
+                            }
+                            return store(flattened, in: result)
+                        }
+                    }
+                    let flattened = interpreter.makeArray()
+                    flattened.appendElements(UnsafeBufferPointer(start: base, count: 1))
+                    return store(flattened, in: result)
+                }
+                var total = 0
+                var visits = 256 - outerCount - 1
+                var hasNestedArray = false
+                for index in 0..<outerCount {
+                    let element = base + index
+                    if element.isObject {
+                        let innerCount = element.knownObject._withUnsafeGuaranteedRef { inner -> Int in
+                            if inner.isProxy { return -1 }
+                            if inner.kind == .array {
+                                guard inner.elements.isComplete else { return -1 }
+                                return inner.elements.count
+                            }
+                            return -2
+                        }
+                        if innerCount == -1 { return false }
+                        if innerCount >= 0 {
+                            hasNestedArray = true
+                            visits -= innerCount + 1
+                            total += innerCount
+                            if visits < 0 { return false }
+                            continue
+                        }
+                    }
+                    total += 1
+                }
+                guard visits >= 0, takeSteps(interpreter, for: 256 - visits) else { return false }
+                let flattened = interpreter.makeArray()
+                if total > 0 {
+                    if !hasNestedArray {
+                        flattened.appendElements(of: array, from: 0, count: outerCount)
+                    } else {
+                        flattened.reserveElements(total)
+                        for index in 0..<outerCount {
+                            let element = base + index
+                            if element.isObject {
+                                let copied = element.knownObject._withUnsafeGuaranteedRef { inner -> Bool in
+                                    guard inner.kind == .array else { return false }
+                                    let innerCount = inner.elements.count
+                                    if innerCount > 0 {
+                                        flattened.appendElements(of: inner, from: 0, count: innerCount)
+                                    }
+                                    return true
+                                }
+                                if copied { continue }
+                            }
+                            flattened.appendElement(element.pointee)
+                        }
+                    }
+                }
+                return store(flattened, in: result)
+            }
             let flattened = interpreter.makeArray()
             var visits = 256
             guard append(array, to: flattened, depth: depth, &visits),

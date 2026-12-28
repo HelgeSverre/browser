@@ -73,6 +73,142 @@ extension JSInterpreter {
         }
     }
 
+    /// Reusable frame-stack window for repeated calls to a single JS callback function.
+    /// Lives strictly on the stack for the duration of `withCallbackSession`.
+    struct JSCallbackSession {
+        let interpreterRef: Unmanaged<JSInterpreter>
+        let reserved: UnsafeMutablePointer<JSValue>
+        let totalSize: Int
+        let functionPtr: UnsafePointer<JSValue>
+        let thisPtr: UnsafePointer<JSValue>
+        let objectRef: Unmanaged<JSObject>?
+        let codeRef: Unmanaged<JSBytecode>?
+        let resultSlot: UnsafeMutablePointer<JSValue>
+        let window: UnsafeMutablePointer<JSValue>
+        let thisSlot: UnsafeMutablePointer<JSValue>
+        let arguments: UnsafeMutablePointer<JSValue>
+        let callerTop: UnsafeMutablePointer<JSValue>
+        let caller: JSFramePointer?
+        let frame: JSFramePointer?
+        let closureRaw: UnsafeMutableRawPointer?
+        let codeWords: UnsafePointer<Int32>?
+        let takesAll: Bool
+        let paramCount: Int
+        let isPlainCall: Bool
+        let callerDepth: Int
+        let callerStrict: Bool
+        let calleeStrict: Bool
+        let sourceDepth: Int
+        let entrySteps: Int
+        let thisWords: JSValueWords
+        let thisIsUndefined: Bool
+        let thisIsPlain: Bool
+
+        @inline(__always)
+        func invoke(
+            _ count: Int,
+            _ fill: (UnsafeMutablePointer<JSValue>, Int) -> Void
+        ) throws -> UnsafeMutablePointer<JSValue> {
+            let interpreter = interpreterRef.takeUnretainedValue()
+            guard let codeRef, let objectRef else {
+                return try invokeFallback(count, fill)
+            }
+            let used = takesAll ? count : min(count, paramCount)
+            if isPlainCall {
+                if window.isPlain { window.initialize(to: .object(objectRef.takeUnretainedValue())) }
+                if !thisIsUndefined {
+                    if thisIsPlain {
+                        thisSlot.words.pointee = thisWords
+                    } else {
+                        thisSlot.initialize(to: thisPtr.pointee)
+                    }
+                }
+                fill(arguments, used)
+                let state = interpreter.executionState
+                let frame = self.frame.unsafelyUnwrapped
+                state.pointee.frameStack.enter(frame)
+                frame.start(
+                    codeRef,
+                    at: codeWords.unsafelyUnwrapped,
+                    registers: arguments,
+                    scope: closureRaw.unsafelyUnwrapped,
+                    flags: .isEntry,
+                    callerIsStrict: callerStrict,
+                    callerStep: 4,
+                    callerTop: callerTop,
+                    result: resultSlot,
+                    caller: caller,
+                    sourceDepth: sourceDepth
+                )
+                state.pointee.callDepth = callerDepth &+ 1
+                state.pointee.strict = calleeStrict
+                state.pointee.frame = frame
+                do {
+                    try interpreter.charge(entrySteps)
+                    try interpreter.execute(frame)
+                } catch {
+                    interpreter.snapshotUnwinding()
+                    interpreter.unwind(to: caller)
+                    throw error
+                }
+                return resultSlot
+            }
+            return try invokeGeneralBytecode(used, fill)
+        }
+
+        @inline(never)
+        private func invokeGeneralBytecode(
+            _ used: Int,
+            _ fill: (UnsafeMutablePointer<JSValue>, Int) -> Void
+        ) throws -> UnsafeMutablePointer<JSValue> {
+            let interpreter = interpreterRef.takeUnretainedValue()
+            if window.isPlain {
+                window.initialize(to: .object(objectRef.unsafelyUnwrapped.takeUnretainedValue()))
+            }
+            thisSlot.store(thisPtr.pointee)
+            fill(arguments, used)
+            do {
+                let frame = try interpreter.push(
+                    codeRef.unsafelyUnwrapped,
+                    window,
+                    used,
+                    result: resultSlot,
+                    flags: .isEntry,
+                    steps: 0,
+                    newTarget: nil
+                )
+                try interpreter.execute(frame)
+            } catch {
+                interpreter.snapshotUnwinding()
+                interpreter.unwind(to: caller)
+                throw error
+            }
+            interpreter.executionState.pointee.frameStack.top = callerTop
+            return resultSlot
+        }
+
+        @inline(never)
+        private func invokeFallback(
+            _ count: Int,
+            _ fill: (UnsafeMutablePointer<JSValue>, Int) -> Void
+        ) throws -> UnsafeMutablePointer<JSValue> {
+            let interpreter = interpreterRef.takeUnretainedValue()
+            var values: [JSValue] = []
+            values.reserveCapacity(count)
+            if count > 0 {
+                withUnsafeTemporaryAllocation(of: JSValue.self, capacity: count) { buffer in
+                    let start = buffer.baseAddress.unsafelyUnwrapped
+                    start.initialize(repeating: .undefined, count: count)
+                    fill(start, count)
+                    for index in 0..<count { values.append((start + index).move()) }
+                }
+            }
+            let returned = try interpreter.call(functionPtr.pointee, this: thisPtr.pointee, values)
+            resultSlot.store(returned)
+            return resultSlot
+        }
+    }
+
     /// Runs `body` with a reusable frame-stack window for repeated calls to the same callback function.
     /// Avoids re-resolving bytecode, re-checking the native stack, and re-reserving registers per element.
     @inline(__always)
@@ -82,60 +218,165 @@ extension JSInterpreter {
         maxArguments: Int,
         _ body: ((Int, (UnsafeMutablePointer<JSValue>, Int) -> Void) throws -> JSValue) throws -> Void
     ) throws {
+        let session = try startCallbackSession(function, this: this, maxArguments: maxArguments)
+        defer { endCallbackSession(session) }
+        try body { count, fill in
+            try session.invoke(count, fill).take()
+        }
+    }
+
+    /// Runs `body` with a reusable `JSCallbackSession`, exposing `session.resultSlot` directly so
+    /// callers can inspect or move plain and object results without copying `JSValue` by value.
+    @inline(__always)
+    func withCallbackSession(
+        _ function: JSValue,
+        this: JSValue,
+        maxArguments: Int,
+        _ body: (JSCallbackSession) throws -> Void
+    ) throws {
+        let session = try startCallbackSession(function, this: this, maxArguments: maxArguments)
+        defer { endCallbackSession(session) }
+        try body(session)
+    }
+
+    @inline(never)
+    func startCallbackSession(
+        _ function: JSValue,
+        this: JSValue,
+        maxArguments: Int
+    ) throws -> JSCallbackSession {
+        let interpreterRef = Unmanaged.passUnretained(self)
+        let state = executionState
         guard case .object(let object) = function,
             let codeRef = try object.enteredCode ?? codeOfCallback(object)
         else {
-            try body { count, fill in
-                var values: [JSValue] = []
-                values.reserveCapacity(count)
-                if count > 0 {
-                    withUnsafeTemporaryAllocation(of: JSValue.self, capacity: count) { buffer in
-                        let start = buffer.baseAddress.unsafelyUnwrapped
-                        start.initialize(repeating: .undefined, count: count)
-                        fill(start, count)
-                        for index in 0..<count { values.append((start + index).move()) }
-                    }
-                }
-                return try self.call(function, this: this, values)
-            }
-            return
+            // Layout from `reserved`: [0] resultSlot, [1] savedThis, [2] savedFunction
+            let reserved = try state.pointee.frameStack.reserve(3)
+            let resultSlot = reserved
+            let savedThis = reserved + 1
+            let savedFunction = reserved + 2
+            savedThis.initialize(to: this)
+            savedFunction.initialize(to: function)
+            return JSCallbackSession(
+                interpreterRef: interpreterRef,
+                reserved: reserved,
+                totalSize: 3,
+                functionPtr: UnsafePointer(savedFunction),
+                thisPtr: UnsafePointer(savedThis),
+                objectRef: nil,
+                codeRef: nil,
+                resultSlot: resultSlot,
+                window: resultSlot,
+                thisSlot: resultSlot,
+                arguments: resultSlot,
+                callerTop: reserved + 3,
+                caller: state.pointee.frame,
+                frame: nil,
+                closureRaw: nil,
+                codeWords: nil,
+                takesAll: true,
+                paramCount: maxArguments,
+                isPlainCall: false,
+                callerDepth: 0,
+                callerStrict: false,
+                calleeStrict: false,
+                sourceDepth: 0,
+                entrySteps: 0,
+                thisWords: JSValueWords(payload: 0, upper: 0, high: 0, tag: JSValueWords.undefinedTag),
+                thisIsUndefined: true,
+                thisIsPlain: true
+            )
         }
-        try codeRef._withUnsafeGuaranteedRef { code in
-            let maxCount =
-                code.entry.takesEveryArgument ? maxArguments : min(maxArguments, code.parameterCount)
-            let size = maxCount &- JSBytecode.functionRegister
+        return try codeRef._withUnsafeGuaranteedRef { code in
+            let takesAll = code.entry.takesEveryArgument
+            let paramCount = code.parameterCount
+            let maxCount = takesAll ? maxArguments : min(maxArguments, paramCount)
+            let registerCount = code.registerCount
+            // Layout from `reserved`:
+            //   [0]    = resultSlot
+            //   [1]    = savedThis (keeps non-plain `this` rooted across calls)
+            //   [2]    = window[0] (callee function, preserved by `runLeaving`)
+            //   [3]    = window[1] (per-call `this`)
+            //   [4...] = registers[0 ..< max(maxCount, registerCount)]
+            let registersOffset = 2 &- JSBytecode.functionRegister
+            let totalSize = registersOffset &+ max(maxCount, registerCount)
             try checkStack()
-            let caller = executionState.pointee.frame
-            let window = try executionState.pointee.frameStack.reserve(size)
-            defer { executionState.pointee.frameStack.release(window, count: size) }
-            try body { count, fill in
-                let used = code.entry.takesEveryArgument ? count : min(count, code.parameterCount)
-                assert(used <= maxCount)
-                window.initialize(to: .object(object))
-                (window + 1).initialize(to: this)
-                let arguments = window - JSBytecode.functionRegister
-                fill(arguments, used)
+            let callerDepth = state.pointee.callDepth
+            let thisWords: JSValueWords
+            let thisIsObject: Bool
+            (thisWords, thisIsObject) = withUnsafePointer(to: this) { ptr in
+                (ptr.words.pointee, ptr.isObject)
+            }
+            let isPlainCall =
+                code.isCalledPlainly || (code.isCalledPlainlyOnObjects && thisIsObject)
+            if isPlainCall, callerDepth >= limits.maximumCallDepth { try failAtMaximumDepth() }
+            let caller = state.pointee.frame
+            let reserved = try state.pointee.frameStack.reserve(totalSize)
+            let resultSlot = reserved
+            let savedThis = reserved + 1
+            let window = reserved + 2
+            let thisSlot = window + 1
+            let arguments = reserved + registersOffset
+            let callerTop = reserved + totalSize
+            let thisIsPlain = thisWords.isReferenceFree
+            let thisIsUndefined = thisWords.isUndefined
+            if !thisIsPlain || !isPlainCall { savedThis.initialize(to: this) }
+
+            let frame: JSFramePointer?
+            let closureRaw: UnsafeMutableRawPointer?
+            let codeWords: UnsafePointer<Int32>?
+            if isPlainCall {
                 do {
-                    let frame = try push(
-                        codeRef,
-                        window,
-                        used,
-                        result: window,
-                        flags: .isEntry,
-                        steps: 0,
-                        newTarget: nil
-                    )
-                    try execute(frame)
+                    let allocatedFrame = try state.pointee.frameStack.push()
+                    state.pointee.frameStack.leave(allocatedFrame)
+                    frame = allocatedFrame
                 } catch {
-                    snapshotUnwinding()
-                    unwind(to: caller)
+                    state.pointee.frameStack.release(reserved, count: totalSize)
                     throw error
                 }
-                let result = window.take()
-                executionState.pointee.frameStack.top = window + size
-                return result
+                window.initialize(to: .object(object))
+                closureRaw = object.closureToEnter
+                codeWords = UnsafePointer(code.words)
+            } else {
+                frame = nil
+                closureRaw = nil
+                codeWords = nil
             }
+            return JSCallbackSession(
+                interpreterRef: interpreterRef,
+                reserved: reserved,
+                totalSize: totalSize,
+                functionPtr: UnsafePointer(window),
+                thisPtr: UnsafePointer(savedThis),
+                objectRef: .passUnretained(object),
+                codeRef: codeRef,
+                resultSlot: resultSlot,
+                window: window,
+                thisSlot: thisSlot,
+                arguments: arguments,
+                callerTop: callerTop,
+                caller: caller,
+                frame: frame,
+                closureRaw: closureRaw,
+                codeWords: codeWords,
+                takesAll: takesAll,
+                paramCount: paramCount,
+                isPlainCall: isPlainCall,
+                callerDepth: callerDepth,
+                callerStrict: state.pointee.strict,
+                calleeStrict: code.strict,
+                sourceDepth: state.pointee.sourceDepth,
+                entrySteps: code.entrySteps,
+                thisWords: thisWords,
+                thisIsUndefined: thisIsUndefined,
+                thisIsPlain: thisIsPlain
+            )
         }
+    }
+
+    @inline(__always)
+    func endCallbackSession(_ session: JSCallbackSession) {
+        executionState.pointee.frameStack.release(session.reserved, count: session.totalSize)
     }
 
     /// Calls a function after `fill` has put `count` arguments in registers. It returns the receiver.
@@ -351,14 +592,14 @@ extension JSInterpreter {
             }
             if code.environment != nil { enterEnvironment(frame, newTarget: newTarget) }
             if let register = entry.newTargetRegister, let newTarget {
-                registers[register] = .object(newTarget)
+                (registers + register).initialize(to: .object(newTarget))
             }
-            if let rest { registers[code.parameterCount] = .object(rest) }
+            if let rest { (registers + code.parameterCount).initialize(to: .object(rest)) }
             guard let arguments else { return }
             if entry.mirrorsParameters, let node = window.pointee.scriptNode {
                 mirror(node, in: frame.pointee.environment, arguments, count: count)
             }
-            registers[code.parameterCount + (entry.takesRest ? 1 : 0)] = .object(arguments)
+            (registers + code.parameterCount + (entry.takesRest ? 1 : 0)).initialize(to: .object(arguments))
         }
         return frame
     }
@@ -1018,11 +1259,40 @@ extension JSInterpreter {
         _ frame: JSFramePointer,
         _ pc: UnsafePointer<Int32>
     ) throws -> JSFramePointer {
-        if window.isObject, let code = window.knownObject._withUnsafeGuaranteedRef({ $0.enteredCode }),
-            code._withUnsafeGuaranteedRef({ $0.entry.isConstructor })
-        {
-            try charge(2)
-            return try enter(code, window, count, of: newTarget, frame, pc)
+        if window.isObject {
+            if let code = window.knownObject._withUnsafeGuaranteedRef({ $0.enteredCode }),
+                code._withUnsafeGuaranteedRef({ $0.entry.isConstructor })
+            {
+                try charge(2)
+                return try enter(code, window, count, of: newTarget, frame, pc)
+            }
+            if newTarget == nil,
+                let direct = window.knownObject._withUnsafeGuaranteedRef({
+                    $0.asFunction?.native?.directConstruct
+                })
+            {
+                try charge(2)
+                let target = register(1, frame, pc)
+                let arguments = UnsafeRawPointer(window - JSBytecode.functionRegister)
+                let selfRaw = Unmanaged.passUnretained(self).toOpaque()
+                if target.words.pointee.isReferenceFree {
+                    if direct(arguments, count, target, selfRaw) {
+                        frame.pointee.instruction = pc + callStep(of: pc)
+                        return frame
+                    }
+                } else {
+                    var value = JSValueWords(payload: 0, upper: 0, high: 0, tag: JSValueWords.undefinedTag)
+                    let ok = withUnsafeMutablePointer(to: &value) { pointer in
+                        direct(arguments, count, pointer, selfRaw)
+                    }
+                    if ok {
+                        target.end()
+                        target.words.pointee = value
+                        frame.pointee.instruction = pc + callStep(of: pc)
+                        return frame
+                    }
+                }
+            }
         }
         guard case .object(let object) = window.pointee, JSInterpreter.isConstructor(object) else {
             if newTarget != nil { throw JSError.type("the superclass is not a constructor") }
@@ -1030,17 +1300,6 @@ extension JSInterpreter {
             throw JSError.type("\(callee.map(JSInterpreter.describe) ?? "value") is not a constructor")
         }
         try charge(2)
-        if newTarget == nil, let direct = object.asFunction?.native?.directConstruct {
-            var instance = JSValue.undefined
-            if direct(
-                window - JSBytecode.functionRegister,
-                count,
-                &instance,
-                Unmanaged.passUnretained(self).toOpaque()
-            ) {
-                return complete(instance, window, frame, pc)
-            }
-        }
         guard let code = try enterableCode(of: object),
             code._withUnsafeGuaranteedRef({ $0.entry.isConstructor })
         else {

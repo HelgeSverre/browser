@@ -1759,18 +1759,17 @@ extension JSObject {
                 if slot.holdsPlainData { continue }
                 if slot.isObject {
                     let taken = slot.knownObject
-                    if let realm, taken.isOnlyReference,
-                        taken._withUnsafeGuaranteedRef({
-                            $0.isShallow && $0.hasNoStoredValues && $0.isPoolable && $0.realm === realm
-                        })
-                    {
-                        slot.setUndefined()
-                        realm.recycleShallow(taken, in: heap)
-                        continue
-                    }
                     if taken._withUnsafeGuaranteedRef({ !$0.isShallow }) {
                         slot.setUndefined()
                         heap.discard(taken)
+                        continue
+                    }
+                    if let realm,
+                        taken._withUnsafeGuaranteedRef({ $0.isPoolable && $0.realm === realm }),
+                        taken.isOnlyReference
+                    {
+                        slot.setUndefined()
+                        realm.recycleShallow(taken, in: heap)
                         continue
                     }
                 }
@@ -1779,8 +1778,29 @@ extension JSObject {
             JSSlotBuffer.free(slots, slotClass, in: heap)
         }
         if !elements.isEmpty {
-            for element in elements.mutableBuffer.indices {
-                heap.takeObject(from: &elements.mutableBuffer[element])
+            let buffer = elements.mutableBuffer
+            if let base = buffer.baseAddress {
+                let count = buffer.count
+                for index in 0..<count {
+                    let slot = base + index
+                    if slot.holdsPlainData { continue }
+                    if slot.isObject {
+                        let taken = slot.knownObject
+                        if taken._withUnsafeGuaranteedRef({ !$0.isShallow }) {
+                            slot.setUndefined()
+                            heap.discard(taken)
+                            continue
+                        }
+                        if let realm,
+                            taken._withUnsafeGuaranteedRef({ $0.isPoolable && $0.realm === realm }),
+                            taken.isOnlyReference
+                        {
+                            slot.setUndefined()
+                            realm.recycleShallow(taken, in: heap)
+                            continue
+                        }
+                    }
+                }
             }
         }
         elements.destroy()

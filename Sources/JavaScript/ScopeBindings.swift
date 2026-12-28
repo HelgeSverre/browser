@@ -334,15 +334,22 @@ struct JSBindings: ~Copyable {
             let target = values.unsafelyUnwrapped
             let source = other.values.unsafelyUnwrapped
             // Copy all 16 bytes (JSValue + Binding.Flags) directly when the slot holds no reference.
-            for slot in 0..<count {
-                let src = source + slot
-                if src.valueStorage.holdsPlainData {
-                    UnsafeMutableRawPointer(target + slot).copyMemory(
-                        from: UnsafeRawPointer(src),
-                        byteCount: MemoryLayout<Binding>.stride
-                    )
-                } else {
-                    (target + slot).initialize(to: src.pointee)
+            if count == 1, source.valueStorage.holdsPlainData {
+                UnsafeMutableRawPointer(target).copyMemory(
+                    from: UnsafeRawPointer(source),
+                    byteCount: MemoryLayout<Binding>.stride
+                )
+            } else {
+                for slot in 0..<count {
+                    let src = source + slot
+                    if src.valueStorage.holdsPlainData {
+                        UnsafeMutableRawPointer(target + slot).copyMemory(
+                            from: UnsafeRawPointer(src),
+                            byteCount: MemoryLayout<Binding>.stride
+                        )
+                    } else {
+                        (target + slot).initialize(to: src.pointee)
+                    }
                 }
             }
         }
@@ -365,6 +372,36 @@ struct JSBindings: ~Copyable {
     /// Declares that the names are those of the layout of the record. A record that copies these bindings
     /// has them in the same slots.
     mutating func fix() { isFixed = true }
+
+    /// Single-pass reset for a uniquely owned scope being returned to `JSThreadHeap.scopePool`.
+    /// Moves deep object references into `heap`, clears non-plain slots, and keeps the slot buffer.
+    @inline(__always)
+    mutating func resetForPool(_ heap: JSThreadHeap) {
+        let wasFixed = isFixed
+        isFixed = false
+        let count = Int(slotCount)
+        if count > 0 {
+            slotCount = 0
+            let values = values.unsafelyUnwrapped
+            for slot in 0..<count {
+                let entry = values + slot
+                if !entry.valueStorage.holdsPlainData {
+                    heap.takeObject(from: &entry.pointee.value)
+                    if !entry.valueStorage.holdsPlainData {
+                        entry.deinitialize(count: 1)
+                    }
+                }
+            }
+        }
+        if names != nil {
+            if !wasFixed, isKnownUniquelyReferenced(&names) {
+                names.unsafelyUnwrapped.removeAll()
+            } else {
+                names = nil
+            }
+        }
+        if !longSlots.isEmpty { longSlots.removeAll(keepingCapacity: true) }
+    }
 
     /// Gives up every binding. The room for them stays.
     mutating func removeAll() {

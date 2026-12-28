@@ -51,7 +51,7 @@ extension JSInterpreter {
         }
         installArrayAdditions(array)
 
-        method(arrayPrototype, "push", 1) { interpreter, this, arguments, _ in
+        method(arrayPrototype, "push", 1, direct: JSArrayDirect.push) { interpreter, this, arguments, _ in
             let object = try interpreter.toObject(this)
             if interpreter.appendElements(arguments, to: object) {
                 return .number(Double(object.arrayLength))
@@ -68,7 +68,7 @@ extension JSInterpreter {
             return .number(length)
         }
         if case .data(.object(let push))? = arrayPrototype.ownProperty("push")?.slot { arrayPush = push }
-        method(arrayPrototype, "pop", 0) { interpreter, this, _, _ in
+        method(arrayPrototype, "pop", 0, direct: JSArrayDirect.pop) { interpreter, this, _, _ in
             let object = try interpreter.toObject(this)
             if object.isPlainArray, let last = object.popElement() { return last }
             let length = try interpreter.lengthOfArrayLike(object)
@@ -481,126 +481,385 @@ extension JSInterpreter {
         case forEach, map, filter, some, every, find, findIndex
     }
 
-    private func installArrayIteration(_ arrayPrototype: JSObject) {
-        let kinds: [(String, IterationKind)] = [
-            ("forEach", .forEach), ("map", .map), ("filter", .filter), ("some", .some), ("every", .every),
-            ("find", .find), ("findIndex", .findIndex),
-        ]
-        for (name, kind) in kinds {
-            method(arrayPrototype, name, 1) { interpreter, this, arguments, _ in
-                let object = try interpreter.toObject(this)
-                let length = try interpreter.lengthOfArrayLike(object)
-                let callback = try interpreter.requireCallable(arguments.at(0), "Array.prototype.\(name)")
-                let visitsHoles = kind == .find || kind == .findIndex
-                var output = object
-                if kind == .map || kind == .filter {
-                    output = try interpreter.arraySpeciesCreate(object, kind == .map ? length : 0)
-                    if kind == .map, object.hasDenseElements(upTo: length),
-                        output.acceptsDenseElements(length, at: 0)
-                    {
-                        output.reserveElements(Int(length))
+    @inline(__always)
+    private func runArrayIteration(
+        _ kind: IterationKind,
+        name: String,
+        this: JSValue,
+        arguments: UnsafeBufferPointer<JSValue>
+    ) throws -> JSValue {
+        let object: JSObject
+        let length: Double
+        let isFastDenseSource: Bool
+        if case .object(let array) = this, array.kind == .array, !array.isProxy, array.elements.isComplete {
+            object = array
+            length = Double(array.elements.count)
+            isFastDenseSource = true
+        } else {
+            object = try toObject(this)
+            length = try lengthOfArrayLike(object)
+            isFastDenseSource = false
+        }
+        let callback = try requireCallable(arguments.at(0), "Array.prototype.\(name)")
+        let visitsHoles = kind == .find || kind == .findIndex
+        var output = object
+        var outputIsFreshOrdinary = false
+        if kind == .map || kind == .filter {
+            if object.isUnmodifiedArray(arrayPrototype), arrayIntrinsics.speciesIsIntact {
+                output = try arrayCreate(kind == .map ? length : 0)
+                outputIsFreshOrdinary = true
+            } else {
+                output = try arraySpeciesCreate(object, kind == .map ? length : 0)
+            }
+            if kind == .map, isFastDenseSource || object.hasDenseElements(upTo: length),
+                outputIsFreshOrdinary || output.acceptsDenseElements(length, at: 0)
+            {
+                output.reserveElements(Int(length))
+            }
+        }
+        let thisArg = arguments.at(1)
+        var kept = 0.0
+        var earlyResult: JSValue?
+        try withCallbackSession(callback, this: thisArg, maxArguments: 3) { session in
+            if isFastDenseSource {
+                let count = Int(length)
+                var index = 0
+                while index < count {
+                    try step()
+                    let currentIndex = index
+                    index &+= 1
+                    let resultSlot: UnsafeMutablePointer<JSValue>
+                    var savedPlain = true
+                    var savedWords = JSValueWords(
+                        payload: 0,
+                        upper: 0,
+                        high: 0,
+                        tag: JSValueWords.undefinedTag
+                    )
+                    var savedValue = JSValue.undefined
+                    if currentIndex < object.elements.count, object.elements.isComplete {
+                        let elemPtr = object.elements.storage(at: currentIndex)
+                        if kind == .filter || kind == .find {
+                            if elemPtr.holdsPlainData {
+                                savedWords = elemPtr.words.pointee
+                            } else {
+                                savedPlain = false
+                                savedValue = elemPtr.pointee
+                            }
+                        }
+                        resultSlot = try session.invoke(3) { args, used in
+                            if used > 0 { args.initializeCopy(of: elemPtr) }
+                            if used > 1 { (args + 1).setNumber(Double(currentIndex)) }
+                            if used > 2 { (args + 2).initialize(to: .object(object)) }
+                        }
+                    } else {
+                        let dIndex = Double(currentIndex)
+                        let key = arrayKey(dIndex)
+                        guard try visitsHoles || hasProperty(object, key) else { continue }
+                        let value = try get(object, key)
+                        if kind == .filter || kind == .find {
+                            savedPlain = false
+                            savedValue = value
+                        }
+                        resultSlot = try session.invoke(3) { args, used in
+                            if used > 0 { args.initialize(to: value) }
+                            if used > 1 { (args + 1).setNumber(dIndex) }
+                            if used > 2 { (args + 2).initialize(to: .object(object)) }
+                        }
                     }
-                }
-                let thisArg = arguments.at(1)
-                var kept = 0.0
-                var index = 0.0
-                var earlyResult: JSValue?
-                try interpreter.withCallback(callback, this: thisArg, maxArguments: 3) { invoke in
-                    while index < length {
-                        try interpreter.step()
-                        defer { index += 1 }
-                        let value: JSValue
-                        if object.hasDenseElements(upTo: index + 1) {
-                            value = object.elements[Int(index)]
+                    switch kind {
+                    case .forEach:
+                        if !resultSlot.isPlain { resultSlot.end() }
+                    case .map:
+                        if outputIsFreshOrdinary, output.elements.count == currentIndex {
+                            output.moveElements(from: resultSlot, count: 1)
+                            resultSlot.setUndefined()
+                        } else if output.acceptsDenseElements(1, at: Double(currentIndex)) {
+                            output.moveElements(from: resultSlot, count: 1)
+                            resultSlot.setUndefined()
                         } else {
-                            let key = interpreter.arrayKey(index)
-                            guard try visitsHoles || interpreter.hasProperty(object, key) else { continue }
-                            value = try interpreter.get(object, key)
+                            try createElement(Double(currentIndex), of: output, resultSlot.take())
                         }
-                        let result = try invoke(3) { args, used in
-                            if used > 0 { args.store(value) }
-                            if used > 1 { (args + 1).store(.number(index)) }
-                            if used > 2 { (args + 2).store(.object(object)) }
+                    case .filter:
+                        let accepted = resultSlot.plainTruth ?? JSInterpreter.toBoolean(resultSlot.pointee)
+                        if !resultSlot.isPlain { resultSlot.end() }
+                        if accepted {
+                            if outputIsFreshOrdinary {
+                                if savedPlain {
+                                    withUnsafeMutablePointer(to: &savedWords) { pointer in
+                                        pointer.withMemoryRebound(to: JSValue.self, capacity: 1) {
+                                            output.moveElements(from: $0, count: 1)
+                                        }
+                                    }
+                                } else {
+                                    output.appendElement(savedValue)
+                                }
+                            } else {
+                                let item =
+                                    savedPlain
+                                    ? withUnsafePointer(to: savedWords) {
+                                        $0.withMemoryRebound(to: JSValue.self, capacity: 1) { $0.pointee }
+                                    }
+                                    : savedValue
+                                try createElement(kept, of: output, item)
+                            }
+                            kept += 1
                         }
-                        let accepted = JSInterpreter.toBoolean(result)
-                        switch kind {
-                        case .forEach: break
-                        case .map: try interpreter.createElement(index, of: output, result)
-                        case .filter:
-                            if accepted {
-                                try interpreter.createElement(kept, of: output, value)
-                                kept += 1
-                            }
-                        case .some:
-                            if accepted {
-                                earlyResult = .boolean(true)
-                                return
-                            }
-                        case .every:
-                            if !accepted {
-                                earlyResult = .boolean(false)
-                                return
-                            }
-                        case .find:
-                            if accepted {
-                                earlyResult = value
-                                return
-                            }
-                        case .findIndex:
-                            if accepted {
-                                earlyResult = .number(index)
-                                return
-                            }
+                    case .some:
+                        let accepted = resultSlot.plainTruth ?? JSInterpreter.toBoolean(resultSlot.pointee)
+                        if !resultSlot.isPlain { resultSlot.end() }
+                        if accepted {
+                            earlyResult = .boolean(true)
+                            return
+                        }
+                    case .every:
+                        let accepted = resultSlot.plainTruth ?? JSInterpreter.toBoolean(resultSlot.pointee)
+                        if !resultSlot.isPlain { resultSlot.end() }
+                        if !accepted {
+                            earlyResult = .boolean(false)
+                            return
+                        }
+                    case .find:
+                        let accepted = resultSlot.plainTruth ?? JSInterpreter.toBoolean(resultSlot.pointee)
+                        if !resultSlot.isPlain { resultSlot.end() }
+                        if accepted {
+                            earlyResult =
+                                savedPlain
+                                ? withUnsafePointer(to: savedWords) {
+                                    $0.withMemoryRebound(to: JSValue.self, capacity: 1) { $0.pointee }
+                                }
+                                : savedValue
+                            return
+                        }
+                    case .findIndex:
+                        let accepted = resultSlot.plainTruth ?? JSInterpreter.toBoolean(resultSlot.pointee)
+                        if !resultSlot.isPlain { resultSlot.end() }
+                        if accepted {
+                            earlyResult = .number(Double(currentIndex))
+                            return
                         }
                     }
                 }
-                if let earlyResult { return earlyResult }
+                return
+            }
+
+            var index = 0.0
+            while index < length {
+                try step()
+                let currentIndex = index
+                index += 1
+                let value: JSValue
+                if object.hasDenseElements(upTo: currentIndex + 1) {
+                    value = object.elements[Int(currentIndex)]
+                } else {
+                    let key = arrayKey(currentIndex)
+                    guard try visitsHoles || hasProperty(object, key) else { continue }
+                    value = try get(object, key)
+                }
+                let resultSlot = try session.invoke(3) { args, used in
+                    if used > 0 { args.initialize(to: value) }
+                    if used > 1 { (args + 1).setNumber(currentIndex) }
+                    if used > 2 { (args + 2).initialize(to: .object(object)) }
+                }
                 switch kind {
-                case .forEach, .find: return .undefined
-                case .map, .filter: return .object(output)
-                case .some: return .boolean(false)
-                case .every: return .boolean(true)
-                case .findIndex: return .number(-1)
+                case .forEach:
+                    if !resultSlot.isPlain { resultSlot.end() }
+                case .map:
+                    if output.acceptsDenseElements(1, at: currentIndex) {
+                        output.moveElements(from: resultSlot, count: 1)
+                        resultSlot.setUndefined()
+                    } else {
+                        try createElement(currentIndex, of: output, resultSlot.take())
+                    }
+                case .filter:
+                    let accepted = resultSlot.plainTruth ?? JSInterpreter.toBoolean(resultSlot.pointee)
+                    if !resultSlot.isPlain { resultSlot.end() }
+                    if accepted {
+                        try createElement(kept, of: output, value)
+                        kept += 1
+                    }
+                case .some:
+                    let accepted = resultSlot.plainTruth ?? JSInterpreter.toBoolean(resultSlot.pointee)
+                    if !resultSlot.isPlain { resultSlot.end() }
+                    if accepted {
+                        earlyResult = .boolean(true)
+                        return
+                    }
+                case .every:
+                    let accepted = resultSlot.plainTruth ?? JSInterpreter.toBoolean(resultSlot.pointee)
+                    if !resultSlot.isPlain { resultSlot.end() }
+                    if !accepted {
+                        earlyResult = .boolean(false)
+                        return
+                    }
+                case .find:
+                    let accepted = resultSlot.plainTruth ?? JSInterpreter.toBoolean(resultSlot.pointee)
+                    if !resultSlot.isPlain { resultSlot.end() }
+                    if accepted {
+                        earlyResult = value
+                        return
+                    }
+                case .findIndex:
+                    let accepted = resultSlot.plainTruth ?? JSInterpreter.toBoolean(resultSlot.pointee)
+                    if !resultSlot.isPlain { resultSlot.end() }
+                    if accepted {
+                        earlyResult = .number(currentIndex)
+                        return
+                    }
                 }
             }
         }
-        for (name, fromRight) in [("reduce", false), ("reduceRight", true)] {
-            method(arrayPrototype, name, 1) { interpreter, this, arguments, _ in
-                let object = try interpreter.toObject(this)
-                let length = try interpreter.lengthOfArrayLike(object)
-                let callback = try interpreter.requireCallable(arguments.at(0), "Array.prototype.\(name)")
-                var accumulator: JSValue? = arguments.count > 1 ? arguments[1] : nil
-                var offset = 0.0
-                try interpreter.withCallback(callback, this: .undefined, maxArguments: 4) { invoke in
-                    while offset < length {
-                        try interpreter.step()
-                        let index = fromRight ? length - 1 - offset : offset
-                        offset += 1
-                        let value: JSValue
-                        if object.hasDenseElements(upTo: index + 1) {
-                            value = object.elements[Int(index)]
-                        } else {
-                            let key = interpreter.arrayKey(index)
-                            guard try interpreter.hasProperty(object, key) else { continue }
-                            value = try interpreter.get(object, key)
-                        }
-                        if let current = accumulator {
-                            accumulator = try invoke(4) { args, used in
-                                if used > 0 { args.store(current) }
-                                if used > 1 { (args + 1).store(value) }
-                                if used > 2 { (args + 2).store(.number(index)) }
-                                if used > 3 { (args + 3).store(.object(object)) }
+        if let earlyResult { return earlyResult }
+        switch kind {
+        case .forEach, .find: return .undefined
+        case .map, .filter: return .object(output)
+        case .some: return .boolean(false)
+        case .every: return .boolean(true)
+        case .findIndex: return .number(-1)
+        }
+    }
+
+    @inline(__always)
+    private func runArrayReduce(
+        fromRight: Bool,
+        name: String,
+        this: JSValue,
+        arguments: UnsafeBufferPointer<JSValue>
+    ) throws -> JSValue {
+        let object: JSObject
+        let length: Double
+        let isFastDenseSource: Bool
+        if case .object(let array) = this, array.kind == .array, !array.isProxy, array.elements.isComplete {
+            object = array
+            length = Double(array.elements.count)
+            isFastDenseSource = true
+        } else {
+            object = try toObject(this)
+            length = try lengthOfArrayLike(object)
+            isFastDenseSource = false
+        }
+        let callback = try requireCallable(arguments.at(0), "Array.prototype.\(name)")
+        var hasAccumulator = arguments.count > 1
+        var finalResult = JSValue.undefined
+        try withCallbackSession(callback, this: .undefined, maxArguments: 4) { session in
+            let resultSlot = session.resultSlot
+            if hasAccumulator {
+                resultSlot.initializeCopy(of: arguments.baseAddress.unsafelyUnwrapped + 1)
+            }
+            if isFastDenseSource {
+                let count = Int(length)
+                var offset = 0
+                while offset < count {
+                    try step()
+                    let index = fromRight ? (count &- 1 &- offset) : offset
+                    offset &+= 1
+                    if index < object.elements.count, object.elements.isComplete {
+                        let elemPtr = object.elements.storage(at: index)
+                        if hasAccumulator {
+                            _ = try session.invoke(4) { args, used in
+                                if used > 0 {
+                                    args.words.pointee = resultSlot.words.pointee
+                                    resultSlot.setUndefined()
+                                }
+                                if used > 1 { (args + 1).initializeCopy(of: elemPtr) }
+                                if used > 2 { (args + 2).setNumber(Double(index)) }
+                                if used > 3 { (args + 3).initialize(to: .object(object)) }
                             }
                         } else {
-                            accumulator = value
+                            resultSlot.initializeCopy(of: elemPtr)
+                            hasAccumulator = true
+                        }
+                    } else {
+                        let dIndex = Double(index)
+                        let key = arrayKey(dIndex)
+                        guard try hasProperty(object, key) else { continue }
+                        let value = try get(object, key)
+                        if hasAccumulator {
+                            _ = try session.invoke(4) { args, used in
+                                if used > 0 {
+                                    args.words.pointee = resultSlot.words.pointee
+                                    resultSlot.setUndefined()
+                                }
+                                if used > 1 { (args + 1).initialize(to: value) }
+                                if used > 2 { (args + 2).setNumber(dIndex) }
+                                if used > 3 { (args + 3).initialize(to: .object(object)) }
+                            }
+                        } else {
+                            resultSlot.initialize(to: value)
+                            hasAccumulator = true
                         }
                     }
                 }
-                guard let accumulator else {
-                    throw JSError.type("reduce of an empty array with no initial value")
+            } else {
+                var offset = 0.0
+                while offset < length {
+                    try step()
+                    let index = fromRight ? length - 1 - offset : offset
+                    offset += 1
+                    let value: JSValue
+                    if object.hasDenseElements(upTo: index + 1) {
+                        value = object.elements[Int(index)]
+                    } else {
+                        let key = arrayKey(index)
+                        guard try hasProperty(object, key) else { continue }
+                        value = try get(object, key)
+                    }
+                    if hasAccumulator {
+                        _ = try session.invoke(4) { args, used in
+                            if used > 0 {
+                                args.words.pointee = resultSlot.words.pointee
+                                resultSlot.setUndefined()
+                            }
+                            if used > 1 { (args + 1).initialize(to: value) }
+                            if used > 2 { (args + 2).setNumber(index) }
+                            if used > 3 { (args + 3).initialize(to: .object(object)) }
+                        }
+                    } else {
+                        resultSlot.initialize(to: value)
+                        hasAccumulator = true
+                    }
                 }
-                return accumulator
             }
+            if hasAccumulator { finalResult = resultSlot.take() }
+        }
+        guard hasAccumulator else {
+            throw JSError.type("reduce of an empty array with no initial value")
+        }
+        return finalResult
+    }
+
+    private func installArrayIteration(_ arrayPrototype: JSObject) {
+        method(arrayPrototype, "forEach", 1) { interpreter, this, arguments, _ in
+            try interpreter.runArrayIteration(.forEach, name: "forEach", this: this, arguments: arguments)
+        }
+        method(arrayPrototype, "map", 1) { interpreter, this, arguments, _ in
+            try interpreter.runArrayIteration(.map, name: "map", this: this, arguments: arguments)
+        }
+        method(arrayPrototype, "filter", 1) { interpreter, this, arguments, _ in
+            try interpreter.runArrayIteration(.filter, name: "filter", this: this, arguments: arguments)
+        }
+        method(arrayPrototype, "some", 1) { interpreter, this, arguments, _ in
+            try interpreter.runArrayIteration(.some, name: "some", this: this, arguments: arguments)
+        }
+        method(arrayPrototype, "every", 1) { interpreter, this, arguments, _ in
+            try interpreter.runArrayIteration(.every, name: "every", this: this, arguments: arguments)
+        }
+        method(arrayPrototype, "find", 1) { interpreter, this, arguments, _ in
+            try interpreter.runArrayIteration(.find, name: "find", this: this, arguments: arguments)
+        }
+        method(arrayPrototype, "findIndex", 1) { interpreter, this, arguments, _ in
+            try interpreter.runArrayIteration(.findIndex, name: "findIndex", this: this, arguments: arguments)
+        }
+        method(arrayPrototype, "reduce", 1) { interpreter, this, arguments, _ in
+            try interpreter.runArrayReduce(fromRight: false, name: "reduce", this: this, arguments: arguments)
+        }
+        method(arrayPrototype, "reduceRight", 1) { interpreter, this, arguments, _ in
+            try interpreter.runArrayReduce(
+                fromRight: true,
+                name: "reduceRight",
+                this: this,
+                arguments: arguments
+            )
         }
     }
 
