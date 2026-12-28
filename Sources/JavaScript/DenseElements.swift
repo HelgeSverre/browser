@@ -97,17 +97,33 @@ struct JSDenseElements: ~Copyable {
     }
 
     /// Returns storage without elements.
+    @inline(__always)
+    private static func roundedElementCapacity(_ capacity: Int) -> Int {
+        guard capacity <= JSThreadHeap.maxCachedElementCapacity else { return capacity }
+        var rounded = 16
+        while rounded < capacity { rounded &<<= 1 }
+        return rounded
+    }
+
     private static func allocate(_ capacity: Int) -> UnsafeMutablePointer<JSValue> {
         let slots = capacity + 1
         guard slots <= JSSlotBuffer.capacity(of: JSSlotBuffer.largestKeptClass) else {
-            guard let memory = malloc(slots * MemoryLayout<JSValue>.stride) else {
-                fatalError("no memory for the elements of an array")
+            let allocCapacity = roundedElementCapacity(capacity)
+            let storage: UnsafeMutablePointer<JSValue>
+            if let cached = JSThreadHeap.unretained._withUnsafeGuaranteedRef({
+                $0.takeElementBuffer(capacity: allocCapacity)
+            }) {
+                storage = cached
+            } else {
+                guard let memory = malloc((allocCapacity + 1) * MemoryLayout<JSValue>.stride) else {
+                    fatalError("no memory for the elements of an array")
+                }
+                storage = memory.assumingMemoryBound(to: JSValue.self)
             }
-            let storage = memory.assumingMemoryBound(to: JSValue.self)
             header(storage).pointee = Header(
                 count: 0,
                 vacant: 0,
-                capacity: UInt32(clamping: capacity),
+                capacity: UInt32(clamping: allocCapacity),
                 sizeClass: 0
             )
             return storage
@@ -135,7 +151,9 @@ struct JSDenseElements: ~Copyable {
         }
         if header.sizeClass != 0 {
             JSSlotBuffer.free(storage, header.sizeClass)
-        } else {
+        } else if !JSThreadHeap.unretained._withUnsafeGuaranteedRef({
+            $0.keepElementBuffer(storage, capacity: Int(header.capacity))
+        }) {
             Darwin.free(storage)
         }
     }
@@ -145,6 +163,8 @@ struct JSDenseElements: ~Copyable {
     private static func freeValuesBatched(_ values: UnsafeMutablePointer<JSValue>, count: Int) {
         let chunkLimit = 512
         var weakKeys: ContiguousArray<Unmanaged<JSObject>> = []
+        var borrowedBatch = false
+        var heap: JSThreadHeap?
         @inline(__always)
         func flushWeakKeys() {
             weakKeys.withUnsafeBufferPointer { JSWeakKeys.end($0) }
@@ -155,13 +175,22 @@ struct JSDenseElements: ~Copyable {
             let slot = values + index
             if slot.holdsPlainData { continue }
             if slot.isObject, slot.knownObject._withUnsafeGuaranteedRef({ $0.isWeakKey }) {
+                if !borrowedBatch {
+                    let resolved = JSThreadHeap.unretained.takeUnretainedValue()
+                    heap = resolved
+                    weakKeys = resolved.takeWeakKeyBatch()
+                    borrowedBatch = true
+                }
                 weakKeys.append(slot.knownObject)
                 if weakKeys.count == chunkLimit { flushWeakKeys() }
             } else {
                 slot.deinitialize(count: 1)
             }
         }
-        if !weakKeys.isEmpty { flushWeakKeys() }
+        if borrowedBatch {
+            if !weakKeys.isEmpty { flushWeakKeys() }
+            heap?.returnWeakKeyBatch(weakKeys)
+        }
     }
 
     /// Makes room for `added` elements behind the last one.
@@ -182,7 +211,7 @@ struct JSDenseElements: ~Copyable {
             return
         }
         let capacity = max(count + added, count + max(count / 2, 4))
-        if old.sizeClass == 0, vacant == 0 {
+        if old.sizeClass == 0, vacant == 0, capacity > JSThreadHeap.maxCachedElementCapacity {
             guard let memory = realloc(storage, (capacity + 1) * MemoryLayout<JSValue>.stride) else {
                 fatalError("no memory for the elements of an array")
             }

@@ -369,6 +369,13 @@ extension JSObject {
     func value(at place: JSRememberedSlot) -> JSValue? {
         shapeID == place.shape ? cachedValue(at: place.slot) : nil
     }
+
+    /// The storage pointer at a remembered place, or nil if the place belongs to another shape.
+    /// Valid only until any code that can mutate this object runs.
+    @inline(__always)
+    func valuePointer(at place: JSRememberedSlot) -> UnsafePointer<JSValue>? {
+        shapeID == place.shape ? UnsafePointer(cachedStorage(at: place.slot)) : nil
+    }
 }
 
 extension JSInterpreter {

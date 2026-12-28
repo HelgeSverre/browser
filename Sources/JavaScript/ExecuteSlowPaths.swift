@@ -205,8 +205,21 @@ extension JSInterpreter {
         let count = plan.pointee.count
         let slotClass = plan.pointee.slotClass
         let slots = JSSlotBuffer.allocate(slotClass)
-        slots.moveInitialize(from: window, count: count)
-        for index in 0..<count { (window + index).setUndefined() }
+        if count <= 4 {
+            for index in 0..<count {
+                let source = window + index
+                let destination = slots + index
+                if source.isPlain {
+                    destination.words.pointee = source.words.pointee
+                } else {
+                    destination.moveInitialize(from: source, count: 1)
+                    source.setUndefined()
+                }
+            }
+        } else {
+            slots.moveInitialize(from: window, count: count)
+            for index in 0..<count { (window + index).setUndefined() }
+        }
         let object: JSObject
         if let shape = plan.pointee.shape.shape(in: realm.shapes) {
             if let pooled = realm.takeOrdinaryObject(
