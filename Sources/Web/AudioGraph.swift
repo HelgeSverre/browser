@@ -357,13 +357,56 @@ struct AudioGraph: Sendable {
 
     /// One block of a parameter. A constant block stores a single value.
     struct Signal {
-        fileprivate var values: [Float]
+        private enum Storage {
+            case constant(Float)
+            case varying([Float])
+        }
 
-        init(_ value: Float) { values = [value] }
-        fileprivate init(values: [Float]) { self.values = values }
+        private var storage: Storage
 
-        var isConstant: Bool { values.count == 1 }
-        subscript(offset: Int) -> Float { values.count == 1 ? values[0] : values[offset] }
+        init(_ value: Float) { storage = .constant(value) }
+        init(varying values: [Float]) { storage = .varying(values) }
+
+        var isConstant: Bool {
+            if case .constant = storage { return true }
+            return false
+        }
+
+        subscript(offset: Int) -> Float {
+            switch storage {
+            case .constant(let value): value
+            case .varying(let values): values[offset]
+            }
+        }
+
+        mutating func add(_ input: AudioBus, count: Int) {
+            switch storage {
+            case .constant(let value):
+                guard count > 1 else {
+                    storage = .constant(value + input.samples[0])
+                    return
+                }
+                var values = [Float](repeating: value, count: count)
+                for index in values.indices { values[index] += input.samples[index] }
+                storage = .varying(values)
+            case .varying(var values):
+                for index in values.indices { values[index] += input.samples[index] }
+                storage = .varying(values)
+            }
+        }
+
+        mutating func sanitize(defaultValue: Float, range: ClosedRange<Float>, isCompound: Bool) {
+            func value(_ value: Float) -> Float {
+                let value = value.isNaN ? defaultValue : value
+                return isCompound ? value : min(Swift.max(value, range.lowerBound), range.upperBound)
+            }
+            switch storage {
+            case .constant(let current): storage = .constant(value(current))
+            case .varying(var values):
+                for index in values.indices { values[index] = value(values[index]) }
+                storage = .varying(values)
+            }
+        }
     }
 
     private struct Node: Sendable {
@@ -815,28 +858,20 @@ struct AudioGraph: Sendable {
 
     private mutating func signal(for id: ParamID) -> Signal {
         let count = nodes[id.node]!.params[id.index].isAudioRate ? Self.quantum : 1
-        var values = nodes[id.node]!.params[id.index].timeline.render(
+        var signal = nodes[id.node]!.params[id.index].timeline.render(
             from: frame,
             count: count,
             sampleRate: sampleRate
         )
-        nodes[id.node]!.params[id.index].current = values[0]
+        nodes[id.node]!.params[id.index].current = signal[0]
         let input = mix(
             nodes[id.node]!.paramInputs[id.index],
             as: Channels(count: 1, mode: .explicit)
         )
-        if input.isActive {
-            if values.count < count { values = Array(repeating: values[0], count: count) }
-            for index in values.indices { values[index] += input.samples[index] }
-        }
+        if input.isActive { signal.add(input, count: count) }
         let param = nodes[id.node]!.params[id.index]
-        for index in values.indices {
-            if values[index].isNaN { values[index] = param.defaultValue }
-            if !param.isCompound {
-                values[index] = min(Swift.max(values[index], param.range.lowerBound), param.range.upperBound)
-            }
-        }
-        return Signal(values: values)
+        signal.sanitize(defaultValue: param.defaultValue, range: param.range, isCompound: param.isCompound)
+        return signal
     }
 
     /// Every node after the nodes it depends on. A delay on a cycle breaks it: the

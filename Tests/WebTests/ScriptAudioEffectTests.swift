@@ -162,6 +162,32 @@ extension ScriptWebAudioTests {
         #expect(title == "true|true|true|true")
     }
 
+    @Test func kRateAutomationHoldsEachQuantumValue() async throws {
+        let title = try await render(
+            """
+            const renderOscillator = async rateMode => {
+              const [output] = await offline(1, 256, context => {
+                const oscillator = context.createOscillator();
+                oscillator.frequency.setValueAtTime(440, 0);
+                oscillator.frequency.linearRampToValueAtTime(880, 128 / rate);
+                oscillator.frequency.automationRate = rateMode;
+                oscillator.start();
+                return oscillator;
+              });
+              return output;
+            };
+            const aRate = await renderOscillator('a-rate');
+            const kRate = await renderOscillator('k-rate');
+            document.title = [
+              Math.abs(aRate[0] - kRate[0]) < 1e-7,
+              Math.abs(aRate[64] - kRate[64]) > 1e-3,
+              kRate.every(Number.isFinite),
+            ].join('|');
+            """
+        )
+        #expect(title == "true|true|true")
+    }
+
     @Test func analyserReportsTheLatestSignal() async throws {
         let title = try await render(
             """
