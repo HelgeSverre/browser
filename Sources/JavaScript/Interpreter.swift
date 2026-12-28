@@ -128,7 +128,15 @@ final class JSInterpreter {
         /// Call-count threshold for tiering a function up to the ARM64 baseline JIT.
         /// `UInt32.max` disables JIT tier-up (`.off` or unsupported host).
         var jitThreshold: UInt32 = .max
+        /// Call-count threshold for Tier-2 profiling and optimizing compilation.
+        /// `UInt32.max` disables Tier-2 (`.off`, `.auto`, `.force`, or unsupported host).
+        var tier2Threshold: UInt32 = .max
     }
+
+    /// Default call-count threshold for Tier-2 optimizing tier-up when `jitMode == .tier2`.
+    static let defaultTier2Threshold: UInt32 = 2048
+    /// Maximum speculative Tier-2 deoptimizations before a function stops re-tiering to Tier-2.
+    static let tier2MaxDeoptCount: UInt32 = 8
 
     let limits: JSExecutionLimits
     let jitMode: JSJITMode
@@ -284,16 +292,28 @@ final class JSInterpreter {
         executionState.initialize(to: ExecutionState())
         executionState.pointee.maximumCallDepth = limits.maximumCallDepth
         let jitThreshold: UInt32
+        let tier2Threshold: UInt32
         if !JSJITCodePool.isSupported {
             jitThreshold = .max
+            tier2Threshold = .max
         } else {
             switch limits.jitMode {
-            case .off: jitThreshold = .max
-            case .auto: jitThreshold = 256
-            case .force: jitThreshold = 1
+            case .off:
+                jitThreshold = .max
+                tier2Threshold = .max
+            case .auto:
+                jitThreshold = 256
+                tier2Threshold = .max
+            case .force:
+                jitThreshold = 1
+                tier2Threshold = .max
+            case .tier2:
+                jitThreshold = 256
+                tier2Threshold = Self.defaultTier2Threshold
             }
         }
         executionState.pointee.jitThreshold = jitThreshold
+        executionState.pointee.tier2Threshold = tier2Threshold
         objectPrototype = JSObject(prototype: nil)
         functionPrototype = JSNativeFunction(
             .builtin(constructs: false, initialName: ""),
@@ -813,7 +833,7 @@ final class JSInterpreter {
         let startNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let outcome = JSBaselineCompiler.compile(
             code,
-            checkEligibility: jitMode == .auto
+            checkEligibility: jitMode == .auto || jitMode == .tier2
         ) {
             if let existing = jitCodePool { return existing }
             let created = JSJITCodePool()
@@ -836,6 +856,19 @@ final class JSInterpreter {
             code.jitEntry = compiled.entry
             return compiled.entry
         }
+    }
+
+    /// Attempts Tier-2 optimizing compilation for `code` when `jitMode == .tier2` and `code` has
+    /// not exceeded its speculative deoptimization limit.
+    ///
+    /// Returns `code.jitTier2Entry` if already compiled, or `nil` until Wave 2 plugs in the
+    /// Tier-2 optimizing codegen backend.
+    @inline(never)
+    func compileForTier2JIT(_ code: JSBytecode) -> UnsafeRawPointer? {
+        if let entry = code.jitTier2Entry { return entry }
+        guard jitMode == .tier2, JSJITCodePool.isSupported else { return nil }
+        guard code.tier2DeoptCount < Self.tier2MaxDeoptCount else { return nil }
+        return nil
     }
 
     @inline(never) private func checkPeriodicGuards(_ remaining: Int) throws {

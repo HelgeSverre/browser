@@ -1,7 +1,7 @@
 import Foundation
 import ObjectiveC
 
-/// Per-interpreter baseline JIT telemetry counters (zero hot-path cost).
+/// Per-interpreter JIT telemetry counters (zero hot-path cost).
 struct JSJITTelemetry: Sendable, Equatable {
     var compiledFunctions: Int = 0
     var skippedFunctions: Int = 0
@@ -9,6 +9,9 @@ struct JSJITTelemetry: Sendable, Equatable {
     var emittedCodeBytes: Int = 0
     var compileTimeNanoseconds: UInt64 = 0
     var fallbackCalls: UInt64 = 0
+    var tier2CompiledFunctions: Int = 0
+    var tier2DeoptimizedFunctions: Int = 0
+    var tier2InlinedCalls: Int = 0
 
     static var isEnabledInEnvironment: Bool {
         guard
@@ -21,7 +24,7 @@ struct JSJITTelemetry: Sendable, Equatable {
 
     var summaryLine: String {
         let ms = Double(compileTimeNanoseconds) / 1_000_000.0
-        return String(
+        let base = String(
             format:
                 "[jit] compiled=%d skipped=%d deopts=%d code=%dB compile=%.2fms fallbacks=%llu",
             compiledFunctions,
@@ -31,6 +34,11 @@ struct JSJITTelemetry: Sendable, Equatable {
             ms,
             fallbackCalls
         )
+        if tier2CompiledFunctions == 0 && tier2DeoptimizedFunctions == 0 && tier2InlinedCalls == 0 {
+            return base
+        }
+        return
+            "\(base) tier2_compiled=\(tier2CompiledFunctions) tier2_deopts=\(tier2DeoptimizedFunctions) tier2_inlined=\(tier2InlinedCalls)"
     }
 }
 
@@ -54,6 +62,7 @@ struct JSJITOffsets: Sendable {
         let maximumCallDepth: Int
         let failure: Int
         let jitThreshold: Int
+        let tier2Threshold: Int
     }
 
     struct FrameOffsets: Sendable {
@@ -165,6 +174,8 @@ struct JSJITOffsets: Sendable {
         let jitOffsets: Int
         let jitAttempted: Int
         let jitUsesCalleeSavedFP: Int
+        let jitTier2Entry: Int
+        let tier2DeoptCount: Int
         let instanceSize: Int
     }
 
@@ -225,7 +236,8 @@ struct JSJITOffsets: Sendable {
             globalObject: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.globalObject)!,
             maximumCallDepth: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.maximumCallDepth)!,
             failure: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.failure)!,
-            jitThreshold: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.jitThreshold)!
+            jitThreshold: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.jitThreshold)!,
+            tier2Threshold: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.tier2Threshold)!
         )
 
         let frame = FrameOffsets(
@@ -649,6 +661,12 @@ struct JSJITOffsets: Sendable {
         let jitUsesCalleeSavedFPOffset = withUnsafeMutablePointer(to: &varSample.jitUsesCalleeSavedFP) {
             UnsafeRawPointer($0) - varBase
         }
+        let jitTier2EntryOffset = withUnsafeMutablePointer(to: &varSample.jitTier2Entry) {
+            UnsafeRawPointer($0) - varBase
+        }
+        let tier2DeoptCountOffset = withUnsafeMutablePointer(to: &varSample.tier2DeoptCount) {
+            UnsafeRawPointer($0) - varBase
+        }
 
         return BytecodeOffsets(
             words: wordsOffset,
@@ -667,6 +685,8 @@ struct JSJITOffsets: Sendable {
             jitOffsets: jitOffsetsOffset,
             jitAttempted: jitAttemptedOffset,
             jitUsesCalleeSavedFP: jitUsesCalleeSavedFPOffset,
+            jitTier2Entry: jitTier2EntryOffset,
+            tier2DeoptCount: tier2DeoptCountOffset,
             instanceSize: size
         )
     }
@@ -827,6 +847,23 @@ typealias JSJITCompileIfHotFn =
         _ code: UnsafeMutableRawPointer
     ) -> UnsafeRawPointer?
 
+/// Speculative Tier-2 deoptimization exit trampoline.
+///
+/// Reconstructs live bytecode virtual registers for the root frame and every nested inlined callee
+/// frame from `saveArea` using `frame.code.jitTier2DeoptTable[deoptPointIndex]`, pushes the inlined
+/// frames onto `ExecutionState.frameStack`, increments `tier2DeoptCount` and
+/// `jitTelemetry.tier2DeoptimizedFunctions`, clears `jitTier2Entry`, and populates `(outFrame, outPC)`
+/// so execution resumes cleanly in the interpreter.
+typealias JSJITDeoptExitFn =
+    @convention(c) (
+        _ state: UnsafeMutableRawPointer,
+        _ frame: UnsafeMutableRawPointer,
+        _ deoptPointIndex: UInt32,
+        _ saveArea: UnsafeRawPointer,
+        _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+        _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+    ) -> Bool
+
 /// Entry signature of baseline-compiled ARM64 functions.
 ///
 /// Jumps straight to `targetAddr` (either function entry or a mid-function bytecode boundary for
@@ -873,6 +910,7 @@ struct JSJITRuntime: Sendable {
     var forInNext: JSJITForInNextFn
     var getNamedSlow: JSJITGetNamedSlowFn
     var callSlow: JSJITCallSlowFn
+    var deoptExit: JSJITDeoptExitFn
 
     static let shared = JSJITRuntime(
         performOne: jsJITPerformOne,
@@ -902,7 +940,8 @@ struct JSJITRuntime: Sendable {
         forInStart: jsJITForInStart,
         forInNext: jsJITForInNext,
         getNamedSlow: jsJITGetNamedSlow,
-        callSlow: jsJITCallSlow
+        callSlow: jsJITCallSlow,
+        deoptExit: jsJITDeoptExit
     )
 
     /// Stable heap-allocated pointer to `JSJITRuntime.shared` passed in `x5`/`x28` to compiled code.
@@ -953,6 +992,9 @@ private func jsJITPerformOne(
 
     let registers = UnsafeMutableRawPointer(frame.pointee.registers)
     let opcode = unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self)
+    if state.pointee.tier2Threshold != .max {
+        jsJITRecordInstructionFeedback(frame: frame, pc: pc)
+    }
 
     // In-frame shared fast paths (matching `Execute.swift`'s specialized handlers without leaving
     // the JIT frame or entering the 130-case `perform` switch). These do not count as slow deopt
@@ -1966,6 +2008,9 @@ private func jsJITCallSlow(
                     if let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
                         callDirectly(direct, state, pc, registers)
                     {
+                        if state.pointee.tier2Threshold != .max {
+                            jsJITRecordNonBytecodeCallFeedback(callerFrame: frame, callPC: pc)
+                        }
                         outFrame.pointee = rawFrame
                         outPC.pointee = pc + JSBytecode.callNamedLength
                         return true
@@ -1986,6 +2031,9 @@ private func jsJITCallSlow(
                 let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody }),
                 callDirectly(direct, state, pc, registers)
             {
+                if state.pointee.tier2Threshold != .max {
+                    jsJITRecordNonBytecodeCallFeedback(callerFrame: frame, callPC: pc)
+                }
                 outFrame.pointee = rawFrame
                 outPC.pointee = pc + JSBytecode.callLength
                 return true
@@ -2061,6 +2109,9 @@ private func jsJITCallSlow(
     // If we pushed a fresh callee frame at word 0, attempt hot tier-up immediately so the caller
     // can stay inside the JIT trampoline and jump straight to the callee's native entry.
     if target != frame {
+        if state.pointee.tier2Threshold != .max {
+            jsJITRecordCallFeedback(callerFrame: frame, callPC: pc, targetFrame: target)
+        }
         let shouldRecordSlow: Bool = target.pointee.code._withUnsafeGuaranteedRef { code in
             if code.jitEntry != nil { return false }
             if code.jitAttempted {
