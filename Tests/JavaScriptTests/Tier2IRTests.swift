@@ -1,0 +1,1144 @@
+import Testing
+
+@testable import JavaScript
+
+@Suite("Tier-2 SSA IR & Optimizer")
+struct Tier2IRTests {
+    // MARK: - Test Feedback Harness
+
+    private final class MockFeedback: Tier2IRFeedback {
+        var callees: [Int: JSBytecode] = [:]
+        var types: [Int: IRTypeMask] = [:]
+        var readCaches: [Int: (shapeID: UInt32, slot: Int, isOwn: Bool)] = [:]
+        var writeCaches: [Int: (beforeShapeID: UInt32, afterShapeID: UInt32, slot: Int)] = [:]
+        var nested: [ObjectIdentifier: MockFeedback] = [:]
+        var typedKinds: [Int: JSTypedElementKind] = [:]
+        var forwardingCalls: Set<Int> = []
+
+        func monomorphicCallee(at word: Int) -> JSBytecode? { callees[word] }
+        func observedTypes(at word: Int) -> IRTypeMask { types[word] ?? [] }
+        func monomorphicReadCache(at index: Int) -> (shapeID: UInt32, slot: Int, isOwn: Bool)? {
+            readCaches[index]
+        }
+        func monomorphicWriteCache(at index: Int) -> (
+            beforeShapeID: UInt32, afterShapeID: UInt32, slot: Int
+        )? {
+            writeCaches[index]
+        }
+        func calleeFeedback(for code: JSBytecode) -> (any Tier2IRFeedback)? {
+            nested[ObjectIdentifier(code)]
+        }
+        func observedTypedArrayKind(at word: Int) -> JSTypedElementKind? { typedKinds[word] }
+        func isForwardingCall(at word: Int) -> Bool { forwardingCalls.contains(word) }
+    }
+
+    /// Evaluates `source` in a fresh `JSContext` and returns the compiled `JSFunction` and its `JSBytecode`.
+    private func compileFunction(
+        _ source: String,
+        name: String
+    ) throws -> (context: JSContext, function: JSFunction, code: JSBytecode) {
+        let context = JSContext()
+        _ = try context.evaluate(source)
+        let val = try context.evaluate(name)
+        guard case .object(let obj) = val, let fn = obj.asFunction else {
+            Issue.record("expected function '\(name)'")
+            throw Tier2IRRejectReason.unsupportedFunctionKind("not a function")
+        }
+        let code = try #require(
+            try context.interpreter.enterableCode(of: fn)?.takeUnretainedValue(),
+            "expected compiled bytecode for '\(name)'"
+        )
+        return (context, fn, code)
+    }
+
+    /// Scans `code` for every instruction matching `predicate` and returns their starting words.
+    private func words(in code: JSBytecode, matching predicate: (JSInstruction) -> Bool) -> [Int] {
+        var result: [Int] = []
+        var w = 0
+        while let insn = code.instruction(at: w) {
+            if predicate(insn) { result.append(insn.start) }
+            w = insn.end
+        }
+        return result
+    }
+
+    /// Marks every arithmetic, increment, and comparison instruction in `code` with `mask`.
+    private func markNumericOps(in code: JSBytecode, mask: IRTypeMask, on fb: MockFeedback) {
+        var w = 0
+        while let insn = code.instruction(at: w) {
+            switch insn.opcode {
+            case .add, .subtract, .multiply, .divide, .remainder, .power,
+                .addNumber, .subtractNumber, .multiplyNumber, .divideNumber, .remainderNumber,
+                .bitwiseAnd, .bitwiseOr, .bitwiseXor, .leftShift, .rightShift, .unsignedRightShift,
+                .bitwiseAndNumber, .bitwiseOrNumber, .bitwiseXorNumber,
+                .leftShiftNumber, .rightShiftNumber, .unsignedRightShiftNumber,
+                .negate, .bitwiseNot, .increment, .decrement, .postIncrement, .postDecrement,
+                .less, .greater, .lessOrEqual, .greaterOrEqual, .strictlyEqual, .strictlyNotEqual,
+                .jumpIfLess, .jumpIfNotLess, .jumpIfGreater, .jumpIfNotGreater,
+                .jumpIfLessOrEqual, .jumpIfNotLessOrEqual, .jumpIfGreaterOrEqual,
+                .jumpIfNotGreaterOrEqual, .jumpIfStrictlyEqual, .jumpIfStrictlyNotEqual,
+                .jumpIfLessNumber, .jumpIfNotLessNumber, .jumpIfGreaterNumber,
+                .jumpIfNotGreaterNumber, .jumpIfLessOrEqualNumber, .jumpIfNotLessOrEqualNumber,
+                .jumpIfGreaterOrEqualNumber, .jumpIfNotGreaterOrEqualNumber,
+                .jumpIfStrictlyEqualNumber, .jumpIfStrictlyNotEqualNumber:
+                fb.types[insn.start] = mask
+            default:
+                break
+            }
+            w = insn.end
+        }
+    }
+
+    /// Populates `fb.readCaches` and `fb.writeCaches` from runtime IC slots already warmed on `code`.
+    private func importWarmedPropertyCaches(from code: JSBytecode, into fb: MockFeedback) {
+        for idx in 0..<code.readCaches.count {
+            let rc = code.readCaches.start[idx]
+            if rc.ownShape != .max {
+                fb.readCaches[idx] = (shapeID: rc.ownShape, slot: Int(rc.ownSlot), isOwn: true)
+            }
+        }
+        for idx in 0..<code.writeCaches.count {
+            let wc = code.writeCaches.start[idx]
+            if wc.ownShape != .max {
+                fb.writeCaches[idx] = (
+                    beforeShapeID: wc.ownShape, afterShapeID: wc.ownShape, slot: Int(wc.ownSlot)
+                )
+            }
+        }
+    }
+
+    private func allOps(in fn: IRFunction) -> [IROp] {
+        fn.blocks.flatMap { $0.instructions.map(\.op) }
+    }
+
+    private func loopOps(in fn: IRFunction) -> [IROp] {
+        fn.blocks.filter { $0.loopDepth > 0 }.flatMap { $0.instructions.map(\.op) }
+    }
+
+    // MARK: - 1. SSA Construction, Phi Unboxing & Box/Unbox Peephole
+
+    @Test("SSA construction, loop phi unboxing, and box/unbox peephole elimination")
+    func ssaConstructionAndPhiUnboxing() throws {
+        let (ctx, _, code) = try compileFunction(
+            """
+            function sumLoop(n) {
+                let total = 0;
+                for (let i = 0; i < n; i++) {
+                    total = total + i;
+                }
+                return total;
+            }
+            sumLoop(10);
+            """,
+            name: "sumLoop"
+        )
+        defer { ctx.invalidate() }
+
+        let fb = MockFeedback()
+        markNumericOps(in: code, mask: .int32, on: fb)
+
+        var ir = try Tier2IRBuilder.build(code: code, feedback: fb).get()
+        try IRVerifier.verify(ir)
+        #expect(!ir.loops.isEmpty, "for-loop must produce a natural loop")
+        #expect(!ir.dump().isEmpty)
+
+        try Tier2Optimizer.optimizeAndVerify(&ir, feedback: fb)
+        try IRVerifier.verify(ir)
+
+        // After phi unboxing + peephole + DCE, loop header phis must be unboxed `.int32`
+        let headerBlock = try #require(ir.blocks.first { $0.isLoopHeader })
+        let headerPhis = headerBlock.instructions.filter { $0.op.isPhi }
+        #expect(headerPhis.count >= 2, "expected loop phis for induction variable and accumulator")
+        #expect(headerPhis.allSatisfy { $0.result?.type == .int32 })
+
+        // Zero boxing or unboxing should remain inside the hot loop body
+        let opsInLoop = loopOps(in: ir)
+        #expect(
+            opsInLoop.contains {
+                if case .addI32 = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !opsInLoop.contains {
+                if case .boxInt32 = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !opsInLoop.contains {
+                if case .unboxInt32 = $0 { return true }
+                return false
+            }
+        )
+    }
+
+    @Test("Type specialization promotes generic ops and folds unbox/box & box/unbox pairs")
+    func genericOpSpecializationAndFloatPhis() throws {
+        let (ctx, _, code) = try compileFunction(
+            """
+            function accumulateFloat(n) {
+                let acc = 0.5;
+                for (let i = 0; i < n; i++) {
+                    acc = acc + 1.25;
+                }
+                return acc;
+            }
+            accumulateFloat(8);
+            """,
+            name: "accumulateFloat"
+        )
+        defer { ctx.invalidate() }
+
+        // Build WITHOUT numeric feedback first so genericAdd is emitted, then let Pass 2 specialize it!
+        var ir = try Tier2IRBuilder.build(code: code, feedback: nil).get()
+        try IRVerifier.verify(ir)
+
+        let fb = MockFeedback()
+        markNumericOps(in: code, mask: .number, on: fb)
+
+        try Tier2Optimizer.optimizeAndVerify(&ir, feedback: fb)
+        try IRVerifier.verify(ir)
+
+        let opsInLoop = loopOps(in: ir)
+        #expect(
+            opsInLoop.contains {
+                if case .addF64 = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !opsInLoop.contains {
+                if case .genericAdd = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !opsInLoop.contains {
+                if case .boxFloat64 = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !opsInLoop.contains {
+                if case .unboxFloat64 = $0 { return true }
+                return false
+            }
+        )
+    }
+
+    // MARK: - 2. Speculative Multi-Level Inlining & Nested Deopt Snapshots
+
+    @Test("Speculative multi-level inlining builds nested IRDeoptSnapshot frame chains")
+    func multiLevelSpeculativeInlining() throws {
+        let (ctx, _, outerCode) = try compileFunction(
+            """
+            function leaf(x) { return x * 3 + 1; }
+            function mid(a, b) { return leaf(a) + leaf(b); }
+            function outer(p, q) { return mid(p, q) + 5; }
+            outer(2, 4);
+            """,
+            name: "outer"
+        )
+        defer { ctx.invalidate() }
+
+        guard case .object(let midObj) = try ctx.evaluate("mid"),
+            let midCode = midObj.asFunction?.code?.takeUnretainedValue(),
+            case .object(let leafObj) = try ctx.evaluate("leaf"),
+            let leafCode = leafObj.asFunction?.code?.takeUnretainedValue()
+        else {
+            Issue.record("missing callee bytecodes")
+            return
+        }
+
+        let outerFB = MockFeedback()
+        let midFB = MockFeedback()
+        let leafFB = MockFeedback()
+        markNumericOps(in: outerCode, mask: .int32, on: outerFB)
+        markNumericOps(in: midCode, mask: .int32, on: midFB)
+        markNumericOps(in: leafCode, mask: .int32, on: leafFB)
+
+        for w in words(in: outerCode, matching: { $0.opcode == .call || $0.opcode == .callMethod }) {
+            outerFB.callees[w] = midCode
+        }
+        for w in words(in: midCode, matching: { $0.opcode == .call || $0.opcode == .callMethod }) {
+            midFB.callees[w] = leafCode
+        }
+        outerFB.nested[ObjectIdentifier(midCode)] = midFB
+        outerFB.nested[ObjectIdentifier(leafCode)] = leafFB
+
+        var ir = try Tier2IRBuilder.build(code: outerCode, feedback: outerFB).get()
+        try IRVerifier.verify(ir)
+
+        try Tier2Optimizer.optimizeAndVerify(&ir, feedback: outerFB)
+        try IRVerifier.verify(ir)
+
+        // outer -> mid (1) -> leaf (2) + leaf (3) = 3 inlined calls!
+        #expect(ir.inlinedCallCount == 3)
+        let ops = allOps(in: ir)
+        #expect(
+            !ops.contains {
+                if case .callDirect = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !ops.contains {
+                if case .callGeneric = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            ops.contains {
+                if case .guardFunction = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            ops.contains {
+                if case .mulI32 = $0 { return true }
+                return false
+            }
+        )
+
+        // Verify nested 3-frame IRDeoptSnapshot chain: leaf (depth 2) -> mid (depth 1) -> outer (depth 0)
+        let leafSnap = try #require(
+            ir.deoptSnapshots.first { $0.calleeCode === leafCode && $0.inlineDepth == 2 }
+        )
+        let midSnapID = try #require(leafSnap.callerSnapshotID)
+        let midSnap = ir.deoptSnapshots[midSnapID]
+        #expect(midSnap.calleeCode === midCode)
+        #expect(midSnap.inlineDepth == 1)
+
+        let outerSnapID = try #require(midSnap.callerSnapshotID)
+        let outerSnap = ir.deoptSnapshots[outerSnapID]
+        #expect(outerSnap.calleeCode === outerCode)
+        #expect(outerSnap.inlineDepth == 0)
+        #expect(outerSnap.callerSnapshotID == nil)
+    }
+
+    @Test("Inlines method calls, Function.prototype.call, getters, and caps recursion")
+    func inlineMethodsCallForwardingGettersAndRecursion() throws {
+        let (ctx, _, callerCode) = try compileFunction(
+            """
+            const box = {
+                v: 10,
+                get value() { return this.v; },
+                add(k) { return this.v + k; }
+            };
+            function helper(x) { return this.v + x; }
+            function driver(o, fn, x) {
+                const a = o.add(x);
+                const b = fn.call(o, x);
+                const c = o.value;
+                return a + b + c;
+            }
+            driver(box, helper, 5);
+            """,
+            name: "driver"
+        )
+        defer { ctx.invalidate() }
+
+        guard case .object(let addObj) = try ctx.evaluate("box.add"),
+            let addCode = addObj.asFunction?.code?.takeUnretainedValue(),
+            case .object(let helperObj) = try ctx.evaluate("helper"),
+            let helperCode = helperObj.asFunction?.code?.takeUnretainedValue(),
+            case .object(let getterObj) = try ctx.evaluate(
+                "Object.getOwnPropertyDescriptor(box, 'value').get"
+            ),
+            let getterCode = getterObj.asFunction?.code?.takeUnretainedValue()
+        else {
+            Issue.record("missing method/helper/getter bytecodes")
+            return
+        }
+
+        let driverFB = MockFeedback()
+        markNumericOps(in: callerCode, mask: .int32, on: driverFB)
+        importWarmedPropertyCaches(from: callerCode, into: driverFB)
+
+        // Attach callees for `o.add(x)`, `fn.call(o, x)`, and `o.value` getter
+        for w in words(in: callerCode, matching: { $0.opcode == .callNamed }) {
+            let insn = callerCode.instruction(at: w)!
+            let name = callerCode.names[insn.operands[3].word].pointee.text.text
+            let cacheIdx = Int(insn.operands[4].word) / MemoryLayout<JSReadCache>.stride
+            if name == "add" {
+                driverFB.callees[w] = addCode
+                driverFB.readCaches[cacheIdx] = (shapeID: 42, slot: 1, isOwn: true)
+            } else if name == "call" {
+                driverFB.callees[w] = helperCode
+            }
+        }
+        for w in words(in: callerCode, matching: { $0.opcode == .getNamed }) {
+            let insn = callerCode.instruction(at: w)!
+            let name = callerCode.names[insn.operands[2].word].pointee.text.text
+            let cacheIdx = Int(insn.operands[3].word) / MemoryLayout<JSReadCache>.stride
+            if name == "value" {
+                driverFB.callees[w] = getterCode
+                driverFB.readCaches[cacheIdx] = (shapeID: 42, slot: 2, isOwn: false)
+            }
+        }
+
+        let bodyFB = MockFeedback()
+        markNumericOps(in: addCode, mask: .int32, on: bodyFB)
+        markNumericOps(in: helperCode, mask: .int32, on: bodyFB)
+        importWarmedPropertyCaches(from: addCode, into: bodyFB)
+        importWarmedPropertyCaches(from: helperCode, into: bodyFB)
+        importWarmedPropertyCaches(from: getterCode, into: bodyFB)
+        driverFB.nested[ObjectIdentifier(addCode)] = bodyFB
+        driverFB.nested[ObjectIdentifier(helperCode)] = bodyFB
+        driverFB.nested[ObjectIdentifier(getterCode)] = bodyFB
+
+        var ir = try Tier2IRBuilder.build(code: callerCode, feedback: driverFB).get()
+        try Tier2Optimizer.optimizeAndVerify(&ir, feedback: driverFB)
+        try IRVerifier.verify(ir)
+
+        #expect(ir.inlinedCallCount == 3, "method, Function.prototype.call, and getter must all inline")
+        #expect(
+            !allOps(in: ir).contains {
+                if case .callDirect = $0 { return true }
+                return false
+            }
+        )
+
+        // Also test 1-level self-recursion cap
+        let (ctx2, _, recCode) = try compileFunction(
+            """
+            function tri(n) {
+                if (n <= 0) return 0;
+                return n + tri(n - 1);
+            }
+            tri(5);
+            """,
+            name: "tri"
+        )
+        defer { ctx2.invalidate() }
+        let recFB = MockFeedback()
+        markNumericOps(in: recCode, mask: .int32, on: recFB)
+        for w in words(in: recCode, matching: { $0.opcode == .call || $0.opcode == .callMethod }) {
+            recFB.callees[w] = recCode
+        }
+        recFB.nested[ObjectIdentifier(recCode)] = recFB
+
+        var recIR = try Tier2IRBuilder.build(code: recCode, feedback: recFB).get()
+        try Tier2Optimizer.optimizeAndVerify(&recIR, feedback: recFB)
+        try IRVerifier.verify(recIR)
+        #expect(recIR.inlinedCallCount == 1, "self-recursion must inline at most 1 level")
+        #expect(
+            allOps(in: recIR).contains {
+                if case .callDirect = $0 { return true }
+                return false
+            }
+        )
+    }
+
+    // MARK: - 3. Dominator-Based GVN & Redundant Guard / Load Elimination
+
+    @Test("GVN eliminates duplicate guardShape and redundant loadOwnSlot, respecting aliasing")
+    func gvnRedundantGuardAndSlotLoadElimination() throws {
+        let (ctx, _, code) = try compileFunction(
+            """
+            function sumPoint(p) {
+                return p.x + p.y + p.x + p.y;
+            }
+            sumPoint({ x: 3, y: 4 });
+            """,
+            name: "sumPoint"
+        )
+        defer { ctx.invalidate() }
+
+        let fb = MockFeedback()
+        markNumericOps(in: code, mask: .int32, on: fb)
+        importWarmedPropertyCaches(from: code, into: fb)
+
+        var ir = try Tier2IRBuilder.build(code: code, feedback: fb).get()
+        try IRVerifier.verify(ir)
+
+        let preGuards = allOps(in: ir).filter {
+            if case .guardShape = $0 { return true }
+            return false
+        }
+        let preLoads = allOps(in: ir).filter {
+            if case .loadOwnSlot = $0 { return true }
+            return false
+        }
+        #expect(preGuards.count == 4, "4 property reads emit 4 shape guards before GVN")
+        #expect(preLoads.count == 4, "4 property reads emit 4 slot loads before GVN")
+
+        try Tier2Optimizer.optimizeAndVerify(&ir, feedback: fb)
+        try IRVerifier.verify(ir)
+
+        let postGuards = allOps(in: ir).filter {
+            if case .guardShape = $0 { return true }
+            return false
+        }
+        let postLoads = allOps(in: ir).filter {
+            if case .loadOwnSlot = $0 { return true }
+            return false
+        }
+        #expect(postGuards.count == 1, "duplicate shape guards must collapse to 1")
+        #expect(postLoads.count == 2, "duplicate loads of p.x and p.y must collapse to 1 each")
+    }
+
+    @Test("GVN preserves post-call guardShape across diamond branches that clobber heap")
+    func gvnRespectsClobberAcrossDiamondMerge() throws {
+        let (ctx, _, code) = try compileFunction(
+            """
+            function mutate(o) { return o; }
+            function diamond(o, flag) {
+                const a = o.x;
+                if (flag) {
+                    mutate(o);
+                }
+                const b = o.x;
+                return a + b;
+            }
+            diamond({ x: 1 }, true);
+            """,
+            name: "diamond"
+        )
+        defer { ctx.invalidate() }
+
+        let fb = MockFeedback()
+        markNumericOps(in: code, mask: .int32, on: fb)
+        importWarmedPropertyCaches(from: code, into: fb)
+        // Deliberately leave `mutate` un-inlined so it remains a clobbering `callGeneric`.
+
+        var ir = try Tier2IRBuilder.build(code: code, feedback: fb).get()
+        try Tier2Optimizer.optimizeAndVerify(&ir, feedback: fb)
+        try IRVerifier.verify(ir)
+
+        let guards = allOps(in: ir).filter {
+            if case .guardShape = $0 { return true }
+            return false
+        }
+        let loads = allOps(in: ir).filter {
+            if case .loadOwnSlot = $0 { return true }
+            return false
+        }
+        #expect(guards.count == 2, "post-merge guardShape must survive when one branch calls unknown code")
+        #expect(loads.count == 2, "post-merge loadOwnSlot must not be eliminated across clobbering call")
+    }
+
+    // MARK: - 4. LICM (Loop-Invariant Code Motion)
+
+    @Test("LICM hoists loop-invariant guardShape, loadOwnSlot, dense array guards, length & storage")
+    func licmHoistsGuardsAndInvariantLoads() throws {
+        let (ctx, _, code) = try compileFunction(
+            """
+            function weightedSum(arr, cfg) {
+                let sum = 0;
+                for (let i = 0; i < arr.length; i++) {
+                    sum = sum + arr[i] + cfg.bias;
+                }
+                return sum;
+            }
+            weightedSum([1, 2, 3, 4], { bias: 10 });
+            """,
+            name: "weightedSum"
+        )
+        defer { ctx.invalidate() }
+
+        let fb = MockFeedback()
+        markNumericOps(in: code, mask: .int32, on: fb)
+        importWarmedPropertyCaches(from: code, into: fb)
+        for w in words(in: code, matching: { $0.opcode == .getLength || $0.opcode == .getElement }) {
+            fb.types[w] = .denseArray
+        }
+
+        var ir = try Tier2IRBuilder.build(code: code, feedback: fb).get()
+        try IRVerifier.verify(ir)
+
+        // Before optimization, guards & loads are inside the loop
+        let preLoopOps = loopOps(in: ir)
+        #expect(
+            preLoopOps.contains {
+                if case .guardShape = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            preLoopOps.contains {
+                if case .loadOwnSlot = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            preLoopOps.contains {
+                if case .guardDenseArray = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            preLoopOps.contains {
+                if case .loadArrayStorage = $0 { return true }
+                return false
+            }
+        )
+
+        try Tier2Optimizer.optimizeAndVerify(&ir, feedback: fb)
+        try IRVerifier.verify(ir)
+
+        // After LICM, none of the loop-invariant guards/metadata/slot loads remain inside the loop!
+        let postLoopOps = loopOps(in: ir)
+        #expect(
+            !postLoopOps.contains {
+                if case .guardShape = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !postLoopOps.contains {
+                if case .loadOwnSlot = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !postLoopOps.contains {
+                if case .guardDenseArray = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !postLoopOps.contains {
+                if case .loadArrayLength = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !postLoopOps.contains {
+                if case .loadArrayStorage = $0 { return true }
+                return false
+            }
+        )
+
+        // And they DO exist outside the loop (in the preheader / dominating entry block)!
+        let outsideOps = ir.blocks.filter { $0.loopDepth == 0 }.flatMap { $0.instructions.map(\.op) }
+        #expect(
+            outsideOps.contains {
+                if case .guardShape = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            outsideOps.contains {
+                if case .loadOwnSlot = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            outsideOps.contains {
+                if case .guardDenseArray = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            outsideOps.contains {
+                if case .loadArrayLength = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            outsideOps.contains {
+                if case .loadArrayStorage = $0 { return true }
+                return false
+            }
+        )
+    }
+
+    @Test("LICM hoists typed-array guard, length, and storage while keeping loadTypedElem inside loop")
+    func licmTypedArrayLoop() throws {
+        let (ctx, _, code) = try compileFunction(
+            """
+            function sumF64(buf) {
+                let s = 0.0;
+                for (let i = 0; i < buf.length; i++) {
+                    s = s + buf[i];
+                }
+                return s;
+            }
+            sumF64(new Float64Array([1.5, 2.5, 3.5]));
+            """,
+            name: "sumF64"
+        )
+        defer { ctx.invalidate() }
+
+        let fb = MockFeedback()
+        markNumericOps(in: code, mask: .number, on: fb)
+        for w in words(in: code, matching: { $0.opcode == .getLength || $0.opcode == .getElement }) {
+            fb.types[w] = .typedArray
+            fb.typedKinds[w] = .float64
+        }
+
+        var ir = try Tier2IRBuilder.build(code: code, feedback: fb).get()
+        try Tier2Optimizer.optimizeAndVerify(&ir, feedback: fb)
+        try IRVerifier.verify(ir)
+
+        let postLoopOps = loopOps(in: ir)
+        #expect(
+            !postLoopOps.contains {
+                if case .guardTypedArray = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !postLoopOps.contains {
+                if case .loadArrayStorage = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !postLoopOps.contains {
+                if case .loadArrayLength = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            postLoopOps.contains {
+                if case .loadTypedElem(_, _, .float64) = $0 { return true }
+                return false
+            }
+        )
+    }
+
+    // MARK: - 5. Scalar Replacement of `[a, b] = [b, a]` & DCE
+
+    @Test("Scalar replacement eliminates [a, b] = [b, a] temporary array allocation inside a loop")
+    func scalarReplacementDestructuringSwap() throws {
+        let (ctx, _, code) = try compileFunction(
+            """
+            function fibSwap(n) {
+                let a = 0;
+                let b = 1;
+                for (let i = 0; i < n; i++) {
+                    [a, b] = [b, a + b];
+                }
+                return a;
+            }
+            fibSwap(10);
+            """,
+            name: "fibSwap"
+        )
+        defer { ctx.invalidate() }
+
+        let fb = MockFeedback()
+        markNumericOps(in: code, mask: .int32, on: fb)
+
+        var ir = try Tier2IRBuilder.build(code: code, feedback: fb).get()
+        try IRVerifier.verify(ir)
+
+        // Before optimization: 2-element array allocation & iterator ops are present
+        let preOps = allOps(in: ir)
+        #expect(
+            preOps.contains {
+                if case .allocArray2 = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            preOps.contains {
+                if case .iterInit = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            preOps.contains {
+                if case .iterNextValue = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            preOps.contains {
+                if case .iterClose = $0 { return true }
+                return false
+            }
+        )
+
+        try Tier2Optimizer.optimizeAndVerify(&ir, feedback: fb)
+        try IRVerifier.verify(ir)
+
+        // After optimization: array allocation & iterator ops are 100% eliminated!
+        let postOps = allOps(in: ir)
+        #expect(
+            !postOps.contains {
+                if case .allocArray2 = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !postOps.contains {
+                if case .iterInit = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !postOps.contains {
+                if case .iterNextValue = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !postOps.contains {
+                if case .iterClose = $0 { return true }
+                return false
+            }
+        )
+
+        // Protector guard is hoisted out of the loop!
+        let postLoopOps = loopOps(in: ir)
+        #expect(
+            !postLoopOps.contains {
+                if case .guardArrayIteratorIntact = $0 { return true }
+                return false
+            }
+        )
+        let outsideOps = ir.blocks.filter { $0.loopDepth == 0 }.flatMap { $0.instructions.map(\.op) }
+        #expect(
+            outsideOps.contains {
+                if case .guardArrayIteratorIntact = $0 { return true }
+                return false
+            }
+        )
+
+        // Loop phis (`a`, `b`, `i`) are now completely unboxed `.int32`!
+        let headerBlock = try #require(ir.blocks.first { $0.isLoopHeader })
+        let headerPhis = headerBlock.instructions.filter { $0.op.isPhi }
+        #expect(headerPhis.count >= 3)
+        #expect(headerPhis.allSatisfy { $0.result?.type == .int32 })
+    }
+
+    @Test("Escaping 2-element array literal is NOT scalar-replaced")
+    func escapingAllocArray2Preserved() throws {
+        let (ctx, _, code) = try compileFunction(
+            """
+            function makePair(a, b) {
+                return [b, a];
+            }
+            makePair(1, 2);
+            """,
+            name: "makePair"
+        )
+        defer { ctx.invalidate() }
+
+        var ir = try Tier2IRBuilder.build(code: code, feedback: nil).get()
+        try Tier2Optimizer.optimizeAndVerify(&ir, feedback: nil)
+        try IRVerifier.verify(ir)
+
+        #expect(
+            allOps(in: ir).contains {
+                if case .allocArray2 = $0 { return true }
+                return false
+            }
+        )
+    }
+
+    // MARK: - 6. Unsupported Constructs Bailout & Verifier Negative Checks
+
+    @Test("Clean bailout on with, direct eval, generators, async, and exception-handler loops")
+    func unsupportedConstructsBailCleanly() throws {
+        // 1. `with`
+        let (ctxWith, _, withCode) = try compileFunction(
+            """
+            function usesWith(o) {
+                with (o) { return x; }
+            }
+            usesWith({ x: 1 });
+            """,
+            name: "usesWith"
+        )
+        defer { ctxWith.invalidate() }
+        if case .failure(.unsupportedOpcode(.pushWith, _)) = Tier2IRBuilder.build(code: withCode) {
+            // expected
+        } else {
+            Issue.record("expected unsupportedOpcode(.pushWith) for function containing `with`")
+        }
+
+        // 2. Direct `eval`
+        let evalCtx = JSContext()
+        defer { evalCtx.invalidate() }
+        _ = try evalCtx.evaluate("function usesEval(s) { return eval(s); }")
+        if case .object(let evalObj) = try evalCtx.evaluate("usesEval"),
+            let evalFn = evalObj.asFunction
+        {
+            if case .failure(.unsupportedFunctionKind(let msg)) = Tier2IRBuilder.build(function: evalFn) {
+                #expect(msg.contains("eval"))
+            } else {
+                Issue.record("expected unsupportedFunctionKind for direct eval")
+            }
+        }
+
+        // 3. Generator
+        let (ctxGen, _, genCode) = try compileFunction(
+            """
+            function* gen(x) { yield x; return x + 1; }
+            gen(1).next();
+            """,
+            name: "gen"
+        )
+        defer { ctxGen.invalidate() }
+        if case .failure(.unsupportedFunctionKind) = Tier2IRBuilder.build(code: genCode) {
+            // expected
+        } else {
+            Issue.record("expected unsupportedFunctionKind for generator")
+        }
+
+        // 4. Async function
+        let (ctxAsync, _, asyncCode) = try compileFunction(
+            """
+            async function af(x) { return x + 1; }
+            af(1);
+            """,
+            name: "af"
+        )
+        defer { ctxAsync.invalidate() }
+        if case .failure(.unsupportedFunctionKind) = Tier2IRBuilder.build(code: asyncCode) {
+            // expected
+        } else {
+            Issue.record("expected unsupportedFunctionKind for async function")
+        }
+
+        // 5. Exception handler inside a loop
+        let (ctxTryLoop, _, tryLoopCode) = try compileFunction(
+            """
+            function tryInLoop(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    try { s += i; } catch (e) { s -= 1; }
+                }
+                return s;
+            }
+            tryInLoop(5);
+            """,
+            name: "tryInLoop"
+        )
+        defer { ctxTryLoop.invalidate() }
+        if case .failure(.unsupportedExceptionHandler) = Tier2IRBuilder.build(code: tryLoopCode) {
+            // expected
+        } else {
+            Issue.record("expected unsupportedExceptionHandler for catch inside loop")
+        }
+
+        // 6. Non-throwing try region OUTSIDE loops is accepted and verifies cleanly!
+        let (ctxTryOut, _, tryOutCode) = try compileFunction(
+            """
+            function tryOutsideLoop(x) {
+                try {
+                    return x + 1;
+                } catch (e) {
+                    return -1;
+                }
+            }
+            tryOutsideLoop(5);
+            """,
+            name: "tryOutsideLoop"
+        )
+        defer { ctxTryOut.invalidate() }
+        var tryOutIR = try Tier2IRBuilder.build(code: tryOutCode).get()
+        try Tier2Optimizer.optimizeAndVerify(&tryOutIR)
+        try IRVerifier.verify(tryOutIR)
+    }
+
+    @Test("IRVerifier catches dominance, type, phi arity, rawPtr-snapshot, and deoptID bugs")
+    func verifierCatchesStructuralViolations() throws {
+        let (ctx, _, code) = try compileFunction("function id(x) { return x; } id(1);", name: "id")
+        defer { ctx.invalidate() }
+
+        // 1. Type mismatch: returning unboxed int32 directly from `returnVal`
+        var badType = IRFunction(rootCode: code)
+        let b0 = badType.allocateBlock(bytecodeWord: 0)
+        let c = badType.allocateValue(type: .int32)
+        badType.blocks[0].instructions = [
+            IRInstruction(result: c, op: .constInt32(7)),
+            IRInstruction(op: .returnVal(c)),
+        ]
+        badType.recomputeCFGAndLoops()
+        #expect(throws: IRVerificationError.self) {
+            try IRVerifier.verify(badType)
+        }
+        _ = b0
+
+        // 2. Invalid deoptID reference
+        var badDeopt = IRFunction(rootCode: code)
+        _ = badDeopt.allocateBlock(bytecodeWord: 0)
+        let p = badDeopt.allocateValue(type: .tagged)
+        badDeopt.blocks[0].instructions = [
+            IRInstruction(result: p, op: .param(index: 0)),
+            IRInstruction(op: .guardInt32(p, deoptID: 99)),
+            IRInstruction(op: .returnVal(p)),
+        ]
+        badDeopt.recomputeCFGAndLoops()
+        #expect(throws: IRVerificationError.self) {
+            try IRVerifier.verify(badDeopt)
+        }
+
+        // 3. Use before definition (dominance violation in same block)
+        var badDom = IRFunction(rootCode: code)
+        _ = badDom.allocateBlock(bytecodeWord: 0)
+        let v0 = badDom.allocateValue(type: .tagged)
+        let v1 = badDom.allocateValue(type: .int32)
+        badDom.blocks[0].instructions = [
+            IRInstruction(result: v0, op: .boxInt32(v1)),
+            IRInstruction(result: v1, op: .constInt32(1)),
+            IRInstruction(op: .returnVal(v0)),
+        ]
+        badDom.recomputeCFGAndLoops()
+        #expect(throws: IRVerificationError.self) {
+            try IRVerifier.verify(badDom)
+        }
+
+        // 4. rawPtr leaked into a deopt snapshot
+        var badPtrSnap = IRFunction(rootCode: code)
+        _ = badPtrSnap.allocateBlock(bytecodeWord: 0)
+        let arr = badPtrSnap.allocateValue(type: .tagged)
+        let ptr = badPtrSnap.allocateValue(type: .rawPtr)
+        let snapID = badPtrSnap.addSnapshot(
+            calleeCode: code,
+            resumeWord: 0,
+            liveRegisters: [0: ptr]
+        )
+        badPtrSnap.blocks[0].instructions = [
+            IRInstruction(result: arr, op: .param(index: 0)),
+            IRInstruction(result: ptr, op: .loadArrayStorage(array: arr)),
+            IRInstruction(op: .guardDenseArray(arr, deoptID: snapID)),
+            IRInstruction(op: .returnVal(arr)),
+        ]
+        badPtrSnap.recomputeCFGAndLoops()
+        #expect(throws: IRVerificationError.self) {
+            try IRVerifier.verify(badPtrSnap)
+        }
+    }
+
+    @Test("String charCodeAt/length LICM, storeOwnSlot forwarding, switchInteger, and box/unbox fold")
+    func stringCharCodeStoreForwardingSwitchAndBoxFold() throws {
+        // 1. String loop with charCodeAt + length hoisting
+        let (ctxStr, _, strCode) = try compileFunction(
+            """
+            function sumCodes(s) {
+                let total = 0;
+                for (let i = 0; i < s.length; i++) {
+                    total = total + s.charCodeAt(i);
+                }
+                return total;
+            }
+            sumCodes("abcd");
+            """,
+            name: "sumCodes"
+        )
+        defer { ctxStr.invalidate() }
+        let strFB = MockFeedback()
+        markNumericOps(in: strCode, mask: .int32, on: strFB)
+        for w in words(in: strCode, matching: { $0.opcode == .getLength || $0.opcode == .callNamed }) {
+            strFB.types[w] = .string
+        }
+        var strIR = try Tier2IRBuilder.build(code: strCode, feedback: strFB).get()
+        try Tier2Optimizer.optimizeAndVerify(&strIR, feedback: strFB)
+        #expect(
+            loopOps(in: strIR).contains {
+                if case .loadCharCode = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !loopOps(in: strIR).contains {
+                if case .guardString = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !loopOps(in: strIR).contains {
+                if case .stringLength = $0 { return true }
+                return false
+            }
+        )
+
+        // 2. Write cache storeOwnSlot + store-to-load forwarding
+        let (ctxWrite, _, writeCode) = try compileFunction(
+            """
+            function bumpAndRead(o, v) {
+                o.x = v;
+                return o.x + o.y;
+            }
+            bumpAndRead({ x: 1, y: 2 }, 5);
+            """,
+            name: "bumpAndRead"
+        )
+        defer { ctxWrite.invalidate() }
+        let writeFB = MockFeedback()
+        markNumericOps(in: writeCode, mask: .int32, on: writeFB)
+        importWarmedPropertyCaches(from: writeCode, into: writeFB)
+        var writeIR = try Tier2IRBuilder.build(code: writeCode, feedback: writeFB).get()
+        Tier2Optimizer.optimize(&writeIR, feedback: writeFB)
+        try IRVerifier.verify(writeIR)
+        let writeOps = allOps(in: writeIR)
+        #expect(
+            writeOps.contains {
+                if case .storeOwnSlot = $0 { return true }
+                return false
+            }
+        )
+        // o.x read is forwarded from `o.x = v`, leaving only 1 `loadOwnSlot` (for `o.y`)!
+        let remainingLoads = writeOps.filter {
+            if case .loadOwnSlot = $0 { return true }
+            return false
+        }
+        #expect(remainingLoads.count == 1)
+
+        // 3. switchInteger lowering & verification
+        let (ctxSw, _, swCode) = try compileFunction(
+            """
+            function dispatch(k) {
+                switch (k) {
+                    case 0: return 10;
+                    case 1: return 20;
+                    case 2: return 30;
+                    default: return 40;
+                }
+            }
+            dispatch(1);
+            """,
+            name: "dispatch"
+        )
+        defer { ctxSw.invalidate() }
+        var swIR = try Tier2IRBuilder.build(code: swCode).get()
+        try Tier2Optimizer.optimizeAndVerify(&swIR)
+        #expect(
+            allOps(in: swIR).contains {
+                if case .switchI32 = $0 { return true }
+                return false
+            }
+        )
+
+        // 4. Explicit `boxInt32(unboxInt32(x)) -> x` and `unboxInt32(boxInt32(x)) -> x` fold
+        var peepIR = IRFunction(rootCode: swCode)
+        _ = peepIR.allocateBlock(bytecodeWord: 0)
+        let p0 = peepIR.allocateValue(type: .tagged)
+        let snap = peepIR.addSnapshot(calleeCode: swCode, resumeWord: 0, liveRegisters: [0: p0])
+        let u1 = peepIR.allocateValue(type: .int32)
+        let b1 = peepIR.allocateValue(type: .tagged)
+        let u2 = peepIR.allocateValue(type: .int32)
+        let b2 = peepIR.allocateValue(type: .tagged)
+        peepIR.blocks[0].instructions = [
+            IRInstruction(result: p0, op: .param(index: 0)),
+            IRInstruction(op: .guardInt32(p0, deoptID: snap)),
+            IRInstruction(result: u1, op: .unboxInt32(p0, deoptID: snap)),
+            IRInstruction(result: b1, op: .boxInt32(u1)),
+            IRInstruction(result: u2, op: .unboxInt32(b1, deoptID: snap)),
+            IRInstruction(result: b2, op: .boxInt32(u2)),
+            IRInstruction(op: .returnVal(b2)),
+        ]
+        peepIR.recomputeCFGAndLoops()
+        try Tier2Optimizer.optimizeAndVerify(&peepIR)
+        let peepOps = allOps(in: peepIR)
+        #expect(
+            !peepOps.contains {
+                if case .boxInt32 = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !peepOps.contains {
+                if case .unboxInt32 = $0 { return true }
+                return false
+            }
+        )
+    }
+}
