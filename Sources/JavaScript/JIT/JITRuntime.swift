@@ -921,6 +921,8 @@ struct JSJITRuntime: Sendable {
     var tier2Float16Decode: @convention(c) (UInt16) -> Double
     var tier2Float16Encode: @convention(c) (Double) -> UInt16
     var tier2LoadCharCode: @convention(c) (UnsafeRawPointer, Int32) -> Int32
+    var tier2StringNarrowPtr: @convention(c) (UnsafeRawPointer) -> UnsafePointer<UInt8>?
+    var tier2CharFromCode: @convention(c) (Int32, UnsafeMutableRawPointer) -> Void
     var tier2CheckArrayIteratorIntact: @convention(c) (UnsafeMutableRawPointer) -> Bool
     var tier2StoreObjectSlot:
         @convention(c) (UnsafeRawPointer, UnsafeMutableRawPointer, UnsafeRawPointer) -> Void
@@ -951,6 +953,19 @@ struct JSJITRuntime: Sendable {
         ) -> Bool
     var tier2MaterializeCaller:
         @convention(c) (UnsafeMutableRawPointer, UInt32, UnsafeRawPointer, Int32) -> Void
+    var tier2ChargeLoop:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeMutableRawPointer, UnsafePointer<Int32>, Int,
+            UnsafeMutablePointer<UnsafeMutableRawPointer?>, UnsafeMutablePointer<UnsafePointer<Int32>?>
+        ) -> Bool
+    var tier2SinF64: @convention(c) (Double) -> Double
+    var tier2CosF64: @convention(c) (Double) -> Double
+    var tier2LogF64: @convention(c) (Double) -> Double
+    var tier2Log2F64: @convention(c) (Double) -> Double
+    var tier2ExpF64: @convention(c) (Double) -> Double
+    var tier2CbrtF64: @convention(c) (Double) -> Double
+    var tier2RoundF64: @convention(c) (Double) -> Double
+    var tier2HypotF64: @convention(c) (Double, Double) -> Double
 
     static let shared = JSJITRuntime(
         performOne: jsJITPerformOne,
@@ -990,6 +1005,8 @@ struct JSJITRuntime: Sendable {
         tier2Float16Decode: jsJITTier2Float16Decode,
         tier2Float16Encode: jsJITTier2Float16Encode,
         tier2LoadCharCode: jsJITTier2LoadCharCode,
+        tier2StringNarrowPtr: jsJITTier2StringNarrowPtr,
+        tier2CharFromCode: jsJITTier2CharFromCode,
         tier2CheckArrayIteratorIntact: jsJITTier2CheckArrayIteratorIntact,
         tier2StoreObjectSlot: jsJITTier2StoreObjectSlot,
         tier2StrictEqual: jsJITTier2StrictEqual,
@@ -998,7 +1015,16 @@ struct JSJITRuntime: Sendable {
         tier2GenericUnary: jsJITTier2GenericUnary,
         tier2GenericCmp: jsJITTier2GenericCmp,
         tier2CallGeneric: jsJITTier2CallGeneric,
-        tier2MaterializeCaller: jsJITMaterializeCallerFrame
+        tier2MaterializeCaller: jsJITMaterializeCallerFrame,
+        tier2ChargeLoop: jsJITTier2ChargeLoop,
+        tier2SinF64: jsJITTier2SinF64,
+        tier2CosF64: jsJITTier2CosF64,
+        tier2LogF64: jsJITTier2LogF64,
+        tier2Log2F64: jsJITTier2Log2F64,
+        tier2ExpF64: jsJITTier2ExpF64,
+        tier2CbrtF64: jsJITTier2CbrtF64,
+        tier2RoundF64: jsJITTier2RoundF64,
+        tier2HypotF64: jsJITTier2HypotF64
     )
 
     /// Stable heap-allocated pointer to `JSJITRuntime.shared` passed in `x5`/`x28` to compiled code.
@@ -1038,7 +1064,7 @@ private func recordJITSlowCall(
             // those fallback calls; immediately promote them to Tier-2 when eligible.
             if state.pointee.tier2Threshold != .max {
                 frame.pointee.code._withUnsafeGuaranteedRef { code in
-                    if code.jitTier2Entry == nil {
+                    if code.jitTier2Entry == nil, Tier2Codegen.loopCount(in: code) <= 1 {
                         _ = vm.compileForTier2JIT(code)
                     }
                 }
@@ -1053,8 +1079,11 @@ private func recordJITSlowCall(
 @inline(__always)
 private func shouldRecordTier2Feedback(_ codeRef: Unmanaged<JSBytecode>) -> Bool {
     codeRef._withUnsafeGuaranteedRef { code in
-        code.jitTier2Entry == nil
-            && code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount
+        code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount
+            && code.jitTier2Entry == nil
+            && !code.entry.isAsync
+            && !code.entry.isGenerator
+            && !code.entry.isAsyncGenerator
             && code.tier2Feedback?.tier2Disabled != true
             && (code.tier2Feedback?.profileSamples ?? 0) == 0
     }
@@ -1075,7 +1104,17 @@ private func jsJITPerformOne(
     let registers = UnsafeMutableRawPointer(frame.pointee.registers)
     let opcode = unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self)
     if state.pointee.tier2Threshold != .max, shouldRecordTier2Feedback(frame.pointee.code) {
-        jsJITRecordInstructionFeedback(frame: frame, pc: pc)
+        let eligible = frame.pointee.code._withUnsafeGuaranteedRef { code -> Bool in
+            if code.tier2Feedback != nil { return true }
+            if !Tier2Codegen.mayBeEligible(code) {
+                code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
+                return false
+            }
+            return true
+        }
+        if eligible {
+            jsJITRecordInstructionFeedback(frame: frame, pc: pc)
+        }
     }
 
     // In-frame shared fast paths (matching `Execute.swift`'s specialized handlers without leaving
@@ -1619,28 +1658,79 @@ private func jsJITChargeLoop(
     let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
     let interpreter = state.pointee.interpreter.unsafelyUnwrapped
     let tier2Threshold = state.pointee.tier2Threshold
-    let needsTier2Profile = frame.pointee.code._withUnsafeGuaranteedRef { code -> Bool in
+    let isLoopOpcode = UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.loop.rawValue
+    let needsTier2Exit = frame.pointee.code._withUnsafeGuaranteedRef { code -> Bool in
         let next = code.jitFastTicks &+ 1
         code.jitFastTicks = next
-        guard tier2Threshold != .max,
-            code.jitTier2Entry == nil,
+        // Only exit for Tier-2 profiling or OSR at actual `.loop` backedges. Other baseline
+        // `chargeLoop` callers (such as post-call step polls after a native direct call) pass
+        // `pc` solely for exception attribution after side effects have already occurred.
+        guard tier2Threshold != .max, isLoopOpcode else { return false }
+        if let t2 = code.jitTier2Entry, let table = code.jitTier2DeoptTable {
+            let targetPC = pc + Int(pc[1])
+            let word = targetPC - UnsafePointer(code.words)
+            if table.osrEntry(forWord: word, baseEntry: t2) != nil {
+                return true
+            }
+            return false
+        }
+        guard code.jitTier2Entry == nil,
             code.jitTier2DeoptTable == nil,
             code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
             code.tier2Feedback?.tier2Disabled != true
         else { return false }
-        let profileTick = max(UInt32(1), tier2Threshold >> 7)
-        return next >= profileTick && (code.tier2Feedback?.profileSamples ?? 0) == 0
+        let profileTick = max(UInt32(1), tier2Threshold >> 6)
+        let samples = code.tier2Feedback?.profileSamples ?? 0
+        guard next >= profileTick && samples < 2 else {
+            return false
+        }
+        if !Tier2Codegen.mayBeEligible(code) {
+            code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
+            return false
+        }
+        return true
     }
     do {
         try interpreter._withUnsafeGuaranteedRef { vm in
             _ = vm.begin(frame, pc)
             try vm.step(count: steps)
         }
-        if needsTier2Profile {
-            let opcode = UInt8(truncatingIfNeeded: pc.pointee)
+        if needsTier2Exit {
             outFrame.pointee = rawFrame
-            outPC.pointee = opcode == JSOpcode.loop.rawValue ? (pc + Int(pc[1])) : pc
+            outPC.pointee = pc + Int(pc[1])
             return false
+        }
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        guard let target else {
+            outFrame.pointee = nil
+            outPC.pointee = nil
+            return false
+        }
+        outFrame.pointee = UnsafeMutableRawPointer(target)
+        outPC.pointee = target.pointee.instruction
+        return false
+    }
+}
+
+/// Tier-2 loop step-charge helper: enforces step budgets and periodic interrupts without ever
+/// triggering Tier-1-to-Tier-2 profile/OSR exits (the caller is already executing inside Tier-2).
+private func jsJITTier2ChargeLoop(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>,
+    _ steps: Int,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    do {
+        try interpreter._withUnsafeGuaranteedRef { vm in
+            _ = vm.begin(frame, pc)
+            try vm.step(count: steps)
         }
         return true
     } catch {
@@ -2211,9 +2301,6 @@ private func jsJITCallSlow(
     // If we pushed a fresh callee frame at word 0, attempt hot tier-up immediately so the caller
     // can stay inside the JIT trampoline and jump straight to the callee's native entry.
     if target != frame {
-        if state.pointee.tier2Threshold != .max, shouldRecordTier2Feedback(frame.pointee.code) {
-            jsJITRecordCallFeedback(callerFrame: frame, callPC: pc, targetFrame: target)
-        }
         let shouldRecordSlow: Bool = target.pointee.code._withUnsafeGuaranteedRef { code in
             if code.jitEntry != nil || code.jitTier2Entry != nil { return false }
             if code.jitAttempted {
@@ -2310,6 +2397,15 @@ private func jsJITTier2PowF64(_ lhs: Double, _ rhs: Double) -> Double {
     JSNumber.power(lhs, rhs)
 }
 
+private func jsJITTier2SinF64(_ x: Double) -> Double { sin(x) }
+private func jsJITTier2CosF64(_ x: Double) -> Double { cos(x) }
+private func jsJITTier2LogF64(_ x: Double) -> Double { log(x) }
+private func jsJITTier2Log2F64(_ x: Double) -> Double { log2(x) }
+private func jsJITTier2ExpF64(_ x: Double) -> Double { exp(x) }
+private func jsJITTier2CbrtF64(_ x: Double) -> Double { cbrt(x) }
+private func jsJITTier2RoundF64(_ x: Double) -> Double { JSNumber.roundHalfUp(x) }
+private func jsJITTier2HypotF64(_ a: Double, _ b: Double) -> Double { hypot(a, b) }
+
 private func jsJITTier2CheckTypedArray(_ rawObj: UnsafeRawPointer, _ kindIndex: UInt8) -> Bool {
     guard Int(kindIndex) < jsJITTier2TypedKinds.count else { return false }
     let expected = jsJITTier2TypedKinds[Int(kindIndex)]
@@ -2344,6 +2440,20 @@ private func jsJITTier2LoadCharCode(_ rawStr: UnsafeRawPointer, _ index: Int32) 
         let unit = text.codeUnit(at: Int(index))
     else { return -1 }
     return Int32(unit)
+}
+
+private func jsJITTier2StringNarrowPtr(_ rawStr: UnsafeRawPointer) -> UnsafePointer<UInt8>? {
+    guard case .string(let text) = rawStr.assumingMemoryBound(to: JSValue.self).pointee else {
+        return nil
+    }
+    let view = text.stableView
+    guard view.count > 0 else { return nil }
+    return view.narrow
+}
+
+private func jsJITTier2CharFromCode(_ codeUnit: Int32, _ rawDst: UnsafeMutableRawPointer) {
+    let dst = rawDst.assumingMemoryBound(to: JSValue.self)
+    dst.store(.string(JSString(unit: UInt16(truncatingIfNeeded: codeUnit))))
 }
 
 private func jsJITTier2CheckArrayIteratorIntact(_ rawState: UnsafeMutableRawPointer) -> Bool {
