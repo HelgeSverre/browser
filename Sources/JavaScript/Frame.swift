@@ -54,6 +54,9 @@ struct JSFrame {
     var sourceDepth: Int
     /// The coroutine that the function goes on for. Without the flag `isCoroutine` this has no value.
     var coroutine: Unmanaged<JSCoroutine>
+    /// Native ARM64 resume address in the caller's compiled code, set by JIT-to-JIT calls and
+    /// cleared on interpreter/C frame pushes and trampoline exits. Guarded by `caller.code.jitEntry != nil`.
+    var callerNativeResume: UnsafeRawPointer? = nil
 
     @inline(__always) var environment: JSScope { JSScope.record(of: scope) }
 }
@@ -89,6 +92,7 @@ extension UnsafeMutablePointer<JSFrame> {
         pointee.code = code
         pointee.caller = caller
         pointee.sourceDepth = sourceDepth
+        pointee.callerNativeResume = nil
     }
 }
 

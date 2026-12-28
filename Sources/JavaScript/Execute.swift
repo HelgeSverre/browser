@@ -69,12 +69,14 @@ extension JSInterpreter {
             let threshold = state.pointee.jitThreshold
             if threshold != .max {
                 let isCompiled: Bool = entry.pointee.code._withUnsafeGuaranteedRef { code in
-                    if code.jitEntry != nil { return true }
+                    if code.jitEntry != nil { return !code.jitIsSmallLeaf || threshold == 1 }
                     if !code.jitAttempted {
                         let count = code.callCount &+ 1
                         code.callCount = count
                         if count >= threshold {
-                            return compileForJIT(code) != nil
+                            if compileForJIT(code) != nil {
+                                return !code.jitIsSmallLeaf || threshold == 1
+                            }
                         }
                     }
                     return false
@@ -650,6 +652,19 @@ private func executeJITLoop(
             }
             currentFrame = rawNextFrame.assumingMemoryBound(to: JSFrame.self)
             currentPC = nextPC
+            // The trampoline just restored C's `d8..d15`, so any promoted-loop `callerNativeResume`
+            // on active ancestor frames must fall back to unpromoted `jitOffsets` on return.
+            // Clear `currentFrame` unconditionally (it may have been pushed by a slow path with nil),
+            // then walk ancestors stopping at the first already-nil entry (amortized O(1) per frame).
+            currentFrame.pointee.callerNativeResume = nil
+            let stopCaller = initialFrame.pointee.caller
+            var walk = currentFrame.pointee.caller
+            while let f = walk {
+                if f.pointee.callerNativeResume == nil { break }
+                f.pointee.callerNativeResume = nil
+                if f == stopCaller { break }
+                walk = f.pointee.caller
+            }
         }
     #else
         return (initialFrame, initialPC)
@@ -2345,17 +2360,32 @@ private func enter(
     #if arch(arm64) && os(macOS)
         let jitThreshold = state.pointee.jitThreshold
         if jitThreshold != .max {
-            if code.jitEntry != nil || code.bumpCallCount() == jitThreshold {
-                return runJITBridge(
-                    s,
-                    first,
-                    UnsafeMutableRawPointer(registers),
-                    UnsafeMutableRawPointer(entered),
-                    constants,
-                    readCaches,
-                    variables,
-                    t
-                )
+            if code.jitEntry != nil {
+                if !code.jitIsSmallLeaf || jitThreshold == 1 || frame(f).pointee.code.jitEntry != nil {
+                    return runJITBridge(
+                        s,
+                        first,
+                        UnsafeMutableRawPointer(registers),
+                        UnsafeMutableRawPointer(entered),
+                        constants,
+                        readCaches,
+                        variables,
+                        t
+                    )
+                }
+            } else if code.callCount < jitThreshold {
+                if code.bumpCallCount() == jitThreshold {
+                    return runJITBridge(
+                        s,
+                        first,
+                        UnsafeMutableRawPointer(registers),
+                        UnsafeMutableRawPointer(entered),
+                        constants,
+                        readCaches,
+                        variables,
+                        t
+                    )
+                }
             }
         }
     #endif
@@ -3057,6 +3087,12 @@ extension Unmanaged<JSBytecode> {
 
     @_transparent
     fileprivate var jitEntry: UnsafeRawPointer? { _withUnsafeGuaranteedRef { $0.jitEntry } }
+
+    @_transparent
+    fileprivate var jitIsSmallLeaf: Bool { _withUnsafeGuaranteedRef { $0.jitIsSmallLeaf } }
+
+    @_transparent
+    fileprivate var callCount: UInt32 { _withUnsafeGuaranteedRef { $0.callCount } }
 
     @_transparent
     fileprivate func bumpCallCount() -> UInt32 {

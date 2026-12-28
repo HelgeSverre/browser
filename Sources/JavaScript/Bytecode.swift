@@ -758,6 +758,12 @@ final class JSBytecode {
     var jitSlowCalls: UInt32 = 0
     /// Fast-path progress ticks (JIT entries and periodic 64-step loop polls) for `.auto` deopt ratio.
     var jitFastTicks: UInt32 = 0
+    /// Whether compiled ARM64 code for this bytecode may touch callee-saved FP registers `d8..d15`
+    /// (true when it has promoted loops or direct JIT-to-JIT call sites).
+    var jitUsesCalleeSavedFP: Bool = false
+    /// Whether compiled ARM64 code is a small straight-line leaf (no loops, no calls, small body)
+    /// where interpreted callers stay in the interpreter in `.auto` mode to avoid trampoline bounce.
+    var jitIsSmallLeaf: Bool = false
     private let callees: [JSCallee]
 
     /// The registers in front of register 0, which every call provides.
