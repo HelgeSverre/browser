@@ -114,4 +114,38 @@ describe("classes", () => {
             child.extra, Object.keys(child).join(), order.join()])
             .toEqual([[3, 6], 1, true, false, 3, "step,extra", "static,field,constructor"]);
     });
+
+    test("derived super calls, polymorphic field adds, and instanceof preserve semantics", () => {
+        class Base {
+            label = "base";
+            constructor(value) { this.value = value; }
+        }
+        class First extends Base {
+            constructor(value) { super(value); this.label = "first"; }
+        }
+        class Second extends Base {}
+        let total = 0;
+        let last = null;
+        for (let i = 0; i < 64; i++) {
+            const stale = { prev: last };
+            const a = new First(i);
+            const b = new Second(i + 1);
+            last = stale;
+            total += a.value + b.value + a.label.length + b.label.length;
+            if (!(a instanceof Base) || !(b instanceof Base) || (a instanceof Second)) {
+                throw new Error("unexpected instanceof result");
+            }
+        }
+        expect(total).toBe(64 * 63 + 64 + 64 * 9);
+        class NonUndefinedReturn extends Base {
+            constructor(value) { super(value); return 42; }
+        }
+        expect(() => new NonUndefinedReturn(1)).toThrow(TypeError);
+        const BoundFirst = First.bind(null);
+        expect(new First(3) instanceof BoundFirst).toBe(true);
+        const nullProto = Object.create(null);
+        expect(nullProto instanceof Base).toBe(false);
+        const Custom = { [Symbol.hasInstance](value) { return value === 7; } };
+        expect([7 instanceof Custom, 8 instanceof Custom]).toEqual([true, false]);
+    });
 });
