@@ -5,23 +5,23 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 
 | Group | Files | Pass | Skip | Fail |
 | --- | ---: | ---: | ---: | ---: |
-| `built-ins/Array` | 50 | 94 | 6 | 0 |
+| `built-ins/Array` | 50 | 94 | 0 | 6 |
 | `built-ins/Array/Symbol.species` | 4 | 8 | 0 | 0 |
-| `built-ins/Array/from` | 47 | 86 | 4 | 0 |
+| `built-ins/Array/from` | 47 | 88 | 2 | 0 |
 | `built-ins/Array/fromAsync` | 95 | 168 | 18 | 0 |
 | `built-ins/Array/isArray` | 29 | 58 | 0 | 0 |
-| `built-ins/Array/length` | 34 | 64 | 2 | 0 |
-| `built-ins/Array/of` | 16 | 30 | 2 | 0 |
+| `built-ins/Array/length` | 34 | 66 | 0 | 0 |
+| `built-ins/Array/of` | 16 | 32 | 0 | 0 |
 | `built-ins/Array/prototype` | 7 | 14 | 0 | 0 |
 | `built-ins/Array/prototype/Symbol.iterator` | 1 | 2 | 0 | 0 |
 | `built-ins/Array/prototype/Symbol.unscopables` | 5 | 10 | 0 | 0 |
 | `built-ins/Array/prototype/at` | 13 | 26 | 0 | 0 |
-| `built-ins/Array/prototype/concat` | 69 | 133 | 4 | 0 |
+| `built-ins/Array/prototype/concat` | 69 | 135 | 0 | 2 |
 | `built-ins/Array/prototype/copyWithin` | 39 | 78 | 0 | 0 |
 | `built-ins/Array/prototype/entries` | 12 | 24 | 0 | 0 |
 | `built-ins/Array/prototype/every` | 218 | 431 | 0 | 2 |
 | `built-ins/Array/prototype/fill` | 22 | 44 | 0 | 0 |
-| `built-ins/Array/prototype/filter` | 242 | 474 | 4 | 2 |
+| `built-ins/Array/prototype/filter` | 242 | 476 | 0 | 4 |
 | `built-ins/Array/prototype/find` | 23 | 44 | 0 | 0 |
 | `built-ins/Array/prototype/findIndex` | 23 | 44 | 0 | 0 |
 | `built-ins/Array/prototype/findLast` | 24 | 46 | 0 | 0 |
@@ -34,17 +34,17 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Array/prototype/join` | 24 | 48 | 0 | 0 |
 | `built-ins/Array/prototype/keys` | 12 | 24 | 0 | 0 |
 | `built-ins/Array/prototype/lastIndexOf` | 198 | 393 | 0 | 2 |
-| `built-ins/Array/prototype/map` | 216 | 423 | 4 | 2 |
+| `built-ins/Array/prototype/map` | 216 | 425 | 0 | 4 |
 | `built-ins/Array/prototype/pop` | 23 | 46 | 0 | 0 |
 | `built-ins/Array/prototype/push` | 25 | 50 | 0 | 0 |
 | `built-ins/Array/prototype/reduce` | 260 | 517 | 0 | 0 |
 | `built-ins/Array/prototype/reduceRight` | 260 | 517 | 0 | 0 |
 | `built-ins/Array/prototype/reverse` | 18 | 36 | 0 | 0 |
 | `built-ins/Array/prototype/shift` | 20 | 40 | 0 | 0 |
-| `built-ins/Array/prototype/slice` | 71 | 138 | 4 | 0 |
+| `built-ins/Array/prototype/slice` | 71 | 140 | 0 | 2 |
 | `built-ins/Array/prototype/some` | 219 | 432 | 0 | 2 |
 | `built-ins/Array/prototype/sort` | 55 | 109 | 0 | 0 |
-| `built-ins/Array/prototype/splice` | 81 | 158 | 4 | 0 |
+| `built-ins/Array/prototype/splice` | 81 | 160 | 0 | 2 |
 | `built-ins/Array/prototype/toLocaleString` | 12 | 22 | 0 | 0 |
 | `built-ins/Array/prototype/toReversed` | 17 | 34 | 0 | 0 |
 | `built-ins/Array/prototype/toSorted` | 21 | 42 | 0 | 0 |
@@ -53,14 +53,79 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Array/prototype/unshift` | 22 | 44 | 0 | 0 |
 | `built-ins/Array/prototype/values` | 12 | 24 | 0 | 0 |
 | `built-ins/Array/prototype/with` | 21 | 42 | 0 | 0 |
+| `built-ins/ArrayBuffer` | 28 | 54 | 0 | 2 |
+| `built-ins/ArrayBuffer/Symbol.species` | 4 | 8 | 0 | 0 |
+| `built-ins/ArrayBuffer/isView` | 17 | 34 | 0 | 0 |
+| `built-ins/ArrayBuffer/prototype` | 2 | 4 | 0 | 0 |
+| `built-ins/ArrayBuffer/prototype/byteLength` | 10 | 16 | 4 | 0 |
+| `built-ins/ArrayBuffer/prototype/detached` | 11 | 18 | 4 | 0 |
+| `built-ins/ArrayBuffer/prototype/immutable` | 5 | 0 | 10 | 0 |
+| `built-ins/ArrayBuffer/prototype/maxByteLength` | 11 | 20 | 2 | 0 |
+| `built-ins/ArrayBuffer/prototype/resizable` | 10 | 18 | 2 | 0 |
+| `built-ins/ArrayBuffer/prototype/resize` | 22 | 40 | 4 | 0 |
+| `built-ins/ArrayBuffer/prototype/slice` | 33 | 62 | 4 | 0 |
+| `built-ins/ArrayBuffer/prototype/sliceToImmutable` | 11 | 0 | 22 | 0 |
+| `built-ins/ArrayBuffer/prototype/transfer` | 24 | 44 | 4 | 0 |
+| `built-ins/ArrayBuffer/prototype/transferToFixedLength` | 24 | 44 | 4 | 0 |
+| `built-ins/ArrayBuffer/prototype/transferToImmutable` | 9 | 0 | 18 | 0 |
 | `built-ins/ArrayIteratorPrototype/Symbol.toStringTag` | 3 | 6 | 0 | 0 |
-| `built-ins/ArrayIteratorPrototype/next` | 25 | 40 | 2 | 0 |
-| `built-ins/Boolean` | 25 | 48 | 2 | 0 |
+| `built-ins/ArrayIteratorPrototype/next` | 25 | 42 | 0 | 0 |
+| `built-ins/AsyncDisposableStack` | 13 | 24 | 0 | 2 |
+| `built-ins/AsyncDisposableStack/prototype` | 5 | 10 | 0 | 0 |
+| `built-ins/AsyncDisposableStack/prototype/adopt` | 12 | 24 | 0 | 0 |
+| `built-ins/AsyncDisposableStack/prototype/defer` | 11 | 22 | 0 | 0 |
+| `built-ins/AsyncDisposableStack/prototype/disposeAsync` | 19 | 38 | 0 | 0 |
+| `built-ins/AsyncDisposableStack/prototype/disposed` | 7 | 14 | 0 | 0 |
+| `built-ins/AsyncDisposableStack/prototype/move` | 13 | 26 | 0 | 0 |
+| `built-ins/AsyncDisposableStack/prototype/use` | 24 | 48 | 0 | 0 |
+| `built-ins/AsyncFunction` | 18 | 34 | 0 | 2 |
+| `built-ins/AsyncGeneratorFunction` | 17 | 30 | 0 | 4 |
+| `built-ins/AsyncGeneratorFunction/prototype` | 6 | 12 | 0 | 0 |
+| `built-ins/AsyncGeneratorPrototype` | 2 | 4 | 0 | 0 |
+| `built-ins/AsyncGeneratorPrototype/next` | 11 | 22 | 0 | 0 |
+| `built-ins/AsyncGeneratorPrototype/return` | 19 | 38 | 0 | 0 |
+| `built-ins/AsyncGeneratorPrototype/throw` | 16 | 32 | 0 | 0 |
+| `built-ins/BigInt` | 22 | 44 | 0 | 0 |
+| `built-ins/BigInt/asIntN` | 14 | 28 | 0 | 0 |
+| `built-ins/BigInt/asUintN` | 14 | 28 | 0 | 0 |
+| `built-ins/BigInt/parseInt` | 1 | 2 | 0 | 0 |
+| `built-ins/BigInt/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/BigInt/prototype/toLocaleString` | 1 | 2 | 0 | 0 |
+| `built-ins/BigInt/prototype/toString` | 13 | 24 | 0 | 2 |
+| `built-ins/BigInt/prototype/valueOf` | 8 | 14 | 0 | 2 |
+| `built-ins/Boolean` | 25 | 48 | 0 | 2 |
 | `built-ins/Boolean/prototype` | 5 | 9 | 0 | 0 |
 | `built-ins/Boolean/prototype/constructor` | 1 | 2 | 0 | 0 |
 | `built-ins/Boolean/prototype/toString` | 10 | 20 | 0 | 0 |
 | `built-ins/Boolean/prototype/valueOf` | 10 | 20 | 0 | 0 |
-| `built-ins/Date` | 79 | 152 | 6 | 0 |
+| `built-ins/DataView` | 62 | 74 | 46 | 4 |
+| `built-ins/DataView/prototype` | 1 | 2 | 0 | 0 |
+| `built-ins/DataView/prototype/buffer` | 11 | 18 | 4 | 0 |
+| `built-ins/DataView/prototype/byteLength` | 13 | 16 | 4 | 6 |
+| `built-ins/DataView/prototype/byteOffset` | 13 | 16 | 4 | 6 |
+| `built-ins/DataView/prototype/getBigInt64` | 21 | 28 | 14 | 0 |
+| `built-ins/DataView/prototype/getBigUint64` | 21 | 28 | 14 | 0 |
+| `built-ins/DataView/prototype/getFloat16` | 21 | 30 | 12 | 0 |
+| `built-ins/DataView/prototype/getFloat32` | 21 | 28 | 14 | 0 |
+| `built-ins/DataView/prototype/getFloat64` | 21 | 28 | 14 | 0 |
+| `built-ins/DataView/prototype/getInt16` | 18 | 28 | 8 | 0 |
+| `built-ins/DataView/prototype/getInt32` | 28 | 28 | 28 | 0 |
+| `built-ins/DataView/prototype/getInt8` | 17 | 28 | 6 | 0 |
+| `built-ins/DataView/prototype/getUint16` | 18 | 28 | 8 | 0 |
+| `built-ins/DataView/prototype/getUint32` | 18 | 28 | 8 | 0 |
+| `built-ins/DataView/prototype/getUint8` | 17 | 28 | 6 | 0 |
+| `built-ins/DataView/prototype/setBigInt64` | 24 | 46 | 2 | 0 |
+| `built-ins/DataView/prototype/setBigUint64` | 3 | 4 | 2 | 0 |
+| `built-ins/DataView/prototype/setFloat16` | 24 | 46 | 2 | 0 |
+| `built-ins/DataView/prototype/setFloat32` | 24 | 32 | 16 | 0 |
+| `built-ins/DataView/prototype/setFloat64` | 24 | 36 | 12 | 0 |
+| `built-ins/DataView/prototype/setInt16` | 24 | 32 | 16 | 0 |
+| `built-ins/DataView/prototype/setInt32` | 24 | 32 | 16 | 0 |
+| `built-ins/DataView/prototype/setInt8` | 22 | 32 | 12 | 0 |
+| `built-ins/DataView/prototype/setUint16` | 24 | 32 | 16 | 0 |
+| `built-ins/DataView/prototype/setUint32` | 24 | 32 | 16 | 0 |
+| `built-ins/DataView/prototype/setUint8` | 22 | 42 | 2 | 0 |
+| `built-ins/Date` | 79 | 152 | 0 | 6 |
 | `built-ins/Date/UTC` | 17 | 34 | 0 | 0 |
 | `built-ins/Date/now` | 6 | 12 | 0 | 0 |
 | `built-ins/Date/parse` | 8 | 16 | 0 | 0 |
@@ -111,35 +176,53 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Date/prototype/toTimeString` | 6 | 12 | 0 | 0 |
 | `built-ins/Date/prototype/toUTCString` | 9 | 18 | 0 | 0 |
 | `built-ins/Date/prototype/valueOf` | 6 | 12 | 0 | 0 |
-| `built-ins/Error` | 16 | 30 | 2 | 0 |
-| `built-ins/Error/isError` | 12 | 20 | 4 | 0 |
+| `built-ins/DisposableStack` | 13 | 24 | 0 | 2 |
+| `built-ins/DisposableStack/prototype` | 5 | 10 | 0 | 0 |
+| `built-ins/DisposableStack/prototype/adopt` | 12 | 24 | 0 | 0 |
+| `built-ins/DisposableStack/prototype/defer` | 11 | 22 | 0 | 0 |
+| `built-ins/DisposableStack/prototype/dispose` | 13 | 26 | 0 | 0 |
+| `built-ins/DisposableStack/prototype/disposed` | 7 | 14 | 0 | 0 |
+| `built-ins/DisposableStack/prototype/move` | 13 | 26 | 0 | 0 |
+| `built-ins/DisposableStack/prototype/use` | 19 | 38 | 0 | 0 |
+| `built-ins/Error` | 16 | 30 | 0 | 2 |
+| `built-ins/Error/isError` | 12 | 22 | 0 | 2 |
 | `built-ins/Error/prototype` | 9 | 18 | 0 | 0 |
 | `built-ins/Error/prototype/constructor` | 2 | 4 | 0 | 0 |
 | `built-ins/Error/prototype/message` | 1 | 2 | 0 | 0 |
 | `built-ins/Error/prototype/name` | 1 | 2 | 0 | 0 |
 | `built-ins/Error/prototype/stack` | 35 | 0 | 70 | 0 |
 | `built-ins/Error/prototype/toString` | 17 | 34 | 0 | 0 |
-| `built-ins/Function` | 179 | 220 | 29 | 0 |
-| `built-ins/Function/internals/Call` | 2 | 2 | 2 | 0 |
-| `built-ins/Function/internals/Construct` | 6 | 6 | 6 | 0 |
+| `built-ins/FinalizationRegistry` | 16 | 30 | 0 | 2 |
+| `built-ins/FinalizationRegistry/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/FinalizationRegistry/prototype/register` | 17 | 34 | 0 | 0 |
+| `built-ins/FinalizationRegistry/prototype/unregister` | 10 | 20 | 0 | 0 |
+| `built-ins/Function` | 179 | 224 | 21 | 4 |
+| `built-ins/Function/internals/Call` | 2 | 2 | 0 | 2 |
+| `built-ins/Function/internals/Construct` | 6 | 10 | 0 | 2 |
 | `built-ins/Function/length` | 13 | 26 | 0 | 0 |
 | `built-ins/Function/prototype` | 17 | 34 | 0 | 0 |
 | `built-ins/Function/prototype/Symbol.hasInstance` | 11 | 22 | 0 | 0 |
-| `built-ins/Function/prototype/apply` | 48 | 84 | 4 | 0 |
+| `built-ins/Function/prototype/apply` | 48 | 84 | 0 | 4 |
 | `built-ins/Function/prototype/arguments` | 1 | 2 | 0 | 0 |
-| `built-ins/Function/prototype/bind` | 100 | 194 | 6 | 0 |
+| `built-ins/Function/prototype/bind` | 100 | 194 | 0 | 6 |
 | `built-ins/Function/prototype/call` | 49 | 90 | 0 | 0 |
 | `built-ins/Function/prototype/caller` | 1 | 2 | 0 | 0 |
 | `built-ins/Function/prototype/caller-arguments` | 1 | 2 | 0 | 0 |
 | `built-ins/Function/prototype/constructor` | 1 | 2 | 0 | 0 |
 | `built-ins/Function/prototype/toString` | 80 | 154 | 4 | 2 |
+| `built-ins/GeneratorFunction` | 17 | 2 | 32 | 0 |
+| `built-ins/GeneratorFunction/prototype` | 6 | 0 | 12 | 0 |
+| `built-ins/GeneratorPrototype` | 2 | 0 | 4 | 0 |
+| `built-ins/GeneratorPrototype/next` | 14 | 0 | 28 | 0 |
+| `built-ins/GeneratorPrototype/return` | 23 | 0 | 46 | 0 |
+| `built-ins/GeneratorPrototype/throw` | 22 | 0 | 44 | 0 |
 | `built-ins/Infinity` | 6 | 10 | 0 | 0 |
 | `built-ins/JSON` | 6 | 12 | 0 | 0 |
 | `built-ins/JSON/isRawJSON` | 6 | 0 | 12 | 0 |
 | `built-ins/JSON/parse` | 77 | 144 | 10 | 0 |
 | `built-ins/JSON/rawJSON` | 10 | 0 | 20 | 0 |
-| `built-ins/JSON/stringify` | 67 | 130 | 4 | 0 |
-| `built-ins/Map` | 30 | 58 | 2 | 0 |
+| `built-ins/JSON/stringify` | 67 | 132 | 0 | 2 |
+| `built-ins/Map` | 30 | 58 | 0 | 2 |
 | `built-ins/Map/Symbol.species` | 4 | 8 | 0 | 0 |
 | `built-ins/Map/groupBy` | 14 | 28 | 0 | 0 |
 | `built-ins/Map/prototype` | 4 | 8 | 0 | 0 |
@@ -182,7 +265,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Math/cosh` | 5 | 10 | 0 | 0 |
 | `built-ins/Math/exp` | 9 | 18 | 0 | 0 |
 | `built-ins/Math/expm1` | 5 | 10 | 0 | 0 |
-| `built-ins/Math/f16round` | 5 | 8 | 2 | 0 |
+| `built-ins/Math/f16round` | 5 | 10 | 0 | 0 |
 | `built-ins/Math/floor` | 11 | 22 | 0 | 0 |
 | `built-ins/Math/fround` | 9 | 18 | 0 | 0 |
 | `built-ins/Math/hypot` | 12 | 24 | 0 | 0 |
@@ -206,19 +289,19 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Math/trunc` | 12 | 24 | 0 | 0 |
 | `built-ins/NaN` | 6 | 10 | 0 | 0 |
 | `built-ins/NativeErrors` | 4 | 8 | 0 | 0 |
-| `built-ins/NativeErrors/EvalError` | 10 | 18 | 2 | 0 |
+| `built-ins/NativeErrors/EvalError` | 10 | 18 | 0 | 2 |
 | `built-ins/NativeErrors/EvalError/prototype` | 5 | 10 | 0 | 0 |
-| `built-ins/NativeErrors/RangeError` | 10 | 18 | 2 | 0 |
+| `built-ins/NativeErrors/RangeError` | 10 | 18 | 0 | 2 |
 | `built-ins/NativeErrors/RangeError/prototype` | 5 | 10 | 0 | 0 |
-| `built-ins/NativeErrors/ReferenceError` | 10 | 18 | 2 | 0 |
+| `built-ins/NativeErrors/ReferenceError` | 10 | 18 | 0 | 2 |
 | `built-ins/NativeErrors/ReferenceError/prototype` | 5 | 10 | 0 | 0 |
-| `built-ins/NativeErrors/SyntaxError` | 10 | 18 | 2 | 0 |
+| `built-ins/NativeErrors/SyntaxError` | 10 | 18 | 0 | 2 |
 | `built-ins/NativeErrors/SyntaxError/prototype` | 5 | 10 | 0 | 0 |
-| `built-ins/NativeErrors/TypeError` | 10 | 18 | 2 | 0 |
+| `built-ins/NativeErrors/TypeError` | 10 | 18 | 0 | 2 |
 | `built-ins/NativeErrors/TypeError/prototype` | 5 | 10 | 0 | 0 |
-| `built-ins/NativeErrors/URIError` | 10 | 18 | 2 | 0 |
+| `built-ins/NativeErrors/URIError` | 10 | 18 | 0 | 2 |
 | `built-ins/NativeErrors/URIError/prototype` | 5 | 10 | 0 | 0 |
-| `built-ins/Number` | 120 | 238 | 2 | 0 |
+| `built-ins/Number` | 120 | 238 | 0 | 2 |
 | `built-ins/Number/MAX_VALUE` | 4 | 8 | 0 | 0 |
 | `built-ins/Number/MIN_VALUE` | 4 | 8 | 0 | 0 |
 | `built-ins/Number/NEGATIVE_INFINITY` | 4 | 8 | 0 | 0 |
@@ -236,7 +319,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Number/prototype/toPrecision` | 17 | 34 | 0 | 0 |
 | `built-ins/Number/prototype/toString` | 90 | 180 | 0 | 0 |
 | `built-ins/Number/prototype/valueOf` | 11 | 22 | 0 | 0 |
-| `built-ins/Object` | 61 | 120 | 2 | 0 |
+| `built-ins/Object` | 61 | 120 | 0 | 2 |
 | `built-ins/Object/assign` | 38 | 76 | 0 | 0 |
 | `built-ins/Object/create` | 320 | 640 | 0 | 0 |
 | `built-ins/Object/defineProperties` | 632 | 1264 | 0 | 0 |
@@ -274,22 +357,38 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Object/seal` | 94 | 184 | 2 | 0 |
 | `built-ins/Object/setPrototypeOf` | 12 | 24 | 0 | 0 |
 | `built-ins/Object/values` | 20 | 40 | 0 | 0 |
-| `built-ins/Proxy` | 28 | 52 | 4 | 0 |
-| `built-ins/Proxy/apply` | 14 | 20 | 8 | 0 |
-| `built-ins/Proxy/construct` | 29 | 36 | 22 | 0 |
-| `built-ins/Proxy/defineProperty` | 24 | 32 | 16 | 0 |
-| `built-ins/Proxy/deleteProperty` | 17 | 28 | 2 | 0 |
+| `built-ins/Promise` | 58 | 112 | 0 | 2 |
+| `built-ins/Promise/Symbol.species` | 5 | 0 | 0 | 10 |
+| `built-ins/Promise/all` | 98 | 190 | 0 | 6 |
+| `built-ins/Promise/allKeyed` | 45 | 0 | 90 | 0 |
+| `built-ins/Promise/allSettled` | 104 | 4 | 204 | 0 |
+| `built-ins/Promise/allSettledKeyed` | 44 | 0 | 88 | 0 |
+| `built-ins/Promise/any` | 94 | 4 | 184 | 0 |
+| `built-ins/Promise/prototype` | 6 | 12 | 0 | 0 |
+| `built-ins/Promise/prototype/catch` | 14 | 20 | 0 | 8 |
+| `built-ins/Promise/prototype/finally` | 29 | 0 | 58 | 0 |
+| `built-ins/Promise/prototype/then` | 75 | 130 | 0 | 16 |
+| `built-ins/Promise/race` | 94 | 180 | 0 | 8 |
+| `built-ins/Promise/reject` | 15 | 26 | 0 | 4 |
+| `built-ins/Promise/resolve` | 30 | 56 | 0 | 4 |
+| `built-ins/Promise/try` | 15 | 30 | 0 | 0 |
+| `built-ins/Promise/withResolvers` | 6 | 0 | 12 | 0 |
+| `built-ins/Proxy` | 28 | 52 | 0 | 4 |
+| `built-ins/Proxy/apply` | 14 | 24 | 2 | 2 |
+| `built-ins/Proxy/construct` | 29 | 54 | 0 | 4 |
+| `built-ins/Proxy/defineProperty` | 24 | 46 | 0 | 2 |
+| `built-ins/Proxy/deleteProperty` | 17 | 30 | 0 | 0 |
 | `built-ins/Proxy/enumerate` | 1 | 2 | 0 | 0 |
-| `built-ins/Proxy/get` | 19 | 36 | 2 | 0 |
-| `built-ins/Proxy/getOwnPropertyDescriptor` | 21 | 38 | 4 | 0 |
-| `built-ins/Proxy/getPrototypeOf` | 19 | 36 | 2 | 0 |
-| `built-ins/Proxy/has` | 26 | 41 | 2 | 0 |
-| `built-ins/Proxy/isExtensible` | 12 | 22 | 2 | 0 |
-| `built-ins/Proxy/ownKeys` | 27 | 50 | 4 | 0 |
-| `built-ins/Proxy/preventExtensions` | 12 | 21 | 2 | 0 |
+| `built-ins/Proxy/get` | 19 | 38 | 0 | 0 |
+| `built-ins/Proxy/getOwnPropertyDescriptor` | 21 | 42 | 0 | 0 |
+| `built-ins/Proxy/getPrototypeOf` | 19 | 38 | 0 | 0 |
+| `built-ins/Proxy/has` | 26 | 43 | 0 | 0 |
+| `built-ins/Proxy/isExtensible` | 12 | 24 | 0 | 0 |
+| `built-ins/Proxy/ownKeys` | 27 | 54 | 0 | 0 |
+| `built-ins/Proxy/preventExtensions` | 12 | 23 | 0 | 0 |
 | `built-ins/Proxy/revocable` | 18 | 34 | 1 | 0 |
-| `built-ins/Proxy/set` | 27 | 52 | 2 | 0 |
-| `built-ins/Proxy/setPrototypeOf` | 17 | 32 | 2 | 0 |
+| `built-ins/Proxy/set` | 27 | 54 | 0 | 0 |
+| `built-ins/Proxy/setPrototypeOf` | 17 | 34 | 0 | 0 |
 | `built-ins/Reflect` | 3 | 6 | 0 | 0 |
 | `built-ins/Reflect/apply` | 9 | 18 | 0 | 0 |
 | `built-ins/Reflect/construct` | 10 | 20 | 0 | 0 |
@@ -305,43 +404,43 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Reflect/preventExtensions` | 10 | 20 | 0 | 0 |
 | `built-ins/Reflect/set` | 18 | 36 | 0 | 0 |
 | `built-ins/Reflect/setPrototypeOf` | 14 | 28 | 0 | 0 |
-| `built-ins/RegExp` | 488 | 972 | 2 | 2 |
+| `built-ins/RegExp` | 488 | 972 | 0 | 4 |
 | `built-ins/RegExp/CharacterClassEscapes` | 12 | 12 | 0 | 12 |
 | `built-ins/RegExp/Symbol.species` | 4 | 8 | 0 | 0 |
 | `built-ins/RegExp/dotall` | 4 | 8 | 0 | 0 |
-| `built-ins/RegExp/escape` | 20 | 38 | 2 | 0 |
+| `built-ins/RegExp/escape` | 20 | 40 | 0 | 0 |
 | `built-ins/RegExp/lookBehind` | 17 | 34 | 0 | 0 |
 | `built-ins/RegExp/match-indices` | 14 | 28 | 0 | 0 |
 | `built-ins/RegExp/named-groups` | 36 | 72 | 0 | 0 |
-| `built-ins/RegExp/property-escapes` | 144 | 0 | 288 | 0 |
-| `built-ins/RegExp/property-escapes/generated` | 441 | 0 | 882 | 0 |
-| `built-ins/RegExp/property-escapes/generated/strings` | 28 | 0 | 56 | 0 |
+| `built-ins/RegExp/property-escapes` | 144 | 288 | 0 | 0 |
+| `built-ins/RegExp/property-escapes/generated` | 441 | 0 | 0 | 882 |
+| `built-ins/RegExp/property-escapes/generated/strings` | 28 | 56 | 0 | 0 |
 | `built-ins/RegExp/prototype` | 10 | 20 | 0 | 0 |
 | `built-ins/RegExp/prototype/Symbol.match` | 53 | 106 | 0 | 0 |
 | `built-ins/RegExp/prototype/Symbol.matchAll` | 26 | 52 | 0 | 0 |
 | `built-ins/RegExp/prototype/Symbol.replace` | 70 | 138 | 0 | 0 |
 | `built-ins/RegExp/prototype/Symbol.search` | 23 | 46 | 0 | 0 |
-| `built-ins/RegExp/prototype/Symbol.split` | 44 | 86 | 2 | 0 |
-| `built-ins/RegExp/prototype/dotAll` | 8 | 14 | 2 | 0 |
-| `built-ins/RegExp/prototype/exec` | 79 | 156 | 2 | 0 |
+| `built-ins/RegExp/prototype/Symbol.split` | 44 | 88 | 0 | 0 |
+| `built-ins/RegExp/prototype/dotAll` | 8 | 14 | 0 | 2 |
+| `built-ins/RegExp/prototype/exec` | 79 | 158 | 0 | 0 |
 | `built-ins/RegExp/prototype/flags` | 16 | 32 | 0 | 0 |
-| `built-ins/RegExp/prototype/global` | 10 | 18 | 2 | 0 |
-| `built-ins/RegExp/prototype/hasIndices` | 8 | 14 | 2 | 0 |
-| `built-ins/RegExp/prototype/ignoreCase` | 10 | 18 | 2 | 0 |
-| `built-ins/RegExp/prototype/multiline` | 10 | 18 | 2 | 0 |
-| `built-ins/RegExp/prototype/source` | 12 | 22 | 2 | 0 |
-| `built-ins/RegExp/prototype/sticky` | 8 | 14 | 2 | 0 |
+| `built-ins/RegExp/prototype/global` | 10 | 18 | 0 | 2 |
+| `built-ins/RegExp/prototype/hasIndices` | 8 | 14 | 0 | 2 |
+| `built-ins/RegExp/prototype/ignoreCase` | 10 | 18 | 0 | 2 |
+| `built-ins/RegExp/prototype/multiline` | 10 | 18 | 0 | 2 |
+| `built-ins/RegExp/prototype/source` | 12 | 22 | 0 | 2 |
+| `built-ins/RegExp/prototype/sticky` | 8 | 14 | 0 | 2 |
 | `built-ins/RegExp/prototype/test` | 45 | 90 | 0 | 0 |
 | `built-ins/RegExp/prototype/toString` | 9 | 18 | 0 | 0 |
-| `built-ins/RegExp/prototype/unicode` | 8 | 14 | 2 | 0 |
-| `built-ins/RegExp/prototype/unicodeSets` | 38 | 74 | 2 | 0 |
+| `built-ins/RegExp/prototype/unicode` | 8 | 14 | 0 | 2 |
+| `built-ins/RegExp/prototype/unicodeSets` | 38 | 74 | 0 | 2 |
 | `built-ins/RegExp/regexp-modifiers` | 62 | 124 | 0 | 0 |
 | `built-ins/RegExp/regexp-modifiers/syntax/valid` | 8 | 16 | 0 | 0 |
 | `built-ins/RegExp/unicodeSets` | 4 | 8 | 0 | 0 |
-| `built-ins/RegExp/unicodeSets/generated` | 114 | 96 | 132 | 0 |
+| `built-ins/RegExp/unicodeSets/generated` | 114 | 228 | 0 | 0 |
 | `built-ins/RegExpStringIteratorPrototype` | 2 | 4 | 0 | 0 |
 | `built-ins/RegExpStringIteratorPrototype/next` | 15 | 30 | 0 | 0 |
-| `built-ins/Set` | 22 | 42 | 2 | 0 |
+| `built-ins/Set` | 22 | 42 | 0 | 2 |
 | `built-ins/Set/Symbol.species` | 4 | 8 | 0 | 0 |
 | `built-ins/Set/prototype` | 2 | 4 | 0 | 0 |
 | `built-ins/Set/prototype/Symbol.iterator` | 1 | 2 | 0 | 0 |
@@ -365,7 +464,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Set/prototype/values` | 18 | 36 | 0 | 0 |
 | `built-ins/SetIteratorPrototype` | 1 | 2 | 0 | 0 |
 | `built-ins/SetIteratorPrototype/next` | 10 | 20 | 0 | 0 |
-| `built-ins/String` | 92 | 181 | 2 | 0 |
+| `built-ins/String` | 92 | 181 | 0 | 2 |
 | `built-ins/String/fromCharCode` | 17 | 34 | 0 | 0 |
 | `built-ins/String/fromCodePoint` | 11 | 22 | 0 | 0 |
 | `built-ins/String/prototype` | 7 | 14 | 0 | 0 |
@@ -383,7 +482,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/String/prototype/lastIndexOf` | 25 | 50 | 0 | 0 |
 | `built-ins/String/prototype/localeCompare` | 13 | 26 | 0 | 0 |
 | `built-ins/String/prototype/match` | 51 | 102 | 0 | 0 |
-| `built-ins/String/prototype/matchAll` | 25 | 48 | 2 | 0 |
+| `built-ins/String/prototype/matchAll` | 25 | 50 | 0 | 0 |
 | `built-ins/String/prototype/normalize` | 14 | 28 | 0 | 0 |
 | `built-ins/String/prototype/padEnd` | 13 | 26 | 0 | 0 |
 | `built-ins/String/prototype/padStart` | 13 | 26 | 0 | 0 |
@@ -398,40 +497,197 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/String/prototype/toLocaleLowerCase` | 28 | 56 | 0 | 0 |
 | `built-ins/String/prototype/toLocaleUpperCase` | 26 | 52 | 0 | 0 |
 | `built-ins/String/prototype/toLowerCase` | 30 | 60 | 0 | 0 |
-| `built-ins/String/prototype/toString` | 7 | 12 | 2 | 0 |
+| `built-ins/String/prototype/toString` | 7 | 12 | 0 | 2 |
 | `built-ins/String/prototype/toUpperCase` | 26 | 52 | 0 | 0 |
 | `built-ins/String/prototype/toWellFormed` | 8 | 16 | 0 | 0 |
 | `built-ins/String/prototype/trim` | 129 | 258 | 0 | 0 |
 | `built-ins/String/prototype/trimEnd` | 23 | 46 | 0 | 0 |
 | `built-ins/String/prototype/trimStart` | 23 | 46 | 0 | 0 |
-| `built-ins/String/prototype/valueOf` | 7 | 12 | 2 | 0 |
+| `built-ins/String/prototype/valueOf` | 7 | 12 | 0 | 2 |
 | `built-ins/String/raw` | 30 | 60 | 0 | 0 |
 | `built-ins/StringIteratorPrototype` | 2 | 4 | 0 | 0 |
 | `built-ins/StringIteratorPrototype/next` | 5 | 10 | 0 | 0 |
 | `built-ins/Symbol` | 12 | 22 | 0 | 0 |
-| `built-ins/Symbol/asyncDispose` | 3 | 2 | 4 | 0 |
-| `built-ins/Symbol/asyncIterator` | 2 | 2 | 2 | 0 |
-| `built-ins/Symbol/dispose` | 3 | 2 | 4 | 0 |
-| `built-ins/Symbol/for` | 9 | 16 | 2 | 0 |
-| `built-ins/Symbol/hasInstance` | 2 | 2 | 2 | 0 |
-| `built-ins/Symbol/isConcatSpreadable` | 2 | 2 | 2 | 0 |
-| `built-ins/Symbol/iterator` | 2 | 2 | 2 | 0 |
-| `built-ins/Symbol/keyFor` | 8 | 14 | 2 | 0 |
-| `built-ins/Symbol/match` | 2 | 2 | 2 | 0 |
-| `built-ins/Symbol/matchAll` | 2 | 2 | 2 | 0 |
+| `built-ins/Symbol/asyncDispose` | 3 | 6 | 0 | 0 |
+| `built-ins/Symbol/asyncIterator` | 2 | 4 | 0 | 0 |
+| `built-ins/Symbol/dispose` | 3 | 6 | 0 | 0 |
+| `built-ins/Symbol/for` | 9 | 18 | 0 | 0 |
+| `built-ins/Symbol/hasInstance` | 2 | 4 | 0 | 0 |
+| `built-ins/Symbol/isConcatSpreadable` | 2 | 4 | 0 | 0 |
+| `built-ins/Symbol/iterator` | 2 | 4 | 0 | 0 |
+| `built-ins/Symbol/keyFor` | 8 | 16 | 0 | 0 |
+| `built-ins/Symbol/match` | 2 | 4 | 0 | 0 |
+| `built-ins/Symbol/matchAll` | 2 | 4 | 0 | 0 |
 | `built-ins/Symbol/prototype` | 3 | 6 | 0 | 0 |
 | `built-ins/Symbol/prototype/Symbol.toPrimitive` | 9 | 18 | 0 | 0 |
 | `built-ins/Symbol/prototype/description` | 7 | 14 | 0 | 0 |
 | `built-ins/Symbol/prototype/toString` | 8 | 14 | 0 | 0 |
 | `built-ins/Symbol/prototype/valueOf` | 8 | 16 | 0 | 0 |
-| `built-ins/Symbol/replace` | 2 | 2 | 2 | 0 |
-| `built-ins/Symbol/search` | 2 | 2 | 2 | 0 |
-| `built-ins/Symbol/species` | 4 | 4 | 2 | 2 |
-| `built-ins/Symbol/split` | 2 | 2 | 2 | 0 |
-| `built-ins/Symbol/toPrimitive` | 2 | 2 | 2 | 0 |
-| `built-ins/Symbol/toStringTag` | 2 | 2 | 2 | 0 |
-| `built-ins/Symbol/unscopables` | 2 | 2 | 2 | 0 |
-| `built-ins/WeakMap` | 24 | 46 | 2 | 0 |
+| `built-ins/Symbol/replace` | 2 | 4 | 0 | 0 |
+| `built-ins/Symbol/search` | 2 | 4 | 0 | 0 |
+| `built-ins/Symbol/species` | 4 | 6 | 0 | 2 |
+| `built-ins/Symbol/split` | 2 | 4 | 0 | 0 |
+| `built-ins/Symbol/toPrimitive` | 2 | 4 | 0 | 0 |
+| `built-ins/Symbol/toStringTag` | 2 | 4 | 0 | 0 |
+| `built-ins/Symbol/unscopables` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArray` | 9 | 18 | 0 | 0 |
+| `built-ins/TypedArray/Symbol.species` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArray/from` | 21 | 42 | 0 | 0 |
+| `built-ins/TypedArray/of` | 8 | 16 | 0 | 0 |
+| `built-ins/TypedArray/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArray/prototype/Symbol.iterator` | 1 | 2 | 0 | 0 |
+| `built-ins/TypedArray/prototype/Symbol.toStringTag` | 9 | 18 | 0 | 0 |
+| `built-ins/TypedArray/prototype/Symbol.toStringTag/BigInt` | 9 | 18 | 0 | 0 |
+| `built-ins/TypedArray/prototype/at` | 14 | 4 | 24 | 0 |
+| `built-ins/TypedArray/prototype/at/BigInt` | 1 | 0 | 2 | 0 |
+| `built-ins/TypedArray/prototype/buffer` | 10 | 20 | 0 | 0 |
+| `built-ins/TypedArray/prototype/buffer/BigInt` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArray/prototype/byteLength` | 14 | 28 | 0 | 0 |
+| `built-ins/TypedArray/prototype/byteLength/BigInt` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArray/prototype/byteOffset` | 12 | 24 | 0 | 0 |
+| `built-ins/TypedArray/prototype/byteOffset/BigInt` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArray/prototype/copyWithin` | 41 | 72 | 2 | 8 |
+| `built-ins/TypedArray/prototype/copyWithin/BigInt` | 24 | 48 | 0 | 0 |
+| `built-ins/TypedArray/prototype/entries` | 15 | 30 | 0 | 0 |
+| `built-ins/TypedArray/prototype/entries/BigInt` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArray/prototype/every` | 28 | 56 | 0 | 0 |
+| `built-ins/TypedArray/prototype/every/BigInt` | 16 | 32 | 0 | 0 |
+| `built-ins/TypedArray/prototype/fill` | 34 | 66 | 2 | 0 |
+| `built-ins/TypedArray/prototype/fill/BigInt` | 18 | 36 | 0 | 0 |
+| `built-ins/TypedArray/prototype/filter` | 49 | 96 | 2 | 0 |
+| `built-ins/TypedArray/prototype/filter/BigInt` | 38 | 76 | 0 | 0 |
+| `built-ins/TypedArray/prototype/find` | 25 | 48 | 0 | 0 |
+| `built-ins/TypedArray/prototype/find/BigInt` | 13 | 24 | 0 | 0 |
+| `built-ins/TypedArray/prototype/findIndex` | 25 | 48 | 0 | 0 |
+| `built-ins/TypedArray/prototype/findIndex/BigInt` | 13 | 24 | 0 | 0 |
+| `built-ins/TypedArray/prototype/findLast` | 25 | 48 | 0 | 0 |
+| `built-ins/TypedArray/prototype/findLast/BigInt` | 13 | 24 | 0 | 0 |
+| `built-ins/TypedArray/prototype/findLastIndex` | 25 | 48 | 0 | 0 |
+| `built-ins/TypedArray/prototype/findLastIndex/BigInt` | 13 | 24 | 0 | 0 |
+| `built-ins/TypedArray/prototype/forEach` | 27 | 54 | 0 | 0 |
+| `built-ins/TypedArray/prototype/forEach/BigInt` | 15 | 30 | 0 | 0 |
+| `built-ins/TypedArray/prototype/includes` | 31 | 58 | 4 | 0 |
+| `built-ins/TypedArray/prototype/includes/BigInt` | 14 | 24 | 4 | 0 |
+| `built-ins/TypedArray/prototype/indexOf` | 28 | 52 | 4 | 0 |
+| `built-ins/TypedArray/prototype/indexOf/BigInt` | 15 | 26 | 4 | 0 |
+| `built-ins/TypedArray/prototype/join` | 23 | 44 | 2 | 0 |
+| `built-ins/TypedArray/prototype/join/BigInt` | 9 | 16 | 2 | 0 |
+| `built-ins/TypedArray/prototype/keys` | 15 | 30 | 0 | 0 |
+| `built-ins/TypedArray/prototype/keys/BigInt` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArray/prototype/lastIndexOf` | 28 | 52 | 4 | 0 |
+| `built-ins/TypedArray/prototype/lastIndexOf/BigInt` | 14 | 24 | 4 | 0 |
+| `built-ins/TypedArray/prototype/length` | 14 | 28 | 0 | 0 |
+| `built-ins/TypedArray/prototype/length/BigInt` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArray/prototype/map` | 51 | 100 | 2 | 0 |
+| `built-ins/TypedArray/prototype/map/BigInt` | 34 | 68 | 0 | 0 |
+| `built-ins/TypedArray/prototype/reduce` | 31 | 62 | 0 | 0 |
+| `built-ins/TypedArray/prototype/reduce/BigInt` | 19 | 38 | 0 | 0 |
+| `built-ins/TypedArray/prototype/reduceRight` | 31 | 62 | 0 | 0 |
+| `built-ins/TypedArray/prototype/reduceRight/BigInt` | 19 | 38 | 0 | 0 |
+| `built-ins/TypedArray/prototype/reverse` | 16 | 30 | 2 | 0 |
+| `built-ins/TypedArray/prototype/reverse/BigInt` | 6 | 12 | 0 | 0 |
+| `built-ins/TypedArray/prototype/set` | 61 | 112 | 10 | 0 |
+| `built-ins/TypedArray/prototype/set/BigInt` | 49 | 92 | 6 | 0 |
+| `built-ins/TypedArray/prototype/slice` | 54 | 94 | 14 | 0 |
+| `built-ins/TypedArray/prototype/slice/BigInt` | 38 | 64 | 12 | 0 |
+| `built-ins/TypedArray/prototype/some` | 28 | 56 | 0 | 0 |
+| `built-ins/TypedArray/prototype/some/BigInt` | 16 | 32 | 0 | 0 |
+| `built-ins/TypedArray/prototype/sort` | 26 | 48 | 4 | 0 |
+| `built-ins/TypedArray/prototype/sort/BigInt` | 10 | 20 | 0 | 0 |
+| `built-ins/TypedArray/prototype/subarray` | 40 | 80 | 0 | 0 |
+| `built-ins/TypedArray/prototype/subarray/BigInt` | 27 | 54 | 0 | 0 |
+| `built-ins/TypedArray/prototype/toLocaleString` | 25 | 50 | 0 | 0 |
+| `built-ins/TypedArray/prototype/toLocaleString/BigInt` | 14 | 28 | 0 | 0 |
+| `built-ins/TypedArray/prototype/toReversed` | 9 | 18 | 0 | 0 |
+| `built-ins/TypedArray/prototype/toSorted` | 12 | 24 | 0 | 0 |
+| `built-ins/TypedArray/prototype/toString` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArray/prototype/toString/BigInt` | 1 | 2 | 0 | 0 |
+| `built-ins/TypedArray/prototype/values` | 17 | 34 | 0 | 0 |
+| `built-ins/TypedArray/prototype/values/BigInt` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArray/prototype/with` | 23 | 46 | 0 | 0 |
+| `built-ins/TypedArray/prototype/with/BigInt` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/BigInt64Array` | 8 | 16 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/BigInt64Array/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/BigUint64Array` | 8 | 16 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/BigUint64Array/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Float32Array` | 7 | 14 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Float32Array/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Float64Array` | 7 | 14 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Float64Array/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Int16Array` | 7 | 14 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Int16Array/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Int32Array` | 7 | 14 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Int32Array/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Int8Array` | 7 | 14 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Int8Array/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Uint16Array` | 7 | 14 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Uint16Array/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Uint32Array` | 7 | 14 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Uint32Array/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Uint8Array` | 7 | 14 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Uint8Array/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Uint8ClampedArray` | 7 | 14 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/Uint8ClampedArray/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/ctors` | 1 | 2 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/ctors-bigint/buffer-arg` | 52 | 52 | 50 | 2 |
+| `built-ins/TypedArrayConstructors/ctors-bigint/length-arg` | 12 | 22 | 0 | 2 |
+| `built-ins/TypedArrayConstructors/ctors-bigint/no-args` | 7 | 12 | 0 | 2 |
+| `built-ins/TypedArrayConstructors/ctors-bigint/object-arg` | 31 | 60 | 0 | 2 |
+| `built-ins/TypedArrayConstructors/ctors-bigint/typedarray-arg` | 11 | 20 | 0 | 2 |
+| `built-ins/TypedArrayConstructors/ctors/buffer-arg` | 54 | 56 | 50 | 2 |
+| `built-ins/TypedArrayConstructors/ctors/length-arg` | 12 | 22 | 0 | 2 |
+| `built-ins/TypedArrayConstructors/ctors/no-args` | 7 | 12 | 0 | 2 |
+| `built-ins/TypedArrayConstructors/ctors/object-arg` | 28 | 52 | 2 | 2 |
+| `built-ins/TypedArrayConstructors/ctors/typedarray-arg` | 14 | 26 | 0 | 2 |
+| `built-ins/TypedArrayConstructors/from` | 31 | 58 | 2 | 0 |
+| `built-ins/TypedArrayConstructors/from/BigInt` | 28 | 54 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/internals/DefineOwnProperty` | 29 | 44 | 14 | 0 |
+| `built-ins/TypedArrayConstructors/internals/DefineOwnProperty/BigInt` | 26 | 38 | 14 | 0 |
+| `built-ins/TypedArrayConstructors/internals/Delete` | 20 | 0 | 28 | 0 |
+| `built-ins/TypedArrayConstructors/internals/Delete/BigInt` | 19 | 0 | 26 | 0 |
+| `built-ins/TypedArrayConstructors/internals/Get` | 14 | 12 | 16 | 0 |
+| `built-ins/TypedArrayConstructors/internals/Get/BigInt` | 14 | 12 | 16 | 0 |
+| `built-ins/TypedArrayConstructors/internals/GetOwnProperty` | 13 | 16 | 10 | 0 |
+| `built-ins/TypedArrayConstructors/internals/GetOwnProperty/BigInt` | 12 | 16 | 8 | 0 |
+| `built-ins/TypedArrayConstructors/internals/HasProperty` | 17 | 18 | 15 | 0 |
+| `built-ins/TypedArrayConstructors/internals/HasProperty/BigInt` | 15 | 14 | 15 | 0 |
+| `built-ins/TypedArrayConstructors/internals/OwnPropertyKeys` | 6 | 12 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/internals/OwnPropertyKeys/BigInt` | 4 | 8 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/internals/Set` | 30 | 16 | 38 | 2 |
+| `built-ins/TypedArrayConstructors/internals/Set/BigInt` | 27 | 8 | 46 | 0 |
+| `built-ins/TypedArrayConstructors/of` | 15 | 28 | 2 | 0 |
+| `built-ins/TypedArrayConstructors/of/BigInt` | 12 | 24 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/Symbol.toStringTag` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/buffer` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/byteLength` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/byteOffset` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/copyWithin` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/entries` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/every` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/fill` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/filter` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/find` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/findIndex` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/forEach` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/indexOf` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/join` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/keys` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/lastIndexOf` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/length` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/map` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/reduce` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/reduceRight` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/reverse` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/set` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/slice` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/some` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/sort` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/subarray` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/toLocaleString` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/toString` | 2 | 4 | 0 | 0 |
+| `built-ins/TypedArrayConstructors/prototype/values` | 2 | 4 | 0 | 0 |
+| `built-ins/WeakMap` | 24 | 46 | 0 | 2 |
 | `built-ins/WeakMap/prototype` | 3 | 6 | 0 | 0 |
 | `built-ins/WeakMap/prototype/delete` | 22 | 44 | 0 | 0 |
 | `built-ins/WeakMap/prototype/get` | 13 | 26 | 0 | 0 |
@@ -439,7 +695,10 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/WeakMap/prototype/getOrInsertComputed` | 22 | 43 | 0 | 0 |
 | `built-ins/WeakMap/prototype/has` | 20 | 40 | 0 | 0 |
 | `built-ins/WeakMap/prototype/set` | 20 | 40 | 0 | 0 |
-| `built-ins/WeakSet` | 19 | 36 | 2 | 0 |
+| `built-ins/WeakRef` | 16 | 30 | 0 | 2 |
+| `built-ins/WeakRef/prototype` | 4 | 8 | 0 | 0 |
+| `built-ins/WeakRef/prototype/deref` | 9 | 18 | 0 | 0 |
+| `built-ins/WeakSet` | 19 | 36 | 0 | 2 |
 | `built-ins/WeakSet/prototype` | 2 | 4 | 0 | 0 |
 | `built-ins/WeakSet/prototype/add` | 22 | 44 | 0 | 0 |
 | `built-ins/WeakSet/prototype/constructor` | 2 | 4 | 0 | 0 |
@@ -481,7 +740,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/destructuring/binding/syntax` | 14 | 28 | 0 | 0 |
 | `language/directive-prologue` | 62 | 62 | 0 | 0 |
 | `language/eval-code/direct` | 286 | 335 | 1 | 0 |
-| `language/eval-code/indirect` | 61 | 114 | 4 | 0 |
+| `language/eval-code/indirect` | 61 | 116 | 2 | 0 |
 | `language/expressions/addition` | 48 | 95 | 0 | 0 |
 | `language/expressions/array` | 52 | 100 | 4 | 0 |
 | `language/expressions/arrow-function` | 60 | 105 | 2 | 0 |
@@ -499,8 +758,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/bitwise-not` | 16 | 32 | 0 | 0 |
 | `language/expressions/bitwise-or` | 30 | 59 | 0 | 0 |
 | `language/expressions/bitwise-xor` | 30 | 59 | 0 | 0 |
-| `language/expressions/call` | 92 | 160 | 11 | 0 |
-| `language/expressions/class` | 261 | 452 | 43 | 0 |
+| `language/expressions/call` | 92 | 161 | 10 | 0 |
+| `language/expressions/class` | 261 | 452 | 30 | 13 |
 | `language/expressions/class/accessor-name-inst` | 21 | 42 | 0 | 0 |
 | `language/expressions/class/accessor-name-static` | 21 | 42 | 0 | 0 |
 | `language/expressions/class/async-gen-method` | 98 | 194 | 0 | 0 |
@@ -575,7 +834,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/member-expression` | 1 | 2 | 0 | 0 |
 | `language/expressions/modulus` | 40 | 79 | 0 | 0 |
 | `language/expressions/multiplication` | 40 | 79 | 0 | 0 |
-| `language/expressions/new` | 59 | 112 | 6 | 0 |
+| `language/expressions/new` | 59 | 114 | 4 | 0 |
 | `language/expressions/new.target` | 14 | 28 | 0 | 0 |
 | `language/expressions/object` | 306 | 554 | 17 | 2 |
 | `language/expressions/object/dstr` | 561 | 638 | 484 | 0 |
@@ -593,8 +852,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/strict-does-not-equals` | 30 | 59 | 0 | 0 |
 | `language/expressions/strict-equals` | 30 | 59 | 0 | 0 |
 | `language/expressions/subtraction` | 38 | 75 | 0 | 0 |
-| `language/expressions/super` | 94 | 178 | 6 | 0 |
-| `language/expressions/tagged-template` | 27 | 44 | 4 | 0 |
+| `language/expressions/super` | 94 | 178 | 4 | 2 |
+| `language/expressions/tagged-template` | 27 | 46 | 2 | 0 |
 | `language/expressions/template-literal` | 59 | 118 | 0 | 0 |
 | `language/expressions/this` | 6 | 11 | 0 | 0 |
 | `language/expressions/typeof` | 16 | 32 | 0 | 0 |
@@ -616,6 +875,14 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/literals/regexp` | 184 | 360 | 0 | 8 |
 | `language/literals/regexp/named-groups` | 56 | 112 | 0 | 0 |
 | `language/literals/string` | 73 | 128 | 0 | 0 |
+| `language/module-code` | 284 | 225 | 52 | 7 |
+| `language/module-code/ambiguous-export-bindings` | 10 | 4 | 1 | 5 |
+| `language/module-code/import-attributes` | 13 | 0 | 13 | 0 |
+| `language/module-code/namespace` | 2 | 1 | 0 | 1 |
+| `language/module-code/namespace/internals` | 36 | 23 | 2 | 11 |
+| `language/module-code/source-phase-import` | 3 | 0 | 4 | 0 |
+| `language/module-code/top-level-await` | 40 | 37 | 5 | 0 |
+| `language/module-code/top-level-await/syntax` | 211 | 211 | 0 | 0 |
 | `language/punctuators` | 11 | 22 | 0 | 0 |
 | `language/reserved-words` | 27 | 53 | 0 | 0 |
 | `language/rest-parameters` | 21 | 40 | 2 | 0 |
@@ -737,38 +1004,58 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/null` | 4 | 8 | 0 | 0 |
 | `language/types/number` | 21 | 39 | 0 | 0 |
 | `language/types/object` | 19 | 36 | 0 | 0 |
-| `language/types/reference` | 29 | 45 | 4 | 0 |
+| `language/types/reference` | 29 | 49 | 0 | 0 |
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 54794 | 8056 | 80 |
+| **Total** | 37369 | 62562 | 8145 | 1235 |
 
 ## Skipped
 
 | Reason | Scenarios |
 | --- | ---: |
-| feature: generators | 6167 |
-| feature: regexp-unicode-property-escapes | 1362 |
-| feature: cross-realm | 266 |
+| feature: generators | 6360 |
+| feature: align-detached-buffer-semantics-with-web-reality | 290 |
+| feature: SharedArrayBuffer | 224 |
+| feature: Promise.allSettled | 204 |
+| feature: Promise.any | 184 |
+| feature: await-dictionary | 178 |
+| feature: DataView.prototype.setUint8 | 112 |
+| feature: immutable-arraybuffer | 102 |
 | feature: error-stack-accessor | 70 |
+| feature: Promise.prototype.finally | 58 |
 | feature: decorators | 42 |
 | feature: json-parse-with-source | 42 |
 | feature: tail-call-optimization | 34 |
+| feature: TypedArray.prototype.at | 26 |
 | feature: caller | 23 |
 | include: temporalHelpers.js | 18 |
 | feature: Temporal | 16 |
-| feature: SharedArrayBuffer | 6 |
+| feature: arbitrary-module-namespace-names | 16 |
+| feature: promise-with-resolvers | 15 |
+| feature: DataView.prototype.getFloat32 | 14 |
+| feature: DataView.prototype.getInt16 | 14 |
+| feature: DataView.prototype.getInt32 | 14 |
+| feature: DataView.prototype.getUint16 | 14 |
+| feature: DataView.prototype.getUint32 | 14 |
+| feature: export-star-as-namespace-from-module | 13 |
+| feature: import-attributes | 13 |
+| feature: DataView.prototype.getFloat64 | 10 |
+| feature: DataView.prototype.getInt8 | 10 |
+| feature: source-phase-imports | 7 |
+| feature: dynamic-import | 2 |
 | feature: import-defer | 2 |
 | feature: nonextensible-applies-to-private | 2 |
-| feature: source-phase-imports | 2 |
-| include: byteConversionValues.js | 2 |
-| include: detachArrayBuffer.js | 2 |
+| feature: stable-typedarray-sort | 2 |
 
 ## Expected failures
 
 | Category | Scenarios |
 | --- | ---: |
-| limit | 72 |
-| assertion | 4 |
-| exception: SyntaxError | 2 |
-| exception: TypeError | 2 |
+| limit | 960 |
+| assertion | 209 |
+| exception: TypeError | 38 |
+| exception: HostError | 12 |
+| exception: SyntaxError | 12 |
+| async-failure | 2 |
+| wrong-error | 2 |
