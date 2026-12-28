@@ -938,7 +938,7 @@ private func runClearingTarget(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C,
 
 /// Releases an object, recycling it into its realm's pool when uniquely referenced and poolable.
 @inline(__always)
-private func releaseOrRecycle(_ object: Unmanaged<JSObject>) {
+func releaseOrRecycle(_ object: Unmanaged<JSObject>) {
     if object.isOnlyReference,
         let realm = object._withUnsafeGuaranteedRef({ $0.isPoolable ? $0.realm : nil }),
         realm.allowsObjectPooling

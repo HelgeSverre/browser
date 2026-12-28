@@ -75,6 +75,9 @@ struct JSSiteCache<Entry: JSCacheEntry> {
     /// Whether the cache has allocated overflow entries beyond `first`.
     @_transparent var hasMore: Bool { more != nil }
 
+    /// Compile-time byte offset of the inline `first` cache entry for JIT inherited-data lookup.
+    static var jitFirstOffset: Int { MemoryLayout<Self>.offset(of: \.first)! }
+
     /// The result of `body` for the entry that was added first, if it is one of a shape.
     @inline(__always)
     static func whenFirst(

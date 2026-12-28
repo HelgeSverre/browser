@@ -500,4 +500,331 @@ struct BaselineJITTests {
         let r2 = try second.interpreter.run(program)
         #expect(sameJSValue(r2, .number(5050)))
     }
+
+    @Test("Dense getElement, setElement, and getLength cover vacant prefix, bounds, frozen, typed, and proxy")
+    func denseArraysAndElementGuards() throws {
+        let source = """
+            function sumAndMutate(arr) {
+                let s = 0;
+                const n = arr.length;
+                for (let i = 0; i < n; i++) {
+                    s += arr[i];
+                    arr[i] = arr[i] + 1;
+                }
+                return s + ":" + arr.length;
+            }
+            // Vacant prefix after shift()
+            const q = [10, 20, 30, 40, 50, 60];
+            q.shift();
+            q.shift();
+            const r1 = sumAndMutate(q);
+            const r2 = sumAndMutate(q);
+
+            // Object elements and overwriting array register with its own length
+            const objs = [{ v: 1 }, { v: 2 }, { v: 3 }, { v: 4 }];
+            function readObjElements(list) {
+                let acc = 0;
+                for (let i = 0; i < list.length; i++) {
+                    const p = list[i];
+                    acc += p.v;
+                }
+                let x = list;
+                x = x.length;
+                return acc + x;
+            }
+            let rObj = 0;
+            for (let i = 0; i < 80; i++) rObj = readObjElements(objs);
+
+            // Store objects into a previously plain-number array (triggers holdsObjects registration)
+            function writeBox(a, idx, v) { a[idx] = v; return a[idx]; }
+            const mixed = [1, 2, 3];
+            const b1 = { k: 7 }, b2 = { k: 9 };
+            for (let i = 0; i < 70; i++) writeBox(mixed, 0, i);
+            const rBox = writeBox(mixed, 1, b1).k + writeBox(mixed, 1, b2).k + writeBox(mixed, 1, 5);
+
+            // Edge indices: -0, negative, float, out-of-bounds, NaN, Infinity, string
+            function edgeRead(a, k) { return a[k]; }
+            const edgeArr = [11, 22, 33];
+            const edgeResults = [
+                edgeRead(edgeArr, -0),
+                edgeRead(edgeArr, -1),
+                edgeRead(edgeArr, 1.5),
+                edgeRead(edgeArr, 3),
+                edgeRead(edgeArr, 100),
+                edgeRead(edgeArr, NaN),
+                edgeRead(edgeArr, Infinity),
+                edgeRead(edgeArr, "1"),
+            ].map(v => String(v)).join(",");
+
+            // Frozen array: reads succeed, strict writes throw, sloppy writes fail silently
+            const frozen = Object.freeze([5, 6, 7]);
+            function readFrozen(a, i) { return a[i] + a.length; }
+            function writeFrozenSloppy(a, i, v) { a[i] = v; return a[i]; }
+            function writeFrozenStrict(a, i, v) {
+                "use strict";
+                try { a[i] = v; return "ok"; } catch (e) { return e.name; }
+            }
+            let rFrozen = 0;
+            for (let i = 0; i < 70; i++) rFrozen += readFrozen(frozen, i % 3);
+            const rFrozenW = writeFrozenSloppy(frozen, 1, 99) + ":" + writeFrozenStrict(frozen, 1, 99);
+
+            // Non-writable element via defineProperty
+            const partial = [1, 2, 3];
+            Object.defineProperty(partial, 1, { writable: false });
+            const rPartial = writeFrozenSloppy(partial, 1, 88) + ":" + writeFrozenStrict(partial, 1, 88);
+
+            // TypedArray, plain object, string, and Proxy
+            const ta = new Int32Array([4, 5, 6]);
+            function sumAny(x) {
+                let s = 0;
+                for (let i = 0; i < x.length; i++) s += x[i];
+                return s;
+            }
+            let proxyReads = 0, proxyWrites = 0;
+            const px = new Proxy([1, 2, 3], {
+                get(t, p, r) { if (p === "0" || p === "1" || p === "2") proxyReads++; return Reflect.get(t, p, r); },
+                set(t, p, v, r) { proxyWrites++; return Reflect.set(t, p, v, r); }
+            });
+            const rTa = sumAny(ta);
+            const rPx = sumAndMutate(px) + ":" + proxyReads + ":" + proxyWrites;
+            const plainObj = { length: 2, 0: 10, 1: 20 };
+            const rPlain = sumAny(plainObj);
+
+            [r1, r2, rObj, rBox, edgeResults, rFrozen, rFrozenW, rPartial, rTa, rPx, rPlain].join("|");
+            """
+        _ = try expectDifferential(source)
+    }
+
+    @Test("getVariable, setVariable, and getCallVariable cover local, closure, global, const, TDZ, and with")
+    func variableCachesAndErrors() throws {
+        let source = """
+            var globalCounter = 10;
+            function bumpGlobal(n) {
+                globalCounter = globalCounter + n;
+                return globalCounter;
+            }
+            function makeNested(seed) {
+                let a = seed;
+                return function mid(step) {
+                    let b = step * 2;
+                    return function inner(k) {
+                        a = a + k;
+                        b = b + k;
+                        return a + b + bumpGlobal(1);
+                    };
+                };
+            }
+            const fn = makeNested(5)(3);
+            let sum = 0;
+            for (let i = 0; i < 80; i++) sum += fn(1);
+
+            // Const assignment error must throw TypeError even in hot function
+            function testConst() {
+                const c = 42;
+                try {
+                    c = 99;
+                    return "no-throw";
+                } catch (e) {
+                    return e.name + ":" + c;
+                }
+            }
+            let rConst = "";
+            for (let i = 0; i < 70; i++) rConst = testConst();
+
+            // TDZ error on read and write before initialization
+            function testTDZRead(flag) {
+                try {
+                    if (flag) return x;
+                    let x = 1;
+                    return x;
+                } catch (e) {
+                    return e.name;
+                }
+            }
+            function testTDZWrite(flag) {
+                try {
+                    if (flag) { y = 2; }
+                    let y = 1;
+                    return y;
+                } catch (e) {
+                    return e.name;
+                }
+            }
+            let rTDZ = testTDZRead(false) + "," + testTDZRead(true) + "," + testTDZWrite(false) + "," + testTDZWrite(true);
+
+            // Dynamic `with` scope fallback for getVariable / getCallVariable
+            function testWith(obj) {
+                let total = 0;
+                with (obj) {
+                    for (let i = 0; i < 10; i++) {
+                        total += getVal();
+                    }
+                }
+                return total;
+            }
+            const rWith = testWith({ base: 7, getVal() { return this.base; } });
+
+            [sum, globalCounter, rConst, rTDZ, rWith].join("|");
+            """
+        _ = try expectDifferential(source)
+    }
+
+    @Test("Remainder edge cases match interpreter for variable and constant divisors")
+    func remainderEdgeCases() throws {
+        let source = """
+            function remVar(a, b) { return a % b; }
+            function remConst3(a) { return a % 3; }
+            function remConstNeg(a) { return a % -3; }
+            function remConstZero(a) { return a % 0; }
+            const pairs = [
+                [-5, 3], [5, -3], [-5, -3], [0, 3], [-0, 3], [5, 0], [-5, 0],
+                [NaN, 3], [3, NaN], [Infinity, 3], [3, Infinity], [-Infinity, 3],
+                [3e9, 7], [1e16, 3], [5.5, 2], [5, 1.5], [17, 5], [2147483647, 13]
+            ];
+            let out = [];
+            for (let iter = 0; iter < 5; iter++) {
+                for (let i = 0; i < pairs.length; i++) {
+                    const a = pairs[i][0], b = pairs[i][1];
+                    const v = remVar(a, b);
+                    out.push(Object.is(v, -0) ? "-0" : String(v));
+                }
+                out.push(Object.is(remConst3(-0), -0) ? "-0" : String(remConst3(-0)));
+                out.push(String(remConst3(-5)));
+                out.push(String(remConst3(3e9)));
+                out.push(String(remConstNeg(5)));
+                out.push(String(remConstZero(5)));
+            }
+            out.join(",");
+            """
+        _ = try expectDifferential(source)
+    }
+
+    @Test("switchInteger covers dense ranges, negative min, fallthrough, -0, floats, and non-numbers")
+    func switchIntegerEdgeCases() throws {
+        let source = """
+            function swNeg(x) {
+                switch (x) {
+                case -2: return "m2";
+                case -1: return "m1";
+                case 0: return "z";
+                case 1:
+                case 2: return "1or2";
+                case 3: return "3";
+                default: return "def";
+                }
+            }
+            const inputs = [-3, -2, -1, -0, 0, 1, 2, 3, 4, 1.5, NaN, Infinity, -Infinity, 2147483648, "0", "1", null, undefined, {}];
+            let out = [];
+            for (let iter = 0; iter < 5; iter++) {
+                for (let i = 0; i < inputs.length; i++) {
+                    out.push(swNeg(inputs[i]));
+                }
+            }
+            out.join(",");
+            """
+        _ = try expectDifferential(source)
+    }
+
+    @Test("callNamed direct builtins cover Math.*, Array.prototype.push, non-plain dst, and slow fallbacks")
+    func callNamedDirectBuiltins() throws {
+        let source = """
+            function mathLoop(n) {
+                let x = 0.5, y = 1.5;
+                for (let i = 1; i <= n; i++) {
+                    x = x * 1.0001 + y / i - 0.25;
+                    y = Math.sqrt(x * x + y) + Math.abs(x) * 0.125;
+                    if (y > 50) y -= 50;
+                }
+                // Overwrite non-plain destination register with Math.sqrt result
+                let slot = { tag: "obj" };
+                slot = Math.sqrt(16);
+                // Non-number fallback to general builtin
+                const coerced = Math.sqrt("25") + Math.abs("-7") + Math.round("3.6");
+                return Math.round(x * 1000) + Math.round(y * 1000) + slot + coerced;
+            }
+            function pushLoop(n) {
+                const a = [];
+                for (let i = 0; i < n; i++) a.push(i);
+                return a.length + a[0] + a[n - 1];
+            }
+            mathLoop(400) + "|" + pushLoop(200);
+            """
+        _ = try expectDifferential(source)
+    }
+
+    @Test("Deep JIT-to-JIT recursion, mixed JIT-interpreter calls, and multi-frame exception unwinding")
+    func jitToJitCallsMixedAndUnwinding() throws {
+        let source = """
+            // 1. Deep JIT-to-JIT recursion (depth >= 2500, proving O(1) native stack)
+            function sumDeep(n) {
+                if (n <= 0) return 0;
+                return n + sumDeep(n - 1);
+            }
+            function ping(n) { return n === 0 ? 1 : pong(n - 1); }
+            function pong(n) { return n === 0 ? 0 : ping(n - 1); }
+
+            // 2. Mixed JIT <-> interpreter calls (eval/arguments/rest prevent plain entry)
+            function interpArgs() {
+                let s = 0;
+                for (let i = 0; i < arguments.length; i++) s += arguments[i];
+                return s;
+            }
+            function jitCallsInterp(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) s += interpArgs(i, 1, 2);
+                return s;
+            }
+            function hotInner(x) { return x * 3 + 1; }
+            function interpCallsJit(n) {
+                let dummy = eval("1");
+                let s = 0;
+                for (let i = 0; i < n; i++) s += hotInner(i);
+                return s + dummy;
+            }
+
+            // 3. Multi-frame JIT-to-JIT exception unwinding with finally & strictness restoration
+            let trace = [];
+            function f5(x) {
+                "use strict";
+                if (x === 0) throw new RangeError("deep-boom");
+                return x;
+            }
+            function f4(x) { try { return f5(x); } finally { trace.push("f4"); } }
+            function f3(x) { return f4(x) + 1; }
+            function f2(x) { try { return f3(x); } finally { trace.push("f2"); } }
+            function f1(x) {
+                try {
+                    return f2(x);
+                } catch (e) {
+                    return e.name + ":" + e.message + ":" + trace.join(",");
+                }
+            }
+            // Warm all frames first so they are JIT-compiled before throwing
+            let warm = 0;
+            for (let i = 1; i <= 70; i++) {
+                trace = [];
+                warm += f1(i);
+            }
+            trace = [];
+            const unwound = f1(0);
+
+            [sumDeep(2500), ping(1000), jitCallsInterp(100), interpCallsJit(100), warm, unwound].join("|");
+            """
+        let result = try expectDifferential(source)
+        #expect(result.description.contains("3126250"))
+        #expect(result.description.contains("RangeError:deep-boom:f4,f2"))
+
+        // Uncaught exception unwinding across multiple JIT-to-JIT frames
+        let forceCtx = JSContext(limits: JSExecutionLimits(jitMode: .force))
+        defer { forceCtx.invalidate() }
+        #expect(throws: JSError.self) {
+            _ = try forceCtx.evaluate(
+                """
+                function a(n) { return n <= 0 ? (function(){ throw new Error("top"); })() : b(n - 1); }
+                function b(n) { return a(n); }
+                a(20);
+                """
+            )
+        }
+    }
 }

@@ -139,6 +139,27 @@ final class JSScope {
         if let parent { enter(parent) }
     }
 
+    /// Runtime-probed byte offsets of hot `JSScope` stored fields for JIT fixed-binding and global walks.
+    static func jitFieldOffsets() -> (
+        parentRef: Int,
+        layoutID: Int,
+        bindingsValues: Int,
+        bindingsIsFixed: Int
+    ) {
+        let probe = JSScope(parent: nil)
+        let base = UnsafeRawPointer(Unmanaged.passUnretained(probe).toOpaque())
+        let parentRef = withUnsafeMutablePointer(to: &probe.parentRef) { UnsafeRawPointer($0) - base }
+        let layoutID = withUnsafeMutablePointer(to: &probe.layoutID) { UnsafeRawPointer($0) - base }
+        let bindingsBase = withUnsafeMutablePointer(to: &probe.bindings) { UnsafeRawPointer($0) - base }
+        let bindingsLayout = JSBindings.jitLayoutOffsets
+        return (
+            parentRef: parentRef,
+            layoutID: layoutID,
+            bindingsValues: bindingsBase + bindingsLayout.values,
+            bindingsIsFixed: bindingsBase + bindingsLayout.isFixed
+        )
+    }
+
     deinit { destroyContents() }
 
     /// Makes the record one inside `parent`.

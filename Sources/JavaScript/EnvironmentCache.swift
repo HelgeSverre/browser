@@ -47,6 +47,41 @@ struct JSEnvironmentCache {
         self.distance = Int32(distance)
         self.slot = Int32(slot)
     }
+
+    /// Compile-time-verified byte offsets for JIT fixed-binding and global-slot cache checks.
+    static var jitLayoutOffsets:
+        (
+            fixedStart: Int,
+            targetLayout: Int,
+            generalLayout: Int,
+            generalEpoch: Int,
+            distance: Int,
+            slot: Int,
+            globalPlaceShape: Int,
+            globalPlaceSlot: Int,
+            globalWritePlaceShape: Int,
+            globalWritePlaceSlot: Int,
+            isGlobal: Int
+        )
+    {
+        let globalPlace = MemoryLayout<JSEnvironmentCache>.offset(of: \.globalPlace)!
+        let globalWritePlace = MemoryLayout<JSEnvironmentCache>.offset(of: \.globalWritePlace)!
+        let slotShape = MemoryLayout<JSRememberedSlot>.offset(of: \.shape)!
+        let slotIndex = MemoryLayout<JSRememberedSlot>.offset(of: \.slot)!
+        return (
+            fixedStart: MemoryLayout<JSEnvironmentCache>.offset(of: \.fixedStart)!,
+            targetLayout: MemoryLayout<JSEnvironmentCache>.offset(of: \.targetLayout)!,
+            generalLayout: MemoryLayout<JSEnvironmentCache>.offset(of: \.generalLayout)!,
+            generalEpoch: MemoryLayout<JSEnvironmentCache>.offset(of: \.generalEpoch)!,
+            distance: MemoryLayout<JSEnvironmentCache>.offset(of: \.distance)!,
+            slot: MemoryLayout<JSEnvironmentCache>.offset(of: \.slot)!,
+            globalPlaceShape: globalPlace + slotShape,
+            globalPlaceSlot: globalPlace + slotIndex,
+            globalWritePlaceShape: globalWritePlace + slotShape,
+            globalWritePlaceSlot: globalWritePlace + slotIndex,
+            isGlobal: MemoryLayout<JSEnvironmentCache>.offset(of: \.isGlobal)!
+        )
+    }
 }
 
 /// What the instructions of one function that use a name from one record share.

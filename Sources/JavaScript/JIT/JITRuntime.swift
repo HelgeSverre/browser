@@ -10,9 +10,13 @@ struct JSJITOffsets: Sendable {
     struct ExecutionStateOffsets: Sendable {
         let stepsRemaining: Int
         let callDepth: Int
+        let sourceDepth: Int
         let strict: Int
         let frameStack: Int
+        let bindingEpoch: Int
         let frame: Int
+        let interpreter: Int
+        let globalObject: Int
         let maximumCallDepth: Int
         let failure: Int
         let jitThreshold: Int
@@ -52,6 +56,7 @@ struct JSJITOffsets: Sendable {
     struct ReadCacheOffsets: Sendable {
         let ownShape: Int
         let ownSlot: Int
+        let first: Int
         let stride: Int
         let entryReceiver: Int
         let entrySlot: Int
@@ -86,6 +91,9 @@ struct JSJITOffsets: Sendable {
     }
 
     struct ObjectOffsets: Sendable {
+        let kind: Int
+        let kindArray: UInt8
+        let kindFunction: UInt8
         let shapeID: Int
         let slots: Int
         let elements: Int
@@ -97,6 +105,8 @@ struct JSJITOffsets: Sendable {
     struct FunctionOffsets: Sendable {
         let code: Int
         let closureRef: Int
+        let isNative: Int
+        let nativeDirect: Int
         let instanceSize: Int
     }
 
@@ -110,10 +120,41 @@ struct JSJITOffsets: Sendable {
         let parameterCount: Int
         let entrySteps: Int
         let isCalledPlainly: Int
+        let isCalledPlainlyOnObjects: Int
         let strict: Int
         let callCount: Int
         let jitEntry: Int
+        let jitOffsets: Int
+        let jitAttempted: Int
         let instanceSize: Int
+    }
+
+    struct EnvironmentCacheOffsets: Sendable {
+        let fixedStart: Int
+        let targetLayout: Int
+        let generalLayout: Int
+        let generalEpoch: Int
+        let distance: Int
+        let slot: Int
+        let globalPlaceShape: Int
+        let globalPlaceSlot: Int
+        let globalWritePlaceShape: Int
+        let globalWritePlaceSlot: Int
+        let isGlobal: Int
+    }
+
+    struct ScopeOffsets: Sendable {
+        let parentRef: Int
+        let layoutID: Int
+        let bindingsValues: Int
+        let bindingsIsFixed: Int
+        let instanceSize: Int
+    }
+
+    struct BindingOffsets: Sendable {
+        let value: Int
+        let flags: Int
+        let stride: Int
     }
 
     let executionState: ExecutionStateOffsets
@@ -126,6 +167,9 @@ struct JSJITOffsets: Sendable {
     let object: ObjectOffsets
     let function: FunctionOffsets
     let bytecode: BytecodeOffsets
+    let environmentCache: EnvironmentCacheOffsets
+    let scope: ScopeOffsets
+    let binding: BindingOffsets
 
     static let shared = Self.compute()
 
@@ -133,9 +177,13 @@ struct JSJITOffsets: Sendable {
         let state = ExecutionStateOffsets(
             stepsRemaining: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.stepsRemaining)!,
             callDepth: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.callDepth)!,
+            sourceDepth: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.sourceDepth)!,
             strict: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.strict)!,
             frameStack: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.frameStack)!,
+            bindingEpoch: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.bindingEpoch)!,
             frame: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.frame)!,
+            interpreter: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.interpreter)!,
+            globalObject: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.globalObject)!,
             maximumCallDepth: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.maximumCallDepth)!,
             failure: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.failure)!,
             jitThreshold: MemoryLayout<JSInterpreter.ExecutionState>.offset(of: \.jitThreshold)!
@@ -176,6 +224,7 @@ struct JSJITOffsets: Sendable {
         let readCache = ReadCacheOffsets(
             ownShape: MemoryLayout<JSReadCache>.offset(of: \.ownShape)!,
             ownSlot: MemoryLayout<JSReadCache>.offset(of: \.ownSlot)!,
+            first: JSReadCache.jitFirstOffset,
             stride: MemoryLayout<JSReadCache>.stride,
             entryReceiver: MemoryLayout<JSReadEntry>.offset(of: \.receiver)!,
             entrySlot: MemoryLayout<JSReadEntry>.offset(of: \.slot)!,
@@ -213,6 +262,9 @@ struct JSJITOffsets: Sendable {
         let objectLayout = JSObject.jitFieldOffsets()
         let objectSize = class_getInstanceSize(JSObject.self)
         let object = ObjectOffsets(
+            kind: objectLayout.kind,
+            kindArray: objectLayout.kindArray,
+            kindFunction: objectLayout.kindFunction,
             shapeID: objectLayout.shapeID,
             slots: objectLayout.slots,
             elements: objectLayout.elements,
@@ -226,10 +278,46 @@ struct JSJITOffsets: Sendable {
         let function = FunctionOffsets(
             code: functionLayout.code,
             closureRef: functionLayout.closureRef,
+            isNative: functionLayout.isNative,
+            nativeDirect: functionLayout.nativeDirect,
             instanceSize: functionSize
         )
 
         let bytecode = probeBytecodeOffsets()
+
+        precondition(
+            MemoryLayout<JSEnvironmentSite>.offset(of: \.cache)! == 0,
+            "JSEnvironmentSite.cache must be at offset 0"
+        )
+        let envLayout = JSEnvironmentCache.jitLayoutOffsets
+        let environmentCache = EnvironmentCacheOffsets(
+            fixedStart: envLayout.fixedStart,
+            targetLayout: envLayout.targetLayout,
+            generalLayout: envLayout.generalLayout,
+            generalEpoch: envLayout.generalEpoch,
+            distance: envLayout.distance,
+            slot: envLayout.slot,
+            globalPlaceShape: envLayout.globalPlaceShape,
+            globalPlaceSlot: envLayout.globalPlaceSlot,
+            globalWritePlaceShape: envLayout.globalWritePlaceShape,
+            globalWritePlaceSlot: envLayout.globalWritePlaceSlot,
+            isGlobal: envLayout.isGlobal
+        )
+
+        let scopeLayout = JSScope.jitFieldOffsets()
+        let scope = ScopeOffsets(
+            parentRef: scopeLayout.parentRef,
+            layoutID: scopeLayout.layoutID,
+            bindingsValues: scopeLayout.bindingsValues,
+            bindingsIsFixed: scopeLayout.bindingsIsFixed,
+            instanceSize: class_getInstanceSize(JSScope.self)
+        )
+
+        let binding = BindingOffsets(
+            value: MemoryLayout<JSScope.Binding>.offset(of: \.value)!,
+            flags: MemoryLayout<JSScope.Binding>.offset(of: \.flags)!,
+            stride: MemoryLayout<JSScope.Binding>.stride
+        )
 
         return JSJITOffsets(
             executionState: state,
@@ -241,7 +329,10 @@ struct JSJITOffsets: Sendable {
             denseElements: denseElements,
             object: object,
             function: function,
-            bytecode: bytecode
+            bytecode: bytecode,
+            environmentCache: environmentCache,
+            scope: scope,
+            binding: binding
         )
     }
 
@@ -413,10 +504,21 @@ struct JSJITOffsets: Sendable {
 
         let varSample = makeSample()
         let varBase = UnsafeRawPointer(Unmanaged.passUnretained(varSample).toOpaque())
+        let isCalledPlainlyOnObjectsOffset = withUnsafeMutablePointer(
+            to: &varSample.isCalledPlainlyOnObjects
+        ) {
+            UnsafeRawPointer($0) - varBase
+        }
         let callCountOffset = withUnsafeMutablePointer(to: &varSample.callCount) {
             UnsafeRawPointer($0) - varBase
         }
         let jitEntryOffset = withUnsafeMutablePointer(to: &varSample.jitEntry) {
+            UnsafeRawPointer($0) - varBase
+        }
+        let jitOffsetsOffset = withUnsafeMutablePointer(to: &varSample.jitOffsets) {
+            UnsafeRawPointer($0) - varBase
+        }
+        let jitAttemptedOffset = withUnsafeMutablePointer(to: &varSample.jitAttempted) {
             UnsafeRawPointer($0) - varBase
         }
 
@@ -430,9 +532,12 @@ struct JSJITOffsets: Sendable {
             parameterCount: parameterCountOffset,
             entrySteps: entryStepsOffset,
             isCalledPlainly: isCalledPlainlyOffset,
+            isCalledPlainlyOnObjects: isCalledPlainlyOnObjectsOffset,
             strict: strictOffset,
             callCount: callCountOffset,
             jitEntry: jitEntryOffset,
+            jitOffsets: jitOffsetsOffset,
+            jitAttempted: jitAttemptedOffset,
             instanceSize: size
         )
     }
@@ -463,7 +568,54 @@ typealias JSJITChargeStepsFn =
         _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
     ) -> Bool
 
-/// Placeholder tier-up hook for Phase B2. Returns a compiled ARM64 entry pointer, or nil.
+/// ARC-safe object/non-plain value copy (`*dst = *src`) matching `runCopy`/`runCopyObject`/
+/// `runCopyOverObject`, preserving byte 15 of `dst` (safe for `JSScope.Binding.valueStorage`).
+typealias JSJITCopyValueFn =
+    @convention(c) (
+        _ dst: UnsafeMutableRawPointer,
+        _ src: UnsafeRawPointer
+    ) -> Void
+
+/// Direct loop-budget poll helper called when `remaining & 63 < steps`.
+/// Returns `true` to jump directly to the loop target, or `false` on error/interruption with
+/// `outFrame`/`outPC` populated (`non-nil` if caught by a JS handler, `nil` if uncaught).
+typealias JSJITChargeLoopFn =
+    @convention(c) (
+        _ state: UnsafeMutableRawPointer,
+        _ frame: UnsafeMutableRawPointer,
+        _ pc: UnsafePointer<Int32>,
+        _ steps: Int,
+        _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+        _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+    ) -> Bool
+
+/// Direct built-in call helper invoking `callDirectly` for `call`/`callMethod`/`callNamed`.
+/// Returns `true` if the direct built-in succeeded in-place, or `false` to fall back to `performOne`.
+typealias JSJITCallDirectFn =
+    @convention(c) (
+        _ state: UnsafeMutableRawPointer,
+        _ pc: UnsafePointer<Int32>,
+        _ registers: UnsafeMutableRawPointer
+    ) -> Bool
+
+/// Ends a non-plain register value in-place (setting it to `undefined`) without leaving JIT.
+typealias JSJITClearValueFn =
+    @convention(c) (
+        _ target: UnsafeMutableRawPointer
+    ) -> Void
+
+/// Ends a non-plain `result` and all non-plain registers in `regs ..< regs + count` except `skip`
+/// (setting them to `undefined`). Used by JIT `return` when a frame or call-window result holds objects.
+typealias JSJITClearFrameRegistersFn =
+    @convention(c) (
+        _ regs: UnsafeMutableRawPointer,
+        _ count: Int,
+        _ skip: UnsafeRawPointer,
+        _ result: UnsafeMutableRawPointer
+    ) -> Void
+
+/// Tier-up helper: bumps `code.callCount` and compiles `code` once `callCount >= jitThreshold`.
+/// Returns the compiled ARM64 entry pointer, or `nil` if cold or compilation failed.
 typealias JSJITCompileIfHotFn =
     @convention(c) (
         _ state: UnsafeMutableRawPointer,
@@ -491,11 +643,21 @@ struct JSJITRuntime: Sendable {
     var performOne: JSJITPerformOneFn
     var chargeSteps: JSJITChargeStepsFn
     var compileIfHot: JSJITCompileIfHotFn
+    var copyValueSlow: JSJITCopyValueFn
+    var chargeLoop: JSJITChargeLoopFn
+    var callDirect: JSJITCallDirectFn
+    var clearValue: JSJITClearValueFn
+    var clearFrameRegisters: JSJITClearFrameRegistersFn
 
     static let shared = JSJITRuntime(
         performOne: jsJITPerformOne,
         chargeSteps: jsJITChargeSteps,
-        compileIfHot: jsJITCompileIfHot
+        compileIfHot: jsJITCompileIfHot,
+        copyValueSlow: jsJITCopyValueSlow,
+        chargeLoop: jsJITChargeLoop,
+        callDirect: jsJITCallDirect,
+        clearValue: jsJITClearValue,
+        clearFrameRegisters: jsJITClearFrameRegisters
     )
 
     /// Stable heap-allocated pointer to `JSJITRuntime.shared` passed in `x5`/`x28` to compiled code.
@@ -567,7 +729,105 @@ private func jsJITCompileIfHot(
     _ rawState: UnsafeMutableRawPointer,
     _ rawCode: UnsafeMutableRawPointer
 ) -> UnsafeRawPointer? {
-    _ = rawState
-    _ = rawCode
-    return nil
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let code = Unmanaged<JSBytecode>.fromOpaque(rawCode).takeUnretainedValue()
+    if let entry = code.jitEntry { return entry }
+    guard !code.jitAttempted else { return nil }
+    let threshold = state.pointee.jitThreshold
+    guard threshold != .max else { return nil }
+    let next = code.callCount &+ 1
+    code.callCount = next
+    guard next >= threshold else { return nil }
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    return interpreter._withUnsafeGuaranteedRef { $0.compileForJIT(code) }
+}
+
+private func jsJITCopyValueSlow(
+    _ rawDst: UnsafeMutableRawPointer,
+    _ rawSrc: UnsafeRawPointer
+) {
+    let target = rawDst.assumingMemoryBound(to: JSValue.self)
+    let source = rawSrc.assumingMemoryBound(to: JSValue.self)
+    if target.words.pointee.isSame(as: source.words.pointee) {
+        return
+    }
+    if source.isPlain || source.isObject, target.isPlain || target.isObject {
+        if source.isObject { _ = source.knownObject.retain() }
+        if target.isObject {
+            let old = target.knownObject
+            target.words.pointee = source.words.pointee
+            releaseOrRecycle(old)
+        } else {
+            target.words.pointee = source.words.pointee
+        }
+    } else if source.words.pointee.isReferenceFree, target.words.pointee.isReferenceFree {
+        target.words.pointee = source.words.pointee
+    } else {
+        target.store(source.pointee)
+    }
+}
+
+private func jsJITChargeLoop(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>,
+    _ steps: Int,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    do {
+        try interpreter._withUnsafeGuaranteedRef { vm in
+            _ = vm.begin(frame, pc)
+            try vm.step(count: steps)
+        }
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        guard let target else {
+            outFrame.pointee = nil
+            outPC.pointee = nil
+            return false
+        }
+        outFrame.pointee = UnsafeMutableRawPointer(target)
+        outPC.pointee = target.pointee.instruction
+        return false
+    }
+}
+
+private func jsJITCallDirect(
+    _ rawState: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>,
+    _ registers: UnsafeMutableRawPointer
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let window = pc.register(2, registers)
+    guard window.isObject,
+        let direct = window.knownObject._withUnsafeGuaranteedRef({ $0.directBody })
+    else { return false }
+    return callDirectly(direct, state, pc, registers)
+}
+
+private func jsJITClearValue(_ rawTarget: UnsafeMutableRawPointer) {
+    rawTarget.assumingMemoryBound(to: JSValue.self).end()
+}
+
+private func jsJITClearFrameRegisters(
+    _ rawRegs: UnsafeMutableRawPointer,
+    _ count: Int,
+    _ rawSkip: UnsafeRawPointer,
+    _ rawResult: UnsafeMutableRawPointer
+) {
+    let regs = rawRegs.assumingMemoryBound(to: JSValue.self)
+    let skip = UnsafeMutableRawPointer(mutating: rawSkip).assumingMemoryBound(to: JSValue.self)
+    let result = rawResult.assumingMemoryBound(to: JSValue.self)
+    if !result.isPlain { result.end() }
+    for index in 0..<count {
+        let reg = regs + index
+        if reg != skip, !reg.isPlain {
+            reg.end()
+        }
+    }
 }
