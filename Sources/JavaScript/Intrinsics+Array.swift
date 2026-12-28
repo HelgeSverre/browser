@@ -447,7 +447,11 @@ extension JSInterpreter {
                     }
                 } else {
                     try interpreter.forEachValue(of: items, method: iteratorMethod) { value in
-                        try interpreter.createElement(index, of: result, value)
+                        if result.acceptsDenseElements(1, at: index) {
+                            result.appendElement(value)
+                        } else {
+                            try interpreter.createElement(index, of: result, value)
+                        }
                         index += 1
                     }
                 }

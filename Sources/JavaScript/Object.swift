@@ -2023,6 +2023,7 @@ extension JSObject {
             if let base = buffer.baseAddress {
                 let count = buffer.count
                 var weakKeys: ContiguousArray<Unmanaged<JSObject>> = []
+                var borrowedBatch = false
                 @inline(__always)
                 func flushWeakKeys(_ realm: JSRealm) {
                     weakKeys.withUnsafeBufferPointer { JSWeakKeys.end($0) }
@@ -2062,6 +2063,10 @@ extension JSObject {
                                 taken.isOnlyReference
                             {
                                 slot.setUndefined()
+                                if !borrowedBatch {
+                                    weakKeys = heap.takeWeakKeyBatch()
+                                    borrowedBatch = true
+                                }
                                 weakKeys.append(taken)
                                 if weakKeys.count == 512 { flushWeakKeys(realm) }
                                 continue
@@ -2069,7 +2074,10 @@ extension JSObject {
                         }
                     }
                 }
-                if let realm, !weakKeys.isEmpty { flushWeakKeys(realm) }
+                if borrowedBatch {
+                    if let realm, !weakKeys.isEmpty { flushWeakKeys(realm) }
+                    heap.returnWeakKeyBatch(weakKeys)
+                }
             }
         }
         elements.destroy()
@@ -2148,12 +2156,27 @@ extension JSObject {
         elements = JSDenseElements(holes: 0)
         slots = nil
         slotClass = 0
-        shape = JSShapeTable.detachedRoot(kind.shapeClass)
-        shapeID = 0
         flags = .lengthWritable
         graphPosition = 0
-        if let prototype = takePrototype() {
-            if prototype._withUnsafeGuaranteedRef({ $0.isIntrinsicPrototype }) || !prototype.isOnlyReference {
+        // Realm pools are cleared on `finishRegistration` and before `shapes.prune()`, so keeping
+        // the shape and an intrinsic prototype avoids atomic retain/release traffic on reuse.
+        if realm == nil {
+            shape = JSShapeTable.detachedRoot(kind.shapeClass)
+            shapeID = 0
+            if let prototype = takePrototype() {
+                if prototype._withUnsafeGuaranteedRef({ $0.isIntrinsicPrototype })
+                    || !prototype.isOnlyReference
+                {
+                    prototype.release()
+                } else {
+                    heap.discard(prototype)
+                }
+            }
+        } else if let prototype = prototypeRef,
+            !prototype._withUnsafeGuaranteedRef({ $0.isIntrinsicPrototype })
+        {
+            prototypeRef = nil
+            if !prototype.isOnlyReference {
                 prototype.release()
             } else {
                 heap.discard(prototype)
@@ -2401,14 +2424,21 @@ extension JSObject {
         slots: UnsafeMutablePointer<JSValue>? = nil,
         slotClass: UInt8 = 0
     ) {
-        assert(self.slots == nil && self.slotClass == 0 && self.prototypeRef == nil)
+        assert(self.slots == nil && self.slotClass == 0)
         assert(
             self.extra == nil && self.builtinSlotRef == nil && self.builtinSlotTagBits == 0
                 && self.elements.isEmpty && self.elements.length == 0
         )
-        self.shape = shape
-        self.shapeID = shape.id
-        self.prototypeRef = prototype.map(Unmanaged.passRetained)
+        if self.shape !== shape {
+            self.shape = shape
+            self.shapeID = shape.id
+        }
+        let incomingPrototype = prototype.map { Unmanaged.passUnretained($0).toOpaque() }
+        if self.prototypeRef?.toOpaque() != incomingPrototype {
+            let previous = self.prototypeRef
+            self.prototypeRef = prototype.map(Unmanaged.passRetained)
+            previous?.release()
+        }
         self.flags = Flags(rawValue: Flags.lengthWritable.rawValue | flags.rawValue)
         if let slots {
             self.slots = slots

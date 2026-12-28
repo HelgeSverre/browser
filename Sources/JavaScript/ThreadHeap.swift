@@ -91,8 +91,15 @@ final class JSThreadHeap {
     private var extras: [JSObjectExtra] = []
     private var builtins: [JSObject.BuiltinSlots] = []
     private var scopePool = RawObjectPool<JSScope>(maxCount: 4096)
+    private var weakKeyBatches: [ContiguousArray<Unmanaged<JSObject>>] = []
+    private var freeElementBuffers: [(capacity: Int, pointer: UnsafeMutablePointer<JSValue>)] = []
     private var isDraining = false
     private var hasDiscarded = false
+
+    /// Caps for thread-local weak-key batching and large dense element buffer reuse.
+    static let maxCachedElementCapacity = 1024
+    private static let maxCachedElementBuffers = 8
+    private static let maxCachedWeakKeyBatches = 4
 
     /// The entries that the queues keep room for between two uses.
     private static let keptCapacity = 256
@@ -161,7 +168,39 @@ final class JSThreadHeap {
         for sizeClass in 1...JSSlotBuffer.largestKeptClass {
             while let slots = take(sizeClass) { Darwin.free(slots) }
         }
+        for entry in freeElementBuffers { Darwin.free(entry.pointer) }
         freeSlots.deallocate()
+    }
+
+    @inline(__always)
+    func takeWeakKeyBatch() -> ContiguousArray<Unmanaged<JSObject>> {
+        weakKeyBatches.popLast() ?? []
+    }
+
+    @inline(__always)
+    func returnWeakKeyBatch(_ batch: consuming ContiguousArray<Unmanaged<JSObject>>) {
+        guard weakKeyBatches.count < Self.maxCachedWeakKeyBatches else { return }
+        batch.removeAll(keepingCapacity: true)
+        weakKeyBatches.append(batch)
+    }
+
+    @inline(__always)
+    func takeElementBuffer(capacity: Int) -> UnsafeMutablePointer<JSValue>? {
+        guard capacity <= Self.maxCachedElementCapacity, !freeElementBuffers.isEmpty else { return nil }
+        for index in stride(from: freeElementBuffers.count - 1, through: 0, by: -1)
+        where freeElementBuffers[index].capacity == capacity {
+            return freeElementBuffers.remove(at: index).pointer
+        }
+        return nil
+    }
+
+    @inline(__always)
+    func keepElementBuffer(_ pointer: UnsafeMutablePointer<JSValue>, capacity: Int) -> Bool {
+        guard capacity > 0, capacity <= Self.maxCachedElementCapacity,
+            freeElementBuffers.count < Self.maxCachedElementBuffers
+        else { return false }
+        freeElementBuffers.append((capacity, pointer))
+        return true
     }
 
     /// A buffer without values, or nil if there is none to use again.
@@ -406,6 +445,7 @@ extension JSObject {
         if isShallow {
             assertHoldsNoObject()
             destroyStoredValues()
+            clearBuiltinSlots()
             if isWeakKey { endWeakEntries(JSThreadHeap.current) }
             guard let last = takeLastOwners() else { return }
             let heap = JSThreadHeap.current

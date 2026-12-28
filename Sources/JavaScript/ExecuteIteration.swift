@@ -83,12 +83,23 @@ extension JSInterpreter {
                 {
                     return try nextValue(of: state)
                 }
-                var result: JSValue
+                var result = JSValue.undefined
                 if (registers + 1).isObject {
                     let nextRef = (registers + 1).knownObject
                     if let code = nextRef._withUnsafeGuaranteedRef({ $0.enteredCode }) {
-                        result = try code._withUnsafeGuaranteedRef {
-                            try run($0, nextRef.takeUnretainedValue(), count: 0) { _ in registers.pointee }
+                        try withUnsafeMutablePointer(to: &result) { ptr in
+                            ptr.deinitialize(count: 1)
+                            do {
+                                try runNoArgs(
+                                    code,
+                                    function: nextRef,
+                                    this: registers.knownObject,
+                                    into: ptr
+                                )
+                            } catch {
+                                ptr.initialize(to: .undefined)
+                                throw error
+                            }
                         }
                     } else {
                         result = try callBack(registers[1], this: registers.pointee, count: 0) { _ in
@@ -121,15 +132,20 @@ extension JSInterpreter {
         }
         return try result.knownObject._withUnsafeGuaranteedRef { object in
             let state = executionState
-            let done: JSValue
-            if let cached = object.value(at: state.pointee.iteratorDone) {
-                done = cached
+            if let donePtr = object.valuePointer(at: state.pointee.iteratorDone) {
+                if case .boolean(let flag) = donePtr.pointee {
+                    if flag { return nil }
+                } else if JSInterpreter.toBoolean(donePtr.pointee) {
+                    return nil
+                }
             } else {
-                done =
+                let done =
                     try data(of: object, .string("done"), &state.pointee.iteratorDone) ?? get(object, "done")
+                if JSInterpreter.toBoolean(done) { return nil }
             }
-            if JSInterpreter.toBoolean(done) { return nil }
-            if let cached = object.value(at: state.pointee.iteratorValue) { return cached }
+            if let valuePtr = object.valuePointer(at: state.pointee.iteratorValue) {
+                return valuePtr.pointee
+            }
             return try data(of: object, .string("value"), &state.pointee.iteratorValue)
                 ?? get(object, "value")
         }

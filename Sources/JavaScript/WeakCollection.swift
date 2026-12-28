@@ -498,6 +498,7 @@ final class JSWeakCollection {
     }
 
     /// Fast path for inserting or updating an object key (already known to be a `JSObject`).
+    @inline(__always)
     func setObject(_ key: Unmanaged<JSObject>, _ value: UnsafePointer<JSValue>) {
         let address = UInt(bitPattern: key.toOpaque())
         key._withUnsafeGuaranteedRef {

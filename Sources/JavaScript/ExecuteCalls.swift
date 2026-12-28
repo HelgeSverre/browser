@@ -444,6 +444,29 @@ extension JSInterpreter {
         }
     }
 
+    /// Runs a zero-argument JS function into `destination` without closure capture or intermediate
+    /// `JSObject` / `JSValue` copies.
+    @inline(__always)
+    func runNoArgs(
+        _ code: Unmanaged<JSBytecode>,
+        function: Unmanaged<JSObject>,
+        this: Unmanaged<JSObject>,
+        into destination: UnsafeMutablePointer<JSValue>
+    ) throws {
+        let size = -JSBytecode.functionRegister
+        let window = try executionState.pointee.frameStack.reserve(size)
+        do {
+            window.initialize(to: .object(function.takeUnretainedValue()))
+            (window + 1).initialize(to: .object(this.takeUnretainedValue()))
+            let result = try run(code, window, 0, newTarget: nil, flags: .isEntry)
+            executionState.pointee.frameStack.top = window
+            destination.initialize(to: result)
+        } catch {
+            executionState.pointee.frameStack.release(window, count: size)
+            throw error
+        }
+    }
+
     /// Runs the function of a window and returns its value.
     @inline(never)
     private func run(

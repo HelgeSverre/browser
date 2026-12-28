@@ -1154,4 +1154,42 @@ struct ObjectCreationTests {
         )
         #expect(reused.description == "ok")
     }
+
+    @Test("shallow built-in objects release their packed built-in records on deinit")
+    func shallowBuiltinSlotRecordsReleasedOnDeinit() throws {
+        let context = JSContext()
+        weak var weakMapRecord: JSWeakCollection?
+        weak var weakSetRecord: JSWeakCollection?
+        weak var mapRecord: JSCollection?
+        weak var setRecord: JSCollection?
+        weak var promiseRecord: JSPromise?
+
+        do {
+            guard case .object(let weakMap) = try context.evaluate("new WeakMap()"),
+                case .object(let weakSet) = try context.evaluate("new WeakSet()"),
+                case .object(let map) = try context.evaluate("new Map([['a', 1]])"),
+                case .object(let set) = try context.evaluate("new Set([1, 2])"),
+                case .object(let promise) = try context.evaluate("Promise.resolve(42)")
+            else {
+                Issue.record("expected built-in objects")
+                return
+            }
+            weakMapRecord = weakMap.weakCollection
+            weakSetRecord = weakSet.weakCollection
+            mapRecord = map.collection
+            setRecord = set.collection
+            promiseRecord = promise.promise
+            #expect(weakMapRecord != nil)
+            #expect(weakSetRecord != nil)
+            #expect(mapRecord != nil)
+            #expect(setRecord != nil)
+            #expect(promiseRecord != nil)
+        }
+
+        #expect(weakMapRecord == nil)
+        #expect(weakSetRecord == nil)
+        #expect(mapRecord == nil)
+        #expect(setRecord == nil)
+        #expect(promiseRecord == nil)
+    }
 }
