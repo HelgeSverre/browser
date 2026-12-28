@@ -238,15 +238,39 @@ struct JSJITDeoptPoint {
     }
 }
 
-/// Compact table of speculative deoptimization points attached to a Tier-2 compiled `JSBytecode`.
+/// Compact table of speculative deoptimization points and retained Tier-2 constants attached to a
+/// Tier-2 compiled `JSBytecode`.
 final class JSJITDeoptTable {
     let points: [JSJITDeoptPoint]
+    private let constantBuffer: UnsafeMutableBufferPointer<JSValue>
 
-    init(points: [JSJITDeoptPoint]) {
+    init(points: [JSJITDeoptPoint], retainedConstants: [JSValue] = []) {
         self.points = points
+        if retainedConstants.isEmpty {
+            self.constantBuffer = UnsafeMutableBufferPointer(start: nil, count: 0)
+        } else {
+            let ptr = UnsafeMutablePointer<JSValue>.allocate(capacity: retainedConstants.count)
+            for i in 0..<retainedConstants.count {
+                (ptr + i).initialize(to: retainedConstants[i])
+            }
+            self.constantBuffer = UnsafeMutableBufferPointer(start: ptr, count: retainedConstants.count)
+        }
+    }
+
+    deinit {
+        if let base = constantBuffer.baseAddress, constantBuffer.count > 0 {
+            base.deinitialize(count: constantBuffer.count)
+            base.deallocate()
+        }
     }
 
     var count: Int { points.count }
+
+    /// Stable raw pointer to retained constant `index` (valid for the lifetime of this table).
+    func constantPointer(at index: Int) -> UnsafeRawPointer {
+        precondition(index >= 0 && index < constantBuffer.count, "Tier-2 constant index out of bounds")
+        return UnsafeRawPointer(constantBuffer.baseAddress! + index)
+    }
 
     subscript(index: Int) -> JSJITDeoptPoint? {
         guard index >= 0, index < points.count else { return nil }
@@ -391,6 +415,12 @@ func jsJITDeoptExit(
         rootCode.tier2DeoptCount &+= 1
     }
     rootCode.jitTier2Entry = nil
+    if let fb = rootCode.tier2Feedback {
+        fb.profileSamples = 0
+        if rootCode.jitEntry == nil, let saved = fb.savedTier1Entry {
+            rootCode.jitEntry = saved
+        }
+    }
     interpreter._withUnsafeGuaranteedRef { $0.jitTelemetry.tier2DeoptimizedFunctions &+= 1 }
 
     // 1. Stage all materialized root register values FIRST so every live heap value is retained
@@ -580,4 +610,40 @@ func jsJITDeoptExit(
     outFrame.pointee = UnsafeMutableRawPointer(activeFrame)
     outPC.pointee = activePC
     return true
+}
+
+/// Materializes ONLY the root frame's live bytecode registers from `saveArea` using `deoptPointIndex`
+/// (skipping `skipRegister`, if `>= 0`), WITHOUT invalidating `jitTier2Entry` or incrementing
+/// `tier2DeoptCount`.
+///
+/// Used when a Tier-2 caller invoked a callee (or fallback) that suspended/deopted/threw into
+/// interpreter/Tier-1 execution and will eventually return to the caller's bytecode PC.
+func jsJITMaterializeCallerFrame(
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ deoptPointIndex: UInt32,
+    _ rawSaveArea: UnsafeRawPointer,
+    _ skipRegister: Int32
+) {
+    let rootFrame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let saveArea = rawSaveArea.assumingMemoryBound(to: JSJITDeoptSaveArea.self)
+    let rootCode = rootFrame.pointee.code.takeUnretainedValue()
+    guard let table = rootCode.jitTier2DeoptTable,
+        let deoptPoint = table[Int(deoptPointIndex)]
+    else {
+        return
+    }
+    var staged: [(register: Int, value: JSValue)] = []
+    staged.reserveCapacity(deoptPoint.virtualRegisters.count)
+    for entry in deoptPoint.virtualRegisters {
+        if case .existingRegister = entry.location { continue }
+        if skipRegister >= 0 && entry.register == skipRegister { continue }
+        let regIndex = Int(entry.register)
+        guard regIndex >= 0 && regIndex < rootCode.registerCount else { continue }
+        let value = JSJITDeoptMaterializer.materialize(entry.location, saveArea: saveArea, code: rootCode)
+        staged.append((register: regIndex, value: value))
+    }
+    let rootRegisters = rootFrame.pointee.registers
+    for item in staged {
+        (rootRegisters + item.register).store(item.value)
+    }
 }

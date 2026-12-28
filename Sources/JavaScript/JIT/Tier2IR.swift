@@ -2045,10 +2045,20 @@ enum Tier2IRBuilder {
                     let reg = regOf(ops[0].word)
                     let cur = readReg(reg)
                     let deoptID = makeSnapshot(at: w, live: live, env: env)
-                    let one = emitVal(.constInt32(1), type: .int32, word: w)
-                    let boxedOne = emitVal(.boxInt32(one), type: .tagged, word: w)
-                    let kind: BinaryArithKind = insn.opcode == .increment ? .add : .sub
-                    env[reg] = lowerBinaryArith(kind, lhs: cur, rhs: boxedOne, word: w, deoptID: deoptID)
+                    let mask = feedback?.observedTypes(at: w) ?? []
+                    if !mask.isEmpty && !mask.isOnlyNumber {
+                        // BigInt or non-numeric increment/decrement (e.g. `1n++` -> `2n`, not `1n + 1`).
+                        env[reg] = emitVal(
+                            .runtimeFallback(bytecodeWord: w, operands: [cur], deoptID: deoptID),
+                            type: .tagged,
+                            word: w
+                        )
+                    } else {
+                        let one = emitVal(.constInt32(1), type: .int32, word: w)
+                        let boxedOne = emitVal(.boxInt32(one), type: .tagged, word: w)
+                        let kind: BinaryArithKind = insn.opcode == .increment ? .add : .sub
+                        env[reg] = lowerBinaryArith(kind, lhs: cur, rhs: boxedOne, word: w, deoptID: deoptID)
+                    }
 
                 case .postIncrement, .postDecrement:
                     let dst = regOf(ops[0].word)
@@ -2056,25 +2066,35 @@ enum Tier2IRBuilder {
                     let cur = readReg(reg)
                     let deoptID = makeSnapshot(at: w, live: live, env: env)
                     let mask = feedback?.observedTypes(at: w) ?? []
-                    let oldNum: IRValue
-                    if mask.isOnlyNumber {
-                        _ = emit(.guardNumber(cur, deoptID: deoptID), word: w)
-                        oldNum = cur
+                    if !mask.isEmpty && !mask.isOnlyNumber {
+                        let res = emitVal(
+                            .runtimeFallback(bytecodeWord: w, operands: [cur], deoptID: deoptID),
+                            type: .tagged,
+                            word: w
+                        )
+                        env[dst] = res
+                        env[reg] = res
                     } else {
-                        oldNum = emitVal(.toNumber(cur, deoptID: deoptID), type: .tagged, word: w)
+                        let oldNum: IRValue
+                        if mask.isOnlyNumber {
+                            _ = emit(.guardNumber(cur, deoptID: deoptID), word: w)
+                            oldNum = cur
+                        } else {
+                            oldNum = emitVal(.toNumber(cur, deoptID: deoptID), type: .tagged, word: w)
+                        }
+                        let one = emitVal(.constInt32(1), type: .int32, word: w)
+                        let boxedOne = emitVal(.boxInt32(one), type: .tagged, word: w)
+                        let kind: BinaryArithKind = insn.opcode == .postIncrement ? .add : .sub
+                        let updated = lowerBinaryArith(
+                            kind,
+                            lhs: oldNum,
+                            rhs: boxedOne,
+                            word: w,
+                            deoptID: deoptID
+                        )
+                        env[reg] = updated
+                        env[dst] = oldNum
                     }
-                    let one = emitVal(.constInt32(1), type: .int32, word: w)
-                    let boxedOne = emitVal(.boxInt32(one), type: .tagged, word: w)
-                    let kind: BinaryArithKind = insn.opcode == .postIncrement ? .add : .sub
-                    let updated = lowerBinaryArith(
-                        kind,
-                        lhs: oldNum,
-                        rhs: boxedOne,
-                        word: w,
-                        deoptID: deoptID
-                    )
-                    env[reg] = updated
-                    env[dst] = oldNum
 
                 // MARK: Comparisons
                 case .less, .greater, .lessOrEqual, .greaterOrEqual, .strictlyEqual, .strictlyNotEqual:

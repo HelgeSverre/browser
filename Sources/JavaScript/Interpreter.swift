@@ -861,14 +861,63 @@ final class JSInterpreter {
     /// Attempts Tier-2 optimizing compilation for `code` when `jitMode == .tier2` and `code` has
     /// not exceeded its speculative deoptimization limit.
     ///
-    /// Returns `code.jitTier2Entry` if already compiled, or `nil` until Wave 2 plugs in the
-    /// Tier-2 optimizing codegen backend.
+    /// Builds pruned SSA IR from `code` and `code.tier2Feedback`, runs the Tier-2 optimizer pipeline
+    /// (speculative inlining, type specialization, GVN, LICM, scalar replacement, DCE), allocates
+    /// registers, and emits native ARM64 machine code + `JSJITDeoptTable` into `jitCodePool`.
     @inline(never)
     func compileForTier2JIT(_ code: JSBytecode) -> UnsafeRawPointer? {
         if let entry = code.jitTier2Entry { return entry }
         guard jitMode == .tier2, JSJITCodePool.isSupported else { return nil }
         guard code.tier2DeoptCount < Self.tier2MaxDeoptCount else { return nil }
-        return nil
+        #if arch(arm64) && os(macOS)
+            let fb = code.ensureTier2Feedback()
+            guard !fb.tier2Disabled else { return nil }
+            let startNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            guard case .success(var ir) = Tier2IRBuilder.build(code: code, feedback: fb) else {
+                fb.tier2Disabled = true
+                return nil
+            }
+            Tier2Optimizer.optimize(&ir, feedback: fb)
+            guard Tier2Codegen.isEligible(ir) else {
+                fb.tier2Disabled = true
+                return nil
+            }
+            let pool: JSJITCodePool
+            if let existing = jitCodePool {
+                pool = existing
+            } else {
+                let created = JSJITCodePool()
+                jitCodePool = created
+                pool = created
+            }
+            guard let compiled = Tier2Codegen.compile(ir, into: pool) else {
+                fb.tier2Disabled = true
+                return nil
+            }
+            let elapsedNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- startNs
+            jitTelemetry.tier2CompiledFunctions &+= 1
+            jitTelemetry.tier2InlinedCalls &+= compiled.inlinedCalls
+            jitTelemetry.emittedCodeBytes &+= compiled.codeBytes
+            jitTelemetry.compileTimeNanoseconds &+= elapsedNs
+            if let existingPool = code.jitCodePool,
+                !fb.retainedCodePools.contains(where: { $0 === existingPool })
+            {
+                fb.retainedCodePools.append(existingPool)
+            }
+            if !fb.retainedCodePools.contains(where: { $0 === pool }) {
+                fb.retainedCodePools.append(pool)
+            }
+            code.jitCodePool = pool
+            code.jitTier2DeoptTable = compiled.deoptTable
+            code.jitTier2Entry = compiled.entry
+            if let existingTier1 = code.jitEntry {
+                fb.savedTier1Entry = existingTier1
+                code.jitEntry = nil
+            }
+            return compiled.entry
+        #else
+            return nil
+        #endif
     }
 
     @inline(never) private func checkPeriodicGuards(_ remaining: Int) throws {
