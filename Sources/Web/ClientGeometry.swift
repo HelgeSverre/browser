@@ -155,7 +155,14 @@ final class ClientGeometry {
     private var viewportSmoothScroll: SmoothScroll?
     private var elementSmoothScrolls: [ObjectIdentifier: SmoothScroll] = [:]
     private var isSteppingSmoothScroll = false
-    weak var resizeObservers: ResizeObservers?
+    private var isFullyInvalidated = false
+    private var hasResizeObservers = false
+    weak var resizeObservers: ResizeObservers? {
+        didSet {
+            hasResizeObservers = resizeObservers != nil
+            if hasResizeObservers { isFullyInvalidated = false }
+        }
+    }
     private let rebuild: (LayoutViewport) -> LayoutEngine?
 
     enum ScrollBehavior: String {
@@ -292,6 +299,7 @@ final class ClientGeometry {
     }
 
     func didPresent(_ layout: LayoutEngine, viewport: LayoutViewport) {
+        isFullyInvalidated = false
         let previous = self.viewport?.scroll
         measurement = nil
         presentedCandidate = nil
@@ -318,6 +326,9 @@ final class ClientGeometry {
         reason: String = "dom",
         inlineStyleTarget target: Node? = nil
     ) {
+        if isFullyInvalidated, trace == nil, !hasResizeObservers {
+            return
+        }
         let currentPresented = layout
         let currentMeasurement = measurement
         let currentBoxes = boxes
@@ -325,7 +336,7 @@ final class ClientGeometry {
         awaitsPresentation = true
         boxes = nil
         cachedHitRegions = nil
-        resizeObservers?.invalidated = true
+        if hasResizeObservers { resizeObservers?.invalidated = true }
         if trace != nil, !pendingTriggers.contains(reason) {
             pendingTriggers.append(reason)
         }
@@ -358,6 +369,7 @@ final class ClientGeometry {
             } else {
                 inlineStyleTarget = nil
             }
+            isFullyInvalidated = false
             return
         }
         presentedCandidate = nil
@@ -378,11 +390,13 @@ final class ClientGeometry {
                 })
             {
                 textChange = (parent, previous)
+                isFullyInvalidated = false
                 return
             }
         }
         textChange = nil
         measurement = nil
+        isFullyInvalidated = !hasResizeObservers && trace == nil
     }
 
     private static func isOrdinaryContent(_ node: Node) -> Bool {
@@ -532,11 +546,13 @@ final class ClientGeometry {
             switch candidate.updateForGeometry(inlineStyleTarget: targetedInlineStyle) {
             case .unchanged, .paintOnly:
                 if wasPresented { layout = candidate } else { measurement = candidate }
+                isFullyInvalidated = false
                 boxes = savedBoxes
                 if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
                 return candidate
             case .repositionedOutOfFlow:
                 if wasPresented { layout = candidate } else { measurement = candidate }
+                isFullyInvalidated = false
                 if var savedBoxes, candidate.refreshUpdatedViewportFixedClientBox(in: &savedBoxes) {
                     boxes = savedBoxes
                 } else {
@@ -560,6 +576,7 @@ final class ClientGeometry {
             let rebuilt = rebuild(viewport)
             let duration = start.duration(to: .now)
             measurement = rebuilt
+            isFullyInvalidated = false
             if rebuilt != nil {
                 let triggers = pendingTriggers
                 pendingTriggers.removeAll(keepingCapacity: true)
@@ -574,6 +591,7 @@ final class ClientGeometry {
             }
         } else {
             measurement = rebuild(viewport)
+            isFullyInvalidated = false
         }
         boxes = nil
         cachedHitRegions = nil

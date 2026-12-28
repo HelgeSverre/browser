@@ -26,7 +26,7 @@ extension Node {
     package func moveChild(_ node: Node, before child: Node?) throws(InsertionError) {
         try validatePreMove(node, before: child)
         guard let oldParent = node.parent,
-            let oldIndex = oldParent.children.firstIndex(where: { $0 === node })
+            let oldIndex = oldParent.childIndex(of: node)
         else {
             throw .hierarchyRequest
         }
@@ -40,14 +40,13 @@ extension Node {
         oldParent.prepareToRemove(node)
         oldParent.notifyRangesWillRemove(node, at: oldIndex)
 
-        oldParent.children.remove(at: oldIndex)
+        oldParent.removeMovedChild(at: oldIndex)
         if oldParent.tag == "textarea", oldParent.valueState == nil { oldParent.clampTextSelection() }
 
         let insertIndex =
-            referenceChild.flatMap { sibling in children.firstIndex { $0 === sibling } } ?? children.endIndex
+            referenceChild.flatMap { childIndex(of: $0) } ?? children.endIndex
         let newPreviousSibling = insertIndex > 0 ? children[insertIndex - 1] : nil
-        node.parent = self
-        children.insert(node, at: insertIndex)
+        insertMovedChild(node, at: insertIndex)
         if tag == "textarea", valueState == nil { clampTextSelection() }
         notifyRangesDidInsert(at: insertIndex, count: 1)
 

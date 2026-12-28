@@ -544,30 +544,44 @@ final class ScriptTrustedTypes {
         )
     }
 
+    func isTrustedObject(_ value: JSValue) -> Bool {
+        guard case .object(let object) = value else { return false }
+        return object.hostState is TrustedValueState
+    }
+
     static func attributeType(
         tagName: String,
         attribute: String,
         elementNamespace: String? = htmlNamespace,
         attributeNamespace: String? = nil
     ) -> Kind? {
+        // Fast reject for all non-sink attributes (only `on*`, `srcdoc`, `src`, `href` can be sinks).
+        guard let first = attribute.utf8.first else { return nil }
+        switch first {
+        case 111, 79, 115, 83, 104, 72:  // o/O, s/S, h/H
+            break
+        default:
+            return nil
+        }
         let elemNS =
             (elementNamespace == nil || elementNamespace == "") ? htmlNamespace : elementNamespace!
         let attrNS = (attributeNamespace == "") ? nil : attributeNamespace
-        let tag = tagName.asciiLowercased
         let attr = attribute.asciiLowercased
 
         if attrNS == nil, attr.hasPrefix("on"), standardEventHandlerAttributes.contains(attr) {
             return .script
         }
         if elemNS == htmlNamespace, attrNS == nil {
-            switch (tag, attr) {
-            case ("iframe", "srcdoc"): return .html
-            case ("script", "src"): return .scriptURL
-            default: return nil
+            if attr == "srcdoc" {
+                return tagName.asciiLowercased == "iframe" ? .html : nil
             }
+            if attr == "src" {
+                return tagName.asciiLowercased == "script" ? .scriptURL : nil
+            }
+            return nil
         }
         if elemNS == svgNamespace, attrNS == nil || attrNS == xlinkNamespace {
-            if tag == "script", attr == "href" {
+            if attr == "href", tagName.asciiLowercased == "script" {
                 return .scriptURL
             }
         }

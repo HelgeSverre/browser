@@ -96,29 +96,78 @@ extension ScriptBridge {
     }
 
     func installNodeFactories(on prototype: JSHostInterface) {
-        for (method, length) in [("createElement", 1), ("createElementNS", 2)] {
-            prototype.method(method, length: length) { [weak self] receiver, arguments in
-                guard let self else { return .undefined }
-                let owner = try wrappedParent(receiver, as: .document)
-                guard arguments.count >= length else { throw JSError.type("Missing element name") }
-                let ns = method == "createElementNS" ? try namespace(arguments[0]) : nil
-                let name = try context.string(arguments[length - 1])
+        let bridgeRef = selfRef
+        var cachedTextPrototype: JSObject?
+        prototype.method("createElement", length: 1) { receiver, arguments in
+            try bridgeRef.withBridge { bridge in
+                let owner = try bridge.wrappedParent(receiver, as: .document)
+                guard let first = arguments.first else { throw JSError.type("Missing element name") }
+                let name: String
+                if case .string(let s) = first, s.isWellFormed {
+                    name = s.text
+                } else {
+                    name = try bridge.context.string(first)
+                }
                 do {
-                    return customElements.create(try owner.createElement(named: name, namespace: ns))
+                    let element = try owner.createElement(named: name, namespace: nil)
+                    if bridge.hasCustomElementDefinitions {
+                        return bridge.customElements.create(element)
+                    }
+                    return bridge.wrapNewElement(element)
                 } catch let error as Node.CreationError {
                     throw JSHostException(error.rawValue, "Invalid element name or namespace")
                 }
-            }
+            } ?? .undefined
         }
-        for (method, tag) in [("createTextNode", "#text"), ("createComment", "#comment")] {
-            prototype.method(method, length: 1) { [weak self] receiver, arguments in
-                guard let self else { return .undefined }
-                let owner = try wrappedParent(receiver, as: .document)
+        prototype.method("createElementNS", length: 2) { receiver, arguments in
+            try bridgeRef.withBridge { bridge in
+                let owner = try bridge.wrappedParent(receiver, as: .document)
+                guard arguments.count >= 2 else { throw JSError.type("Missing element name") }
+                let ns = try bridge.namespace(arguments[0])
+                let name = try bridge.context.string(arguments[1])
+                do {
+                    let element = try owner.createElement(named: name, namespace: ns)
+                    if bridge.hasCustomElementDefinitions {
+                        return bridge.customElements.create(element)
+                    }
+                    return bridge.wrapNewElement(element)
+                } catch let error as Node.CreationError {
+                    throw JSHostException(error.rawValue, "Invalid element name or namespace")
+                }
+            } ?? .undefined
+        }
+        prototype.method("createTextNode", length: 1) { receiver, arguments in
+            try bridgeRef.withBridge { bridge in
+                let owner = try bridge.wrappedParent(receiver, as: .document)
                 guard let value = arguments.first else { throw JSError.type("Missing text") }
-                let node = Node(tag: tag, domData: try context.domString(value))
-                node.ownerDocument = owner
-                return wrapNewNode(node)
-            }
+                let data: DOMString
+                if case .string(let s) = value, s.isWellFormed {
+                    data = .unicode(s.text)
+                } else {
+                    data = try bridge.context.domString(value)
+                }
+                let node = Node(characterDataTag: "#text", domData: data, ownerDocument: owner)
+                let proto: JSObject
+                if let cached = cachedTextPrototype {
+                    proto = cached
+                } else {
+                    proto = bridge.nodeInterfaces.text
+                    cachedTextPrototype = proto
+                }
+                return bridge.wrapNewTextNode(node, prototype: proto)
+            } ?? .undefined
+        }
+        prototype.method("createComment", length: 1) { receiver, arguments in
+            try bridgeRef.withBridge { bridge in
+                let owner = try bridge.wrappedParent(receiver, as: .document)
+                guard let value = arguments.first else { throw JSError.type("Missing text") }
+                let node = Node(
+                    characterDataTag: "#comment",
+                    domData: try bridge.context.domString(value),
+                    ownerDocument: owner
+                )
+                return bridge.wrapNewNode(node)
+            } ?? .undefined
         }
         prototype.method("createCDATASection", length: 1) { [weak self] receiver, arguments in
             guard let self else { return .undefined }

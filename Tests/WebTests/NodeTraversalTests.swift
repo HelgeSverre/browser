@@ -1,3 +1,4 @@
+import DOM
 import Foundation
 import Graphics
 import Layout
@@ -125,5 +126,108 @@ import Web
                 return false
             }
         )
+    }
+
+    @Test func connectionStateStyleAncestryAndSiblingHintsFollowRepeatedMutations() async throws {
+        let page = Page(
+            html: """
+                <style id=sheet>#probe { color: rgb(10, 20, 30); }</style>
+                <div id=list><span id=a>1</span><span id=b>2</span><span id=c>3</span></div>
+                <p id=probe>text</p>
+                <script>
+                  const list = document.getElementById("list");
+                  const a = document.getElementById("a");
+                  const b = document.getElementById("b");
+                  const c = document.getElementById("c");
+                  let shiftsOk = true;
+                  for (let i = 0; i < 40; i++) {
+                    const temp = document.createElement("em");
+                    temp.appendChild(document.createTextNode("t" + i));
+                    list.insertBefore(temp, b);
+                    if (!temp.isConnected || !temp.firstChild.isConnected ||
+                        b.previousSibling !== temp || temp.previousSibling !== a ||
+                        temp.nextSibling !== b || c.previousSibling !== b) {
+                      shiftsOk = false;
+                      break;
+                    }
+                    list.removeChild(temp);
+                    if (temp.isConnected || temp.firstChild.isConnected ||
+                        b.previousSibling !== a || a.nextSibling !== b) {
+                      shiftsOk = false;
+                      break;
+                    }
+                  }
+
+                  const host = document.createElement("div");
+                  const shadow = host.attachShadow({ mode: "open" });
+                  const inner = document.createElement("span");
+                  shadow.appendChild(inner);
+                  const detachedShadow = !host.isConnected && !shadow.isConnected && !inner.isConnected;
+                  list.appendChild(host);
+                  const connectedShadow = host.isConnected && shadow.isConnected && inner.isConnected;
+                  list.removeChild(host);
+                  const disconnectedShadow = !host.isConnected && !shadow.isConnected && !inner.isConnected;
+
+                  const tpl = document.createElement("template");
+                  const tplChild = document.createElement("b");
+                  tpl.content.appendChild(tplChild);
+                  list.appendChild(tpl);
+                  const templateInert = tpl.isConnected && !tpl.content.isConnected && !tplChild.isConnected;
+
+                  const firstMatch = list.querySelector("span");
+                  const allMatches = list.querySelectorAll("span");
+                  const selectorsOk = firstMatch === a && allMatches.length === 3 &&
+                    allMatches[0] === a && allMatches[1] === b && allMatches[2] === c;
+
+                  const probe = document.getElementById("probe");
+                  const beforeColor = getComputedStyle(probe).color;
+                  const sheet = document.getElementById("sheet");
+                  const extraRule = document.createTextNode(" #probe { color: rgb(40, 50, 60); }");
+                  sheet.appendChild(extraRule);
+                  const afterAppendColor = getComputedStyle(probe).color;
+                  sheet.removeChild(extraRule);
+                  const afterRemoveColor = getComputedStyle(probe).color;
+                  const styleOk = beforeColor === "rgb(10, 20, 30)" &&
+                    afterAppendColor === "rgb(40, 50, 60)" &&
+                    afterRemoveColor === "rgb(10, 20, 30)";
+
+                  if (shiftsOk && detachedShadow && connectedShadow && disconnectedShadow &&
+                      templateInert && selectorsOk && styleOk) {
+                    document.title = "ok";
+                  } else {
+                    document.title = JSON.stringify({
+                      shiftsOk, detachedShadow, connectedShadow, disconnectedShadow,
+                      templateInert, selectorsOk, styleOk, beforeColor, afterAppendColor, afterRemoveColor
+                    });
+                  }
+                </script>
+                """,
+            url: URL(string: "https://example.org/mutations")!
+        )
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func parentAndDocumentDeinitClearNonOwningChildLinks() throws {
+        let survivingChild: Node
+        let survivingDetached: Node
+        do {
+            let doc = Node(tag: "#document")
+            let parent = try doc.createElement(named: "div")
+            doc.append(parent)
+            let child = try doc.createElement(named: "span")
+            try parent.insertSingleDetachedChild(child, before: nil)
+            #expect(child.parent === parent)
+            #expect(child.ownerDocument === doc)
+            #expect(child.isConnected)
+            survivingChild = child
+            survivingDetached = Node(characterDataTag: "#text", domData: "hello", ownerDocument: doc)
+            #expect(survivingDetached.ownerDocument === doc)
+        }
+        #expect(survivingChild.parent == nil)
+        #expect(survivingChild.ownerDocument == nil)
+        #expect(!survivingChild.isConnected)
+        #expect(survivingDetached.ownerDocument == nil)
     }
 }

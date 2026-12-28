@@ -5,11 +5,7 @@ import Networking
 
 extension Node {
     var isStyleSheetOwner: Bool {
-        switch tag {
-        case "style": namespace == .html || namespace == .svg
-        case "link": namespace == .html
-        default: false
-        }
+        isStyleElement || (tag == "link" && namespace == .html)
     }
 
     var isBaseElement: Bool {
@@ -17,9 +13,10 @@ extension Node {
     }
 
     var enclosingStyleElement: Node? {
+        guard isInsideStyleElement else { return nil }
         var current: Node? = self
         while let node = current {
-            if node.tag == "style", node.namespace == .html || node.namespace == .svg {
+            if node.isStyleElement {
                 return node
             }
             current = node.parent
@@ -27,14 +24,24 @@ extension Node {
         return nil
     }
 
-    var isInsideStyleElement: Bool {
-        enclosingStyleElement != nil
-    }
-
     var containsStyleSheetAffectingNode: Bool {
-        var stack: [Node] = [self]
+        if isStyleSheetAffectingTag || shadowRoot != nil { return true }
+        let direct = children
+        guard !direct.isEmpty else { return false }
+        if direct.count == 1 {
+            let only = direct[0]
+            if !only.isElement { return false }
+            if only.isStyleSheetAffectingTag || only.shadowRoot != nil { return true }
+            if only.children.isEmpty { return false }
+        }
+        var stack: [Node] = []
+        for child in direct where child.isElement {
+            if child.isStyleSheetAffectingTag || child.shadowRoot != nil { return true }
+            if !child.children.isEmpty { stack.append(contentsOf: child.children) }
+        }
         while let node = stack.popLast() {
-            if node.isStyleSheetOwner || node.isBaseElement || node.shadowRoot != nil {
+            guard node.isElement else { continue }
+            if node.isStyleSheetAffectingTag || node.shadowRoot != nil {
                 return true
             }
             if !node.children.isEmpty {
@@ -69,7 +76,7 @@ extension ScriptBridge {
     /// A same-origin frame's document is styled and laid out by the frame's
     /// page, even when a script in this realm changes it.
     private func framePage(rendering node: Node) -> Page? {
-        guard node.nodeDocument !== document else { return nil }
+        guard !node.isOwnedBy(document) else { return nil }
         return frames?.owner(of: node)
     }
 
@@ -89,8 +96,10 @@ extension ScriptBridge {
 
     /// Whether the node is in this document or in the document of a frame. Only those are laid out.
     func isInRenderedDocument(_ node: Node) -> Bool {
-        let root = node.root(composed: true)
-        return root === document || root === framePage(rendering: node)?.document
+        guard node.isConnected else { return false }
+        if node.isOwnedBy(document) { return true }
+        guard let owner = node.nodeDocument else { return false }
+        return frames?.owner(of: owner) != nil
     }
 
     func invalidateLayout(
@@ -102,6 +111,14 @@ extension ScriptBridge {
             changedOutsideDocument()
             return
         }
+        invalidateRenderedLayout(for: node, reason: reason, inlineStyleTarget: inlineStyleTarget)
+    }
+
+    func invalidateRenderedLayout(
+        for node: Node,
+        reason: String = "dom",
+        inlineStyleTarget: Node? = nil
+    ) {
         guard let page = framePage(rendering: node) else {
             invalidateLayout(reason: reason, inlineStyleTarget: inlineStyleTarget)
             return

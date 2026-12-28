@@ -194,6 +194,7 @@ final class AttributeInterfaces {
     private let attrPrototype: JSObject
     private let mapPrototype: JSObject
     private var collections: [ObjectIdentifier: JSObject] = [:]
+    var isEmpty: Bool { collections.isEmpty }
 
     static func ownerDocument(of receiver: JSValue) throws -> Node? {
         try AttributeView.from(receiver).document
@@ -295,7 +296,8 @@ final class AttributeInterfaces {
     }
 
     func forget(_ node: Node) {
-        guard let map = collections.removeValue(forKey: ObjectIdentifier(node))?.hostState as? AttributeMap,
+        guard !collections.isEmpty,
+            let map = collections.removeValue(forKey: ObjectIdentifier(node))?.hostState as? AttributeMap,
             let registration = map.registration
         else { return }
         node.removeMutationRegistration(registration)
@@ -451,19 +453,76 @@ final class AttributeInterfaces {
             }
             return .boolean(present)
         }
-        for method in ["setAttribute", "setAttributeNS"] {
-            let ns = method.hasSuffix("NS")
-            let count = ns ? 3 : 2
-            element.method(method, length: count) { [weak bridge] receiver, arguments in
-                guard let bridge else { return .undefined }
+        let bridgeRef = bridge.selfRef
+        element.method("setAttribute", length: 2) { receiver, arguments in
+            try bridgeRef.withBridge { bridge in
                 let node = try bridge.wrappedElement(from: receiver)
-                guard arguments.count >= count else { throw JSError.type("Missing attribute argument") }
-                let input = try AttributeArgument(arguments, namespaced: ns, in: bridge)
-                let rawValue = arguments[count - 1]
-                let isTrusted =
-                    bridge.trustedTypes.unwrap(rawValue, as: .html) != nil
-                    || bridge.trustedTypes.unwrap(rawValue, as: .script) != nil
-                    || bridge.trustedTypes.unwrap(rawValue, as: .scriptURL) != nil
+                guard arguments.count >= 2 else { throw JSError.type("Missing attribute argument") }
+                let rawName: String
+                if case .string(let s) = arguments[0], s.isWellFormed {
+                    rawName = s.text
+                } else {
+                    rawName = try bridge.context.string(arguments[0])
+                }
+                let rawValue = arguments[1]
+                let isTrusted: Bool
+                if case .object = rawValue {
+                    isTrusted = bridge.trustedTypes.isTrustedObject(rawValue)
+                } else {
+                    isTrusted = false
+                }
+                let convertedRaw: DOMString?
+                if isTrusted {
+                    convertedRaw = nil
+                } else if case .string(let s) = rawValue, s.isWellFormed {
+                    convertedRaw = .unicode(s.text)
+                } else {
+                    convertedRaw = try bridge.context.domString(rawValue)
+                }
+                guard Node.isValidAttributeName(rawName) else {
+                    throw JSHostException("InvalidCharacterError", "Invalid attribute name")
+                }
+                let localName = node.usesHTMLCasing ? rawName.asciiLowercased : rawName
+                let name = QualifiedName(localName)
+                let sinkType = ScriptTrustedTypes.attributeType(
+                    tagName: node.tag,
+                    attribute: localName,
+                    elementNamespace: node.namespace.uri,
+                    attributeNamespace: nil
+                )
+                let value: DOMString
+                if let sinkType {
+                    value = try bridge.trustedTypes.enforceDOMString(
+                        sinkType,
+                        sink: "Element setAttribute",
+                        value: isTrusted ? rawValue : .domString(convertedRaw!)
+                    )
+                } else {
+                    value = try convertedRaw ?? bridge.context.domString(rawValue)
+                }
+                // Setting a value retains the prefix of an existing attribute.
+                let target: QualifiedName
+                if node.attributeList.entries.isEmpty {
+                    target = name
+                } else {
+                    target = node.attributeList.first(qualified: localName)?.name ?? name
+                }
+                bridge.changeAttribute(target, on: node, to: value)
+                return .undefined
+            } ?? .undefined
+        }
+        element.method("setAttributeNS", length: 3) { receiver, arguments in
+            try bridgeRef.withBridge { bridge in
+                let node = try bridge.wrappedElement(from: receiver)
+                guard arguments.count >= 3 else { throw JSError.type("Missing attribute argument") }
+                let input = try AttributeArgument(arguments, namespaced: true, in: bridge)
+                let rawValue = arguments[2]
+                let isTrusted: Bool
+                if case .object = rawValue {
+                    isTrusted = bridge.trustedTypes.isTrustedObject(rawValue)
+                } else {
+                    isTrusted = false
+                }
                 let convertedRaw: DOMString? = isTrusted ? nil : try bridge.context.domString(rawValue)
                 let name = try input.validated(html: node.usesHTMLCasing)
                 let sinkType = ScriptTrustedTypes.attributeType(
@@ -476,20 +535,17 @@ final class AttributeInterfaces {
                 if let sinkType {
                     value = try bridge.trustedTypes.enforceDOMString(
                         sinkType,
-                        sink: ns ? "Element setAttributeNS" : "Element setAttribute",
+                        sink: "Element setAttributeNS",
                         value: isTrusted ? rawValue : .domString(convertedRaw!)
                     )
                 } else {
                     value = try convertedRaw ?? bridge.context.domString(rawValue)
                 }
                 // Setting a value retains the prefix of an existing attribute.
-                let target =
-                    ns
-                    ? node.attributeList.entry(named: name)?.name ?? name
-                    : node.attribute(qualified: input.name)?.name ?? name
+                let target = node.attributeList.entry(named: name)?.name ?? name
                 bridge.changeAttribute(target, on: node, to: value)
                 return .undefined
-            }
+            } ?? .undefined
         }
         for method in ["setAttributeNode", "setAttributeNodeNS", "removeAttributeNode"] {
             element.method(method, length: 1) { [weak bridge, weak self] receiver, arguments in
@@ -557,15 +613,17 @@ extension ScriptBridge {
         to value: DOMString?,
         settle: () -> Void = {}
     ) {
-        let previous = node.attributeList[dom: name]
-        guard node.updateAttribute(name, value: value) else { return }
+        let (changed, previous) = node.updateAttributeReturningOld(name, value: value)
+        guard changed else { return }
         settle()
         if name.namespace == nil {
             attributeDidChange(name.localName, on: node, updatesFormOwners: false)
         } else {
             needsLayout = true
         }
-        customElements.attributeChanged(name, on: node, from: previous, to: value)
-        if name.namespace == nil { customElements.updateFormOwners(afterChanging: name.localName) }
+        if hasCustomElementDefinitions {
+            customElements.attributeChanged(name, on: node, from: previous, to: value)
+            if name.namespace == nil { customElements.updateFormOwners(afterChanging: name.localName) }
+        }
     }
 }

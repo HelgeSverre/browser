@@ -7,8 +7,32 @@ import Layout
 import Networking
 import WebAssemblyBindings
 
+/// Non-owning indirect handle to `ScriptBridge`, cleared in `ScriptBridge.deinit`.
+/// Uses `Unmanaged._withUnsafeGuaranteedRef` so hot DOM methods and getters borrow
+/// `ScriptBridge` with zero retain/release side-table traffic while staying nil-safe
+/// if a callback ever outlives its bridge.
+final class ScriptBridgeRef {
+    private var raw: Unmanaged<ScriptBridge>?
+
+    func set(_ bridge: ScriptBridge) {
+        raw = .passUnretained(bridge)
+    }
+
+    func clear() {
+        raw = nil
+    }
+
+    @inline(__always)
+    func withBridge<T>(_ body: (ScriptBridge) throws -> T) rethrows -> T? {
+        guard let raw else { return nil }
+        return try raw._withUnsafeGuaranteedRef(body)
+    }
+}
+
 /// Installs the browser host objects in a fresh realm per document.
 final class ScriptBridge {
+    let selfRef = ScriptBridgeRef()
+    var hasCustomElementDefinitions = false
     enum ReadyState: String { case loading, interactive, complete }
 
     let context = JSContext(limits: .init(), redactThrownValues: true)
@@ -227,11 +251,16 @@ final class ScriptBridge {
     lazy var intersectionObservers = IntersectionObservers(bridge: self)
     lazy var resizeObservers = ResizeObservers(bridge: self)
     private var objects: [ObjectIdentifier: JSObject] = [:]
+    private var wrappedImageElements: [ObjectIdentifier: Node] = [:]
 
     // Wrappers already retain their native node. Only the forward map is
     // needed for identity, including when another realm wraps the same node.
     var wrappedNodes: some Sequence<Node> {
         objects.values.lazy.compactMap { $0.hostState as? Node }
+    }
+
+    var wrappedImageNodes: Dictionary<ObjectIdentifier, Node>.Values {
+        wrappedImageElements.values
     }
 
     func nodeWrapperTarget(_ object: JSObject) -> Node? {
@@ -244,7 +273,13 @@ final class ScriptBridge {
     lazy var collectionInterfaces = CollectionInterfaces(self)
     var attributeInterfaces: AttributeInterfaces { nodeInterfaces.attributes }
     lazy var customElements = CustomElements(self)
-    private(set) lazy var nodeInterfaces = NodeInterfaces(self)
+    private var cachedNodeInterfaces: NodeInterfaces?
+    var nodeInterfaces: NodeInterfaces {
+        if let cachedNodeInterfaces { return cachedNodeInterfaces }
+        let created = NodeInterfaces(self)
+        cachedNodeInterfaces = created
+        return created
+    }
     lazy var ranges = RangeInterfaces(self)
     lazy var selection = DocumentSelection(bridge: self)
     private(set) var loadedCanvases: CanvasBindings?
@@ -497,6 +532,7 @@ final class ScriptBridge {
         performance = shared.performance
         trustedTypes = shared.trustedTypes
         stringLists = shared.stringLists
+        selfRef.set(self)
         permissionOverride = ScriptMedia.permissionStateOverride(in: self)
         trustedTypes.policy = { [weak self] in self?.policy ?? policy }
         trustedTypes.documentURL = { [weak self] in
@@ -1159,9 +1195,21 @@ final class ScriptBridge {
         attributeInterfaces.close()
         loadedCanvases?.close()
         cachedFileSnapshots.removeAll()
+        clearPrimaryWrappers()
         context.invalidate()
         objects.removeAll()
+        wrappedImageElements.removeAll()
         styleSheetObjects.removeAll()
+    }
+
+    private func clearPrimaryWrappers() {
+        let ownerID = ObjectIdentifier(self)
+        for object in objects.values {
+            if let node = object.hostState as? Node, node.primaryWrapperOwnerID == ownerID {
+                node.primaryWrapperOwnerID = nil
+                node.primaryWrapperObject = nil
+            }
+        }
     }
 
     private func stop() {
@@ -1227,17 +1275,25 @@ final class ScriptBridge {
 
     func attributeDidChange(_ name: String, on node: Node, updatesFormOwners: Bool = true) {
         let name = name.asciiLowercased
-        updateContentHandler(name, on: node)
-        if node.tag == "img", node.namespace == .html,
-            name == "src" || name == "srcset" || name == "sizes" || name == "loading"
+        if name.utf8.count > 2 {
+            let u = name.utf8
+            if u[u.startIndex] == 111 && u[u.index(after: u.startIndex)] == 110 {
+                updateContentHandler(name, on: node)
+            }
+        }
+        if node.namespace == .html {
+            if node.tag == "img",
+                name == "src" || name == "srcset" || name == "sizes" || name == "loading"
+            {
+                imageRequests.sourceDidChange(node)
+            } else if node.tag == "track" {
+                textTracks.attributeDidChange(name, on: node, in: self)
+            }
+        }
+        if name == "src", node.tag == "script", node["src"] != nil { prepareInsertedScript(node) }
+        if node.isStyleSheetOwner || node.isBaseElement,
+            node.affectsStyleSheets(attribute: name), isInRenderedDocument(node)
         {
-            imageRequests.sourceDidChange(node)
-        }
-        if node.tag == "track", node.namespace == .html {
-            textTracks.attributeDidChange(name, on: node, in: self)
-        }
-        if name == "src", node["src"] != nil { prepareInsertedScript(node) }
-        if node.affectsStyleSheets(attribute: name), isInRenderedDocument(node) {
             authorSheets(for: node).invalidate()
         }
         if node.hasOnlyStyleEffects(for: name) {
@@ -1249,7 +1305,14 @@ final class ScriptBridge {
         } else {
             invalidateLayout(rendering: node)
         }
-        if updatesFormOwners { customElements.updateFormOwners(afterChanging: name) }
+        if updatesFormOwners && hasCustomElementDefinitions {
+            customElements.updateFormOwners(afterChanging: name)
+        }
+    }
+
+    deinit {
+        selfRef.clear()
+        clearPrimaryWrappers()
     }
 
     /// Coalesce changes until the document gets a turn. Even without event
@@ -1344,11 +1407,71 @@ final class ScriptBridge {
 
     func register(_ object: JSObject, for target: DOMEventTarget) {
         objects[ObjectIdentifier(target)] = object
+        if let node = target as? Node {
+            let ownerID = ObjectIdentifier(self)
+            if node.primaryWrapperOwnerID == nil || node.primaryWrapperOwnerID == ownerID {
+                node.primaryWrapperOwnerID = ownerID
+                node.primaryWrapperObject = object
+            }
+        }
     }
 
     func wrapNewNode(_ node: Node, using object: JSObject? = nil) -> JSValue {
         if node.nodeDocument == nil { node.ownerDocument = document }
         return bind(node, to: object)
+    }
+
+    func wrapNewTextNode(_ node: Node, prototype: JSObject) -> JSValue {
+        let object = context.makeHostObject(prototype: prototype)
+        objects[ObjectIdentifier(node)] = object
+        object.hostState = node
+        let ownerID = ObjectIdentifier(self)
+        if node.primaryWrapperOwnerID == nil || node.primaryWrapperOwnerID == ownerID {
+            node.primaryWrapperOwnerID = ownerID
+            node.primaryWrapperObject = object
+        }
+        return .object(object)
+    }
+
+    func wrapNewElement(_ node: Node) -> JSValue {
+        let htmlInterface = node.htmlInterface
+        let interfaces = cachedNodeInterfaces ?? nodeInterfaces
+        let object = context.makeHostObject(
+            prototype: interfaces.elementPrototype(for: node, htmlInterface: htmlInterface)
+        )
+        let id = ObjectIdentifier(node)
+        objects[id] = object
+        object.hostState = node
+        let ownerID = ObjectIdentifier(self)
+        if node.primaryWrapperOwnerID == nil || node.primaryWrapperOwnerID == ownerID {
+            node.primaryWrapperOwnerID = ownerID
+            node.primaryWrapperObject = object
+        }
+        if let htmlInterface {
+            if htmlInterface == .webHTMLImageElement {
+                wrappedImageElements[id] = node
+            } else if htmlInterface == .webHTMLSelectElement || htmlInterface == .webHTMLFormElement {
+                installElementCollections(on: object, scope: node, for: htmlInterface)
+            } else if htmlInterface == .webHTMLVideoElement {
+                _ = video.element(for: node)
+            } else if htmlInterface == .webHTMLAudioElement {
+                retainAudioState(of: node, on: object)
+            }
+        }
+        return .object(object)
+    }
+
+    func wrapNode(_ node: Node?) -> JSValue {
+        guard let node else { return .null }
+        if node.primaryWrapperOwnerID == ObjectIdentifier(self), let cached = node.primaryWrapperObject {
+            return .object(unsafeDowncast(cached, to: JSObject.self))
+        }
+        let id = ObjectIdentifier(node)
+        if let cached = objects[id] { return .object(cached) }
+        if node.isDocument, node !== document, let page = frames?.owner(of: node) {
+            return wrapFrameDocument(page)
+        }
+        return bind(node)
     }
 
     func wrapNewDocument(
@@ -1453,8 +1576,15 @@ final class ScriptBridge {
             ?? context.makeHostObject(
                 prototype: nodeInterfaces.prototype(for: node, htmlInterface: htmlInterface)
             )
-        objects[ObjectIdentifier(node)] = object
+        let id = ObjectIdentifier(node)
+        objects[id] = object
         object.hostState = node
+        let ownerID = ObjectIdentifier(self)
+        if node.primaryWrapperOwnerID == nil || node.primaryWrapperOwnerID == ownerID {
+            node.primaryWrapperOwnerID = ownerID
+            node.primaryWrapperObject = object
+        }
+        if node.tag == "img" { wrappedImageElements[id] = node }
         if let htmlInterface { installElementCollections(on: object, scope: node, for: htmlInterface) }
         if node.tag == "#document" {
             node.installControlValidators()
@@ -1520,7 +1650,10 @@ extension JSReferenceGraph {
 
 extension ScriptBridge: JSHostObjectCache {
     func cachedWrapper(for node: Node) -> JSObject? {
-        objects[ObjectIdentifier(node)]
+        if node.primaryWrapperOwnerID == ObjectIdentifier(self), let cached = node.primaryWrapperObject {
+            return unsafeDowncast(cached, to: JSObject.self)
+        }
+        return objects[ObjectIdentifier(node)]
     }
 
     func visitCachedObjects(_ graph: inout JSReferenceGraph) {
@@ -1529,6 +1662,8 @@ extension ScriptBridge: JSHostObjectCache {
         var representatives: [ObjectIdentifier: JSObject] = [:]
         var roots: [ObjectIdentifier: Node] = [:]
         var path: [ObjectIdentifier] = []
+        let checkAttributes = !attributeInterfaces.isEmpty
+        let canvases = loadedCanvases
         func treeRoot(of node: Node) -> Node {
             // Only cache ancestors. A leaf cannot occur on another node's
             // path, and its immediate parent may already be the root.
@@ -1554,6 +1689,7 @@ extension ScriptBridge: JSHostObjectCache {
         var hasDetachedTrees = false
         for object in objects.values {
             guard let node = object.hostState as? Node else { continue }
+            if node.isConnected && node.isOwnedBy(document) { continue }
             let root = treeRoot(of: node)
             guard root !== document else { continue }
             hasDetachedTrees = true
@@ -1565,11 +1701,13 @@ extension ScriptBridge: JSHostObjectCache {
                 graph.visitCached(object)
                 representatives[ObjectIdentifier(root)] = object
             }
-            attributeInterfaces.visitCachedObjects(for: node, alongside: object, in: &graph)
-            loadedCanvases?.visitCachedContext(for: node, alongside: object, in: &graph)
+            if checkAttributes {
+                attributeInterfaces.visitCachedObjects(for: node, alongside: object, in: &graph)
+            }
+            canvases?.visitCachedContext(for: node, alongside: object, in: &graph)
             // A detached leaf can still expose its windowless owner document.
-            if let owner = node.ownerDocument, owner !== document, owner !== root,
-                let wrapper = cachedWrapper(for: owner)
+            if !node.isOwnedBy(document), let owner = node.ownerDocument, owner !== document,
+                owner !== root, let wrapper = cachedWrapper(for: owner)
             {
                 graph.link(object, to: wrapper)
             }
@@ -1604,12 +1742,21 @@ extension ScriptBridge: JSHostObjectCache {
         let id = ObjectIdentifier(node)
         guard objects[id] === object else { return }
         objects[id] = nil
-        attributeInterfaces.forget(node)
+        if node.primaryWrapperOwnerID == ObjectIdentifier(self) && node.primaryWrapperObject === object {
+            node.primaryWrapperOwnerID = nil
+            node.primaryWrapperObject = nil
+        }
+        if !wrappedImageElements.isEmpty { wrappedImageElements[id] = nil }
+        if !attributeInterfaces.isEmpty { attributeInterfaces.forget(node) }
         loadedCanvases?.forget(node)
-        video.forget(node, in: self)
-        customElements.forget(node)
-        imageRequests.forget(node)
-        styleSheetObjects[id] = nil
+        if node.isElement {
+            if node.tag == "video" { video.forget(node, in: self) }
+            if hasCustomElementDefinitions { customElements.forget(node) }
+            if node.tag == "img" || node.tag == "object" || node.tag == "video" || node.tag == "image" {
+                imageRequests.forget(node)
+            }
+            if !styleSheetObjects.isEmpty { styleSheetObjects[id] = nil }
+        }
     }
 }
 
@@ -1622,7 +1769,8 @@ extension Node {
         if name.hasPrefix("data-") {
             return !["base", "iframe", "link", "meta", "script", "style", "template"].contains(tag)
         }
-        guard Node.isValidCustomElementName(tag), !name.hasPrefix("on"), !name.hasPrefix("aria-")
+        guard tag.utf8.contains(45), Node.isValidCustomElementName(tag),
+            !name.hasPrefix("on"), !name.hasPrefix("aria-")
         else { return false }
         switch name {
         case "class", "style", "id", "name", "slot", "is", "part", "exportparts",

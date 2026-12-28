@@ -161,6 +161,7 @@ final class CustomElements {
         let definition = try readDefinition(key, constructor)
         definitions[key] = definition
         constructors[id] = definition
+        bridge.hasCustomElementDefinitions = true
         let matches = candidates([bridge.document]).filter { $0.tag == key }
         if let promise = pending.removeValue(forKey: key) {
             try context.resolve(promise, with: .object(constructor))
