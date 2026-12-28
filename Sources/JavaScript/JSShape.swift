@@ -180,15 +180,17 @@ final class JSPropertyTable {
 
     @inline(__always)
     func index(packed: PackedASCII) -> Int? {
-        if let index = strings.lookupPacked(packed) { return Int(index) }
-        return isIndexed ? nil : search(packed)
+        if isIndexed { return strings.lookupPacked(packed).map(Int.init) }
+        return search(packed)
     }
 
     @inline(__always)
     func index(of key: JSShapeKey) -> Int? {
-        guard isIndexed else { return search(key) }
-        if case .string(let name) = key { return strings[name].map(Int.init) }
-        return others[key].map(Int.init)
+        if isIndexed {
+            if case .string(let name) = key { return strings[name].map(Int.init) }
+            return others[key].map(Int.init)
+        }
+        return search(key)
     }
 
     /// The entry of a short name in a dictionary without an index.
@@ -232,6 +234,25 @@ final class JSPropertyTable {
         keys.append(key)
         properties.append(property)
         adjustCounts(for: property.attributes, by: 1)
+    }
+
+    /// Appends a plain string-keyed property when `packed` is already extracted (dictionary fast path).
+    fileprivate func appendPlainString(
+        _ name: JSString,
+        packed: PackedASCII,
+        _ property: JSShapeProperty
+    ) {
+        let index = keys.count
+        if !isIndexed, index == Self.maximumUnindexedEntries {
+            isIndexed = true
+            for (existingIndex, existingKey) in keys.enumerated() {
+                setIndex(existingIndex, of: existingKey)
+            }
+        }
+        if isIndexed { strings.setPacked(packed, Int32(index)) }
+        nameCount += 1
+        keys.append(.string(name))
+        properties.append(property)
     }
 
     private func adjustCounts(for key: JSShapeKey, by change: Int32) {
@@ -295,6 +316,27 @@ final class JSPropertyTable {
     /// Prepares a copy for use by one dictionary with `slotCount` slots.
     fileprivate func beginDictionary(slotCount: UInt32) {
         nextSequence = Int32(keys.count)
+        if slotCount <= 64 {
+            var used: UInt64 = 0
+            for property in properties {
+                let start = property.slot
+                let width = property.attributes.slotWidth
+                used |= UInt64(width == 2 ? 3 : 1) << UInt64(start)
+            }
+            var slot: UInt32 = 0
+            while slot < slotCount {
+                if (used & (1 << UInt64(slot))) != 0 {
+                    slot += 1
+                } else if slot + 1 < slotCount, (used & (1 << UInt64(slot + 1))) == 0 {
+                    freePairs.append(slot)
+                    slot += 2
+                } else {
+                    freeSlots.append(slot)
+                    slot += 1
+                }
+            }
+            return
+        }
         var used = [Bool](repeating: false, count: Int(slotCount))
         for property in properties {
             for slot in property.slot..<(property.slot + property.attributes.slotWidth) {
@@ -355,10 +397,16 @@ final class JSPropertyTable {
         if let last = properties.last, last.sequence > sequence { isOrdered = false }
     }
 
-    fileprivate func remove(_ index: Int) {
-        forget(keys[index])
-        keys[index] = .string("")
-        adjustCounts(for: properties[index].attributes, by: -1)
+    fileprivate func remove(_ index: Int, packed: PackedASCII? = nil) {
+        if let packed {
+            if isIndexed { strings.setPacked(packed, nil) }
+            nameCount -= 1
+        } else {
+            forget(keys[index])
+        }
+        keys[index] = .string(.empty)
+        let attributes = properties[index].attributes
+        if attributes != .plain { adjustCounts(for: attributes, by: -1) }
         properties[index].attributes = .removed
         removed += 1
         // Each pass over many entries is paid for by the deletions since the one before it.
@@ -433,6 +481,8 @@ final class JSShape {
     private(set) var observations: UInt8 = 0
     /// Refused observations since this dictionary lost its identity. Stops at 255.
     private(set) var quietLookups: UInt8 = 0
+    /// Incremented whenever a dictionary mutates, letting `for…in` skip per-key lookups when unchanged.
+    private(set) var mutationVersion: UInt32 = 0
     /// Strong, so an object that outlives the shape table keeps every shape it can return to.
     let parent: JSShape?
     let transition: JSTransition?
@@ -625,7 +675,27 @@ final class JSShape {
         )
         table.append(key, property)
         count += 1
+        mutationVersion &+= 1
         flags.note(key, attributes)
+        return property
+    }
+
+    /// Adds a plain string-keyed property when `packed` is already known.
+    @discardableResult
+    func addPlainString(_ name: JSString, packed: PackedASCII) -> JSShapeProperty {
+        assert(isDictionary, "a shared shape does not change")
+        assert(index(packed: packed) == nil, "the key is present")
+        if flags.contains(.absenceObserved) { loseIdentity() }
+        let property = JSShapeProperty(
+            slot: table.takeSlots(1, slotCount: &slotCount),
+            sequence: table.takeSequence(),
+            attributes: .plain
+        )
+        table.appendPlainString(name, packed: packed, property)
+        count += 1
+        mutationVersion &+= 1
+        flags.insert(.hasNames)
+        if packed.startsWithDigit, JSObject.arrayIndex(name) != nil { flags.insert(.mayHoldIndexKeys) }
         return property
     }
 
@@ -642,6 +712,7 @@ final class JSShape {
         }
         let property = table.properties[index]
         if property.slot != previous.slot { table.releaseSlots(of: previous) }
+        mutationVersion &+= 1
         flags.noteAttributes(of: table)
         return property
     }
@@ -649,17 +720,21 @@ final class JSShape {
     /// Deletes a property and returns what it was. The owner clears its slots, which a later
     /// property can take. Indexes from before the call are no longer valid.
     @discardableResult
-    func remove(_ index: Int) -> JSShapeProperty {
+    func remove(_ index: Int, packed: PackedASCII? = nil) -> JSShapeProperty {
         assert(isDictionary, "a shared shape does not change")
         let property = table.properties[index]
+        let removedKey = table.keys[index]
         loseIdentity()
         table.releaseSlots(of: property)
-        table.remove(index)
+        table.remove(index, packed: packed)
         count = UInt32(table.keys.count)
-        flags.set(.hasNames, table.hasNames)
-        flags.set(.hasSymbols, table.hasSymbols)
-        flags.set(.hasPrivateNames, table.hasPrivateNames)
-        flags.noteAttributes(of: table)
+        mutationVersion &+= 1
+        switch removedKey {
+        case .string: if !table.hasNames { flags.remove(.hasNames) }
+        case .symbol: if !table.hasSymbols { flags.remove(.hasSymbols) }
+        case .privateName: if !table.hasPrivateNames { flags.remove(.hasPrivateNames) }
+        }
+        if property.attributes != .plain { flags.noteAttributes(of: table) }
         return property
     }
 
@@ -669,6 +744,7 @@ final class JSShape {
         loseIdentity()
         flags.insert(.nonExtensible)
         table.apply(integrity)
+        mutationVersion &+= 1
         flags.noteAttributes(of: table)
     }
 
@@ -677,6 +753,7 @@ final class JSShape {
     func reserveSequences(_ count: Int) -> Int32 {
         assert(isDictionary, "a shared shape does not change")
         if flags.contains(.absenceObserved) { loseIdentity() }
+        mutationVersion &+= 1
         return table.reserveSequences(count)
     }
 

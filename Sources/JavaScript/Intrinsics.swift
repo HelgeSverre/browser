@@ -1372,10 +1372,16 @@ extension JSInterpreter {
             if case .string(let tag) = storage.pointee { return formatObjectTag(tag) }
             return isArray ? JSObjectTags.array : JSObjectTags.builtIn(object)
         case .getter:
-            let getter = found.holder.unsafelyUnwrapped._withUnsafeGuaranteedRef {
-                $0.cachedValue(at: found.slot)
+            let storage = found.holder.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+                $0.cachedStorage(at: found.slot)
             }
-            if case .object(let fn) = getter {
+            if let fn = storage.unretainedObject,
+                let code = fn._withUnsafeGuaranteedRef({ $0.enteredCode }),
+                let constant = code._withUnsafeGuaranteedRef({ Self.constantReturnValue(of: $0) })
+            {
+                try charge(code._withUnsafeGuaranteedRef { $0.entrySteps })
+                tagValue = constant
+            } else if case .object(let fn) = storage.pointee {
                 tagValue = try callAccessor(fn, receiver: .object(object))
             } else {
                 tagValue = .undefined

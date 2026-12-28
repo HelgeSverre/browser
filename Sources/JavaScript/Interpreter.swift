@@ -1243,6 +1243,48 @@ final class JSInterpreter {
         object.fastSetOwnData(identifier, value)
     }
 
+    /// Assigns an existing own writable data property or adds a new plain data property for an
+    /// already-packed ASCII key without retaining `base`, `key`, or `value` on the fast path.
+    /// Returns false when `OrdinarySet` must decide.
+    @inline(never)
+    func assignPackedElement(
+        _ object: JSObject,
+        _ packed: PackedASCII,
+        _ value: UnsafePointer<JSValue>
+    ) -> Bool {
+        guard object.storesName(packed) else { return false }
+        if let index = object.shape.index(packed: packed) {
+            let property = object.shape.property(at: index)
+            guard property.attributes.isData, property.attributes.contains(.writable) else { return false }
+            let target = object.cachedStorage(at: property.slot)
+            if target.words.pointee.isReferenceFree, value.words.pointee.isReferenceFree {
+                target.words.pointee = value.words.pointee
+            } else {
+                object.replaceCachedData(
+                    at: property.slot,
+                    of: JSString.unpackPackedASCII(packed),
+                    value.pointee
+                )
+            }
+            return true
+        }
+        guard object.hostProperties?.lazy == nil, object.extensible else { return false }
+        guard !object.usesIntrinsicPrototype else { return false }
+        var current = object.prototypeRef
+        while let holderRef = current {
+            let step = holderRef._withUnsafeGuaranteedRef { holder -> (Bool, Bool, Unmanaged<JSObject>?) in
+                guard !holder.usesIntrinsicPrototype, let result = holder.allowsShadowing(packed: packed)
+                else { return (false, false, nil) }
+                return (result.found, result.allowed, result.found ? nil : holder.prototypeRef)
+            }
+            guard step.1 else { return false }
+            if step.0 { break }
+            current = step.2
+        }
+        object.appendPlainData(packed: packed, value, origin: .data)
+        return true
+    }
+
     /// Assigns an own writable data property that an object stores, or adds the one
     /// that the assignment creates. Returns false without side effects when
     /// `OrdinarySet` must decide. It stays out of line so callers that recurse do
@@ -1385,6 +1427,7 @@ final class JSInterpreter {
     }
 
     func deleteProperty(_ object: JSObject, _ key: JSPropertyKey) throws -> Bool {
+        if let deleted = object.deleteOwn(key) { return deleted }
         if let integerIndex = integerIndexedProperty(object, key), let view = object.typedArray {
             guard case .index(let index) = integerIndex else { return true }
             return view.isOutOfBounds || index >= view.length
@@ -1653,20 +1696,36 @@ final class JSInterpreter {
 
     func toPrimitive(_ value: JSValue, hint: JSPrimitiveHint = .none) throws -> JSValue {
         guard case .object(let object) = value else { return value }
+        return try toPrimitive(object, hint: hint)
+    }
+
+    @inline(__always)
+    func toPrimitive(_ object: JSObject, hint: JSPrimitiveHint = .none) throws -> JSValue {
         let found = lookupSymbolSlot(object, symbols.toPrimitive)
         let exotic: JSValue
         switch found.kind {
         case .absent: return try ordinaryToPrimitive(object, hint: hint)
         case .data:
-            exotic = found.holder.unsafelyUnwrapped._withUnsafeGuaranteedRef {
-                $0.cachedValue(at: found.slot)
+            let storage = found.holder.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+                $0.cachedStorage(at: found.slot)
             }
+            if let fn = storage.unretainedObject,
+                let code = fn._withUnsafeGuaranteedRef({ $0.enteredCode }),
+                let constant = code._withUnsafeGuaranteedRef({ Self.constantReturnValue(of: $0) })
+            {
+                try charge(code._withUnsafeGuaranteedRef { $0.entrySteps })
+                if case .object = constant {
+                    throw JSError.type("cannot convert an object to a primitive value")
+                }
+                return constant
+            }
+            exotic = storage.pointee
         case .getter:
             let getter = found.holder.unsafelyUnwrapped._withUnsafeGuaranteedRef {
                 $0.cachedValue(at: found.slot)
             }
             if case .object(let fn) = getter {
-                exotic = try callAccessor(fn, receiver: value)
+                exotic = try callAccessor(fn, receiver: .object(object))
             } else {
                 exotic = .undefined
             }
@@ -1674,7 +1733,7 @@ final class JSInterpreter {
             exotic = try get(
                 found.holder.unsafelyUnwrapped.takeUnretainedValue(),
                 .symbol(symbols.toPrimitive),
-                receiver: value
+                receiver: .object(object)
             )
         }
         if !JSInterpreter.isNullish(exotic) {
@@ -1684,7 +1743,7 @@ final class JSInterpreter {
             let name =
                 hint == .string
                 ? Self.hintString : hint == .number ? Self.hintNumber : Self.hintDefault
-            let result = try callBack(exotic, this: value, count: 1) { _ in .string(name) }
+            let result = try callBack(exotic, this: .object(object), count: 1) { _ in .string(name) }
             if case .object = result { throw JSError.type("cannot convert an object to a primitive value") }
             return result
         }

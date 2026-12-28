@@ -21,6 +21,7 @@ struct PackedASCII {
 
 protocol FastStringKey: Hashable {
     var packedASCII: PackedASCII? { get }
+    var fastKeyHash: UInt32 { get }
     static func unpackPackedASCII(_ packed: PackedASCII) -> Self
 }
 
@@ -144,6 +145,18 @@ extension String: FastStringKey {
     static func unpackPackedASCII(_ packed: PackedASCII) -> String {
         PackedASCII.unpackString(word0: packed.word0, word1: packed.word1, length: packed.length)
     }
+
+    var fastKeyHash: UInt32 {
+        var text = self
+        return text.withUTF8 { bytes in
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+            for byte in bytes {
+                hash ^= UInt64(byte)
+                hash &*= 0x1000_0000_1b3
+            }
+            return UInt32(truncatingIfNeeded: hash ^ (hash >> 32))
+        }
+    }
 }
 
 extension FastStringMap: Sendable where Key: Sendable, Value: Sendable {}
@@ -168,6 +181,8 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         let capacity: Int
         var count = 0
         var tombstones = 0
+        /// Two-bit Bloom filter over key hashes so absent probes reject without touching `slots`.
+        var bloom: UInt64 = 0
         private let buffer: UnsafeMutableRawPointer
         let slots: UnsafeMutablePointer<PackedASCII>
         let values: UnsafeMutablePointer<Value>
@@ -209,9 +224,17 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         }
 
         @inline(__always)
+        private static func bloomBits(_ hash: UInt64) -> UInt64 {
+            (UInt64(1) << (hash & 63)) | (UInt64(1) << ((hash >> 6) & 63))
+        }
+
+        @inline(__always)
         func find(_ packed: PackedASCII) -> Int? {
+            let rawHash = UInt64(bitPattern: Int64(packed.hash))
+            let bits = Self.bloomBits(rawHash)
+            if (bloom & bits) != bits { return nil }
             let mask = capacity - 1
-            var index = packed.hash & mask
+            var index = Int(truncatingIfNeeded: rawHash) & mask
             let slots = self.slots
             while true {
                 let slot = slots[index]
@@ -229,8 +252,9 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         /// empty/tombstone slot and returns `(index, inserted)`.
         @inline(__always)
         func reserveSlot(for packed: PackedASCII) -> (index: Int, inserted: Bool) {
+            let rawHash = UInt64(bitPattern: Int64(packed.hash))
             let mask = capacity - 1
-            var index = packed.hash & mask
+            var index = Int(truncatingIfNeeded: rawHash) & mask
             var firstTombstone = -1
             let slots = self.slots
             while true {
@@ -241,6 +265,7 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
                     var stored = packed
                     stored.state = 1
                     slots[target] = stored
+                    bloom |= Self.bloomBits(rawHash)
                     count += 1
                     return (target, true)
                 }
@@ -257,8 +282,9 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
 
         @inline(__always)
         func insertFreshSlot(_ packed: PackedASCII) -> Int {
+            let rawHash = UInt64(bitPattern: Int64(packed.hash))
             let mask = capacity - 1
-            var index = packed.hash & mask
+            var index = Int(truncatingIfNeeded: rawHash) & mask
             let slots = self.slots
             while slots[index].state != 0 {
                 index = (index + 1) & mask
@@ -266,6 +292,7 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             var stored = packed
             stored.state = 1
             slots[index] = stored
+            bloom |= Self.bloomBits(rawHash)
             count += 1
             return index
         }
@@ -274,6 +301,7 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             let clone = ShortTable(capacity: capacity)
             clone.count = count
             clone.tombstones = tombstones
+            clone.bloom = bloom
             for index in 0..<capacity {
                 let slot = slots[index]
                 clone.slots[index] = slot
@@ -285,8 +313,101 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         }
     }
 
+    private struct LongEntry {
+        var key: Key?
+        var value: Value
+        var hash: UInt32
+        /// 0 empty, 1 occupied, 2 tombstone.
+        var state: UInt8
+    }
+
+    private final class LongTable: @unchecked Sendable {
+        var capacity: Int
+        var count = 0
+        var tombstones = 0
+        let entries: UnsafeMutablePointer<LongEntry>
+
+        init(capacity: Int) {
+            self.capacity = capacity
+            let entries = UnsafeMutablePointer<LongEntry>.allocate(capacity: capacity)
+            entries.initialize(
+                repeating: LongEntry(key: nil, value: .fastMapEmpty, hash: 0, state: 0),
+                count: capacity
+            )
+            self.entries = entries
+        }
+
+        deinit {
+            entries.deinitialize(count: capacity)
+            entries.deallocate()
+        }
+
+        @inline(__always)
+        func find(_ key: Key, hash: UInt32) -> Int? {
+            let mask = capacity - 1
+            var index = Int(hash) & mask
+            let entries = self.entries
+            while true {
+                let state = entries[index].state
+                if state == 0 { return nil }
+                if state == 1, entries[index].hash == hash, entries[index].key == key {
+                    return index
+                }
+                index = (index + 1) & mask
+            }
+        }
+
+        @inline(__always)
+        func reserveSlot(for key: Key, hash: UInt32) -> (index: Int, inserted: Bool) {
+            let mask = capacity - 1
+            var index = Int(hash) & mask
+            var firstTombstone = -1
+            let entries = self.entries
+            while true {
+                let state = entries[index].state
+                if state == 0 {
+                    let target = firstTombstone >= 0 ? firstTombstone : index
+                    if firstTombstone >= 0 { tombstones -= 1 }
+                    entries[target].key = key
+                    entries[target].hash = hash
+                    entries[target].state = 1
+                    count += 1
+                    return (target, true)
+                }
+                if state == 2 {
+                    if firstTombstone < 0 { firstTombstone = index }
+                } else if entries[index].hash == hash, entries[index].key == key {
+                    return (index, false)
+                }
+                index = (index + 1) & mask
+            }
+        }
+
+        @inline(__always)
+        func insertFreshSlot(_ key: Key, value: Value, hash: UInt32) {
+            let mask = capacity - 1
+            var index = Int(hash) & mask
+            let entries = self.entries
+            while entries[index].state != 0 {
+                index = (index + 1) & mask
+            }
+            entries[index] = LongEntry(key: key, value: value, hash: hash, state: 1)
+            count += 1
+        }
+
+        func copy() -> LongTable {
+            let clone = LongTable(capacity: capacity)
+            clone.count = count
+            clone.tombstones = tombstones
+            for index in 0..<capacity where entries[index].state != 0 {
+                clone.entries[index] = entries[index]
+            }
+            return clone
+        }
+    }
+
     private var table: ShortTable?
-    private var long = [Key: Value]()
+    private var longTable: LongTable?
     init() {}
 
     init(dictionaryLiteral elements: (Key, Value)...) {
@@ -294,8 +415,8 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
         for (key, value) in elements { self[key] = value }
     }
 
-    var count: Int { (table?.count ?? 0) + long.count }
-    var isEmpty: Bool { (table?.count ?? 0) == 0 && long.isEmpty }
+    var count: Int { (table?.count ?? 0) + (longTable?.count ?? 0) }
+    var isEmpty: Bool { (table?.count ?? 0) == 0 && (longTable?.count ?? 0) == 0 }
 
     @inline(__always)
     private mutating func ensureUniqueTable() {
@@ -305,9 +426,74 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
     }
 
     @inline(__always)
+    private mutating func ensureUniqueLongTable() {
+        if longTable != nil && !isKnownUniquelyReferenced(&longTable) {
+            longTable = longTable!.copy()
+        }
+    }
+
+    @inline(__always)
     func lookupPacked(_ packed: PackedASCII) -> Value? {
         guard let table, let index = table.find(packed) else { return nil }
         return table.values[index]
+    }
+
+    @inline(__always)
+    private func lookupLong(_ key: Key) -> Value? {
+        guard let longTable, let index = longTable.find(key, hash: key.fastKeyHash) else { return nil }
+        return longTable.entries[index].value
+    }
+
+    private mutating func rehashLong(to capacity: Int) {
+        let newTable = LongTable(capacity: capacity)
+        if let old = longTable {
+            for index in 0..<old.capacity where old.entries[index].state == 1 {
+                if let key = old.entries[index].key {
+                    newTable.insertFreshSlot(
+                        key,
+                        value: old.entries[index].value,
+                        hash: old.entries[index].hash
+                    )
+                }
+            }
+        }
+        longTable = newTable
+    }
+
+    private mutating func setLong(_ key: Key, _ value: Value?) {
+        let hash = key.fastKeyHash
+        guard let value else {
+            guard let longTable, let index = longTable.find(key, hash: hash) else { return }
+            ensureUniqueLongTable()
+            self.longTable!.entries[index].key = nil
+            self.longTable!.entries[index].value = .fastMapEmpty
+            self.longTable!.entries[index].state = 2
+            self.longTable!.count -= 1
+            self.longTable!.tombstones += 1
+            return
+        }
+        guard longTable != nil else {
+            let newTable = LongTable(capacity: 2)
+            newTable.insertFreshSlot(key, value: value, hash: hash)
+            longTable = newTable
+            return
+        }
+        let capacity = longTable!.capacity
+        let liveCount = longTable!.count
+        if (liveCount + longTable!.tombstones + 1) * 4 <= capacity * 3 {
+            ensureUniqueLongTable()
+            let index = self.longTable!.reserveSlot(for: key, hash: hash).index
+            self.longTable!.entries[index].value = value
+            return
+        }
+        if let index = longTable!.find(key, hash: hash) {
+            ensureUniqueLongTable()
+            self.longTable!.entries[index].value = value
+            return
+        }
+        let grow = (liveCount + 1) * 2 > capacity
+        rehashLong(to: grow ? capacity << 1 : capacity)
+        self.longTable!.insertFreshSlot(key, value: value, hash: hash)
     }
 
     private mutating func rehash(to capacity: Int) {
@@ -337,51 +523,48 @@ struct FastStringMap<Key: FastStringKey, Value: FastMapStoredValue>: Expressible
             table!.tombstones += 1
             return
         }
-        if table != nil, let index = table!.find(packed) {
-            ensureUniqueTable()
-            table!.values[index] = value
-            return
-        }
-        let index = reserveAbsentSlot(packed)
-        table!.values[index] = value
-    }
-
-    /// Occupies a slot for an absent key, growing or rehashing first when needed.
-    @inline(__always)
-    private mutating func reserveAbsentSlot(_ packed: PackedASCII) -> Int {
         guard table != nil else {
             // A single binding or property needs only one occupied bucket
             // and one empty bucket to terminate probes.
             let newTable = ShortTable(capacity: 2)
+            let index = newTable.insertFreshSlot(packed)
+            newTable.values[index] = value
             table = newTable
-            return newTable.insertFreshSlot(packed)
+            return
         }
         let capacity = table!.capacity
         let liveCount = table!.count
         // Three quarters full keeps an empty bucket at every capacity and lets
         // objects with three properties stay in four buckets.
-        if (liveCount + table!.tombstones + 1) * 4 > capacity * 3 {
-            // Grow once, or just clear tombstones if the live entries still fit.
-            let grow = (liveCount + 1) * 2 > capacity
-            rehash(to: grow ? capacity << 1 : capacity)
-        } else {
+        if (liveCount + table!.tombstones + 1) * 4 <= capacity * 3 {
             ensureUniqueTable()
+            let index = table!.reserveSlot(for: packed).index
+            table!.values[index] = value
+            return
         }
-        return table!.reserveSlot(for: packed).index
+        if let index = table!.find(packed) {
+            ensureUniqueTable()
+            table!.values[index] = value
+            return
+        }
+        // Grow once, or just clear tombstones if the live entries still fit.
+        let grow = (liveCount + 1) * 2 > capacity
+        rehash(to: grow ? capacity << 1 : capacity)
+        let index = table!.insertFreshSlot(packed)
+        table!.values[index] = value
     }
 
     @inline(__always)
     subscript(key: Key) -> Value? {
         get {
             if let packed = key.packedASCII { return lookupPacked(packed) }
-            return long[key]
+            return lookupLong(key)
         }
         set {
             if let packed = key.packedASCII {
                 setPacked(packed, newValue)
-            } else if let newValue {
-                long[key] = newValue
-            } else if long.removeValue(forKey: key) != nil {
+            } else {
+                setLong(key, newValue)
             }
         }
     }
@@ -401,14 +584,13 @@ extension FastStringMap where Key == JSString {
     subscript(_ name: String) -> Value? {
         get {
             if let packed = name.packedASCII { return lookupPacked(packed) }
-            return long[JSString(name)]
+            return lookupLong(JSString(name))
         }
         set {
             if let packed = name.packedASCII {
                 setPacked(packed, newValue)
-            } else if let newValue {
-                long[JSString(name)] = newValue
-            } else if long.removeValue(forKey: JSString(name)) != nil {
+            } else {
+                setLong(JSString(name), newValue)
             }
         }
     }

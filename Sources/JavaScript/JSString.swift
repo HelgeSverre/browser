@@ -843,6 +843,9 @@ extension Dictionary where Key == JSString {
 
 extension JSString: FastStringKey {
     @inline(__always)
+    var fastKeyHash: UInt32 { keyHash }
+
+    @inline(__always)
     var packedASCII: PackedASCII? {
         switch storage {
         case .packed(let w0, let w1, let w2, let len):
@@ -856,6 +859,7 @@ extension JSString: FastStringKey {
         }
     }
 
+    @inline(__always)
     static func unpackPackedASCII(_ packed: PackedASCII) -> JSString {
         let count = Int(packed.length)
         if count == 0 { return JSString(storage: .empty) }
