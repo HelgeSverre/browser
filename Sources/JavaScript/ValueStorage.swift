@@ -75,6 +75,21 @@ struct JSValueWords {
     @_transparent
     var isInlineString: Bool { tag == JSValueWords.stringTag && (high & 0xC000) != 0x4000 }
 
+    /// The `PackedASCII` of an inline 1–13-byte ASCII string without copying or retaining `JSString`.
+    /// Nil for empty, non-ASCII, heap strings, and all non-string values.
+    @_transparent
+    var inlinePackedASCII: PackedASCII? {
+        guard tag == JSValueWords.stringTag else { return nil }
+        let tagByte = high >> 8
+        guard tagByte < 13 else { return nil }
+        return PackedASCII(
+            word0: payload.bitPattern,
+            word1: UInt64(upper) | UInt64(high & 0xFF) << 32,
+            length: UInt8(truncatingIfNeeded: tagByte &+ 1),
+            state: 1
+        )
+    }
+
     /// Whether the value owns no heap reference (plain values, inline strings, and inline 112-bit BigInts).
     @_transparent
     var isReferenceFree: Bool { isPlain || isInlineString || tag == JSValueWords.smallBigIntTag }

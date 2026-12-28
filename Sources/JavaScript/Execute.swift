@@ -859,12 +859,16 @@ func callDirectly(
     let arguments = UnsafeRawPointer(window - JSBytecode.functionRegister)
     let interpreter = state.pointee.interpreter.unsafelyUnwrapped.toOpaque()
     // The body stores over plain data only.
-    if result.isPlain {
+    if result.words.pointee.isReferenceFree {
         guard direct(arguments, Int(pc[3]), result, interpreter) else { return false }
     } else {
-        var value = JSValue.undefined
-        guard direct(arguments, Int(pc[3]), &value, interpreter) else { return false }
-        result.store(value)
+        var value = JSValueWords(payload: 0, upper: 0, high: 0, tag: JSValueWords.undefinedTag)
+        let ok = withUnsafeMutablePointer(to: &value) { pointer in
+            direct(arguments, Int(pc[3]), pointer, interpreter)
+        }
+        guard ok else { return false }
+        result.end()
+        result.words.pointee = value
     }
     state.pointee.stepsRemaining = remaining &- 2
     return true
@@ -955,8 +959,9 @@ private func runClearingTarget(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C,
 /// Releases an object, recycling it into its realm's pool when uniquely referenced and poolable.
 @inline(__always)
 func releaseOrRecycle(_ object: Unmanaged<JSObject>) {
-    if object.isOnlyReference,
-        let realm = object._withUnsafeGuaranteedRef({ $0.isPoolable ? $0.realm : nil }),
+    if object._withUnsafeGuaranteedRef({ $0.isPoolable }),
+        object.isOnlyReference,
+        let realm = object._withUnsafeGuaranteedRef({ $0.realm }),
         realm.allowsObjectPooling
     {
         realm.recycleUnmanaged(object)
@@ -1049,7 +1054,7 @@ private func copy(
             target.copyPayloadAndTag(from: source)
             return next(s, pc, r, f, k, c, v, t)
         }
-        if source.isPlain {
+        if source.words.pointee.isReferenceFree {
             target.words.pointee = source.words.pointee
             return next(s, pc, r, f, k, c, v, t)
         }
@@ -1392,9 +1397,27 @@ private func equate(
     let left = pc.register(2, r)
     let right = pc.register(3, r)
     let target = pc.register(1, r)
-    guard left.isNumber, right.isNumber else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    guard left.isNumber, right.isNumber else { return runEquateSlowly(s, pc, r, f, k, c, v, t) }
     guard target.isPlain else { return runClearingTarget(s, pc, r, f, k, c, v, t) }
     target.setBoolean((left.number == right.number) != isNegated)
+    next(s, pc + 4, r, f, k, c, v, t)
+}
+
+@inline(never)
+private func runEquateSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let opcode = unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self)
+    let left = pc.register(2, r)
+    let right = pc.register(3, r)
+    let target = pc.register(1, r)
+    let isEqual: Bool
+    if left.words.pointee.isInlineString || right.words.pointee.isInlineString {
+        isEqual = left.words.pointee.isSame(as: right.words.pointee)
+    } else {
+        isEqual = JSInterpreter.isStrictlyEqual(left.pointee, right.pointee)
+    }
+    let value = isEqual == (opcode == .strictlyEqual)
+    guard target.isPlain else { return runStoreBoolean4(s, pc, f, target, value) }
+    target.setBoolean(value)
     next(s, pc + 4, r, f, k, c, v, t)
 }
 
@@ -1762,6 +1785,177 @@ private func runStoreBoolean4(
     resume(s, pc + 4, frame(f))
 }
 
+@inline(never)
+private func chargeProxySteps(
+    _ state: UnsafeMutablePointer<JSInterpreter.ExecutionState>,
+    _ frame: JSFramePointer,
+    _ pc: UnsafePointer<Int32>,
+    _ steps: Int
+) -> Bool {
+    frame.pointee.instruction = pc
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    do {
+        try interpreter._withUnsafeGuaranteedRef { try $0.step(count: steps) }
+        return true
+    } catch {
+        return false
+    }
+}
+
+@inline(__always)
+private func resolveProxyGetTrap(_ object: Unmanaged<JSObject>) -> JSObject.ResolvedPlainProxyTrap? {
+    object._withUnsafeGuaranteedRef { $0.resolvePlainProxyGetTrap() }
+}
+
+@inline(__always)
+private func resolveProxySetTrap(_ object: Unmanaged<JSObject>) -> JSObject.ResolvedPlainProxyTrap? {
+    object._withUnsafeGuaranteedRef { $0.resolvePlainProxySetTrap() }
+}
+
+@inline(__always)
+private func resolveProxyHasTrap(_ object: Unmanaged<JSObject>) -> JSObject.ResolvedPlainProxyTrap? {
+    object._withUnsafeGuaranteedRef { $0.resolvePlainProxyHasTrap() }
+}
+
+@inline(__always)
+private func hasOwnPackedProperty(_ object: Unmanaged<JSObject>, _ packed: PackedASCII) -> Bool {
+    object._withUnsafeGuaranteedRef {
+        $0.hostProperties?.lazy == nil && $0.storesName(packed) && $0.shape.index(packed: packed) != nil
+    }
+}
+
+@inline(__always)
+private func loadElementString(
+    _ object: Unmanaged<JSObject>,
+    _ packed: PackedASCII
+) -> UnsafeMutablePointer<JSValue>? {
+    object._withUnsafeGuaranteedRef { object in
+        guard object.hostProperties?.value == nil, let slot = object.ownDataSlot(packed: packed) else {
+            return nil
+        }
+        return object.cachedStorage(at: slot)
+    }
+}
+
+@inline(__always)
+private func storeElementString(
+    _ object: Unmanaged<JSObject>,
+    _ packed: PackedASCII,
+    _ value: UnsafePointer<JSValue>
+) -> Bool {
+    object._withUnsafeGuaranteedRef { $0.replaceOwnWritableData(packed: packed, from: value) }
+}
+
+@inline(__always)
+private func runIsIn(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let right = pc.register(3, r)
+    guard right.isObject else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    if right.knownObject._withUnsafeGuaranteedRef({ $0.isProxy }) {
+        return runIsInProxy(s, pc, r, f, k, c, v, t)
+    }
+    return runIsInOrdinary(s, pc, r, f, k, c, v, t)
+}
+
+@inline(never)
+private func runIsInOrdinary(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let left = pc.register(2, r)
+    let right = pc.register(3, r)
+    if let packed = left.words.pointee.inlinePackedASCII,
+        hasOwnPackedProperty(right.knownObject, packed)
+    {
+        let target = pc.register(1, r)
+        guard target.isPlain else { return runStoreBoolean4(s, pc, f, target, true) }
+        target.setBoolean(true)
+        return next(s, pc + 4, r, f, k, c, v, t)
+    }
+    return runSlowly(s, pc, r, f, k, c, v, t)
+}
+
+@inline(never)
+private func runIsInProxy(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let left = pc.register(2, r)
+    guard left.words.pointee.tag == JSValueWords.stringTag else {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    let right = pc.register(3, r)
+    guard let resolved = resolveProxyHasTrap(right.knownObject) else {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    let code = resolved.code
+    let state = state(s)
+    let depth = state.pointee.callDepth
+    let remaining = state.pointee.stepsRemaining
+    let steps = code.entrySteps &+ 3
+    let saved = state.pointee.frameStack.top
+    let window = saved + 1
+    let registers = window - JSBytecode.functionRegister
+    let end = registers + code.registerCount
+    guard depth < state.pointee.maximumCallDepth,
+        state.pointee.frameStack.holdsRegisters(upTo: end),
+        let entered = state.pointee.frameStack.openFrame
+    else { return runSlowly(s, pc, r, f, k, c, v, t) }
+    if remaining & 63 >= steps {
+        state.pointee.stepsRemaining = remaining &- steps
+    } else if !chargeProxySteps(state, frame(f), pc, steps) {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    frame(f).pointee.instruction = pc
+    saved.initialize(to: .object(resolved.target.takeUnretainedValue()))
+    window.initialize(to: .object(resolved.trap.takeUnretainedValue()))
+    if code.needsReceiver {
+        (window + 1).initialize(to: .object(resolved.handler.takeUnretainedValue()))
+    } else {
+        (window + 1).setUndefined()
+    }
+    let paramCount = code.parameterCount
+    var register = registers
+    if paramCount > 0 {
+        register.initialize(to: .object(resolved.target.takeUnretainedValue()))
+        register += 1
+        if paramCount > 1 {
+            if left.words.pointee.isReferenceFree {
+                register.words.pointee = left.words.pointee
+            } else {
+                register.initialize(to: left.pointee)
+            }
+            register += 1
+        }
+    }
+    while register < end {
+        register.setUndefined()
+        register += 1
+    }
+    state.pointee.frameStack.top = end
+    entered.start(
+        code,
+        at: code.words,
+        registers: registers,
+        scope: resolved.trap._withUnsafeGuaranteedRef { $0.closureToEnter },
+        flags: .isProxyHas,
+        callerIsStrict: state.pointee.strict,
+        callerStep: 4,
+        callerTop: saved,
+        result: pc.register(1, r),
+        caller: frame(f),
+        sourceDepth: state.pointee.sourceDepth
+    )
+    state.pointee.frameStack.enter(entered)
+    state.pointee.callDepth = depth &+ 1
+    state.pointee.strict = code.strict
+    state.pointee.frame = entered
+    let (constants, readCaches, variables, first) = code.tables
+    next(
+        s,
+        first,
+        UnsafeMutableRawPointer(registers),
+        UnsafeMutableRawPointer(entered),
+        constants,
+        readCaches,
+        variables,
+        t
+    )
+}
+
 @inline(__always)
 private func runSetVariable(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let cache = pc.environmentCache(1, v)
@@ -1908,7 +2102,98 @@ private func runGetNamed(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: 
     if cache.pointee.hasEntries {
         return runGetNamedOther(s, pc, r, f, k, c, v, t)
     }
+    if object.knownObject._withUnsafeGuaranteedRef({ $0.isProxy }) {
+        return runGetNamedProxy(s, pc, r, f, k, c, v, t)
+    }
     return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+}
+
+@inline(never)
+private func runGetNamedProxy(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(2, r)
+    guard let resolved = resolveProxyGetTrap(object.knownObject) else {
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    }
+    let code = resolved.code
+    let state = state(s)
+    let depth = state.pointee.callDepth
+    let remaining = state.pointee.stepsRemaining
+    let steps = code.entrySteps &+ 3
+    let saved = state.pointee.frameStack.top
+    let window = saved + 1
+    let registers = window - JSBytecode.functionRegister
+    let end = registers + code.registerCount
+    guard depth < state.pointee.maximumCallDepth,
+        state.pointee.frameStack.holdsRegisters(upTo: end),
+        let entered = state.pointee.frameStack.openFrame
+    else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    if remaining & 63 >= steps {
+        state.pointee.stepsRemaining = remaining &- steps
+    } else if !chargeProxySteps(state, frame(f), pc, steps) {
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    }
+    frame(f).pointee.instruction = pc
+    saved.initialize(to: .object(resolved.target.takeUnretainedValue()))
+    window.initialize(to: .object(resolved.trap.takeUnretainedValue()))
+    if code.needsReceiver {
+        (window + 1).initialize(to: .object(resolved.handler.takeUnretainedValue()))
+    } else {
+        (window + 1).setUndefined()
+    }
+    let paramCount = code.parameterCount
+    var register = registers
+    if paramCount > 0 {
+        register.initialize(to: .object(resolved.target.takeUnretainedValue()))
+        register += 1
+        if paramCount > 1 {
+            let namePtr = frame(f).pointee.code._withUnsafeGuaranteedRef { $0.names[pc[3]] }
+            let keyPtr = UnsafePointer(namePtr.pointer(to: \.value).unsafelyUnwrapped)
+            if keyPtr.words.pointee.isReferenceFree {
+                register.words.pointee = keyPtr.words.pointee
+            } else {
+                register.initialize(to: keyPtr.pointee)
+            }
+            register += 1
+            if paramCount > 2 {
+                _ = object.knownObject.retain()
+                register.words.pointee = object.words.pointee
+                register += 1
+            }
+        }
+    }
+    while register < end {
+        register.setUndefined()
+        register += 1
+    }
+    state.pointee.frameStack.top = end
+    entered.start(
+        code,
+        at: code.words,
+        registers: registers,
+        scope: resolved.trap._withUnsafeGuaranteedRef { $0.closureToEnter },
+        flags: .isProxyGet,
+        callerIsStrict: state.pointee.strict,
+        callerStep: UInt8(JSBytecode.getNamedLength),
+        callerTop: saved,
+        result: pc.register(1, r),
+        caller: frame(f),
+        sourceDepth: state.pointee.sourceDepth
+    )
+    state.pointee.frameStack.enter(entered)
+    state.pointee.callDepth = depth &+ 1
+    state.pointee.strict = code.strict
+    state.pointee.frame = entered
+    let (constants, readCaches, variables, first) = code.tables
+    next(
+        s,
+        first,
+        UnsafeMutableRawPointer(registers),
+        UnsafeMutableRawPointer(entered),
+        constants,
+        readCaches,
+        variables,
+        t
+    )
 }
 
 /// Clears a non-plain destination register to `undefined` and advances past a 5-word property read.
@@ -1927,6 +2212,9 @@ private func runGetNamedOther(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, 
     let object = pc.register(2, r)
     let cache = pc.readCache(4, c)
     guard let hit = JSReadCache.findEntry(cache, of: object.knownObject) else {
+        if object.knownObject._withUnsafeGuaranteedRef({ $0.isProxy }) {
+            return runGetNamedProxy(s, pc, r, f, k, c, v, t)
+        }
         return runFrequentSlowly(s, pc, r, f, k, c, v, t)
     }
     switch hit.kind {
@@ -2035,6 +2323,9 @@ private func runGetLength(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v:
         return copy(UnsafePointer(source), to: pc.register(1, r), s, pc + 5, r, f, k, c, v, t)
     }
     if cache.pointee.hasEntries { return runGetNamedOther(s, pc, r, f, k, c, v, t) }
+    if object.knownObject._withUnsafeGuaranteedRef({ $0.isProxy }) {
+        return runGetNamedProxy(s, pc, r, f, k, c, v, t)
+    }
     return runFrequentSlowly(s, pc, r, f, k, c, v, t)
 }
 
@@ -2058,6 +2349,9 @@ private func runSetNamed(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: 
     let cache = pc.writeCache(4, writeCaches(of: frame(f)))
     guard source.isPlain, object.shapeID == cache.pointee.ownShape else {
         if cache.pointee.hasEntries { return runSetNamedOther(s, pc, r, f, k, c, v, t) }
+        if object.knownObject._withUnsafeGuaranteedRef({ $0.isProxy }) {
+            return runSetNamedProxy(s, pc, r, f, k, c, v, t)
+        }
         return runFrequentSlowly(s, pc, r, f, k, c, v, t)
     }
     let target = object.cachedStorage(at: cache.pointee.ownSlot)
@@ -2065,6 +2359,106 @@ private func runSetNamed(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: 
     guard target.isPlain else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
     target.words.pointee = source.words.pointee
     next(s, pc + 5, r, f, k, c, v, t)
+}
+
+@inline(never)
+private func runSetNamedProxy(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(1, r)
+    guard let resolved = resolveProxySetTrap(object.knownObject) else {
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    }
+    let code = resolved.code
+    let state = state(s)
+    let depth = state.pointee.callDepth
+    let remaining = state.pointee.stepsRemaining
+    let steps = code.entrySteps &+ 3
+    let saved = state.pointee.frameStack.top
+    let window = saved + 1
+    let registers = window - JSBytecode.functionRegister
+    let end = registers + code.registerCount
+    guard depth < state.pointee.maximumCallDepth,
+        state.pointee.frameStack.holdsRegisters(upTo: end),
+        let entered = state.pointee.frameStack.openFrame
+    else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    if remaining & 63 >= steps {
+        state.pointee.stepsRemaining = remaining &- steps
+    } else if !chargeProxySteps(state, frame(f), pc, steps) {
+        return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+    }
+    frame(f).pointee.instruction = pc
+    saved.initialize(to: .object(resolved.target.takeUnretainedValue()))
+    window.initialize(to: .object(resolved.trap.takeUnretainedValue()))
+    if code.needsReceiver {
+        (window + 1).initialize(to: .object(resolved.handler.takeUnretainedValue()))
+    } else {
+        (window + 1).setUndefined()
+    }
+    let paramCount = code.parameterCount
+    var register = registers
+    if paramCount > 0 {
+        register.initialize(to: .object(resolved.target.takeUnretainedValue()))
+        register += 1
+        if paramCount > 1 {
+            let namePtr = frame(f).pointee.code._withUnsafeGuaranteedRef { $0.names[pc[2]] }
+            let keyPtr = UnsafePointer(namePtr.pointer(to: \.value).unsafelyUnwrapped)
+            if keyPtr.words.pointee.isReferenceFree {
+                register.words.pointee = keyPtr.words.pointee
+            } else {
+                register.initialize(to: keyPtr.pointee)
+            }
+            register += 1
+            if paramCount > 2 {
+                let source = pc.register(3, r)
+                if source.words.pointee.isReferenceFree {
+                    register.words.pointee = source.words.pointee
+                } else if source.isObject {
+                    _ = source.knownObject.retain()
+                    register.words.pointee = source.words.pointee
+                } else {
+                    register.initialize(to: source.pointee)
+                }
+                register += 1
+                if paramCount > 3 {
+                    _ = object.knownObject.retain()
+                    register.words.pointee = object.words.pointee
+                    register += 1
+                }
+            }
+        }
+    }
+    while register < end {
+        register.setUndefined()
+        register += 1
+    }
+    state.pointee.frameStack.top = end
+    entered.start(
+        code,
+        at: code.words,
+        registers: registers,
+        scope: resolved.trap._withUnsafeGuaranteedRef { $0.closureToEnter },
+        flags: .isProxySet,
+        callerIsStrict: state.pointee.strict,
+        callerStep: 5,
+        callerTop: saved,
+        result: window,
+        caller: frame(f),
+        sourceDepth: state.pointee.sourceDepth
+    )
+    state.pointee.frameStack.enter(entered)
+    state.pointee.callDepth = depth &+ 1
+    state.pointee.strict = code.strict
+    state.pointee.frame = entered
+    let (constants, readCaches, variables, first) = code.tables
+    next(
+        s,
+        first,
+        UnsafeMutableRawPointer(registers),
+        UnsafeMutableRawPointer(entered),
+        constants,
+        readCaches,
+        variables,
+        t
+    )
 }
 
 @inline(never)
@@ -2076,6 +2470,9 @@ private func runSetNamedOther(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, 
         let code = setter._withUnsafeGuaranteedRef({ $0.codeToEnter }),
         code.isPlainGetter
     else {
+        if object.knownObject._withUnsafeGuaranteedRef({ $0.isProxy }) {
+            return runSetNamedProxy(s, pc, r, f, k, c, v, t)
+        }
         return runFrequentSlowly(s, pc, r, f, k, c, v, t)
     }
     let state = state(s)
@@ -2187,20 +2584,56 @@ private func runHasPrivate(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
 private func runGetElement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let object = pc.register(2, r)
     let key = pc.register(3, r)
-    guard object.isObject, key.isNumber else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
-    guard let element = object.arrayElement(at: key.number) ?? object.argumentsElement(at: key.number)
-    else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
-    copy(element, to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
+    guard object.isObject else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    if key.isNumber {
+        guard let element = object.arrayElement(at: key.number) ?? object.argumentsElement(at: key.number)
+        else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+        return copy(element, to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
+    }
+    if key.words.pointee.tag == JSValueWords.stringTag {
+        return runGetElementString(s, pc, r, f, k, c, v, t)
+    }
+    return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+}
+
+@inline(never)
+private func runGetElementString(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(2, r)
+    let key = pc.register(3, r)
+    if let packed = key.words.pointee.inlinePackedASCII,
+        let source = loadElementString(object.knownObject, packed)
+    {
+        return copy(UnsafePointer(source), to: pc.register(1, r), s, pc + 4, r, f, k, c, v, t)
+    }
+    return runFrequentSlowly(s, pc, r, f, k, c, v, t)
 }
 
 @inline(__always)
 private func runSetElement(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let object = pc.register(1, r)
     let key = pc.register(2, r)
-    guard object.isObject, key.isNumber,
-        object.storeArrayElement(at: key.number, UnsafePointer(pc.register(3, r)))
-    else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
-    next(s, pc + 4, r, f, k, c, v, t)
+    guard object.isObject else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+    if key.isNumber {
+        guard object.storeArrayElement(at: key.number, UnsafePointer(pc.register(3, r)))
+        else { return runFrequentSlowly(s, pc, r, f, k, c, v, t) }
+        return next(s, pc + 4, r, f, k, c, v, t)
+    }
+    if key.words.pointee.tag == JSValueWords.stringTag {
+        return runSetElementString(s, pc, r, f, k, c, v, t)
+    }
+    return runFrequentSlowly(s, pc, r, f, k, c, v, t)
+}
+
+@inline(never)
+private func runSetElementString(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let object = pc.register(1, r)
+    let key = pc.register(2, r)
+    if let packed = key.words.pointee.inlinePackedASCII,
+        storeElementString(object.knownObject, packed, UnsafePointer(pc.register(3, r)))
+    {
+        return next(s, pc + 4, r, f, k, c, v, t)
+    }
+    return runFrequentSlowly(s, pc, r, f, k, c, v, t)
 }
 
 // MARK: Iteration and patterns
@@ -2567,7 +3000,13 @@ private func runReturn(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
 private func runLeaving(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
     let frame = frame(f)
     let flags = frame.pointee.flags.rawValue
-    guard frame.pointee.scopeDepth == 0,
+    guard frame.pointee.scopeDepth == 0 else {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    if flags >= JSFrame.Flags.isProxyGet.rawValue {
+        return runLeavingProxy(s, pc, r, f, k, c, v, t)
+    }
+    guard
         flags <= JSFrame.Flags.isEntry.rawValue || flags == JSFrame.Flags.isGetter.rawValue
             || flags == JSFrame.Flags.isSetter.rawValue
     else {
@@ -2607,6 +3046,89 @@ private func runLeaving(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V
     state.pointee.frameStack.leave(frame)
     guard flags != JSFrame.Flags.isEntry.rawValue, let caller else { return }
     resume(s, caller.pointee.instruction.unsafelyUnwrapped + step, caller)
+}
+
+@inline(never)
+private func runLeavingProxy(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V, _ t: T) {
+    let frame = frame(f)
+    let flags = frame.pointee.flags.rawValue
+    let saved = frame.pointee.callerTop.unsafelyUnwrapped
+    let ret = pc.register(1, r)
+    if flags == JSFrame.Flags.isProxyGet.rawValue {
+        guard
+            saved.knownObject._withUnsafeGuaranteedRef({
+                $0.storesEveryNamedProperty && $0.shape.flags.contains(.allPlain)
+            })
+        else {
+            return runSlowly(s, pc, r, f, k, c, v, t)
+        }
+        let result = frame.pointee.result
+        if !result.words.pointee.isReferenceFree { result.end() }
+        result.words.pointee = ret.words.pointee
+        ret.setUndefined()
+    } else if flags == JSFrame.Flags.isProxySet.rawValue {
+        guard let ok = ret.plainTruth else {
+            return runSlowly(s, pc, r, f, k, c, v, t)
+        }
+        if ok {
+            guard
+                saved.knownObject._withUnsafeGuaranteedRef({
+                    $0.storesEveryNamedProperty && $0.shape.flags.contains(.allPlain)
+                })
+            else {
+                return runSlowly(s, pc, r, f, k, c, v, t)
+            }
+        } else if frame.pointee.callerIsStrict {
+            return runSlowly(s, pc, r, f, k, c, v, t)
+        }
+    } else if flags == JSFrame.Flags.isProxyHas.rawValue {
+        guard let ok = ret.plainTruth else {
+            return runSlowly(s, pc, r, f, k, c, v, t)
+        }
+        if !ok {
+            guard
+                saved.knownObject._withUnsafeGuaranteedRef({
+                    $0.storesEveryNamedProperty && $0.extensible && $0.shape.flags.contains(.allPlain)
+                })
+            else {
+                return runSlowly(s, pc, r, f, k, c, v, t)
+            }
+        }
+        let result = frame.pointee.result
+        if !result.words.pointee.isReferenceFree { result.end() }
+        result.setBoolean(ok)
+    } else {
+        return runSlowly(s, pc, r, f, k, c, v, t)
+    }
+    var register = saved
+    let end = frame.pointee.registers + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
+    while register < end {
+        if register.isObject {
+            register.knownObject.release()
+        } else if !register.words.pointee.isReferenceFree {
+            register.clear()
+        }
+        register += 1
+    }
+    let state = state(s)
+    let caller = frame.pointee.caller.unsafelyUnwrapped
+    let step = Int(frame.pointee.callerStep)
+    state.pointee.frameStack.top = saved
+    state.pointee.callDepth = state.pointee.callDepth &- 1
+    state.pointee.strict = frame.pointee.callerIsStrict
+    state.pointee.frame = caller
+    state.pointee.frameStack.leave(frame)
+    let (registers, constants, readCaches, variables, call) = parts(of: caller)
+    next(
+        s,
+        call + step,
+        registers,
+        UnsafeMutableRawPointer(caller),
+        constants,
+        readCaches,
+        variables,
+        t
+    )
 }
 
 // MARK: The table
@@ -2668,6 +3190,7 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .getVariable: runGetVariable
     case .getCallVariable: runGetCallVariable
     case .instanceOf: runInstanceOf
+    case .isIn: runIsIn
     case .setVariable: runSetVariable
     case .resolveVariable: runResolveVariable
     case .resolveAndGetVariable: runResolveAndGetVariable
@@ -2741,7 +3264,7 @@ private func handler(of opcode: JSOpcode) -> JSHandler {
     case .newObject, .newArray, .newObjectFromPlan, .newFunction, .appendSpread, .pushScope, .popScope,
         .copyScope:
         runFastLiteralOrScope
-    case .throwUninitialized, .throwConstantAssignment, .throwReferenceError, .power, .isIn,
+    case .throwUninitialized, .throwConstantAssignment, .throwReferenceError, .power,
         .typeOf, .looselyEqual,
         .looselyNotEqual, .typeOfVariable, .decrementVariable, .postDecrementVariable, .hoistFunction,
         .hoistGlobalFunction,
@@ -3048,8 +3571,10 @@ extension UnsafeMutablePointer<JSValue> {
             let object = knownObject
             setUndefined()
             releaseOrRecycle(object)
-        } else if !isPlain {
+        } else if !words.pointee.isReferenceFree {
             clear()
+        } else {
+            setUndefined()
         }
     }
 }
@@ -3081,6 +3606,9 @@ extension Unmanaged<JSBytecode> {
 
     @_transparent
     fileprivate var strict: Bool { _withUnsafeGuaranteedRef { $0.strict } }
+
+    @_transparent
+    fileprivate var needsReceiver: Bool { _withUnsafeGuaranteedRef { $0.needsReceiver } }
 
     @_transparent
     fileprivate var words: UnsafePointer<Int32> { _withUnsafeGuaranteedRef { UnsafePointer($0.words) } }

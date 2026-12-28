@@ -446,6 +446,41 @@ extension JSInterpreter {
         let flags = frame.pointee.flags
         let target = frame.pointee.result
         let step = Int(frame.pointee.callerStep)
+        if flags.isProxyTrap {
+            if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
+            frame.pointee.flags = frame.pointee.flags.union(.ignoresHandlers)
+            let proxyTarget = frame.pointee.callerTop.unsafelyUnwrapped.knownObject.takeUnretainedValue()
+            let caller = frame.pointee.caller.unsafelyUnwrapped
+            let callerPC = caller.pointee.instruction.unsafelyUnwrapped
+            let callerCode = bytecode(of: caller)
+            if flags.contains(.isProxyGet) {
+                let key = JSPropertyKey.string(callerCode.names[callerPC[3]].pointee.text)
+                try checkProxyGetInvariant(target: proxyTarget, key: key, result: result)
+                _ = pop(frame)
+                if !target.isPlain { target.end() }
+                target.initialize(to: result)
+            } else if flags.contains(.isProxySet) {
+                let key = JSPropertyKey.string(callerCode.names[callerPC[2]].pointee.text)
+                if JSInterpreter.toBoolean(result) {
+                    let value = register(3, caller, callerPC).pointee
+                    try checkProxySetInvariant(target: proxyTarget, key: key, value: value)
+                } else if frame.pointee.callerIsStrict {
+                    throw JSError.type("cannot assign to read-only property '\(key)'")
+                }
+                _ = pop(frame)
+            } else {
+                let ok = JSInterpreter.toBoolean(result)
+                if !ok {
+                    let key = try toPropertyKey(register(2, caller, callerPC).pointee)
+                    try checkProxyHasInvariant(target: proxyTarget, key: key)
+                }
+                _ = pop(frame)
+                if !target.isPlain { target.end() }
+                target.initialize(to: .boolean(ok))
+            }
+            caller.pointee.instruction = callerPC + step
+            return caller
+        }
         if flags.contains(.constructs) {
             let registers = frame.pointee.registers
             if case .object = result {
@@ -498,7 +533,10 @@ extension JSInterpreter {
     @discardableResult
     func pop(_ frame: JSFramePointer) -> JSFramePointer? {
         let state = executionState
-        var register = frame.pointee.registers + JSBytecode.functionRegister
+        var register =
+            frame.pointee.flags.isProxyTrap
+            ? frame.pointee.callerTop.unsafelyUnwrapped
+            : frame.pointee.registers + JSBytecode.functionRegister
         let end = frame.pointee.registers + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
         while register < end {
             if !register.isPlain { register.end() }
@@ -522,7 +560,10 @@ extension JSInterpreter {
         while let frame = executionState.pointee.frame, frame != caller {
             leaveScopes(frame)
             // A call that failed can have left arguments above the registers of its caller.
-            let start = frame.pointee.registers + JSBytecode.functionRegister
+            let start =
+                frame.pointee.flags.isProxyTrap
+                ? frame.pointee.callerTop.unsafelyUnwrapped
+                : frame.pointee.registers + JSBytecode.functionRegister
             clear(start, count: executionState.pointee.frameStack.top - start)
             completeCoroutine(of: frame)
             pop(frame)

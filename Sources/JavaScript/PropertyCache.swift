@@ -384,6 +384,9 @@ extension JSInterpreter {
         _ packed: PackedASCII?,
         _ cache: UnsafeMutablePointer<JSReadCache>
     ) throws -> JSValue {
+        if let proxy = object.proxy {
+            return try get(proxy: proxy, .string(name), receiver: .object(object))
+        }
         switch lookUp(object, name, packed, cache) {
         case .value(let value): return value
         case .getter(let getter): return try callGetter(getter, receiver: .object(object))

@@ -21,6 +21,17 @@ struct JSFrame {
         static let isGetter = Flags(rawValue: 128)
         /// A property write has entered this setter with a window above its caller's registers.
         static let isSetter = Flags(rawValue: 256)
+        /// A named property read has entered a proxy `get` trap, with the target saved at `callerTop`.
+        static let isProxyGet = Flags(rawValue: 512)
+        /// A named property write has entered a proxy `set` trap, with the target saved at `callerTop`.
+        static let isProxySet = Flags(rawValue: 1024)
+        /// An `in` operator has entered a proxy `has` trap, with the target saved at `callerTop`.
+        static let isProxyHas = Flags(rawValue: 2048)
+
+        private static let proxyTrapMask: UInt16 = 512 | 1024 | 2048
+
+        @inline(__always)
+        var isProxyTrap: Bool { rawValue & Self.proxyTrapMask != 0 }
 
         @inline(__always)
         func contains(_ flag: Flags) -> Bool { rawValue & flag.rawValue != 0 }

@@ -524,6 +524,13 @@ extension JSOpcode {
 struct JSPropertyName {
     let text: JSString
     let packed: PackedASCII?
+    let value: JSValue
+
+    init(text: JSString, packed: PackedASCII?) {
+        self.text = text
+        self.packed = packed
+        self.value = .string(text)
+    }
 }
 
 /// An object literal that is created with all of its values at once.

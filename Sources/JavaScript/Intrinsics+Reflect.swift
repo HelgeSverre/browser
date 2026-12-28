@@ -49,13 +49,13 @@ extension JSInterpreter {
         let getDirect: JSDirectBody = { arguments, count, result, _ in
             guard count >= 2 else { return false }
             let args = arguments.assumingMemoryBound(to: JSValue.self)
-            guard case .object(let object) = args[0],
-                case .string(let name) = args[1],
-                let packed = name.packedASCII,
-                object.hostProperties?.value == nil,
-                let value = object.ownData(packed: packed)
-            else { return false }
-            return JSDirect.store(value, in: result)
+            guard args.isObject, let packed = (args + 1).words.pointee.inlinePackedASCII else {
+                return false
+            }
+            let dst = result.assumingMemoryBound(to: JSValue.self)
+            return args.knownObject._withUnsafeGuaranteedRef {
+                $0.directOwnData(packed: packed, into: dst)
+            }
         }
         method(reflect, "get", 2, direct: getDirect) { interpreter, _, arguments, _ in
             let object = try target(arguments, "get")
@@ -92,14 +92,17 @@ extension JSInterpreter {
         let hasDirect: JSDirectBody = { arguments, count, result, _ in
             guard count >= 2 else { return false }
             let args = arguments.assumingMemoryBound(to: JSValue.self)
-            guard case .object(let object) = args[0],
-                case .string(let name) = args[1],
-                let packed = name.packedASCII,
-                object.hostProperties?.lazy == nil,
-                object.storesName(packed),
-                object.shape.index(packed: packed) != nil
-            else { return false }
-            return JSDirect.store(.boolean(true), in: result)
+            guard args.isObject, let packed = (args + 1).words.pointee.inlinePackedASCII else {
+                return false
+            }
+            let found = args.knownObject._withUnsafeGuaranteedRef { object in
+                object.hostProperties?.lazy == nil
+                    && object.storesName(packed)
+                    && object.shape.index(packed: packed) != nil
+            }
+            guard found else { return false }
+            result.assumingMemoryBound(to: JSValue.self).setBoolean(true)
+            return true
         }
         method(reflect, "has", 2, direct: hasDirect) { interpreter, _, arguments, _ in
             let object = try target(arguments, "has")
@@ -146,15 +149,21 @@ extension JSInterpreter {
         let setDirect: JSDirectBody = { arguments, count, result, _ in
             guard count >= 3 else { return false }
             let args = arguments.assumingMemoryBound(to: JSValue.self)
-            guard case .object(let object) = args[0],
-                case .string(let name) = args[1],
-                let packed = name.packedASCII
-            else { return false }
-            if count >= 4 {
-                guard case .object(let receiver) = args[3], receiver === object else { return false }
+            guard args.isObject, let packed = (args + 1).words.pointee.inlinePackedASCII else {
+                return false
             }
-            guard case .stored = object.replaceData(name, packed: packed, args[2]) else { return false }
-            return JSDirect.store(.boolean(true), in: result)
+            if count >= 4 {
+                let receiver = args + 3
+                guard receiver.isObject,
+                    receiver.words.pointee.payload.bitPattern == args.words.pointee.payload.bitPattern
+                else { return false }
+            }
+            let stored = args.knownObject._withUnsafeGuaranteedRef { object in
+                object.replaceOwnWritableData(packed: packed, from: args + 2)
+            }
+            guard stored else { return false }
+            result.assumingMemoryBound(to: JSValue.self).setBoolean(true)
+            return true
         }
         method(reflect, "set", 3, direct: setDirect) { interpreter, _, arguments, _ in
             let object = try target(arguments, "set")

@@ -386,7 +386,8 @@ public class JSObject: CustomStringConvertible {
         }
         didSet {
             switch builtinSlots {
-            case nil: break
+            case nil: proxyRef = nil
+            case .proxy(let record): proxyRef = .passUnretained(record)
             case .collection(let collection): collection.owner = .passUnretained(self)
             case .weakCollection(let collection): collection.holder = .passUnretained(self)
             default: break
@@ -394,6 +395,9 @@ public class JSObject: CustomStringConvertible {
             if holdsRecord { registerInRealm() }
         }
     }
+    /// Unretained cache of `.proxy(record)` in `builtinSlots` so proxy checks and trap lookups avoid
+    /// copying/retaining `BuiltinSlots?`. Kept in sync by `builtinSlots.didSet`.
+    private(set) final var proxyRef: Unmanaged<JSProxy>? = nil
     /// The values that few objects have.
     final var extra: JSObjectExtra?
 
@@ -981,10 +985,7 @@ public class JSObject: CustomStringConvertible {
     }
 
     @inline(__always)
-    final var isProxy: Bool {
-        if case .proxy = builtinSlots { return true }
-        return false
-    }
+    final var isProxy: Bool { proxyRef != nil }
 
     /// An array whose elements all are plain data in `elements` and whose length can change.
     final var isPlainArray: Bool {
@@ -2652,6 +2653,28 @@ extension JSObject {
         return storedData(at: index)
     }
 
+    /// The slot index of an exposed own data property, without copying the stored `JSValue`.
+    @inline(__always)
+    func ownDataSlot(packed: PackedASCII) -> UInt32? {
+        guard let index = shape.index(packed: packed), exposesStored(packed) else { return nil }
+        let property = shape.property(at: index)
+        return property.attributes.isData ? property.slot : nil
+    }
+
+    /// Reads an exposed own data property into `dst` (which must hold plain/uninitialized storage),
+    /// avoiding ARC when the stored value is reference-free.
+    @inline(__always)
+    func directOwnData(packed: PackedASCII, into dst: UnsafeMutablePointer<JSValue>) -> Bool {
+        guard hostProperties?.value == nil, let slot = ownDataSlot(packed: packed) else { return false }
+        let source = cachedStorage(at: slot)
+        if source.words.pointee.isReferenceFree {
+            dst.words.pointee = source.words.pointee
+        } else {
+            dst.initialize(to: source.pointee)
+        }
+        return true
+    }
+
     @inline(__always)
     func fastOwnDataValue(_ identifier: JSIdentifier) -> JSValue? {
         guard let index = storedIndex(identifier), exposesStored(identifier.packed) else { return nil }
@@ -2801,6 +2824,22 @@ extension JSObject {
         let property = shape.property(at: index)
         guard property.attributes.isData, property.attributes.contains(.writable) else { return false }
         storeSlot(property.slot, value)
+        return true
+    }
+
+    /// Replaces an existing own writable data property directly from a register pointer, avoiding ARC
+    /// when both the existing slot and new value hold no heap references.
+    @inline(__always)
+    func replaceOwnWritableData(packed: PackedASCII, from value: UnsafePointer<JSValue>) -> Bool {
+        guard storesName(packed), let index = shape.index(packed: packed) else { return false }
+        let property = shape.property(at: index)
+        guard property.attributes.isData, property.attributes.contains(.writable) else { return false }
+        let target = cachedStorage(at: property.slot)
+        if target.words.pointee.isReferenceFree, value.words.pointee.isReferenceFree {
+            target.words.pointee = value.words.pointee
+            return true
+        }
+        storeSlot(property.slot, value.pointee)
         return true
     }
 

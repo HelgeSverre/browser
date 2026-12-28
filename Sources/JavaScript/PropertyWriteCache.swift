@@ -142,8 +142,10 @@ extension JSInterpreter {
         _ value: JSValue,
         _ cache: UnsafeMutablePointer<JSWriteCache>
     ) throws {
-        if object.isProxy {
-            return try put(.object(object), .string(name), value)
+        if let proxy = object.proxy {
+            let accepted = try set(proxy: proxy, .string(name), value, receiver: .object(object))
+            if !accepted, strict { throw JSError.type("cannot assign to read-only property '\(name)'") }
+            return
         }
         let generation = realm.shapes.generation.pointee
         let match = JSWriteCache.firstMatch(cache, object.shapeID) {
