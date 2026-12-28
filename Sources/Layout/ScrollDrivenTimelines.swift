@@ -136,7 +136,7 @@ extension DocumentTimeline {
             if let targetNode, targetNode.isElement {
                 let key = Target(targetNode, pseudo: box.pseudoElement)
                 if let state = states[key], state.node === targetNode {
-                    for anim in state.cssAnimations where anim.isScrollDriven {
+                    for anim in (state.cssAnimations + state.webAnimations) where anim.isScrollDriven {
                         let nextProgress: Double?
                         let nextViewMapping: ViewTimelineKeyframeMapping?
                         switch anim.rule.timeline {
@@ -226,7 +226,7 @@ extension LayoutEngine {
     /// `animation-range`) against the current document and element scroll offsets without
     /// scheduling wall-clock timers.
     package func refreshScrollTimelines(scroll: Double) {
-        guard let timeline = engine.timeline else { return }
+        guard let timeline = engine.timeline, timeline.hasScrollDrivenAnimations else { return }
         let maxRootY = max(0, contentHeight - engine.viewport.height)
         let rootWritingMode = root.children.first { $0.node.tag == "html" }?["writing-mode"] ?? ""
         let rootSource = DocumentTimeline.ScrollTimelineSource(

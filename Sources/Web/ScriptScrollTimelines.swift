@@ -1,0 +1,273 @@
+import CoreGraphics
+import DOM
+import Foundation
+import JavaScript
+import Layout
+
+enum ScriptTimelineSource {
+    case automatic
+    case none
+    case element(Node, JSObject)
+}
+
+/// The script-visible state for the Scroll-driven Animations timelines. The
+/// source wrapper is retained and traced: a timeline can outlive the script
+/// variable that originally named its source element.
+class ScrollTimelineState: TimelineState {
+    let axis: String
+    weak var sourceNode: Node?
+    let sourceObject: JSObject?
+    let sourceIsNull: Bool
+
+    init(bridge: ScriptBridge, source: ScriptTimelineSource, axis: String) {
+        self.axis = axis
+        switch source {
+        case .automatic:
+            sourceNode = nil
+            sourceObject = nil
+            sourceIsNull = false
+        case .none:
+            sourceNode = nil
+            sourceObject = nil
+            sourceIsNull = true
+        case .element(let node, let object):
+            sourceNode = node
+            sourceObject = object
+            sourceIsNull = false
+        }
+        super.init(bridge: bridge, origin: 0)
+    }
+
+    override var isProgressBased: Bool { true }
+
+    var isHorizontal: Bool { axis == "x" || axis == "inline" }
+
+    func sourceBox(in bridge: ScriptBridge) -> ClientBox? {
+        guard !sourceIsNull else { return nil }
+        let node = sourceNode ?? bridge.document.firstElementChild
+        return node.flatMap { bridge.clientGeometry?.box(for: $0) }
+    }
+
+    func progress(in bridge: ScriptBridge) -> Double? {
+        guard let box = sourceBox(in: bridge) else { return nil }
+        let offset = isHorizontal ? Double(box.scrollOffset.x) : Double(box.scrollOffset.y)
+        let extent =
+            isHorizontal
+            ? Double(box.scrollSize.width - box.size.width) : Double(box.scrollSize.height - box.size.height)
+        guard extent > 0, extent.isFinite else { return nil }
+        return min(1, max(0, offset / extent))
+    }
+
+    /// CSS `scroll(nearest ...)` is equivalent to an explicit source only
+    /// when no intervening element scrolls on the selected axis.
+    func isNearestSource(for target: Node, in bridge: ScriptBridge) -> Bool {
+        guard let source = sourceNode, source.contains(target) else { return false }
+        for node in target.elementAncestors {
+            guard let box = bridge.clientGeometry?.box(for: node) else { return false }
+            let scrolls =
+                isHorizontal
+                ? box.scrollSize.width > box.size.width : box.scrollSize.height > box.size.height
+            if node === source { return scrolls }
+            if scrolls { return false }
+        }
+        return false
+    }
+
+    override func currentTime(in bridge: ScriptBridge) -> JSValue? {
+        progress(in: bridge).map { .object(bridge.typedOM.make(.unit($0 * 100, "percent"))) }
+    }
+
+    override func numericTime(in bridge: ScriptBridge) -> Double? {
+        progress(in: bridge).map { $0 * 100 }
+    }
+
+    override func duration(in bridge: ScriptBridge) -> JSValue {
+        .object(bridge.typedOM.make(.unit(100, "percent")))
+    }
+
+    override func visitReferences(_ graph: inout JSReferenceGraph) {
+        if let sourceObject { graph.visit(.object(sourceObject)) }
+    }
+}
+
+final class ViewTimelineState: ScrollTimelineState {
+    weak var subjectNode: Node?
+    let subjectObject: JSObject
+    let inset: (start: Double, end: Double)
+
+    init(
+        bridge: ScriptBridge,
+        subject: (Node, JSObject),
+        axis: String,
+        inset: (start: Double, end: Double)
+    ) {
+        subjectNode = subject.0
+        subjectObject = subject.1
+        self.inset = inset
+        super.init(bridge: bridge, source: .automatic, axis: axis)
+    }
+
+    func nearestSource(in bridge: ScriptBridge) -> Node? {
+        subjectNode?.elementAncestors.first { node in
+            guard let box = bridge.clientGeometry?.box(for: node) else { return false }
+            return isHorizontal
+                ? box.scrollSize.width > box.size.width : box.scrollSize.height > box.size.height
+        } ?? bridge.document.firstElementChild
+    }
+
+    override func progress(in bridge: ScriptBridge) -> Double? {
+        guard let subject = subjectNode, let subjectBox = bridge.clientGeometry?.box(for: subject),
+            let subjectFrame = subjectBox.rects.first
+        else { return nil }
+        let horizontal = isHorizontal
+        let subjectStart = horizontal ? Double(subjectFrame.minX) : Double(subjectFrame.minY)
+        let subjectSize = horizontal ? Double(subjectFrame.width) : Double(subjectFrame.height)
+        guard subjectSize >= 0 else { return nil }
+
+        let source = subject.elementAncestors.lazy.compactMap { bridge.clientGeometry?.box(for: $0) }
+            .first { box in
+                horizontal ? box.scrollSize.width > box.size.width : box.scrollSize.height > box.size.height
+            }
+        let portStart: Double
+        let portSize: Double
+        if let source, let frame = source.rects.first {
+            portStart = horizontal ? Double(frame.minX) : Double(frame.minY)
+            portSize = horizontal ? Double(frame.width) : Double(frame.height)
+        } else if let viewport = bridge.clientGeometry?.viewport {
+            portStart = 0
+            portSize = horizontal ? Double(viewport.size.width) : Double(viewport.size.height)
+        } else {
+            return nil
+        }
+        let adjustedStart = portStart + inset.start
+        let adjustedSize = max(0, portSize - inset.start - inset.end)
+        let denominator = adjustedSize + subjectSize
+        guard denominator > 0 else { return nil }
+        return min(1, max(0, (adjustedStart + adjustedSize - subjectStart) / denominator))
+    }
+
+    override func visitReferences(_ graph: inout JSReferenceGraph) {
+        super.visitReferences(&graph)
+        graph.visit(.object(subjectObject))
+    }
+}
+
+extension ScriptBridge {
+    func installScrollTimelineInterfaces(inheriting animationTimeline: JSObject) {
+        let scroll = context.installHostInterface(
+            "ScrollTimeline",
+            length: 0,
+            inheriting: animationTimeline
+        ) { [weak self] object, arguments in
+            guard let self else { throw JSError.host("Context closed") }
+            let options = arguments.first ?? .undefined
+            let source = try scrollTimelineSource(from: options)
+            let axis = try scrollTimelineAxis(from: options)
+            object.hostState = ScrollTimelineState(bridge: self, source: source, axis: axis)
+        }
+        scroll.getter("source") { receiver in
+            let state = try TimelineState.from(receiver) as? ScrollTimelineState
+            guard let state, let bridge = state.bridge else { return .null }
+            if let source = state.sourceObject { return .object(source) }
+            if state.sourceIsNull { return .null }
+            return bridge.document.firstElementChild.map(bridge.wrap) ?? .null
+        }
+        scroll.getter("axis") { receiver in
+            guard let state = try TimelineState.from(receiver) as? ScrollTimelineState else {
+                throw JSError.type("Expected a ScrollTimeline")
+            }
+            return .string(state.axis)
+        }
+
+        let view = context.installHostInterface(
+            "ViewTimeline",
+            length: 0,
+            inheriting: scroll.prototype
+        ) { [weak self] object, arguments in
+            guard let self else { throw JSError.host("Context closed") }
+            let options = arguments.first ?? .undefined
+            guard case .object(let optionsObject) = options else {
+                throw JSError.type("ViewTimelineOptions requires a subject")
+            }
+            let subjectValue = try context.property("subject", of: .object(optionsObject))
+            guard case .object(let subjectObject) = subjectValue,
+                let subject = nodeWrapperTarget(subjectObject), subject.isElement
+            else { throw JSError.type("ViewTimeline subject must be an Element") }
+            let axis = try scrollTimelineAxis(from: options)
+            let inset = try viewTimelineInset(from: options)
+            object.hostState = ViewTimelineState(
+                bridge: self,
+                subject: (subject, subjectObject),
+                axis: axis,
+                inset: inset
+            )
+        }
+        view.getter("subject") { receiver in
+            guard let state = try TimelineState.from(receiver) as? ViewTimelineState else {
+                throw JSError.type("Expected a ViewTimeline")
+            }
+            return .object(state.subjectObject)
+        }
+        view.getter("source") { receiver in
+            guard let state = try TimelineState.from(receiver) as? ViewTimelineState,
+                let bridge = state.bridge
+            else { return .null }
+            return bridge.wrap(state.nearestSource(in: bridge))
+        }
+        view.getter("inset") { [weak self] receiver in
+            guard let self, let state = try TimelineState.from(receiver) as? ViewTimelineState else {
+                throw JSError.type("Expected a ViewTimeline")
+            }
+            let values: [JSValue] = [
+                .object(typedOM.make(.unit(state.inset.start, "px"))),
+                .object(typedOM.make(.unit(state.inset.end, "px"))),
+            ]
+            return try context.makeArray(values)
+        }
+    }
+
+    private func scrollTimelineSource(from options: JSValue) throws -> ScriptTimelineSource {
+        guard case .object(let object) = options else {
+            if case .undefined = options { return .automatic }
+            throw JSError.type("ScrollTimelineOptions must be an object")
+        }
+        let value = try context.property("source", of: .object(object))
+        switch value {
+        case .undefined: return .automatic
+        case .null: return .none
+        case .object(let source):
+            guard let node = nodeWrapperTarget(source), node.isElement else {
+                throw JSError.type("ScrollTimeline source must be an Element")
+            }
+            return .element(node, source)
+        default: throw JSError.type("ScrollTimeline source must be an Element")
+        }
+    }
+
+    private func scrollTimelineAxis(from options: JSValue) throws -> String {
+        guard case .object(let object) = options else { return "block" }
+        let value = try context.property("axis", of: .object(object))
+        if case .undefined = value { return "block" }
+        let axis = try context.string(value)
+        guard ["block", "inline", "x", "y"].contains(axis) else {
+            throw JSError.type("Invalid scroll timeline axis")
+        }
+        return axis
+    }
+
+    private func viewTimelineInset(from options: JSValue) throws -> (start: Double, end: Double) {
+        guard case .object(let object) = options else { return (0, 0) }
+        let value = try context.property("inset", of: .object(object))
+        switch value {
+        case .undefined, .null: return (0, 0)
+        case .number(let number): return (number, number)
+        case .object(let valueObject) where valueObject.numericState != nil:
+            let typed = try valueObject.numericState?.number(context)
+            guard let pixels = try typed?.converted(to: "px", checkpoint: context.hostIterationStep) else {
+                throw JSError.type("ViewTimeline inset must be a length")
+            }
+            return (pixels, pixels)
+        default: throw JSError.type("ViewTimeline inset must be a length")
+        }
+    }
+}

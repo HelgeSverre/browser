@@ -235,6 +235,7 @@ final class ClientGeometry {
                 if let viewport, smooth.target.y != viewport.scroll {
                     requestedScroll = smooth.target.y
                     setViewportScroll(smooth.target.y)
+                    refreshScrollTimelines()
                     didScroll?(nil)
                     changed = true
                 }
@@ -248,6 +249,7 @@ final class ClientGeometry {
                 if let viewport, offset != viewport.scroll {
                     requestedScroll = offset
                     setViewportScroll(offset)
+                    refreshScrollTimelines()
                     didScroll?(nil)
                     changed = true
                 }
@@ -282,6 +284,7 @@ final class ClientGeometry {
                 if layout.scroll(box, to: nextPoint) {
                     boxes = nil
                     cachedHitRegions = nil
+                    refreshScrollTimelines(in: layout)
                     changed = true
                 }
             }
@@ -783,6 +786,7 @@ final class ClientGeometry {
         if changed {
             boxes = nil
             cachedHitRegions = nil
+            refreshScrollTimelines(in: layout)
         }
         return (changed, changed ? delta : .zero)
     }
@@ -1036,6 +1040,7 @@ final class ClientGeometry {
         viewportSmoothScroll = nil
         requestedScroll = offset
         setViewportScroll(offset)
+        refreshScrollTimelines(in: layout)
         didScroll?(nil)
         return true
     }
@@ -1060,6 +1065,13 @@ final class ClientGeometry {
         )
         boxes = nil
         cachedHitRegions = nil
+    }
+
+    /// Samples only while the layout timeline has an active scroll-driven
+    /// effect; `LayoutEngine` performs that fast guard before walking boxes.
+    func refreshScrollTimelines(in existingLayout: LayoutEngine? = nil) {
+        guard let layout = existingLayout ?? currentLayout(reader: "scrollTimeline") else { return }
+        layout.refreshScrollTimelines(scroll: viewport?.scroll ?? 0)
     }
 
     func takeRequestedScroll() -> Double? {

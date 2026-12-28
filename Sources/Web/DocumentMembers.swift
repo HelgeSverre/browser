@@ -3,7 +3,7 @@ import Foundation
 import JavaScript
 
 /// A document timeline as Web Animations §4.4 defines it. A document without a window has no time.
-final class TimelineState {
+class TimelineState: JSReferenceHolder {
     weak var bridge: ScriptBridge?
     let origin: Double
 
@@ -18,6 +18,24 @@ final class TimelineState {
         }
         return state
     }
+
+    /// The document timeline is measured in milliseconds. Progress-based
+    /// timelines override this with a CSS percentage value.
+    func currentTime(in bridge: ScriptBridge) -> JSValue? {
+        .number(bridge.animations.timelineNowMs() - origin)
+    }
+
+    /// The numeric form is used internally by standalone Web Animations.
+    /// Progress timelines use the 0...100 percentage scale here.
+    func numericTime(in bridge: ScriptBridge) -> Double? {
+        bridge.animations.timelineNowMs() - origin
+    }
+
+    func duration(in bridge: ScriptBridge) -> JSValue { .null }
+
+    var isProgressBased: Bool { false }
+
+    func visitReferences(_ graph: inout JSReferenceGraph) {}
 }
 
 /// The state behind `document.all`. Its nodes are every element in tree order.
@@ -95,7 +113,12 @@ extension ScriptBridge {
             interface.getter("currentTime") { receiver in
                 let state = try TimelineState.from(receiver)
                 guard let bridge = state.bridge, !bridge.isClosed else { return .null }
-                return .number(bridge.animations.timelineNowMs() - state.origin)
+                return state.currentTime(in: bridge) ?? .null
+            }
+            interface.getter("duration") { receiver in
+                let state = try TimelineState.from(receiver)
+                guard let bridge = state.bridge, !bridge.isClosed else { return .null }
+                return state.duration(in: bridge)
             }
         }
         let interface = context.installHostInterface("DocumentTimeline", length: 0, inheriting: base) {
@@ -124,6 +147,7 @@ extension ScriptBridge {
             slot[owner] = .object(timeline)
             return .object(timeline)
         }
+        installScrollTimelineInterfaces(inheriting: base)
     }
 
     func defaultDocumentTimeline() -> JSObject? {
