@@ -386,11 +386,28 @@ public class JSObject: CustomStringConvertible {
         }
         didSet {
             switch builtinSlots {
-            case nil: proxyRef = nil
-            case .proxy(let record): proxyRef = .passUnretained(record)
-            case .collection(let collection): collection.owner = .passUnretained(self)
-            case .weakCollection(let collection): collection.holder = .passUnretained(self)
-            default: break
+            case nil:
+                proxyRef = nil
+                collectionRef = nil
+                weakCollectionRef = nil
+            case .proxy(let record):
+                proxyRef = .passUnretained(record)
+                collectionRef = nil
+                weakCollectionRef = nil
+            case .collection(let collection):
+                proxyRef = nil
+                collectionRef = .passUnretained(collection)
+                weakCollectionRef = nil
+                collection.owner = .passUnretained(self)
+            case .weakCollection(let collection):
+                proxyRef = nil
+                collectionRef = nil
+                weakCollectionRef = .passUnretained(collection)
+                collection.holder = .passUnretained(self)
+            default:
+                proxyRef = nil
+                collectionRef = nil
+                weakCollectionRef = nil
             }
             if holdsRecord { registerInRealm() }
         }
@@ -398,6 +415,12 @@ public class JSObject: CustomStringConvertible {
     /// Unretained cache of `.proxy(record)` in `builtinSlots` so proxy checks and trap lookups avoid
     /// copying/retaining `BuiltinSlots?`. Kept in sync by `builtinSlots.didSet`.
     private(set) final var proxyRef: Unmanaged<JSProxy>? = nil
+    /// Unretained cache of `.collection(record)` in `builtinSlots` so keyed collection direct calls
+    /// avoid copying/retaining `BuiltinSlots?`. Kept in sync by `builtinSlots.didSet`.
+    private(set) final var collectionRef: Unmanaged<JSCollection>? = nil
+    /// Unretained cache of `.weakCollection(record)` in `builtinSlots` so weak collection direct calls
+    /// avoid copying/retaining `BuiltinSlots?`. Kept in sync by `builtinSlots.didSet`.
+    private(set) final var weakCollectionRef: Unmanaged<JSWeakCollection>? = nil
     /// The values that few objects have.
     final var extra: JSObjectExtra?
 
@@ -1846,6 +1869,24 @@ extension JSObject {
             let buffer = elements.mutableBuffer
             if let base = buffer.baseAddress {
                 let count = buffer.count
+                var weakKeys: ContiguousArray<Unmanaged<JSObject>> = []
+                @inline(__always)
+                func flushWeakKeys(_ realm: JSRealm) {
+                    weakKeys.withUnsafeBufferPointer { JSWeakKeys.end($0) }
+                    let canPool = realm.allowsObjectPooling
+                    for index in 0..<weakKeys.count {
+                        let taken = weakKeys[index]
+                        if canPool,
+                            taken._withUnsafeGuaranteedRef({ $0.isPoolable && $0.realm === realm }),
+                            taken.isOnlyReference
+                        {
+                            realm.recycleShallow(taken, in: heap)
+                        } else {
+                            taken.release()
+                        }
+                    }
+                    weakKeys.removeAll(keepingCapacity: true)
+                }
                 for index in 0..<count {
                     let slot = base + index
                     if slot.holdsPlainData { continue }
@@ -1856,16 +1897,26 @@ extension JSObject {
                             heap.discard(taken)
                             continue
                         }
-                        if let realm,
-                            taken._withUnsafeGuaranteedRef({ $0.isPoolable && $0.realm === realm }),
-                            taken.isOnlyReference
-                        {
-                            slot.setUndefined()
-                            realm.recycleShallow(taken, in: heap)
-                            continue
+                        if let realm {
+                            if taken._withUnsafeGuaranteedRef({ $0.isPoolable && $0.realm === realm }),
+                                taken.isOnlyReference
+                            {
+                                slot.setUndefined()
+                                realm.recycleShallow(taken, in: heap)
+                                continue
+                            }
+                            if taken._withUnsafeGuaranteedRef({ $0.isWeakKey && $0.realm === realm }),
+                                taken.isOnlyReference
+                            {
+                                slot.setUndefined()
+                                weakKeys.append(taken)
+                                if weakKeys.count == 512 { flushWeakKeys(realm) }
+                                continue
+                            }
                         }
                     }
                 }
+                if let realm, !weakKeys.isEmpty { flushWeakKeys(realm) }
             }
         }
         elements.destroy()
@@ -1898,15 +1949,28 @@ extension JSObject {
     /// safely reset and recycled inside its realm's object pool when uniquely referenced.
     @inline(__always)
     final var isPoolable: Bool {
-        guard extra == nil, builtinSlots == nil,
+        guard extra == nil,
             (flags.rawValue
                 & (Flags.weakKey.rawValue | Flags.permanent.rawValue
                     | Flags.usesIntrinsicPrototype.rawValue | Flags.htmlDDA.rawValue
                     | Flags.refusesPrivateElements.rawValue))
                 == 0
         else { return false }
+        if let builtinSlots {
+            guard kind == .ordinary, case .collection = builtinSlots else { return false }
+            return true
+        }
         if kind == .ordinary || kind == .array { return true }
         return kind == .function && !unsafeDowncast(self, to: JSFunction.self).isNative
+    }
+
+    /// Extracts a `.collection` record and returns its retained reference without keeping an extra
+    /// local binding alive at the caller's uniqueness check.
+    @inline(never)
+    final func takeCollectionForPool() -> Unmanaged<JSCollection>? {
+        guard case .collection(let collection) = builtinSlots else { return nil }
+        collection.owner = nil
+        return Unmanaged.passRetained(collection)
     }
 
     /// Resets every `JSObject` field without draining `heap`, so callers can also recycle a
@@ -1918,6 +1982,14 @@ extension JSObject {
         } else {
             assertHoldsNoObject()
             destroyStoredValues(in: heap)
+        }
+        if builtinSlots != nil, let ref = takeCollectionForPool() {
+            builtinSlots = nil
+            if let realm, realm.allowsObjectPooling, ref.isOnlyReference {
+                realm.recycleCollectionUnmanaged(ref, in: heap)
+            } else {
+                ref.release()
+            }
         }
         elements = JSDenseElements(holes: 0)
         slots = nil
@@ -1960,7 +2032,7 @@ extension JSObject {
     /// the realm, prototype, slots, or elements.
     @inline(__always)
     final func resetForPool(_ heap: JSThreadHeap, recycleInto realm: JSRealm? = nil) {
-        if !holdsObjects && hasNoStoredValues && prototypeRef == nil {
+        if !holdsObjects && hasNoStoredValues && prototypeRef == nil && builtinSlots == nil {
             _ = resetEmptyObjectFieldsForPool(heap)
             return
         }
@@ -2173,7 +2245,7 @@ extension JSObject {
     /// Reinitializes a pooled object for immediate reuse within its realm.
     @inline(__always)
     final func reinitFromPool(
-        prototype: JSObject,
+        prototype: JSObject?,
         shape: JSShape,
         flags: Flags = Flags(rawValue: 0),
         slots: UnsafeMutablePointer<JSValue>? = nil,
@@ -2186,7 +2258,7 @@ extension JSObject {
         )
         self.shape = shape
         self.shapeID = shape.id
-        self.prototypeRef = .passRetained(prototype)
+        self.prototypeRef = prototype.map(Unmanaged.passRetained)
         self.flags = Flags(rawValue: Flags.lengthWritable.rawValue | flags.rawValue)
         if let slots {
             self.slots = slots

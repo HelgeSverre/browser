@@ -28,6 +28,21 @@ final class JSRegistry<Value: AnyObject> {
     @inline(__always)
     var isWindowFull: Bool { count - settledCount >= Self.windowSize }
 
+    /// Whether there are un-settled entries in the recent window.
+    @inline(__always)
+    var hasRecentEntries: Bool { count > settledCount }
+
+    /// Copies retained references to entries in the un-settled recent window so callers may safely
+    /// trigger re-entrant releases while inspecting them.
+    func snapshotRecent(into buffer: inout ContiguousArray<Unmanaged<Value>>) {
+        guard hole == nil, settledCount < count, let base = entries.baseAddress else { return }
+        buffer.removeAll(keepingCapacity: true)
+        buffer.reserveCapacity(count - settledCount)
+        for index in settledCount..<count {
+            buffer.append(.passRetained(base[index]))
+        }
+    }
+
     /// Adds a value and takes over the reference of the caller. Drops nothing.
     @inline(__always)
     func append(_ value: Unmanaged<Value>) {
@@ -47,13 +62,16 @@ final class JSRegistry<Value: AnyObject> {
     }
 
     /// Drops the entries of the window that nothing else keeps alive.
-    func dropRecent() {
-        guard hole == nil else { return }
-        let wasFull = isWindowFull
-        search(from: settledCount)
-        guard wasFull else { return }
+    /// Returns the number of entries reclaimed from the recent window (excluding any triggered compaction).
+    @discardableResult
+    func dropRecent(allowSettle: Bool = true) -> Int {
+        guard hole == nil else { return 0 }
+        let wasFull = allowSettle && isWindowFull
+        let dropped = search(from: settledCount)
+        guard wasFull else { return dropped }
         settledCount = count
         if count >= compactionThreshold { compact() }
+        return dropped
     }
 
     /// Drops all entries that nothing else keeps alive.
@@ -63,7 +81,7 @@ final class JSRegistry<Value: AnyObject> {
         for _ in 0..<3 {
             let before = count
             search(from: 0)
-            if count == before || count == 0 { break }
+            if count == before || count == 0 || before - count < before / 8 { break }
         }
         settle()
     }
@@ -76,8 +94,10 @@ final class JSRegistry<Value: AnyObject> {
 
     /// Goes from new to old, so that a container is dropped before what it holds. The survivors collect
     /// at the end of the range and then move down together.
-    private func search(from start: Int) {
-        guard start < count else { return }
+    /// Returns the number of entries dropped from `start..<end` (or 0 if re-entrant code cleared the registry).
+    @discardableResult
+    private func search(from start: Int) -> Int {
+        guard start < count else { return 0 }
         let end = count
         var first = end
         var index = end
@@ -90,7 +110,7 @@ final class JSRegistry<Value: AnyObject> {
                 let dead = UnsafeRawPointer(entry).load(as: Unmanaged<Value>.self)
                 Self.releaseDead(dead)
                 // Whoever has taken all entries has left nothing to search.
-                guard hole != nil else { return }
+                guard hole != nil else { return 0 }
             } else {
                 first -= 1
                 if first != index {
@@ -98,12 +118,14 @@ final class JSRegistry<Value: AnyObject> {
                 }
             }
         }
-        if first != start {
+        let dropped = first - start
+        if dropped != 0 {
             let base = entries.baseAddress.unsafelyUnwrapped
             (base + start).moveInitialize(from: base + first, count: count - first)
-            count -= first - start
+            count -= dropped
         }
         hole = nil
+        return dropped
     }
 
     /// Releases or recycles a dead entry before `search(from:)` checks whether `hole` was cleared by

@@ -525,6 +525,67 @@ final class JSScope {
         }
     }
 
+    /// Breaks an isolated star-shaped closure cycle where this registered scope's sole external
+    /// strong references are plain script closures stored in its own bindings whose `closure` points
+    /// back to this scope. `callerRetains` accounts for temporary snapshot retains held by the caller.
+    /// Returns true if the cycle was proven unreachable and broken.
+    func tryBreakIsolatedClosureCycle(in realm: JSRealm, heap: JSThreadHeap, callerRetains: Int = 0) -> Bool {
+        guard registeredInRealm, extra == nil, activation == nil, !isWith else { return false }
+        let scopeRef = Unmanaged.passUnretained(self)
+        let externalRefs =
+            JSRealm.rawScopeRetainCount(scopeRef) - (JSRealm.singleScopeRetainCount - 1) - 1 - callerRetains
+        guard externalRefs > 0 else { return false }
+        let scopeOpaque = scopeRef.toOpaque()
+        var matched: [(fn: Unmanaged<JSFunction>, count: Int)] = []
+        bindings.forEachStoredValue { value in
+            guard case .object(let object) = value, object.kind == .function,
+                object.extra == nil, object.builtinSlots == nil, object.hasNoStoredValues,
+                !object.isWeakKey
+            else { return }
+            let fn = unsafeDowncast(object, to: JSFunction.self)
+            guard !fn.isNative, fn.closureRef?.toOpaque() == scopeOpaque else { return }
+            let fnRef = Unmanaged.passUnretained(fn)
+            for index in matched.indices where matched[index].fn.toOpaque() == fnRef.toOpaque() {
+                matched[index].count += 1
+                return
+            }
+            matched.append((fnRef, 1))
+        }
+        guard matched.count == externalRefs else { return false }
+        let objectBaseline = JSRealm.singleObjectRetainCount - 1
+        for entry in matched {
+            let expected =
+                objectBaseline
+                + (entry.fn._withUnsafeGuaranteedRef { $0.isRegistered } ? 1 : 0)
+                + entry.count
+            guard JSRealm.rawObjectRetainCount(entry.fn) == expected else { return false }
+        }
+        // Retain each closure before clearing `self.bindings` so none is released prematurely.
+        var retained: [Unmanaged<JSFunction>] = []
+        retained.reserveCapacity(matched.count)
+        for entry in matched {
+            retained.append(entry.fn.retain())
+        }
+        for fn in retained {
+            let refs = fn._withUnsafeGuaranteedRef { $0.takeScriptTarget() }
+            refs.node?.release()
+            refs.closure?.release()
+        }
+        releaseReferences()
+        for fn in retained {
+            let objRef = Unmanaged<JSObject>.fromOpaque(fn.toOpaque())
+            if realm.allowsObjectPooling,
+                objRef._withUnsafeGuaranteedRef({ $0.isPoolable && $0.realm === realm }),
+                objRef.isOnlyReference
+            {
+                realm.recycleUnmanaged(objRef)
+            } else {
+                fn.release()
+            }
+        }
+        return true
+    }
+
     func releaseReferences() {
         bindings.removeAll()
         let previous = (activation, extra)

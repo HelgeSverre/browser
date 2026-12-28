@@ -29,6 +29,64 @@ describe("array construction", () => {
         expect([["x"].concat(spreadable, [1]), Object.keys(groups), Object.fromEntries([["a", 1]]).a])
             .toEqual([["x", "a", "b", 1], ["odd", "even"], 1]);
     });
+
+    test("repeated grouping keeps null prototypes, long keys, indices, and independent buckets", () => {
+        const longA = "a-group-key-longer-than-sixteen-bytes";
+        const longB = "b-group-key-longer-than-sixteen-bytes";
+        const sym = Symbol("g");
+        const results = [];
+        for (let i = 0; i < 40; i++) {
+            const obj = Object.groupBy([0, 1, 2, 3, 4], x => {
+                if (x === 0) return longA;
+                if (x === 1) return longB;
+                if (x === 2) return longA;
+                if (x === 3) return "1";
+                return sym;
+            });
+            expect(Object.getPrototypeOf(obj)).toBe(null);
+            expect(obj[longA]).toEqual([0, 2]);
+            expect(obj[longB]).toEqual([1]);
+            expect(obj["1"]).toEqual([3]);
+            expect(obj[sym]).toEqual([4]);
+            const map = Map.groupBy([1, 2, 3], x => x & 1);
+            expect(map.get(1)).toEqual([1, 3]);
+            expect(map.get(0)).toEqual([2]);
+            if (i === 0) results.push(obj, map);
+        }
+        // Earlier grouped results must remain intact after subsequent iterations recycle pools.
+        expect(results[0][longA]).toEqual([0, 2]);
+        expect(results[1].get(1)).toEqual([1, 3]);
+    });
+
+    test("isolated recursive closure groups reclaim cleanly while escaping closures stay live", () => {
+        function localGroup(n) {
+            const acc = [];
+            const push = x => acc.push(x);
+            function walk(k) {
+                if (k <= 0) return;
+                push(k);
+                walk(k - 1);
+            }
+            walk(n);
+            return acc.length;
+        }
+        function escapingGroup(n) {
+            const acc = [];
+            const push = x => acc.push(x);
+            function walk(k) {
+                if (k <= 0) return acc;
+                push(k);
+                return walk(k - 1);
+            }
+            return { walk, read: () => acc.slice() };
+        }
+        const escaped = escapingGroup(2);
+        let total = 0;
+        for (let i = 0; i < 400; i++) total += localGroup(5);
+        expect(total).toBe(2000);
+        expect(escaped.walk(3)).toEqual([3, 2, 1]);
+        expect(escaped.read()).toEqual([3, 2, 1]);
+    });
 });
 
 describe("TypedArray.from", () => {

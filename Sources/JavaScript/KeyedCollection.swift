@@ -18,7 +18,11 @@ enum JSValueKey {
             let number = value.number
             return mix(number == 0 ? 0 : number == number ? number.bitPattern : 1)
         }
-        if value.isObject { return mix(UInt64(UInt(bitPattern: value.knownObject.toOpaque()))) }
+        if value.isObject {
+            let bits = UInt64(UInt(bitPattern: value.knownObject.toOpaque()))
+            let hash = UInt32(truncatingIfNeeded: ((bits ^ (bits >> 4)) &* 0x9E37_79B9_7F4A_7C15) >> 32)
+            return hash == 0 ? 1 : hash
+        }
         return hashOther(value.pointee)
     }
 
@@ -84,10 +88,15 @@ final class JSCollection {
 
     /// Whether an entry has or had an object. A collection without one cannot be part of a reference cycle.
     private(set) var holdsObjects = false
+    /// Whether an entry has or had any reference-counted value (object, string, symbol, BigInt).
+    private var holdsNonPlain = false
     /// The `Map` or `Set` for as long as it exists. The realm has to find it once there is an object.
     var owner: Unmanaged<JSObject>?
 
-    init(isSet: Bool) { self.isSet = isSet }
+    init(isSet: Bool, initialCapacity: Int = 0) {
+        self.isSet = isSet
+        if initialCapacity > 0 { allocate(initialCapacity) }
+    }
 
     deinit { free() }
 
@@ -222,10 +231,88 @@ final class JSCollection {
         }
     }
 
+    /// Resets this collection so a uniquely owned instance can enter its realm's pool, keeping small
+    /// `JSSlotBuffer` storage attached for zero-allocation reuse.
+    @inline(__always)
+    func resetForPool(_ heap: JSThreadHeap, recycleInto realm: JSRealm?) {
+        owner = nil
+        let hadNonPlain = holdsNonPlain
+        holdsObjects = false
+        holdsNonPlain = false
+        positions?.deallocate()
+        positions = nil
+        if let values {
+            if hadNonPlain {
+                let hashes = self.hashes
+                let used = self.used
+                let stride = valuesPerEntry
+                for slot in 0..<used where hashes[slot] != 0 {
+                    let base = values + slot &* stride
+                    for offset in 0..<stride {
+                        let item = base + offset
+                        if item.holdsPlainData { continue }
+                        if item.isObject {
+                            let taken = item.knownObject
+                            if taken._withUnsafeGuaranteedRef({ !$0.isShallow }) {
+                                item.setUndefined()
+                                heap.discard(taken)
+                                continue
+                            }
+                            if let realm,
+                                taken._withUnsafeGuaranteedRef({ $0.isPoolable && $0.realm === realm }),
+                                taken.isOnlyReference
+                            {
+                                item.setUndefined()
+                                realm.recycleShallow(taken, in: heap)
+                                continue
+                            }
+                        }
+                        item.deinitialize(count: 1)
+                    }
+                }
+            }
+            used = 0
+            first = 0
+            count = 0
+            endPosition = 0
+            if sizeClass == 0 {
+                let (oldCapacity, oldValues) = (capacity, values)
+                self.values = nil
+                capacity = 0
+                bucketMask = 0
+                hashes = UnsafeMutablePointer<UInt32>(bitPattern: 4).unsafelyUnwrapped
+                Self.release(oldValues, 0, capacity: oldCapacity, isSet: isSet)
+            }
+        }
+    }
+
+    /// Prepares a pooled collection for reuse with room for at least `initialCapacity` entries.
+    @inline(__always)
+    func prepareForReuse(initialCapacity: Int = 0) {
+        assert(
+            owner == nil && count == 0 && used == 0 && first == 0 && !holdsObjects && !holdsNonPlain
+                && positions == nil
+        )
+        if initialCapacity > capacity {
+            if let values {
+                let (oldCapacity, oldSizeClass) = (capacity, sizeClass)
+                self.values = nil
+                capacity = 0
+                bucketMask = 0
+                Self.release(values, oldSizeClass, capacity: oldCapacity, isSet: isSet)
+            }
+            allocate(initialCapacity)
+        } else if values == nil, initialCapacity > 0 {
+            allocate(initialCapacity)
+        }
+    }
+
     /// Releases all entries and the storage. The collection is empty before the first one is released.
     private func free() {
         guard let values else { return }
-        let (hashes, used, sizeClass, oldCapacity) = (hashes, used, sizeClass, capacity)
+        let (hashes, used, sizeClass, oldCapacity, hadNonPlain) = (
+            hashes, used, sizeClass, capacity, holdsNonPlain
+        )
         self.values = nil
         self.used = 0
         first = 0
@@ -234,8 +321,10 @@ final class JSCollection {
         bucketMask = 0
         positions?.deallocate()
         positions = nil
-        for slot in 0..<used where hashes[slot] != 0 {
-            (values + slot &* valuesPerEntry).deinitializeRegisters(count: valuesPerEntry)
+        if hadNonPlain {
+            for slot in 0..<used where hashes[slot] != 0 {
+                (values + slot &* valuesPerEntry).deinitializeRegisters(count: valuesPerEntry)
+            }
         }
         Self.release(values, sizeClass, capacity: oldCapacity, isSet: isSet)
     }
@@ -244,7 +333,7 @@ final class JSCollection {
     @inline(never)
     private func makeRoom() {
         let needed = count + count / 4 + 1
-        rebuild(capacity: needed <= used ? needed : (used < 32 ? used * 4 : used * 2))
+        rebuild(capacity: needed <= used ? needed : (used < 128 ? used * 4 : used * 2))
     }
 
     /// Moves the entries together, to storage for at least `capacity`.
@@ -262,15 +351,33 @@ final class JSCollection {
             positions = .allocate(capacity: capacity)
         }
         var slot = 0
-        for old in oldFirst..<used where hashes[old] != 0 {
-            (moved + slot &* valuesPerEntry).moveInitialize(
-                from: values + old &* valuesPerEntry,
-                count: valuesPerEntry
-            )
-            self.hashes[slot] = hashes[old]
-            link(slot, hashes[old])
-            positions?[slot] = oldPositions?[old] ?? firstPosition + old
-            slot += 1
+        if oldPositions == nil, oldFirst == 0, oldCount == used {
+            moved.moveInitialize(from: values, count: oldCount &* valuesPerEntry)
+            let dstHashes = self.hashes
+            dstHashes.initialize(from: hashes, count: oldCount)
+            if bucketMask != 0 {
+                let mask = bucketMask
+                let dstBuckets = buckets
+                let dstLinks = links
+                for index in 0..<oldCount {
+                    let hash = dstHashes[index]
+                    let bucket = dstBuckets + (Int(truncatingIfNeeded: hash) & mask)
+                    dstLinks[index] = bucket.pointee
+                    bucket.pointee = UInt32(truncatingIfNeeded: index &+ 1)
+                }
+            }
+            slot = oldCount
+        } else {
+            for old in oldFirst..<used where hashes[old] != 0 {
+                (moved + slot &* valuesPerEntry).moveInitialize(
+                    from: values + old &* valuesPerEntry,
+                    count: valuesPerEntry
+                )
+                self.hashes[slot] = hashes[old]
+                link(slot, hashes[old])
+                positions?[slot] = oldPositions?[old] ?? firstPosition + old
+                slot += 1
+            }
         }
         self.used = slot
         oldPositions?.deallocate()
@@ -297,6 +404,18 @@ final class JSCollection {
         guard let values else { return -1 }
         if bucketMask == 0 {
             var slot = first
+            if key.isObject {
+                let target = key.words.pointee
+                while slot < used {
+                    if hashes[slot] == hash,
+                        (values + slot &* valuesPerEntry).words.pointee.isSame(as: target)
+                    {
+                        return slot
+                    }
+                    slot &+= 1
+                }
+                return -1
+            }
             while slot < used {
                 if hashes[slot] == hash, JSValueKey.areSame(values + slot &* valuesPerEntry, key) {
                     return slot
@@ -306,6 +425,17 @@ final class JSCollection {
             return -1
         }
         var next = buckets[Int(truncatingIfNeeded: hash) & bucketMask]
+        if key.isObject {
+            let target = key.words.pointee
+            while next != 0 {
+                let slot = Int(next) &- 1
+                if hashes[slot] == hash, (values + slot &* valuesPerEntry).words.pointee.isSame(as: target) {
+                    return slot
+                }
+                next = links[slot]
+            }
+            return -1
+        }
         while next != 0 {
             let slot = Int(next) &- 1
             if hashes[slot] == hash, JSValueKey.areSame(values + slot &* valuesPerEntry, key) { return slot }
@@ -327,7 +457,10 @@ final class JSCollection {
             entry.setNumber(number == 0 ? 0 : number)
         } else {
             entry.initializeCopy(of: key)
-            if key.isObject, !holdsObjects { noteObject() }
+            if !key.isPlain {
+                holdsNonPlain = true
+                if key.isObject, !holdsObjects { noteObject() }
+            }
         }
         hashes[slot] = hash
         link(slot, hash)
@@ -336,6 +469,80 @@ final class JSCollection {
         used = slot &+ 1
         count &+= 1
         return entry
+    }
+
+    /// Bulk-adds elements from a dense array buffer into an empty or small `Set`.
+    @inline(__always)
+    func addSetElements(from elements: UnsafePointer<JSValue>, count elementCount: Int) {
+        assert(isSet)
+        guard elementCount > 0 else { return }
+        if used == 0, elementCount > capacity { allocate(elementCount) }
+        if used == 0, elementCount <= Self.smallSetCapacities.two, bucketMask == 0, positions == nil {
+            let dstValues = values.unsafelyUnwrapped
+            let dstHashes = hashes
+            var written = 0
+            var nonPlain = holdsNonPlain
+            var objects = holdsObjects
+            for index in 0..<elementCount {
+                let item = elements + index
+                let hash = JSValueKey.hash(item)
+                var duplicate = false
+                var slot = 0
+                while slot < written {
+                    if dstHashes[slot] == hash, JSValueKey.areSame(dstValues + slot, item) {
+                        duplicate = true
+                        break
+                    }
+                    slot &+= 1
+                }
+                if duplicate { continue }
+                let entry = dstValues + written
+                if item.isNumber {
+                    let number = item.number
+                    entry.setNumber(number == 0 ? 0 : number)
+                } else {
+                    entry.initializeCopy(of: item)
+                    if !item.isPlain {
+                        nonPlain = true
+                        if item.isObject { objects = true }
+                    }
+                }
+                dstHashes[written] = hash
+                written &+= 1
+            }
+            used = written
+            count = written
+            endPosition = written
+            holdsNonPlain = nonPlain
+            if objects, !holdsObjects { noteObject() }
+            return
+        }
+        reserveCapacity(elementCount)
+        for index in 0..<elementCount { add(elements + index) }
+    }
+
+    /// Single-lookup helper for `Map.groupBy`: appends `value` to the existing bucket array for `key`,
+    /// or calls `makeBucket()` to create and insert a new bucket array.
+    @inline(__always)
+    func appendToGroup(
+        _ key: UnsafePointer<JSValue>,
+        _ value: UnsafePointer<JSValue>,
+        makeBucket: () -> JSObject
+    ) {
+        let hash = JSValueKey.hash(key)
+        let slot = find(key, hash)
+        if slot >= 0 {
+            let existing = values.unsafelyUnwrapped + (slot &* 2 &+ 1)
+            if existing.isObject {
+                existing.knownObject._withUnsafeGuaranteedRef { $0.appendElement(value.pointee) }
+            }
+            return
+        }
+        let bucket = makeBucket()
+        bucket.appendElement(value.pointee)
+        holdsNonPlain = true
+        if !holdsObjects { noteObject() }
+        (append(key, hash) + 1).initialize(to: .object(bucket))
     }
 
     @inline(__always)
@@ -355,11 +562,102 @@ final class JSCollection {
         if find(value, hash) < 0 { _ = append(value, hash) }
     }
 
+    /// The value of an object key, until something changes the collection.
+    @inline(__always)
+    func value(forObject key: UnsafePointer<JSValue>) -> UnsafePointer<JSValue>? {
+        guard let values else { return nil }
+        let bits = UInt64(UInt(bitPattern: key.knownObject.toOpaque()))
+        let rawHash = UInt32(truncatingIfNeeded: ((bits ^ (bits >> 4)) &* 0x9E37_79B9_7F4A_7C15) >> 32)
+        let hash = rawHash == 0 ? 1 : rawHash
+        let target = key.words.pointee
+        let slot: Int
+        if bucketMask == 0 {
+            var index = first
+            var found = -1
+            while index < used {
+                if hashes[index] == hash, (values + index &* 2).words.pointee.isSame(as: target) {
+                    found = index
+                    break
+                }
+                index &+= 1
+            }
+            slot = found
+        } else {
+            var next = buckets[Int(truncatingIfNeeded: hash) & bucketMask]
+            var found = -1
+            while next != 0 {
+                let index = Int(next) &- 1
+                if hashes[index] == hash, (values + index &* 2).words.pointee.isSame(as: target) {
+                    found = index
+                    break
+                }
+                next = links[index]
+            }
+            slot = found
+        }
+        return slot < 0 ? nil : UnsafePointer(values + (slot &* 2 &+ 1))
+    }
+
+    /// Inserts or updates an object key entry without generic key-tag branching.
+    @inline(__always)
+    func setObjectKey(_ key: UnsafePointer<JSValue>, _ value: UnsafePointer<JSValue>) {
+        let bits = UInt64(UInt(bitPattern: key.knownObject.toOpaque()))
+        let rawHash = UInt32(truncatingIfNeeded: ((bits ^ (bits >> 4)) &* 0x9E37_79B9_7F4A_7C15) >> 32)
+        let hash = rawHash == 0 ? 1 : rawHash
+        let target = key.words.pointee
+        var slot = -1
+        if let values {
+            if bucketMask == 0 {
+                var index = first
+                while index < used {
+                    if hashes[index] == hash, (values + index &* 2).words.pointee.isSame(as: target) {
+                        slot = index
+                        break
+                    }
+                    index &+= 1
+                }
+            } else {
+                var next = buckets[Int(truncatingIfNeeded: hash) & bucketMask]
+                while next != 0 {
+                    let index = Int(next) &- 1
+                    if hashes[index] == hash, (values + index &* 2).words.pointee.isSame(as: target) {
+                        slot = index
+                        break
+                    }
+                    next = links[index]
+                }
+            }
+        }
+        if !value.isPlain { holdsNonPlain = true }
+        if slot >= 0 {
+            if value.isObject, !holdsObjects { noteObject() }
+            (values.unsafelyUnwrapped + (slot &* 2 &+ 1)).store(value.pointee)
+            return
+        }
+        if used == capacity { makeRoom() }
+        let newSlot = used
+        let entry = values.unsafelyUnwrapped + newSlot &* 2
+        _ = key.knownObject.retain()
+        entry.words.pointee = target
+        holdsNonPlain = true
+        if !holdsObjects { noteObject() }
+        hashes[newSlot] = hash
+        link(newSlot, hash)
+        positions?[newSlot] = endPosition
+        endPosition &+= 1
+        used = newSlot &+ 1
+        count &+= 1
+        (entry + 1).initializeCopy(of: value)
+    }
+
     @inline(__always)
     func set(_ key: UnsafePointer<JSValue>, _ value: UnsafePointer<JSValue>) {
         let hash = JSValueKey.hash(key)
         let slot = find(key, hash)
-        if value.isObject, !holdsObjects { noteObject() }
+        if !value.isPlain {
+            holdsNonPlain = true
+            if value.isObject, !holdsObjects { noteObject() }
+        }
         if slot >= 0 {
             (values.unsafelyUnwrapped + (slot &* 2 &+ 1)).store(value.pointee)
         } else {
@@ -416,6 +714,7 @@ final class JSCollection {
         guard count > 0, let values else { return copy }
         copy.allocate(count)
         copy.holdsObjects = holdsObjects
+        copy.holdsNonPlain = holdsNonPlain
         for slot in first..<used where hashes[slot] != 0 {
             let entry = values + slot &* valuesPerEntry
             let copied = copy.append(entry, hashes[slot])
@@ -436,10 +735,63 @@ final class JSCollection {
     }
 
     /// The entries of two sets, with those of this one first.
-    func union(_ other: JSCollection) -> JSCollection {
-        let result = JSCollection(isSet: true)
+    func union(_ other: JSCollection, into target: JSCollection? = nil) -> JSCollection {
         let combined = count &+ other.count
-        result.reserveCapacity(combined <= Self.smallSetCapacities.two ? combined : max(count, other.count))
+        if bucketMask == 0, other.bucketMask == 0, positions == nil, other.positions == nil,
+            first == 0, other.first == 0, count == used, other.count == other.used,
+            combined <= Self.smallSetCapacities.two
+        {
+            let result = target ?? JSCollection(isSet: true, initialCapacity: combined)
+            if target != nil { result.prepareForReuse(initialCapacity: combined) }
+            guard combined > 0 else { return result }
+            let dstValues = result.values.unsafelyUnwrapped
+            let dstHashes = result.hashes
+            var written = count
+            if let srcValues = values, written > 0 {
+                if !holdsNonPlain {
+                    dstValues.initialize(from: srcValues, count: written)
+                } else {
+                    for slot in 0..<written { (dstValues + slot).initializeCopy(of: srcValues + slot) }
+                }
+                dstHashes.initialize(from: hashes, count: written)
+            }
+            let baseCount = written
+            var nonPlain = holdsNonPlain
+            var objects = holdsObjects
+            if let otherValues = other.values, other.used > 0 {
+                let otherHashes = other.hashes
+                for otherSlot in 0..<other.used {
+                    let hash = otherHashes[otherSlot]
+                    let key = otherValues + otherSlot
+                    var found = false
+                    var index = 0
+                    while index < baseCount {
+                        if dstHashes[index] == hash, JSValueKey.areSame(dstValues + index, key) {
+                            found = true
+                            break
+                        }
+                        index &+= 1
+                    }
+                    if found { continue }
+                    (dstValues + written).initializeCopy(of: key)
+                    dstHashes[written] = hash
+                    if other.holdsNonPlain, !key.isPlain {
+                        nonPlain = true
+                        if key.isObject { objects = true }
+                    }
+                    written &+= 1
+                }
+            }
+            result.used = written
+            result.count = written
+            result.endPosition = written
+            result.holdsNonPlain = nonPlain
+            if objects { result.holdsObjects = true }
+            return result
+        }
+        let needed = combined <= Self.smallSetCapacities.two ? combined : max(count, other.count)
+        let result = target ?? JSCollection(isSet: true, initialCapacity: needed)
+        if target != nil { result.prepareForReuse(initialCapacity: needed) }
         forEach { key, hash in
             _ = result.append(key, hash)
             return true
@@ -452,12 +804,53 @@ final class JSCollection {
     }
 
     /// The entries that both sets have, in the order of the smaller one.
-    func intersection(_ other: JSCollection) -> JSCollection {
+    func intersection(_ other: JSCollection, into target: JSCollection? = nil) -> JSCollection {
         let (smaller, larger) = count <= other.count ? (self, other) : (other, self)
-        let result = JSCollection(isSet: true)
-        if smaller.count <= Self.smallSetCapacities.two, smaller.count > 0 {
-            result.reserveCapacity(smaller.count)
+        if smaller.count == 0 { return target ?? JSCollection(isSet: true) }
+        if smaller.bucketMask == 0, larger.bucketMask == 0, smaller.positions == nil,
+            larger.positions == nil, smaller.first == 0, larger.first == 0,
+            smaller.count == smaller.used, larger.count == larger.used,
+            smaller.count <= Self.smallSetCapacities.two,
+            let smallValues = smaller.values, let largeValues = larger.values
+        {
+            let result = target ?? JSCollection(isSet: true, initialCapacity: smaller.count)
+            if target != nil { result.prepareForReuse(initialCapacity: smaller.count) }
+            let dstValues = result.values.unsafelyUnwrapped
+            let dstHashes = result.hashes
+            let smallHashes = smaller.hashes
+            let largeHashes = larger.hashes
+            let largeCount = larger.used
+            var written = 0
+            var nonPlain = false
+            var objects = false
+            for smallSlot in 0..<smaller.used {
+                let hash = smallHashes[smallSlot]
+                let key = smallValues + smallSlot
+                var largeSlot = 0
+                while largeSlot < largeCount {
+                    if largeHashes[largeSlot] == hash, JSValueKey.areSame(largeValues + largeSlot, key) {
+                        (dstValues + written).initializeCopy(of: key)
+                        dstHashes[written] = hash
+                        if smaller.holdsNonPlain, !key.isPlain {
+                            nonPlain = true
+                            if key.isObject { objects = true }
+                        }
+                        written &+= 1
+                        break
+                    }
+                    largeSlot &+= 1
+                }
+            }
+            result.used = written
+            result.count = written
+            result.endPosition = written
+            result.holdsNonPlain = nonPlain
+            if objects { result.holdsObjects = true }
+            return result
         }
+        let needed = smaller.count <= Self.smallSetCapacities.two ? smaller.count : 0
+        let result = target ?? JSCollection(isSet: true, initialCapacity: needed)
+        if target != nil { result.prepareForReuse(initialCapacity: needed) }
         smaller.forEach { key, hash in
             if larger.find(key, hash) >= 0 { _ = result.append(key, hash) }
             return true
@@ -466,9 +859,57 @@ final class JSCollection {
     }
 
     /// The entries of this set that the other one lacks.
-    func difference(_ other: JSCollection) -> JSCollection {
-        let result = JSCollection(isSet: true)
-        if count <= Self.smallSetCapacities.two, count > 0 { result.reserveCapacity(count) }
+    func difference(_ other: JSCollection, into target: JSCollection? = nil) -> JSCollection {
+        if count == 0 { return target ?? JSCollection(isSet: true) }
+        if bucketMask == 0, other.bucketMask == 0, positions == nil, other.positions == nil,
+            first == 0, other.first == 0, count == used, other.count == other.used,
+            count <= Self.smallSetCapacities.two, let srcValues = values
+        {
+            let result = target ?? JSCollection(isSet: true, initialCapacity: count)
+            if target != nil { result.prepareForReuse(initialCapacity: count) }
+            let dstValues = result.values.unsafelyUnwrapped
+            let dstHashes = result.hashes
+            let srcHashes = hashes
+            let otherValues = other.values
+            let otherHashes = other.hashes
+            let otherCount = other.used
+            var written = 0
+            var nonPlain = false
+            var objects = false
+            for srcSlot in 0..<used {
+                let hash = srcHashes[srcSlot]
+                let key = srcValues + srcSlot
+                var found = false
+                if let otherValues {
+                    var otherSlot = 0
+                    while otherSlot < otherCount {
+                        if otherHashes[otherSlot] == hash, JSValueKey.areSame(otherValues + otherSlot, key) {
+                            found = true
+                            break
+                        }
+                        otherSlot &+= 1
+                    }
+                }
+                if !found {
+                    (dstValues + written).initializeCopy(of: key)
+                    dstHashes[written] = hash
+                    if holdsNonPlain, !key.isPlain {
+                        nonPlain = true
+                        if key.isObject { objects = true }
+                    }
+                    written &+= 1
+                }
+            }
+            result.used = written
+            result.count = written
+            result.endPosition = written
+            result.holdsNonPlain = nonPlain
+            if objects { result.holdsObjects = true }
+            return result
+        }
+        let needed = count <= Self.smallSetCapacities.two ? count : 0
+        let result = target ?? JSCollection(isSet: true, initialCapacity: needed)
+        if target != nil { result.prepareForReuse(initialCapacity: needed) }
         forEach { key, hash in
             if other.find(key, hash) < 0 { _ = result.append(key, hash) }
             return true

@@ -892,9 +892,13 @@ func callGetterDirectly(
         if target.isPlain {
             return direct(arguments, 0, target, interpreter)
         }
-        var value = JSValue.undefined
-        guard direct(arguments, 0, &value, interpreter) else { return false }
-        target.store(value)
+        var value = JSValueWords(payload: 0, upper: 0, high: 0, tag: JSValueWords.undefinedTag)
+        let ok = withUnsafeMutablePointer(to: &value) { pointer in
+            direct(arguments, 0, pointer, interpreter)
+        }
+        guard ok else { return false }
+        target.end()
+        target.words.pointee = value
         return true
     }
     guard isDone else { return false }

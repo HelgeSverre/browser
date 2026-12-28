@@ -283,4 +283,52 @@ describe("keyed collections", () => {
             .toThrow(RangeError);
         expect(weak.has(failKey)).toBe(false);
     });
+
+    test("pooled collections preserve live iterators and batch-freed weak keys preserve live aliases", () => {
+        function makeIter() {
+            const set = new Set([10, 20, 30]);
+            return set.values();
+        }
+        const liveIter = makeIter();
+        expect(liveIter.next().value).toBe(10);
+        // Allocate and discard many small Sets to trigger collection and wrapper pooling.
+        let sum = 0;
+        for (let i = 0; i < 64; i++) {
+            const a = new Set([1, 2, 3, i]);
+            const b = new Set([2, 3, 4]);
+            sum += a.union(b).size + a.intersection(b).size + a.difference(b).size;
+        }
+        expect(sum).toBe(569);
+        expect(liveIter.next().value).toBe(20);
+        expect(liveIter.next().value).toBe(30);
+        expect(liveIter.next().done).toBe(true);
+
+        const weak = new WeakMap();
+        const marks = new WeakSet();
+        const map = new Map();
+        const survivor = { id: -1 };
+        weak.set(survivor, 99);
+        marks.add(survivor);
+        map.set(survivor, 198);
+        for (let round = 0; round < 12; round++) {
+            const keys = [];
+            for (let i = 0; i < 128; i++) {
+                const k = { id: i };
+                keys.push(k);
+                weak.set(k, i);
+                map.set(k, i * 2);
+                if (i & 1) marks.add(k);
+            }
+            // Keep survivor in one batch alongside dying keys to test partial compaction.
+            keys.push(survivor);
+            let total = 0;
+            for (const k of keys) total += weak.get(k) + map.get(k) + (marks.has(k) ? 1 : 0);
+            expect(total).toBe(24746);
+            map.clear();
+            map.set(survivor, 198);
+        }
+        expect(weak.get(survivor)).toBe(99);
+        expect(marks.has(survivor)).toBe(true);
+        expect(map.get(survivor)).toBe(198);
+    });
 });
