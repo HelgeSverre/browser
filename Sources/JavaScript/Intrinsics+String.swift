@@ -92,7 +92,7 @@ extension JSDirect {
         // A longer result can be too long, which is an error.
         guard let text = receiver(arguments), let target = number(arguments, 0, of: count),
             target < 0x10_0000,
-            let filler = count < 2 ? " " : string(arguments, 1, of: count)
+            let filler = count < 2 ? JSString.space : string(arguments, 1, of: count)
         else { return false }
         let length = target > 0 ? Int(target) : 0
         guard length > text.length, !filler.isEmpty else { return store(.string(text), in: result) }
@@ -225,7 +225,7 @@ extension JSInterpreter {
             guard let text = JSDirect.receiver(arguments),
                 let index = JSDirect.integer(arguments, 0, of: count, -1, text.length, fallback: 0)
             else { return false }
-            return JSDirect.store(.string(text.character(at: index) ?? ""), in: result)
+            return JSDirect.store(.string(text.character(at: index) ?? .empty), in: result)
         }
         method(stringPrototype, "charAt", 1, direct: character) { interpreter, this, arguments, _ in
             let text = try interpreter.thisString(this, "charAt")
@@ -280,7 +280,7 @@ extension JSInterpreter {
             let relative = try interpreter.toIntegerOrInfinity(arguments.at(0))
             let position = relative >= 0 ? relative : count + relative
             guard position >= 0, position < count else { return .undefined }
-            return .string(text.character(at: Int(position)) ?? "")
+            return .string(text.character(at: Int(position)) ?? .empty)
         }
         method(stringPrototype, "isWellFormed", 0) { interpreter, this, _, _ in
             .boolean(try interpreter.thisString(this, "isWellFormed").isWellFormed)
@@ -530,6 +530,66 @@ extension JSInterpreter {
         return text.withViews(separator) { view, separator in
             if separator.count == 0 {
                 return makeArray(count: min(limit, view.count)) { .string(JSString(unit: UInt16(view[$0]))) }
+            }
+            if separator.count == 1, let bytes = view.narrow, let sepBytes = separator.narrow {
+                let target = sepBytes[0]
+                return withUnsafeTemporaryAllocation(of: Int.self, capacity: 64) { places in
+                    func part(_ index: Int, of count: Int) -> JSValue {
+                        let start = index == 0 ? 0 : places[index - 1] + 1
+                        let end = index < count ? places[index] : view.count
+                        return .string(
+                            JSString(ascii: UnsafeBufferPointer(start: bytes + start, count: end - start))
+                        )
+                    }
+                    let room = min(limit, places.count)
+                    var count = 0
+                    var end = 0
+                    while count < room, end < view.count {
+                        if bytes[end] == target {
+                            places[count] = end
+                            count += 1
+                        }
+                        end += 1
+                    }
+                    if count < room {
+                        return makeArray(count: count + 1) { part($0, of: count) }
+                    }
+                    var parts = (0..<count).map { part($0, of: count) }
+                    var start = end
+                    while parts.count < limit {
+                        var found = -1
+                        var cursor = start
+                        while cursor < view.count {
+                            if bytes[cursor] == target {
+                                found = cursor
+                                break
+                            }
+                            cursor += 1
+                        }
+                        if found < 0 {
+                            parts.append(
+                                .string(
+                                    JSString(
+                                        ascii: UnsafeBufferPointer(
+                                            start: bytes + start,
+                                            count: view.count - start
+                                        )
+                                    )
+                                )
+                            )
+                            break
+                        }
+                        parts.append(
+                            .string(
+                                JSString(
+                                    ascii: UnsafeBufferPointer(start: bytes + start, count: found - start)
+                                )
+                            )
+                        )
+                        start = found + 1
+                    }
+                    return makeArray(parts)
+                }
             }
             return withUnsafeTemporaryAllocation(of: Int.self, capacity: 64) { places in
                 func part(_ index: Int, of count: Int) -> JSValue {

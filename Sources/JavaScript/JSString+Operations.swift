@@ -4,11 +4,49 @@ import Foundation
 extension JSString {
     /// The first index at `start` or later where `other` stands.
     func firstIndex(of other: JSString, from start: Int = 0) -> Int? {
-        withViews(other) { $0.firstIndex(of: $1, from: start) }
+        if let hp = packedWords, let np = other.packedWords {
+            let hLen = Int(hp.length)
+            let nLen = Int(np.length)
+            guard start <= hLen - nLen else { return nil }
+            guard nLen > 0 else { return start }
+            let end = hLen - nLen
+            let bytes = (UInt128(hp.word1) << 64) | UInt128(hp.word0)
+            if nLen == 1 {
+                let target = UInt8(truncatingIfNeeded: np.word0)
+                var index = start
+                while index <= end {
+                    if UInt8(truncatingIfNeeded: bytes &>> UInt128(truncatingIfNeeded: index * 8)) == target {
+                        return index
+                    }
+                    index += 1
+                }
+                return nil
+            }
+            let needle = (UInt128(np.word1) << 64) | UInt128(np.word0)
+            let mask = UInt128.max &>> UInt128(truncatingIfNeeded: (16 - nLen) * 8)
+            var index = start
+            while index <= end {
+                if ((bytes &>> UInt128(truncatingIfNeeded: index * 8)) & mask) == needle { return index }
+                index += 1
+            }
+            return nil
+        }
+        return withViews(other) { $0.firstIndex(of: $1, from: start) }
     }
 
     func lastIndex(of other: JSString, from start: Int) -> Int? {
-        withViews(other) { $0.lastIndex(of: $1, from: start) }
+        withViews(other) { view, needle in
+            if needle.count == 1, let narrow = view.narrow, let nBytes = needle.narrow {
+                var index = min(start, view.count - 1)
+                let target = nBytes[0]
+                while index >= 0 {
+                    if narrow[index] == target { return index }
+                    index -= 1
+                }
+                return nil
+            }
+            return view.lastIndex(of: needle, from: start)
+        }
     }
 
     /// Whether `other` stands at an index.
@@ -47,6 +85,38 @@ extension JSString {
     /// characters, which are more than it has.
     func padded(to length: Int, with filler: JSString, atStart: Bool) -> JSString {
         let missing = length - self.length
+        if length <= JSString.maxInlineASCII, isASCII, let fp = filler.packedWords {
+            let fLen = Int(fp.length)
+            let selfLen = self.length
+            let sBits: UInt128 =
+                packedWords.map { (UInt128($0.word1) << 64) | UInt128($0.word0) } ?? 0
+            let padBits: UInt128
+            if fLen == 1 {
+                let repeatByte = (fp.word0 & 0xFF) &* 0x0101_0101_0101_0101
+                let mask = UInt128.max &>> UInt128(truncatingIfNeeded: (16 - missing) * 8)
+                padBits = ((UInt128(repeatByte) << 64) | UInt128(repeatByte)) & mask
+            } else {
+                let fBits = (UInt128(fp.word1) << 64) | UInt128(fp.word0)
+                var built: UInt128 = 0
+                var written = 0
+                while written < missing {
+                    let chunk = min(fLen, missing - written)
+                    let mask = UInt128.max &>> UInt128(truncatingIfNeeded: (16 - chunk) * 8)
+                    built |= (fBits & mask) &<< UInt128(truncatingIfNeeded: written * 8)
+                    written += chunk
+                }
+                padBits = built
+            }
+            let out: UInt128 =
+                atStart
+                ? padBits | (sBits &<< UInt128(truncatingIfNeeded: missing * 8))
+                : sBits | (padBits &<< UInt128(truncatingIfNeeded: selfLen * 8))
+            return .packed(
+                word0: UInt64(truncatingIfNeeded: out),
+                word1: UInt64(truncatingIfNeeded: out &>> 64),
+                length: length
+            )
+        }
         if filler.length >= missing {
             let padding = filler.length == missing ? filler : filler.substring(0, missing)
             return atStart ? padding + self : self + padding
@@ -77,19 +147,72 @@ extension JSString {
         }
     }
 
+    @inline(__always)
+    private static func containsDollar(_ word: UInt64) -> Bool {
+        let x = word ^ 0x2424_2424_2424_2424
+        return ((x &- 0x0101_0101_0101_0101) & ~x & 0x8080_8080_8080_8080) != 0
+    }
+
+    @inline(__always)
+    private var hasDollar: Bool {
+        if isEmpty { return false }
+        if let packed = packedWords {
+            return Self.containsDollar(packed.word0)
+                || (packed.length > 8 && Self.containsDollar(packed.word1))
+        }
+        return withView { view in
+            if let narrow = view.narrow, view.count <= 64 {
+                for index in 0..<view.count where narrow[index] == 0x24 { return true }
+                return false
+            }
+            return view.firstIndex(of: 0x24, from: 0) != view.count
+        }
+    }
+
     /// The text with a replacement in the first place where `search` stands, or in all of them. Nil if it
     /// gets too long. `$` patterns in the template stand for parts of the text.
     func replacing(_ search: JSString, all: Bool, with template: JSString) -> JSString? {
-        withViews(search) { view, search in
+        // Fast path for packed ASCII `replaceAll` without `$` where result fits inline.
+        if all, !search.isEmpty, template.length <= search.length, !template.hasDollar,
+            let hp = packedWords, let np = search.packedWords, template.isASCII
+        {
+            return replacingPackedLiteral(hp, np, with: template)
+        }
+        return withViews(search) { view, search -> JSString? in
             guard var position = view.firstIndex(of: search, from: 0) else { return self }
-            if !all, template.withView({ $0.firstIndex(of: 0x24, from: 0) == $0.count }) {
-                let count = view.count - search.count + template.length
-                guard count * 2 <= JSInterpreter.maximumMaterializedBytes else { return nil }
-                return template.withView { inserted in
-                    JSString.make(count, isWide: view.wide != nil || inserted.wide != nil) { target in
-                        target.append(view, from: 0, to: position)
-                        target.append(inserted)
-                        target.append(view, from: position + search.count, to: view.count)
+            if !template.hasDollar {
+                if !all {
+                    let count = view.count - search.count + template.length
+                    guard count * 2 <= JSInterpreter.maximumMaterializedBytes else { return nil }
+                    return template.withView { inserted in
+                        JSString.make(count, isWide: view.wide != nil || inserted.wide != nil) { target in
+                            target.append(view, from: 0, to: position)
+                            target.append(inserted)
+                            target.append(view, from: position + search.count, to: view.count)
+                        }
+                    }
+                }
+                if search.count > 0 {
+                    return template.withView { inserted -> JSString? in
+                        JSTextBuffer.build { result -> JSString? in
+                            result.reserve(view.count)
+                            var end = 0
+                            while true {
+                                result.append(view, from: end, to: position)
+                                result.append(inserted, from: 0, to: inserted.count)
+                                guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
+                                    return nil
+                                }
+                                end = position + search.count
+                                guard let next = view.firstIndex(of: search, from: end) else { break }
+                                position = next
+                            }
+                            result.append(view, from: end, to: view.count)
+                            guard result.byteCount <= JSInterpreter.maximumMaterializedBytes else {
+                                return nil
+                            }
+                            return result.string
+                        }
                     }
                 }
             }
@@ -120,6 +243,53 @@ extension JSString {
                 return result.string
             }
         }
+    }
+
+    private func replacingPackedLiteral(
+        _ hp: (word0: UInt64, word1: UInt64, length: UInt8),
+        _ np: (word0: UInt64, word1: UInt64, length: UInt8),
+        with template: JSString
+    ) -> JSString {
+        let hLen = Int(hp.length)
+        let nLen = Int(np.length)
+        let tLen = template.length
+        guard nLen <= hLen else { return self }
+        let hBits = (UInt128(hp.word1) << 64) | UInt128(hp.word0)
+        let nBits = (UInt128(np.word1) << 64) | UInt128(np.word0)
+        let nMask = UInt128.max &>> UInt128(truncatingIfNeeded: (16 - nLen) * 8)
+        let tBits: UInt128
+        if let tp = template.packedWords {
+            tBits = (UInt128(tp.word1) << 64) | UInt128(tp.word0)
+        } else {
+            tBits = 0
+        }
+        var out: UInt128 = 0
+        var outLen = 0
+        var index = 0
+        var changed = false
+        while index < hLen {
+            if index <= hLen - nLen, ((hBits &>> UInt128(truncatingIfNeeded: index * 8)) & nMask) == nBits {
+                if tLen > 0 {
+                    let tMask = UInt128.max &>> UInt128(truncatingIfNeeded: (16 - tLen) * 8)
+                    out |= (tBits & tMask) &<< UInt128(truncatingIfNeeded: outLen * 8)
+                    outLen += tLen
+                }
+                index += nLen
+                changed = true
+            } else {
+                let byte = (hBits &>> UInt128(truncatingIfNeeded: index * 8)) & 0xFF
+                out |= byte &<< UInt128(truncatingIfNeeded: outLen * 8)
+                outLen += 1
+                index += 1
+            }
+        }
+        guard changed else { return self }
+        if outLen == 0 { return .empty }
+        return .packed(
+            word0: UInt64(truncatingIfNeeded: out),
+            word1: UInt64(truncatingIfNeeded: out &>> 64),
+            length: outLen
+        )
     }
 
     /// The memory of a string that is written once.
@@ -190,10 +360,11 @@ extension JSString {
     /// that ends a word becomes `ς`.
     func converted(toLower: Bool) -> JSString {
         if let words = packedWords {
-            var packed = PackedASCII(word0: 0, word1: 0, length: words.length, state: 1)
-            packed.word0 = Self.changeCase(words.word0, toLower: toLower)
-            packed.word1 = Self.changeCase(words.word1, toLower: toLower)
-            return .unpackPackedASCII(packed)
+            return .packed(
+                word0: Self.changeCase(words.word0, toLower: toLower),
+                word1: Self.changeCase(words.word1, toLower: toLower),
+                length: Int(words.length)
+            )
         }
         return withView { view in
             guard view.count > 0 else { return self }
