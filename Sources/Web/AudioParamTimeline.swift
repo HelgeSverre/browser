@@ -237,6 +237,17 @@ struct AudioParamTimeline: Sendable {
 
     /// Fill one render quantum, preserving an unchanging value inline.
     mutating func render(from frame: Int, count: Int, sampleRate: Double) -> AudioGraph.Signal {
+        // No event can become due when there is no pending work. A completed
+        // ramp remains at its endpoint, just like a set value, so avoid
+        // re-evaluating this common steady state for every render quantum.
+        if head == pending.count {
+            switch active.automation {
+            case .set(let value), .linearRamp(let value), .exponentialRamp(let value):
+                return AudioGraph.Signal(Float(value))
+            case .target, .curve:
+                break
+            }
+        }
         let start = Double(frame) / sampleRate
         advance(to: start)
         let first = Float(value(at: start))

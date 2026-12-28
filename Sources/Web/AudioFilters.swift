@@ -160,6 +160,30 @@ private struct AudioBiquadFilterBank: Sendable {
     private var channels: [AudioBiquadHistory] = []
     private(set) var isRinging = false
 
+    /// The usual BiquadFilterNode block has unchanged parameters. Keep that
+    /// path free of a per-frame closure call.
+    mutating func process(_ input: AudioBus, constant transfer: AudioBiquadTransfer) -> AudioBus {
+        guard input.isActive || isRinging else { return .silence }
+        if input.isActive, channels.count != input.channelCount {
+            channels = (0..<input.channelCount).map {
+                channels.indices.contains($0) ? channels[$0] : AudioBiquadHistory()
+            }
+        }
+        if channels.count == 1 {
+            return processMono(input, constant: transfer)
+        }
+        var output = AudioBus(channelCount: channels.count)
+        for frame in 0..<AudioGraph.quantum {
+            for channel in channels.indices {
+                let sample = input.isActive ? Double(input[channel, frame]) : 0
+                output[channel, frame] = Float(channels[channel].filter(sample, transfer))
+            }
+        }
+        isRinging = channels.contains { !$0.isAtRest }
+        if !isRinging { channels = channels.map { _ in AudioBiquadHistory() } }
+        return output
+    }
+
     mutating func process(_ input: AudioBus, transfer: (Int) -> AudioBiquadTransfer) -> AudioBus {
         guard input.isActive || isRinging else { return .silence }
         if input.isActive, channels.count != input.channelCount {
@@ -194,6 +218,18 @@ private struct AudioBiquadFilterBank: Sendable {
         for frame in 0..<AudioGraph.quantum {
             let sample = input.isActive ? Double(input.samples[frame]) : 0
             output.samples[frame] = Float(history.filter(sample, transfer(frame)))
+        }
+        isRinging = !history.isAtRest
+        channels[0] = isRinging ? history : AudioBiquadHistory()
+        return output
+    }
+
+    private mutating func processMono(_ input: AudioBus, constant transfer: AudioBiquadTransfer) -> AudioBus {
+        var history = channels[0]
+        var output = AudioBus(channelCount: 1)
+        for frame in 0..<AudioGraph.quantum {
+            let sample = input.isActive ? Double(input.samples[frame]) : 0
+            output.samples[frame] = Float(history.filter(sample, transfer))
         }
         isRinging = !history.isAtRest
         channels[0] = isRinging ? history : AudioBiquadHistory()
@@ -255,7 +291,7 @@ struct AudioBiquad: AudioEffect {
         }
         let first = transfer(0)
         guard !frequency.isConstant || !detune.isConstant || !quality.isConstant || !gain.isConstant else {
-            return filters.process(input) { _ in first }
+            return filters.process(input, constant: first)
         }
         var previous = (
             frequency: frequency[0], detune: detune[0], quality: quality[0], gain: gain[0], transfer: first
