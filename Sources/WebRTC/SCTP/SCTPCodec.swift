@@ -12,9 +12,7 @@ public enum SCTPCodec {
         else {
             throw SCTPFailure.malformedPacket
         }
-        var checksummed = datagram
-        checksummed.replaceSubrange(8..<12, with: [0, 0, 0, 0])
-        guard checksum == crc32c(checksummed) else { throw SCTPFailure.malformedPacket }
+        guard checksum == crc32c(datagram, zeroingRange: 8..<12) else { throw SCTPFailure.malformedPacket }
 
         var offset = 12
         var chunks: [SCTPChunk] = []
@@ -47,16 +45,49 @@ public enum SCTPCodec {
 
     public static func encode(_ packet: SCTPPacket) throws -> Data {
         var data = Data()
+        var estimatedBytes = 12
+        for chunk in packet.chunks {
+            if case .data(let payload) = chunk {
+                estimatedBytes += 16 + payload.payload.count + 3
+            } else {
+                estimatedBytes += 32
+            }
+        }
+        data.reserveCapacity(estimatedBytes)
         append(packet.sourcePort, to: &data)
         append(packet.destinationPort, to: &data)
         append(packet.verificationTag, to: &data)
         append(UInt32.zero, to: &data)
         for chunk in packet.chunks { try encode(chunk, to: &data) }
-        data.replaceSubrange(8..<12, with: encodedSCTPChecksum(crc32c(data)))
+        let checksum = crc32c(data, zeroingRange: 8..<12)
+        data[8] = UInt8(truncatingIfNeeded: checksum)
+        data[9] = UInt8(truncatingIfNeeded: checksum >> 8)
+        data[10] = UInt8(truncatingIfNeeded: checksum >> 16)
+        data[11] = UInt8(truncatingIfNeeded: checksum >> 24)
         return data
     }
 
     private static func encode(_ chunk: SCTPChunk, to data: inout Data) throws {
+        if case .data(let payload) = chunk {
+            let unpaddedLength = 16 + payload.payload.count
+            guard unpaddedLength <= Int(UInt16.max) else {
+                throw SCTPFailure.protocolViolation("SCTP chunk exceeds its 16-bit length field")
+            }
+            var flags: UInt8 = payload.ending ? 0x01 : 0
+            if payload.beginning { flags |= 0x02 }
+            if payload.unordered { flags |= 0x04 }
+            data.append(0)
+            data.append(flags)
+            append(UInt16(unpaddedLength), to: &data)
+            append(payload.tsn, to: &data)
+            append(payload.streamID, to: &data)
+            append(payload.sequenceNumber, to: &data)
+            append(payload.ppid, to: &data)
+            data.append(payload.payload)
+            let padding = (4 - (unpaddedLength & 3)) & 3
+            for _ in 0..<padding { data.append(0) }
+            return
+        }
         let encodedChunk = try encodeChunk(chunk)
         guard encodedChunk.value.count <= Int(UInt16.max) - 4 else {
             throw SCTPFailure.protocolViolation("SCTP chunk exceeds its 16-bit length field")
@@ -65,8 +96,8 @@ public enum SCTPCodec {
         data.append(encodedChunk.flags)
         append(UInt16(encodedChunk.value.count + 4), to: &data)
         data.append(encodedChunk.value)
-        let padding = (4 - (encodedChunk.value.count + 4) % 4) % 4
-        if padding > 0 { data.append(Data(repeating: 0, count: padding)) }
+        let padding = (4 - ((encodedChunk.value.count + 4) & 3)) & 3
+        for _ in 0..<padding { data.append(0) }
     }
 
     private static func decodeChunk(type: UInt8, flags: UInt8, value: Data) throws -> SCTPChunk {
@@ -381,25 +412,35 @@ public enum SCTPCodec {
         return result
     }
 
-    private static func encodedSCTPChecksum(_ checksum: UInt32) -> Data {
-        Data([
-            UInt8(truncatingIfNeeded: checksum),
-            UInt8(truncatingIfNeeded: checksum >> 8),
-            UInt8(truncatingIfNeeded: checksum >> 16),
-            UInt8(truncatingIfNeeded: checksum >> 24),
-        ])
+    private static let crc32cTable: [UInt32] = (0..<256).map { index in
+        var crc = UInt32(index)
+        for _ in 0..<8 {
+            crc = crc & 1 == 1 ? (crc >> 1) ^ 0x82F6_3B78 : crc >> 1
+        }
+        return crc
     }
 
     /// RFC 9260 CRC-32C uses a reflected polynomial. The raw remainder is
-    /// serialized by `encodedSCTPChecksum`, using SCTP's checksum byte order.
-    private static func crc32c(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
-        for byte in data {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 {
-                crc = crc & 1 == 1 ? (crc >> 1) ^ 0x82F6_3B78 : crc >> 1
+    /// serialized least-significant byte first in the common header.
+    private static func crc32c(_ data: Data, zeroingRange: Range<Int>) -> UInt32 {
+        data.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            var crc: UInt32 = 0xFFFF_FFFF
+            let count = bytes.count
+            let zeroStart = min(zeroingRange.lowerBound, count)
+            let zeroEnd = min(zeroingRange.upperBound, count)
+            crc32cTable.withUnsafeBufferPointer { table in
+                for index in 0..<zeroStart {
+                    crc = table[Int(UInt8(truncatingIfNeeded: crc) ^ bytes[index])] ^ (crc >> 8)
+                }
+                for _ in zeroStart..<zeroEnd {
+                    crc = table[Int(UInt8(truncatingIfNeeded: crc))] ^ (crc >> 8)
+                }
+                for index in zeroEnd..<count {
+                    crc = table[Int(UInt8(truncatingIfNeeded: crc) ^ bytes[index])] ^ (crc >> 8)
+                }
             }
+            return ~crc
         }
-        return ~crc
     }
 }

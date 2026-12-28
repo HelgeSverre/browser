@@ -76,7 +76,7 @@ public actor OpenSSLDTLSAssociation {
 
     private let continuation: AsyncStream<RTCDTLSEvent>.Continuation
     private let sendDatagram: @Sendable (Data) async throws -> Void
-    private let maximumDatagramSize: Int
+    nonisolated let maximumDatagramSize: Int
     private var native: NativeSession?
     private var retransmissionTask: Task<Void, Never>?
     public private(set) var state: RTCDTLSState = .new

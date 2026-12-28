@@ -203,6 +203,74 @@ struct SCTPAssociationTests {
         #expect(events == [.message(streamID: 2, ppid: 53, payload: payload, unordered: true)])
     }
 
+    @Test("reports released payload bytes on SACK acknowledgement and partial-reliability abandonment")
+    func payloadReleasedMatchesSentBytes() async throws {
+        let first = SCTPAssociation(
+            configuration: SCTPConfiguration(
+                sourcePort: 5_040,
+                destinationPort: 5_041,
+                initiateTag: 401,
+                initialTSN: 100,
+                maximumDatagramPayload: 1_136
+            )
+        )
+        let second = SCTPAssociation(
+            configuration: SCTPConfiguration(
+                sourcePort: 5_041,
+                destinationPort: 5_040,
+                initiateTag: 402,
+                initialTSN: 200,
+                maximumDatagramPayload: 1_136
+            )
+        )
+        try await establish(first, second)
+
+        let payload = Data((0..<16_384).map { UInt8($0 & 0xFF) })
+        var pending = try await first.send(streamID: 0, ppid: 53, payload: payload, at: 0)
+        var delivered: [SCTPEvent] = []
+        var releasedBytes = 0
+        var time: SCTPInstant = 1
+        while !pending.isEmpty {
+            let datagrams = pending.compactMap { output -> Data? in
+                if case .datagram(let data) = output { return data }
+                return nil
+            }
+            for output in pending {
+                if case .event(.payloadReleased(streamID: 0, ppid: 53, let bytes)) = output {
+                    releasedBytes += bytes
+                }
+            }
+            pending = []
+            for packet in datagrams {
+                #expect(packet.count <= 1_136)
+                let received = await second.receive(packet, at: time)
+                time += 1
+                for output in received {
+                    switch output {
+                    case .event(let event):
+                        delivered.append(event)
+                    case .datagram(let reply):
+                        pending += await first.receive(reply, at: time)
+                        time += 1
+                    }
+                }
+            }
+        }
+
+        #expect(delivered == [.message(streamID: 0, ppid: 53, payload: payload, unordered: false)])
+        #expect(releasedBytes == payload.count)
+
+        _ = try await second.send(
+            streamID: 1,
+            ppid: 51,
+            payload: Data("ephemeral".utf8),
+            reliability: .maxRetransmits(0),
+            at: time
+        )
+        let abandoned = await second.advance(to: time + 3_000)
+        #expect(abandoned.contains(.event(.payloadReleased(streamID: 1, ppid: 51, bytes: 9))))
+    }
+
     @Test("retransmits a reliable unacknowledged chunk and abandons a partial one")
     func retransmissionAndPartialReliability() async throws {
         let (initiator, responder) = makePeers()
