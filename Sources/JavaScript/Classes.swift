@@ -151,10 +151,29 @@ extension JSInterpreter {
     private static let prototypeKey = JSPropertyKey.string(JSString("prototype"))
     private static let constructorKey = JSPropertyKey.string(JSString("constructor"))
 
+    private func callClassInitializer(_ function: JSObject, receiver: JSValue) throws -> JSValue {
+        if let code = function.enteredCode {
+            return try code._withUnsafeGuaranteedRef { code in
+                try run(code, function, count: 0) { _ in receiver }
+            }
+        }
+        if let node = function.asFunction?.node, node.kind == .normal,
+            let code = try enterableCode(of: function)
+        {
+            return try code._withUnsafeGuaranteedRef { code in
+                try run(code, function, count: 0) { _ in receiver }
+            }
+        }
+        return try callAccessor(function, receiver: receiver)
+    }
+
     private func defineField(_ elements: JSClassElements, at index: Int, on object: JSObject) throws {
-        let initializer = elements.fields[index].initializer
-        let constant = elements.fields[index].constant
-        let value = try initializer.map { try callAccessor($0, receiver: .object(object)) } ?? constant
+        let value: JSValue
+        if let initializer = elements.fields[index].initializer {
+            value = try callClassInitializer(initializer, receiver: .object(object))
+        } else {
+            value = elements.fields[index].constant
+        }
         if !elements.fields[index].namesFunction, object.allowsPrivateElements,
             object.addField(&elements.fields[index], value, realm)
         {
@@ -335,6 +354,23 @@ extension JSInterpreter {
         var staticSlot1: JSObject?
         var staticOverflow: [JSObject]?
         var staticComputedKeys: [JSPropertyKey] = []
+        var prototypeSlotNeed = 0
+        var staticSlotNeed = 0
+        var sawPrototypeAccessor = false
+        var sawStaticAccessor = false
+        for member in node.members {
+            guard member.privateName == nil, member.kind != .staticBlock else { continue }
+            let slots =
+                switch member.kind {
+                case .getter, .setter: 2
+                case .method: 1
+                case .field: member.isStatic ? 1 : 0
+                case .staticBlock: 0
+                }
+            if member.isStatic { staticSlotNeed += slots } else { prototypeSlotNeed += slots }
+        }
+        if prototypeSlotNeed > 0 { prototype.reserveSlots(prototypeSlotNeed) }
+        if staticSlotNeed > 0 { constructor.reserveSlots(staticSlotNeed) }
 
         func recordStaticFunction(_ function: JSObject) {
             if staticSlot0 == nil {
@@ -447,13 +483,30 @@ extension JSInterpreter {
             }
             switch member.kind {
             case .getter, .setter:
-                defineAccessor(
-                    function,
-                    on: target,
-                    key: key,
-                    isGetter: member.kind == .getter,
-                    enumerable: false
-                )
+                let isGetter = member.kind == .getter
+                let hasPriorAccessor = member.isStatic ? sawStaticAccessor : sawPrototypeAccessor
+                if member.isStatic { sawStaticAccessor = true } else { sawPrototypeAccessor = true }
+                if !hasPriorAccessor {
+                    target.defineOwn(
+                        key,
+                        JSProperty(
+                            slot: .accessor(
+                                getter: isGetter ? function : nil,
+                                setter: isGetter ? nil : function
+                            ),
+                            writable: false,
+                            enumerable: false
+                        )
+                    )
+                } else {
+                    defineAccessor(
+                        function,
+                        on: target,
+                        key: key,
+                        isGetter: isGetter,
+                        enumerable: false
+                    )
+                }
             default: target.defineOwn(key, .hidden(.object(function)))
             }
         }
@@ -499,7 +552,7 @@ extension JSInterpreter {
             if member.kind == .staticBlock {
                 if member.fieldConstant == nil, member.function != nil {
                     let function = takeStaticFunction()
-                    _ = try callAccessor(function, receiver: .object(constructor))
+                    _ = try callClassInitializer(function, receiver: .object(constructor))
                     recycleIfUnique(function)
                 }
                 continue
@@ -509,7 +562,7 @@ extension JSInterpreter {
             let initializer = (constant == nil && member.function != nil) ? takeStaticFunction() : nil
             let value: JSValue
             if let initializer {
-                value = try callAccessor(initializer, receiver: .object(constructor))
+                value = try callClassInitializer(initializer, receiver: .object(constructor))
                 recycleIfUnique(initializer)
             } else {
                 value = constant ?? .undefined

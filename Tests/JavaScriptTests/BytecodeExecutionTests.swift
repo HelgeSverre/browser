@@ -1208,6 +1208,40 @@ struct BytecodeExecutionTests {
                     }
                 }
 
+                // Dynamic Symbol.unscopables on prototype chain, null-prototype target, read-only write, and pooled scope reuse
+                {
+                    const proto = { tag: 'proto' };
+                    const child = Object.create(proto);
+                    child.v = 1;
+                    let tag = 'outer', sumProto = 0, ro = 0;
+                    Object.defineProperty(child, 'locked', { value: 5, writable: false });
+                    const constOuter = 7;
+                    let constThrew = false;
+                    for (let i = 0; i < 4; i++) {
+                        if (i === 2) proto[Symbol.unscopables] = { tag: true };
+                        with (child) {
+                            sumProto += tag === 'proto' ? 1 : 10;
+                            locked = 99;
+                            ro = locked;
+                            try { constOuter = 123; } catch (e) { constThrew = e instanceof TypeError; }
+                        }
+                    }
+                    if (sumProto !== 22 || ro !== 5 || constOuter !== 7 || !constThrew) {
+                        return 'protoUnscop:' + sumProto + ':' + ro + ':' + constOuter + ':' + constThrew;
+                    }
+                    const bare = Object.assign(Object.create(null), { n: 2 });
+                    let acc = 0;
+                    with (bare) { acc += n; n = 4; acc += n; }
+                    if (acc !== 6 || bare.n !== 4) return 'nullProto:' + acc + ':' + bare.n;
+                    // Verify pooled with scopes drop object references and still allow parent mutations
+                    let outerSum = 0;
+                    for (let i = 0; i < 5; i++) {
+                        const tmp = { k: i };
+                        with (tmp) { outerSum += k; }
+                    }
+                    if (outerSum !== 10) return 'poolWith:' + outerSum;
+                }
+
                 // Unwinding via break, continue, return, and throw
                 let out = 0;
                 function testUnwind(mode) {

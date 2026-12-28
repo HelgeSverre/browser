@@ -113,6 +113,64 @@ final class JSCollection {
     private static let smallSetCapacities = (one: 6, two: 9)
     private static let smallMapCapacity = 5
 
+    /// Small buffer cache for `sizeClass == 0` storage (up to 1024 entries) to avoid
+    /// `malloc`/`madvise` kernel churn for short-lived `Map`/`Set` instances.
+    private struct BufferCache {
+        var lock = os_unfair_lock()
+        var mapBuffers: [(capacity: Int, pointer: UnsafeMutableRawPointer)] = []
+        var setBuffers: [(capacity: Int, pointer: UnsafeMutableRawPointer)] = []
+    }
+
+    nonisolated(unsafe) private static let bufferCache: UnsafeMutablePointer<BufferCache> = {
+        let cache = UnsafeMutablePointer<BufferCache>.allocate(capacity: 1)
+        cache.initialize(to: BufferCache())
+        return cache
+    }()
+
+    private static let maxCachedBufferCapacity = 1024
+    private static let maxCachedBuffersPerKind = 8
+
+    private static func takeBuffer(capacity: Int, byteCount: Int, isSet: Bool) -> UnsafeMutablePointer<
+        JSValue
+    > {
+        if capacity <= maxCachedBufferCapacity {
+            os_unfair_lock_lock(&bufferCache.pointee.lock)
+            let list = isSet ? bufferCache.pointee.setBuffers : bufferCache.pointee.mapBuffers
+            for index in stride(from: list.count - 1, through: 0, by: -1)
+            where list[index].capacity == capacity {
+                let pointer =
+                    isSet
+                    ? bufferCache.pointee.setBuffers.remove(at: index).pointer
+                    : bufferCache.pointee.mapBuffers.remove(at: index).pointer
+                os_unfair_lock_unlock(&bufferCache.pointee.lock)
+                return pointer.assumingMemoryBound(to: JSValue.self)
+            }
+            os_unfair_lock_unlock(&bufferCache.pointee.lock)
+        }
+        guard let memory = malloc(byteCount) else {
+            fatalError("no memory for the entries of a collection")
+        }
+        return memory.assumingMemoryBound(to: JSValue.self)
+    }
+
+    private static func recycleBuffer(_ pointer: UnsafeMutableRawPointer, capacity: Int, isSet: Bool) {
+        if capacity > 0, capacity <= maxCachedBufferCapacity {
+            os_unfair_lock_lock(&bufferCache.pointee.lock)
+            if isSet, bufferCache.pointee.setBuffers.count < maxCachedBuffersPerKind {
+                bufferCache.pointee.setBuffers.append((capacity, pointer))
+                os_unfair_lock_unlock(&bufferCache.pointee.lock)
+                return
+            }
+            if !isSet, bufferCache.pointee.mapBuffers.count < maxCachedBuffersPerKind {
+                bufferCache.pointee.mapBuffers.append((capacity, pointer))
+                os_unfair_lock_unlock(&bufferCache.pointee.lock)
+                return
+            }
+            os_unfair_lock_unlock(&bufferCache.pointee.lock)
+        }
+        Darwin.free(pointer)
+    }
+
     /// Creates empty storage for at least `needed` entries.
     private func allocate(_ needed: Int) {
         let bytesPerEntry = valuesPerEntry * MemoryLayout<JSValue>.stride
@@ -140,24 +198,34 @@ final class JSCollection {
             while capacity < needed { capacity *= 2 }
             sizeClass = 0
             bucketMask = capacity - 1
-            guard let memory = malloc(capacity * (bytesPerEntry + 3 * MemoryLayout<UInt32>.stride)) else {
-                fatalError("no memory for the entries of a collection")
-            }
-            values = memory.assumingMemoryBound(to: JSValue.self)
+            values = Self.takeBuffer(
+                capacity: capacity,
+                byteCount: capacity * (bytesPerEntry + 3 * MemoryLayout<UInt32>.stride),
+                isSet: isSet
+            )
         }
         hashes = (UnsafeMutableRawPointer(values.unsafelyUnwrapped) + capacity * bytesPerEntry)
             .assumingMemoryBound(to: UInt32.self)
         if bucketMask != 0 { buckets.initialize(repeating: 0, count: capacity) }
     }
 
-    private static func release(_ values: UnsafeMutablePointer<JSValue>, _ sizeClass: UInt8) {
-        if sizeClass != 0 { JSSlotBuffer.free(values, sizeClass) } else { Darwin.free(values) }
+    private static func release(
+        _ values: UnsafeMutablePointer<JSValue>,
+        _ sizeClass: UInt8,
+        capacity: Int,
+        isSet: Bool
+    ) {
+        if sizeClass != 0 {
+            JSSlotBuffer.free(values, sizeClass)
+        } else {
+            recycleBuffer(UnsafeMutableRawPointer(values), capacity: capacity, isSet: isSet)
+        }
     }
 
     /// Releases all entries and the storage. The collection is empty before the first one is released.
     private func free() {
         guard let values else { return }
-        let (hashes, used, sizeClass) = (hashes, used, sizeClass)
+        let (hashes, used, sizeClass, oldCapacity) = (hashes, used, sizeClass, capacity)
         self.values = nil
         self.used = 0
         first = 0
@@ -169,20 +237,20 @@ final class JSCollection {
         for slot in 0..<used where hashes[slot] != 0 {
             (values + slot &* valuesPerEntry).deinitializeRegisters(count: valuesPerEntry)
         }
-        Self.release(values, sizeClass)
+        Self.release(values, sizeClass, capacity: oldCapacity, isSet: isSet)
     }
 
     /// Makes room for another entry: by closing the gaps if there are many, or else in larger storage.
     @inline(never)
     private func makeRoom() {
         let needed = count + count / 4 + 1
-        rebuild(capacity: needed <= used ? needed : used * 2)
+        rebuild(capacity: needed <= used ? needed : (used < 32 ? used * 4 : used * 2))
     }
 
     /// Moves the entries together, to storage for at least `capacity`.
     private func rebuild(capacity needed: Int) {
         guard let values else { return allocate(needed) }
-        let (hashes, used, sizeClass) = (hashes, used, sizeClass)
+        let (hashes, used, sizeClass, oldCapacity) = (hashes, used, sizeClass, capacity)
         let (oldFirst, oldCount, oldPositions) = (first, count, positions)
         let firstPosition = endPosition - used
         allocate(needed)
@@ -206,7 +274,7 @@ final class JSCollection {
         }
         self.used = slot
         oldPositions?.deallocate()
-        Self.release(values, sizeClass)
+        Self.release(values, sizeClass, capacity: oldCapacity, isSet: isSet)
     }
 
     @inline(__always)
