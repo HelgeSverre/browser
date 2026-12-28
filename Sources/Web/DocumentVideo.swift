@@ -11,6 +11,7 @@ import Synchronization
 private final class VideoSurface: Sendable {
     private struct State {
         var image: CGImage?
+        var frame: VideoPlaybackFrame?
         var acceptsPausedFrame = false
     }
 
@@ -33,17 +34,31 @@ private final class VideoSurface: Sendable {
     /// native playback, retain the poster rather than exposing decoder preroll.
     func allowPausedFrame() { state.withLock { $0.acceptsPausedFrame = true } }
 
-    func sample() -> (CGImage?, Bool) {
+    /// Polling records the true native presentation timestamp without forcing a
+    /// Core Image conversion. A retained paint pass resolves the bitmap only
+    /// when the video is actually visible.
+    func poll() {
         let playing = playbackState()
-        let sample = state.withLock { state -> (image: CGImage?, presentationTime: Double?) in
+        let presentationTime = state.withLock { state -> Double? in
             guard playing || state.acceptsPausedFrame, let frame = copyFrame() else {
-                return (state.image, nil)
+                return nil
             }
-            state.image = frame.image
-            return (state.image, frame.presentationTime)
+            state.frame = frame
+            return frame.presentationTime
         }
-        if let presentationTime = sample.presentationTime { didPresent(presentationTime) }
-        return (sample.image, playing)
+        if let presentationTime { didPresent(presentationTime) }
+    }
+
+    func sample() -> (CGImage?, Bool) {
+        poll()
+        let playing = playbackState()
+        return state.withLock { state in
+            if let frame = state.frame {
+                state.frame = nil
+                if let image = frame.renderedImage() { state.image = image }
+            }
+            return (state.image, playing)
+        }
     }
 
     static let placeholder: CGImage? = {
@@ -532,7 +547,7 @@ final class DocumentVideo {
             // supplies the actual media timestamp and returns nil unless a
             // newer decoded picture is available.
             track.framePoll = track.started ? now + .nanoseconds(16_666_667) : nil
-            _ = track.surface?.sample()
+            track.surface?.poll()
             return
         }
     }
