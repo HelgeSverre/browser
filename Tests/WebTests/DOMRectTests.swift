@@ -676,21 +676,35 @@ struct DOMRectTests {
         #expect(initial == "10,15,50,30,20,30,60,40")
         #expect(trace.count == 1)
 
-        // Moving definite-size fixed and contained abspos boxes repositions in place with zero full layouts.
-        let moved = try context.evaluate(
+        // A single definite-size contained abspos leaf preserves the cached
+        // client box while its rect and offset values move together.
+        let movedAbsolute = try context.evaluate(
             """
-            fixed.style.left = '90px';
-            fixed.style.top = '75px';
             abs.style.left = '45px';
             abs.style.top = '65px';
             (() => {
               const a = abs.getBoundingClientRect();
-              const f = fixed.getBoundingClientRect();
-              return [a.left, a.top, a.width, a.height, f.left, f.top, f.width, f.height].join(',');
+              return [a.left, a.top, a.width, a.height, abs.offsetLeft, abs.offsetTop,
+                stage.scrollWidth, stage.scrollHeight].join(',');
             })();
             """
         ).description
-        #expect(moved == "45,65,50,30,90,75,60,40")
+        #expect(movedAbsolute == "45,65,50,30,45,65,300,200")
+        #expect(trace.count == 1)
+
+        // Moving a second leaf starts a separate update and retains its own
+        // cached geometry as well.
+        let movedFixed = try context.evaluate(
+            """
+            fixed.style.left = '90px';
+            fixed.style.top = '75px';
+            (() => {
+              const f = fixed.getBoundingClientRect();
+              return [f.left, f.top, f.width, f.height, fixed.offsetLeft, fixed.offsetTop].join(',');
+            })();
+            """
+        ).description
+        #expect(movedFixed == "90,75,60,40,90,75")
         #expect(trace.count == 1)
 
         // Crossing out of the containing scroll box changes overflow and must fall back to full layout.

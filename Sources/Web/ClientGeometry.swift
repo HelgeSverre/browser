@@ -580,8 +580,12 @@ final class ClientGeometry {
             case .repositionedOutOfFlow:
                 if wasPresented { layout = candidate } else { measurement = candidate }
                 isFullyInvalidated = false
-                if var savedBoxes, candidate.refreshUpdatedViewportFixedClientBox(in: &savedBoxes) {
-                    boxes = savedBoxes
+                if var savedBoxes {
+                    if candidate.refreshUpdatedClientBox(in: &savedBoxes) {
+                        boxes = savedBoxes
+                    } else {
+                        boxes = nil
+                    }
                 } else {
                     boxes = nil
                 }
