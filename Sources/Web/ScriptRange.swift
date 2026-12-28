@@ -525,7 +525,7 @@ extension ScriptBridge {
                         scroll: scroll
                     )
                 else { return nil }
-                return layout.selectionRects(for: selection, scroll: scroll)
+                return layout.rangeRects(for: selection, scroll: scroll)
             })
         {
             return textRects
