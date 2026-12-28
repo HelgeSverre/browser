@@ -81,4 +81,40 @@ struct ICEMDNSTests {
         )
         #expect(publications.isEmpty)
     }
+
+    @Test func publishedHostCandidatesResolveWithoutProbingDelay() async throws {
+        let ipv4 = ICECandidate(
+            foundation: "host-v4",
+            priority: 1,
+            endpoint: ICEEndpoint(host: .ipv4(0xC000_0201), port: 50_001),
+            type: .host
+        )
+        let ipv6 = ICECandidate(
+            foundation: "host-v6",
+            priority: 2,
+            endpoint: ICEEndpoint(
+                host: .ipv6(
+                    [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+                    scopeID: 0
+                ),
+                port: 50_002
+            ),
+            type: .host
+        )
+        let publisher = ICEMDNSPublisher()
+        defer { Task { await publisher.close() } }
+        let publications = try await publisher.publish([ipv4, ipv6])
+        #expect(publications.count == 2)
+
+        let clock = ContinuousClock()
+        for (expected, publication) in zip([ipv4, ipv6], publications) {
+            let start = clock.now
+            let resolved = try await ICEMDNSResolver.resolve(publication.advertisement.candidateForSignaling)
+            let elapsed = start.duration(to: clock.now)
+            #expect(resolved.count == 1)
+            #expect(resolved[0].endpoint == expected.endpoint)
+            // RFC 6762 initial probing with kDNSServiceFlagsUnique takes ~650-970 ms.
+            #expect(elapsed < .milliseconds(400))
+        }
+    }
 }

@@ -6,11 +6,16 @@ import Foundation
 /// subsequently by the selected DTLS tuple.
 public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport {
     private let descriptor: Int32
+    private let descriptorState: DescriptorState
     private let stream: AsyncThrowingStream<ICEDatagram, Error>
     private let continuation: AsyncThrowingStream<ICEDatagram, Error>.Continuation
     private let sendQueue = DispatchQueue(label: "WebRTC.UDP.send", qos: .userInitiated)
     private let reader: DispatchSourceRead
     private let boundEndpoint: ICEEndpoint
+    // UDP's maximum payload is defined by its 16-bit length field. Reusing one
+    // buffer on the serial read source avoids allocating and zeroing 64 KiB per datagram.
+    private static let maximumDatagramBytes = 65_535
+    private let receiveBuffer: UnsafeMutableRawPointer
 
     public var localEndpoint: ICEEndpoint {
         get async throws {
@@ -75,7 +80,13 @@ public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport 
             throw ICETransportError.socket(error)
         }
         descriptor = fileDescriptor
+        let fdState = DescriptorState(descriptor: fileDescriptor)
+        descriptorState = fdState
         boundEndpoint = resolved
+        receiveBuffer = UnsafeMutableRawPointer.allocate(
+            byteCount: Self.maximumDatagramBytes,
+            alignment: 1
+        )
 
         let incoming = AsyncThrowingStream<ICEDatagram, Error>.makeStream()
         stream = incoming.stream
@@ -87,22 +98,42 @@ public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport 
         )
         reader.setEventHandler { [weak self] in self?.readAvailableDatagrams() }
         // Dispatch waits for the last read handler. Queue close behind any in-flight send too.
-        reader.setCancelHandler { [sendQueue] in
-            sendQueue.async { Darwin.close(fileDescriptor) }
+        reader.setCancelHandler { [sendQueue, fdState] in
+            sendQueue.async { fdState.close() }
         }
         reader.activate()
     }
 
     deinit {
         closeSynchronously()
+        receiveBuffer.deallocate()
     }
 
     public func send(_ payload: Data, to destination: ICEEndpoint) async throws {
         try ensureOpen()
-        // Even a datagram send can block in the kernel. Suspend the caller while it runs.
+        if try sendNonBlocking(payload, to: destination) { return }
+        // Socket buffer was full; suspend on the serial send queue so a blocking
+        // send cannot stall a Swift cooperative worker thread.
         try await withCheckedThrowingContinuation { completion in
             sendQueue.async { [self] in
                 completion.resume(with: Result { try sendSynchronously(payload, to: destination) })
+            }
+        }
+    }
+
+    private func sendNonBlocking(_ payload: Data, to destination: ICEEndpoint) throws -> Bool {
+        try descriptorState.withOpenDescriptor { fd in
+            try destination.withSocketAddress { address, length in
+                let result = payload.withUnsafeBytes { bytes in
+                    Darwin.sendto(fd, bytes.baseAddress, bytes.count, MSG_DONTWAIT, address, length)
+                }
+                if result >= 0 {
+                    guard result == payload.count else { throw ICETransportError.socket(EMSGSIZE) }
+                    return true
+                }
+                let error = errno
+                if error == EAGAIN || error == EWOULDBLOCK { return false }
+                throw ICETransportError.socket(error)
             }
         }
     }
@@ -172,29 +203,24 @@ public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport 
     }
 
     private func readAvailableDatagrams() {
-        // UDP's maximum payload is defined by its 16-bit length field.
-        let maximumDatagramBytes = 65_535
         while !reader.isCancelled {
-            var payload = Data(count: maximumDatagramBytes)
             var source = sockaddr_storage()
             var sourceLength = socklen_t(MemoryLayout<sockaddr_storage>.size)
-            let received = payload.withUnsafeMutableBytes { bytes in
-                withUnsafeMutablePointer(to: &source) {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        Darwin.recvfrom(
-                            descriptor,
-                            bytes.baseAddress,
-                            bytes.count,
-                            MSG_DONTWAIT,
-                            $0,
-                            &sourceLength
-                        )
-                    }
+            let received = withUnsafeMutablePointer(to: &source) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.recvfrom(
+                        descriptor,
+                        receiveBuffer,
+                        Self.maximumDatagramBytes,
+                        MSG_DONTWAIT,
+                        $0,
+                        &sourceLength
+                    )
                 }
             }
             if received >= 0 {
                 guard let endpoint = ICEEndpoint(socketAddress: source) else { continue }
-                payload.removeSubrange(Int(received)..<payload.count)
+                let payload = Data(bytes: receiveBuffer, count: Int(received))
                 continuation.yield(ICEDatagram(payload: payload, source: endpoint))
                 continue
             }
@@ -278,5 +304,32 @@ public final class UDPDatagramSocket: @unchecked Sendable, ICEDatagramTransport 
         } catch {
             return .unknown(.noKernelMeasurement)
         }
+    }
+}
+
+/// Synchronizes non-blocking `sendto` calls against closing the socket
+/// descriptor so closing cannot race with an in-flight send or hit a reused fd.
+private final class DescriptorState: @unchecked Sendable {
+    private let lock = NSLock()
+    private let descriptor: Int32
+    private var closed = false
+
+    init(descriptor: Int32) {
+        self.descriptor = descriptor
+    }
+
+    func withOpenDescriptor<Result>(_ body: (Int32) throws -> Result) throws -> Result {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { throw ICETransportError.closed }
+        return try body(descriptor)
+    }
+
+    func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return }
+        closed = true
+        Darwin.close(descriptor)
     }
 }
