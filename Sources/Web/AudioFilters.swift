@@ -167,6 +167,9 @@ private struct AudioBiquadFilterBank: Sendable {
                 channels.indices.contains($0) ? channels[$0] : AudioBiquadHistory()
             }
         }
+        if channels.count == 1 {
+            return processMono(input, transfer: transfer)
+        }
         var output = AudioBus(channelCount: channels.count)
         for frame in 0..<AudioGraph.quantum {
             let transfer = transfer(frame)
@@ -177,6 +180,23 @@ private struct AudioBiquadFilterBank: Sendable {
         }
         isRinging = channels.contains { !$0.isAtRest }
         if !isRinging { channels = channels.map { _ in AudioBiquadHistory() } }
+        return output
+    }
+
+    /// Mono filters are common. Keep their history local so processing one block
+    /// does not write it through the channels array for every frame.
+    private mutating func processMono(
+        _ input: AudioBus,
+        transfer: (Int) -> AudioBiquadTransfer
+    ) -> AudioBus {
+        var history = channels[0]
+        var output = AudioBus(channelCount: 1)
+        for frame in 0..<AudioGraph.quantum {
+            let sample = input.isActive ? Double(input.samples[frame]) : 0
+            output.samples[frame] = Float(history.filter(sample, transfer(frame)))
+        }
+        isRinging = !history.isAtRest
+        channels[0] = isRinging ? history : AudioBiquadHistory()
         return output
     }
 }
@@ -208,6 +228,30 @@ struct AudioBiquad: AudioEffect {
                 gain: Double(gain[frame]),
                 sampleRate: block.sampleRate
             )
+        }
+        if shape == .lowpass, !frequency.isConstant, detune.isConstant, quality.isConstant {
+            let detune = Double(detune[0])
+            let detuneScale = detune == 0 ? 1 : exp2(detune / 1200)
+            let resonanceScale = 1 / (2 * pow(10, Double(quality[0]) / 20))
+            let nyquist = block.sampleRate / 2
+            func lowpassTransfer(_ value: Float) -> AudioBiquadTransfer {
+                let cutoff = min(max(Double(value) * detuneScale, 0), nyquist)
+                return Shape.lowpassCoefficients(
+                    cutoff: cutoff,
+                    sampleRate: block.sampleRate,
+                    resonanceScale: resonanceScale
+                )
+            }
+            var previousFrequency = frequency[0]
+            var previousTransfer = lowpassTransfer(previousFrequency)
+            return filters.process(input) { frame in
+                guard frame != 0 else { return previousTransfer }
+                let currentFrequency = frequency[frame]
+                guard currentFrequency != previousFrequency else { return previousTransfer }
+                previousFrequency = currentFrequency
+                previousTransfer = lowpassTransfer(currentFrequency)
+                return previousTransfer
+            }
         }
         let first = transfer(0)
         guard !frequency.isConstant || !detune.isConstant || !quality.isConstant || !gain.isConstant else {
@@ -266,8 +310,13 @@ extension AudioBiquad.Shape {
         sampleRate: Double
     ) -> AudioBiquadTransfer {
         let nyquist = sampleRate / 2
-        let cutoff = min(max(frequency * exp2(detune / 1200), 0), nyquist)
-        let amplitude = pow(10, gain / 40)
+        let detuned = detune == 0 ? frequency : frequency * exp2(detune / 1200)
+        let cutoff = min(max(detuned, 0), nyquist)
+        let amplitude: Double
+        switch self {
+        case .peaking, .lowshelf, .highshelf: amplitude = pow(10, gain / 40)
+        default: amplitude = 1
+        }
         let isLowest = cutoff == 0
         let isHighest = cutoff == nyquist
         var constant: Double?
@@ -286,44 +335,48 @@ extension AudioBiquad.Shape {
 
         let angle = 2 * Double.pi * cutoff / sampleRate
         let cosine = cos(angle)
-        let alpha = sin(angle) / (2 * quality)
-        // A lowpass or highpass takes its quality in decibels.
-        let resonance = sin(angle) / (2 * pow(10, quality / 20))
-        // A shelf has a fixed slope of one, which leaves the root of two.
-        let slope = sin(angle) * 2.0.squareRoot() * amplitude.squareRoot()
-        let (sum, difference) = (amplitude + 1, amplitude - 1)
+        let sine = sin(angle)
         switch self {
         case .lowpass:
-            return AudioBiquadTransfer(
-                feedforward: ((1 - cosine) / 2, 1 - cosine, (1 - cosine) / 2),
-                feedback: (1 + resonance, -2 * cosine, 1 - resonance)
+            return Self.lowpassCoefficients(
+                cutoff: cutoff,
+                sampleRate: sampleRate,
+                resonanceScale: 1 / (2 * pow(10, quality / 20))
             )
         case .highpass:
+            let resonance = sine / (2 * pow(10, quality / 20))
             return AudioBiquadTransfer(
                 feedforward: ((1 + cosine) / 2, -(1 + cosine), (1 + cosine) / 2),
                 feedback: (1 + resonance, -2 * cosine, 1 - resonance)
             )
         case .bandpass:
+            let alpha = sine / (2 * quality)
             return AudioBiquadTransfer(
                 feedforward: (alpha, 0, -alpha),
                 feedback: (1 + alpha, -2 * cosine, 1 - alpha)
             )
         case .notch:
+            let alpha = sine / (2 * quality)
             return AudioBiquadTransfer(
                 feedforward: (1, -2 * cosine, 1),
                 feedback: (1 + alpha, -2 * cosine, 1 - alpha)
             )
         case .allpass:
+            let alpha = sine / (2 * quality)
             return AudioBiquadTransfer(
                 feedforward: (1 - alpha, -2 * cosine, 1 + alpha),
                 feedback: (1 + alpha, -2 * cosine, 1 - alpha)
             )
         case .peaking:
+            let alpha = sine / (2 * quality)
             return AudioBiquadTransfer(
                 feedforward: (1 + alpha * amplitude, -2 * cosine, 1 - alpha * amplitude),
                 feedback: (1 + alpha / amplitude, -2 * cosine, 1 - alpha / amplitude)
             )
         case .lowshelf:
+            // A shelf has a fixed slope of one, which leaves the root of two.
+            let slope = sine * 2.0.squareRoot() * amplitude.squareRoot()
+            let (sum, difference) = (amplitude + 1, amplitude - 1)
             return AudioBiquadTransfer(
                 feedforward: (
                     amplitude * (sum - difference * cosine + slope),
@@ -337,6 +390,8 @@ extension AudioBiquad.Shape {
                 )
             )
         case .highshelf:
+            let slope = sine * 2.0.squareRoot() * amplitude.squareRoot()
+            let (sum, difference) = (amplitude + 1, amplitude - 1)
             return AudioBiquadTransfer(
                 feedforward: (
                     amplitude * (sum + difference * cosine + slope),
@@ -350,6 +405,23 @@ extension AudioBiquad.Shape {
                 )
             )
         }
+    }
+
+    /// A lowpass takes its quality in decibels.
+    fileprivate static func lowpassCoefficients(
+        cutoff: Double,
+        sampleRate: Double,
+        resonanceScale: Double
+    ) -> AudioBiquadTransfer {
+        if cutoff == 0 { return AudioBiquadTransfer(constant: 0) }
+        if cutoff == sampleRate / 2 { return AudioBiquadTransfer(constant: 1) }
+        let angle = 2 * Double.pi * cutoff / sampleRate
+        let cosine = cos(angle)
+        let resonance = sin(angle) * resonanceScale
+        return AudioBiquadTransfer(
+            feedforward: ((1 - cosine) / 2, 1 - cosine, (1 - cosine) / 2),
+            feedback: (1 + resonance, -2 * cosine, 1 - resonance)
+        )
     }
 }
 

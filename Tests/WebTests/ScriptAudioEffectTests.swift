@@ -136,6 +136,32 @@ extension ScriptWebAudioTests {
         )
     }
 
+    @Test func automatedLowpassTracksFrequencyAcrossChannels() async throws {
+        let title = try await render(
+            """
+            const renderLowpass = async (channels, automate) => offline(channels, 256, context => {
+              const filter = new BiquadFilterNode(context, { frequency: 1200, Q: 4 });
+              automate(filter.frequency);
+              return constant(context, 1, channels).connect(filter);
+            });
+            const [steady] = await renderLowpass(1, () => {});
+            const [swept] = await renderLowpass(1, frequency =>
+              frequency.linearRampToValueAtTime(3000, 256 / rate));
+            const boundaries = await renderLowpass(2, frequency => {
+              frequency.setValueAtTime(0, 0);
+              frequency.setValueAtTime(0, 64 / rate);
+              frequency.setValueAtTime(24000, 128 / rate);
+            });
+            document.title = [Math.abs(steady[0] - swept[0]) < 1e-7,
+              Math.abs(steady[128] - swept[128]) > 1e-7,
+              boundaries[0].slice(0, 64).every(value => value === 0),
+              boundaries[0].every(Number.isFinite) && boundaries[0][255] > 0.99 &&
+                boundaries[0].every((value, index) => value === boundaries[1][index])].join('|');
+            """
+        )
+        #expect(title == "true|true|true|true")
+    }
+
     @Test func analyserReportsTheLatestSignal() async throws {
         let title = try await render(
             """

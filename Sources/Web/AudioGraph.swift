@@ -787,18 +787,30 @@ struct AudioGraph: Sendable {
     }
 
     private func mix(_ sources: [Output], as channels: Channels) -> AudioBus {
+        if sources.count == 1 {
+            let input = bus(sources[0])
+            guard input.isActive else { return .silence }
+            let count = channelCount(for: input.channelCount, channels: channels)
+            if input.channelCount == count { return input }
+            var output = AudioBus(channelCount: count)
+            output.add(input, interpretation: channels.interpretation)
+            return output
+        }
         let buses = sources.map(bus)
         guard buses.contains(where: \.isActive) else { return .silence }
         let widest = buses.lazy.map(\.channelCount).max() ?? 1
-        let count =
-            switch channels.mode {
-            case .max: widest
-            case .clampedMax: min(widest, channels.count)
-            case .explicit: channels.count
-            }
+        let count = channelCount(for: widest, channels: channels)
         var output = AudioBus(channelCount: count)
         for bus in buses where bus.isActive { output.add(bus, interpretation: channels.interpretation) }
         return output
+    }
+
+    private func channelCount(for widest: Int, channels: Channels) -> Int {
+        switch channels.mode {
+        case .max: widest
+        case .clampedMax: min(widest, channels.count)
+        case .explicit: channels.count
+        }
     }
 
     private mutating func signal(for id: ParamID) -> Signal {
