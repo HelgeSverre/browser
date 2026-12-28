@@ -1044,4 +1044,48 @@ struct ObjectCreationTests {
         )
         #expect(weakResult.description == "75")
     }
+
+    @Test("pooled arrays always start with length zero")
+    func pooledArraysResetLength() throws {
+        let context = JSContext()
+        let result = try context.evaluate(
+            """
+            (() => {
+                const restLength = (...rest) => rest.length;
+
+                // 1. Cycle-collected arrays recycled via detachForPoolAfterCollection.
+                for (const size of [11, 5]) {
+                    const source = Array.from({ length: size }, (_, idx) => idx + 1);
+                    for (let i = 0; i < 40000; i++) {
+                        const a = source.slice();
+                        const b = { ref: a };
+                        a.self = b;
+                    }
+                    for (let i = 0; i < 64; i++) {
+                        const fresh = [];
+                        if (fresh.length !== 0) return `cycle-empty-${size}:${fresh.length}`;
+                        const len = restLength(1, 2, 3);
+                        if (len !== 3) return `cycle-rest-${size}:${len}`;
+                    }
+                }
+
+                // 2. Holey null-prototype arrays recycled via resetEmptyObjectFieldsForPool.
+                for (const size of [11, 5]) {
+                    for (let i = 0; i < 32; i++) {
+                        let holey = new Array(size);
+                        Object.setPrototypeOf(holey, null);
+                        holey = 0;
+                        const fresh = [];
+                        if (fresh.length !== 0) return `holey-empty-${size}:${fresh.length}`;
+                        const len = restLength(1, 2, 3);
+                        if (len !== 3) return `holey-rest-${size}:${len}`;
+                    }
+                }
+
+                return 'ok';
+            })();
+            """
+        )
+        #expect(result.description == "ok")
+    }
 }

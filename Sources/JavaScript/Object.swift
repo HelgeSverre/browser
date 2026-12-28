@@ -1806,7 +1806,7 @@ extension JSObject {
     }
 
     @inline(__always)
-    final var hasNoStoredValues: Bool { slots == nil && elements.isEmpty }
+    final var hasNoStoredValues: Bool { slots == nil && elements.isEmpty && elements.length == 0 }
 
     /// Whether this object holds only ordinary, array, or non-native script function state and can be
     /// safely reset and recycled inside its realm's object pool when uniquely referenced.
@@ -1853,7 +1853,7 @@ extension JSObject {
     /// Returns true if a non-intrinsic prototype was queued on `heap` (requiring `drainIfNeeded`).
     @inline(__always)
     final func resetEmptyObjectFieldsForPool(_ heap: JSThreadHeap) -> Bool {
-        assert(!holdsObjects && slots == nil && elements.isEmpty)
+        assert(!holdsObjects && slots == nil && elements.isEmpty && elements.length == 0)
         slotClass = 0
         shape = JSShapeTable.detachedRoot(kind.shapeClass)
         shapeID = 0
@@ -2030,6 +2030,7 @@ extension JSObject {
     final func detachForPoolAfterCollection() {
         assert(slots == nil && slotClass == 0 && prototypeRef == nil)
         assert(extra == nil && builtinSlots == nil && elements.isEmpty)
+        elements = JSDenseElements(holes: 0)
         shape = JSShapeTable.detachedRoot(kind.shapeClass)
         shapeID = 0
         flags = .lengthWritable
@@ -2093,7 +2094,10 @@ extension JSObject {
         slotClass: UInt8 = 0
     ) {
         assert(self.slots == nil && self.slotClass == 0 && self.prototypeRef == nil)
-        assert(self.extra == nil && self.builtinSlots == nil && self.elements.isEmpty)
+        assert(
+            self.extra == nil && self.builtinSlots == nil && self.elements.isEmpty
+                && self.elements.length == 0
+        )
         self.shape = shape
         self.shapeID = shape.id
         self.prototypeRef = .passRetained(prototype)
