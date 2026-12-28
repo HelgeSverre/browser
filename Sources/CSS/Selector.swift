@@ -601,6 +601,22 @@ struct Selector: Sendable {
         pseudoElement == nil && slottedCompound == nil && partSelector == nil
     }
 
+    /// A class change can alter another element's matched rules when the class
+    /// participates in a relationship, such as an ancestor, sibling, relative
+    /// selector, or an `of <selector-list>` sibling filter. Direct compound
+    /// selectors only affect the element that owns the changed class.
+    func classMutationCanAffectOtherElements(_ names: Set<String>) -> Bool {
+        guard !names.isEmpty else { return false }
+        if components.dropLast().contains(where: { $0.mentionsAnyClass(in: names) }) {
+            return true
+        }
+        return components.last?.classMutationCanAffectOtherElements(names) ?? false
+    }
+
+    func mentionsAnyClass(in names: Set<String>) -> Bool {
+        components.contains { $0.mentionsAnyClass(in: names) }
+    }
+
     func matches(_ node: Node, scope: Node? = nil) -> Bool {
         guard matchesElementDirectly else { return false }
         return matchesOriginating(node, scope: scope)
@@ -921,6 +937,17 @@ private struct Compound: Sendable {
     /// Names that ancestors of a matching element have.
     var ancestorKeys: [AncestorFilter.Key] { requiredSelectors.flatMap(\.ancestorKeys) }
 
+    func mentionsAnyClass(in names: Set<String>) -> Bool {
+        classes.contains(where: names.contains)
+            || conditions.contains { $0.mentionsAnyClass(in: names) }
+    }
+
+    /// Conditions on the subject can still let a class change affect another
+    /// element when they inspect a relative descendant or sibling filter.
+    func classMutationCanAffectOtherElements(_ names: Set<String>) -> Bool {
+        conditions.contains { $0.classMutationCanAffectOtherElements(names) }
+    }
+
     func matches(_ node: Node, context: inout MatchContext) -> Bool {
         guard node.isElement else { return false }
         if node === context.shadowHost && !canMatchHost { return false }
@@ -1017,6 +1044,33 @@ private enum Condition: Sendable {
         case .host, .hostContext: true
         case .alternatives(let list, _): list.contains(where: \.canMatchHost)
         default: false
+        }
+    }
+
+    func mentionsAnyClass(in names: Set<String>) -> Bool {
+        switch self {
+        case .host(let compound): return compound?.mentionsAnyClass(in: names) ?? false
+        case .hostContext(let compound): return compound.mentionsAnyClass(in: names)
+        case .attribute(let name, _, _, _): return name.asciiLowercased == "class"
+        case .alternatives(let selectors, _), .has(let selectors):
+            return selectors.contains { $0.mentionsAnyClass(in: names) }
+        case .nthOf(_, _, let filter):
+            return filter.selectors.contains { $0.mentionsAnyClass(in: names) }
+        case .action, .nth, .heading, .dir, .lang, .pseudo, .state, .never:
+            return false
+        }
+    }
+
+    func classMutationCanAffectOtherElements(_ names: Set<String>) -> Bool {
+        switch self {
+        case .hostContext(let compound): return compound.mentionsAnyClass(in: names)
+        case .has(let selectors): return selectors.contains { $0.mentionsAnyClass(in: names) }
+        case .nthOf(_, _, let filter): return filter.selectors.contains { $0.mentionsAnyClass(in: names) }
+        case .alternatives(let selectors, _):
+            return selectors.contains { $0.classMutationCanAffectOtherElements(names) }
+        case .host(let compound): return compound?.classMutationCanAffectOtherElements(names) ?? false
+        case .action, .attribute, .nth, .heading, .dir, .lang, .pseudo, .state, .never:
+            return false
         }
     }
 

@@ -159,6 +159,10 @@ final class ClientGeometry {
     /// A direct inline style mutation since the retained layout. Kept weakly
     /// so a removed element cannot be retained by geometry caching.
     private weak var inlineStyleTarget: Node?
+    /// A class mutation can retain unrelated selector matches only after the
+    /// stylesheet proves that the changed names have no relational selectors.
+    private weak var classMutationTarget: Node?
+    private var classMutationNames = Set<String>()
     var didScroll: ((Node?) -> Void)?
     var now: () -> ContinuousClock.Instant = { ContinuousClock.now }
     private var requestedScroll: Double?
@@ -339,7 +343,8 @@ final class ClientGeometry {
         changingChildrenOf parent: Node? = nil,
         previous: [Node]? = nil,
         reason: String = "dom",
-        inlineStyleTarget target: Node? = nil
+        inlineStyleTarget target: Node? = nil,
+        classMutation: (target: Node, changedNames: Set<String>)? = nil
     ) {
         if isFullyInvalidated, trace == nil, !hasResizeObservers {
             return
@@ -390,6 +395,23 @@ final class ClientGeometry {
             } else {
                 inlineStyleTarget = nil
             }
+            if let classMutation {
+                if classMutationTarget == nil, currentPresented == nil, currentMeasurement == nil,
+                    presentedCandidate != nil || measurementCandidate != nil
+                {
+                    classMutationTarget = nil
+                    classMutationNames.removeAll(keepingCapacity: true)
+                } else if let classMutationTarget, classMutationTarget !== classMutation.target {
+                    classMutationTarget = nil
+                    classMutationNames.removeAll(keepingCapacity: true)
+                } else {
+                    classMutationTarget = classMutation.target
+                    classMutationNames.formUnion(classMutation.changedNames)
+                }
+            } else {
+                classMutationTarget = nil
+                classMutationNames.removeAll(keepingCapacity: true)
+            }
             isFullyInvalidated = false
             return
         }
@@ -399,6 +421,8 @@ final class ClientGeometry {
         retainedHitRegions = nil
         retainedHitNodes = nil
         inlineStyleTarget = nil
+        classMutationTarget = nil
+        classMutationNames.removeAll(keepingCapacity: true)
         // Only a provisional layout can be reflowed in place. Remember the
         // original children across textContent writes and detached insertions.
         if let parent, measurement != nil {
@@ -570,7 +594,13 @@ final class ClientGeometry {
             retainedHitNodes = nil
             let targetedInlineStyle = inlineStyleTarget
             self.inlineStyleTarget = nil
-            switch candidate.updateForGeometry(inlineStyleTarget: targetedInlineStyle) {
+            let targetedClassMutation = classMutationTarget.map { ($0, classMutationNames) }
+            classMutationTarget = nil
+            classMutationNames.removeAll(keepingCapacity: true)
+            switch candidate.updateForGeometry(
+                inlineStyleTarget: targetedInlineStyle,
+                classMutation: targetedClassMutation
+            ) {
             case .unchanged, .paintOnly:
                 if wasPresented { layout = candidate } else { measurement = candidate }
                 isFullyInvalidated = false

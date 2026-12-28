@@ -286,10 +286,11 @@ struct DOMRectTests {
                   #card.tone { color: rgb(10, 20, 30); background-color: rgb(240, 240, 240); }
                   #card.wide { width: 180px; }
                   #card.linked + #sibling { width: 90px; }
+                  #outer.MARKED #card { width: 210px; }
+                  #outer:has(#card.flagged) #sibling { width: 70px; }
                   #sibling { width: 30px; height: 20px; }
                 </style>
-                <div id=card>sample text</div>
-                <div id=sibling></div>
+                <section id=outer><div id=card>sample text</div><div id=sibling></div></section>
                 """,
             url: URL(string: "https://example.org/")!
         )
@@ -308,6 +309,15 @@ struct DOMRectTests {
         )
         #expect(trace.count == 1)
 
+        // Multiple direct writes retain matching data for unaffected elements.
+        // Geometry still reflects the final class value.
+        #expect(
+            try context.evaluate(
+                "card.classList.remove('tone'); card.classList.add('tone'); card.getBoundingClientRect().width"
+            ).description == "120"
+        )
+        #expect(trace.count == 1)
+
         #expect(
             try context.evaluate("card.classList.add('wide'); card.getBoundingClientRect().width").description
                 == "180"
@@ -320,6 +330,25 @@ struct DOMRectTests {
             ).description == "90"
         )
         #expect(trace.count == 3)
+
+        // In this quirks-mode document, class selectors are ASCII
+        // case-insensitive. A class on an ancestor can alter the target's
+        // matched selector, so it must clear the regular cache.
+        #expect(
+            try context.evaluate(
+                "document.querySelector('#outer').classList.add('marked'); card.getBoundingClientRect().width"
+            ).description == "210"
+        )
+        #expect(trace.count == 4)
+
+        // Relative selectors also depend on a descendant class, so they must
+        // invalidate the related sibling's cached selector match.
+        #expect(
+            try context.evaluate(
+                "card.classList.add('flagged'); sibling.getBoundingClientRect().width"
+            ).description == "70"
+        )
+        #expect(trace.count == 5)
     }
 
     @Test func fixedTransformChangesRefreshClientRectsWithoutReflow() async throws {

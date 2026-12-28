@@ -752,8 +752,21 @@ public final class LayoutEngine {
     /// Classifies and applies isolated style/attribute updates for script
     /// geometry reads without forcing a full layout rebuild when changes are
     /// paint-only or overflow-invariant out-of-flow repositioning.
-    package func updateForGeometry(inlineStyleTarget: Node? = nil) -> GeometryStyleUpdate {
-        engine.clearMatches()
+    package func updateForGeometry(
+        inlineStyleTarget: Node? = nil,
+        classMutation: (target: Node, changedNames: Set<String>)? = nil
+    ) -> GeometryStyleUpdate {
+        if let classMutation, classMutation.target.nodeDocument?.quirksMode != true,
+            engine.sheet.classMutationCanRetainOtherMatches(classMutation.changedNames)
+        {
+            engine.evictMatches(for: [ObjectIdentifier(classMutation.target)])
+            // `clearMatches` also discards scroll mapping derived from the old
+            // styles. Keep that invalidation when only the target match leaves
+            // the selector cache.
+            engine.scrollGeometry = nil
+        } else {
+            engine.clearMatches()
+        }
         userActionMatcher = nil
         geometryUpdatedViewportFixedBox = nil
         geometryUpdatedViewportFixedHitRegionIsUnclipped = false
