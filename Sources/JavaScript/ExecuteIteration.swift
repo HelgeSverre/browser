@@ -56,7 +56,8 @@ extension JSInterpreter {
         }
         do {
             try step()
-            let yielded: JSValue? = try registers.knownObject._withUnsafeGuaranteedRef { iterator in
+            let yielded: JSValue? = try registers.knownObject._withUnsafeGuaranteedRef {
+                iterator -> JSValue? in
                 if case .number(let position) = registers[1] {
                     guard iterator.kind == .array else {
                         var index = Int(truncatingIfNeeded: position.bitPattern)
@@ -84,20 +85,25 @@ extension JSInterpreter {
                 }
                 var result: JSValue
                 if (registers + 1).isObject {
-                    result = try (registers + 1).knownObject._withUnsafeGuaranteedRef { next in
-                        if let code = next.enteredCode {
-                            return try code._withUnsafeGuaranteedRef {
-                                try run($0, next, count: 0) { _ in registers.pointee }
-                            }
+                    let nextRef = (registers + 1).knownObject
+                    if let code = nextRef._withUnsafeGuaranteedRef({ $0.enteredCode }) {
+                        result = try code._withUnsafeGuaranteedRef {
+                            try run($0, nextRef.takeUnretainedValue(), count: 0) { _ in registers.pointee }
                         }
-                        return try callBack(registers[1], this: registers.pointee, count: 0) { _ in
+                    } else {
+                        result = try callBack(registers[1], this: registers.pointee, count: 0) { _ in
                             .undefined
                         }
                     }
                 } else {
                     result = try callBack(registers[1], this: registers.pointee, count: 0) { _ in .undefined }
                 }
-                return try withUnsafePointer(to: &result) { try stepValue(of: $0) }
+                let value = try withUnsafeMutablePointer(to: &result) { ptr in
+                    let value = try stepValue(of: ptr)
+                    ptr.end()
+                    return value
+                }
+                return value
             }
             if yielded == nil { registers.store(.undefined) }
             return yielded
@@ -157,7 +163,7 @@ extension JSInterpreter {
         let isLoop = begin(frame, pc) == .iteratorNext
         let registers = register(2, frame, pc)
         let target = register(1, frame, pc)
-        if let coroutine = resumable(registers) {
+        if let coroutine = resumable(registers), !coroutine.hasDelegate {
             do {
                 try step()
                 return try enter(coroutine, .undefined, result: target)
@@ -208,17 +214,33 @@ extension JSInterpreter {
     /// Calls `return` of an iteration that has not ended. After an error, what `return` does wrong is
     /// ignored, so that the error stays the one that the script sees.
     func closeIteration(_ registers: UnsafeMutablePointer<JSValue>, afterThrow: Bool) throws {
-        let next = registers[1]
-        if case .string(let text) = registers.pointee, let prototype = stringIteration.prototype {
-            registers.store(.undefined)
-            // A script can have given the iterators of strings a `return`, which gets a real one.
-            let iterator = makeObject(prototype: prototype)
-            let state = JSIterationState(target: nil, text: text, kind: .values)
-            if case .number(let position) = next {
-                state.index = Int(truncatingIfNeeded: position.bitPattern)
+        guard registers.isObject else {
+            if case .string(let text) = registers.pointee, let prototype = stringIteration.prototype {
+                let next = registers[1]
+                registers.store(.undefined)
+                // A script can have given the iterators of strings a `return`, which gets a real one.
+                let iterator = makeObject(prototype: prototype)
+                let state = JSIterationState(target: nil, text: text, kind: .values)
+                if case .number(let position) = next {
+                    state.index = Int(truncatingIfNeeded: position.bitPattern)
+                }
+                iterator.iteration = state
+                return try iteratorClose(
+                    JSIteratorRecord(iterator: iterator, next: next),
+                    afterThrow: afterThrow
+                )
             }
-            iterator.iteration = state
-            return try iteratorClose(JSIteratorRecord(iterator: iterator, next: next), afterThrow: afterThrow)
+            return
+        }
+        let next = registers[1]
+        if case .number(let position) = next {
+            let needsRealIterator = registers.knownObject._withUnsafeGuaranteedRef { object in
+                object.collection != nil || !arrayIteratorsHaveNoReturn
+            }
+            guard needsRealIterator else {
+                registers.store(.undefined)
+                return
+            }
         }
         guard case .object(var iterator) = registers.pointee else { return }
         // An error of `return` finds the iteration ended and does not close it again.
@@ -232,7 +254,6 @@ extension JSInterpreter {
                     from: index
                 )
             } else {
-                if arrayIteratorsHaveNoReturn { return }
                 // A script has given the iterators of arrays a `return`, which gets a real one.
                 iterator = arrayIterator(of: iterator, at: position)
             }

@@ -613,7 +613,7 @@ extension JSInterpreter {
         guard let slots = promise.promise, slots.state == .pending else { return }
         slots.state = state
         slots.result = result
-        if case .object = result { promise.registerInRealm() }
+        if case .object = result, !promise.isRegistered { promise.registerInRealm() }
         if state == .rejected && !slots.isHandled {
             promiseRejectionTracker?(.rejected(promise, reason: result))
         }
@@ -703,7 +703,7 @@ extension JSInterpreter {
             guard slots.pendingReactionCount < limits.maximumQueuedJobs else {
                 throw JSError.budgetExceeded("maximumQueuedJobs reached")
             }
-            promise.registerInRealm()
+            if !promise.isRegistered { promise.registerInRealm() }
             slots.appendReaction(
                 fulfill: JSReactionHandler(onFulfilled),
                 reject: JSReactionHandler(onRejected),
@@ -751,7 +751,7 @@ extension JSInterpreter {
             guard slots.pendingReactionCount < limits.maximumQueuedJobs else {
                 throw JSError.budgetExceeded("maximumQueuedJobs reached")
             }
-            promise.registerInRealm()
+            if !promise.isRegistered { promise.registerInRealm() }
             slots.appendReaction(fulfill: handler, reject: handler, destination: .none, referrer: nil)
         case .fulfilled: try enqueue(handler, .next, slots.result)
         case .rejected:
@@ -793,7 +793,13 @@ extension JSInterpreter {
             defer { endCode(saved) }
             do {
                 let value = try callBack(.object(handler), this: .undefined, count: 1) { _ in argument }
-                if let target { try resolvePromise(target, with: value) }
+                if let target {
+                    if case .object = value {
+                        try resolvePromise(target, with: value)
+                    } else {
+                        try fulfillPromise(target, value: value)
+                    }
+                }
             } catch {
                 guard let target, let reason = catchValue(for: error) else { throw error }
                 try rejectPromise(target, reason: reason)
@@ -802,7 +808,13 @@ extension JSInterpreter {
         }
         do {
             let value = try callBack(.object(handler), this: .undefined, count: 1) { _ in argument }
-            if let target { try resolvePromise(target, with: value) }
+            if let target {
+                if case .object = value {
+                    try resolvePromise(target, with: value)
+                } else {
+                    try fulfillPromise(target, value: value)
+                }
+            }
         } catch {
             guard let target, let reason = catchValue(for: error) else { throw error }
             try rejectPromise(target, reason: reason)
@@ -1238,14 +1250,15 @@ extension JSInterpreter {
             let interpreter = Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter).takeUnretainedValue()
             return receiver.knownObject._withUnsafeGuaranteedRef { promise in
                 guard promise.kind == .promise, let slots = promise.promise else { return false }
-                let referrer = JSReferrerCache.current().box(for: interpreter.activeReferrer)
+                let referrer =
+                    interpreter.activeReferrer.map { JSReferrerCache.current().box(for: $0) } ?? nil
                 switch slots.state {
                 case .pending:
                     guard slots.pendingReactionCount < interpreter.limits.maximumQueuedJobs else {
                         return false
                     }
                     let target = interpreter.makePromise()
-                    promise.registerInRealm()
+                    if !promise.isRegistered { promise.registerInRealm() }
                     slots.appendReaction(
                         fulfill: JSReactionHandler(onFulfilled),
                         reject: JSReactionHandler(onRejected),
