@@ -512,16 +512,6 @@ final class DocumentVideo {
             return
         }
         for track in tracks.values {
-            guard let due = track.framePoll, due <= now else { continue }
-            // The document executor samples at compositor cadence even when
-            // no visible paint pulls this retained surface. The native output
-            // supplies the actual media timestamp and returns nil unless a
-            // newer decoded picture is available.
-            track.framePoll = track.started ? now + .nanoseconds(16_666_667) : nil
-            _ = track.surface?.sample()
-            return
-        }
-        for track in tracks.values {
             guard let due = track.timeUpdate, due <= now else { continue }
             // HTML's lower-frequency timeupdate event and controls need a
             // separate script turn from native frame presentation.
@@ -533,6 +523,16 @@ final class DocumentVideo {
                 in: bridge
             )
             try track.element.node.dispatchEvent(DOMEvent(type: "timeupdate"))
+            return
+        }
+        for track in tracks.values {
+            guard let due = track.framePoll, due <= now else { continue }
+            // The document executor samples at compositor cadence even when
+            // no visible paint pulls this retained surface. The native output
+            // supplies the actual media timestamp and returns nil unless a
+            // newer decoded picture is available.
+            track.framePoll = track.started ? now + .nanoseconds(16_666_667) : nil
+            _ = track.surface?.sample()
             return
         }
     }
@@ -600,9 +600,11 @@ final class DocumentVideo {
             guard element.seeking else { return }
             element.seeking = false
             element.pendingSeek = nil
-            // A paused seek is allowed to replace its poster once the decoder
-            // has selected its exact target picture.
-            track.framePoll = bridge.timers.now()
+            // Painting pulls the paused picture on demand. Only force a
+            // headless sample when script is waiting for that presentation.
+            if track.started || bridge.videoFrames.hasPending(for: element.node) {
+                track.framePoll = bridge.timers.now()
+            }
             bridge.needsPaint = true
             try bridge.textTracks.updateActiveCues(
                 for: element.node,
