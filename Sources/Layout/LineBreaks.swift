@@ -4,7 +4,7 @@ import DOM
 import Foundation
 
 /// Minimum character counts for automatic hyphenation (CSS Text 4 §5.3).
-struct HyphenateLimitChars: Equatable {
+struct HyphenateLimitChars: Equatable, Hashable {
     let word: Int
     let before: Int
     let after: Int
@@ -35,10 +35,38 @@ struct HyphenateLimitChars: Equatable {
     }
 }
 
+struct LineBreakCacheKey: Hashable {
+    let text: String
+    let rules: LineBreakRules
+    let includeAutoHyphens: Bool
+}
+
 /// The soft wrap opportunities inside a text (CSS Text §5). Unicode's line breaking
 /// rules supply them, and `word-break`, `line-break` and `hyphens` add or remove some.
-struct LineBreakRules: Equatable {
-    private enum Strictness: String { case normal, loose, strict }
+struct LineBreakRules: Equatable, Hashable {
+    private enum Strictness: String, Hashable { case normal, loose, strict }
+
+    private struct ImmutableLocale: @unchecked Sendable {
+        let value: CFLocale
+    }
+
+    private static let normalLocale = ImmutableLocale(
+        value: CFLocaleCreate(nil, CFLocaleIdentifier("und@lb=normal" as CFString))!
+    )
+    private static let looseLocale = ImmutableLocale(
+        value: CFLocaleCreate(nil, CFLocaleIdentifier("und@lb=loose" as CFString))!
+    )
+    private static let strictLocale = ImmutableLocale(
+        value: CFLocaleCreate(nil, CFLocaleIdentifier("und@lb=strict" as CFString))!
+    )
+
+    private static func locale(for strictness: Strictness) -> CFLocale {
+        switch strictness {
+        case .normal: normalLocale.value
+        case .loose: looseLocale.value
+        case .strict: strictLocale.value
+        }
+    }
 
     private let wraps: Bool
     /// Each preserved space takes room and allows a break after it.
@@ -73,11 +101,15 @@ struct LineBreakRules: Equatable {
         breaksAnywhere = lineBreak == "anywhere"
         let explicitHyphens = box["hyphens"]
         hyphenates = explicitHyphens != "none" && !breaksAnywhere
-        let language = box.node.elementAncestors.first.flatMap(contentLanguage)
-        hyphenatesAuto = explicitHyphens == "auto" && !breaksAnywhere && !(language?.isEmpty ?? true)
+        let wantsAutoHyphens = explicitHyphens == "auto" && !breaksAnywhere
+        let explicitStrictness = Strictness(rawValue: lineBreak)
+        let needsLanguage =
+            wantsAutoHyphens || (explicitStrictness != nil && explicitStrictness != .strict)
+        let language = needsLanguage ? box.contentLanguage : nil
+        hyphenatesAuto = wantsAutoHyphens && !(language?.isEmpty ?? true)
         hyphenLanguage = hyphenatesAuto ? language : nil
         hyphenLimit = hyphenatesAuto ? HyphenateLimitChars(box["hyphenate-limit-chars"]) : .auto
-        if let explicit = Strictness(rawValue: lineBreak) {
+        if let explicit = explicitStrictness {
             strictness = explicit
             let primary = language?.prefix { $0 != "-" }
             isChineseOrJapanese = explicit != .strict && (primary == "ja" || primary == "zh")
@@ -98,6 +130,17 @@ struct LineBreakRules: Equatable {
             guard includeAutoHyphens, hyphenatesAuto else { return ([], []) }
             let auto = autoHyphenOffsets(in: text)
             return (auto, auto)
+        }
+        if wordBreak != .breakAll, !isChineseOrJapanese,
+            let ascii = Self.asciiOpportunities(
+                in: text,
+                includeHyphenBreaks: !(includeAutoHyphens && hyphenatesAuto)
+            )
+        {
+            guard includeAutoHyphens, hyphenatesAuto else { return (ascii, []) }
+            let auto = autoHyphenOffsets(in: text)
+            guard !auto.isEmpty else { return (ascii, []) }
+            return Self.merge(ascii, withAutoHyphens: auto)
         }
         let scalars = Array(text.unicodeScalars)
         var allowed = boundaries(of: scalars.map(resolvingPunctuation))
@@ -257,6 +300,50 @@ struct LineBreakRules: Equatable {
             .contains(start.utf8.count)
     }
 
+    /// Fast exact line-break offsets for pure printable non-space ASCII words when
+    /// `word-break != break-all` and CJK punctuation rules do not apply:
+    /// - If no `-`, `?`, `(`, `[`, or `{` appears, `permits` forbids every interior break.
+    /// - If only `[A-Za-z0-9-]` appear, breaks fall strictly after a `-` run that is both
+    ///   preceded and followed by an ASCII alphanumeric character.
+    static func asciiOpportunities(in text: String, includeHyphenBreaks: Bool = true) -> [Int]? {
+        var hasHyphen = false
+        var onlyAlnumOrHyphen = true
+        for byte in text.utf8 {
+            guard byte >= 0x21 && byte <= 0x7E else { return nil }
+            switch byte {
+            case 0x30...0x39, 0x41...0x5A, 0x61...0x7A:
+                break
+            case UInt8(ascii: "-"):
+                hasHyphen = true
+            case UInt8(ascii: "?"), UInt8(ascii: "("), UInt8(ascii: "["), UInt8(ascii: "{"):
+                return nil
+            default:
+                onlyAlnumOrHyphen = false
+            }
+        }
+        if !hasHyphen { return [] }
+        guard includeHyphenBreaks, onlyAlnumOrHyphen else { return nil }
+        var breaks: [Int] = []
+        var sawAlnum = false
+        var prevWasHyphen = false
+        var index = 0
+        for byte in text.utf8 {
+            let isAlnum =
+                (byte >= 0x30 && byte <= 0x39)
+                || (byte >= 0x41 && byte <= 0x5A)
+                || (byte >= 0x61 && byte <= 0x7A)
+            if isAlnum {
+                if prevWasHyphen && sawAlnum { breaks.append(index) }
+                sawAlnum = true
+                prevWasHyphen = false
+            } else {
+                prevWasHyphen = true
+            }
+            index += 1
+        }
+        return breaks
+    }
+
     /// Reject the common words of alphabetic scripts without segmenting them.
     private static func isUnbreakable(_ text: String) -> Bool {
         var previous: UInt8 = 0
@@ -297,7 +384,7 @@ struct LineBreakRules: Equatable {
                 text as CFString,
                 CFRangeMake(0, text.utf16.count),
                 kCFStringTokenizerUnitLineBreak,
-                CFLocaleCreate(nil, CFLocaleIdentifier("und@lb=\(strictness.rawValue)" as CFString))
+                Self.locale(for: strictness)
             )
         else { return result }
         var index = 0

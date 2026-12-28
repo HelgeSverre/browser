@@ -701,8 +701,10 @@ final class GPUCompositor {
 
         // Keep every draw in page coordinates so clipping, groups and gradients line up at tile edges.
         let rowBytes = width * RenderLimits.bytesPerPixel
-        var pixels = Data(count: try checkedByteCount(bytesPerRow: rowBytes, height: height))
-        try pixels.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
+        let byteCount = try checkedByteCount(bytesPerRow: rowBytes, height: height)
+        // Each tile unconditionally overwrites its region via readback copy, so skip zero-filling.
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 16)
+        do {
             for y in stride(from: 0, to: height, by: tileHeight) {
                 for x in stride(from: 0, to: width, by: tileWidth) {
                     try autoreleasepool {
@@ -713,13 +715,21 @@ final class GPUCompositor {
                             origin: CGPoint(x: x, y: y),
                             width: min(width - x, tileWidth),
                             height: min(height - y, tileHeight),
-                            into: output.baseAddress!.advanced(by: offset),
+                            into: storage.advanced(by: offset),
                             rowStride: rowBytes
                         )
                     }
                 }
             }
+        } catch {
+            storage.deallocate()
+            throw error
         }
+        let pixels = Data(
+            bytesNoCopy: storage,
+            count: byteCount,
+            deallocator: .custom { pointer, _ in pointer.deallocate() }
+        )
         return try image(width: width, height: height, pixels: pixels)
     }
 

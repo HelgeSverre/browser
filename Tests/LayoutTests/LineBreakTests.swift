@@ -69,6 +69,14 @@ struct LineBreakTests {
         ("ab/cd", "", 3, ["ab/cd"]),
         ("ab(cd)", "", 3, ["ab(cd)"]),
         ("ab|cd", "", 3, ["ab|cd"]),
+        ("ab-cd", "", 3, ["ab-", "cd"]),
+        ("ab-12", "", 3, ["ab-", "12"]),
+        ("ab--cd", "", 4, ["ab--", "cd"]),
+        ("-abcd", "", 3, ["-abcd"]),
+        ("abcd-", "", 3, ["abcd-"]),
+        ("1.2.3", "", 3, ["1.2.3"]),
+        ("2026-12-28", "", 5, ["2026-", "12-28"]),
+        ("2026-12-289", "", 5, ["2026-", "12-", "289"]),
         ("日|本", "", 3, ["日|", "本"]),
         ("日本日本", "", 4, ["日本", "日本"]),
         ("日本。日", "", 4, ["日", "本。", "日"]),
@@ -79,6 +87,11 @@ struct LineBreakTests {
         ("日本ー日", "", 4, ["日本", "ー日"]),
         // Chinese and Japanese text relaxes more punctuation.
         ("<b lang=ja>日本・日</b>", "line-break:loose", 4, ["日本", "・日"]),
+        ("<b lang=ja><span style='color:inherit'>日本・日</span></b>", "line-break:loose", 4, ["日本", "・日"]),
+        (
+            "<b lang=ja><i style='display:contents' lang=en>日本・日</i></b>", "line-break:loose", 4,
+            ["日", "本・", "日"]
+        ),
         ("<b lang=ja>日本・日</b>", "line-break:normal", 4, ["日", "本・", "日"]),
         ("日本・日", "line-break:loose", 4, ["日", "本・", "日"]),
         ("<b lang=ja>日本〜日</b>", "line-break:normal", 4, ["日本", "〜日"]),
@@ -262,6 +275,23 @@ struct LineBreakTests {
         let plainMin = try minContentWidth("<span lang=en>internationalization</span>", style: "")
         let autoMin = try minContentWidth("<span lang=en>internationalization</span>", style: "hyphens:auto")
         #expect(abs(autoMin - plainMin) < 0.1)
+    }
+
+    @Test("ASCII line-break fast path covers hyphen and punctuation boundaries")
+    func asciiLineBreakFastPath() {
+        #expect(LineBreakRules.asciiOpportunities(in: "alpha-beta") == [6])
+        #expect(LineBreakRules.asciiOpportunities(in: "alpha-12") == [6])
+        #expect(LineBreakRules.asciiOpportunities(in: "alpha--beta") == [7])
+        #expect(LineBreakRules.asciiOpportunities(in: "2026-12-28") == [5, 8])
+        #expect(LineBreakRules.asciiOpportunities(in: "-alpha") == [])
+        #expect(LineBreakRules.asciiOpportunities(in: "alpha-") == [])
+        #expect(LineBreakRules.asciiOpportunities(in: "1.2.3") == [])
+        #expect(LineBreakRules.asciiOpportunities(in: "a:b/c") == [])
+        #expect(LineBreakRules.asciiOpportunities(in: "a?b") == nil)
+        #expect(LineBreakRules.asciiOpportunities(in: "a(b)") == nil)
+        #expect(LineBreakRules.asciiOpportunities(in: "a.-b") == nil)
+        #expect(LineBreakRules.asciiOpportunities(in: "a-b", includeHyphenBreaks: false) == nil)
+        #expect(LineBreakRules.asciiOpportunities(in: "a\u{00A0}b") == nil)
     }
 
     private func layout(_ html: String, style: String, columns: Int) -> LayoutEngine {

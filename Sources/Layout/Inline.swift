@@ -715,17 +715,20 @@ extension Engine {
     ) -> [InlinePiece] {
         let source = textOverride ?? box.node.data
         let continues = continuesWord ?? box.continuesWord
-        let transform = box.textTransform
-        let rules = LineBreakRules(box, wraps: mode.wraps, breaksSpaces: mode.breaksSpaces)
         let useCache = textOverride == nil && continuesWord == nil
-        if useCache, let cached = box.inlineTextCache, cached.cascade === box.fontCascade,
-            cached.spacing == box.spacing, cached.transform == transform,
-            cached.continuesWord == continues, cached.writingMode == box.writingModeKind,
-            cached.mode == mode, cached.rules == rules,
+        if useCache, let cached = box.inlineTextCache,
+            cached.styleGeneration == box.styleGeneration,
+            cached.cascade === box.fontCascade,
+            cached.spacing == box.spacing,
+            cached.continuesWord == continues,
+            cached.writingMode == box.writingModeKind,
+            cached.mode == mode,
             cached.source.utf8.elementsEqual(source.utf8)
         {
             return cached.pieces
         }
+        let transform = box.textTransform
+        let rules = LineBreakRules(box, wraps: mode.wraps, breaksSpaces: mode.breaksSpaces)
         let input = transform.apply(to: source, continuesWord: continues)
         var result: [InlinePiece] = []
         var word = ""
@@ -733,7 +736,14 @@ extension Engine {
 
         func finishWord() {
             if !word.isEmpty {
-                let opportunities = rules.opportunities(in: word)
+                let key = LineBreakCacheKey(text: word, rules: rules, includeAutoHyphens: true)
+                let opportunities: (breaks: [Int], autoHyphens: [Int])
+                if let cached = lineBreakCache[key] {
+                    opportunities = cached
+                } else {
+                    opportunities = rules.opportunities(in: word)
+                    lineBreakCache[key] = opportunities
+                }
                 result.append(
                     .word(
                         word,

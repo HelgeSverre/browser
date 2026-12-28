@@ -34,12 +34,12 @@ extension Box {
                 case .thin: width = 1
                 case .medium: width = 3
                 case .thick: width = 5
-                default: width = lengths.resolve(dim, basis: 0) ?? 0
+                default: width = dim.pixelValue ?? lengths.resolve(dim, basis: 0) ?? 0
                 }
             } else {
                 let widthKey = Self.borderWidthKeys[side]
                 let value = style[widthKey] ?? ""
-                width = Self.resolveBorderWidthString(value, lengths: lengths)
+                width = Self.resolveBorderWidthString(value) { self.lengths }
             }
             return width > 0 ? max(1, floor(width * scale)) / scale : 0
         }
@@ -57,17 +57,21 @@ extension Box {
         "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
     ]
 
-    private static func resolveBorderWidthString(_ value: String, lengths: CSSLength) -> Double {
+    private static func resolveBorderWidthString(_ value: String, lengths: () -> CSSLength) -> Double {
         switch value {
-        case "", "medium": 3
-        case "thin": 1
-        case "thick": 5
+        case "", "medium": return 3
+        case "thin": return 1
+        case "thick": return 5
         default:
+            if value.hasSuffix("px"), let pixels = Double(value.dropLast(2)), pixels.isFinite {
+                return pixels
+            }
+            if value == "0" { return 0 }
             switch value.lowercased() {
-            case "thin": 1
-            case "medium": 3
-            case "thick": 5
-            default: lengths.resolve(value, basis: 0) ?? 0
+            case "thin": return 1
+            case "medium": return 3
+            case "thick": return 5
+            default: return lengths().resolve(value, basis: 0) ?? 0
             }
         }
     }
@@ -79,7 +83,7 @@ extension Box {
         else { return 0 }
         let borderStyle = rawStyle.lowercased()
         guard borderStyle != "none", borderStyle != "hidden" else { return 0 }
-        let width = Self.resolveBorderWidthString(style[widthKey] ?? "", lengths: lengths)
+        let width = Self.resolveBorderWidthString(style[widthKey] ?? "") { self.lengths }
         return width > 0 ? max(1, floor(width * scale)) / scale : 0
     }
 

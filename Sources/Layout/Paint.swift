@@ -653,16 +653,17 @@ final class PaintPass {
         }
         let cursor = box["cursor"]
         let pointerEvents = box["pointer-events"]
-        let visibilityRaw = box["visibility"]
-        let visibility = visibilityRaw.isEmpty ? inheritedVisibility : Visibility(visibilityRaw)
-        if retained == nil, !box.isGenerated {
+        let hasDeclaredVisibility = box.style.hasDeclaredVisibility
+        let visibility = hasDeclaredVisibility ? box.style.visibilityValue : inheritedVisibility
+        if retained == nil, !box.isGenerated, !box.node.tag.hasPrefix("#") {
             interactions.record(
                 box.node,
                 bounds: rect,
                 usesOwnBounds: box.displayKind != .inline,
                 cursor: cursor,
                 pointerEvents: pointerEvents,
-                visibility: visibilityRaw.isEmpty ? context.inheritedVisibility.rawKeyword : visibilityRaw
+                visibility: hasDeclaredVisibility
+                    ? visibility.rawKeyword : context.inheritedVisibility.rawKeyword
             )
         }
         let clipPath = box.clipPath(in: local)
