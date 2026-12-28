@@ -1,0 +1,91 @@
+import CoreGraphics
+import Foundation
+import Networking
+import Testing
+
+@testable import Web
+
+@Suite struct ScriptScrollTimelinesTests {
+    private let url = URL(string: "https://example.test/")!
+
+    @Test func progressTimelinesExposeTypedTimesAndTrackElementScroll() async throws {
+        let page = Page(
+            html: """
+                <style>
+                  #scroller { width: 100px; height: 100px; overflow: scroll }
+                  #spacer { height: 300px }
+                  #subject { height: 20px }
+                </style>
+                <div id="scroller"><div id="subject"></div><div id="spacer"></div></div>
+                <script>
+                  const scroller = document.getElementById("scroller");
+                  const subject = document.getElementById("subject");
+                  window.scrollTimeline = new ScrollTimeline({ source: scroller, axis: "y" });
+                  window.viewTimeline = new ViewTimeline({ subject, axis: "block" });
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 180, height: 140))
+        _ = try await page.evaluateConsole(
+            """
+            scroller.scrollTop = 100;
+            const time = scrollTimeline.currentTime;
+            const timelineDuration = scrollTimeline.duration;
+            const inactive = new ScrollTimeline({ source: null });
+            const animation = subject.animate(
+              [{ opacity: 0 }, { opacity: 1 }],
+              { duration: 100, timeline: scrollTimeline, rangeStart: "10%", rangeEnd: "90%" }
+            );
+            const start = animation.rangeStart, end = animation.rangeEnd;
+            document.title = [
+              scrollTimeline instanceof AnimationTimeline,
+              viewTimeline instanceof ScrollTimeline,
+              viewTimeline.source === scroller,
+              inactive.source === null && inactive.currentTime === null,
+              time instanceof CSSUnitValue && time.unit === "percent" && time.value > 0,
+              timelineDuration instanceof CSSUnitValue && timelineDuration.value === 100,
+              animation.timeline === scrollTimeline,
+              animation.currentTime instanceof CSSUnitValue,
+              start.rangeName === "none" && start.offset.value === 10,
+              end.rangeName === "none" && end.offset.value === 90,
+              document.timeline.duration === null,
+            ].every(Boolean) ? "ok" : "failed";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func animationRangeAcceptsRangeObjectsWithTypedOffsets() async throws {
+        let page = Page(
+            html: "<div id=target></div><script>window.animation = new Animation()</script>",
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = try await page.evaluateConsole(
+            """
+            animation.rangeStart = { rangeName: "entry", offset: CSS.percent(25) };
+            animation.rangeEnd = "exit 75%";
+            document.title = [
+              animation.rangeStart.rangeName,
+              animation.rangeStart.offset.unit,
+              animation.rangeStart.offset.value,
+              animation.rangeEnd.rangeName,
+              animation.rangeEnd.offset.value,
+            ].join(":");
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "entry:percent:25:exit:75")
+    }
+}
