@@ -137,6 +137,10 @@ package final class FontCascade {
     private let faces: [Face]
     private let fallback: StyledFont
     private let ascii: CTFont?
+    // Pending faces are immutable within one cascade. Cache their resolution
+    // for shaping as well as for the initial demand walk.
+    private var resolvedASCII: UInt128 = 0
+    private var asciiFonts = [StyledFont?](repeating: nil, count: 128)
     /// The font of all text, if there is no choice.
     private let single: CTFont?
 
@@ -230,6 +234,18 @@ package final class FontCascade {
     /// A possible match suspends the search until its cmap is known. While
     /// waiting, use an already available face without starting other requests.
     private func font(for cluster: Character) -> StyledFont {
+        if let code = cluster.asciiValue {
+            let bit = UInt128(1) << code
+            if resolvedASCII & bit != 0 { return asciiFonts[Int(code)]! }
+            let resolved = resolveFont(for: cluster)
+            resolvedASCII |= bit
+            asciiFonts[Int(code)] = resolved
+            return resolved
+        }
+        return resolveFont(for: cluster)
+    }
+
+    private func resolveFont(for cluster: Character) -> StyledFont {
         if StyledFont.isEmojiCapableCluster(cluster) {
             let scalars = cluster.unicodeScalars
             let variant = fallback.emojiVariant
@@ -247,13 +263,20 @@ package final class FontCascade {
                 }
             }
         }
-        guard let match = faces.first(where: { $0.matches(cluster) }) else { return fallback }
-        switch match.source {
-        case .loaded(let font, _): return font
-        case .pending(let path, let demand):
-            demand.sources.insert(path)
-            return faces.first { $0.font != nil && $0.matches(cluster) }?.font ?? fallback
+        for index in faces.indices {
+            let face = faces[index]
+            guard face.matches(cluster) else { continue }
+            switch face.source {
+            case .loaded(let font, _): return font
+            case .pending(let path, let demand):
+                demand.sources.insert(path)
+                let following = faces.index(after: index)..<faces.endIndex
+                return faces[following].first {
+                    $0.font != nil && $0.matches(cluster)
+                }?.font ?? fallback
+            }
         }
+        return fallback
     }
 
     func singleFont(for text: String) -> CTFont? {
