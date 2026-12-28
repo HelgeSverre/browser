@@ -507,10 +507,39 @@ extension JSInterpreter {
         return .string(state.formatter().string(from: Date(timeIntervalSince1970: time / 1_000)))
     }
 
-    private func dateTimeValue(_ value: JSValue) throws -> Date {
+    private func dateTimeValue(_ value: JSValue, timeZone: TimeZone? = nil) throws -> Date {
         let time: Double
         if case .undefined = value {
             time = Date().timeIntervalSince1970 * 1_000
+        } else if case .object(let object) = value, let record = object.temporal {
+            let offsetSeconds = Double(timeZone?.secondsFromGMT() ?? 0)
+            switch record.payload {
+            case .instant(let ns):
+                return Date(timeIntervalSince1970: Double(ns / TemporalMath.nsPerMillisecond) / 1_000)
+            case .plainDate(let date, _):
+                let dt = TemporalISODateTime(date: date, time: .midnight)
+                let ns = TemporalMath.isoDateToEpochNanoseconds(dt)
+                return Date(timeIntervalSince1970: Double(ns / TemporalMath.nsPerSecond) - offsetSeconds)
+            case .plainDateTime(let dt, _):
+                let ns = TemporalMath.isoDateToEpochNanoseconds(dt)
+                return Date(timeIntervalSince1970: Double(ns / TemporalMath.nsPerSecond) - offsetSeconds)
+            case .plainYearMonth(let date, _):
+                let dt = TemporalISODateTime(date: date, time: .midnight)
+                let ns = TemporalMath.isoDateToEpochNanoseconds(dt)
+                return Date(timeIntervalSince1970: Double(ns / TemporalMath.nsPerSecond) - offsetSeconds)
+            case .plainMonthDay(let date, _):
+                let dt = TemporalISODateTime(date: date, time: .midnight)
+                let ns = TemporalMath.isoDateToEpochNanoseconds(dt)
+                return Date(timeIntervalSince1970: Double(ns / TemporalMath.nsPerSecond) - offsetSeconds)
+            case .plainTime(let t):
+                let dt = TemporalISODateTime(date: TemporalISODate(year: 1970, month: 1, day: 1), time: t)
+                let ns = TemporalMath.isoDateToEpochNanoseconds(dt)
+                return Date(timeIntervalSince1970: Double(ns / TemporalMath.nsPerSecond) - offsetSeconds)
+            case .zonedDateTime:
+                throw JSError.type("Intl.DateTimeFormat cannot format a Temporal.ZonedDateTime directly")
+            case .duration:
+                throw JSError.type("Intl.DateTimeFormat cannot format a Temporal.Duration")
+            }
         } else if case .object(let object) = value, let dateValue = object.dateValue {
             time = dateValue
         } else {

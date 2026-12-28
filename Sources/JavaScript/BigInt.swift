@@ -45,7 +45,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
     }
 
     @inline(__always)
-    private static func fromInt128(_ number: Int128) -> Self {
+    static func fromInt128(_ number: Int128) -> Self {
         if fitsSmall(number) { return Self(small: number) }
         let magnitude = number.magnitude
         let low = UInt64(truncatingIfNeeded: magnitude)

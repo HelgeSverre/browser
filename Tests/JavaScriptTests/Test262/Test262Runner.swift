@@ -60,7 +60,7 @@ final class Test262Runner {
         "TypedArray", "DataView", "Int8Array", "Int16Array", "Int32Array", "Uint8Array", "Uint16Array",
         "Uint32Array", "Uint8ClampedArray", "Float16Array", "Float32Array", "Float64Array",
         "arraybuffer-transfer", "resizable-arraybuffer", "iterator-helpers", "iterator-sequencing",
-        "joint-iteration", "promise-try", "uint8array-base64", "legacy-regexp", "for-of",
+        "joint-iteration", "promise-try", "uint8array-base64", "legacy-regexp", "for-of", "Temporal",
     ]
 
     /// Flags that require host behaviour the engine does not have: shared-memory agents.

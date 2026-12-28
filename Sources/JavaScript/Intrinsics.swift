@@ -417,6 +417,7 @@ extension JSInterpreter {
         installKeyedCollections()
         installWeakRefs()
         installDate()
+        installTemporal()
         installIntl()
         installURIFunctions()
         installPromise()

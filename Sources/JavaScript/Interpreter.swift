@@ -198,6 +198,14 @@ final class JSInterpreter {
     let symbolPrototype: JSObject
     let promisePrototype: JSObject
     let datePrototype: JSObject
+    let temporalInstantPrototype: JSObject
+    let temporalDurationPrototype: JSObject
+    let temporalPlainTimePrototype: JSObject
+    let temporalPlainDatePrototype: JSObject
+    let temporalPlainDateTimePrototype: JSObject
+    let temporalPlainYearMonthPrototype: JSObject
+    let temporalPlainMonthDayPrototype: JSObject
+    let temporalZonedDateTimePrototype: JSObject
     let regExpPrototype: JSObject
     let arrayBufferPrototype: JSObject
     let typedArrayPrototype: JSObject
@@ -278,6 +286,9 @@ final class JSInterpreter {
             objectPrototype, functionPrototype, asyncFunctionPrototype, arrayPrototype, stringPrototype,
             asyncGeneratorFunctionPrototype, asyncIteratorPrototype, asyncGeneratorPrototypeObject,
             numberPrototype, bigIntPrototype, booleanPrototype, symbolPrototype, datePrototype,
+            temporalInstantPrototype, temporalDurationPrototype, temporalPlainTimePrototype,
+            temporalPlainDatePrototype, temporalPlainDateTimePrototype, temporalPlainYearMonthPrototype,
+            temporalPlainMonthDayPrototype, temporalZonedDateTimePrototype,
             regExpPrototype,
             errorPrototype,
             globalObject, promisePrototype, arrayBufferPrototype, typedArrayPrototype, dataViewPrototype,
@@ -333,6 +344,14 @@ final class JSInterpreter {
         symbolPrototype = JSObject(prototype: objectPrototype)
         promisePrototype = JSObject(prototype: objectPrototype)
         datePrototype = JSObject(prototype: objectPrototype)
+        temporalInstantPrototype = JSObject(prototype: objectPrototype)
+        temporalDurationPrototype = JSObject(prototype: objectPrototype)
+        temporalPlainTimePrototype = JSObject(prototype: objectPrototype)
+        temporalPlainDatePrototype = JSObject(prototype: objectPrototype)
+        temporalPlainDateTimePrototype = JSObject(prototype: objectPrototype)
+        temporalPlainYearMonthPrototype = JSObject(prototype: objectPrototype)
+        temporalPlainMonthDayPrototype = JSObject(prototype: objectPrototype)
+        temporalZonedDateTimePrototype = JSObject(prototype: objectPrototype)
         regExpPrototype = JSObject(prototype: objectPrototype)
         arrayBufferPrototype = JSObject(prototype: objectPrototype)
         typedArrayPrototype = JSObject(prototype: objectPrototype)

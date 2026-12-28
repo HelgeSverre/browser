@@ -30,6 +30,1350 @@ built-ins/RegExp/character-class-escape-non-whitespace.js	sloppy	limit
 built-ins/RegExp/character-class-escape-non-whitespace.js	strict	limit
 built-ins/Symbol/species/builtin-getter-name.js	sloppy	exception: TypeError
 built-ins/Symbol/species/builtin-getter-name.js	strict	exception: TypeError
+built-ins/Temporal/Duration/compare/argument-duration-precision-exact-numerical-values.js	sloppy	exception: RangeError
+built-ins/Temporal/Duration/compare/argument-duration-precision-exact-numerical-values.js	strict	exception: RangeError
+built-ins/Temporal/Duration/compare/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/Duration/compare/order-of-operations.js	strict	assertion
+built-ins/Temporal/Duration/compare/relativeto-no-fractional-minutes-hours.js	sloppy	assertion
+built-ins/Temporal/Duration/compare/relativeto-no-fractional-minutes-hours.js	strict	assertion
+built-ins/Temporal/Duration/compare/relativeto-plaindate-add24hourdaystonormalizedtimeduration-out-of-range.js	sloppy	assertion
+built-ins/Temporal/Duration/compare/relativeto-plaindate-add24hourdaystonormalizedtimeduration-out-of-range.js	strict	assertion
+built-ins/Temporal/Duration/compare/relativeto-propertybag-infinity-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/Duration/compare/relativeto-propertybag-infinity-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/Duration/compare/relativeto-propertybag-invalid-offset-string.js	sloppy	assertion
+built-ins/Temporal/Duration/compare/relativeto-propertybag-invalid-offset-string.js	strict	assertion
+built-ins/Temporal/Duration/compare/relativeto-propertybag-timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/Duration/compare/relativeto-propertybag-timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/Duration/compare/relativeto-propertybag-timezone-string-leap-second.js	sloppy	assertion
+built-ins/Temporal/Duration/compare/relativeto-propertybag-timezone-string-leap-second.js	strict	assertion
+built-ins/Temporal/Duration/compare/relativeto-propertybag-timezone-string-year-zero.js	sloppy	assertion
+built-ins/Temporal/Duration/compare/relativeto-propertybag-timezone-string-year-zero.js	strict	assertion
+built-ins/Temporal/Duration/compare/relativeto-propertybag-timezone-wrong-type.js	sloppy	assertion
+built-ins/Temporal/Duration/compare/relativeto-propertybag-timezone-wrong-type.js	strict	assertion
+built-ins/Temporal/Duration/compare/relativeto-string-invalid.js	sloppy	assertion
+built-ins/Temporal/Duration/compare/relativeto-string-invalid.js	strict	assertion
+built-ins/Temporal/Duration/compare/relativeto-string-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/Duration/compare/relativeto-string-limits.js	strict	exception: RangeError
+built-ins/Temporal/Duration/compare/relativeto-string-wrong-offset.js	sloppy	assertion
+built-ins/Temporal/Duration/compare/relativeto-string-wrong-offset.js	strict	assertion
+built-ins/Temporal/Duration/compare/relativeto-string.js	sloppy	exception: RangeError
+built-ins/Temporal/Duration/compare/relativeto-string.js	strict	exception: RangeError
+built-ins/Temporal/Duration/compare/relativeto-sub-minute-offset.js	sloppy	assertion
+built-ins/Temporal/Duration/compare/relativeto-sub-minute-offset.js	strict	assertion
+built-ins/Temporal/Duration/fractional-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/Duration/fractional-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/Duration/from/argument-duration-precision-exact-numerical-values.js	sloppy	exception: RangeError
+built-ins/Temporal/Duration/from/argument-duration-precision-exact-numerical-values.js	strict	exception: RangeError
+built-ins/Temporal/Duration/from/argument-object-invalid.js	sloppy	assertion
+built-ins/Temporal/Duration/from/argument-object-invalid.js	strict	assertion
+built-ins/Temporal/Duration/from/argument-string-fractional-units-rounding-mode.js	sloppy	assertion
+built-ins/Temporal/Duration/from/argument-string-fractional-units-rounding-mode.js	strict	assertion
+built-ins/Temporal/Duration/from/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/Duration/from/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/Duration/from/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/Duration/from/order-of-operations.js	strict	assertion
+built-ins/Temporal/Duration/out-of-range.js	sloppy	assertion
+built-ins/Temporal/Duration/out-of-range.js	strict	assertion
+built-ins/Temporal/Duration/prototype/add/argument-duration-precision-exact-numerical-values.js	sloppy	exception: RangeError
+built-ins/Temporal/Duration/prototype/add/argument-duration-precision-exact-numerical-values.js	strict	exception: RangeError
+built-ins/Temporal/Duration/prototype/add/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/add/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/Duration/prototype/add/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/add/order-of-operations.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/balances-up-to-weeks.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/balances-up-to-weeks.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/case-where-relativeto-affects-rounding-mode-half-even.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/case-where-relativeto-affects-rounding-mode-half-even.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/exact-multiple-of-larger-unit-plaindate.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/exact-multiple-of-larger-unit-plaindate.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/exact-multiple-of-larger-unit-zoned.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/exact-multiple-of-larger-unit-zoned.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/invalid-increments.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/invalid-increments.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/next-day-out-of-range.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/next-day-out-of-range.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/options-wrong-type.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/Duration/prototype/round/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/Duration/prototype/round/out-of-range-nudged-epochns.js	sloppy	exception: RangeError
+built-ins/Temporal/Duration/prototype/round/out-of-range-nudged-epochns.js	strict	exception: RangeError
+built-ins/Temporal/Duration/prototype/round/relativeto-date-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/Duration/prototype/round/relativeto-date-limits.js	strict	exception: RangeError
+built-ins/Temporal/Duration/prototype/round/relativeto-largestunit-smallestunit-combinations.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/relativeto-largestunit-smallestunit-combinations.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/relativeto-propertybag-timezone-large-time-component-out-of-range.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/relativeto-propertybag-timezone-large-time-component-out-of-range.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/relativeto-propertybag-timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/relativeto-propertybag-timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/relativeto-string-limits.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/relativeto-string-limits.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/relativeto-zoneddatetime-at-limits.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/relativeto-zoneddatetime-at-limits.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/round-and-balance-calendar-units-with-increment-disallowed.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/round-and-balance-calendar-units-with-increment-disallowed.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/roundingincrement-non-integer.js	sloppy	exception: RangeError
+built-ins/Temporal/Duration/prototype/round/roundingincrement-non-integer.js	strict	exception: RangeError
+built-ins/Temporal/Duration/prototype/round/roundingmode-ceil.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-ceil.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-expand.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-expand.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-floor.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-floor.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-halfCeil.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-halfCeil.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-halfEven.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-halfEven.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-halfExpand.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-halfExpand.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-halfFloor.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-halfFloor.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-halfTrunc.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-halfTrunc.js	strict	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-trunc.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/round/roundingmode-trunc.js	strict	assertion
+built-ins/Temporal/Duration/prototype/subtract/argument-duration-precision-exact-numerical-values.js	sloppy	exception: RangeError
+built-ins/Temporal/Duration/prototype/subtract/argument-duration-precision-exact-numerical-values.js	strict	exception: RangeError
+built-ins/Temporal/Duration/prototype/subtract/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/subtract/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/Duration/prototype/subtract/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/subtract/order-of-operations.js	strict	assertion
+built-ins/Temporal/Duration/prototype/toString/fractionalseconddigits-exact-number-of-digits.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/toString/fractionalseconddigits-exact-number-of-digits.js	strict	assertion
+built-ins/Temporal/Duration/prototype/toString/options-read-before-algorithmic-validation.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/toString/options-read-before-algorithmic-validation.js	strict	assertion
+built-ins/Temporal/Duration/prototype/toString/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/toString/order-of-operations.js	strict	assertion
+built-ins/Temporal/Duration/prototype/toString/round-cross-unit-boundary.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/toString/round-cross-unit-boundary.js	strict	assertion
+built-ins/Temporal/Duration/prototype/toString/throws-when-rounded-duration-is-invalid.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/toString/throws-when-rounded-duration-is-invalid.js	strict	assertion
+built-ins/Temporal/Duration/prototype/toString/total-of-duration-time-units-out-of-range.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/toString/total-of-duration-time-units-out-of-range.js	strict	assertion
+built-ins/Temporal/Duration/prototype/total/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/total/options-wrong-type.js	strict	assertion
+built-ins/Temporal/Duration/prototype/total/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/Duration/prototype/total/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/Duration/prototype/total/precision-exact-mathematical-values-1.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/total/precision-exact-mathematical-values-1.js	strict	assertion
+built-ins/Temporal/Duration/prototype/total/precision-exact-mathematical-values-2.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/total/precision-exact-mathematical-values-2.js	strict	assertion
+built-ins/Temporal/Duration/prototype/total/precision-exact-mathematical-values-5.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/total/precision-exact-mathematical-values-5.js	strict	assertion
+built-ins/Temporal/Duration/prototype/total/precision-exact-mathematical-values-6.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/total/precision-exact-mathematical-values-6.js	strict	assertion
+built-ins/Temporal/Duration/prototype/total/precision-exact-mathematical-values-7.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/total/precision-exact-mathematical-values-7.js	strict	assertion
+built-ins/Temporal/Duration/prototype/total/relativeto-date-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/Duration/prototype/total/relativeto-date-limits.js	strict	exception: RangeError
+built-ins/Temporal/Duration/prototype/total/relativeto-propertybag-timezone-large-time-component-out-of-range.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/total/relativeto-propertybag-timezone-large-time-component-out-of-range.js	strict	assertion
+built-ins/Temporal/Duration/prototype/total/relativeto-propertybag-timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/total/relativeto-propertybag-timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/Duration/prototype/total/relativeto-string-limits.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/total/relativeto-string-limits.js	strict	assertion
+built-ins/Temporal/Duration/prototype/total/relativeto-total-of-each-unit.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/total/relativeto-total-of-each-unit.js	strict	assertion
+built-ins/Temporal/Duration/prototype/total/relativeto-zoneddatetime-at-limits.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/total/relativeto-zoneddatetime-at-limits.js	strict	assertion
+built-ins/Temporal/Duration/prototype/total/throws-if-target-nanoseconds-outside-valid-limits.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/total/throws-if-target-nanoseconds-outside-valid-limits.js	strict	assertion
+built-ins/Temporal/Duration/prototype/with/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/with/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/Duration/prototype/with/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/Duration/prototype/with/order-of-operations.js	strict	assertion
+built-ins/Temporal/Instant/compare/argument-object-tostring.js	sloppy	assertion
+built-ins/Temporal/Instant/compare/argument-object-tostring.js	strict	assertion
+built-ins/Temporal/Instant/compare/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/Instant/compare/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/Instant/compare/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/Instant/compare/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/Instant/compare/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/Instant/compare/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/Instant/compare/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/Instant/compare/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/Instant/compare/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/Instant/compare/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/Instant/compare/argument-wrong-type.js	sloppy	assertion
+built-ins/Temporal/Instant/compare/argument-wrong-type.js	strict	assertion
+built-ins/Temporal/Instant/from/argument-object-tostring.js	sloppy	assertion
+built-ins/Temporal/Instant/from/argument-object-tostring.js	strict	assertion
+built-ins/Temporal/Instant/from/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/Instant/from/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/Instant/from/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/Instant/from/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/Instant/from/argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/Instant/from/argument-string-invalid.js	strict	assertion
+built-ins/Temporal/Instant/from/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/Instant/from/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/Instant/from/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/Instant/from/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/Instant/from/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/Instant/from/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/Instant/from/instant-string-sub-minute-offset.js	sloppy	assertion
+built-ins/Temporal/Instant/from/instant-string-sub-minute-offset.js	strict	assertion
+built-ins/Temporal/Instant/fromEpochMilliseconds/non-integer.js	sloppy	assertion
+built-ins/Temporal/Instant/fromEpochMilliseconds/non-integer.js	strict	assertion
+built-ins/Temporal/Instant/prototype/add/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/add/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/Instant/prototype/add/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/add/order-of-operations.js	strict	assertion
+built-ins/Temporal/Instant/prototype/equals/argument-object-tostring.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/equals/argument-object-tostring.js	strict	assertion
+built-ins/Temporal/Instant/prototype/equals/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/equals/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/Instant/prototype/equals/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/equals/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/Instant/prototype/equals/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/equals/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/Instant/prototype/equals/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/equals/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/Instant/prototype/equals/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/Instant/prototype/equals/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/Instant/prototype/equals/argument-wrong-type.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/equals/argument-wrong-type.js	strict	assertion
+built-ins/Temporal/Instant/prototype/equals/instant-string-sub-minute-offset.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/equals/instant-string-sub-minute-offset.js	strict	assertion
+built-ins/Temporal/Instant/prototype/round/options-read-before-algorithmic-validation.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/round/options-read-before-algorithmic-validation.js	strict	assertion
+built-ins/Temporal/Instant/prototype/round/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/round/options-wrong-type.js	strict	assertion
+built-ins/Temporal/Instant/prototype/since/argument-object-tostring.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/since/argument-object-tostring.js	strict	assertion
+built-ins/Temporal/Instant/prototype/since/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/since/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/Instant/prototype/since/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/since/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/Instant/prototype/since/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/since/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/Instant/prototype/since/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/since/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/Instant/prototype/since/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/Instant/prototype/since/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/Instant/prototype/since/argument-wrong-type.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/since/argument-wrong-type.js	strict	assertion
+built-ins/Temporal/Instant/prototype/since/instant-string-sub-minute-offset.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/since/instant-string-sub-minute-offset.js	strict	assertion
+built-ins/Temporal/Instant/prototype/since/invalid-increments.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/since/invalid-increments.js	strict	assertion
+built-ins/Temporal/Instant/prototype/since/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/Instant/prototype/since/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/Instant/prototype/since/roundingmode-ceil.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/since/roundingmode-ceil.js	strict	assertion
+built-ins/Temporal/Instant/prototype/since/roundingmode-floor.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/since/roundingmode-floor.js	strict	assertion
+built-ins/Temporal/Instant/prototype/since/roundingmode-halfCeil.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/since/roundingmode-halfCeil.js	strict	assertion
+built-ins/Temporal/Instant/prototype/since/roundingmode-halfFloor.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/since/roundingmode-halfFloor.js	strict	assertion
+built-ins/Temporal/Instant/prototype/subtract/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/subtract/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/Instant/prototype/subtract/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/subtract/order-of-operations.js	strict	assertion
+built-ins/Temporal/Instant/prototype/toString/options-read-before-algorithmic-validation.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/toString/options-read-before-algorithmic-validation.js	strict	assertion
+built-ins/Temporal/Instant/prototype/toString/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/toString/order-of-operations.js	strict	assertion
+built-ins/Temporal/Instant/prototype/toString/rounding-cross-midnight.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/toString/rounding-cross-midnight.js	strict	assertion
+built-ins/Temporal/Instant/prototype/toString/timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/toString/timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/Instant/prototype/toZonedDateTimeISO/timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/toZonedDateTimeISO/timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/Instant/prototype/until/argument-object-tostring.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/until/argument-object-tostring.js	strict	assertion
+built-ins/Temporal/Instant/prototype/until/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/until/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/Instant/prototype/until/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/until/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/Instant/prototype/until/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/until/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/Instant/prototype/until/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/until/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/Instant/prototype/until/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/Instant/prototype/until/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/Instant/prototype/until/argument-wrong-type.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/until/argument-wrong-type.js	strict	assertion
+built-ins/Temporal/Instant/prototype/until/instant-string-sub-minute-offset.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/until/instant-string-sub-minute-offset.js	strict	assertion
+built-ins/Temporal/Instant/prototype/until/invalid-increments.js	sloppy	assertion
+built-ins/Temporal/Instant/prototype/until/invalid-increments.js	strict	assertion
+built-ins/Temporal/Instant/prototype/until/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/Instant/prototype/until/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/Now/plainDateISO/timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/Now/plainDateISO/timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/Now/plainDateTimeISO/timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/Now/plainDateTimeISO/timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/Now/plainTimeISO/timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/Now/plainTimeISO/timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/Now/zonedDateTimeISO/timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/Now/zonedDateTimeISO/timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/PlainDate/compare/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/compare/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/compare/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainDate/compare/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainDate/compare/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainDate/compare/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainDate/compare/argument-string-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/compare/argument-string-limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/compare/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainDate/compare/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainDate/compare/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainDate/compare/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainDate/compare/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/compare/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/from/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/from/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/from/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainDate/from/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainDate/from/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainDate/from/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainDate/from/argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainDate/from/argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainDate/from/argument-string-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/from/argument-string-limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/from/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainDate/from/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainDate/from/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainDate/from/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainDate/from/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/from/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/from/limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/from/limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/from/monthcode-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainDate/from/monthcode-invalid.js	strict	assertion
+built-ins/Temporal/PlainDate/from/negative-month-or-day.js	sloppy	assertion
+built-ins/Temporal/PlainDate/from/negative-month-or-day.js	strict	assertion
+built-ins/Temporal/PlainDate/from/observable-get-overflow-argument-primitive.js	sloppy	assertion
+built-ins/Temporal/PlainDate/from/observable-get-overflow-argument-primitive.js	strict	assertion
+built-ins/Temporal/PlainDate/from/observable-get-overflow-argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainDate/from/observable-get-overflow-argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainDate/from/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainDate/from/options-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainDate/from/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainDate/from/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainDate/from/out-of-range.js	sloppy	assertion
+built-ins/Temporal/PlainDate/from/out-of-range.js	strict	assertion
+built-ins/Temporal/PlainDate/limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/add/argument-duration-max-plus-min-date.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/add/argument-duration-max-plus-min-date.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/add/argument-duration-max.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/add/argument-duration-max.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/add/limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/add/limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/add/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/add/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/add/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/add/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/add/overflow-adding-months-to-max-year.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/add/overflow-adding-months-to-max-year.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/equals/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/equals/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/equals/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/equals/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/equals/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/equals/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/equals/argument-string-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/equals/argument-string-limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/equals/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/equals/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/equals/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/equals/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/equals/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/equals/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/since/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/since/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/since/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/since/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/since/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/since/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/since/argument-string-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/since/argument-string-limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/since/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/since/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/since/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/since/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/since/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/since/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/since/basic-arithmetic.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/since/basic-arithmetic.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/since/exact-multiple-of-larger-unit.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/since/exact-multiple-of-larger-unit.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/since/largestunit-higher-units.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/since/largestunit-higher-units.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/since/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainDate/prototype/since/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainDate/prototype/since/rounding-at-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/since/rounding-at-limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/since/rounding-relative.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/since/rounding-relative.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/since/roundingmode-ceil.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/since/roundingmode-ceil.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/since/roundingmode-floor.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/since/roundingmode-floor.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/since/roundingmode-half-boundary.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/since/roundingmode-half-boundary.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/since/throws-if-rounded-date-outside-valid-iso-range.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/since/throws-if-rounded-date-outside-valid-iso-range.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/subtract/argument-duration-max-plus-min-date.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/subtract/argument-duration-max-plus-min-date.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/subtract/argument-duration-max.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/subtract/argument-duration-max.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/subtract/limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/subtract/limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/subtract/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/subtract/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/subtract/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/subtract/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/subtract/overflow-subtracting-months-from-min-year.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/subtract/overflow-subtracting-months-from-min-year.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/argument-string-time-designator-required-for-disambiguation.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/argument-string-time-designator-required-for-disambiguation.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/toPlainDateTime/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/toPlainYearMonth/limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toPlainYearMonth/limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/argument-string-time-designator-required-for-disambiguation.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/argument-string-time-designator-required-for-disambiguation.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/get-epoch-nanoseconds-for-throws.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/get-epoch-nanoseconds-for-throws.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/get-start-of-day-throws.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/get-start-of-day-throws.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/throws-if-combined-date-time-outside-valid-iso-range.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/throws-if-combined-date-time-outside-valid-iso-range.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/toZonedDateTime/timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/until/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/until/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/until/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/until/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/until/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/until/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/until/argument-string-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/until/argument-string-limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/until/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/until/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/until/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/until/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/until/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/until/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/until/exact-multiple-of-larger-unit.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/until/exact-multiple-of-larger-unit.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/until/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainDate/prototype/until/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainDate/prototype/until/rounding-at-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/until/rounding-at-limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/until/throws-if-rounded-date-outside-valid-iso-range.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/until/throws-if-rounded-date-outside-valid-iso-range.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/with/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/with/options-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/with/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainDate/prototype/with/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainDate/prototype/with/overflow.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/with/overflow.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/with/plaindatelike-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainDate/prototype/with/plaindatelike-invalid.js	strict	assertion
+built-ins/Temporal/PlainDate/prototype/withCalendar/calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/withCalendar/calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/withCalendar/calendar-time-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDate/prototype/withCalendar/calendar-time-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/compare/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/compare/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/compare/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/compare/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainDateTime/compare/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/compare/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainDateTime/compare/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/compare/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainDateTime/compare/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/compare/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainDateTime/compare/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/compare/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/datetime-math.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/datetime-math.js	strict	assertion
+built-ins/Temporal/PlainDateTime/from/argument-plaindate-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/from/argument-plaindate-limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/from/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/from/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/from/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/from/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainDateTime/from/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/from/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainDateTime/from/argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/from/argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainDateTime/from/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/from/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainDateTime/from/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/from/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainDateTime/from/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/from/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/from/monthcode-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/from/monthcode-invalid.js	strict	assertion
+built-ins/Temporal/PlainDateTime/from/negative-month-or-day.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/from/negative-month-or-day.js	strict	assertion
+built-ins/Temporal/PlainDateTime/from/observable-get-overflow-argument-primitive.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/from/observable-get-overflow-argument-primitive.js	strict	assertion
+built-ins/Temporal/PlainDateTime/from/observable-get-overflow-argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/from/observable-get-overflow-argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainDateTime/from/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/from/options-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainDateTime/from/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainDateTime/from/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainDateTime/prototype/add/argument-duration-max-plus-min-date.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/add/argument-duration-max-plus-min-date.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/add/argument-duration-max.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/add/argument-duration-max.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/add/limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/add/limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/add/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/add/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/add/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/add/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/equals/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/equals/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/equals/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/equals/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/equals/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/equals/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/equals/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/equals/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/equals/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/equals/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/equals/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/equals/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/round/options-read-before-algorithmic-validation.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/round/options-read-before-algorithmic-validation.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/round/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/round/options-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/round/roundingincrement-divides.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/round/roundingincrement-divides.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/round/roundingincrement-does-not-divide.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/round/roundingincrement-does-not-divide.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/round/throws-no-argument.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/round/throws-no-argument.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/round/throws-undefined.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/round/throws-undefined.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/since/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/since/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/since/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/since/bubble-time-unit.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/bubble-time-unit.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/largestunit-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/largestunit-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/largestunit.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/largestunit.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainDateTime/prototype/since/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainDateTime/prototype/since/round-cross-unit-boundary.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/round-cross-unit-boundary.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/round-relative-to-receiver.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/round-relative-to-receiver.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/rounding-at-limits.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/rounding-at-limits.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/rounding-near-minimum-date.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/rounding-near-minimum-date.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingincrement-does-not-divide.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingincrement-does-not-divide.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-ceil.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-ceil.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-expand.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-expand.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-floor.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-floor.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-half-boundary.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-half-boundary.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-halfCeil.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-halfCeil.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-halfEven.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-halfEven.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-halfExpand.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-halfExpand.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-halfFloor.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-halfFloor.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-halfTrunc.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-halfTrunc.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-halfexpand-default-changes.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-halfexpand-default-changes.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-trunc.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/roundingmode-trunc.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/throws-if-rounded-date-outside-valid-iso-range.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/throws-if-rounded-date-outside-valid-iso-range.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/weeks-months-mutually-exclusive.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/since/weeks-months-mutually-exclusive.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/subtract/argument-duration-max-plus-min-date.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/subtract/argument-duration-max-plus-min-date.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/subtract/argument-duration-max.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/subtract/argument-duration-max.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/subtract/limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/subtract/limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/subtract/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/subtract/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/subtract/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/subtract/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/toPlainDate/limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/toPlainDate/limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/toString/options-read-before-algorithmic-validation.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/toString/options-read-before-algorithmic-validation.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/toString/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/toString/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/toString/rounding-cross-midnight.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/toString/rounding-cross-midnight.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/toString/rounding-edge-of-range.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/toString/rounding-edge-of-range.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime/timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/toZonedDateTime/timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/until/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/until/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/until/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/until/balance.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/balance.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/largestunit-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/largestunit-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainDateTime/prototype/until/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainDateTime/prototype/until/round-cross-unit-boundary.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/round-cross-unit-boundary.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/round-relative-to-receiver.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/round-relative-to-receiver.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/rounding-near-minimum-date.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/rounding-near-minimum-date.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingincrement-does-not-divide.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingincrement-does-not-divide.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-ceil.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-ceil.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-expand.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-expand.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-floor.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-floor.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-half-boundary.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-half-boundary.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-halfCeil.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-halfCeil.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-halfEven.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-halfEven.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-halfExpand.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-halfExpand.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-halfFloor.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-halfFloor.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-halfTrunc.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-halfTrunc.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-halfexpand-default-changes.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-halfexpand-default-changes.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-trunc.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/roundingmode-trunc.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/throws-if-rounded-date-outside-valid-iso-range.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/throws-if-rounded-date-outside-valid-iso-range.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/weeks-months-mutually-exclusive.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/until/weeks-months-mutually-exclusive.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/with/argument-object-insufficient-data.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/with/argument-object-insufficient-data.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/with/calendar-temporal-object-throws.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/with/calendar-temporal-object-throws.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/with/calendar-throws.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/with/calendar-throws.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/with/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/with/options-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/with/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainDateTime/prototype/with/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainDateTime/prototype/with/timezone-throws.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/with/timezone-throws.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/withCalendar/calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/withCalendar/calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/withCalendar/calendar-time-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/withCalendar/calendar-time-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/withPlainTime/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/withPlainTime/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/withPlainTime/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/withPlainTime/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/withPlainTime/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/withPlainTime/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/withPlainTime/argument-string-time-designator-required-for-disambiguation.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/withPlainTime/argument-string-time-designator-required-for-disambiguation.js	strict	assertion
+built-ins/Temporal/PlainDateTime/prototype/withPlainTime/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/withPlainTime/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainDateTime/prototype/withPlainTime/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainDateTime/prototype/withPlainTime/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/basic.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/basic.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/calendar-always.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/calendar-always.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/from/argument-plainmonthday.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/from/argument-plainmonthday.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/from/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/from/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/from/argument-string-calendar-case-insensitive.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/argument-string-calendar-case-insensitive.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/argument-string-date-with-utc-offset.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/argument-string-date-with-utc-offset.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/from/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/from/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/from/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/from/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/fields-leap-day.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/fields-leap-day.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/fields-plainmonthday.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/from/fields-plainmonthday.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/from/fields-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/fields-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/monthcode-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/from/monthcode-invalid.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/from/negative-month-or-day.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/from/negative-month-or-day.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/from/observable-get-overflow-argument-primitive.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/observable-get-overflow-argument-primitive.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/observable-get-overflow-argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/from/observable-get-overflow-argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/from/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/from/options-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/from/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainMonthDay/from/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainMonthDay/from/overflow-undefined.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/overflow-undefined.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/overflow-wrong-type.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/overflow-wrong-type.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/overflow.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/overflow.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/subclassing-ignored.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/from/subclassing-ignored.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-date-with-utc-offset.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-date-with-utc-offset.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/equals/argument-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/equals/basic.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/equals/basic.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/toPlainDate/basic.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/toPlainDate/basic.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/toPlainDate/limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/toPlainDate/limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/with/basic.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/with/basic.js	strict	exception: RangeError
+built-ins/Temporal/PlainMonthDay/prototype/with/iso-year-used-only-for-overflow.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/prototype/with/iso-year-used-only-for-overflow.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/prototype/with/monthdaylike-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/prototype/with/monthdaylike-invalid.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/prototype/with/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/prototype/with/options-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainMonthDay/prototype/with/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainMonthDay/prototype/with/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainMonthDay/refisoyear-out-of-range.js	sloppy	assertion
+built-ins/Temporal/PlainMonthDay/refisoyear-out-of-range.js	strict	assertion
+built-ins/Temporal/PlainTime/compare/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainTime/compare/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainTime/compare/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainTime/compare/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainTime/compare/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainTime/compare/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainTime/compare/argument-string-time-designator-required-for-disambiguation.js	sloppy	assertion
+built-ins/Temporal/PlainTime/compare/argument-string-time-designator-required-for-disambiguation.js	strict	assertion
+built-ins/Temporal/PlainTime/compare/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainTime/compare/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainTime/from/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainTime/from/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainTime/from/argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainTime/from/argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainTime/from/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainTime/from/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainTime/from/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainTime/from/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainTime/from/argument-string-time-designator-required-for-disambiguation.js	sloppy	assertion
+built-ins/Temporal/PlainTime/from/argument-string-time-designator-required-for-disambiguation.js	strict	assertion
+built-ins/Temporal/PlainTime/from/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainTime/from/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainTime/from/observable-get-overflow-argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainTime/from/observable-get-overflow-argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainTime/from/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainTime/from/options-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainTime/from/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainTime/from/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/add/argument-duration-precision-exact-numerical-values.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainTime/prototype/add/argument-duration-precision-exact-numerical-values.js	strict	exception: RangeError
+built-ins/Temporal/PlainTime/prototype/add/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/add/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/add/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/add/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/equals/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/equals/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/equals/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/equals/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/equals/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/equals/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/equals/argument-string-time-designator-required-for-disambiguation.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/equals/argument-string-time-designator-required-for-disambiguation.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/equals/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainTime/prototype/equals/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainTime/prototype/round/options-read-before-algorithmic-validation.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/round/options-read-before-algorithmic-validation.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/round/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/round/options-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/round/smallestunit-missing.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/round/smallestunit-missing.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/since/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/since/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/since/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/since/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/since/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/since/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/since/argument-string-time-designator-required-for-disambiguation.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/since/argument-string-time-designator-required-for-disambiguation.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/since/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainTime/prototype/since/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainTime/prototype/since/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/since/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/since/roundingincrement-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/since/roundingincrement-invalid.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/since/roundingmode-ceil.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/since/roundingmode-ceil.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/since/roundingmode-floor.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/since/roundingmode-floor.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/since/roundingmode-halfCeil.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/since/roundingmode-halfCeil.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/since/roundingmode-halfFloor.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/since/roundingmode-halfFloor.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/subtract/argument-duration-precision-exact-numerical-values.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainTime/prototype/subtract/argument-duration-precision-exact-numerical-values.js	strict	exception: RangeError
+built-ins/Temporal/PlainTime/prototype/subtract/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/subtract/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/subtract/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/subtract/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/toString/options-read-before-algorithmic-validation.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/toString/options-read-before-algorithmic-validation.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/toString/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/toString/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/toString/rounding-cross-midnight.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/toString/rounding-cross-midnight.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/until/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/until/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/until/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/until/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/until/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/until/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/until/argument-string-time-designator-required-for-disambiguation.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/until/argument-string-time-designator-required-for-disambiguation.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/until/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainTime/prototype/until/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainTime/prototype/until/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/until/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/until/roundingincrement-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/until/roundingincrement-invalid.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/with/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/with/options-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/with/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/with/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainTime/prototype/with/plaintimelike-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainTime/prototype/with/plaintimelike-invalid.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/calendar-always.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/calendar-always.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainYearMonth/compare/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainYearMonth/compare/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-limits.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-limits.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-time-separators.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-time-separators.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/compare/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainYearMonth/compare/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainYearMonth/compare/compare-reference-day.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/compare/compare-reference-day.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/compare/leap-second.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/compare/leap-second.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/from/argument-plainyearmonth.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/from/argument-plainyearmonth.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/from/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainYearMonth/from/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainYearMonth/from/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/from/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/from/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/from/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/from/argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/from/argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/from/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/from/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/from/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/from/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/from/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainYearMonth/from/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainYearMonth/from/monthcode-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/from/monthcode-invalid.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/from/negative-month.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/from/negative-month.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/from/observable-get-overflow-argument-primitive.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/from/observable-get-overflow-argument-primitive.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/from/observable-get-overflow-argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/from/observable-get-overflow-argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/from/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/from/options-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/from/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainYearMonth/from/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainYearMonth/from/overflow-constrain.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/from/overflow-constrain.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/limits.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/limits.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/add/argument-lower-units.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/add/argument-lower-units.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/add/end-of-month-out-of-range.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/add/end-of-month-out-of-range.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/add/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/add/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/add/options-read-before-algorithmic-validation.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/add/options-read-before-algorithmic-validation.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/add/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/add/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-limits.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-limits.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/equals/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/equals/compare-reference-day.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/equals/compare-reference-day.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-limits.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-limits.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/since/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/since/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainYearMonth/prototype/since/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainYearMonth/prototype/since/roundingincrement-as-expected.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/roundingincrement-as-expected.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/roundingmode-ceil.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/roundingmode-ceil.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/roundingmode-floor.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/roundingmode-floor.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/roundingmode-half-boundary.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/roundingmode-half-boundary.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/throws-if-rounded-date-outside-valid-iso-range.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/since/throws-if-rounded-date-outside-valid-iso-range.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/subtract/argument-lower-units.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/subtract/argument-lower-units.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/subtract/end-of-month-out-of-range.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/subtract/end-of-month-out-of-range.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/subtract/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/subtract/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/subtract/options-read-before-algorithmic-validation.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/subtract/options-read-before-algorithmic-validation.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/subtract/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/subtract/order-of-operations.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/toPlainDate/limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/toPlainDate/limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-invalid.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-limits.js	strict	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/until/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/PlainYearMonth/prototype/until/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainYearMonth/prototype/until/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainYearMonth/prototype/until/roundingincrement-as-expected.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/roundingincrement-as-expected.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/throws-if-rounded-date-outside-valid-iso-range.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/throws-if-rounded-date-outside-valid-iso-range.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/throws-if-year-outside-valid-iso-range.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/until/throws-if-year-outside-valid-iso-range.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/with/argument-calendar-field.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/with/argument-calendar-field.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/with/argument-missing-fields.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/with/argument-missing-fields.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/with/argument-timezone-field.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/with/argument-timezone-field.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/with/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/with/options-wrong-type.js	strict	assertion
+built-ins/Temporal/PlainYearMonth/prototype/with/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/PlainYearMonth/prototype/with/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/PlainYearMonth/prototype/with/yearmonthlike-invalid.js	sloppy	assertion
+built-ins/Temporal/PlainYearMonth/prototype/with/yearmonthlike-invalid.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/compare/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/compare/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/compare/argument-propertybag-timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/compare/argument-propertybag-timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/compare/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/compare/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/compare/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/compare/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/compare/argument-string-limits.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/compare/argument-string-limits.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/compare/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/compare/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/compare/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/compare/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/compare/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/compare/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/compare/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/ZonedDateTime/compare/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/ZonedDateTime/from/argument-propertybag-calendar-invalid-iso-string.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-propertybag-calendar-invalid-iso-string.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/from/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/from/argument-propertybag-calendar-year-zero.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-propertybag-calendar-year-zero.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-propertybag-invalid-offset-string.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-propertybag-invalid-offset-string.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-propertybag-timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-propertybag-timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-string-limits.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-string-limits.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/from/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/from/monthcode-invalid.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/monthcode-invalid.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/negative-month-or-day.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/negative-month-or-day.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/observable-get-overflow-argument-primitive.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/observable-get-overflow-argument-primitive.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/observable-get-overflow-argument-string-invalid.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/observable-get-overflow-argument-string-invalid.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/offset-string-invalid.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/offset-string-invalid.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/options-read-before-algorithmic-validation.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/options-read-before-algorithmic-validation.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/from/options-wrong-type.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/from/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/ZonedDateTime/from/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/ZonedDateTime/prototype/add/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/add/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/add/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/add/order-of-operations.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-propertybag-calendar-invalid-iso-string.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-propertybag-calendar-invalid-iso-string.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-propertybag-calendar-year-zero.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-propertybag-calendar-year-zero.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-propertybag-timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-propertybag-timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-string-limits.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-string-limits.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/equals/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/equals/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/ZonedDateTime/prototype/equals/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/ZonedDateTime/prototype/getTimeZoneTransition/options-undefined.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/getTimeZoneTransition/options-undefined.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/hoursInDay/get-start-of-day-throws.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/hoursInDay/get-start-of-day-throws.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/hoursInDay/next-day-out-of-range.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/hoursInDay/next-day-out-of-range.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/day-rounding-out-of-range.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/day-rounding-out-of-range.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/get-start-of-day-throws.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/get-start-of-day-throws.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/options-read-before-algorithmic-validation.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/options-read-before-algorithmic-validation.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/options-wrong-type.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/order-of-operations.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/rounded-date-time-outside-valid-limits.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/rounded-date-time-outside-valid-limits.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/rounding-increments.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/rounding-increments.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-ceil.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-ceil.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-expand.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-expand.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-floor.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-floor.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-halfCeil.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-halfCeil.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-halfEven.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-halfEven.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-halfExpand.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-halfExpand.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-halfFloor.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-halfFloor.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-halfTrunc.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-halfTrunc.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-trunc.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/roundingmode-trunc.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/smallestunit.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/smallestunit.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/throws-on-invalid-increments.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/throws-on-invalid-increments.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/throws-without-parameter.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/round/throws-without-parameter.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-at-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-at-limits.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-propertybag-calendar-invalid-iso-string.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-propertybag-calendar-invalid-iso-string.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-propertybag-calendar-year-zero.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-propertybag-calendar-year-zero.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-propertybag-timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-propertybag-timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-string-limits.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-string-limits.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/since/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/since/does-not-include-higher-units-than-necessary.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/does-not-include-higher-units-than-necessary.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/invalid-rounding-increments.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/invalid-rounding-increments.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/largestunit-default.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/largestunit-default.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/largestunit-wrong-type.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/largestunit-wrong-type.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/largestunit.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/largestunit.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/negative-epochnanoseconds.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/negative-epochnanoseconds.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/ZonedDateTime/prototype/since/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/ZonedDateTime/prototype/since/reversibility-of-differences.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/reversibility-of-differences.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/round-cross-unit-boundary.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/round-cross-unit-boundary.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/rounding-at-limits.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/rounding-at-limits.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingincrement-addition-out-of-range.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingincrement-addition-out-of-range.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-ceil.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-ceil.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-expand.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-expand.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-floor.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-floor.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-half-boundary.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-half-boundary.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-halfCeil.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-halfCeil.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-halfEven.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-halfEven.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-halfExpand.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-halfExpand.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-halfFloor.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-halfFloor.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-halfTrunc.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-halfTrunc.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-trunc.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/roundingmode-trunc.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/rounds-relative-to-receiver.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/since/rounds-relative-to-receiver.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/subtract/non-integer-throws-rangeerror.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/subtract/non-integer-throws-rangeerror.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/subtract/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/subtract/order-of-operations.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/toString/options-read-before-algorithmic-validation.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/toString/options-read-before-algorithmic-validation.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/toString/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/toString/order-of-operations.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/toString/rounding-cross-midnight.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/toString/rounding-cross-midnight.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/toString/rounding-near-limits.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/toString/rounding-near-limits.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-at-limits.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-at-limits.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-propertybag-calendar-invalid-iso-string.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-propertybag-calendar-invalid-iso-string.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-propertybag-calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-propertybag-calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-propertybag-calendar-year-zero.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-propertybag-calendar-year-zero.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-propertybag-timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-propertybag-timezone-string-datetime.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-string-date-with-utc-offset.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-string-date-with-utc-offset.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-string-limits.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-string-limits.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/until/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/until/invalid-increments.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/invalid-increments.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/largestunit-default.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/largestunit-default.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/largestunit-wrong-type.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/largestunit-wrong-type.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/negative-epochnanoseconds.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/negative-epochnanoseconds.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/ZonedDateTime/prototype/until/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/ZonedDateTime/prototype/until/round-cross-unit-boundary.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/round-cross-unit-boundary.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/rounding-at-limits.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/rounding-at-limits.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingincrement-addition-out-of-range.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingincrement-addition-out-of-range.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-ceil.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-ceil.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-expand.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-expand.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-floor.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-floor.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-half-boundary.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-half-boundary.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-halfCeil.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-halfCeil.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-halfEven.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-halfEven.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-halfExpand.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-halfExpand.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-halfFloor.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-halfFloor.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-halfTrunc.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-halfTrunc.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-trunc.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/roundingmode-trunc.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/rounds-relative-to-receiver.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/until/rounds-relative-to-receiver.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/object-must-contain-at-least-one-property.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/object-must-contain-at-least-one-property.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/options-read-before-algorithmic-validation.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/options-read-before-algorithmic-validation.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/options-wrong-type.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/options-wrong-type.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/order-of-operations.js	sloppy	exception: TypeError
+built-ins/Temporal/ZonedDateTime/prototype/with/order-of-operations.js	strict	exception: TypeError
+built-ins/Temporal/ZonedDateTime/prototype/with/throws-if-calendar-name-included.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/throws-if-calendar-name-included.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/throws-if-timezone-included.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/throws-if-timezone-included.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/throws-on-temporal-object-with-calendar.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/throws-on-temporal-object-with-calendar.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/throws-on-temporal-object-with-time-zone.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/with/throws-on-temporal-object-with-time-zone.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/withCalendar/calendar-iso-string.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/withCalendar/calendar-iso-string.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/withCalendar/calendar-time-string.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/withCalendar/calendar-time-string.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/withPlainTime/argument-string-calendar-annotation-invalid-key.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/withPlainTime/argument-string-calendar-annotation-invalid-key.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/withPlainTime/argument-string-minus-sign.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/withPlainTime/argument-string-minus-sign.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/withPlainTime/argument-string-multiple-calendar.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/withPlainTime/argument-string-multiple-calendar.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/withPlainTime/argument-string-time-designator-required-for-disambiguation.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/withPlainTime/argument-string-time-designator-required-for-disambiguation.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/withPlainTime/argument-string-unknown-annotation.js	sloppy	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/withPlainTime/argument-string-unknown-annotation.js	strict	exception: RangeError
+built-ins/Temporal/ZonedDateTime/prototype/withPlainTime/order-of-operations.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/withPlainTime/order-of-operations.js	strict	assertion
+built-ins/Temporal/ZonedDateTime/prototype/withTimeZone/timezone-string-datetime.js	sloppy	assertion
+built-ins/Temporal/ZonedDateTime/prototype/withTimeZone/timezone-string-datetime.js	strict	assertion
 built-ins/decodeURI/S15.1.3.1_A1.11_T1.js	sloppy	limit
 built-ins/decodeURI/S15.1.3.1_A1.11_T1.js	strict	limit
 built-ins/decodeURI/S15.1.3.1_A1.11_T2.js	sloppy	limit
