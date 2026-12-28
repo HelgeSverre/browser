@@ -90,7 +90,9 @@ struct JSJITOffsets: Sendable {
     struct ReadCacheOffsets: Sendable {
         let ownShape: Int
         let ownSlot: Int
+        let more: Int
         let first: Int
+        let count: Int
         let stride: Int
         let entryReceiver: Int
         let entrySlot: Int
@@ -255,10 +257,13 @@ struct JSJITOffsets: Sendable {
             stride: MemoryLayout<JSValue>.stride
         )
 
+        let readCacheMoreAndCount = probeReadCacheMoreAndCountOffsets()
         let readCache = ReadCacheOffsets(
             ownShape: MemoryLayout<JSReadCache>.offset(of: \.ownShape)!,
             ownSlot: MemoryLayout<JSReadCache>.offset(of: \.ownSlot)!,
+            more: readCacheMoreAndCount.more,
             first: JSReadCache.jitFirstOffset,
+            count: readCacheMoreAndCount.count,
             stride: MemoryLayout<JSReadCache>.stride,
             entryReceiver: MemoryLayout<JSReadEntry>.offset(of: \.receiver)!,
             entrySlot: MemoryLayout<JSReadEntry>.offset(of: \.slot)!,
@@ -368,6 +373,82 @@ struct JSJITOffsets: Sendable {
             scope: scope,
             binding: binding
         )
+    }
+
+    /// Probes the private `more` pointer and `count` byte offsets of `JSReadCache` on live values.
+    private static func probeReadCacheMoreAndCountOffsets() -> (more: Int, count: Int) {
+        let size = MemoryLayout<JSReadCache>.size
+        var c0 = JSReadCache()
+        var c1 = JSReadCache()
+        var c2 = JSReadCache()
+        var c3 = JSReadCache()
+        defer {
+            c0.removeAll()
+            c1.removeAll()
+            c2.removeAll()
+            c3.removeAll()
+        }
+        let e1 = JSReadEntry(receiver: 101, slot: 1, hops: (11, 0, 0, 0, 0), kind: .data, depth: 1)
+        let e2 = JSReadEntry(receiver: 202, slot: 2, hops: (22, 0, 0, 0, 0), kind: .data, depth: 1)
+        let e3 = JSReadEntry(receiver: 303, slot: 3, hops: (33, 0, 0, 0, 0), kind: .data, depth: 1)
+        c1.add(e1)
+        c2.add(e1)
+        c2.add(e2)
+        c3.add(e1)
+        c3.add(e2)
+        c3.add(e3)
+
+        // Locate `count` byte: equals 0 in c0, 1 in c1, 2 in c2, 3 in c3 outside `first`.
+        let firstRange =
+            JSReadCache.jitFirstOffset..<(JSReadCache.jitFirstOffset + MemoryLayout<JSReadEntry>.size)
+        var countMatches: [Int] = []
+        withUnsafeBytes(of: c0) { b0 in
+            withUnsafeBytes(of: c1) { b1 in
+                withUnsafeBytes(of: c2) { b2 in
+                    withUnsafeBytes(of: c3) { b3 in
+                        for offset in 0..<size where !firstRange.contains(offset) {
+                            if b0[offset] == 0 && b1[offset] == 1 && b2[offset] == 2 && b3[offset] == 3 {
+                                countMatches.append(offset)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        precondition(
+            countMatches.count == 1,
+            "expected unique JSReadCache.count offset, found \(countMatches)"
+        )
+        let countOffset = countMatches[0]
+
+        // Locate `more` pointer: 0 in c0/c1, non-zero aligned pointer to `[e2, e3]` in c2/c3.
+        var moreMatches: [Int] = []
+        let ptrSize = MemoryLayout<UInt>.size
+        withUnsafeBytes(of: c1) { b1 in
+            withUnsafeBytes(of: c2) { b2 in
+                withUnsafeBytes(of: c3) { b3 in
+                    var offset = 0
+                    while offset + ptrSize <= size {
+                        let overlapFirst =
+                            offset < firstRange.upperBound && (offset + ptrSize) > firstRange.lowerBound
+                        if !overlapFirst {
+                            let v1 = b1.load(fromByteOffset: offset, as: UInt.self)
+                            let v2 = b2.load(fromByteOffset: offset, as: UInt.self)
+                            let v3 = b3.load(fromByteOffset: offset, as: UInt.self)
+                            if v1 == 0 && v2 != 0 && v3 != 0 && v2 != v3 {
+                                let p3 = UnsafePointer<JSReadEntry>(bitPattern: v3)!
+                                if p3[0].receiver == 202 && p3[1].receiver == 303 {
+                                    moreMatches.append(offset)
+                                }
+                            }
+                        }
+                        offset += ptrSize
+                    }
+                }
+            }
+        }
+        precondition(moreMatches.count == 1, "expected unique JSReadCache.more offset, found \(moreMatches)")
+        return (more: moreMatches[0], count: countOffset)
     }
 
     /// Probes every stored `JSBytecode` offset on live instances without assuming field order.
@@ -713,7 +794,10 @@ private func recordJITSlowCall(
     let deoptimized = frame.pointee.code._withUnsafeGuaranteedRef { code -> Bool in
         let slow = code.jitSlowCalls &+ 1
         code.jitSlowCalls = slow
-        if code.jitEntry != nil, slow >= 128, slow > (code.jitFastTicks &+ 1) &* 4 {
+        let fast = code.jitFastTicks
+        if code.jitEntry != nil,
+            (fast <= 2 && slow >= 32) || (slow >= 128 && slow > (fast &+ 1) &* 4)
+        {
             code.jitEntry = nil
             return true
         }

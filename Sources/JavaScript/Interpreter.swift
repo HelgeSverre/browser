@@ -289,7 +289,7 @@ final class JSInterpreter {
         } else {
             switch limits.jitMode {
             case .off: jitThreshold = .max
-            case .auto: jitThreshold = 64
+            case .auto: jitThreshold = 256
             case .force: jitThreshold = 1
             }
         }
