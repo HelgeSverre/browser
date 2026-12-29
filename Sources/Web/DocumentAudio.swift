@@ -94,6 +94,8 @@ final class DocumentAudio {
     weak var video: DocumentVideo?
     var activated = false
     var makeOutput: OutputFactory = SystemAudioOutput.init
+    var makeWebAudioOutput: (@escaping @Sendable () -> Void) -> any DocumentWebAudioOutput = RemoteAudioOutput
+        .init
     var nextDeadline: ContinuousClock.Instant? {
         switch (inbox.nextDeadline, liveInbox.nextDeadline) {
         case (let left?, let right?): min(left, right)
@@ -181,6 +183,13 @@ final class DocumentAudio {
     func makeLiveOutput() -> RemoteAudioOutput {
         let inbox = liveInbox
         let output = RemoteAudioOutput { inbox.post((), at: .now) }
+        attachLiveOutput(output)
+        return output
+    }
+
+    func makeWebAudioLiveOutput() -> any DocumentWebAudioOutput {
+        let inbox = liveInbox
+        let output = makeWebAudioOutput { inbox.post((), at: .now) }
         attachLiveOutput(output)
         return output
     }

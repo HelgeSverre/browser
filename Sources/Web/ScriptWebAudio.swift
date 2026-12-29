@@ -237,8 +237,8 @@ private final class ScriptAudioSinkInfo {
     }
 }
 
-/// Web Audio bindings for one realm. Speaker output is not implemented: a
-/// running AudioContext renders silently unless a MediaStream carries it.
+/// Web Audio bindings for one realm. A running AudioContext feeds its default
+/// destination through the document's native speaker output after activation.
 final class ScriptWebAudio {
     private weak var bridge: ScriptBridge?
     private weak var realm: JSContext?
@@ -606,20 +606,24 @@ final class ScriptWebAudio {
         let state = ScriptAudioContextState(graph: graph, object: object, events: events)
         object.hostState = state
         let destination = try context().makeHostObject(prototype: destinationPrototype)
+        let destinationNode = ScriptAudioNode(
+            .destination,
+            in: graph,
+            inputs: 1,
+            channels: .init(count: channelCount, mode: .explicit)
+        )
         destination.hostState = ScriptAudioNodeState(
             .destination(limit: channelCount, isFixed: isOffline),
-            node: ScriptAudioNode(
-                .destination,
-                in: graph,
-                inputs: 1,
-                channels: .init(count: channelCount, mode: .explicit)
-            ),
+            node: destinationNode,
             context: object,
             inputs: 1,
             outputs: 1,
             events: events
         )
         state.destination = destination
+        if let live = graph as? ScriptWebAudioContext, let bridge {
+            live.setDefaultDestination(destinationNode, documentAudio: bridge.audio)
+        }
         state.onStart = { [weak self, weak state] in
             if let self, let state { sourceStarted(in: state) }
         }
@@ -684,7 +688,7 @@ final class ScriptWebAudio {
             if sink.isNone {
                 state.sinkInfo = makeSinkInfo(type: .none, in: realm)
             }
-            if isAllowedToStart(for: live) { live.start() }
+            if isAllowedToStart(for: live) { live.start(allowsSpeakerOutput: isAllowedToStart) }
         }
         interface.getter("baseLatency") { .number(try Self.requireLive($0).live.baseLatency) }
         interface.getter("outputLatency") { .number(try Self.requireLive($0).live.outputLatency) }
@@ -734,10 +738,16 @@ final class ScriptWebAudio {
                         )
                         return
                     }
-                    live.setSink(resolved)
+                    do {
+                        try live.setSink(resolved)
+                    } catch {
+                        updateHold(on: state)
+                        try context.reject(pending, because: error)
+                        return
+                    }
                     state.sinkInfo = resolved.isNone ? makeSinkInfo(type: .none, in: context) : nil
                     if resolved.isNone, state.transitions.contains(where: { $0.state == "running" }) {
-                        live.start()
+                        live.start(allowsSpeakerOutput: false)
                         try settle(state, as: live.currentState)
                     }
                     updateHold(on: state)
@@ -808,7 +818,7 @@ final class ScriptWebAudio {
 
     private func startOrWait(_ live: ScriptWebAudioContext) {
         if isAllowedToStart(for: live) {
-            live.start()
+            live.start(allowsSpeakerOutput: isAllowedToStart)
         } else if let bridge {
             // An embedding document can delegate its own activation.
             let windows = [bridge.windowDocument, bridge.windowDocument.window.embedder]
@@ -819,7 +829,11 @@ final class ScriptWebAudio {
     /// A started source also starts a context that script has not suspended.
     private func sourceStarted(in state: ScriptAudioContextState) {
         guard let live = state.graph as? ScriptWebAudioContext else { return }
-        if isAllowedToStart(for: live) { live.start() } else { live.updateRendering() }
+        if isAllowedToStart(for: live) {
+            live.start(allowsSpeakerOutput: isAllowedToStart)
+        } else {
+            live.updateRendering()
+        }
         updateHold(on: state)
     }
 
@@ -981,11 +995,12 @@ final class ScriptWebAudio {
                 guard isAllowedToStart, state.transitions.contains(where: { $0.state == "running" }),
                     let live = state.graph as? ScriptWebAudioContext
                 else { return }
-                live.start()
+                live.start(allowsSpeakerOutput: true)
                 try settle(state, as: live.currentState)
             case .change(.state):
                 if let live = state.graph as? ScriptWebAudioContext {
                     try settle(state, as: live.currentState)
+                    updateHold(on: state)
                 }
             case .decoded(let id, let result): try finishDecoding(id, result, for: state)
             case .offline(.completed(let result)): try finish(result, for: state)
