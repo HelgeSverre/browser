@@ -887,6 +887,10 @@ public final class Page {
                 scrollbarStyle: viewport.scrollbarStyle
             )
         }
+        geometry.currentStyleContext = { [weak self] in
+            guard let self else { return nil }
+            return (self.styleSheet, self.timeline)
+        }
         geometry.trace = forcedLayoutTrace
         geometry.now = frameClock
         clientGeometry = geometry

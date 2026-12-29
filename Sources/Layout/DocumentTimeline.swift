@@ -190,7 +190,7 @@ package final class DocumentTimeline {
         elapsed >= end || (elapsed > 0 && end.isFinite && elapsed.nextUp == end)
     }
 
-    private static func hasActiveTransitionDeclaration(_ style: ComputedStyle) -> Bool {
+    static func hasActiveTransitionDeclaration(_ style: ComputedStyle) -> Bool {
         if let prop = style["transition-property"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased(),
             prop == "none"

@@ -858,7 +858,38 @@ public final class LayoutEngine {
     /// elements whose border-box / padding-box extent is provably independent
     /// of the rest of the document.
     package func definiteDimension(for node: Node, isClient: Bool, isHorizontal: Bool) -> Double? {
-        engine.definiteDimension(for: node, isClient: isClient, isHorizontal: isHorizontal)
+        guard !engine.hasQueryContainers, !engine.hasAutoContentVisibility else { return nil }
+        return Engine.definiteDimension(
+            for: node,
+            isClient: isClient,
+            isHorizontal: isHorizontal,
+            sheet: engine.sheet,
+            environment: LayoutViewport(
+                size: engine.viewport,
+                scale: engine.scale,
+                scrollbarStyle: engine.scrollbarStyle
+            ),
+            timeline: engine.timeline
+        )
+    }
+
+    /// Resolve against the current cascade when no valid box tree remains.
+    package static func definiteDimension(
+        for node: Node,
+        isClient: Bool,
+        isHorizontal: Bool,
+        sheet: StyleSheet,
+        viewport: LayoutViewport,
+        timeline: DocumentTimeline
+    ) -> Double? {
+        Engine.definiteDimension(
+            for: node,
+            isClient: isClient,
+            isHorizontal: isHorizontal,
+            sheet: sheet.resized(to: viewport.size),
+            environment: viewport,
+            timeline: timeline
+        )
     }
 
     /// Reuse the shaped text across edits and scrolls, until layout changes.

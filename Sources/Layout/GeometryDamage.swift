@@ -347,7 +347,7 @@ extension Engine {
                         !hasStickyBoxes, !hasAutoContentVisibility,
                         box.bypassedScrollers.isEmpty,
                         box.overflowExtent == .zero, box.startOverflow == 0,
-                        !hasAnchorDependence(box.cascadedStyle), !hasAnchorDependence(updated),
+                        !Self.hasAnchorDependence(box.cascadedStyle), !Self.hasAnchorDependence(updated),
                         !hasViewportFixedOrAnchorDescendant(box)
                     else {
                         return false
@@ -718,9 +718,19 @@ extension Engine {
     /// for `node` without laying out unrelated parts of the document. Returns `nil` whenever
     /// container queries, intrinsic sizing, flex/grid stretch, animations, or ancestor dependence
     /// could influence the result.
-    func definiteDimension(for node: Node, isClient: Bool, isHorizontal: Bool) -> Double? {
+    static func definiteDimension(
+        for node: Node,
+        isClient: Bool,
+        isHorizontal: Bool,
+        sheet: StyleSheet,
+        environment: LayoutViewport,
+        timeline: DocumentTimeline?
+    ) -> Double? {
+        let viewport = environment.size
+        let scale = validScale(environment.scale)
+        let scrollbarStyle = environment.scrollbarStyle
         guard node.namespace == .html, node.isElement, node.shadowRoot == nil,
-            !sheet.hasContainerQueries, !hasQueryContainers, !hasAutoContentVisibility,
+            !sheet.hasContainerQueries,
             !Self.unsupportedDefiniteTags.contains(node.tag),
             !node.isModalDialog, !node.isFullscreenElement, !node.isPopoverOpen,
             let document = node.nodeDocument,
@@ -784,6 +794,13 @@ extension Engine {
             return width > 0 ? max(1, floor(width * scale)) / scale : 0
         }
 
+        // Before layout the timeline may not have seen newly matched declarations.
+        func requiresLayout(_ style: ComputedStyle) -> Bool {
+            if let name = style["animation-name"], name != "none" { return true }
+            return DocumentTimeline.hasActiveTransitionDeclaration(style)
+                || (style["container-type"] ?? "normal") != "normal"
+        }
+
         var parentStyle: ComputedStyle = [:]
         var parentFontSize = 16.0
         var rootFontSize = 16.0
@@ -800,6 +817,7 @@ extension Engine {
                 containers: [],
                 rootFontSize: rootFontSize
             )
+            if requiresLayout(style) || el.tag == "details" || el.shadowRoot != nil { return nil }
             let rawFont = style["font-size"] ?? ""
             if usesUnsupportedUnit(rawFont) { return nil }
             let fontSize: Double
@@ -831,7 +849,7 @@ extension Engine {
                 && (style["column-width"] == nil || style["column-width"] == "auto")
             if !isBlockAncestor { anyNonBlockAncestor = true }
 
-            if establishesFixedContainingBlock(
+            if Self.establishesFixedContainingBlock(
                 style: style,
                 isInline: displayKind == .inline,
                 isRoot: index == 0
@@ -850,6 +868,7 @@ extension Engine {
             containers: [],
             rootFontSize: rootFontSize
         )
+        if requiresLayout(nodeStyle) { return nil }
         let rawNodeFont = nodeStyle["font-size"] ?? ""
         if usesUnsupportedUnit(rawNodeFont) { return nil }
         let nodeFontSize: Double
@@ -880,7 +899,7 @@ extension Engine {
         if let ratio = nodeStyle["aspect-ratio"], !ratio.isEmpty, ratio.lowercased() != "auto" {
             return nil
         }
-        if hasAnchorDependence(nodeStyle) { return nil }
+        if Self.hasAnchorDependence(nodeStyle) { return nil }
 
         let position = nodeStyle["position"] ?? "static"
         let isFixedViewport = position == "fixed" && !anyAncestorEstablishesFixedCB
@@ -1048,7 +1067,7 @@ extension Engine {
         return isClient ? max(0, borderBoxAxis - borderAxis) : borderBoxAxis
     }
 
-    private func hasAnchorDependence(_ style: ComputedStyle) -> Bool {
+    private static func hasAnchorDependence(_ style: ComputedStyle) -> Bool {
         if let anchor = style["position-anchor"], !anchor.isEmpty, anchor != "auto" { return true }
         if let area = style["position-area"], !area.isEmpty, area != "none" { return true }
         if let name = style["anchor-name"], !name.isEmpty, name != "none" { return true }
@@ -1060,7 +1079,7 @@ extension Engine {
         return false
     }
 
-    private func establishesFixedContainingBlock(
+    private static func establishesFixedContainingBlock(
         style: ComputedStyle,
         isInline: Bool,
         isRoot: Bool

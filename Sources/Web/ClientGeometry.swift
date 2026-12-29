@@ -184,6 +184,9 @@ final class ClientGeometry {
             if hasResizeObservers { isFullyInvalidated = false }
         }
     }
+    // Preserve the first synchronous layout, which initializes the document timeline.
+    private var hasLaidOut = false
+    var currentStyleContext: (() -> (StyleSheet, DocumentTimeline)?)?
     private let rebuild: (LayoutViewport) -> LayoutEngine?
 
     enum ScrollBehavior: String {
@@ -324,6 +327,7 @@ final class ClientGeometry {
 
     func didPresent(_ layout: LayoutEngine, viewport: LayoutViewport) {
         isFullyInvalidated = false
+        hasLaidOut = true
         let previous = self.viewport?.scroll
         measurement = nil
         presentedCandidate = nil
@@ -689,6 +693,7 @@ final class ClientGeometry {
             measurement = rebuild(viewport)
             isFullyInvalidated = false
         }
+        if measurement != nil { hasLaidOut = true }
         boxes = nil
         cachedHitRegions = nil
         return measurement
@@ -729,15 +734,23 @@ final class ClientGeometry {
 
     /// Fast-path definite-extent reads (`offsetWidth`, `offsetHeight`,
     /// `clientWidth`, `clientHeight`) when layout is invalidated by style or
-    /// text edits and the target's dimensions are provably independent of the
+    /// DOM edits and the target's dimensions are provably independent of the
     /// rest of the document. Returns `nil` when a clean layout already exists
     /// or when full layout is required.
     func definiteDimension(for node: Node, isClient: Bool, isHorizontal: Bool) -> Double? {
         if layout != nil || (measurement != nil && textChange == nil) { return nil }
-        guard let candidate = presentedCandidate ?? measurementCandidate ?? measurement else {
-            return nil
+        if let candidate = presentedCandidate ?? measurementCandidate ?? measurement {
+            return candidate.definiteDimension(for: node, isClient: isClient, isHorizontal: isHorizontal)
         }
-        return candidate.definiteDimension(for: node, isClient: isClient, isHorizontal: isHorizontal)
+        guard hasLaidOut, let viewport, let (sheet, timeline) = currentStyleContext?() else { return nil }
+        return LayoutEngine.definiteDimension(
+            for: node,
+            isClient: isClient,
+            isHorizontal: isHorizontal,
+            sheet: sheet,
+            viewport: viewport,
+            timeline: timeline
+        )
     }
 
     private func box(for node: Node, reader: String) -> ClientBox? {
