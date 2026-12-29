@@ -187,6 +187,32 @@ private final class JSReferrerCache {
     }
 }
 
+/// Thread-local 1-entry cache tracking whether a realm's `Object.prototype` has no `"then"`
+/// property, so fresh iterator results can fulfill promises without a `"then"` lookup.
+private final class JSObjectProtoNoThenCache {
+    private static let key: pthread_key_t = {
+        var key = pthread_key_t()
+        pthread_key_create(&key) { raw in
+            Unmanaged<JSObjectProtoNoThenCache>.fromOpaque(raw).release()
+        }
+        return key
+    }()
+
+    @inline(__always)
+    static func current() -> JSObjectProtoNoThenCache {
+        if let raw = pthread_getspecific(key) {
+            return Unmanaged<JSObjectProtoNoThenCache>.fromOpaque(raw).takeUnretainedValue()
+        }
+        let cache = JSObjectProtoNoThenCache()
+        pthread_setspecific(key, Unmanaged.passRetained(cache).toOpaque())
+        return cache
+    }
+
+    var realmID: UInt64 = 0
+    var shapeID: UInt32 = 0
+    var valid = false
+}
+
 /// Thread-local free list of detached `(JSObject, JSPromise)` shells so chained promises avoid
 /// per-step heap allocation and deallocation. Every pooled entry has been reset to a detached root
 /// shape with `prototype == nil` and empty promise state, retaining zero realm or script references.
@@ -243,6 +269,8 @@ final class JSPromise {
 
     var state: State = .pending
     var isHandled = false
+    /// Set on internal promises created by `JSInterpreter.request` for an async generator step.
+    var isGeneratorRequest = false
     private(set) var hasFirst = false
     /// Non-zero monotonic rejection token assigned when reported as unhandled, avoiding weak side tables.
     private(set) var rejectionID: UInt64 = 0
@@ -288,10 +316,32 @@ final class JSPromise {
     }
 
     @inline(__always)
+    func setPlainFulfilledResult(_ words: JSValueWords) {
+        isHandled = false
+        withUnsafeMutablePointer(to: &result) { pointer in
+            if !pointer.isPlain { pointer.end() }
+            pointer.words.pointee = words
+        }
+    }
+
+    @inline(__always)
+    func setFirstReaction(
+        fulfill: consuming JSReactionHandler,
+        reject: consuming JSReactionHandler,
+        destination: consuming JSPromiseReactionDestination
+    ) {
+        hasFirst = true
+        firstFulfill = fulfill
+        firstReject = reject
+        firstDestination = destination
+    }
+
+    @inline(__always)
     func resetForPool() {
         assert(!hasFirst && extra == nil)
         state = .pending
         isHandled = false
+        isGeneratorRequest = false
         rejectionID = 0
         result = .undefined
     }
@@ -714,9 +764,44 @@ extension JSInterpreter {
         return promise
     }
 
+    /// Whether `object` inherits directly from this realm's intrinsic `Promise.prototype` without ARC traffic.
+    @inline(__always)
+    func isNativePromisePrototype(_ object: JSObject) -> Bool {
+        object.prototypeRef?.toOpaque() == Unmanaged.passUnretained(promisePrototype).toOpaque()
+    }
+
+    /// Whether this realm's `Object.prototype` has no own `"then"` property and no prototype, so fresh
+    /// `{ value, done }` iterator result objects are guaranteed non-thenable.
+    @inline(__always)
+    var objectPrototypeHasNoThen: Bool {
+        let proto = objectPrototype
+        let shapeID = proto.shapeID
+        let cache = JSObjectProtoNoThenCache.current()
+        if cache.valid, cache.realmID == realm.id, cache.shapeID == shapeID { return true }
+        return checkObjectPrototypeHasNoThen(proto, shapeID: shapeID, cache: cache)
+    }
+
+    @inline(never)
+    private func checkObjectPrototypeHasNoThen(
+        _ proto: JSObject,
+        shapeID: UInt32,
+        cache: JSObjectProtoNoThenCache
+    ) -> Bool {
+        guard !proto.isProxy, proto.prototypeRef == nil,
+            proto.ownProperty(.string("then")) == nil
+        else {
+            cache.valid = false
+            return false
+        }
+        cache.realmID = realm.id
+        cache.shapeID = shapeID
+        cache.valid = true
+        return true
+    }
+
     /// Creates a native Promise already rejected with `reason`.
     @inline(__always)
-    private func makeRejectedPromise(_ reason: JSValue) -> JSObject {
+    func makeRejectedPromise(_ reason: JSValue) -> JSObject {
         let promise: JSObject
         if let entry = JSPromisePool.current().pop() {
             entry.object.reinitFromPool(
@@ -738,7 +823,12 @@ extension JSInterpreter {
     }
 
     @inline(__always)
-    private func recyclePromiseIfUnique(_ promise: inout JSObject?) {
+    func recyclePromiseIfUnique(_ promise: inout JSObject?) {
+        recyclePromiseIfUnique(&promise, pool: nil)
+    }
+
+    @inline(__always)
+    private func recyclePromiseIfUnique(_ promise: inout JSObject?, pool: JSPromisePool?) {
         guard realm.allowsObjectPooling, var object = promise else {
             promise = nil
             return
@@ -746,6 +836,7 @@ extension JSInterpreter {
         promise = nil
         guard isKnownUniquelyReferenced(&object),
             object.kind == .promise,
+            object.realm === realm,
             !object.isRegistered,
             !object.holdsObjects,
             object.hasNoStoredValues,
@@ -753,15 +844,33 @@ extension JSInterpreter {
             object.shape.isEmptyRoot,
             !object.isWeakKey,
             object.allowsPrivateElements,
-            object.prototypeRef?.toOpaque() == Unmanaged.passUnretained(promisePrototype).toOpaque(),
+            isNativePromisePrototype(object),
             var slots = object.promise,
-            !slots.hasFirst, !slots.hasExtra
+            !slots.hasFirst, !slots.hasExtra,
+            slots.rejectionID == 0
         else { return }
         object.clearBuiltinSlots()
         guard isKnownUniquelyReferenced(&slots) else { return }
         slots.resetForPool()
         _ = object.resetEmptyObjectFieldsForPool(JSThreadHeap.current)
-        JSPromisePool.current().push(object: object, promise: slots)
+        (pool ?? JSPromisePool.current()).push(object: object, promise: slots)
+    }
+
+    /// Takes the value out of `slot` (leaving `.undefined`) and recycles it into the promise pool if
+    /// it is a uniquely owned pristine native Promise.
+    @inline(__always)
+    func recyclePromiseSlotIfUnique(_ slot: UnsafeMutablePointer<JSValue>) {
+        guard slot.isObject else {
+            slot.end()
+            return
+        }
+        if realm.allowsObjectPooling, slot.knownObject.isOnlyReference {
+            var candidate: JSObject?
+            if case .object(let object) = slot.take() { candidate = object }
+            recyclePromiseIfUnique(&candidate)
+            return
+        }
+        slot.end()
     }
 
     @inline(__always)
@@ -780,10 +889,18 @@ extension JSInterpreter {
     @inline(__always)
     private static func needsReactionReferrer(_ handler: JSReactionHandler) -> Bool {
         guard case .function(let object) = handler else { return false }
-        if let function = object.asFunction, !function.isNative,
-            let code = function.code, code._withUnsafeGuaranteedRef({ $0.referrer != nil })
-        {
-            return false
+        if object.kind == .function {
+            let function = unsafeDowncast(object, to: JSFunction.self)
+            if !function.isNative {
+                if let code = function.code, code._withUnsafeGuaranteedRef({ $0.referrer != nil }) {
+                    return false
+                }
+                if let nodeRef = function.nodeRef,
+                    nodeRef._withUnsafeGuaranteedRef({ $0.compiled?.referrer != nil })
+                {
+                    return false
+                }
+            }
         }
         return true
     }
@@ -1051,9 +1168,20 @@ extension JSInterpreter {
 
     /// Runs a handler that one reaction carries out for both ways in which `value` can settle.
     func react(to value: JSValue, _ handler: JSReactionHandler) throws {
-        guard case .object = value else { return try enqueue(handler, .next, value) }
-        let promise = try promiseResolve(value)
-        let slots = try requirePromise(.object(promise), "await").slots
+        guard case .object(let object) = value else { return try enqueue(handler, .next, value) }
+        let promise: JSObject
+        let slots: JSPromise
+        if object.kind == .promise, object.realm === realm,
+            object.shape.isEmptyRoot, isNativePromisePrototype(object),
+            promiseConstructorGuard?.holds() == true,
+            let existingSlots = object.promise
+        {
+            promise = object
+            slots = existingSlots
+        } else {
+            promise = try promiseResolve(value)
+            slots = try requirePromise(.object(promise), "await").slots
+        }
         switch slots.state {
         case .pending:
             guard slots.pendingReactionCount < limits.maximumQueuedJobs else {
@@ -1069,6 +1197,138 @@ extension JSInterpreter {
         slots.isHandled = true
     }
 
+    /// Stack-allocated reusable frame-stack window for consecutive plain bytecode handlers inside
+    /// `runPromiseReaction`, avoiding closure capture boxing and per-link frame reservation.
+    private struct ReactionFrameSession {
+        var reserved: UnsafeMutablePointer<JSValue>? = nil
+        var totalSize = 0
+        var regCapacity = 0
+        var frame: JSFramePointer? = nil
+        var caller: JSFramePointer? = nil
+        var callerDepth = 0
+        var callerStrict = false
+        var sourceDepth = 0
+
+        @inline(__always)
+        mutating func invoke(
+            _ handler: JSObject,
+            argument: JSValue,
+            in interpreter: JSInterpreter
+        ) throws -> JSValue {
+            if let (codeRef, closureRaw) = Self.plainCode(of: handler) {
+                let canUseSession = codeRef._withUnsafeGuaranteedRef { code in
+                    code.isCalledPlainly && (reserved == nil || code.registerCount <= regCapacity)
+                }
+                if canUseSession {
+                    let state = interpreter.executionState
+                    if reserved == nil {
+                        try interpreter.checkStack()
+                        let regCount = codeRef._withUnsafeGuaranteedRef { max($0.registerCount, 8) }
+                        let registersOffset = 1 &- JSBytecode.functionRegister
+                        let size = registersOffset &+ regCount
+                        let mem = try state.pointee.frameStack.reserve(size)
+                        do {
+                            let allocatedFrame = try state.pointee.frameStack.push()
+                            state.pointee.frameStack.leave(allocatedFrame)
+                            frame = allocatedFrame
+                        } catch {
+                            state.pointee.frameStack.release(mem, count: size)
+                            throw error
+                        }
+                        reserved = mem
+                        totalSize = size
+                        regCapacity = regCount
+                        caller = state.pointee.frame
+                        callerDepth = state.pointee.callDepth
+                        callerStrict = state.pointee.strict
+                        sourceDepth = state.pointee.sourceDepth
+                    }
+                    guard callerDepth < interpreter.limits.maximumCallDepth else {
+                        throw JSError.range("maximumCallDepth reached")
+                    }
+                    let mem = reserved.unsafelyUnwrapped
+                    let resultSlot = mem
+                    let window = mem + 1
+                    let arguments = window - JSBytecode.functionRegister
+                    let callerTop = mem + totalSize
+                    let activeFrame = frame.unsafelyUnwrapped
+                    let (paramCount, calleeStrict, entrySteps, words) = codeRef._withUnsafeGuaranteedRef {
+                        ($0.parameterCount, $0.strict, $0.entrySteps, UnsafePointer($0.words))
+                    }
+                    window.initialize(to: .object(handler))
+                    if paramCount > 0 {
+                        withUnsafePointer(to: argument) { ptr in
+                            if ptr.isPlain {
+                                arguments.words.pointee = ptr.words.pointee
+                            } else {
+                                arguments.initialize(to: argument)
+                            }
+                        }
+                    }
+                    state.pointee.frameStack.enter(activeFrame)
+                    activeFrame.start(
+                        codeRef,
+                        at: words,
+                        registers: arguments,
+                        scope: closureRaw,
+                        flags: .isEntry,
+                        callerIsStrict: callerStrict,
+                        callerStep: 4,
+                        callerTop: callerTop,
+                        result: resultSlot,
+                        caller: caller,
+                        sourceDepth: sourceDepth
+                    )
+                    state.pointee.callDepth = callerDepth &+ 1
+                    state.pointee.strict = calleeStrict
+                    state.pointee.frame = activeFrame
+                    do {
+                        try interpreter.charge(entrySteps)
+                        try interpreter.execute(activeFrame)
+                    } catch {
+                        interpreter.snapshotUnwinding()
+                        interpreter.unwind(to: caller)
+                        state.pointee.frameStack.top = callerTop
+                        if !window.isPlain { window.end() }
+                        throw error
+                    }
+                    if !window.isPlain { window.end() }
+                    return resultSlot.take()
+                }
+            }
+            return try interpreter.invokeReactionHandler(handler, argument: argument)
+        }
+
+        @inline(__always)
+        private static func plainCode(
+            of object: JSObject
+        ) -> (code: Unmanaged<JSBytecode>, closure: UnsafeMutableRawPointer)? {
+            guard object.kind == .function else { return nil }
+            let function = unsafeDowncast(object, to: JSFunction.self)
+            guard !function.isNative, let closureRef = function.closureRef else { return nil }
+            if let code = function.code {
+                return (code, closureRef.toOpaque())
+            }
+            guard let nodeRef = function.nodeRef else { return nil }
+            return closureRef._withUnsafeGuaranteedRef { closure in
+                guard !closure.hasWith else { return nil }
+                return nodeRef._withUnsafeGuaranteedRef { node in
+                    guard let compiled = node.compiled else { return nil }
+                    let ref = Unmanaged.passUnretained(compiled)
+                    function.code = ref
+                    return (ref, closureRef.toOpaque())
+                }
+            }
+        }
+
+        @inline(__always)
+        func release(in interpreter: JSInterpreter) {
+            if let reserved {
+                interpreter.executionState.pointee.frameStack.release(reserved, count: totalSize)
+            }
+        }
+    }
+
     private func runPromiseReaction(_ reaction: JSPromiseReaction, argument: JSValue) throws {
         var currentKind = reaction.kind
         var currentHandler = reaction.handler
@@ -1077,6 +1337,9 @@ extension JSInterpreter {
         var currentArgument = argument
         let state = executionState
         let canChainUnbounded = limits.maximumJobsPerCheckpoint == .max
+        let promisePool = JSPromisePool.current()
+        var session = ReactionFrameSession()
+        defer { session.release(in: self) }
 
         while true {
             if case .combinator(let combinatorState, let index) = currentDestination {
@@ -1139,7 +1402,7 @@ extension JSInterpreter {
                     let saved = beginCode(strict: strict, referrer: currentReferrer?.value)
                     defer { endCode(saved) }
                     do {
-                        value = try invokeReactionHandler(handler, argument: currentArgument)
+                        value = try session.invoke(handler, argument: currentArgument, in: self)
                     } catch {
                         guard let target, let reason = catchValue(for: error) else { throw error }
                         try rejectPromise(target, reason: reason)
@@ -1147,7 +1410,7 @@ extension JSInterpreter {
                     }
                 } else {
                     do {
-                        value = try invokeReactionHandler(handler, argument: currentArgument)
+                        value = try session.invoke(handler, argument: currentArgument, in: self)
                     } catch {
                         guard let target, let reason = catchValue(for: error) else { throw error }
                         try rejectPromise(target, reason: reason)
@@ -1175,12 +1438,12 @@ extension JSInterpreter {
                 try resolvePromise(target!, with: value)
                 return
             }
-            let chained: (handler: JSReactionHandler, destination: JSPromiseReactionDestination)? =
-                try {
-                    guard let slots = target!.promise, slots.state == .pending else { return nil }
-                    slots.state = .fulfilled
-                    slots.result = value
-                    guard slots.hasFirst || slots.hasExtra else { return nil }
+            var chainedNext: (handler: JSReactionHandler, destination: JSPromiseReactionDestination)?
+            do {
+                guard let slots = target!.promise, slots.state == .pending else { return }
+                slots.state = .fulfilled
+                slots.result = value
+                if slots.hasFirst || slots.hasExtra {
                     // When this reaction settles a promise with a single downstream reaction and the
                     // microtask queue is otherwise empty, run that next reaction in place without
                     // boxing a JSJob or churning the checkpoint loop.
@@ -1189,25 +1452,29 @@ extension JSInterpreter {
                     {
                         switch slots.firstFulfill {
                         case .function, .none:
-                            return slots.takeFirstFulfillAndClear()
+                            chainedNext = slots.takeFirstFulfillAndClear()
                         case .resume, .unwrap:
                             break
                         }
                     }
-                    try slots.enqueueFirstAndClear(for: .fulfilled, result: value) {
-                        nextReaction,
-                        settled in
-                        try enqueueSettled(nextReaction, isFulfilled: true, result: settled)
-                    }
-                    if let extra = slots.takeExtraAndClear(for: .fulfilled) {
-                        for nextReaction in extra {
-                            try enqueueSettled(nextReaction, isFulfilled: true, result: value)
+                    if chainedNext == nil {
+                        if slots.hasFirst {
+                            try slots.enqueueFirstAndClear(for: .fulfilled, result: value) {
+                                nextReaction,
+                                settled in
+                                try enqueueSettled(nextReaction, isFulfilled: true, result: settled)
+                            }
+                        }
+                        if let extra = slots.takeExtraAndClear(for: .fulfilled) {
+                            for nextReaction in extra {
+                                try enqueueSettled(nextReaction, isFulfilled: true, result: value)
+                            }
                         }
                     }
-                    return nil
-                }()
-            recyclePromiseIfUnique(&target)
-            guard let next = chained else { return }
+                }
+            }
+            recyclePromiseIfUnique(&target, pool: promisePool)
+            guard let next = chainedNext else { return }
             sourceStack?.unwinding = nil
             currentKind = .fulfill
             currentHandler = next.handler
@@ -1492,7 +1759,7 @@ extension JSInterpreter {
                     if hasIntrinsicThen(), case .object(let object) = nextPromise,
                         object.kind == .promise, object.realm === realm,
                         let slots = object.promise,
-                        object.shape.isEmptyRoot, object.prototype === promisePrototype
+                        object.shape.isEmptyRoot, isNativePromisePrototype(object)
                     {
                         let destination: JSPromiseReactionDestination = .combinator(state, index)
                         switch slots.state {
@@ -1620,7 +1887,7 @@ extension JSInterpreter {
         return receiver.knownObject._withUnsafeGuaranteedRef { promise in
             guard promise.kind == .promise,
                 promise.shape.isEmptyRoot,
-                promise.prototype === interpreter.promisePrototype,
+                interpreter.isNativePromisePrototype(promise),
                 interpreter.promiseConstructorGuard?.holds() == true,
                 interpreter.promiseSpeciesGuard?.holds() == true,
                 let slots = promise.promise
@@ -1641,15 +1908,21 @@ extension JSInterpreter {
                 // A single reaction to a fresh target with script/native handlers cannot close a
                 // cycle without crossing an already-registered scope or object (CycleCollection
                 // enrolls unregistered objects reachable from registered holders).
-                if slots.hasFirst || slots.hasExtra || referrer != nil, !promise.isRegistered {
-                    promise.registerInRealm()
+                if !slots.hasFirst, !slots.hasExtra, referrer == nil {
+                    slots.setFirstReaction(
+                        fulfill: fulfillHandler,
+                        reject: rejectHandler,
+                        destination: .promise(target)
+                    )
+                } else {
+                    if !promise.isRegistered { promise.registerInRealm() }
+                    slots.appendReaction(
+                        fulfill: fulfillHandler,
+                        reject: rejectHandler,
+                        destination: .promise(target),
+                        referrer: referrer
+                    )
                 }
-                slots.appendReaction(
-                    fulfill: fulfillHandler,
-                    reject: rejectHandler,
-                    destination: .promise(target),
-                    referrer: referrer
-                )
                 slots.isHandled = true
                 return JSDirect.store(.object(target), in: result)
             case .fulfilled:
@@ -1737,23 +2010,13 @@ extension JSInterpreter {
         let interpreter = Unmanaged<JSInterpreter>.fromOpaque(rawInterpreter).takeUnretainedValue()
         guard let ctor = interpreter.promiseConstructor,
             receiver.knownObject._withUnsafeGuaranteedRef({ $0 === ctor }),
+            interpreter.promiseThenGuard?.holds() == true,
+            interpreter.promiseConstructorGuard?.holds() == true,
             case .data(.object(let resolveFn))? = ctor.ownProperty(.string("resolve"))?.slot,
             resolveFn.realm === interpreter.realm,
             let resolveDirect = resolveFn.asFunction?.native?.direct,
             unsafeBitCast(resolveDirect, to: UnsafeRawPointer.self)
                 == unsafeBitCast(JSInterpreter.directPromiseResolve, to: UnsafeRawPointer.self),
-            case .data(.object(let thenFn))? = interpreter.promisePrototype.ownProperty(.string("then"))?
-                .slot,
-            thenFn.realm === interpreter.realm,
-            let thenDirect = thenFn.asFunction?.native?.direct,
-            unsafeBitCast(thenDirect, to: UnsafeRawPointer.self)
-                == unsafeBitCast(JSInterpreter.directPromiseThen, to: UnsafeRawPointer.self),
-            case .object(let protoCtor)? = interpreter.data(
-                of: interpreter.promisePrototype,
-                .string("constructor"),
-                &interpreter.executionState.pointee.promiseConstructor
-            ),
-            protoCtor === ctor,
             let array = interpreter.pristineArray(args.pointee, reading: 0),
             array.elements.isComplete,
             array.arrayLength == array.elements.count
@@ -1770,7 +2033,7 @@ extension JSInterpreter {
             if case .object(let object) = value {
                 guard object.kind == .promise, object.realm === interpreter.realm,
                     let slots = object.promise,
-                    object.shape.isEmptyRoot, object.prototype === interpreter.promisePrototype
+                    object.shape.isEmptyRoot, interpreter.isNativePromisePrototype(object)
                 else { return false }
                 if slots.state == .pending {
                     guard slots.pendingReactionCount < interpreter.limits.maximumQueuedJobs else {
@@ -1923,7 +2186,7 @@ extension JSInterpreter {
             let record = try interpreter.requirePromise(this, "Promise.prototype.then")
             let ctor: JSObject
             if record.object.shape.isEmptyRoot,
-                record.object.prototype === interpreter.promisePrototype,
+                interpreter.isNativePromisePrototype(record.object),
                 interpreter.promiseConstructorGuard?.holds() == true,
                 interpreter.promiseSpeciesGuard?.holds() == true
             {
@@ -2079,7 +2342,7 @@ extension JSInterpreter {
 
     private func constructor(of promise: JSObject) throws -> JSValue {
         // Most promises inherit it from the intrinsic prototype.
-        if promise.shape.isEmptyRoot, promise.prototype === promisePrototype,
+        if promise.shape.isEmptyRoot, isNativePromisePrototype(promise),
             let constructor = data(
                 of: promisePrototype,
                 .string("constructor"),
@@ -2093,11 +2356,17 @@ extension JSInterpreter {
 
     func promiseResolve(_ value: JSValue) throws -> JSObject {
         if case .object(let promise) = value {
-            if promise.kind == .promise, promise.realm === realm,
-                case .object(let constructor) = try constructor(of: promise),
-                constructor === promiseConstructor
-            {
-                return promise
+            if promise.kind == .promise, promise.realm === realm {
+                if promise.shape.isEmptyRoot, isNativePromisePrototype(promise),
+                    promiseConstructorGuard?.holds() == true
+                {
+                    return promise
+                }
+                if case .object(let constructor) = try constructor(of: promise),
+                    constructor === promiseConstructor
+                {
+                    return promise
+                }
             }
             let wrapped = makePromise()
             try resolvePromise(wrapped, with: value)
