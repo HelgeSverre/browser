@@ -300,6 +300,8 @@ struct TabDestinationTests {
         /// Which place, the index there, whether the tab joins a group, and where it is drawn.
         case window(Int, index: Int, grouped: Bool, minX: CGFloat)
         case newWindow(CGRect)
+        /// Which place, and what the preview says.
+        case pane(Int, String)
     }
 
     private func landing(_ destination: TabDrop.Destination) -> Landing {
@@ -307,6 +309,7 @@ struct TabDestinationTests {
         case .strip: return .strip
         case .outside: return .outside
         case .newWindow(let frame): return .newWindow(frame)
+        case .pane(let place, let target): return .pane(place, target.title)
         case .window(let place, let slot):
             guard case .tab(_, let index, let group) = slot.move else { return .strip }
             return .window(place, index: index, grouped: group != nil, minX: slot.frame.minX)

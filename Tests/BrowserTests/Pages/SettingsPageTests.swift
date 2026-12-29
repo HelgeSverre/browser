@@ -80,7 +80,7 @@ extension ViewportTests {
         }
         let view = try #require(made as? SettingsPage)
         let container = try #require(window.content(of: tab).superview as? PageContainer)
-        container.add(view)
+        container.add(view, for: tab.id)
         view.isHidden = false
         container.layoutSubtreeIfNeeded()
         return view

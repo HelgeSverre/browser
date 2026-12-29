@@ -634,10 +634,21 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
             chrome?.findBar?.place()
             return
         }
+        func origin(_ tab: BrowserTab) -> String {
+            (tab.page == nil && tab.folder == nil ? tab.current?.host(percentEncoded: false) : nil)
+                ?? tab.title
+        }
+        // Two pages of one site are told apart by their titles.
+        let sameOrigin = origin(shown) == origin(companion)
         func pane(_ id: TabID) -> PageContainer.Pane {
             let tab = id == shown.id ? shown : companion
-            let host = tab.page == nil && tab.folder == nil ? tab.current?.host(percentEncoded: false) : nil
-            return PageContainer.Pane(tab: id, origin: host ?? tab.title, title: tab.title)
+            let name = origin(tab)
+            return PageContainer.Pane(
+                tab: id,
+                origin: sameOrigin && name != tab.title && !tab.title.isEmpty
+                    ? "\(name) · \(tab.title)" : name,
+                title: tab.title
+            )
         }
         pages.panes = PageContainer.Panes(
             first: pane(split.first),

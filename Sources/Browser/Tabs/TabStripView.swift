@@ -35,6 +35,8 @@ final class TabStripView: NSView {
     var onStep: (TabID, Int) -> Bool = { _, _ in false }
     /// Assistive technology asks to run a command on a tab. The answer is whether it ran.
     var onTabCommand: (TabID, TabCommand) -> Bool = { _, _ in false }
+    /// Assistive technology asks to run a split command on a tab. The answer is whether it ran.
+    var onSplitCommand: (TabID, SplitCommand) -> Bool = { _, _ in false }
     /// Returns whether a tab accepts dropped file URLs (e.g. a local or writable folder tab).
     var canDropFiles: (TabID) -> Bool = { _ in false }
     /// Called when file URLs are dropped onto a tab that accepted them.
@@ -354,6 +356,8 @@ final class TabStripView: NSView {
         // slid out of sight keeps its place and its element.
         for (place, id) in arrangement.order.enumerated() {
             items[id]?.setAccessibilityIdentifier("tab-\(place + 1)")
+            // A split's close mark is named after its first half.
+            capsules[id]?.close.setAccessibilityIdentifier("tab-\(place + 1)-split-close")
         }
     }
 
@@ -386,6 +390,22 @@ final class TabStripView: NSView {
             actions.append(
                 NSAccessibilityCustomAction(name: name) { [weak self] in
                     self?.onTabCommand(id, command) ?? false
+                }
+            )
+        }
+        // A single tab can be split; a tab of a split offers what changes the split.
+        let split = strip.split(containing: id)
+        let commands: [SplitCommand] =
+            split != nil
+            ? [
+                .focusOther, .swap, .toggleAxis, .dividerBack, .dividerForward, .equalize, .separate,
+                .closeBoth,
+            ]
+            : strip.isPinned(id) ? [] : [.splitRight, .splitBelow]
+        for command in commands {
+            actions.append(
+                NSAccessibilityCustomAction(name: command.title(axis: split?.axis)) { [weak self] in
+                    self?.onSplitCommand(id, command) ?? false
                 }
             )
         }

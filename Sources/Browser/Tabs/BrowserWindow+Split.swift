@@ -109,6 +109,10 @@ extension BrowserWindow {
             guard let self else { return }
             KitMenu.toggle(self.paneMenu(for: id), named: .pane, under: anchor)
         }
+        tabStrip.onSplitCommand = { [weak self] id, command in
+            guard let self, let tab = tabs[id] else { return false }
+            return run(command, on: tab)
+        }
         pages.onGripDrag = { [weak self] id, point, released in
             self?.dragPane(id, to: point, released: released)
         }
