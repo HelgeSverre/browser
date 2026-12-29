@@ -1,0 +1,13 @@
+#!/bin/sh
+# Use the same persistent lock as existing local benchmark sessions.
+set -eu
+if [ "$#" -eq 0 ]; then
+    echo "usage: agent/with-benchmark-lock command [argument ...]" >&2
+    exit 64
+fi
+lock=${BROWSER_BENCHMARK_LOCK:-/tmp/helge-2493.lock}
+if [ "${BROWSER_BENCHMARK_LOCK_HELD:-}" = "$lock" ]; then
+    exec "$@"
+fi
+export BROWSER_BENCHMARK_LOCK_HELD="$lock"
+exec lockf -k "$lock" "$@"
