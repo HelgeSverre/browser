@@ -121,6 +121,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         configureControls(in: window)
         window.initialFirstResponder = address.keyView
         tabStripPreferences = TabStripPreferences(profile.settings.value)
+        // An initializer does not run the property's observer, so the strip is told here.
+        tabStrip.showsGroupLabels = tabStripPreferences.showsGroupLabels
+        tabStrip.compactTabs = tabStripPreferences.compactTabs
         address.showsFullAddress = profile.settings.value.showsFullAddress
         settingsObservation = profile.settings.observe { [weak self] _, settings in
             self?.address.showsFullAddress = settings.showsFullAddress
@@ -627,6 +630,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     /// Tell the page area which two pages share it, or that one page has it all. A page in its
     /// own fullscreen session has it all.
     func refreshPanes() {
+        // Identifiers are unique in a window, and `page-scroll-bar` is the focused page's.
+        shown?.viewport.scroller.setAccessibilityIdentifier("page-scroll-bar")
+        companion?.viewport.scroller.setAccessibilityIdentifier("pane-other-scroll-bar")
         guard let shown, let companion, let split = strip.split(containing: shown.id) else {
             pages.panes = nil
             chrome?.findBar?.place()
@@ -735,7 +741,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         if change == .fullscreen, tab === shown { updateFullscreenPresentation() }
         if change == .title || change == .history { browser?.windowSession.record(self) }
         if tab === shown || tab === companion,
-            change == .title || change == .history || change == .page || change == .fullscreen
+            change == .title || change == .load || change == .history || change == .page
+                || change == .fullscreen
         {
             refreshPanes()
         }

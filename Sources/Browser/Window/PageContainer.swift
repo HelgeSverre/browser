@@ -235,6 +235,7 @@ final class PageContainer: NSView {
         } else {
             divider.isHidden = true
         }
+        divider.isQuiet = dropPreview != nil
         if let dropPreview {
             preview.title = dropPreview.title
             preview.frame = placed(

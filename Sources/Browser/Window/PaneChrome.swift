@@ -231,6 +231,10 @@ final class SplitDivider: InteractiveView {
     }
     /// The first pane's share, for assistive technology.
     var fraction = 0.5
+    /// While a tab is held over the page area the divider keeps its resting look under the pointer.
+    var isQuiet = false {
+        didSet { if isQuiet != oldValue { needsDisplay = true } }
+    }
 
     /// The pointer drags the divider to a point of the window. `ended` is the release.
     var onDrag: (NSPoint, _ ended: Bool) -> Void = { _, _ in }
@@ -256,7 +260,7 @@ final class SplitDivider: InteractiveView {
 
     override func refresh() {
         let palette = interfaceTheme.palette
-        let lit = isDragging || interaction.contains(.hovered)
+        let lit = isDragging || (interaction.contains(.hovered) && !isQuiet)
         let thickness: CGFloat = lit ? 3 : SplitLayout.divider
         CATransaction.begin()
         CATransaction.setDisableActions(true)
