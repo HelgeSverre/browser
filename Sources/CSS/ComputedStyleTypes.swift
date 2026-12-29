@@ -1,4 +1,5 @@
 import Foundation
+import Platform
 
 /// Normalizes a CSS keyword without allocating when it is already trimmed lowercase ASCII.
 package func normalizeCSSKeyword(_ raw: String) -> String {

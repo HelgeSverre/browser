@@ -126,7 +126,7 @@ private struct Generator {
         }
 
         return [
-            "Sources/CSS/NamedColors.swift": try NamedColorsGenerator.render(
+            "Sources/Platform/NamedColors.swift": try NamedColorsGenerator.render(
                 in: repositoryRoot,
                 names: css.colorNames
             ),

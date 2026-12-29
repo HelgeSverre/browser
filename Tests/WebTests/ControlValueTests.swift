@@ -5,6 +5,32 @@ import Testing
 import Web
 
 @Suite struct ControlValueTests {
+    @Test func colorInputsNormalizeNamedValues() async throws {
+        let page = Page(
+            html: """
+                <input id=markup type=color value=red>
+                <input id=assigned type=color>
+                <input id=changed>
+                <script>
+                const markup = document.getElementById("markup");
+                const assigned = document.getElementById("assigned");
+                const changed = document.getElementById("changed");
+                assigned.value = "AliceBlue";
+                const named = assigned.value;
+                assigned.value = "transparent";
+                changed.value = "red";
+                changed.type = "color";
+                document.title = [markup.value, named, assigned.value, changed.value].join("/");
+                </script>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        try await page.prepare(session: BrowserSession())
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "#ff0000/#f0f8ff/#000000/#ff0000")
+    }
+
     @Test func temporalConstraintsUseCalendarStepsAndPermitRangesAcrossMidnight() async throws {
         let page = Page(
             html: """
