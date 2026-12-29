@@ -111,6 +111,11 @@ extension FileAccess {
     /// The `perm` fact of RFC 3659 §7.5.5. A right that applies to the item and is not listed is missing.
     init(permissions: some StringProtocol, of kind: FileListing.Entry.Kind) {
         let letters = Set(permissions.lowercased())
+        // Some servers put a Unix mode here. Its letters describe different users and groups.
+        guard letters.isSubset(of: "acdeflmprw") else {
+            self = .unknown
+            return
+        }
         let actions: [Character: FileActions] =
             switch kind {
             case .directory:

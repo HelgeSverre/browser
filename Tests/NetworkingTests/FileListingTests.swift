@@ -103,6 +103,7 @@ struct FileListingTests {
         arguments: [
             ("file", "Rf", [.open, .rename], [.replace, .delete]),
             ("file", "adw", [.replace, .delete], [.open, .rename]),
+            ("file", "", [], [.open, .replace, .rename, .delete]),
             ("dir", "elf", [.open, .list, .rename], [.addFiles, .addFolders, .removeItems, .delete]),
             ("dir", "cmpd", [.addFiles, .addFolders, .removeItems, .delete], [.open, .list, .rename]),
             // Whether a link can be read depends on what it leads to.
@@ -121,8 +122,11 @@ struct FileListingTests {
     }
 
     @Test func anActionThatTheServerSaysNothingAboutIsUnknown() throws {
-        let entry = try #require(FileListing(facts: Data("type=file; name".utf8)).entries.first)
-        #expect(entry.access.verdict(on: .rename) == .unknown)
+        // Unix mode bits do not say which actions the current account can perform.
+        for facts in ["type=file;", "type=dir;perm=drwx------;", "type=file;perm=-rw-r-----;"] {
+            let entry = try #require(FileListing(facts: Data("\(facts) name".utf8)).entries.first)
+            #expect(entry.access == .unknown)
+        }
         let link = FileAccess(permissions: "", of: .link)
         #expect(link.verdict(on: .open) == .unknown && link.verdict(on: [.open, .delete]) == .refused)
     }
