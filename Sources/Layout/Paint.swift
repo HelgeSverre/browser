@@ -687,6 +687,7 @@ final class PaintPass {
             clipPath: pageClip,
             isHidden: isHidden
         )
+        recording?.recordBackdropContext(effects)
         let boxTransform = effects?.currentTransform ?? .identity
         let childPerspective = box.childPerspective(in: rect)
         let step = context.transform3D.entering(
@@ -987,8 +988,14 @@ final class PaintPass {
             result.displayList.commands.removeSubrange(start...)
         } else if let effects {
             if let recording {
-                // Scrolling changes the pixels behind the element.
-                if effects.backdrop != nil { recording.supported = false }
+                if effects.backdrop != nil,
+                    !recording.acceptsRetainedBackdrop(
+                        effects,
+                        for: box
+                    )
+                {
+                    recording.supported = false
+                }
                 if effects.transformEffect != nil {
                     if imageStart < recording.uncachedImages.count {
                         recording.supported = false
