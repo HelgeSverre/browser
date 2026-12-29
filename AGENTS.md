@@ -15,11 +15,11 @@
 
 Several agents share one Mac, so each unneeded build slows the others.
 
-- **Build one product:** `swift build --product <executable or test bundle>`. `swift build --build-tests` builds every bundle and executable, and `swift test --skip-build --filter` loads every bundle. Build everything once before handoff if you changed a `public` or `package` declaration, to catch broken callers.
+- **Build one product through a slot:** `agent/build --product <executable or test bundle>`. It takes every `swift build` argument, caps `-j`, waits for a memory-aware build slot shared by all worktrees and prints who holds the slots while it waits. A plain `swift build` or a first `swift run` skips the slots and starves other agents, so build with `agent/build` first; `swift run` then starts at once. `swift build --build-tests` builds every bundle and executable, and `swift test --skip-build --filter` loads every bundle. Build everything once before handoff if you changed a `public` or `package` declaration, to catch broken callers.
 - **Group declaration changes in low modules.** An edit inside a function body recompiles one file. A new `public` or `package` member in `DOM` or `CSS` recompiles most of the package, so finish those edits before you build.
 - **Build debug.** Use `-c release` only to measure speed or memory, to run a full conformance suite or to prepare a release. Every release build recompiles the changed modules whole. Screenshots (`swift run Snapshot`), layout comparisons and `SpecGen --check` work in debug.
-- **Read the log instead of running again.** `agent/test` prints failures and names its full log. Send other Swift output to a file under `agent/output/`, check the exit status, then search the file. A pipe into `grep` or `tail` hides a failed build and drops the lines you need next.
-- **Run one Swift command per checkout.** A second one waits for the first. Agents working in parallel each take their own slot.
+- **Read the log instead of running again.** `agent/test` and `agent/build` print failures and name their full log. Send other Swift output to a file under `agent/output/`, check the exit status, then search the file. A pipe into `grep` or `tail` hides a failed build and drops the lines you need next.
+- **Run one Swift command per checkout.** A second one waits for the first. Wait for a slot instead of writing a queue or polling `pgrep` and `memory_pressure`: the slots already do both. Agents working in parallel each take their own slot.
 
 [README.md](README.md) lists the conformance harnesses and their environment variables.
 

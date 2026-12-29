@@ -303,7 +303,7 @@ products=$(cut -f1 <<<"$plan" | sort -u)
 # Phase 1: Compile requested test bundles under a memory-aware build slot, then release it
 # before running tests so a slow or hung test never blocks compilation in other worktrees.
 if [[ -z $skip_build ]]; then
-    browser_run_with_build_lock bash -euo pipefail -c '
+    BROWSER_SLOT_LABEL="agent/test (build) $(tr '\n' ' ' <<<"$products")" browser_run_with_build_lock bash -euo pipefail -c '
         logs=$1
         verbose=$2
         products=$3
@@ -343,7 +343,7 @@ for product in $products; do
     echo "agent/test: ${command[*]}" >&2
     echo "agent/test: full output in $PWD/$log" >&2
     code=0
-    browser_run_with_test_lock "${command[@]}" 2>&1 | tee "$log" | report || code=${PIPESTATUS[0]}
+    BROWSER_SLOT_LABEL="agent/test $product" browser_run_with_test_lock "${command[@]}" 2>&1 | tee "$log" | report || code=${PIPESTATUS[0]}
     if ((code)); then
         result=$code
         # A crash or a failed launch may print none of the lines above.

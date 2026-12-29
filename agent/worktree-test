@@ -22,6 +22,7 @@ git -C "$fixture" branch -M main
 git -C "$fixture" update-ref refs/remotes/origin/main HEAD
 mkdir -p "$fixture/agent"
 cp "$source_dir/worktree" "$fixture/agent/worktree"
+cp "$source_dir/build-env.sh" "$fixture/agent/build-env.sh"
 chmod 755 "$fixture/agent/worktree"
 
 for slot in 01 02 03 04; do
@@ -48,3 +49,18 @@ rm "$fixture/.worktrees/02/browser/.build/release/Browser"
 fallback=$(BROWSER_WORKTREE_PREFER_RELEASE=1 "$fixture/agent/worktree" new fixture/fallback origin/main)
 [[ $fallback == "$fixture/.worktrees/01/browser" ]] || { echo "Unexpected fallback slot: $fallback" >&2; exit 1; }
 "$fixture/agent/worktree" release "$fallback" >/dev/null
+
+# warm builds each free clean slot under a build slot with the -j cap. A stand-in records the call.
+git -C "$fixture" remote add origin "$fixture"
+mkdir "$fixture/bin"
+cat >"$fixture/bin/swift" <<EOF
+#!/bin/sh
+printf '%s|%s|%s\\n' "\$PWD" "\${BROWSER_BUILD_LOCK_HELD:-}" "\$*" >>"$fixture/swift-calls"
+EOF
+chmod 755 "$fixture/bin/swift"
+PATH="$fixture/bin:$PATH" BROWSER_BUILD_JOBS=3 BROWSER_MEMORY_STATE_CMD='echo 1 100' \
+    "$fixture/agent/worktree" warm 2>/dev/null
+calls=$(cat "$fixture/swift-calls")
+expected="$fixture/.worktrees/01/browser|build:$fixture/.worktrees/build-locks|build -j 3 --build-tests
+$fixture/.worktrees/02/browser|build:$fixture/.worktrees/build-locks|build -j 3 --build-tests"
+[[ $calls == "$expected" ]] || { printf 'Unexpected warm builds:\n%s\n' "$calls" >&2; exit 1; }

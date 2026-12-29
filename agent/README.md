@@ -5,7 +5,8 @@ Work from a [GitHub issue](https://github.com/HelgeSverre/browser/issues) with a
 * [Research synthesis](research/README.md) links the individual reports.
 * [Pinned inputs](specs) carry source links, notices and checksums. Preserve upstream bytes. Review changes to generator inputs and output together.
 * Keep website captures and their assets outside Git. Place local comparisons in ignored `agent/output/sites/` or set `ACCEPTANCE_FIXTURES`. The [comparison plan](fixtures/acceptance.json) pins only metadata and manifest hashes. Use tiny self-authored, single-file examples for regressions. Never load reference pixels, recorded Chrome geometry or site-specific rules into the browser.
-* [`agent/worktree`](worktree) manages up to eight reusable worktrees in the ignored `.worktrees/`, about 2.4 GB each when fully built. After merging, the integrator runs `agent/worktree warm` to build `origin/main` in the free ones. `list` shows who holds a slot; `gc` lists idle build output in other worktrees, and `gc --delete` removes it.
+* [`agent/worktree`](worktree) manages up to eight reusable worktrees in the ignored `.worktrees/`, about 2.4 GB each when fully built. After merging, the integrator runs `agent/worktree warm` to build `origin/main` in the free ones, one build slot at a time. `list` shows who holds a slot; `gc` lists idle build output in other worktrees, and `gc --delete` removes it.
+* [`agent/build`](build), `agent/test` and `agent/layout-atlas` compile under the slots in [`agent/build-env.sh`](build-env.sh). `agent/build-env-test` and `agent/worktree-test` check the slots and the pool without a Swift build.
 * [Working on Linux](linux/README.md) builds and tests the CSS, HTML and DOM modules without a Mac.
 * [Release procedure](release.md) covers tag checks and signing.
 * [Driving the built shell](qa/README.md) repeats the live run of the shell with real input: test pages, a local server and a driver for the accessibility tree, keys and the pointer.
@@ -17,7 +18,7 @@ Work from a [GitHub issue](https://github.com/HelgeSverre/browser/issues) with a
 Ask each participating build and benchmark to run its foreground command through the same wrapper. For example, in separate worktrees run
 
 ```sh
-agent/with-benchmark-lock swift build -c release --product js
+agent/with-benchmark-lock agent/build -c release --product js
 agent/with-benchmark-lock node agent/media-bench/run.mjs --section audio --rounds 3
 ```
 

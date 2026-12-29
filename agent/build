@@ -1,0 +1,61 @@
+#!/bin/bash
+# Run `swift build` under a memory-aware build slot, so builds in other worktrees are not starved.
+#
+#   agent/build --product Browser               build one product
+#   agent/build -c release --product js         every `swift build` argument passes through
+#   agent/build -v --product Browser            print the whole build output
+#
+# Prints errors and the last line of the build. The full output stays in .build/agent-build/ for a
+# day, so read the log instead of piping this command, which would hide its exit status.
+#
+# Defaults to -j 4 (override with BROWSER_BUILD_JOBS or an explicit -j/--jobs). While every slot is
+# busy it waits and prints who holds them. Override or disable the slots with BROWSER_BUILD_LOCK=
+# (see agent/build-env.sh).
+set -euo pipefail
+script_dir=$(cd "$(dirname "$0")" && pwd -P)
+cd "$script_dir/.."
+# shellcheck source=agent/build-env.sh
+source "$script_dir/build-env.sh"
+
+verbose=
+has_jobs=
+args=()
+for arg in "$@"; do
+    case $arg in
+        -v) verbose=1; continue ;;
+        -h | --help) sed -n '4,6s/^# *//p' "$0" >&2; exit 64 ;;
+        -j | -j?* | --jobs | --jobs=*) has_jobs=1 ;;
+    esac
+    args+=("$arg")
+done
+[[ -n $has_jobs ]] || args=(-j "$(browser_build_jobs)" ${args[@]+"${args[@]}"})
+
+logs=.build/agent-build
+mkdir -p "$logs"
+find "$logs" -name '*.log' -mtime +1 -delete
+log=$logs/build-$$.log
+
+command=(swift build "${args[@]}")
+echo "agent/build: ${command[*]}" >&2
+echo "agent/build: full output in $PWD/$log" >&2
+code=0
+BROWSER_SLOT_LABEL="${command[*]}" browser_run_with_build_lock bash -euo pipefail -c '
+    log=$1
+    verbose=$2
+    shift 2
+    Tools/BuildWebRTCOpenSSL.sh >/dev/null
+    if [[ -n $verbose ]]; then
+        "$@" 2>&1 | tee "$log"
+        exit "${PIPESTATUS[0]}"
+    fi
+    "$@" >"$log" 2>&1
+' _ "$log" "$verbose" "${command[@]}" || code=$?
+
+if [[ -z $verbose && -f $log ]]; then
+    if ((code)); then
+        grep -E 'error:|atal error|Another instance of SwiftPM' "$log" || tail -n 20 "$log"
+    else
+        tail -n 1 "$log"
+    fi
+fi
+exit "$code"

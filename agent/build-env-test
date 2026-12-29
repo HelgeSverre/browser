@@ -1,0 +1,54 @@
+#!/bin/bash
+# Checks the build slots without running a Swift build: a waiting command names the holder, and a
+# killed holder frees its slot.
+set -euo pipefail
+
+source_dir=$(cd "$(dirname "$0")" && pwd -P)
+tmp=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+fixture=$(mktemp -d "$tmp/browser-build-env-test.XXXXXX")
+holder=
+cleanup() {
+    [[ -z $holder ]] || kill -9 "$holder" 2>/dev/null || true
+    [[ $fixture == "$tmp/browser-build-env-test."* ]] || return
+    rm -r "$fixture"
+}
+trap cleanup EXIT
+fail() { echo "agent/build-env-test: $*" >&2; exit 1; }
+
+unset BROWSER_BUILD_LOCK_HELD BROWSER_SLOT_LABEL
+export BROWSER_BUILD_LOCK=$fixture/slots BROWSER_BUILD_SLOTS=1 BROWSER_SLOT_REPORT_AFTER=1
+export BROWSER_MEMORY_STATE_CMD='echo 1 100'
+# shellcheck source=agent/build-env.sh
+source "$source_dir/build-env.sh"
+record=$fixture/slots.build-1.lock.holder
+
+# One command holds the only slot.
+(cd "$fixture" && BROWSER_SLOT_LABEL='long build' browser_run_with_build_lock sleep 60) &
+for _ in $(seq 50); do [[ -s $record ]] && break; sleep 0.1; done
+[[ -s $record ]] || fail "the holder wrote no record"
+IFS=$'\t' read -r holder started checkout label <"$record"
+[[ $checkout == "$fixture" && $label == 'long build' ]] || fail "unexpected record: $(cat "$record")"
+[[ $(ps -o comm= -p "$holder") == *sleep ]] || fail "the record's pid $holder is not the command"
+
+# A second command waits and names the holder.
+(cd "$fixture" && browser_run_with_build_lock touch "$fixture/ran") 2>"$fixture/waiter.err" &
+waiter=$!
+for _ in $(seq 50); do grep -q 'build slot 1' "$fixture/waiter.err" && break; sleep 0.1; done
+grep -qE 'build-slots: waited [0-9]+s \(1/1 busy' "$fixture/waiter.err" || fail "no waiting line: $(cat "$fixture/waiter.err")"
+grep -qF "build slot 1: $fixture, " "$fixture/waiter.err" || fail "the holder's checkout is missing: $(cat "$fixture/waiter.err")"
+grep -qF "long build (pid $holder)" "$fixture/waiter.err" || fail "the holder's label is missing: $(cat "$fixture/waiter.err")"
+[[ ! -e $fixture/ran ]] || fail "the second command ran while the slot was held"
+
+# Killing the holder frees the slot, and the next holder replaces the record.
+kill -9 "$holder"
+holder=
+wait "$waiter" || fail "the waiting command failed after the holder was killed"
+[[ -e $fixture/ran ]] || fail "the waiting command did not run"
+grep -q 'build-slots: ran after waiting' "$fixture/waiter.err" || fail "no line for the time waited"
+IFS=$'\t' read -r _ _ _ label <"$record"
+[[ $label == "touch $fixture/ran" ]] || fail "the record still names the killed holder: $label"
+
+# With the slot free, a command runs at once and reports no holder.
+(cd "$fixture" && browser_run_with_build_lock true) 2>"$fixture/free.err"
+[[ ! -s $fixture/free.err ]] || fail "a free slot printed: $(cat "$fixture/free.err")"
+echo "agent/build-env-test: passed"
