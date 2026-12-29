@@ -651,27 +651,36 @@ private func executeJITLoop(
                                 code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
                                 return .none
                             }
-                            // If the only prior sample was a mid-loop burst in a multi-loop
-                            // function, run one full-entry burst so all loops are profiled.
-                            if samples == 0 || (samples == 1 && Tier2Codegen.loopCount(in: code) > 1) {
+                            let lc = Tier2Codegen.loopCount(in: code)
+                            let maxSamples = UInt16(min(lc + 1, 8))
+                            if samples == 0
+                                || (samples < maxSamples && lc > 1
+                                    && code.tier2Feedback?.profiledEntry != true)
+                            {
                                 return .profileAndMaybeCompile(compileAfter: true)
                             }
                             return .compileAndRun
                         }
                     } else if code.jitFastTicks >= tickThreshold {
+                        let word = currentPC - UnsafePointer(code.words)
+                        if samples > 0,
+                            code.tier2Feedback?.profiledBackedgeWords.contains(word) == true
+                        {
+                            return .none
+                        }
                         if !Tier2Codegen.mayBeEligible(code) {
                             code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
                             return .none
                         }
                         if samples == 0 {
-                            let isMultiLoopCalled =
-                                code.callCount >= 2 && Tier2Codegen.loopCount(in: code) > 1
-                            return .profileAndMaybeCompile(compileAfter: !isMultiLoopCalled)
-                        }
-                        if samples == 1 {
                             return .profileAndMaybeCompile(compileAfter: true)
                         }
-                        return .compileAndRun
+                        let loopCount = Tier2Codegen.loopCount(in: code)
+                        let maxSamples = UInt16(min(loopCount + 1, 8))
+                        if loopCount > 1 && samples < maxSamples {
+                            return .profileAndMaybeCompile(compileAfter: true)
+                        }
+                        return .none
                     }
                     return .none
                 }
@@ -699,18 +708,39 @@ private func executeJITLoop(
 
                 case .profileAndMaybeCompile(let compileAfter):
                     let profiledCode = currentFrame.pointee.code.takeUnretainedValue()
-                    let isSingleLoop = Tier2Codegen.loopCount(in: profiledCode) <= 1
+                    let loopCount = Tier2Codegen.loopCount(in: profiledCode)
+                    let isSingleLoop = loopCount <= 1
+                    let atBurstEntry = currentPC == UnsafePointer(profiledCode.words)
+                    let burstWord = currentPC - UnsafePointer(profiledCode.words)
+                    let fb = profiledCode.ensureTier2Feedback()
+                    if atBurstEntry {
+                        fb.profiledEntry = true
+                    } else {
+                        fb.profiledBackedgeWords.insert(burstWord)
+                    }
+                    let burstSteps = loopCount >= 4 ? 2500 : (isSingleLoop ? 384 : 768)
                     let (nextFrame, nextPC, touchedCodes) = profileTier2Burst(
                         s,
                         currentFrame,
                         currentPC,
-                        maxSteps: isSingleLoop ? 384 : 2500,
-                        stopAtBackedge: isSingleLoop
+                        maxSteps: burstSteps,
+                        stopAtBackedge: isSingleLoop || (!atBurstEntry && loopCount <= 3)
                     )
-                    profiledCode.ensureTier2Feedback().profileSamples &+= 1
-                    if compileAfter {
+                    fb.profileSamples &+= 1
+                    let shouldCompileNow =
+                        compileAfter
+                        && (isSingleLoop || loopCount <= 3 || atBurstEntry || fb.profileSamples >= 2)
+                    if shouldCompileNow {
+                        let maxSamples = UInt16(min(loopCount + 1, 8))
+                        let allLoopsSampled =
+                            !isSingleLoop && fb.profiledBackedgeWords.count >= loopCount
+                        let disableOnReject =
+                            isSingleLoop || allLoopsSampled || fb.profileSamples >= maxSamples
+                            || (atBurstEntry && fb.profileSamples >= 2)
                         let interpreter = statePtr.pointee.interpreter.unsafelyUnwrapped
-                        _ = interpreter._withUnsafeGuaranteedRef { $0.compileForTier2JIT(profiledCode) }
+                        _ = interpreter._withUnsafeGuaranteedRef {
+                            $0.compileForTier2JIT(profiledCode, disableOnReject: disableOnReject)
+                        }
                     }
                     for touched in touchedCodes {
                         touched.tier2Feedback?.clearTransientCallees()
@@ -872,15 +902,21 @@ private func profileTier2Burst(
     var frame = startFrame
     var pc = startPC
     var backedges = 0
+    var rootSteps = 0
+    let maxTotalSteps = maxSteps * 2
     var touchedCodes: [JSBytecode] = []
     var touchedIDs = Set<ObjectIdentifier>()
-    for stepIdx in 0..<maxSteps {
+    for _ in 0..<maxTotalSteps {
         let curCode = frame.pointee.code.takeUnretainedValue()
         if touchedIDs.insert(ObjectIdentifier(curCode)).inserted {
             touchedCodes.append(curCode)
         }
+        let inStartFrame = frame == startFrame
+        if inStartFrame {
+            rootSteps &+= 1
+        }
         let isLoopBackedge =
-            frame == startFrame && UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.loop.rawValue
+            inStartFrame && UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.loop.rawValue
         jsJITRecordInstructionFeedback(frame: frame, pc: pc, isProfileBurst: true)
         do {
             let (nextFrame, nextPC) = try interpreter._withUnsafeGuaranteedRef {
@@ -898,9 +934,12 @@ private func profileTier2Burst(
                 backedges &+= 1
                 // Stop right at a loop header once we have sampled enough iterations so Tier-2
                 // can OSR-enter immediately on the very next loop dispatch!
-                if backedges >= 8 && stepIdx >= 64 {
+                if backedges >= 8 && rootSteps >= 64 {
                     return (frame, pc, touchedCodes)
                 }
+            }
+            if rootSteps >= maxSteps && frame == startFrame {
+                return (frame, pc, touchedCodes)
             }
         } catch {
             let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
@@ -955,6 +994,7 @@ private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
                 UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.loop.rawValue,
                 shouldLoopEnterJIT(
                     target.pointee.code,
+                    targetPC: next,
                     jitThreshold: jitThreshold,
                     tier2Threshold: state(s).pointee.tier2Threshold
                 )
@@ -970,6 +1010,7 @@ private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
     @inline(never)
     private func shouldLoopEnterJIT(
         _ codeRef: Unmanaged<JSBytecode>,
+        targetPC: PC,
         jitThreshold: UInt32,
         tier2Threshold: UInt32
     ) -> Bool {
@@ -991,6 +1032,16 @@ private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
                 let ticks = code.jitFastTicks &+ 1
                 code.jitFastTicks = ticks
                 if ticks >= max(UInt32(1), tier2Threshold >> 6) {
+                    let samples = code.tier2Feedback?.profileSamples ?? 0
+                    if samples > 0 {
+                        let word = targetPC - UnsafePointer(code.words)
+                        if code.tier2Feedback?.profiledBackedgeWords.contains(word) == true {
+                            return false
+                        }
+                        let loopCount = Tier2Codegen.loopCount(in: code)
+                        let maxSamples = UInt16(min(loopCount + 1, 8))
+                        guard loopCount > 1 && samples < maxSamples else { return false }
+                    }
                     if !Tier2Codegen.mayBeEligible(code) {
                         code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
                         return false

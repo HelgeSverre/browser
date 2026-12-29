@@ -868,7 +868,7 @@ final class JSInterpreter {
     /// (speculative inlining, type specialization, GVN, LICM, scalar replacement, DCE), allocates
     /// registers, and emits native ARM64 machine code + `JSJITDeoptTable` into `jitCodePool`.
     @inline(never)
-    func compileForTier2JIT(_ code: JSBytecode) -> UnsafeRawPointer? {
+    func compileForTier2JIT(_ code: JSBytecode, disableOnReject: Bool = true) -> UnsafeRawPointer? {
         if let entry = code.jitTier2Entry { return entry }
         guard jitMode == .auto || jitMode == .tier2, JSJITCodePool.isSupported else { return nil }
         guard code.tier2DeoptCount < Self.tier2MaxDeoptCount else { return nil }
@@ -880,6 +880,24 @@ final class JSInterpreter {
             let fb = code.ensureTier2Feedback()
             defer { fb.clearTransientCallees() }
             guard !fb.tier2Disabled else { return nil }
+            fb.arrayPrototypeShapeID = arrayPrototype.shapeID
+            if case .data(.object(let pushFn))? = arrayPrototype.ownProperty("push")?.slot,
+                let pushDirect = pushFn.directBody,
+                unsafeBitCast(pushDirect, to: UInt64.self)
+                    == unsafeBitCast(JSArrayDirect.push, to: UInt64.self)
+            {
+                fb.arrayPushDirectPtr = unsafeBitCast(pushDirect, to: UInt64.self)
+            } else {
+                fb.arrayPushDirectPtr = 0
+            }
+            if case .data(.object(let popFn))? = arrayPrototype.ownProperty("pop")?.slot,
+                let popDirect = popFn.directBody,
+                unsafeBitCast(popDirect, to: UInt64.self) == unsafeBitCast(JSArrayDirect.pop, to: UInt64.self)
+            {
+                fb.arrayPopDirectPtr = unsafeBitCast(popDirect, to: UInt64.self)
+            } else {
+                fb.arrayPopDirectPtr = 0
+            }
             let startNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             guard case .success(var ir) = Tier2IRBuilder.build(code: code, feedback: fb) else {
                 fb.tier2Disabled = true
@@ -889,7 +907,7 @@ final class JSInterpreter {
             }
             Tier2Optimizer.optimize(&ir, feedback: fb)
             guard Tier2Codegen.isEligible(ir) else {
-                if fb.profileSamples > 0 {
+                if disableOnReject && fb.profileSamples > 0 {
                     fb.tier2Disabled = true
                     code.tier2DeoptCount = Self.tier2MaxDeoptCount
                     code.tier2Feedback = nil

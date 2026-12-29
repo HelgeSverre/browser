@@ -862,4 +862,208 @@ struct Tier2ExecutionTests {
             #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
         #endif
     }
+
+    @Test(
+        "Tier-2 scalar-replaces N-element swaps, rest patterns, and array-element swaps with iterator deopt"
+    )
+    func multiElementDestructuringAndRestExecution() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function runDestructure(n) {
+                let a = 1, b = 2, c = 3, sum = 0;
+                const pair = [10, 20];
+                for (let i = 0; i < n; i++) {
+                    [a, b, c] = [b, c, (a + 1) & 255];
+                    const [x, , ...rest] = [a, b, c, i];
+                    sum += x + rest.length;
+                    const p = i & 1, q = p ^ 1;
+                    [pair[p], pair[q]] = [pair[q], pair[p]];
+                    sum += pair[p];
+                }
+                return sum + a + b + c;
+            }
+            let warm = 0;
+            for (let k = 0; k < 25; k++) warm = runDestructure(80);
+            const origIter = Array.prototype[Symbol.iterator];
+            Array.prototype[Symbol.iterator] = function* () { yield 7; yield 8; yield 9; yield 10; };
+            let mutated = 0;
+            try {
+                mutated = runDestructure(2);
+            } finally {
+                Array.prototype[Symbol.iterator] = origIter;
+            }
+            warm + "," + mutated;
+            """
+        )
+        let ref = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(
+            """
+            function runDestructure(n) {
+                let a = 1, b = 2, c = 3, sum = 0;
+                const pair = [10, 20];
+                for (let i = 0; i < n; i++) {
+                    [a, b, c] = [b, c, (a + 1) & 255];
+                    const [x, , ...rest] = [a, b, c, i];
+                    sum += x + rest.length;
+                    const p = i & 1, q = p ^ 1;
+                    [pair[p], pair[q]] = [pair[q], pair[p]];
+                    sum += pair[p];
+                }
+                return sum + a + b + c;
+            }
+            const warm = runDestructure(80);
+            const origIter = Array.prototype[Symbol.iterator];
+            Array.prototype[Symbol.iterator] = function* () { yield 7; yield 8; yield 9; yield 10; };
+            let mutated = 0;
+            try {
+                mutated = runDestructure(2);
+            } finally {
+                Array.prototype[Symbol.iterator] = origIter;
+            }
+            warm + "," + mutated;
+            """
+        )
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    @Test(
+        "Tier-2 handles polymorphic reads, shared-shape subclass methods, super methods, and deopts on mutation"
+    )
+    func polymorphicReadsMethodsAndSuperExecution() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let script = """
+            class Base {
+                constructor(n) { this.n = n; }
+                score() { return this.n + 1; }
+                metric() { return this.n * 2; }
+            }
+            class Alpha extends Base {
+                score() { return super.score() + this.n * 2; }
+                metric() { return this.n * this.n; }
+            }
+            class Beta extends Base {
+                metric() { return 3 * this.n; }
+            }
+            function polyReads(list) {
+                let s = 0;
+                for (let i = 0; i < list.length; i++) s += list[i].v + list[i].k;
+                return s;
+            }
+            function polyMethods(items) {
+                let s = 0;
+                for (let r = 0; r < 4; r++) {
+                    for (const item of items) s += item.metric();
+                }
+                return s;
+            }
+            function superLoop(obj, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) s += obj.score();
+                return s;
+            }
+            const objs = [];
+            for (let i = 0; i < 30; i++) {
+                objs.push(i % 3 === 0 ? { v: i, k: 1 } : i % 3 === 1 ? { k: 2, v: i } : { z: 0, k: 3, v: i });
+            }
+            const subs = [];
+            for (let i = 0; i < 20; i++) subs.push((i & 1) ? new Alpha(i) : new Beta(i));
+            const aObj = new Alpha(4);
+            let r1 = 0, r2 = 0, r3 = 0;
+            for (let k = 0; k < 25; k++) {
+                r1 = polyReads(objs);
+                r2 = polyMethods(subs);
+                r3 = superLoop(aObj, 60);
+            }
+            // Mutate inputs & prototype to exercise deopt paths cleanly.
+            objs.push({ q: 9, w: 8, k: 4, v: 5 });
+            const r1After = polyReads(objs);
+            Base.prototype.score = function () { return this.n + 10; };
+            const r3After = superLoop(aObj, 3);
+            [r1, r2, r3, r1After, r3After].join(",");
+            """
+        let result = try context.evaluate(script)
+        let ref = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(script)
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 3)
+            #expect(context.interpreter.jitTelemetry.tier2InlinedCalls >= 3)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    @Test(
+        "Tier-2 accelerates pure self-recursion, closure writes, array push/pop, wrapping i32, and eval loops"
+    )
+    func recursionClosuresArrayPushPopWrappingAndEval() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let script = """
+            function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+            function makeAdder(step) {
+                let acc = 0;
+                return () => (acc += step);
+            }
+            function runClosuresAndPushPop(n) {
+                const buf = [];
+                for (let i = 0; i < n; i++) buf.push({ a: i, b: i & 7 });
+                let total = 0;
+                for (let i = 0; i < 40; i++) {
+                    const inc = makeAdder(i & 3);
+                    for (let j = 0; j < 6; j++) total += inc();
+                }
+                while (buf.length > 0) {
+                    const item = buf.pop();
+                    total = (total * 31 + item.a + item.b) | 0;
+                }
+                return total;
+            }
+            let fVal = 0, cVal = 0;
+            for (let k = 0; k < 20; k++) {
+                fVal = fib(14);
+                cVal = runClosuresAndPushPop(30);
+            }
+            const evalVal = (0, eval)(
+                "var t = 0; for (let i = 0; i < 600; i++) { t = ((t * 31 + i) ^ (i >>> 1)) | 0; } t;"
+            );
+            // Verify Array.prototype.push override triggers clean deopt.
+            const origPush = Array.prototype.push;
+            let pushHits = 0;
+            Array.prototype.push = function (v) { pushHits++; return origPush.call(this, v); };
+            let afterPush = 0;
+            try {
+                afterPush = runClosuresAndPushPop(4);
+            } finally {
+                Array.prototype.push = origPush;
+            }
+            [fVal, cVal, evalVal, afterPush, pushHits].join(",");
+            """
+        let result = try context.evaluate(script)
+        let ref = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(script)
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 2)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
 }

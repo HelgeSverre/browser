@@ -234,6 +234,11 @@ final class JSTier2Feedback {
         case megamorphic
     }
 
+    private enum TransientPolyCalleeState {
+        case entries([(shapeID: UInt32, protoShapeID: UInt32, callee: JSBytecode)])
+        case megamorphic
+    }
+
     private unowned(unsafe) let ownerCode: JSBytecode
     let wordCount: Int
     private var typeMasks: [UInt8]
@@ -245,11 +250,23 @@ final class JSTier2Feedback {
     /// and cleared immediately after `compileForTier2JIT` so runtime profiling never attaches a
     /// Swift weak-reference side table to `JSBytecode`.
     private var transientCalleeSites: [Int: TransientCalleeState] = [:]
+    /// Short-lived polymorphic `(receiverShapeID, callee)` observations at `callNamed` sites.
+    private var transientPolyCalleeSites: [Int: TransientPolyCalleeState] = [:]
     private var forwardingCallSites: Set<Int> = []
     /// Per-word observed monomorphic `Math.*` intrinsic (`directPtr == 0` means megamorphic).
     private var mathSites: [Int: (intrinsic: IRMathIntrinsic, directPtr: UInt64)] = [:]
+    /// Per-word observed monomorphic `Array.prototype.push` (1-arg) / `pop` (0-arg) (`directPtr == 0` = megamorphic).
+    private var arrayDirectSites: [Int: (isPush: Bool, directPtr: UInt64)] = [:]
+    /// Snapshot of `Array.prototype` shape & intact `push`/`pop` direct pointers populated at compile time.
+    var arrayPrototypeShapeID: UInt32 = .max
+    var arrayPushDirectPtr: UInt64 = 0
+    var arrayPopDirectPtr: UInt64 = 0
     /// Number of warmup profiling bursts executed for this function.
     var profileSamples: UInt16 = 0
+    /// Distinct loop backedge words already sampled during mid-loop profiling bursts.
+    var profiledBackedgeWords: Set<Int> = []
+    /// Whether an entry-point warmup profiling burst has already been collected.
+    var profiledEntry: Bool = false
     /// Set to `true` when Tier-2 compilation permanently declines this function (e.g. unsupported IR).
     var tier2Disabled: Bool = false
     /// Stashed Tier-1 `jitEntry` while `jitTier2Entry` is active (so Tier-1 callers hand off to Tier-2,
@@ -310,7 +327,10 @@ final class JSTier2Feedback {
     /// weak-reference side-table allocation on `calleeCode`). Cleared right after compilation.
     func recordTransientCallee(at word: Int, code calleeCode: JSBytecode) {
         guard word >= 0, word < wordCount else { return }
-        guard calleeCode.wordCount <= 250, Tier2Optimizer.isInlinableCallee(calleeCode) else {
+        let isPlainJS =
+            calleeCode.isCalledPlainlyOnObjects && !calleeCode.entry.isAsync
+            && !calleeCode.entry.isGenerator && !calleeCode.entry.isAsyncGenerator
+        guard isPlainJS else {
             transientCalleeSites[word] = .megamorphic
             return
         }
@@ -335,9 +355,62 @@ final class JSTier2Feedback {
         transientCalleeSites[word] = .megamorphic
     }
 
+    /// Records a transient polymorphic `(receiverShapeID, protoShapeID, callee)` observation at
+    /// `callNamed` site `word`. Objects sharing a shape can have different prototypes (e.g.
+    /// subclasses with the same own fields), so `protoShapeID` disambiguates them.
+    func recordTransientPolyCallee(
+        at word: Int,
+        shapeID: UInt32,
+        protoShapeID: UInt32,
+        function ptr: UnsafePointer<JSValue>
+    ) {
+        guard word >= 0, word < wordCount else { return }
+        guard ptr.words.pointee.tag == JSValueWords.objectTag,
+            let targetCode = ptr.knownObject._withUnsafeGuaranteedRef({
+                $0.codeToEnter?.takeUnretainedValue()
+            }),
+            targetCode.wordCount <= 250,
+            Tier2Optimizer.isInlinableCallee(targetCode)
+        else {
+            transientPolyCalleeSites[word] = .megamorphic
+            return
+        }
+        switch transientPolyCalleeSites[word] {
+        case nil:
+            transientPolyCalleeSites[word] = .entries([
+                (shapeID: shapeID, protoShapeID: protoShapeID, callee: targetCode)
+            ])
+        case .entries(var list):
+            if let idx = list.firstIndex(where: {
+                $0.shapeID == shapeID && $0.protoShapeID == protoShapeID
+            }) {
+                if list[idx].callee !== targetCode {
+                    transientPolyCalleeSites[word] = .megamorphic
+                }
+            } else if list.count < 4 {
+                list.append((shapeID: shapeID, protoShapeID: protoShapeID, callee: targetCode))
+                transientPolyCalleeSites[word] = .entries(list)
+            } else {
+                transientPolyCalleeSites[word] = .megamorphic
+            }
+        case .megamorphic:
+            break
+        }
+    }
+
+    /// Returns transient polymorphic `(shapeID, protoShapeID, callee)` tuples observed at `word`,
+    /// if 2...4 entries.
+    func polymorphicCallees(at word: Int) -> [(shapeID: UInt32, protoShapeID: UInt32, callee: JSBytecode)] {
+        guard case .entries(let list) = transientPolyCalleeSites[word], list.count >= 2 else {
+            return []
+        }
+        return list
+    }
+
     /// Releases all transient strong callee references recorded during a profiling burst.
     func clearTransientCallees() {
         transientCalleeSites.removeAll(keepingCapacity: false)
+        transientPolyCalleeSites.removeAll(keepingCapacity: false)
     }
 
     /// Inspects a live function register at call/construct site `word` and records its callee state.
@@ -497,6 +570,38 @@ final class JSTier2Feedback {
         return entry
     }
 
+    func recordArrayIntrinsic(at word: Int, isPush: Bool, directPtr: UInt64) {
+        guard word >= 0, word < wordCount, directPtr != 0 else { return }
+        if let existing = arrayDirectSites[word] {
+            if existing.directPtr != directPtr || existing.isPush != isPush {
+                arrayDirectSites[word] = (isPush, 0)
+            }
+        } else {
+            arrayDirectSites[word] = (isPush, directPtr)
+        }
+    }
+
+    func monomorphicArrayIntrinsic(
+        at word: Int,
+        cacheIndex: Int,
+        propName: String
+    ) -> (isPush: Bool, directPtr: UInt64)? {
+        if let entry = arrayDirectSites[word] {
+            return entry.directPtr != 0 ? entry : nil
+        }
+        guard arrayPrototypeShapeID != .max,
+            let rc = Self.readEntry(from: ownerCode, at: cacheIndex),
+            rc.kind == .data, rc.depth == 1, rc.hop0 == arrayPrototypeShapeID
+        else { return nil }
+        if propName == "push" && arrayPushDirectPtr != 0 {
+            return (isPush: true, directPtr: arrayPushDirectPtr)
+        }
+        if propName == "pop" && arrayPopDirectPtr != 0 {
+            return (isPush: false, directPtr: arrayPopDirectPtr)
+        }
+        return nil
+    }
+
     /// Marks `word` as a forwarding `Function.prototype.call` invocation site.
     func recordForwardingCall(at word: Int) {
         guard word >= 0, word < wordCount else { return }
@@ -555,9 +660,13 @@ final class JSTier2Feedback {
         for i in 0..<typedArrayKinds.count { typedArrayKinds[i] = 0 }
         calleeSites.removeAll(keepingCapacity: true)
         transientCalleeSites.removeAll(keepingCapacity: false)
+        transientPolyCalleeSites.removeAll(keepingCapacity: false)
         forwardingCallSites.removeAll(keepingCapacity: true)
         mathSites.removeAll(keepingCapacity: true)
+        arrayDirectSites.removeAll(keepingCapacity: true)
         profileSamples = 0
+        profiledBackedgeWords.removeAll(keepingCapacity: true)
+        profiledEntry = false
         tier2Disabled = false
     }
 }
@@ -585,6 +694,10 @@ struct JSReadOnlyCacheFeedback: Tier2IRFeedback {
 
     func monomorphicReadEntry(at index: Int) -> IRReadCacheEntry? {
         JSTier2Feedback.readEntry(from: code, at: index)
+    }
+
+    func polymorphicReadEntries(at index: Int) -> [IRReadCacheEntry] {
+        JSTier2Feedback.readEntries(from: code, at: index)
     }
 
     func monomorphicSetterEntry(at index: Int) -> IRReadCacheEntry? {
@@ -651,6 +764,55 @@ extension JSTier2Feedback {
         )
     }
 
+    static func readEntries(from code: JSBytecode, at index: Int) -> [IRReadCacheEntry] {
+        guard index >= 0, index < code.readCaches.count else { return [] }
+        let cache = code.readCaches.start[index]
+        let (overflow, overflowed) = cache.snapshotOverflowEntries()
+        guard !overflowed else { return [] }
+        var result: [IRReadCacheEntry] = []
+        result.reserveCapacity(1 + overflow.count)
+        if cache.ownShape != .max {
+            result.append(
+                IRReadCacheEntry(
+                    receiverShapeID: cache.ownShape,
+                    slot: Int(cache.ownSlot),
+                    depth: 0,
+                    hop0: 0,
+                    hop1: 0,
+                    hop2: 0,
+                    hop3: 0,
+                    hop4: 0,
+                    kind: .data
+                )
+            )
+        }
+        for entry in overflow {
+            guard entry.receiver != .max, entry.depth <= 5 else { return [] }
+            let irKind: IRReadEntryKind
+            switch entry.kind {
+            case .data: irKind = .data
+            case .getter: irKind = .getter
+            case .absent: irKind = .absent
+            case .none: return []
+            }
+            result.append(
+                IRReadCacheEntry(
+                    receiverShapeID: entry.receiver,
+                    slot: Int(entry.slot),
+                    depth: entry.depth,
+                    hop0: entry.hops.0,
+                    hop1: entry.hops.1,
+                    hop2: entry.hops.2,
+                    hop3: entry.hops.3,
+                    hop4: entry.hops.4,
+                    kind: irKind
+                )
+            )
+        }
+        guard result.count <= 4 else { return [] }
+        return result
+    }
+
     static func setterEntry(from code: JSBytecode, at index: Int) -> IRReadCacheEntry? {
         guard index >= 0, index < code.writeCaches.count else { return nil }
         let cachePtr = code.writeCaches.start + index
@@ -706,6 +868,10 @@ extension JSTier2Feedback: Tier2IRFeedback {
     func calleeFeedback(for code: JSBytecode) -> (any Tier2IRFeedback)? {
         code.tier2Feedback ?? JSReadOnlyCacheFeedback(code: code)
     }
+
+    func polymorphicReadEntries(at index: Int) -> [IRReadCacheEntry] {
+        JSTier2Feedback.readEntries(from: ownerCode, at: index)
+    }
 }
 
 // MARK: - Lightweight Tier-1 Slow-Path / Warmup Collection Helpers
@@ -759,16 +925,52 @@ func jsJITRecordInstructionFeedback(
             .less, .greater, .lessOrEqual, .greaterOrEqual,
             .strictlyEqual, .strictlyNotEqual, .looselyEqual, .looselyNotEqual:
             let fb = code.ensureTier2Feedback()
-            fb.recordType(at: word, value: UnsafePointer(pc.register(2, registers)))
-            fb.recordType(at: word, value: UnsafePointer(pc.register(3, registers)))
+            let lhsPtr = UnsafePointer(pc.register(2, registers))
+            let rhsPtr = UnsafePointer(pc.register(3, registers))
+            fb.recordType(at: word, value: lhsPtr)
+            fb.recordType(at: word, value: rhsPtr)
+            if opcode == .add || opcode == .subtract || opcode == .multiply,
+                lhsPtr.words.pointee.tag == JSValueWords.numberTag,
+                rhsPtr.words.pointee.tag == JSValueWords.numberTag
+            {
+                let a = lhsPtr.words.pointee.payload
+                let b = rhsPtr.words.pointee.payload
+                let res: Double =
+                    switch opcode {
+                    case .add: a + b
+                    case .subtract: a - b
+                    default: a * b
+                    }
+                if JSTier2TypeMask.classifyNumber(res) == .float64 {
+                    fb.recordType(at: word, mask: .float64)
+                }
+            }
 
         // Binary register-constant arithmetic: lhs register in pc[2], rhs constant in pc[3].
         case .addNumber, .subtractNumber, .multiplyNumber, .divideNumber, .remainderNumber,
             .bitwiseAndNumber, .bitwiseOrNumber, .bitwiseXorNumber,
             .leftShiftNumber, .rightShiftNumber, .unsignedRightShiftNumber:
             let fb = code.ensureTier2Feedback()
-            fb.recordType(at: word, value: UnsafePointer(pc.register(2, registers)))
-            fb.recordType(at: word, value: pc.constant(3, constants))
+            let lhsPtr = UnsafePointer(pc.register(2, registers))
+            let rhsPtr = pc.constant(3, constants)
+            fb.recordType(at: word, value: lhsPtr)
+            fb.recordType(at: word, value: rhsPtr)
+            if opcode == .addNumber || opcode == .subtractNumber || opcode == .multiplyNumber,
+                lhsPtr.words.pointee.tag == JSValueWords.numberTag,
+                rhsPtr.words.pointee.tag == JSValueWords.numberTag
+            {
+                let a = lhsPtr.words.pointee.payload
+                let b = rhsPtr.words.pointee.payload
+                let res: Double =
+                    switch opcode {
+                    case .addNumber: a + b
+                    case .subtractNumber: a - b
+                    default: a * b
+                    }
+                if JSTier2TypeMask.classifyNumber(res) == .float64 {
+                    fb.recordType(at: word, mask: .float64)
+                }
+            }
 
         // Unary / in-place numeric updates.
         case .negate, .bitwiseNot, .toNumber, .toNumeric, .not:
@@ -805,6 +1007,12 @@ func jsJITRecordInstructionFeedback(
             fb.recordElementKind(at: word, receiver: UnsafePointer(pc.register(1, registers)))
             fb.recordType(at: word, value: UnsafePointer(pc.register(2, registers)))
         case .getLength:
+            code.ensureTier2Feedback().recordElementKind(
+                at: word,
+                receiver: UnsafePointer(pc.register(2, registers))
+            )
+
+        case .getIterator, .iteratorNext, .iteratorValue:
             code.ensureTier2Feedback().recordElementKind(
                 at: word,
                 receiver: UnsafePointer(pc.register(2, registers))
@@ -890,8 +1098,52 @@ func jsJITRecordInstructionFeedback(
                     {
                         fb.recordMathIntrinsic(at: word, intrinsic: mathKind, directPtr: directPtr)
                         if isProfileBurst { fb.recordTransientNonBytecodeCall(at: word) }
+                    } else if (propName == "push" && argc == 1) || (propName == "pop" && argc == 0),
+                        receiver.knownObject._withUnsafeGuaranteedRef({ $0.kind == .array }),
+                        let directPtr = source.knownObject._withUnsafeGuaranteedRef({ fnObj -> UInt64? in
+                            guard let direct = fnObj.directBody else { return nil }
+                            let ptr = unsafeBitCast(direct, to: UInt64.self)
+                            let expected = unsafeBitCast(
+                                propName == "push" ? JSArrayDirect.push : JSArrayDirect.pop,
+                                to: UInt64.self
+                            )
+                            return ptr == expected ? ptr : nil
+                        })
+                    {
+                        fb.recordArrayIntrinsic(
+                            at: word,
+                            isPush: propName == "push",
+                            directPtr: directPtr
+                        )
+                        if isProfileBurst { fb.recordTransientNonBytecodeCall(at: word) }
                     } else if isProfileBurst {
                         fb.recordCallTarget(at: word, function: UnsafePointer(source), transient: true)
+                        let (recvShape, protoShape) = receiver.knownObject._withUnsafeGuaranteedRef {
+                            ($0.shapeID, $0.prototype?.shapeID ?? 0)
+                        }
+                        fb.recordTransientPolyCallee(
+                            at: word,
+                            shapeID: recvShape,
+                            protoShapeID: protoShape,
+                            function: UnsafePointer(source)
+                        )
+                    }
+                }
+            }
+
+        case .getSuperNamed:
+            guard isProfileBurst else { return }
+            let base = pc.register(2, registers)
+            if base.isObject {
+                let cache = pc.readCache(5, UnsafeMutableRawPointer(code.readCaches.start))
+                if let hit = JSReadCache.findEntry(cache, of: base.knownObject), hit.kind == .getter {
+                    let getter = hit.holder._withUnsafeGuaranteedRef { $0.cachedStorage(at: hit.slot) }
+                    if getter.isObject {
+                        code.ensureTier2Feedback().recordCallTarget(
+                            at: word,
+                            function: UnsafePointer(getter),
+                            transient: true
+                        )
                     }
                 }
             }

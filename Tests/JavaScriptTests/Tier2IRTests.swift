@@ -730,7 +730,7 @@ struct Tier2IRTests {
         let preOps = allOps(in: ir)
         #expect(
             preOps.contains {
-                if case .allocArray2 = $0 { return true }
+                if case .allocArray = $0 { return true }
                 return false
             }
         )
@@ -760,7 +760,7 @@ struct Tier2IRTests {
         let postOps = allOps(in: ir)
         #expect(
             !postOps.contains {
-                if case .allocArray2 = $0 { return true }
+                if case .allocArray = $0 { return true }
                 return false
             }
         )
@@ -825,7 +825,7 @@ struct Tier2IRTests {
 
         #expect(
             allOps(in: ir).contains {
-                if case .allocArray2 = $0 { return true }
+                if case .allocArray = $0 { return true }
                 return false
             }
         )
@@ -1147,5 +1147,104 @@ struct Tier2IRTests {
                 return false
             }
         )
+    }
+
+    @Test("Scalar replacement eliminates N-element destructuring and non-escaping rest arrays")
+    func scalarReplacementMultiElemAndRest() throws {
+        let (ctx, _, code) = try compileFunction(
+            """
+            function rotateAndRest(n) {
+                let a = 1, b = 2, c = 3, sum = 0;
+                for (let i = 0; i < n; i++) {
+                    [a, b, c] = [b, c, a + 1];
+                    const [x, , ...rest] = [a, b, c, i];
+                    sum += x + rest.length;
+                }
+                return sum + a + b + c;
+            }
+            for (let k = 0; k < 4; k++) rotateAndRest(10);
+            """,
+            name: "rotateAndRest"
+        )
+        defer { ctx.invalidate() }
+
+        let fb = JSTier2Feedback(for: code)
+        var word = 0
+        while word < code.wordCount, let insn = code.instruction(at: word) {
+            if insn.opcode == .getLength {
+                fb.recordElementKind(at: word, kind: .denseArray)
+            }
+            word = insn.end
+        }
+        var ir = try Tier2IRBuilder.build(code: code, feedback: fb).get()
+        try Tier2Optimizer.optimizeAndVerify(&ir, feedback: fb)
+        try IRVerifier.verify(ir)
+
+        let ops = allOps(in: ir)
+        #expect(!ops.contains { if case .allocArray = $0 { true } else { false } })
+        #expect(!ops.contains { if case .iterInit = $0 { true } else { false } })
+        #expect(!ops.contains { if case .iterRest = $0 { true } else { false } })
+    }
+
+    @Test("Polymorphic property reads lower to loadPolySlot and wrapping i32 lowers addI32Wrap")
+    func polymorphicReadsAndWrappingInt32IR() throws {
+        // 1. 3-shape polymorphic read lowers to `loadPolySlot`
+        let (ctxPoly, _, polyCode) = try compileFunction(
+            """
+            function sumPoly(items) {
+                let s = 0;
+                for (let i = 0; i < items.length; i++) {
+                    s += items[i].v + items[i].a;
+                }
+                return s;
+            }
+            const sample = [{ v: 1, a: 2 }, { a: 3, v: 4 }, { b: 0, a: 5, v: 6 }];
+            for (let k = 0; k < 5; k++) sumPoly(sample);
+            """,
+            name: "sumPoly"
+        )
+        defer { ctxPoly.invalidate() }
+
+        var polyIR = try Tier2IRBuilder.build(
+            code: polyCode,
+            feedback: JSReadOnlyCacheFeedback(code: polyCode)
+        ).get()
+        try Tier2Optimizer.optimizeAndVerify(&polyIR, feedback: JSReadOnlyCacheFeedback(code: polyCode))
+        try IRVerifier.verify(polyIR)
+        #expect(
+            allOps(in: polyIR).contains {
+                if case .loadPolySlot = $0 { return true }
+                return false
+            }
+        )
+
+        // 2. Wrapping 32-bit hash lowers `addI32`/`mulI32` feeding bitwise ops to `addI32Wrap`/`mulI32Wrap`
+        let (ctxWrap, _, wrapCode) = try compileFunction(
+            """
+            function hashLoop(n) {
+                let h = 1;
+                for (let i = 0; i < n; i++) {
+                    h = (h * 31 + i) & 0xffff;
+                }
+                return h;
+            }
+            hashLoop(20);
+            """,
+            name: "hashLoop"
+        )
+        defer { ctxWrap.invalidate() }
+
+        let fb = JSTier2Feedback(for: wrapCode)
+        var w = 0
+        while w < wrapCode.wordCount, let insn = wrapCode.instruction(at: w) {
+            fb.recordType(at: w, mask: .int32)
+            w = insn.end
+        }
+        var wrapIR = try Tier2IRBuilder.build(code: wrapCode, feedback: fb).get()
+        try Tier2Optimizer.optimizeAndVerify(&wrapIR, feedback: fb)
+        try IRVerifier.verify(wrapIR)
+        let wrapOps = allOps(in: wrapIR)
+        #expect(wrapOps.contains { if case .addI32Wrap = $0 { true } else { false } })
+        #expect(wrapOps.contains { if case .mulI32Wrap = $0 { true } else { false } })
     }
 }
