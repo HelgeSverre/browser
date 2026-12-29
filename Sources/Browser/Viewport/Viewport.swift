@@ -191,6 +191,14 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var animating: Task<Void, Never>?
     private var selectionPalette: SelectionPalette?
     private var scroll = 0.0
+
+    /// A retained scroll has newer user input than a sampled visual animation.
+    /// Wait for cancellation so both paths never encode into a drawable together.
+    static func preemptAnimation(_ task: Task<Void, Never>?) async {
+        task?.cancel()
+        await task?.value
+    }
+
     private(set) var focusedTargetID: ObjectIdentifier? {
         willSet {
             guard newValue != focusedTargetID else { return }
@@ -1654,11 +1662,18 @@ final class Viewport: NSView, NSMenuItemValidation {
             frame.request.size == active.size, frame.request.scale == active.scale,
             frame.request.zoom == active.zoom, frame.request.search == active.search
         else { return }
+        // Take ownership before scheduling the preview task, so a display-link callback cannot
+        // begin an obsolete sample between this scroll input and cancellation.
+        let obsoleteAnimation = animating
+        animating = nil
         scrolling = Task { [weak self] in
             guard let self else { return }
             defer { if !Task.isCancelled { scrolling = nil } }
-            // Leave a drawable for the document that is preparing its next frame.
-            await animating?.value
+            // An animation sample is disposable once current scroll input arrives. It can hold
+            // a drawable while the retained scroll frame is ready to present, so let scrolling
+            // preempt it. `refreshAnimation` will restart from the retained animation state
+            // after this preview task ends.
+            await Self.preemptAnimation(obsoleteAnimation)
             var displayed = frame.request.scroll
             while !Task.isCancelled, !update.isRendering, let request = pending, request.scroll != displayed,
                 request.size == active.size, request.scale == active.scale, request.zoom == active.zoom,
