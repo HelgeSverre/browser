@@ -1002,6 +1002,15 @@ extension Page {
         }
     }
 
+    /// A headless host has no display refresh to collect observer entries.
+    package var automationNeedsObserverPaint: Bool {
+        guard let scripts,
+            scripts.intersectionObservers.hasTargets || scripts.resizeObservers.hasTargets
+        else { return false }
+        guard let geometry = clientGeometry else { return true }
+        return geometry.awaitsPresentation || geometry.needsObserverSample
+    }
+
     /// Whether the `load` event has fired, or no script could see it.
     package var automationHasLoaded: Bool { scripts.map { $0.readyState == .complete } ?? true }
 

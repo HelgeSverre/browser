@@ -117,6 +117,7 @@ final class ResizeObservers {
                         observer.targets.append(.init(node: target, box: box))
                         active[observer.order] = object
                         bridge.clientGeometry?.resizeObservers = self
+                        bridge.clientGeometry?.needsObserverSample = true
                         bridge.needsPaint = true
                     }
                 }

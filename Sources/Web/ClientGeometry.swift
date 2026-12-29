@@ -130,6 +130,8 @@ final class ClientGeometry {
     var hasCurrentLayout: Bool { layout != nil || measurement != nil }
     /// The document changed since the last frame it presented.
     private(set) var awaitsPresentation = true
+    /// New observer targets and scrolling can need sampling without a layout invalidation.
+    var needsObserverSample = false
     var trace: ForcedLayoutTrace?
     private var pendingTriggers: [String] = []
 
@@ -338,6 +340,7 @@ final class ClientGeometry {
         textChange = nil
         self.layout = layout
         awaitsPresentation = false
+        needsObserverSample = false
         self.viewport = viewport
         boxes = nil
         cachedHitRegions = nil
@@ -780,6 +783,7 @@ final class ClientGeometry {
     }
 
     func elementDidScroll(_ node: Node) {
+        needsObserverSample = true
         if !isSteppingSmoothScroll {
             elementSmoothScrolls.removeValue(forKey: ObjectIdentifier(node))
         }
@@ -1141,6 +1145,7 @@ final class ClientGeometry {
 
     private func setViewportScroll(_ offset: Double) {
         guard let viewport, offset != viewport.scroll else { return }
+        needsObserverSample = true
         self.viewport = LayoutViewport(
             size: viewport.size,
             scroll: offset,

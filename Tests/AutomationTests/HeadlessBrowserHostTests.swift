@@ -36,6 +36,15 @@ private final class HeadlessFrameProtocol: URLProtocol, @unchecked Sendable {
             body = "<title>\(request.value(forHTTPHeaderField: "Cookie") ?? "missing")</title>"
         } else if request.url?.path == "/file-link" {
             body = "<style>body{margin:0}a{display:block;height:40px}</style><a href='/file'>File</a>"
+        } else if request.url?.path == "/observers" {
+            body = """
+                <!doctype html><div style="width:40px;height:20px"></div>
+                <script>
+                  const box = document.querySelector("div"), seen = [], widths = [];
+                  new IntersectionObserver(entries => seen.push(entries[0].isIntersecting)).observe(box);
+                  new ResizeObserver(entries => widths.push(entries[0].contentRect.width)).observe(box);
+                </script>
+                """
         } else if request.url?.host == "parent.example.test" {
             body = """
                 <script>
@@ -727,6 +736,44 @@ struct HeadlessBrowserHostTests {
             )
         }
         #expect(try await title() == .string("missing"))
+    }
+
+    @Test func deliversGeometryObserversWithoutCaptureOrAwaitingAPromise() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HeadlessFrameProtocol.self]
+        let host = HeadlessBrowserHost(defaultSession: BrowserSession(configuration: configuration))
+        defer { Task { await host.closeBrowser() } }
+        let target = try await host.createTarget(
+            url: "https://parent.example.test/observers",
+            width: 400,
+            height: 300,
+            userContextId: nil
+        )
+        func evaluate(_ script: String) async throws -> JSONValue? {
+            try await host.evaluate(
+                targetId: target.id,
+                frameId: nil,
+                expression: script,
+                awaitPromise: false,
+                returnByValue: true,
+                objectGroup: nil
+            ).result.value
+        }
+        func reports(_ expected: String) async throws -> JSONValue? {
+            let deadline = ContinuousClock.now + .seconds(2)
+            var last: JSONValue?
+            repeat {
+                last = try await evaluate("seen.join() + '/' + widths.join()")
+                if last == .string(expected) { break }
+                try await Task.sleep(for: .milliseconds(10))
+            } while ContinuousClock.now < deadline
+            return last
+        }
+        try #require(try await reports("true/40") == .string("true/40"))
+        _ = try await evaluate("box.style.cssText = 'width:60px;height:20px;margin-top:500px'")
+        try #require(try await reports("true,false/40,60") == .string("true,false/40,60"))
+        _ = try await evaluate("setTimeout(() => { box.style.marginTop = '0'; }, 0)")
+        #expect(try await reports("true,false,true/40,60") == .string("true,false,true/40,60"))
     }
 
     @Test func servicesDynamicFramesAndDescendantTimersAfterEvaluation() async throws {
