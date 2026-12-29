@@ -1383,6 +1383,159 @@ struct ViewportTests {
         #expect(finished.list != nil && finished.animation == nil)
     }
 
+    @Test nonisolated func newerScrollInputDoesNotReplaceAPreviewWithAnOlderDocumentOffset() {
+        func frame(
+            at scroll: Double,
+            preview: Bool = false,
+            height: Double = 100,
+            documentRequestedScroll: Bool = false,
+            taskDeadlineChanged: Bool = false,
+            revealSearch: Bool = false
+        ) -> Frame {
+            var request = FrameRequest(size: CGSize(width: 80, height: 40), scale: 1, scroll: scroll)
+            request.revealSearch = revealSearch
+            var result = Frame(
+                image: nil,
+                links: [],
+                focusTargets: [],
+                programmaticFocusTargets: [],
+                focusDocuments: [:],
+                overridesNativeFocus: [],
+                inputRegions: [],
+                documentViewports: [],
+                documentID: ObjectIdentifier(NSObject()),
+                hasScripts: false,
+                isFullscreen: false,
+                hasDocumentScrollRequest: documentRequestedScroll,
+                taskDeadlineChanged: taskDeadlineChanged,
+                hasTextSelection: false,
+                focus: nil,
+                height: height,
+                request: request,
+                searchResults: .init(matches: [], currentIndex: nil)
+            )
+            result.isScrollPreview = preview
+            return result
+        }
+        func pending(_ scroll: Double, from request: FrameRequest) -> FrameRequest {
+            var pending = request
+            pending.scroll = scroll
+            return pending
+        }
+        func shouldDefer(
+            _ update: ScrollUpdate,
+            document: Frame,
+            from request: FrameRequest,
+            preview: Double? = nil,
+            pendingOffset: Double? = nil,
+            pendingRequest: FrameRequest? = nil
+        ) -> Bool {
+            update.shouldDeferPresentation(
+                of: document,
+                from: request,
+                after: preview.map { frame(at: $0, preview: true) },
+                pending: pendingRequest ?? pendingOffset.map { pending($0, from: request) }
+            )
+        }
+        let request = frame(at: 100).request
+        let update = ScrollUpdate(from: nil, to: request)
+        update.move(to: 160)
+
+        #expect(
+            shouldDefer(update, document: frame(at: 140), from: request, preview: 150, pendingOffset: 160)
+        )
+        #expect(!shouldDefer(update, document: frame(at: 140), from: request, pendingOffset: 160))
+        #expect(
+            !shouldDefer(update, document: frame(at: 140), from: request, preview: 150, pendingOffset: 150)
+        )
+        let stoppedAtPreview = ScrollUpdate(from: nil, to: request)
+        stoppedAtPreview.move(to: 150)
+        #expect(
+            shouldDefer(
+                stoppedAtPreview,
+                document: frame(at: 140),
+                from: request,
+                preview: 150,
+                pendingOffset: 150
+            )
+        )
+        var changedDocument = frame(at: 160).request
+        changedDocument.revision = 1
+        #expect(
+            !shouldDefer(
+                update,
+                document: frame(at: 140),
+                from: request,
+                preview: 150,
+                pendingRequest: changedDocument
+            )
+        )
+        #expect(
+            !shouldDefer(
+                update,
+                document: frame(at: 140, documentRequestedScroll: true),
+                from: request,
+                preview: 150,
+                pendingOffset: 160
+            )
+        )
+        #expect(
+            !shouldDefer(
+                update,
+                document: frame(at: 140, taskDeadlineChanged: true),
+                from: request,
+                preview: 150,
+                pendingOffset: 160
+            )
+        )
+        #expect(
+            !shouldDefer(
+                update,
+                document: frame(at: 140, height: 101),
+                from: request,
+                preview: 150,
+                pendingOffset: 160
+            )
+        )
+        let reveal = frame(at: 100, revealSearch: true).request
+        #expect(
+            !shouldDefer(update, document: frame(at: 140), from: reveal, preview: 150, pendingOffset: 160)
+        )
+
+        let reverse = frame(at: 200).request
+        let reverseUpdate = ScrollUpdate(from: nil, to: reverse)
+        reverseUpdate.move(to: 140)
+        #expect(
+            shouldDefer(
+                reverseUpdate,
+                document: frame(at: 180),
+                from: reverse,
+                preview: 160,
+                pendingOffset: 140
+            )
+        )
+        #expect(
+            !shouldDefer(
+                reverseUpdate,
+                document: frame(at: 140),
+                from: reverse,
+                preview: 160,
+                pendingOffset: 140
+            )
+        )
+        let stoppedReversePreview = ScrollUpdate(from: nil, to: reverse)
+        stoppedReversePreview.move(to: 160)
+        #expect(
+            shouldDefer(
+                stoppedReversePreview,
+                document: frame(at: 180),
+                from: reverse,
+                preview: 160,
+                pendingOffset: 160
+            )
+        )
+    }
+
     @Test func scrollingDuringLayoutMovesTargetsButKeepsFixedControlsInPlace() async throws {
         try await withSelectionPage(
             """

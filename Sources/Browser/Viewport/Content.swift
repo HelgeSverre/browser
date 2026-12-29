@@ -44,6 +44,8 @@ struct Frame: Sendable {
     let isFullscreen: Bool
     var hasWheelListeners: Bool
     var hasNonPassiveWheelListeners: Bool
+    /// A document API or navigation requested this offset while preparing the frame.
+    let hasDocumentScrollRequest: Bool
     var taskDeadlineChanged: Bool
     let hasTextSelection: Bool
     var focus: FocusChange?
@@ -71,6 +73,7 @@ struct Frame: Sendable {
         isFullscreen: Bool,
         hasWheelListeners: Bool = false,
         hasNonPassiveWheelListeners: Bool = false,
+        hasDocumentScrollRequest: Bool = false,
         taskDeadlineChanged: Bool,
         hasTextSelection: Bool,
         focus: FocusChange?,
@@ -94,6 +97,7 @@ struct Frame: Sendable {
         self.isFullscreen = isFullscreen
         self.hasWheelListeners = hasWheelListeners
         self.hasNonPassiveWheelListeners = hasNonPassiveWheelListeners
+        self.hasDocumentScrollRequest = hasDocumentScrollRequest
         self.taskDeadlineChanged = taskDeadlineChanged
         self.hasTextSelection = hasTextSelection
         self.focus = focus
@@ -598,7 +602,8 @@ actor Content {
         guard let layout else { return nil }
         try Task.checkCancellation()
         let range = ScrollRange(viewportHeight: size.height, contentHeight: layout.contentHeight)
-        let desired = page.takeRequestedScroll(in: layout) ?? scrolling?.latest ?? request.scroll
+        let documentRequestedScroll = page.takeRequestedScroll(in: layout)
+        let desired = documentRequestedScroll ?? scrolling?.latest ?? request.scroll
         var matches = request.search.results(in: layout, scroll: desired)
         var offset =
             request.revealSearch
@@ -639,6 +644,7 @@ actor Content {
             isFullscreen: page.isFullscreen,
             hasWheelListeners: page.hasWheelListeners,
             hasNonPassiveWheelListeners: page.hasNonPassiveWheelListeners,
+            hasDocumentScrollRequest: documentRequestedScroll != nil,
             taskDeadlineChanged: page.nextTaskDeadline != previousDeadline,
             hasTextSelection: textSelection.range != nil,
             focus: page.takeFocusChange(),

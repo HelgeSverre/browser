@@ -34,6 +34,36 @@ final class ScrollUpdate: Sendable {
         state.withLock { $0.offset = offset }
     }
 
+    /// A document frame may have started painting at an intermediate offset
+    /// while native input continued to advance a presented preview. Defer it
+    /// only when the still-pending request is precisely that newer input.
+    func shouldDeferPresentation(
+        of document: Frame,
+        from request: FrameRequest,
+        after preview: Frame?,
+        pending: FrameRequest?
+    ) -> Bool {
+        state.withLock { state in
+            guard let latest = state.offset, let preview, preview.isScrollPreview, let pending,
+                latest == pending.scroll, !document.hasDocumentScrollRequest,
+                !document.taskDeadlineChanged, document.height == preview.height,
+                !request.revealSearch, request.revealTarget == nil
+            else { return false }
+            var matchingPending = request
+            matchingPending.scroll = pending.scroll
+            guard pending == matchingPending else { return false }
+            let documentOffset = document.request.scroll
+            let previewOffset = preview.request.scroll
+            let forward =
+                pending.scroll >= previewOffset && documentOffset >= request.scroll
+                && documentOffset < previewOffset
+            let backward =
+                pending.scroll <= previewOffset && documentOffset <= request.scroll
+                && documentOffset > previewOffset
+            return forward || backward
+        }
+    }
+
     /// A subsequent preview would overtake this drawable before the document
     /// task returns to AppKit. Newer input is already in the pending request.
     func beginRendering() -> Double? {

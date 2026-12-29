@@ -1618,6 +1618,19 @@ final class Viewport: NSView, NSMenuItemValidation {
                         scrolling: update
                     )
                     guard !Task.isCancelled else { return }
+                    if update.shouldDeferPresentation(
+                        of: frame,
+                        from: request,
+                        after: frameData,
+                        pending: pending
+                    ) {
+                        // Leave the newer preview visible. The pending request has the latest
+                        // input and unchanged document state, so it will replace this
+                        // intermediate document paint.
+                        scrollUpdate = nil
+                        active = nil
+                        continue
+                    }
                     present(frame, on: drawable)
                 } catch {
                     guard !Task.isCancelled else { return }
