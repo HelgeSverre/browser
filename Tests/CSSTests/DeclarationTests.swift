@@ -444,8 +444,8 @@ struct DeclarationTests {
         let autoDark = sheet.preferring(dark: true).style(
             for: Node(tag: "div", attributes: ["class": "auto"])
         )
-        #expect(autoLight["color"].flatMap(serializedCSSColor) == "rgb(240, 240, 240)")
-        #expect(autoDark["color"].flatMap(serializedCSSColor) == "rgb(59, 59, 59)")
+        #expect(autoLight["color"].flatMap(serializedCSSColor) == "rgb(239, 239, 239)")
+        #expect(autoDark["color"].flatMap(serializedCSSColor) == "rgb(107, 107, 107)")
         #expect(autoLight["background-color"].flatMap(serializedCSSColor) == "rgb(255, 255, 255)")
         #expect(autoDark["background-color"].flatMap(serializedCSSColor) == "rgb(59, 59, 59)")
 

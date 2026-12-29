@@ -663,6 +663,8 @@ struct DefaultStyleTests {
         let html = """
             <div class="scheme">
               <input id="text" type="text" value="hi">
+              <textarea id="area"></textarea>
+              <input id="number" type="number">
               <button id="btn">Go</button>
               <select id="sel"><option>A</option></select>
               <input id="chk" type="checkbox">
@@ -676,22 +678,20 @@ struct DefaultStyleTests {
         let light = findBoxes(html, css: ".scheme { color-scheme: light }")
         let dark = findBoxes(html, css: ".scheme { color-scheme: dark }")
 
-        let lightText = try #require(light["text"])
-        let darkText = try #require(dark["text"])
-        #expect(lightText.backgroundColor == Color(1, 1, 1, 1))
-        #expect(lightText.color == Color(0, 0, 0, 1))
-        #expect(try #require(darkText.backgroundColor).relativeLuminance < 0.1)
-        #expect(darkText.color.relativeLuminance > 0.7)
+        for id in ["text", "sel", "area", "number"] {
+            let day = try #require(light[id])
+            let night = try #require(dark[id])
+            #expect(day.backgroundColor == Color(repeating: 1))
+            #expect(day.color == Color(0, 0, 0, 1))
+            #expect(night.backgroundColor == Color(59.0 / 255, 59.0 / 255, 59.0 / 255, 1))
+            #expect(night.color == Color(repeating: 1))
+        }
 
         let lightBtn = try #require(light["btn"])
         let darkBtn = try #require(dark["btn"])
-        #expect(try #require(lightBtn.backgroundColor).relativeLuminance > 0.7)
-        #expect(try #require(darkBtn.backgroundColor).relativeLuminance < 0.1)
-        #expect(darkBtn.color.relativeLuminance > 0.7)
-
-        let darkSel = try #require(dark["sel"])
-        #expect(try #require(darkSel.backgroundColor).relativeLuminance < 0.1)
-        #expect(darkSel.color.relativeLuminance > 0.7)
+        #expect(lightBtn.backgroundColor == Color(239.0 / 255, 239.0 / 255, 239.0 / 255, 1))
+        #expect(darkBtn.backgroundColor == Color(107.0 / 255, 107.0 / 255, 107.0 / 255, 1))
+        #expect(darkBtn.color == Color(repeating: 1))
 
         // Author overrides win over dark UA defaults.
         let darkOverride = try #require(dark["ovr"])

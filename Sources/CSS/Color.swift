@@ -858,7 +858,7 @@ enum CSSSystemColors {
         "linktext": (0x0000EE, 0x9E9EFF),
         "visitedtext": (0x551A8B, 0xD0ADF0),
         "activetext": (0xFF0000, 0xFF6666),
-        "buttonface": (0xF0F0F0, 0x3B3B3B),
+        "buttonface": (0xEFEFEF, 0x6B6B6B),
         "buttontext": (0x000000, 0xFFFFFF),
         "buttonborder": (0x767676, 0x858585),
         "field": (0xFFFFFF, 0x3B3B3B),
