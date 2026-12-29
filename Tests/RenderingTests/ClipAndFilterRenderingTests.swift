@@ -1195,6 +1195,17 @@ struct ClipAndFilterRenderingTests {
         let preferred = try render(metadata, css: swatch, size: size, metal: metal)
         #expect(pixel(preferred, x: 15, y: 15) == darkCanvas)
         #expect(pixel(preferred, x: 5, y: 5) == whiteCanvas)
+        let link = try render(
+            "<a href='/item'></a>",
+            css: """
+                html { color-scheme: dark }
+                body { margin: 0 }
+                a { display: block; height: 10px; background: currentColor }
+                """,
+            size: size,
+            metal: metal
+        )
+        #expect(pixel(link, x: 5, y: 5) == [158, 158, 255, 255])
         let overridden = try render(
             metadata,
             css: swatch + ":root { color-scheme: light; color: red }",

@@ -71,7 +71,7 @@ mark {
 }
 
 a[href] {
-    color: #0000ee;
+    color: LinkText;
     text-decoration: underline;
 }
 
