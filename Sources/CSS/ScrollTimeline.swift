@@ -317,6 +317,23 @@ package enum ScrollTimeline {
     static let viewTimelineLonghands = ["view-timeline-name", "view-timeline-axis", "view-timeline-inset"]
     static let animationRangeLonghands = ["animation-range-start", "animation-range-end"]
 
+    static func normalizedScope(_ input: String) -> String? {
+        let value = input.trimmingCSSWhitespace()
+        switch value.asciiLowercased {
+        case "all": return "all"
+        case "none": return "none"
+        default: break
+        }
+        let names = CSSComponentScanner.splitTopLevel(value, separator: ",", keepEmptyLast: true)
+        var seen = Set<String>()
+        for name in names {
+            guard name.hasPrefix("--"), name != "--", let identifier = cssIdentifier(name),
+                seen.insert(identifier).inserted
+            else { return nil }
+        }
+        return names.joined(separator: ", ")
+    }
+
     package static func parseTimelineName(_ token: String) -> String? {
         let trimmed = token.trimmingCSSWhitespace()
         if trimmed.asciiLowercased == "none" { return "none" }

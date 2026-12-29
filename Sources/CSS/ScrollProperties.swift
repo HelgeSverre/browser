@@ -9,6 +9,7 @@ enum ScrollProperty {
             "overscroll-behavior-block": ["overscroll-behavior-y"],
             "overscroll-behavior-x": ["overscroll-behavior-x"],
             "overscroll-behavior-y": ["overscroll-behavior-y"],
+            "timeline-scope": ["timeline-scope"],
             "scroll-timeline": ScrollTimeline.scrollTimelineLonghands,
             "scroll-timeline-name": ["scroll-timeline-name"],
             "scroll-timeline-axis": ["scroll-timeline-axis"],
@@ -29,11 +30,12 @@ enum ScrollProperty {
     static let shorthands = longhands.filter { $0.value != [$0.key] }
 
     static func applies(to name: String) -> Bool {
-        name.hasPrefix("scroll-") || name.hasPrefix("overscroll-")
+        name == "timeline-scope" || name.hasPrefix("scroll-") || name.hasPrefix("overscroll-")
     }
 
     /// Returns the specified text of a valid value. Other scrolling properties keep theirs.
     static func normalized(_ input: String, for name: String) -> String? {
+        if name == "timeline-scope" { return ScrollTimeline.normalizedScope(input) }
         if name == "scroll-timeline" {
             return ScrollTimeline.expandScrollTimeline(input).map { pair in
                 let names = CSSComponentScanner.splitTopLevel(pair.names, separator: ",")
@@ -54,6 +56,7 @@ enum ScrollProperty {
 
     /// Returns the values for the longhands of a property.
     static func expanded(_ input: String, for name: String) -> [String]? {
+        if name == "timeline-scope" { return ScrollTimeline.normalizedScope(input).map { [$0] } }
         if name == "scroll-timeline" {
             return ScrollTimeline.expandScrollTimeline(input).map { [$0.names, $0.axes] }
         }
