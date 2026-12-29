@@ -62,6 +62,51 @@ import Testing
         #expect(page.title == "ok")
     }
 
+    @Test func viewOffsetsUseScrollportEdgesAndRemainRelativeToTheScrollOrigin() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  #port { width: 100px; height: 100px; border: 5px solid; overflow: auto }
+                  #item { margin-left: 140px; margin-top: 120px; width: 20px; height: 40px }
+                  #tail { width: 400px; height: 400px }
+                </style>
+                <div id=port><div id=item></div><div id=tail></div></div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 240, height: 240))
+        _ = try await page.evaluateConsole(
+            """
+            const port = document.getElementById("port");
+            const subject = document.getElementById("item");
+            const x = new ViewTimeline({ subject, axis: "x", inset: "10px 20%" });
+            const y = new ViewTimeline({ subject, inset: "10px 20%" });
+            const detached = new ViewTimeline({ subject: document.createElement("div") });
+            const edges = () => [x.startOffset, x.endOffset, y.startOffset, y.endOffset].map(String).join("/");
+            const before = edges();
+            const early = x.currentTime.value < 0;
+            port.scrollLeft = 90;
+            port.scrollTop = 80;
+            const after = edges();
+            const progress = Math.round(y.currentTime.value);
+            port.style.height = "150px";
+            document.title = [before, after, edges(), early, progress,
+              y.startOffset instanceof CSSUnitValue, detached.startOffset === null,
+              detached.endOffset === null].join("|");
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "60px/150px/40px/150px|60px/150px/40px/150px|60px/150px/0px/150px|true|36|true|true|true"
+        )
+    }
+
     @Test func animationRangeAcceptsRangeObjectsWithTypedOffsets() async throws {
         let page = Page(
             html: "<div id=target></div><script>window.animation = new Animation()</script>",

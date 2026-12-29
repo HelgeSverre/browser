@@ -117,6 +117,14 @@ final class ViewTimelineState: ScrollTimelineState {
     }
 
     override func progress(in bridge: ScriptBridge) -> Double? {
+        guard let metrics = metrics(in: bridge) else { return nil }
+        let span = metrics.cover.end - metrics.cover.start
+        guard span > 0 else { return nil }
+        // The timeline can precede or follow its cover interval. Effects handle fill separately.
+        return (metrics.scrollOffset - metrics.cover.start) / span
+    }
+
+    func metrics(in bridge: ScriptBridge) -> ViewTimelineMetrics? {
         guard let subject = subjectNode, let subjectBox = bridge.clientGeometry?.box(for: subject),
             let subjectFrame = subjectBox.rects.first
         else { return nil }
@@ -125,20 +133,18 @@ final class ViewTimelineState: ScrollTimelineState {
         let subjectSize = horizontal ? Double(subjectFrame.width) : Double(subjectFrame.height)
         guard subjectSize >= 0 else { return nil }
 
-        let source = subject.elementAncestors.lazy.compactMap { bridge.clientGeometry?.box(for: $0) }
-            .first { box in
-                horizontal ? box.scrollSize.width > box.size.width : box.scrollSize.height > box.size.height
-            }
+        guard let node = nearestSource(in: bridge), let source = bridge.clientGeometry?.box(for: node),
+            let frame = source.rects.first
+        else { return nil }
+        let portSize = horizontal ? Double(source.size.width) : Double(source.size.height)
+        let extent = horizontal ? Double(source.scrollSize.width) : Double(source.scrollSize.height)
+        guard extent > portSize else { return nil }
+        let offset = horizontal ? Double(source.scrollOffset.x) : Double(source.scrollOffset.y)
         let portStart: Double
-        let portSize: Double
-        if let source, let frame = source.rects.first {
-            portStart = horizontal ? Double(frame.minX) : Double(frame.minY)
-            portSize = horizontal ? Double(frame.width) : Double(frame.height)
-        } else if let viewport = bridge.clientGeometry?.viewport {
+        if source.scrollsViewport {
             portStart = 0
-            portSize = horizontal ? Double(viewport.size.width) : Double(viewport.size.height)
         } else {
-            return nil
+            portStart = horizontal ? frame.minX + source.borderOffset.x : frame.minY + source.borderOffset.y
         }
         func pixels(_ edge: ViewTimelineInsetEdge) -> Double {
             switch edge {
@@ -150,15 +156,14 @@ final class ViewTimelineState: ScrollTimelineState {
             }
         }
         // Client rectangles already include the current scroll displacement.
-        let metrics = ViewTimelineMetrics(
-            subjectStart: subjectStart - portStart,
+        return ViewTimelineMetrics(
+            subjectStart: subjectStart - portStart + offset,
             subjectSize: subjectSize,
             scrollportSize: portSize,
             insetStart: pixels(inset.start),
-            insetEnd: pixels(inset.end)
+            insetEnd: pixels(inset.end),
+            scrollOffset: offset
         )
-        guard metrics.cover.end > metrics.cover.start else { return nil }
-        return AnimationRange.normal.viewProgress(metrics: metrics)
     }
 
     override func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -228,6 +233,16 @@ extension ScriptBridge {
                 let bridge = state.bridge
             else { return .null }
             return bridge.wrap(state.nearestSource(in: bridge))
+        }
+        for name in ["startOffset", "endOffset"] {
+            view.getter(name) { receiver in
+                guard let state = try TimelineState.from(receiver) as? ViewTimelineState else {
+                    throw JSError.type("Expected a ViewTimeline")
+                }
+                guard let bridge = state.bridge, let metrics = state.metrics(in: bridge) else { return .null }
+                let offset = name == "startOffset" ? metrics.cover.start : metrics.cover.end
+                return .object(bridge.typedOM.make(.unit(offset, "px")))
+            }
         }
         view.getter("inset") { [weak self] receiver in
             guard let self, let state = try TimelineState.from(receiver) as? ViewTimelineState else {
