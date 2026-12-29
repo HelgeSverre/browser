@@ -72,6 +72,7 @@ extension Engine {
 
         var rollback: [GeometryRollbackEntry] = []
         var changedBoxes: [(box: Box, parent: Box?)] = []
+        var reflow = false
         var paintChanged = false
         var repositioned = false
         var transformedFixedBox = false
@@ -300,7 +301,22 @@ extension Engine {
             if !box.hasViewportTypography, hasViewportTypography(cascaded) { return false }
             let updated = resolvedFontSize(in: cascaded, parent: styleParent)
 
-            if updated != box.cascadedStyle {
+            // A document-wide selector or animation can rule out direct lookup.
+            // Continue checking the whole cascade, including hidden children and
+            // generated content, before accepting an isolated sizing change.
+            let styleChanged = updated != box.cascadedStyle
+            if styleChanged, ObjectIdentifier(box.node) == inlineStyleTarget,
+                canReflowBlock(
+                    box,
+                    parent: styleParent,
+                    updated: updated,
+                    changed: updated.changedNames(from: box.cascadedStyle)
+                )
+            {
+                guard !reflow, rollback.isEmpty else { return false }
+                reflow = true
+            } else if styleChanged {
+                guard !reflow else { return false }
                 if box.node.namespace != .html || box.isTable || box.displayKind.isTablePart
                     || box.select != nil || box.node.tag == "details" || box.node.isHTMLDialog
                     || box.backdrop != nil
@@ -516,6 +532,12 @@ extension Engine {
             return true
         }
 
+        let blockReflow = GeometryStyleResult(
+            update: .reflow,
+            requiresPaintRebuild: false,
+            invalidatesScrollGeometry: true,
+            effectsChanged: false
+        )
         let inlineChange = inlineStyleTarget.flatMap(box(forInlineStyleTarget:))
         let updatedInlineTransform: Bool
         if let inlineChange {
@@ -530,12 +552,7 @@ extension Engine {
             )
             let changed = updated.changedNames(from: box.cascadedStyle)
             if canReflowBlock(box, parent: inlineChange.parent, updated: updated, changed: changed) {
-                return GeometryStyleResult(
-                    update: .reflow,
-                    requiresPaintRebuild: false,
-                    invalidatesScrollGeometry: true,
-                    effectsChanged: false
-                )
+                return blockReflow
             }
             let transformProperties: Set<String> = ["transform", "translate", "rotate", "scale"]
             if !changed.isSubset(of: transformProperties) || changed.isEmpty
@@ -587,6 +604,9 @@ extension Engine {
                 updatedOutOfFlowClientBox: nil
             )
         }
+
+        // layoutDocument updates the timeline after rebuilding the subtree.
+        if reflow { return blockReflow }
 
         if let timeline {
             switch timeline.updateChanged(changedBoxes, sheet: sheet, viewport: viewport, fonts: fonts) {
@@ -649,27 +669,38 @@ extension Engine {
     }
 
     /// Rebuild the changed subtree and rerun flow so later boxes move and
-    /// overflow is recomputed. The direct target lookup already excluded
-    /// selectors and generated content that depend on the style attribute.
+    /// overflow is recomputed. The caller must exclude style changes elsewhere.
     private func canReflowBlock(
         _ box: Box,
         parent: Box?,
         updated: ComputedStyle,
         changed: Set<String>
     ) -> Bool {
-        guard !changed.isEmpty, box.displayKind == .block, parent?.displayKind == .block,
+        guard !changed.isEmpty, box.displayKind == .block || box.displayKind == .flex,
+            parent?.displayKind == .block,
             box.positioning == .static, !box.floatSideKind.isFloating, !box.isTopLayer,
             !box.isReplaced, box.node.namespace == .html, box.node.isElement,
             box.node.tag != "body", box.node.tag != "html", box.node.shadowRoot == nil,
             !Self.unsupportedDefiniteTags.contains(box.node.tag),
             !sheet.hasContainerQueries, !hasQueryContainers, !hasAutoContentVisibility,
-            updated["transition-duration"] == nil, updated["transition-delay"] == nil
+            updated["transition-duration"] == nil, updated["transition-delay"] == nil,
+            !generatedAttributes.contains("style"), timeline?.needsBoxSync != true,
+            box.inheritedAnimatedBaseStyle.isEmpty
         else { return false }
+
+        if let targets = timeline?.animatedTargets, !targets.isEmpty {
+            let animated = Set(targets.map(\.element))
+            guard !animated.contains(ObjectIdentifier(box.node)),
+                !box.node.flatTreeDescendants.contains(where: { animated.contains(ObjectIdentifier($0)) })
+            else { return false }
+        }
 
         return changed.allSatisfy { property in
             let dimension: CSSDimension?
             switch property {
             case "height", "min-height", "max-height":
+                // The rebuilt subtree resolves the expression against the current containing block.
+                if property == "max-height", updated[property]?.hasPrefix("calc(") == true { return true }
                 dimension = updated.sizingDimension(property)
             case "margin-top", "margin-right", "margin-bottom", "margin-left":
                 dimension = updated.spacingDimension(property)
