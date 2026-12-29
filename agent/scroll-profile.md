@@ -1,0 +1,62 @@
+# Sustained scrolling on live news pages
+
+Investigation [#2529](https://github.com/HelgeSverre/browser/issues/2529), 29 December 2026. M2 Max, Browser release `ff7c580dc`, temporary viewport instrumentation. All sites in the first table ran live with scripts, networking and image loads enabled. No site content is checked in.
+
+## Method
+
+Open a fresh profile at 1100 × 720 CSS pixels, scale 2. After native navigation installs the page, wait for the first committed document over 1,400 px tall and settle for two seconds. This allows late assets and scripts to run during scrolling. It does not guarantee network idle. Call `Viewport.scroll(to:)` at 60 Hz, targeting 20 px per tick for ten seconds or until the end. Advance by elapsed time on missed ticks. Allow 600 ms for outstanding frames. This skips physical wheel handling and gesture listeners.
+
+Record the requested position, the offset handed to Metal in `presentSurface`, and nonzero drawable presentation times. Count consecutive changes in submitted offset, including previews. Measure gaps between changes, excluding waits before the first and after the last. The end column is the last submitted offset, which may trail the requested position. A missing timestamp is common when a window is occluded. Submission gaps locate pipeline delays, while display timing requires a visible window. A single run cannot rank sites reliably.
+
+## Live screen
+
+| Live address | End (px) | Changed submissions | Previews | p95 gap (ms) | Worst gap (ms) | Offset after worst (px) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| https://www.nrk.no/ | 12000 | 575 | 573 | 18 | 62 | 1900 |
+| https://e24.no/ | 12000 | 68 | 0 | 258 | 671 | 6400 |
+| https://www.dagbladet.no/ | 12000 | 18 | 0 | 2016 | 2016 | 4440 |
+| https://www.tv2.no/ | 12000 | 32 | 0 | 1849 | 2785 | 10040 |
+| https://www.kode24.no/ | 11920 | 5 | 0 | 2559 | 2559 | 5220 |
+| https://www.tu.no/ | 11700 | 11 | 0 | 3224 | 3224 | 11520 |
+| https://www.tek.no/ | 7202 | 206 | 205 | 29 | 58 | 3200 |
+| https://www.aftenposten.no/ | 12000 | 28 | 0 | 314 | 315 | 8240 |
+| https://www.bt.no/ | 12000 | 18 | 0 | 1079 | 1079 | 1460 |
+| https://arstechnica.com/ | 9125 | 89 | 0 | 515 | 880 | 2720 |
+| https://www.theguardian.com/international | 11840 | 10 | 0 | 1520 | 1520 | 6440 |
+
+All runs targeted 12,000 px except Ars Technica and Tek, which reached the end earlier. Browser accepted the entire target on the other rows. VG accepted 12,000 px with no changed submissions. Nettavisen reported an implausible 1.63 billion px document height. ABC Nyheter exited with SIGSEGV before producing a trace. These three are excluded.
+
+Runs were serialized under shared locks. The first eight live attempts required two CPU idle readings averaging at least 75%, both at least 70%. The last six screens (TV 2, Nettavisen, Aftenposten, BT, Tek and ABC) and secondary experiments allowed 60% average and 55% minimum. Runs overlapping detected compiler jobs were repeated. Background activity and changing pages still affect results.
+
+## Why neighboring sections feel different
+
+On NRK, 573 of 575 changing submissions were previews. The display reported 565 changing offsets with a 25 ms p95 gap and three gaps over 33.8 ms. At 1.59 seconds the display showed 1,880 px. Input kept advancing every 16.7 ms, but the next displayed offset was 1,960 px at 1.66 seconds. The 1,900 px preview reached submission about 51 ms after input and was overtaken. Meanwhile the document was preparing another frame. Even with a 452 ms p95 preparation time, scrolling usually continued because the compositor could move existing content. The trace does not establish what delayed that individual preview.
+
+On Kode24 input lateness stayed under 3 ms while the document submitted only five different positions. The p95 preparation time was 1,489 ms. Most of that elapsed before paint. No preview filled the gaps. A lack of previews can expose the full cost of document updates.
+
+[Viewport.presentScroll](../Sources/Browser/Viewport/Viewport.swift) needs retained content. [Content](../Sources/Browser/Viewport/Content.swift) checks for embedded document viewports and selection or search state. [LayoutEngine.scrollSnapshot](../Sources/Layout/LayoutEngine.swift) declines page-following sticky objects, automatic content visibility and unsupported recordings. These are correctness guards. A zero preview count alone cannot distinguish the reasons.
+
+## Repeat runs and Chrome reference
+
+Repeat the same first 12,000 px with macOS `sample` for eight seconds at 2 ms intervals. Of the Kode24 stacks in `Content.prepareFrame`, 1,130 of 1,586 passed through `Page.makeLayout`. On NRK it was 1,546 of 1,859. These are inclusive sample counts within frame preparation. Kode24 again submitted only four positions, with no previews. NRK submitted 460, including 459 previews. Sampling runs also had late input ticks, so use the original runs for timing. The profile and the original run agree on the mechanism, though individual stalls move.
+
+Chrome 159 headless ran each live URL in a fresh profile at the same viewport and scale, with scripts enabled. After document completion and a 1.3 s settle, call `scrollTo` from `requestAnimationFrame` at the same time-based speed. Both reached 12,000 px with a worst callback timestamp gap of 17 ms. NRK reported 602 consecutive offset changes including the initial position and Kode24 reported 601. Chrome saw 38 image elements on NRK and 833 on Kode24, 656 marked lazy. Kode24 was 62,764 px tall in Chrome versus about 40,191 px in Browser. This checks whether script-visible scrolling could advance on those live pages. Chrome callback timestamps cannot establish physical presentation or a frame rate ratio.
+
+## Controlled replay
+
+Use a local Chrome archive captured with scripting disabled for Kode24. Remap available assets to loopback, suppress scripts and run the same path. Compare unmodified CSS, changing sticky to relative, ignoring backdrop-filter declarations and doing both. All four documents measured 59,640 px tall and reached 12,000 px. Missing resources and the absence of scripts make this a separate experiment.
+
+| Kode24 replay | Changed submissions | Previews | p95 gap (ms) | Gaps over 33.8 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 267 | 0 | 40 | 266 |
+| Without backdrop filters | 570 | 570 | 19 | 4 |
+| Sticky changed to relative | 159 | 0 | 40 | 158 |
+| Both changes | 563 | 563 | 33 | 4 |
+
+The sticky-only run also had a 1.77 s outlier. The consistent change is preview availability. [Paint](../Sources/Layout/Paint.swift) rejects an entire scroll recording when a backdrop must sample the pixels behind an element. Removing that effect in the replay restored the fast path while p95 frame preparation stayed near 37 ms. This identifies one blocker in replay. Live pages can have additional blockers and much more expensive style work.
+
+A separate NRK archive captured after scripting and scrolling was replayed without scripts. With images it had eight gaps over 33.8 ms. With images withheld it still had seven and input itself was once 942 ms late. Both documents were about 15,413 px tall. That control is inconclusive about lazy decoding on live pages.
+
+## Next change
+
+[Issue #2531](https://github.com/HelgeSverre/browser/issues/2531) covers retaining previews for a single in-flow backdrop blur with static content. Keep the effect correct as the viewport crosses its edges. Compare pixels and hit regions against fresh paint and require at least 450 changing submissions over ten seconds in a bounded synthetic case. Keep the existing fallback for unsupported content. No engine behavior changed in this investigation.
