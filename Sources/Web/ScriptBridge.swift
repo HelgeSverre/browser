@@ -101,23 +101,14 @@ final class ScriptBridge {
     private var lastTaskWasMedia = false
     private var preferDueTask = false
     let windowDocument: WindowDocument
-    let windowProxies = NSMapTable<WindowIdentity, JSObject>(
-        keyOptions: [.weakMemory, .objectPointerPersonality],
-        valueOptions: .strongMemory
-    )
+    let windowProxies = WeakKeyMap<WindowIdentity, JSObject>()
     /// Finds the proxy of a removed frame's window for as long as a script refers to it.
-    let windowViews = NSMapTable<WindowIdentity, WindowProxy>(
-        keyOptions: [.weakMemory, .objectPointerPersonality],
-        valueOptions: .weakMemory
-    )
+    let windowViews = WeakMap<WindowIdentity, WindowProxy>()
     weak var hold: RealmHold?
     /// The document left the frame tree, but scripts of other documents still refer to this realm.
     private(set) var isDetached = false
     var frames: FrameAccess?
-    let frameObjects = NSMapTable<JSObject, JSObject>(
-        keyOptions: [.weakMemory, .objectPointerPersonality],
-        valueOptions: .weakMemory
-    )
+    let frameObjects = WeakMap<JSObject, JSObject>()
     /// The page replaces this with the capture state its input handling uses.
     var pointerCapture = PointerCapture()
 
@@ -1247,6 +1238,7 @@ final class ScriptBridge {
         if !isDetached { stop() }
         isDetached = false
         windowProxies.removeAllObjects()
+        windowViews.removeAllObjects()
         frameObjects.removeAllObjects()
         attributeInterfaces.close()
         loadedCanvases?.close()
