@@ -621,6 +621,71 @@ struct CompositingRenderingTests {
         }
     }
 
+    @Test("A retained page blur re-rasterizes while visible", arguments: renderers)
+    func scrollingPageBackdrop(metal: Bool) throws {
+        let engine = LayoutEngine(
+            HTMLParser.parse("<section><div></div></section><section></section>"),
+            css: """
+                body { margin:0 } section { box-sizing:border-box; height:240px; padding-top:80px;
+                background:repeating-linear-gradient(red 0 8px, blue 8px 16px) }
+                div { width:30px; height:30px; margin-left:5px;
+                backdrop-filter:blur(4px); border-radius:8px }
+                """,
+            viewport: CGSize(width: 40, height: 40),
+            images: [:],
+            fonts: [:],
+            scale: 2
+        )
+        let (snapshot, _) = try #require(engine.scrollSnapshot(near: 80, palette: .fallback))
+        for offset in [48.0, 79.5, 80, 88.5, 112] {
+            let retainedList = snapshot.displayList(at: offset)
+            let freshList = engine.paint(scroll: offset).displayList
+            if retainedList == nil {
+                // A visible backdrop is freshly painted rather than projected from the page.
+                #expect(offset == 48 || offset == 79.5 || offset == 80 || offset == 88.5)
+                continue
+            }
+            let retained = try #require(retainedList)
+            #expect(offset == 112)
+            let recorded =
+                try metal
+                ? MetalRenderer().render(retained, scale: 2)
+                : SoftwareRenderer.render(retained, scale: 2)
+            let scrolled =
+                try metal
+                ? MetalRenderer().render(freshList, scale: 2)
+                : SoftwareRenderer.render(freshList, scale: 2)
+            #expect(
+                rgbaBytes(recorded) == rgbaBytes(scrolled),
+                "scroll \(offset), commands \(retained.commands.count)/\(freshList.commands.count)"
+            )
+        }
+    }
+
+    @Test("Retained backdrops reject fixed, nested, transformed and fixed-background contexts")
+    func unsupportedRetainedBackdropsFallBack() {
+        let cases = [
+            "<section></section><div></div><i></i>",
+            "<section><div><i></i></div></section>",
+            "<section style='transform:rotate(1deg)'><div></div></section>",
+            "<section style='background-attachment:fixed'><div></div></section>",
+        ]
+        let css = """
+            body { margin:0 } section { height:200px } div, i { display:block; width:30px; height:30px;
+            backdrop-filter:blur(4px) } i { position:fixed; top:0 }
+            """
+        for html in cases {
+            let engine = LayoutEngine(
+                HTMLParser.parse(html),
+                css: css,
+                viewport: CGSize(width: 40, height: 40),
+                images: [:],
+                fonts: [:]
+            )
+            #expect(engine.scrollSnapshot(near: 0, palette: .fallback) == nil)
+        }
+    }
+
     @Test("Scroll recordings keep levels, masks, clip shapes and blending in place")
     func scrollRecording() throws {
         let row = """
