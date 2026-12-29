@@ -1091,6 +1091,57 @@ struct DOMRectTests {
         #expect(trace.count == 3)
     }
 
+    @Test(arguments: [false, true])
+    func definiteExtentsUseCurrentStylesAfterStructuralChanges(stylesheet: Bool) async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  body {margin:0} #panel {width:90px;height:50px;padding:4px;border:2px solid}
+                  #before:not(:empty) + #panel {width:130px}
+                </style>
+                <div id=before></div><div id=panel>text</div><div id=after></div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.forcedLayoutTrace = trace
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 300, height: 200)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let values = try context.evaluate(
+            """
+            const panel = document.getElementById('panel'), after = document.getElementById('after');
+            const initial = panel.getBoundingClientRect().width;
+            function dimensions() {
+                return [panel.offsetWidth,panel.clientWidth,panel.offsetHeight,panel.clientHeight].join(',');
+            }
+            after.appendChild(document.createElement('span'));
+            panel.style.overflow = 'scroll';
+            const first = dimensions();
+            document.getElementById('before').appendChild(document.createElement('span'));
+            if (\(stylesheet)) {
+                const sheet = document.createElement('style');
+                sheet.textContent = '#panel {height:70px}';
+                document.head.appendChild(sheet);
+            }
+            [initial,first,dimensions()].join(';')
+            """
+        )
+        let expected = stylesheet ? "142,138,82,78" : "142,138,62,58"
+        #expect(values.description == "102;102,98,62,58;\(expected)")
+        #expect(trace.count == 1)
+        #expect(try context.evaluate("panel.getBoundingClientRect(); dimensions()").description == expected)
+        #expect(trace.count == 2)
+        #expect(try context.evaluate("panel.remove(); dimensions()").description == "0,0,0,0")
+        #expect(trace.count == 2)
+        #expect(
+            try context.evaluate("after.appendChild(panel); panel.style.width = '50%'; panel.offsetWidth")
+                .description == "162"
+        )
+        #expect(trace.count == 3)
+    }
+
     @Test func definiteExtentFastPathAvoidsFullLayoutAndMatchesFullLayout() async throws {
         let session = BrowserSession()
         let trace = ForcedLayoutTrace()
