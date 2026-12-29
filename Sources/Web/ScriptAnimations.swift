@@ -2548,20 +2548,13 @@ final class ScriptAnimations {
             return (true, .view(subject: ObjectIdentifier(subject), axis: axis, inset: inset))
         } else if let scroll = state as? ScrollTimelineState {
             guard !scroll.sourceIsNull else { return (false, nil) }
-            let scroller: ScrollTimelineScroller
-            if scroll.sourceNode == nil {
-                scroller = .root
-            } else if scroll.sourceNode === target {
-                scroller = .selfElement
-            } else if let bridge = scroll.bridge, scroll.isNearestSource(for: target, in: bridge) {
-                scroller = .nearest
-            } else if let source = scroll.sourceNode {
-                effect.timeline = .scroll(scroller: .root, axis: axis)
+            effect.timeline = .scroll(scroller: .root, axis: axis)
+            // A new intervening scroll container must not retarget an explicit source.
+            if let source = scroll.sourceNode, let bridge = scroll.bridge,
+                source !== bridge.scrollingElement(of: bridge.document)
+            {
                 return (true, .scroll(source: ObjectIdentifier(source), axis: axis))
-            } else {
-                return (false, nil)
             }
-            effect.timeline = .scroll(scroller: scroller, axis: axis)
         } else {
             return (false, nil)
         }

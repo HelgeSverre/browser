@@ -56,7 +56,7 @@ class ScrollTimelineState: TimelineState {
     }
 
     func scrollSample(in bridge: ScriptBridge) -> (offset: Double, extent: Double)? {
-        guard let box = sourceBox(in: bridge) else { return nil }
+        guard let box = sourceBox(in: bridge), box.isScrollContainer else { return nil }
         let horizontal = isHorizontal(in: bridge)
         let offset = horizontal ? Double(box.scrollOffset.x) : Double(box.scrollOffset.y)
         let extent =
@@ -68,22 +68,6 @@ class ScrollTimelineState: TimelineState {
 
     func progress(in bridge: ScriptBridge) -> Double? {
         scrollSample(in: bridge).map { $0.offset / $0.extent }
-    }
-
-    /// CSS `scroll(nearest ...)` is equivalent to an explicit source only
-    /// when no intervening element scrolls on the selected axis.
-    func isNearestSource(for target: Node, in bridge: ScriptBridge) -> Bool {
-        guard let source = sourceNode, source.contains(target) else { return false }
-        let horizontal = isHorizontal(in: bridge, source: source)
-        for node in target.elementAncestors {
-            guard let box = bridge.clientGeometry?.box(for: node) else { return false }
-            let scrolls =
-                horizontal
-                ? box.scrollSize.width > box.size.width : box.scrollSize.height > box.size.height
-            if node === source { return scrolls }
-            if scrolls { return false }
-        }
-        return false
     }
 
     override func currentTime(in bridge: ScriptBridge) -> JSValue? {
@@ -121,11 +105,12 @@ final class ViewTimelineState: ScrollTimelineState {
     }
 
     func nearestSource(in bridge: ScriptBridge) -> Node? {
-        subjectNode?.elementAncestors.first { node in
-            guard let box = bridge.clientGeometry?.box(for: node) else { return false }
-            return isHorizontal(in: bridge, source: node)
-                ? box.scrollSize.width > box.size.width : box.scrollSize.height > box.size.height
-        } ?? bridge.scrollingElement(of: bridge.document)
+        guard let subject = subjectNode, subject.isConnected, let geometry = bridge.clientGeometry,
+            geometry.box(for: subject)?.rects.isEmpty == false
+        else { return nil }
+        // Overflow establishes a scroll container even when the content fits.
+        return subject.elementAncestors.first { geometry.box(for: $0)?.isScrollContainer == true }
+            ?? bridge.scrollingElement(of: bridge.document)
     }
 
     override func progress(in bridge: ScriptBridge) -> Double? {
@@ -148,8 +133,6 @@ final class ViewTimelineState: ScrollTimelineState {
         let subjectSize = horizontal ? Double(subjectFrame.width) : Double(subjectFrame.height)
         guard subjectSize >= 0 else { return nil }
         let portSize = horizontal ? Double(source.size.width) : Double(source.size.height)
-        let extent = horizontal ? Double(source.scrollSize.width) : Double(source.scrollSize.height)
-        guard extent > portSize else { return nil }
         let offset = horizontal ? Double(source.scrollOffset.x) : Double(source.scrollOffset.y)
         // Recover the physical subject position using the signed CSSOM
         // displacement. Timeline progress uses distance from the start edge.
