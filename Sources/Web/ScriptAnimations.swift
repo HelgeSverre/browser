@@ -313,7 +313,10 @@ protocol ScriptAnimationDelegate: AnyObject {
     func pause() throws
     func cancel() throws
     func finish() throws
-    func updateEffect(_ effect: CSSAnimationEffect)
+    func updateEffect(
+        _ effect: CSSAnimationEffect,
+        scriptTimeline: DocumentTimeline.ScriptProgressTimelineBinding?
+    )
     func retarget(to node: Node)
     func remove()
 }
@@ -431,8 +434,11 @@ final class TimelineAnimationDelegate: ScriptAnimationDelegate {
         timeline?.keyframes(for: handle) ?? []
     }
 
-    func updateEffect(_ effect: CSSAnimationEffect) {
-        _ = timeline?.updateWebAnimationEffect(handle, effect: effect)
+    func updateEffect(
+        _ effect: CSSAnimationEffect,
+        scriptTimeline: DocumentTimeline.ScriptProgressTimelineBinding?
+    ) {
+        _ = timeline?.updateWebAnimationEffect(handle, effect: effect, scriptTimeline: scriptTimeline)
         markDirty()
     }
 
@@ -706,7 +712,10 @@ final class ScriptAnimation: ScriptEventTarget {
     /// Resolve the scroll position and both attachment edges from one snapshot.
     /// Animation time is relative to the start, in percent of the full timeline.
     private func progressSample() -> (time: Double, span: Double)? {
-        guard let bridge = owner?.bridge, let timeline = timelineObject?.hostState as? ScrollTimelineState
+        // An idle animation has no local time even when its source is scrollable.
+        guard delegate != nil || startTimeMs != nil || holdTimeMs != nil,
+            delegate?.playState != "idle",
+            let bridge = owner?.bridge, let timeline = timelineObject?.hostState as? ScrollTimelineState
         else { return nil }
         let lengths =
             rangeStart.needsLengthContext || rangeEnd.needsLengthContext
@@ -739,7 +748,12 @@ final class ScriptAnimation: ScriptEventTarget {
     }
 
     var playState: String {
-        if let delegate { return delegate.playState }
+        if let delegate {
+            let state = delegate.playState
+            // A temporarily unresolved source does not cancel playback.
+            if usesProgressTimeline, state == "idle", delegate.startTimeMs != nil { return "running" }
+            return state
+        }
         guard let ct = currentTimeMs else {
             return startTimeMs == nil ? "idle" : "running"
         }
@@ -944,7 +958,7 @@ final class ScriptAnimation: ScriptEventTarget {
         else { return false }
         if let tlState = timelineObject?.hostState as? TimelineState,
             let bridge = owner.bridge,
-            tlState.bridge !== bridge || tlState.isProgressBased
+            tlState.bridge !== bridge
         {
             return false
         }
@@ -959,12 +973,14 @@ final class ScriptAnimation: ScriptEventTarget {
             let target = effect.target,
             let object
         else { return }
-        let cssEffect = owner.makeCSSEffect(
-            keyframes: effect.keyframes,
-            timing: effect.timing,
-            composite: effect.composite
+        guard let (cssEffect, binding) = rendererEffect() else { return }
+        let snapshot = timeline.addWebAnimation(
+            on: target,
+            effect: cssEffect,
+            id: id,
+            scriptTimeline: binding
         )
-        let snapshot = timeline.addWebAnimation(on: target, effect: cssEffect, id: id)
+        if usesProgressTimeline { owner.bridge?.clientGeometry?.refreshScrollTimelines() }
         let newDelegate = TimelineAnimationDelegate(
             timeline: timeline,
             handle: snapshot.handle,
@@ -1010,24 +1026,29 @@ final class ScriptAnimation: ScriptEventTarget {
         owner.registerIfActive(self)
     }
 
+    private func rendererEffect() -> (CSSAnimationEffect, DocumentTimeline.ScriptProgressTimelineBinding?)? {
+        guard let owner, let effect else { return nil }
+        var cssEffect = owner.makeCSSEffect(
+            keyframes: effect.keyframes,
+            timing: effect.timing,
+            composite: effect.composite
+        )
+        let progress = owner.configureProgressTimelineEffect(
+            &cssEffect,
+            target: effect.target,
+            timelineObject: timelineObject,
+            rangeStart: rangeStart,
+            rangeEnd: rangeEnd
+        )
+        // Inactive timelines keep the animation attached but contribute no style.
+        if usesProgressTimeline && !progress.drives { cssEffect.timeline = .none }
+        return (cssEffect, progress.binding)
+    }
+
     func syncEffectToTimeline() throws {
-        guard let owner, let effect else { return }
-        if let delegate, kind == .script {
-            var cssEffect = owner.makeCSSEffect(
-                keyframes: effect.keyframes,
-                timing: effect.timing,
-                composite: effect.composite
-            )
-            guard
-                owner.configureProgressTimelineEffect(
-                    &cssEffect,
-                    target: effect.target,
-                    timelineObject: timelineObject,
-                    rangeStart: rangeStart,
-                    rangeEnd: rangeEnd
-                ).drives || !usesProgressTimeline
-            else { return }
-            delegate.updateEffect(cssEffect)
+        if let delegate, kind == .script, let owner, let (cssEffect, binding) = rendererEffect() {
+            delegate.updateEffect(cssEffect, scriptTimeline: binding)
+            if usesProgressTimeline { owner.bridge?.clientGeometry?.refreshScrollTimelines() }
             if finishedSettled || finishedEventFired, delegate.playState != "finished" {
                 resetFinishedPromise()
             }
@@ -1145,6 +1166,7 @@ final class ScriptAnimation: ScriptEventTarget {
             if timelineObject === object { return }
             let ct = currentTimeMs
             let oldState = playState
+            let wasProgressBased = usesProgressTimeline
             if delegate != nil, kind == .script, newState.bridge !== owner?.bridge {
                 detachFromTimelinePreservingState()
             }
@@ -1152,7 +1174,10 @@ final class ScriptAnimation: ScriptEventTarget {
             timelineObject = object
             timelineOriginMs = newState.origin
             if let delegate {
-                if oldState == "running", let ct {
+                if wasProgressBased || newState.isProgressBased {
+                    try syncEffectToTimeline()
+                }
+                if !newState.isProgressBased, oldState == "running", let ct {
                     try delegate.setCurrentTime(ct)
                 }
             } else if oldState == "paused" {
@@ -1178,7 +1203,6 @@ final class ScriptAnimation: ScriptEventTarget {
     func setRange(_ range: AnimationRangeEdge, isStart: Bool) throws {
         if isStart { rangeStart = range } else { rangeEnd = range }
         try syncEffectToTimeline()
-        owner?.bridge?.clientGeometry?.refreshScrollTimelines()
         owner?.bridge?.animatedStylesChanged = true
         owner?.bridge?.needsPaint = true
     }

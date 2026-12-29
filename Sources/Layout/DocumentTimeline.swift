@@ -248,7 +248,7 @@ package final class DocumentTimeline {
         var isCanceled: Bool = false
         var hasExplicitPlayState: Bool = false
         var lastCSSPaused: Bool
-        let scriptTimeline: ScriptProgressTimelineBinding?
+        var scriptTimeline: ScriptProgressTimelineBinding?
 
         // CSS AnimationEvent tracking
         var hasDispatchedStart: Bool = false
