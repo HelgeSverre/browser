@@ -241,11 +241,18 @@ extension TabDrop {
     }
 
     /// A strip with a tab from another window taken in as a new tab is: last, loose and unpinned.
-    /// Nil when the strip already holds the tab.
-    static func arrival(of id: TabID, in strip: TabStrip) -> TabStrip? {
-        guard !strip.tabs.contains(where: { $0.id == id }) else { return nil }
+    /// A tab of a split arrives with the other one, as the same split. Nil when the strip already
+    /// holds the tab.
+    static func arrival(of id: TabID, in strip: TabStrip, from home: TabStrip? = nil) -> TabStrip? {
+        let split = home?.split(containing: id)
+        let unit = split?.members ?? [id]
+        guard !strip.tabs.contains(where: { unit.contains($0.id) }) else { return nil }
         var arrived = strip
-        arrived.insert(id, after: nil, select: false, placement: .endOfStrip)
+        for member in unit { arrived.insert(member, after: nil, select: false, placement: .endOfStrip) }
+        if let split {
+            arrived.split(split.first, with: split.second, axis: split.axis)
+            arrived.setSplitFraction(split.fraction, containing: id)
+        }
         return arrived
     }
 
@@ -265,7 +272,8 @@ extension TabDrop {
     ///    the start of its strip is under the tab. The only tab of a window has no window to
     ///    leave, so it stays in its strip.
     ///
-    /// A group stays in its own strip.
+    /// A group stays in its own strip. The two tabs of a split go together as one piece, to another
+    /// strip or to a window of their own, and no page area takes them.
     ///
     /// - Parameters:
     ///   - grab: From the piece's leading edge to the pointer.
@@ -288,7 +296,7 @@ extension TabDrop {
         if front == source, home.strip.contains(pointer) { return .strip }
         if isTakenOutside { return .outside }
         if let front, front != source, places[front].strip.contains(pointer),
-            let arrived = arrival(of: id, in: places[front].tabs),
+            let arrived = arrival(of: id, in: places[front].tabs, from: home.tabs),
             let slot = slot(
                 at: pointer.x - places[front].strip.minX - grab + width / 2,
                 among: slots(forTab: id, in: arrived, arranged: places[front].arranged)
@@ -310,7 +318,9 @@ extension TabDrop {
             if let target { return .pane(front, target) }
         }
         let level = (home.strip.minY - home.strip.height)...(home.strip.maxY + home.strip.height)
-        guard !level.contains(pointer.y), home.tabs.tabs.count > 1 else { return .strip }
+        guard !level.contains(pointer.y), home.tabs.tabs.count > home.tabs.unit(of: id).count else {
+            return .strip
+        }
         return .newWindow(
             CGRect(
                 x: pointer.x - grab - (home.strip.minX - home.window.minX),

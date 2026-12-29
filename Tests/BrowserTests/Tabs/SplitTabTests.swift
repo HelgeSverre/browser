@@ -379,4 +379,135 @@ extension ViewportTests {
         #expect(!first.awaitsRestoredLoad && !second.awaitsRestoredLoad)
         #expect(third.awaitsRestoredLoad)
     }
+
+    @Test func aSplitIsOneTabToAssistiveTechnologyWithAnActionForEachPage() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tabs) = try windowForSplits(withTabs: 3, in: browser)
+        await load("/next", in: tabs[1])
+        await load("/start", in: tabs[2])
+        window.update { $0.split(tabs[1].id, with: tabs[2].id, axis: .stacked) }
+        window.select(tabs[2])
+        let strip = window.tabStrip
+        strip.layoutSubtreeIfNeeded()
+        // The strip holds one element for the single tab and one for the pair, then its buttons.
+        #expect(
+            children(of: strip).map { seen($0).identifier } == ["tab-1", "tab-2", "new-tab", "tab-search"]
+        )
+        let pair = try #require(children(of: strip)[1] as? SplitCapsule)
+        #expect(seen(pair) == Seen(identifier: "tab-2", role: .radioButton, label: "missing, First"))
+        #expect(pair.accessibilitySubrole() == .tabButtonSubrole)
+        #expect(pair.isAccessibilitySelected())
+        #expect(
+            pair.accessibilityHelp() == "Two pages stacked. First, the bottom one, has the focus."
+        )
+        #expect(strip.accessibilitySelectedChildren()?.first as? NSView === pair)
+        // It holds a half for each page and the close mark, each with a name of its own.
+        #expect(
+            children(of: pair).map { seen($0) } == [
+                Seen(identifier: "tab-2-first", role: .radioButton, label: "missing"),
+                Seen(identifier: "tab-2-second", role: .radioButton, label: "First"),
+                Seen(identifier: "tab-2-split-close", role: .button, label: "Close First"),
+            ]
+        )
+        let actions = try #require(pair.accessibilityCustomActions())
+        #expect(
+            actions.map(\.name) == [
+                "Focus missing", "Focus First", "Close missing", "Close First", "Move Left",
+                "Move Right", "Swap Panes", "Place Side by Side", "Move Divider Up", "Move Divider Down",
+                "Equalize Panes", "Separate into Tabs", "Close Both",
+            ]
+        )
+        func run(_ name: String) throws -> Bool {
+            let capsule = try #require(window.tabStrip.capsule(for: tabs[1].id))
+            let action = try #require(capsule.accessibilityCustomActions()?.first { $0.name == name })
+            return action.handler?() ?? false
+        }
+        // Each page is reached by its title, and the pair moves as one place.
+        #expect(try run("Focus missing"))
+        #expect(window.shown === tabs[1] && window.companion === tabs[2])
+        #expect(try run("Move Left"))
+        #expect(window.strip.tabs.map(\.id) == [tabs[1].id, tabs[2].id, tabs[0].id])
+        #expect(seen(try #require(window.tabStrip.capsule(for: tabs[1].id))).identifier == "tab-1")
+        #expect(window.tabStrip.capsule(for: tabs[1].id)?.accessibilityPerformPress() == true)
+        #expect(window.shown === tabs[1])
+        #expect(try run("Close First"))
+        #expect(window.strip.tabs.map(\.id) == [tabs[1].id, tabs[0].id])
+        #expect(children(of: window.tabStrip).map { seen($0).identifier }.prefix(2) == ["tab-1", "tab-2"])
+    }
+
+    @Test func aSplitMovesToAnotherWindowAndToAWindowOfItsOwnAsTheSameSplit() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (source, tabs) = try windowForSplits(withTabs: 3, in: browser)
+        let target = browser.openWindow()
+        let other = try #require(target.selectedTab)
+        source.update { strip in
+            strip.split(tabs[1].id, with: tabs[2].id, axis: .stacked)
+            strip.setSplitFraction(0.3, containing: tabs[1].id)
+            strip.select(tabs[2].id)
+        }
+        let split = try #require(source.strip.split(containing: tabs[1].id))
+
+        // The strip the pair is held over makes room for both tabs as one item.
+        let arrived = try #require(TabDrop.arrival(of: tabs[2].id, in: target.strip, from: source.strip))
+        #expect(arrived.tabs.map(\.id) == [other.id, tabs[1].id, tabs[2].id])
+        #expect(arrived.splits.first?.members == split.members && arrived.splits.first?.fraction == 0.3)
+        #expect(TabDrop.arrival(of: tabs[2].id, in: arrived, from: source.strip) == nil)
+
+        #expect(TabTransfer.move(split, from: source, to: target, at: 0, joining: nil))
+        #expect(source.strip.tabs.map(\.id) == [tabs[0].id])
+        #expect(target.strip.tabs.map(\.id) == [tabs[1].id, tabs[2].id, other.id])
+        let moved = try #require(target.strip.splits.first)
+        #expect(moved.members == split.members && moved.axis == .stacked && moved.fraction == 0.3)
+        #expect(moved.active == tabs[2].id)
+        #expect(target.shown === tabs[2] && target.companion === tabs[1])
+        #expect(tabs[1].host === target && tabs[2].host === target)
+        #expect(source.strip.splits.isEmpty)
+
+        // Torn off, the pair opens one window and is the same split there.
+        browser.tabTransfer.screens = { [CGRect(x: 0, y: 0, width: 4000, height: 3000)] }
+        _ = browser.tabTransfer.hover(tabs[1].id, from: target, hold: nil)
+        let windows = browser.windows.count
+        browser.tabTransfer.drop(
+            tabs[1].id,
+            from: target,
+            at: .newWindow(CGRect(x: 200, y: 200, width: 1000, height: 700))
+        )
+        #expect(browser.windows.count == windows + 1)
+        let fresh = try #require(tabs[1].host as? BrowserWindow)
+        #expect(fresh !== target && tabs[2].host === fresh)
+        #expect(target.strip.tabs.map(\.id) == [other.id])
+        #expect(fresh.strip.splits.first?.members == split.members)
+        #expect(fresh.strip.splits.first?.fraction == 0.3)
+        #expect(fresh.shown === tabs[2] && fresh.companion === tabs[1])
+    }
+
+    @Test func theAddressOfALinkHoveredInTheUnfocusedPaneShowsAtTheBottomOfThatPane() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tabs) = try windowForSplits(withTabs: 2, in: browser)
+        window.linkStatus.scheduler = ManualDelays()
+        await load("/hover", in: tabs[0])
+        window.update { $0.split(tabs[0].id, with: tabs[1].id, axis: .sideBySide, leading: true) }
+        // The page with the links is the right one and does not have the focus.
+        window.select(tabs[1])
+        #expect(window.shown === tabs[1] && window.companion === tabs[0])
+        await tabs[0].viewport.drawing?.value
+        let viewport = tabs[0].viewport
+        let link = try #require(viewport.frameData?.links.first { $0.href.hasPrefix("guide") })
+        viewport.mouseMoved(
+            with: try mouseEvent(
+                .mouseMoved,
+                in: viewport,
+                at: CGRect(x: link.rect.midX, y: link.rect.midY, width: 0, height: 0)
+            )
+        )
+        #expect(window.linkStatus.phase == .shown)
+        #expect(window.shown === tabs[1])
+        let pane = window.content(of: tabs[0]).frame
+        let pill = window.linkStatus.pill.frame
+        #expect(pane.contains(pill))
+        #expect(pill.minX >= window.pages.bounds.midX && pill.minY < 40)
+    }
 }

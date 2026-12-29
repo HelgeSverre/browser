@@ -8,6 +8,9 @@ import Workspace
 ///
 /// Among compact tabs a pair that is not selected is drawn here alone, as one mark made of both
 /// pages' marks.
+///
+/// To assistive technology the capsule is the tab: one element named after both pages, which
+/// holds the halves and the close mark and offers an action for each page.
 @MainActor
 final class SplitCapsule: InteractiveView {
     /// One page's part of the composite mark.
@@ -41,6 +44,17 @@ final class SplitCapsule: InteractiveView {
         didSet { needsLayout = true }
     }
 
+    /// The titles of the two pages, the left or top one first, and which of them has the focus.
+    var titles = ["", ""]
+    var activeIndex = 0
+    /// The halves shown, which the element holds. Empty while the pair is one mark.
+    var halves: [NSView] = []
+    var onPress: () -> Void = {}
+    var onShowMenu: () -> Void = {}
+    /// What the pair offers without a pointer: focusing or closing either page, moving the pair
+    /// and the commands of its split.
+    var moreActions: [NSAccessibilityCustomAction] = []
+
     let close = IconButton(.close, label: "Close", size: .mini)
     private let mark = IconView(.splitSide, side: TabStripLayout.pairMark)
     private let tiles = [CALayer(), CALayer()]
@@ -58,7 +72,35 @@ final class SplitCapsule: InteractiveView {
             tile.contentsGravity = .resizeAspectFill
             layer?.addSublayer(tile)
         }
-        setAccessibilityElement(false)
+    }
+
+    // MARK: Accessibility
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .radioButton }
+    override func accessibilitySubrole() -> NSAccessibility.Subrole? { .tabButtonSubrole }
+    override func accessibilityLabel() -> String? { titles.joined(separator: ", ") }
+    override func accessibilityValue() -> Any? { isSelected ? 1 : 0 }
+    override func isAccessibilitySelected() -> Bool { isSelected }
+    override func accessibilityHelp() -> String? {
+        let placing = axis == .sideBySide ? "side by side" : "stacked"
+        let side =
+            axis == .sideBySide
+            ? (activeIndex == 0 ? "left" : "right") : (activeIndex == 0 ? "top" : "bottom")
+        return "Two pages \(placing). \(titles[activeIndex]), the \(side) one, has the focus."
+    }
+    override func accessibilityChildren() -> [Any]? {
+        NSAccessibility.unignoredChildren(from: halves + (close.isHidden ? [] : [close]))
+    }
+    override func accessibilityPerformPress() -> Bool {
+        onPress()
+        return true
+    }
+    override func accessibilityPerformShowMenu() -> Bool {
+        onShowMenu()
+        return true
+    }
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        moreActions.isEmpty ? nil : moreActions
     }
 
     override var isFlipped: Bool { true }

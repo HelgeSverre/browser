@@ -27,6 +27,10 @@ final class LinkStatus {
     private var pending: DelayedWork?
     /// The pointer in the coordinates of the area the pill is laid over.
     private var pointer: NSPoint?
+    /// The part of the area the pill keeps to, such as one pane of a split. Nil is the whole area.
+    var region: NSRect? {
+        didSet { if region != oldValue, phase != .hidden { place() } }
+    }
 
     init() {
         pill.isHidden = true
@@ -76,13 +80,14 @@ final class LinkStatus {
         guard let area = pill.superview else { return }
         let frame = StatusPillPlacement.frame(
             width: pill.fittingSize.width,
-            in: area.bounds,
+            in: region ?? area.bounds,
             avoiding: pointer
         )
         pill.frame = frame
         // A resized page keeps the pill in its corner.
         pill.autoresizingMask =
-            frame.midX > area.bounds.midX ? [.minXMargin, .maxYMargin] : [.maxXMargin, .maxYMargin]
+            frame.midX > (region ?? area.bounds).midX
+            ? [.minXMargin, .maxYMargin] : [.maxXMargin, .maxYMargin]
     }
 
     private func fade() {

@@ -126,7 +126,9 @@ final class TabTransfer {
         switch destination {
         case .strip, .outside: endShowing()
         case .window(let index, let slot):
-            var arrived = TabDrop.arrival(of: id, in: places[index].place.tabs) ?? places[index].place.tabs
+            var arrived =
+                TabDrop.arrival(of: id, in: places[index].place.tabs, from: source.strip)
+                ?? places[index].place.tabs
             slot.move.apply(to: &arrived)
             show(arrived, in: places[index].window)
             showPreview(of: id, from: source, at: pointer, hold: hold)
@@ -195,13 +197,54 @@ final class TabTransfer {
         case .window(let index, let slot):
             guard candidates.indices.contains(index), case .tab(_, let place, let group) = slot.move
             else { return }
-            browser.move(tab, to: candidates[index], at: place, joining: group)
+            if let split = source.strip.split(containing: id) {
+                Self.move(split, from: source, to: candidates[index], at: place, joining: group)
+            } else {
+                browser.move(tab, to: candidates[index], at: place, joining: group)
+            }
         case .newWindow(let frame):
-            browser.moveToNewWindow(tab, frame: fitted(frame))
+            guard let split = source.strip.split(containing: id), let first = source.tabs[split.first],
+                source.tabs.count > 2
+            else {
+                browser.moveToNewWindow(tab, frame: fitted(frame))
+                return
+            }
+            // The first page opens the window and the second follows it there.
+            guard let window = browser.moveToNewWindow(first, frame: fitted(frame)) else { return }
+            Self.move(split, from: source, to: window, at: 0, joining: nil)
         case .pane(let index, let target):
             guard candidates.indices.contains(index) else { return }
             Self.drop(tab, from: source, as: target.drop, in: candidates[index])
         }
+    }
+
+    /// Moves both tabs of a split to another window's strip, where they are the same split again:
+    /// the same pages on the same sides, with their share and the focus where it was. A page that
+    /// is already in that window stays there. Pages never move between profiles.
+    @discardableResult
+    static func move(
+        _ split: TabSplit,
+        from source: BrowserWindow,
+        to window: BrowserWindow,
+        at index: Int,
+        joining group: GroupID?
+    ) -> Bool {
+        guard window !== source, window.profile === source.profile else { return false }
+        let members = split.members.compactMap { source.tabs[$0] ?? window.tabs[$0] }
+        guard members.count == 2 else { return false }
+        for (offset, tab) in members.enumerated() {
+            if tab.host === source {
+                window.adopt(source.detach(tab), at: index + offset, select: false, joining: group)
+            }
+        }
+        window.update { strip in
+            strip.split(split.first, with: split.second, axis: split.axis)
+            strip.move(split.first, to: index, joining: group)
+            strip.setSplitFraction(split.fraction, containing: split.first)
+            strip.select(split.active)
+        }
+        window.window?.makeKeyAndOrderFront(nil)
+        return true
     }
 
     /// Puts a tab in a pane of a window's page area, checking again that the tabs, the windows and

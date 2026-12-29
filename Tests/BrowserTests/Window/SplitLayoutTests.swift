@@ -260,6 +260,68 @@ struct SplitLayoutTests {
         }
     }
 
+    @Test func aHeldPairGoesToAnotherStripOrAWindowOfItsOwnButToNoPageArea() {
+        let home = strip(3, splitting: [(0, 1)])
+        var away = TabStrip()
+        let guests = [TabID(), TabID()]
+        for id in guests { away.insert(id, after: nil, select: false, placement: .endOfStrip) }
+        let arranged: (TabStrip) -> TabStripLayout = {
+            TabStripLayout.frames(
+                width: 900,
+                height: 38,
+                runs: $0.runs,
+                selected: $0.selected,
+                splits: $0.splits
+            )
+        }
+        func places(_ tabs: TabStrip) -> [TabDrop.Place] {
+            [
+                TabDrop.Place(
+                    window: CGRect(x: 100, y: 100, width: 1000, height: 800),
+                    strip: CGRect(x: 180, y: 862, width: 900, height: 38),
+                    tabs: tabs,
+                    arranged: arranged,
+                    page: CGRect(x: 100, y: 100, width: 1000, height: 700),
+                    target: ids[2]
+                ),
+                TabDrop.Place(
+                    window: CGRect(x: 1300, y: 100, width: 1000, height: 800),
+                    strip: CGRect(x: 1380, y: 862, width: 900, height: 38),
+                    tabs: away,
+                    arranged: arranged,
+                    page: CGRect(x: 1300, y: 100, width: 1000, height: 700),
+                    target: guests[0]
+                ),
+            ]
+        }
+        func destination(_ pointer: CGPoint, from tabs: TabStrip) -> TabDrop.Destination {
+            TabDrop.destination(
+                of: .tab(ids[1]),
+                at: pointer,
+                grab: 20,
+                width: 299,
+                from: 0,
+                among: places(tabs)
+            )
+        }
+        // Over the other strip the pair has a slot as one item of its own width.
+        guard case .window(1, let slot) = destination(CGPoint(x: 1400, y: 880), from: home) else {
+            Issue.record("the other strip takes the pair")
+            return
+        }
+        #expect(slot.move == .tab(ids[1], to: 0, joining: nil))
+        #expect(slot.frame.width == 299)
+        // No page area takes it, its own or another's: there it is torn off.
+        for pointer in [CGPoint(x: 1090, y: 450), CGPoint(x: 2290, y: 450)] {
+            guard case .newWindow = destination(pointer, from: home) else {
+                Issue.record("a page area does not take a pair")
+                return
+            }
+        }
+        // A window that holds nothing but the pair has no window to leave.
+        #expect(destination(CGPoint(x: 600, y: 450), from: strip(2, splitting: [(0, 1)])) == .strip)
+    }
+
     // MARK: - The strip
 
     private func arranged(_ strip: TabStrip, width: CGFloat = 1400, compact: Bool = false) -> TabStripLayout {
