@@ -126,6 +126,7 @@ final class PaintPass {
     private var bands: [ObjectIdentifier: ScrollGeometry.Band] = [:]
     private var parents: [Box] = []
     private var orderedChildren: [ObjectIdentifier: [Box]] = [:]
+    private lazy var checkableRasters = CheckableRasters(canvas: canvas.size)
 
     var result: LayoutResult
     var interactions: InteractionGeometry
@@ -294,6 +295,7 @@ final class PaintPass {
     }
 
     private final class VisitContext {
+        var checkableSurface: Color?
         let clips: ClipState
         let transform3D: Transform3DState
         let observationParent: ObjectIdentifier?
@@ -758,6 +760,7 @@ final class PaintPass {
                 radii: radii,
                 in: space,
                 viewport: paintViewport,
+                checkableSurface: context.checkableSurface,
                 fixedArea: ownFixedBackgroundArea
             )
         }
@@ -904,6 +907,9 @@ final class PaintPass {
             flow: delayed ? nil : flow,
             fixedBackgroundArea: frame.fixedBackgroundArea
         )
+        if scale == 1, child.nativeCheckable != nil, !frame.box.hasBackgroundImage {
+            childContext.checkableSurface = frame.box.backgroundColor
+        }
         let point = fixed ? .zero : child.attachmentOrigin(frame.scrolledOrigin)
         let space = fixed ? viewportSpace : frame.space
         if delayed {
@@ -1154,6 +1160,7 @@ final class PaintPass {
         radii: CornerRadii,
         in space: PaintSpace,
         viewport: CGRect,
+        checkableSurface: Color?,
         fixedArea: CGRect? = nil
     ) {
         guard !space.map(local).isEmpty,
@@ -1168,6 +1175,7 @@ final class PaintPass {
             radii: grid.map { box.cornerRadii(in: $0.size) } ?? radii,
             in: space,
             viewport: viewport,
+            checkableSurface: checkableSurface,
             // The borders of the table are below this cell and must stay visible around it.
             insideBorders: box.isTableCell && box.collapsedBorder != nil,
             fixedArea: fixedArea
@@ -1384,6 +1392,7 @@ final class PaintPass {
         radii: CornerRadii,
         in space: PaintSpace,
         viewport: CGRect,
+        checkableSurface: Color? = nil,
         insideBorders: Bool = false,
         fixedArea: CGRect? = nil
     ) {
@@ -1504,7 +1513,13 @@ final class PaintPass {
             )
         }
         if let type = box.nativeCheckable {
-            box.paintCheckable(type, in: bounds, commands: &result.displayList.commands)
+            box.paintCheckable(
+                type,
+                in: bounds,
+                rasters: scale == 1 && !unclipped ? checkableRasters : nil,
+                surface: checkableSurface,
+                commands: &result.displayList.commands
+            )
         }
         if case .shape(let shape) = box.markerContent {
             box.paintMarker(shape, in: bounds, commands: &result.displayList.commands)

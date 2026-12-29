@@ -787,6 +787,56 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 8, y: 16), [255, 255, 255, 255])
     }
 
+    func testNativeCheckboxCornersKeepTheirSizeWhenTheControlGrows() throws {
+        let list = LayoutEngine.render(
+            HTMLParser.parse("<input type=checkbox><input type=checkbox>"),
+            css: """
+                body { margin:0; background:black }
+                input { margin:0; vertical-align:top; width:16px; height:16px }
+                input + input { width:32px; height:32px }
+                """,
+            viewport: CGSize(width: 48, height: 32)
+        ).displayList
+        for image in [try SoftwareRenderer.render(list), try MetalRenderer().render(list)] {
+            let bytes = rgbaBytes(image)
+            func corner(at x: Int) -> [UInt8] {
+                (0..<5).flatMap { y in
+                    let start = (y * image.width + x) * 4
+                    return bytes[start..<(start + 5 * 4)]
+                }
+            }
+            XCTAssertEqual(corner(at: 0), corner(at: 16))
+            XCTAssertEqual(pixel(image, x: 8, y: 8), [255, 255, 255, 255])
+        }
+    }
+
+    func testNativeRadioHairlineJoinsAtThePixelCenter() throws {
+        let metal = try MetalRenderer()
+        for side in [15, 21] {
+            let list = LayoutEngine.render(
+                HTMLParser.parse("<div></div><input type=radio><input type=radio>"),
+                css: """
+                    body { margin:0; background:white }
+                    div { position:absolute; inset:0; background:cyan }
+                    input { position:relative; margin:0; vertical-align:top; width:\(side)px; height:\(side)px }
+                    """,
+                viewport: CGSize(width: 2 * side, height: side)
+            ).displayList
+            // On an odd diameter the two arcs each cover half the top pixel.
+            // Source-over leaves a quarter of the white field visible.
+            let expected = (3 * 118 + 255) / 4
+            for image in [try SoftwareRenderer.render(list), try metal.render(list)] {
+                let top = pixel(image, x: side / 2, y: 0)
+                XCTAssertEqual(Int(top[1]), expected, accuracy: 2)
+                // A sibling behind the control must still show through the
+                // inset field, even when the parent has a solid background.
+                XCTAssertLessThan(top[0], top[1])
+                XCTAssertEqual(pixel(image, x: 0, y: 0), [0, 255, 255, 255])
+                XCTAssertEqual(pixel(image, x: side + side / 2, y: 0), top)
+            }
+        }
+    }
+
     func testLiveCheckableStateAndAuthorAppearance() throws {
         let document = HTMLParser.parse(
             """
