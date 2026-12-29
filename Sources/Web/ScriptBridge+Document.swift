@@ -208,6 +208,20 @@ extension ScriptBridge {
         }
     }
 
+    func scrollingElement(of owner: Node) -> Node? {
+        let root = owner.firstElementChild
+        guard owner.quirksMode else { return root }
+        guard root?.htmlInterface == .webHTMLHtmlElement,
+            let body = root?.children.first(where: { $0.namespace == .html && $0.tag == "body" })
+        else { return nil }
+        // In quirks mode the body refers to the viewport unless it has
+        // its own scrollable box inside a scrollable root.
+        if owner === document, clientGeometry?.box(for: body)?.scrollsViewport == false {
+            return nil
+        }
+        return body
+    }
+
     func installDocumentPrototype(_ prototype: JSHostInterface) {
         installDocumentReflection(on: prototype)
         installDocumentState(on: prototype)
@@ -317,17 +331,7 @@ extension ScriptBridge {
         prototype.getter("scrollingElement") { [weak self] receiver in
             guard let self else { return .undefined }
             let owner = try wrappedParent(receiver, as: .document)
-            let root = owner.firstElementChild
-            guard owner.quirksMode else { return wrap(root) }
-            guard root?.htmlInterface == .webHTMLHtmlElement,
-                let body = root?.children.first(where: { $0.namespace == .html && $0.tag == "body" })
-            else { return .null }
-            // In quirks mode the body refers to the viewport unless it has
-            // its own scrollable box inside a scrollable root.
-            if owner === document, clientGeometry?.box(for: body)?.scrollsViewport == false {
-                return .null
-            }
-            return wrap(body)
+            return wrap(scrollingElement(of: owner))
         }
         for name in ["head", "body"] {
             prototype.getter(name) { [weak self] receiver in

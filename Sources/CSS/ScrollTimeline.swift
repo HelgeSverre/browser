@@ -489,6 +489,7 @@ package enum ScrollTimeline {
         if primitive.unit == "%" {
             return .percentage(primitive.number / 100)
         }
+        if primitive.unit.isEmpty && primitive.number == 0 { return .length(0, "px") }
         guard isLengthUnit(primitive.unit) else { return nil }
         return .length(primitive.number, primitive.unit)
     }

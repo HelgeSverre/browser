@@ -8,6 +8,81 @@ import Testing
 @Suite struct ScriptScrollTimelinesTests {
     private let url = URL(string: "https://example.test/")!
 
+    @Test(arguments: [false, true])
+    func timelineConstructorsConvertOptionsAndInheritTheSource(quirks: Bool) async throws {
+        let page = Page(html: (quirks ? "" : "<!doctype html>") + "<div></div>", url: url)
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 240, height: 200))
+        _ = try await page.evaluateConsole(
+            """
+            const subject = document.querySelector("div"), reads = [], errors = [];
+            const options = {
+              get axis() { reads.push("axis"); return "y"; },
+              get source() { reads.push("source"); return subject; },
+              get inset() { reads.push("inset"); return "auto"; },
+              get subject() { reads.push("subject"); return subject; }
+            };
+            const scroll = new ScrollTimeline(options), view = new ViewTimeline(options);
+            if (reads.join() !== "axis,source,axis,inset,subject") errors.push(reads.join());
+            if (ScrollTimeline.length !== 0 || ViewTimeline.length !== 1) errors.push("arity");
+            if (Object.hasOwn(ViewTimeline.prototype, "source") || "inset" in view) errors.push("prototype");
+            const source = Object.getOwnPropertyDescriptor(ScrollTimeline.prototype, "source").get;
+            if (source.call(view) !== document.scrollingElement || scroll.source !== subject) errors.push("source");
+            try {
+              const defaults = new ScrollTimeline(null);
+              if (defaults.source !== document.scrollingElement || defaults.axis !== "block") errors.push("defaults");
+            } catch (e) { errors.push(e.name); }
+            let touched = false;
+            try {
+              new ViewTimeline({axis:"bad", get subject(){ touched = true; return subject; }});
+              errors.push("accepted invalid axis");
+            }
+            catch (e) { if (!(e instanceof TypeError)) errors.push(e.name); }
+            if (touched) errors.push("read after failure");
+            document.title = errors.length ? errors.join("|") : "ok";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func animationTimelinesKeepDetachedElementsAliveAcrossCollection() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><script>
+                  function makeAnimation(view) {
+                    const element = document.createElement("div");
+                    const timeline = view ? new ViewTimeline({subject:element}) : new ScrollTimeline({source:element});
+                    element.ownerAnimation = new Animation(null, timeline);
+                    return element.ownerAnimation;
+                  }
+                  window.scrollMotion = makeAnimation(false);
+                  window.viewMotion = makeAnimation(true);
+                </script>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        let context = try #require(page.scripts?.context)
+        context.collectCycles()
+        _ = try await page.evaluateConsole(
+            """
+            document.title = scrollMotion.timeline.source.ownerAnimation === scrollMotion &&
+              viewMotion.timeline.subject.ownerAnimation === viewMotion ? "ok" : "failed";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func progressTimelinesExposeTypedTimesAndTrackElementScroll() async throws {
         let page = Page(
             html: """
@@ -594,7 +669,7 @@ import Testing
             const single = new ViewTimeline({ subject, inset: [CSS.percent(20)] });
             const automatic = new ViewTimeline({ subject, inset: [new CSSKeywordValue("auto")] });
             const invalid = [
-              [], [CSS.deg(1)], [new CSSKeywordValue("none")], [CSS.px(1), CSS.px(2), CSS.px(3)],
+              null, 10, ["10px"], [], [CSS.deg(1)], [new CSSKeywordValue("none")], [CSS.px(1), CSS.px(2), CSS.px(3)],
             ];
             const rejectsInvalid = invalid.every(inset => {
               try { new ViewTimeline({ subject, inset }); return false; }
@@ -612,6 +687,10 @@ import Testing
               near(scrollAnimation.effect.getComputedTiming().progress, .5),
               near(getComputedStyle(scrollTarget).opacity, .5),
               rejected, rejectsInvalid,
+              [0, "0 0px", ["auto"], {toString(){ return "0%"; }}].every(inset => {
+                try { return new ViewTimeline({subject, inset}).startOffset.value === automatic.startOffset.value; }
+                catch { return false; }
+              }),
               near(typed.currentTime.value, 100 * 80 / 170),
               near(view.currentTime.value, 100 * 80 / 170),
               near(viewAnimation.effect.getComputedTiming().progress, 80 / 170),
