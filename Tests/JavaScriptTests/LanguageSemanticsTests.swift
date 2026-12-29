@@ -1289,4 +1289,158 @@ struct LanguageSemanticsTests {
         )
         #expect(result.description == "true")
     }
+
+    @Test(
+        "Async functions, await fusion, promise chains, and async generators preserve microtask and identity semantics"
+    )
+    func asyncAndPromiseFastPaths() throws {
+        let context = JSContext()
+        var trackedEvents: [String] = []
+        context.promiseRejectionTracker = { event in
+            switch event {
+            case .rejected(_, let reason): trackedEvents.append("rej:\(reason.description)")
+            case .handled: trackedEvents.append("handled")
+            }
+        }
+        _ = try context.evaluate(
+            """
+            let report = {};
+
+            // 1. In-place promise reuse must never alias a retained promise.
+            async function bump(n) { return n + 10; }
+            async function checkReuse() {
+                let last;
+                let kept = null;
+                for (let i = 0; i < 20; i++) {
+                    last = bump(i);
+                    if (i === 5) kept = last;
+                }
+                report.reuse = (await kept) === 15 && (await last) === 29 && kept !== last;
+            }
+
+            // 2. Microtask FIFO ordering across fused await and queued reactions.
+            async function leaf(v) { return v * 2; }
+            async function checkOrder() {
+                const log = [];
+                const p = (async () => {
+                    log.push("a1:" + await leaf(1));
+                    Promise.resolve().then(() => log.push("micro"));
+                    log.push("a2:" + await leaf(2));
+                    log.push("a3:" + await 5);
+                })();
+                log.push("sync");
+                await p;
+                report.order = log.join(",");
+            }
+
+            // 3. Rejection tracking and catch across immediate await.
+            async function maybeFail(i) {
+                if (i & 1) throw "err" + i;
+                return i;
+            }
+            async function checkErrors() {
+                let sum = 0;
+                const errs = [];
+                for (let i = 0; i < 6; i++) {
+                    try { sum += await maybeFail(i); }
+                    catch (e) { errs.push(e); }
+                }
+                report.errors = sum === 6 && errs.join(",") === "err1,err3,err5";
+            }
+
+            // 4. Promise chains with mixed handlers, throws, and thenables.
+            async function checkChains() {
+                let p = Promise.resolve(0);
+                for (let i = 1; i <= 50; i++) {
+                    if (i % 10 === 0) {
+                        p = p.then(x => Promise.resolve(x + i));
+                    } else if (i % 7 === 0) {
+                        p = p.then(null).then(function () { return arguments[0] + i; });
+                    } else {
+                        p = p.then(x => x + i);
+                    }
+                }
+                const chainVal = await p;
+                const combo = await Promise.all([
+                    Promise.race([3, 4]),
+                    Promise.allSettled([Promise.reject(1), 2]).then(r => r.map(e => e.status).join(":")),
+                    Promise.any([Promise.reject(0), 8]),
+                ]);
+                report.chains = chainVal === 1275 && combo.join("|") === "3|rejected:fulfilled|8";
+            }
+
+            // 5. Async generator direct handoff vs retained next() promise + Object.prototype.then.
+            async function* gen(n) {
+                try {
+                    for (let i = 0; i < n; i++) {
+                        await null;
+                        yield i * 3;
+                    }
+                } finally {
+                    report.genClosed = true;
+                }
+            }
+            async function checkGenerators() {
+                let sum = 0;
+                for await (const x of gen(10)) sum += x;
+                const g2 = gen(5);
+                const retained = g2.next();
+                const firstStep = await retained;
+                const secondStep = await g2.next();
+                await g2.return(99);
+                const afterDone = await g2.next();
+                // Early break triggers generator finally.
+                report.genClosed = false;
+                let partial = 0;
+                for await (const x of gen(10)) {
+                    partial += x;
+                    if (x === 6) break;
+                }
+                // Object.prototype.then invalidates non-thenable iterator-result cache.
+                let protoThenSeen = 0;
+                Object.defineProperty(Object.prototype, "then", {
+                    configurable: true,
+                    get() { protoThenSeen += 1; return undefined; }
+                });
+                let protoSum = 0;
+                try {
+                    for await (const x of gen(2)) protoSum += x;
+                } finally {
+                    delete Object.prototype.then;
+                }
+                report.gen = sum === 135
+                    && firstStep.value === 0 && firstStep.done === false
+                    && secondStep.value === 3 && secondStep.done === false
+                    && afterDone.value === undefined && afterDone.done === true
+                    && partial === 9 && report.genClosed === true
+                    && protoSum === 3 && protoThenSeen > 0;
+            }
+
+            Promise.all([checkReuse(), checkOrder(), checkErrors(), checkChains(), checkGenerators()]);
+            """
+        )
+        _ = try context.performMicrotaskCheckpoint()
+        #expect(try context.evaluate("report.reuse").description == "true")
+        #expect(try context.evaluate("report.order").description == "sync,a1:2,micro,a2:4,a3:5")
+        #expect(try context.evaluate("report.errors").description == "true")
+        #expect(try context.evaluate("report.chains").description == "true")
+        #expect(try context.evaluate("report.gen").description == "true")
+        #expect(trackedEvents.filter { $0 == "rej:err1" || $0 == "rej:err3" || $0 == "rej:err5" }.count == 3)
+        #expect(trackedEvents.filter { $0 == "handled" }.count >= 3)
+
+        // Bounded checkpoint must still honor maximumJobsPerCheckpoint.
+        let bounded = JSContext(limits: .init(maximumJobsPerCheckpoint: 1))
+        _ = try bounded.evaluate(
+            """
+            let steps = 0;
+            (async () => { await 1; steps = 1; await 2; steps = 2; })();
+            """
+        )
+        let c1 = try bounded.performMicrotaskCheckpoint()
+        #expect(c1.jobsRun == 1 && c1.reachedJobLimit)
+        #expect(try bounded.evaluate("steps").description == "1")
+        let c2 = try bounded.performMicrotaskCheckpoint()
+        #expect(c2.jobsRun == 1 && c2.pendingJobs == 0)
+        #expect(try bounded.evaluate("steps").description == "2")
+    }
 }

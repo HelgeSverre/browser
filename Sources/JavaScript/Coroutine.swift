@@ -27,6 +27,8 @@ private final class JSCoroutineBufferPool {
     var delegateChainCount = 0
     /// Free list of completed synchronous `JSCoroutine` shells for reuse by inline `yield*`.
     private var freeCoroutines: [JSCoroutine] = []
+    /// The top-level frame currently running a `.resume` microtask job from `settle`, or nil.
+    var microtaskEntryFrame: JSFramePointer?
 
     init() {
         entries = .allocate(capacity: Self.maxEntries)
@@ -302,36 +304,73 @@ final class JSGeneratorRequests {
         let promise: JSObject
     }
 
-    private var requests: [Request?] = []
+    private var inlineFirst: Request?
+    private var tail: [Request?] = []
     private var head = 0
 
-    var first: Request? { head < requests.count ? requests[head] : nil }
-    var count: Int { requests.count - head }
+    var first: Request? { inlineFirst }
+    var count: Int { (inlineFirst == nil ? 0 : 1) + (tail.count - head) }
 
-    func append(_ request: Request) { requests.append(request) }
+    func append(_ request: Request) {
+        if inlineFirst == nil {
+            inlineFirst = request
+        } else {
+            tail.append(request)
+        }
+    }
 
     func removeFirst() -> Request? {
-        guard let request = first else { return nil }
-        requests[head] = nil
-        head += 1
-        // The places in front of the head are given up when they are as many as those behind it.
-        if head * 2 >= requests.count {
-            requests.removeFirst(head)
-            head = 0
+        guard let request = inlineFirst else { return nil }
+        if head < tail.count {
+            inlineFirst = tail[head]
+            tail[head] = nil
+            head += 1
+            // The places in front of the head are given up when they are as many as those behind it.
+            if head * 2 >= tail.count {
+                tail.removeFirst(head)
+                head = 0
+            }
+        } else {
+            inlineFirst = nil
         }
         return request
     }
 
+    func removeFirstPromise() -> JSObject? {
+        guard let request = inlineFirst else { return nil }
+        if head < tail.count {
+            inlineFirst = tail[head]
+            tail[head] = nil
+            head += 1
+            if head * 2 >= tail.count {
+                tail.removeFirst(head)
+                head = 0
+            }
+        } else {
+            inlineFirst = nil
+        }
+        return request.promise
+    }
+
     func removeAll() {
-        requests = []
-        head = 0
+        inlineFirst = nil
+        if !tail.isEmpty {
+            tail = []
+            head = 0
+        }
     }
 
     fileprivate func visitReferences(_ graph: inout JSReferenceGraph) {
-        requests.claimStorage()
-        for case let request? in requests {
-            graph.visit(request.value)
-            graph.visit(request.promise)
+        if let first = inlineFirst {
+            graph.visit(first.value)
+            graph.visit(first.promise)
+        }
+        if !tail.isEmpty {
+            tail.claimStorage()
+            for case let request? in tail {
+                graph.visit(request.value)
+                graph.visit(request.promise)
+            }
         }
     }
 }
@@ -434,13 +473,23 @@ extension JSInterpreter {
         frame.pointee.flags = JSFrame.Flags(
             rawValue: frame.pointee.flags.rawValue & ~JSFrame.Flags.isCoroutine.rawValue
         )
+        var recycle = false
         frame.pointee.coroutine._withUnsafeGuaranteedRef {
             if $0.state != .draining {
                 $0.state = .completed
                 $0.ownedDelegate = nil
                 $0.generatorPrototype = nil
                 $0.releaseRegisters()
+                if $0.requests == nil, $0.count == 0, $0.registers == nil, $0.pendingErrors.isEmpty {
+                    $0.promise = nil
+                    recycle = true
+                }
             }
+        }
+        if recycle, frame.pointee.coroutine.isOnlyReference {
+            let finished = frame.pointee.coroutine.takeRetainedValue()
+            JSCoroutineBufferPool.current().pushCoroutine(finished)
+            return
         }
         frame.pointee.coroutine.release()
     }
@@ -628,7 +677,7 @@ extension JSInterpreter {
         }
         guard coroutine.state == .awaiting else { return }
         do {
-            _ = try run(coroutine, operation, value)
+            _ = try run(coroutine, operation, value, fromMicrotask: true)
         } catch {
             // If entering the frame threw before running, settle the promise instead of wedging it.
             if coroutine.state == .awaiting {
@@ -647,7 +696,8 @@ extension JSInterpreter {
     private func run(
         _ coroutine: JSCoroutine,
         _ operation: JSIteratorOperation,
-        _ value: JSValue
+        _ value: JSValue,
+        fromMicrotask: Bool = false
     ) throws -> JSValue {
         try checkStack()
         let slot = try executionState.pointee.frameStack.reserve(1)
@@ -660,6 +710,24 @@ extension JSInterpreter {
         }
         coroutine.delegate = nil
         let frame = try enter(coroutine, operation, value, result: slot, flags: .isEntry)
+        if fromMicrotask, frame.pointee.caller == nil {
+            let pool = JSCoroutineBufferPool.current()
+            let previousEntry = pool.microtaskEntryFrame
+            pool.microtaskEntryFrame = frame
+            defer { pool.microtaskEntryFrame = previousEntry }
+            if operation == .throw, coroutine.operation == .next {
+                if executionState.pointee.hasUnwinding { endUnwinding() }
+                if let target = raise(value) {
+                    try execute(target)
+                } else if let failure = executionState.pointee.failure {
+                    executionState.pointee.failure = nil
+                    throw failure
+                }
+            } else {
+                try execute(frame)
+            }
+            return slot.take()
+        }
         if operation == .throw, coroutine.operation == .next {
             if executionState.pointee.hasUnwinding { endUnwinding() }
             if let target = raise(value) {
@@ -1345,6 +1413,29 @@ extension JSInterpreter {
         return deliver(value, .returned, to: result, isEntry: false, isReturning: isReturning)
     }
 
+    /// Pops a normal-call frame (`flags == .none`, `scopeDepth == 0`) while keeping the caller's
+    /// function/receiver window registers intact, matching `runReturn`/`runLeaving`.
+    @inline(__always)
+    private func popPreservingWindow(_ frame: JSFramePointer) -> JSFramePointer? {
+        let state = executionState
+        var register = frame.pointee.registers
+        let end = register + frame.pointee.code._withUnsafeGuaranteedRef { $0.registerCount }
+        while register < end {
+            if !register.isPlain { register.end() }
+            register += 1
+        }
+        state.pointee.frameStack.top = frame.pointee.callerTop.unsafelyUnwrapped
+        state.pointee.callDepth = state.pointee.callDepth &- 1
+        state.pointee.strict = frame.pointee.callerIsStrict
+        let caller = frame.pointee.caller
+        state.pointee.frame = caller
+        state.pointee.frameStack.leave(frame)
+        if !pendingErrors.isEmpty {
+            while let last = pendingErrors.last, last.frame >= frame { pendingErrors.removeLast() }
+        }
+        return caller
+    }
+
     // MARK: Async functions
 
     // An async function runs like any other one up to its first `await`. Only there does it get a
@@ -1352,22 +1443,129 @@ extension JSInterpreter {
 
     @inline(never)
     func awaitValue(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer? {
-        _ = begin(frame, pc)
         let slot = register(1, frame, pc)
-        if frame.pointee.flags.contains(.isCoroutine) {
+        let isCoroutine = frame.pointee.flags.contains(.isCoroutine)
+        // When an already-suspended coroutine is running as the sole microtask in an unbounded
+        // checkpoint, awaiting a primitive or already-settled pristine Promise resumes in place
+        // without suspending, enqueueing a job, or copying registers out and back.
+        if isCoroutine,
+            frame.pointee.flags.contains(.isEntry),
+            frame.pointee.caller == nil,
+            pendingJobCount == 0,
+            limits.maximumJobsPerCheckpoint == .max,
+            limits.maximumQueuedJobs > 0,
+            realm.allowsObjectPooling,
+            realm.pendingFinalizationCount == 0,
+            JSCoroutineBufferPool.current().microtaskEntryFrame == frame
+        {
+            if !slot.isObject {
+                _ = begin(frame, pc)
+                try step()
+                sourceStack?.unwinding = nil
+                frame.pointee.instruction = pc + JSBytecode.awaitLength
+                return frame
+            }
+            if promiseConstructorGuard?.holds() == true {
+                enum Settled {
+                    case pending
+                    case fulfilled(JSValue)
+                    case rejected(JSValue)
+                }
+                let settled: Settled = slot.knownObject._withUnsafeGuaranteedRef { promise in
+                    guard promise.kind == .promise,
+                        promise.realm === realm,
+                        promise.shape.isEmptyRoot,
+                        isNativePromisePrototype(promise),
+                        let slots = promise.promise
+                    else { return .pending }
+                    switch slots.state {
+                    case .pending: return .pending
+                    case .fulfilled:
+                        slots.isHandled = true
+                        return .fulfilled(slots.result)
+                    case .rejected:
+                        if !slots.isHandled {
+                            slots.isHandled = true
+                            promiseRejectionTracker?(.handled(promise))
+                        }
+                        return .rejected(slots.result)
+                    }
+                }
+                switch settled {
+                case .pending: break
+                case .fulfilled(let value):
+                    _ = begin(frame, pc)
+                    try step()
+                    recyclePromiseSlotIfUnique(slot)
+                    slot.initialize(to: value)
+                    sourceStack?.unwinding = nil
+                    frame.pointee.instruction = pc + JSBytecode.awaitLength
+                    return frame
+                case .rejected(let reason):
+                    _ = begin(frame, pc)
+                    try step()
+                    recyclePromiseSlotIfUnique(slot)
+                    sourceStack?.unwinding = nil
+                    if executionState.pointee.hasUnwinding { endUnwinding() }
+                    return raise(reason)
+                }
+            }
+        }
+        _ = begin(frame, pc)
+        if isCoroutine {
             let released = try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
-                try resume(coroutine, when: slot.pointee)
-                slot.end()
+                if !slot.isObject {
+                    try enqueue(.resume(coroutine), .next, slot.take())
+                } else {
+                    let nextPC = pc + JSBytecode.awaitLength
+                    let attachedGeneratorRequest: Bool
+                    if UInt8(truncatingIfNeeded: nextPC.pointee) == JSOpcode.iteratorResult.rawValue,
+                        nextPC[1] == pc[1],
+                        promiseConstructorGuard?.holds() == true,
+                        limits.maximumQueuedJobs > 0
+                    {
+                        attachedGeneratorRequest = slot.knownObject._withUnsafeGuaranteedRef { promise in
+                            guard promise.kind == .promise,
+                                promise.realm === realm,
+                                promise.shape.isEmptyRoot,
+                                isNativePromisePrototype(promise),
+                                let slots = promise.promise,
+                                slots.isGeneratorRequest,
+                                slots.state == .pending,
+                                !slots.hasFirst, !slots.hasExtra
+                            else { return false }
+                            slots.setFirstReaction(
+                                fulfill: .resume(coroutine),
+                                reject: .resume(coroutine),
+                                destination: .none
+                            )
+                            slots.isHandled = true
+                            return true
+                        }
+                    } else {
+                        attachedGeneratorRequest = false
+                    }
+                    if attachedGeneratorRequest {
+                        slot.end()
+                    } else {
+                        try resume(coroutine, when: slot.pointee)
+                        recyclePromiseSlotIfUnique(slot)
+                    }
+                }
                 return suspend(frame, to: coroutine, .awaiting, live: Int(pc[2]), at: pc)
             }
             released?.release()
             return nil
         }
-        let coroutine = JSCoroutine(frame)
+        let coroutine = JSCoroutine.takeSync(frame)
         let promise = makePromise()
         coroutine.promise = promise
-        try resume(coroutine, when: slot.pointee)
-        slot.end()
+        if !slot.isObject {
+            try enqueue(.resume(coroutine), .next, slot.take())
+        } else {
+            try resume(coroutine, when: slot.pointee)
+            recyclePromiseSlotIfUnique(slot)
+        }
         let result = frame.pointee.result
         let isEntry = frame.pointee.flags.contains(.isEntry)
         let released = suspend(frame, to: coroutine, .awaiting, live: Int(pc[2]), at: pc)
@@ -1375,11 +1573,150 @@ extension JSInterpreter {
         return returned(promise, to: result, isEntry: isEntry)
     }
 
+    @inline(__always)
+    private func canFuseImmediateAwait(
+        of caller: JSFramePointer,
+        nextPC: UnsafePointer<Int32>,
+        result: UnsafeMutablePointer<JSValue>
+    ) -> Bool {
+        UInt8(truncatingIfNeeded: nextPC.pointee) == JSOpcode.await.rawValue
+            && register(1, caller, nextPC) == result
+            && caller.pointee.flags.contains(.isCoroutine)
+            && caller.pointee.flags.contains(.isEntry)
+            && caller.pointee.caller == nil
+            && pendingJobCount == 0
+            && limits.maximumJobsPerCheckpoint == .max
+            && limits.maximumQueuedJobs > 0
+            && realm.allowsObjectPooling
+            && realm.pendingFinalizationCount == 0
+            && promiseConstructorGuard?.holds() == true
+            && JSCoroutineBufferPool.current().microtaskEntryFrame == caller
+    }
+
     @inline(never)
     func returnFromAsync(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws -> JSFramePointer? {
+        let flags = frame.pointee.flags
+        let isStopped = flags.contains(.isCoroutine)
+        let source = register(1, frame, pc)
+        if !isStopped, !source.isObject {
+            let result = frame.pointee.result
+            let callerStep = Int(frame.pointee.callerStep)
+            // Fast fusion: if our caller is an in-place-resumable async microtask whose very next
+            // instruction awaits `result`, hand the primitive return value straight into `result`
+            // and skip allocating, populating, and immediately destroying a temporary Promise.
+            if flags.rawValue == 0, let caller = frame.pointee.caller,
+                let callerPC = caller.pointee.instruction
+            {
+                let nextPC = callerPC + callerStep
+                if canFuseImmediateAwait(of: caller, nextPC: nextPC, result: result) {
+                    _ = begin(frame, pc)
+                    try step()
+                    if source.isPlain {
+                        let words = source.words.pointee
+                        source.setUndefined()
+                        if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
+                        _ = popPreservingWindow(frame)
+                        if !result.isPlain { result.end() }
+                        result.words.pointee = words
+                    } else {
+                        let value = source.take()
+                        if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
+                        _ = popPreservingWindow(frame)
+                        result.store(value)
+                    }
+                    sourceStack?.unwinding = nil
+                    caller.pointee.instruction = nextPC + JSBytecode.awaitLength
+                    return caller
+                }
+            }
+            let isEntry = flags.contains(.isEntry)
+            if source.isPlain {
+                let words = source.words.pointee
+                source.setUndefined()
+                if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
+                let caller = flags.rawValue == 0 ? popPreservingWindow(frame) : pop(frame)
+                // Reuse a uniquely-owned pristine fulfilled Promise already sitting in `result`
+                // (e.g. `last = asyncFn(...)` in a loop) in place with zero allocation or ARC traffic.
+                if result.isObject, realm.allowsObjectPooling, result.knownObject.isOnlyReference {
+                    let reused = result.knownObject._withUnsafeGuaranteedRef { object -> Bool in
+                        guard object.kind == .promise,
+                            object.realm === realm,
+                            !object.isRegistered,
+                            !object.holdsObjects,
+                            object.hasNoStoredValues,
+                            object.extra == nil,
+                            object.shape.isEmptyRoot,
+                            !object.isWeakKey,
+                            object.allowsPrivateElements,
+                            isNativePromisePrototype(object),
+                            let slots = object.promise,
+                            slots.state == .fulfilled,
+                            !slots.hasFirst, !slots.hasExtra,
+                            slots.rejectionID == 0
+                        else { return false }
+                        slots.setPlainFulfilledResult(words)
+                        return true
+                    }
+                    if reused {
+                        guard !isEntry, let caller else { return nil }
+                        let callerPC = caller.pointee.instruction.unsafelyUnwrapped
+                        caller.pointee.instruction = callerPC + callerStep
+                        return caller
+                    }
+                    recyclePromiseSlotIfUnique(result)
+                }
+                var copy = words
+                let value = withUnsafeMutablePointer(to: &copy) { pointer in
+                    pointer.withMemoryRebound(to: JSValue.self, capacity: 1) { $0.pointee }
+                }
+                let promise = makeFulfilledPromise(value)
+                result.store(.object(promise))
+                guard !isEntry, let caller else { return nil }
+                let callerPC = caller.pointee.instruction.unsafelyUnwrapped
+                caller.pointee.instruction = callerPC + callerStep
+                return caller
+            }
+            let value = source.take()
+            if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
+            let caller = flags.rawValue == 0 ? popPreservingWindow(frame) : pop(frame)
+            if result.isObject, realm.allowsObjectPooling, result.knownObject.isOnlyReference {
+                let reused = result.knownObject._withUnsafeGuaranteedRef { object -> Bool in
+                    guard object.kind == .promise,
+                        object.realm === realm,
+                        !object.isRegistered,
+                        !object.holdsObjects,
+                        object.hasNoStoredValues,
+                        object.extra == nil,
+                        object.shape.isEmptyRoot,
+                        !object.isWeakKey,
+                        object.allowsPrivateElements,
+                        isNativePromisePrototype(object),
+                        let slots = object.promise,
+                        slots.state == .fulfilled,
+                        !slots.hasFirst, !slots.hasExtra,
+                        slots.rejectionID == 0
+                    else { return false }
+                    slots.isHandled = false
+                    slots.result = value
+                    return true
+                }
+                if reused {
+                    guard !isEntry, let caller else { return nil }
+                    let callerPC = caller.pointee.instruction.unsafelyUnwrapped
+                    caller.pointee.instruction = callerPC + callerStep
+                    return caller
+                }
+                recyclePromiseSlotIfUnique(result)
+            }
+            let promise = makeFulfilledPromise(value)
+            result.store(.object(promise))
+            guard !isEntry, let caller else { return nil }
+            let callerPC = caller.pointee.instruction.unsafelyUnwrapped
+            caller.pointee.instruction = callerPC + callerStep
+            return caller
+        }
         _ = begin(frame, pc)
-        let value = register(1, frame, pc).take()
-        let isStopped = frame.pointee.flags.contains(.isCoroutine)
+        let value = source.take()
         let promise: JSObject
         if isStopped {
             promise = frame.pointee.coroutine._withUnsafeGuaranteedRef { $0.promise } ?? makePromise()
@@ -1391,7 +1728,7 @@ extension JSInterpreter {
             promise = makeFulfilledPromise(value)
         }
         let result = frame.pointee.result
-        let isEntry = frame.pointee.flags.contains(.isEntry)
+        let isEntry = flags.contains(.isEntry)
         if frame.pointee.scopeDepth > 0 { leaveScopes(frame) }
         completeCoroutine(of: frame)
         pop(frame)
@@ -1400,18 +1737,33 @@ extension JSInterpreter {
 
     /// Ends an async function that does not handle a value which is thrown. Its caller goes on.
     func reject(_ frame: JSFramePointer, _ reason: JSValue) throws -> JSFramePointer? {
-        let isStopped = frame.pointee.flags.contains(.isCoroutine)
-        let promise = promise(of: frame)
-        try rejectPromise(promise, reason: reason)
+        let flags = frame.pointee.flags
+        let isStopped = flags.contains(.isCoroutine)
         let result = frame.pointee.result
-        let isEntry = frame.pointee.flags.contains(.isEntry)
+        if !isStopped, flags.rawValue == 0, promiseRejectionTracker == nil,
+            let caller = frame.pointee.caller, let callerPC = caller.pointee.instruction
+        {
+            let nextPC = callerPC + Int(frame.pointee.callerStep)
+            if canFuseImmediateAwait(of: caller, nextPC: nextPC, result: result) {
+                try step()
+                unwind(to: caller)
+                if !result.isPlain { result.end() }
+                sourceStack?.unwinding = nil
+                caller.pointee.instruction = nextPC
+                if executionState.pointee.hasUnwinding { endUnwinding() }
+                return raise(reason)
+            }
+        }
+        let promise: JSObject
+        if isStopped {
+            promise = frame.pointee.coroutine._withUnsafeGuaranteedRef { $0.promise } ?? makePromise()
+            try rejectPromise(promise, reason: reason)
+        } else {
+            promise = makeRejectedPromise(reason)
+        }
+        let isEntry = flags.contains(.isEntry)
         unwind(to: frame.pointee.caller)
         return isStopped ? nil : returned(promise, to: result, isEntry: isEntry)
-    }
-
-    private func promise(of frame: JSFramePointer) -> JSObject {
-        guard frame.pointee.flags.contains(.isCoroutine) else { return makePromise() }
-        return frame.pointee.coroutine._withUnsafeGuaranteedRef { $0.promise } ?? makePromise()
     }
 
     // MARK: Async generators
@@ -1429,7 +1781,13 @@ extension JSInterpreter {
             throw JSError.budgetExceeded("maximumQueuedJobs reached")
         }
         if coroutine.state == .start, operation != .next { coroutine.complete() }
-        let request = JSGeneratorRequests.Request(operation: operation, value: value, promise: makePromise())
+        let requestPromise = makePromise()
+        requestPromise.promise?.isGeneratorRequest = true
+        let request = JSGeneratorRequests.Request(
+            operation: operation,
+            value: value,
+            promise: requestPromise
+        )
         switch coroutine.state {
         case .awaiting, .running, .draining: requests.append(request)
         case .start, .yielded:
@@ -1451,9 +1809,10 @@ extension JSInterpreter {
         on coroutine: JSCoroutine,
         _ requests: JSGeneratorRequests,
         _ operation: JSIteratorOperation,
-        _ value: JSValue
+        _ value: JSValue,
+        fromMicrotask: Bool = false
     ) throws {
-        do { _ = try run(coroutine, operation, value) } catch {
+        do { _ = try run(coroutine, operation, value, fromMicrotask: fromMicrotask) } catch {
             // No request is answered after an error that a script cannot observe.
             if coroutine.state == .completed { requests.removeAll() }
             throw error
@@ -1469,7 +1828,7 @@ extension JSInterpreter {
         switch coroutine.state {
         case .awaiting:
             do {
-                try go(on: coroutine, requests, operation, value)
+                try go(on: coroutine, requests, operation, value, fromMicrotask: true)
             } catch {
                 // Pre-entry failure before the frame ran: reject head request instead of wedging the queue.
                 if coroutine.state == .awaiting {
@@ -1523,7 +1882,12 @@ extension JSInterpreter {
                 if request.operation == .throw {
                     try rejectPromise(request.promise, reason: request.value)
                 } else {
-                    try resolvePromise(request.promise, with: iteratorResult(.undefined, done: true))
+                    let stepResult = iteratorResult(.undefined, done: true)
+                    if objectPrototypeHasNoThen {
+                        try fulfillPromise(request.promise, value: stepResult)
+                    } else {
+                        try resolvePromise(request.promise, with: stepResult)
+                    }
                 }
             }
         } catch {
@@ -1540,11 +1904,74 @@ extension JSInterpreter {
         _ = begin(frame, pc)
         let slot = register(1, frame, pc)
         let value = slot.take()
+        let resultSlot = frame.pointee.result
+        let pool = JSCoroutineBufferPool.current()
+        let canHandoff =
+            frame.pointee.flags.contains(.isEntry)
+            && frame.pointee.caller == nil
+            && pendingJobCount == 0
+            && limits.maximumJobsPerCheckpoint == .max
+            && limits.maximumQueuedJobs > 0
+            && realm.allowsObjectPooling
+            && realm.pendingFinalizationCount == 0
+            && pool.microtaskEntryFrame == frame
         var released: Unmanaged<JSCoroutine>?
+        var handoffWaiter: JSCoroutine?
+        var handoffResult: JSValue = .undefined
+        var handoffSkipIteratorResult = false
         let nextFrame: JSFramePointer? = try frame.pointee.coroutine._withUnsafeGuaranteedRef { coroutine in
             guard let requests = coroutine.requests else { return nil }
-            if let request = requests.removeFirst() {
-                try resolvePromise(request.promise, with: iteratorResult(value, done: false))
+            var reqPromise = requests.removeFirstPromise()
+            if reqPromise != nil {
+                var recycled = false
+                if canHandoff, requests.first == nil, objectPrototypeHasNoThen {
+                    do {
+                        if let slots = reqPromise!.promise, slots.state == .pending,
+                            slots.hasFirst, !slots.hasExtra,
+                            case .resume(let waiter) = slots.firstFulfill,
+                            waiter.state == .awaiting, !waiter.isAsyncGenerator
+                        {
+                            let waiterPC = waiter.instruction
+                            let waiterNextPC = waiterPC + JSBytecode.awaitLength
+                            if Unmanaged.passUnretained(reqPromise!).isOnlyReference,
+                                UInt8(truncatingIfNeeded: waiterPC.pointee) == JSOpcode.await.rawValue,
+                                UInt8(truncatingIfNeeded: waiterNextPC.pointee)
+                                    == JSOpcode.iteratorResult.rawValue,
+                                waiterNextPC[1] == waiterPC[1]
+                            {
+                                // `reqPromise` is unreachable outside this request and `waiter`
+                                // immediately unpacks `{ value, done: false }` into the same
+                                // register, so hand `value` straight across and recycle `reqPromise`.
+                                _ = slots.takeFirstFulfillAndClear()
+                                handoffWaiter = waiter
+                                handoffResult = value
+                                handoffSkipIteratorResult = true
+                                recycled = true
+                            } else {
+                                let stepResult = iteratorResult(value, done: false)
+                                slots.state = .fulfilled
+                                slots.result = stepResult
+                                if !reqPromise!.isRegistered { reqPromise!.registerInRealm() }
+                                _ = slots.takeFirstFulfillAndClear()
+                                handoffWaiter = waiter
+                                handoffResult = stepResult
+                            }
+                        }
+                    }
+                    if recycled {
+                        recyclePromiseIfUnique(&reqPromise)
+                    } else if handoffWaiter == nil {
+                        let stepResult = iteratorResult(value, done: false)
+                        try fulfillPromise(reqPromise!, value: stepResult)
+                    }
+                } else {
+                    let stepResult = iteratorResult(value, done: false)
+                    if objectPrototypeHasNoThen {
+                        try fulfillPromise(reqPromise!, value: stepResult)
+                    } else {
+                        try resolvePromise(reqPromise!, with: stepResult)
+                    }
+                }
             }
             guard let request = requests.first else {
                 released = suspend(frame, to: coroutine, .yielded, live: Int(pc[2]), at: pc)
@@ -1557,6 +1984,34 @@ extension JSInterpreter {
             return frame
         }
         released?.release()
+        if let waiter = handoffWaiter {
+            sourceStack?.unwinding = nil
+            do {
+                try step()
+                let waiterFrame = try enter(waiter, .next, handoffResult, result: resultSlot, flags: .isEntry)
+                if handoffSkipIteratorResult {
+                    waiterFrame.pointee.instruction = waiterFrame.pointee.instruction.unsafelyUnwrapped + 4
+                }
+                pool.microtaskEntryFrame = waiterFrame
+                return waiterFrame
+            } catch {
+                if waiter.state == .awaiting {
+                    if let reason = catchValue(for: error) {
+                        waiter.state = .completed
+                        if let promise = waiter.promise {
+                            try rejectPromise(promise, reason: reason)
+                            return nil
+                        }
+                    } else {
+                        let fallback =
+                            handoffSkipIteratorResult
+                            ? iteratorResult(handoffResult, done: false) : handoffResult
+                        try? enqueue(.resume(waiter), .next, fallback)
+                    }
+                }
+                throw error
+            }
+        }
         return nextFrame
     }
 
@@ -1569,7 +2024,12 @@ extension JSInterpreter {
             coroutine.state = .draining
             do {
                 if let request = requests.removeFirst() {
-                    try resolvePromise(request.promise, with: iteratorResult(value, done: true))
+                    let stepResult = iteratorResult(value, done: true)
+                    if objectPrototypeHasNoThen {
+                        try fulfillPromise(request.promise, value: stepResult)
+                    } else {
+                        try resolvePromise(request.promise, with: stepResult)
+                    }
                 }
                 try drain(coroutine, requests)
             } catch {
