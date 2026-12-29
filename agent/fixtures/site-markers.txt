@@ -54,3 +54,5 @@ abcnyheter.no
 arstechnica.com
 theguardian.com
 hn.algolia.com
+webkit.org
+avp-panoramic-image

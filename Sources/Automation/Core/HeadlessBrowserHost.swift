@@ -1427,6 +1427,13 @@ private actor HeadlessTarget {
 
         while !Task.isCancelled, generation == documentTaskPumpGeneration {
             guard let current = page else { return }
+            // Collect geometry before reading deadlines. The paint queues observer
+            // callbacks as document tasks and never enters script from layout.
+            if !runsDocumentTask, current.automationNeedsObserverPaint {
+                let layout = current.makeLayout(viewport: viewport, scale: scale)
+                if let requested = current.takeRequestedScroll(in: layout) { scrollOffset = requested }
+                _ = layout.paint(scroll: scrollOffset)
+            }
             let (deadline, fetching) = current.observeTasks(wake)
             if let deadline, deadline <= .now {
                 do {
@@ -1664,6 +1671,7 @@ private actor HeadlessTarget {
         if bounds.width > 0 && bounds.height > 0 {
             viewport = CGSize(width: bounds.width, height: bounds.height)
             page?.automationSetViewport(size: viewport, scale: scale)
+            signalDocumentTaskPump()
         }
     }
 
@@ -2070,6 +2078,7 @@ private actor HeadlessTarget {
             objectId: objectId
         )
         scrollOffset = page.automationScrollIntoView(node: node, viewport: viewport, scale: scale)
+        signalDocumentTaskPump()
     }
 
     func setFileInputFiles(
@@ -2383,6 +2392,7 @@ private actor HeadlessTarget {
         windowBounds.width = Int(viewport.width.rounded())
         windowBounds.height = Int(viewport.height.rounded())
         page?.automationSetViewport(size: viewport, scale: scale)
+        signalDocumentTaskPump()
     }
 
     func setEmulatedMedia(_ media: AutomationEmulatedMedia) {
@@ -2406,6 +2416,7 @@ private actor HeadlessTarget {
             increasedContrast: increasedContrast
         )
         page?.automationSetEmulatedMedia(media: emulatedMediaType, preferences: preferences)
+        signalDocumentTaskPump()
     }
 
     func setUserAgent(_ userAgent: String, acceptLanguage: String?, platform: String?) async {
