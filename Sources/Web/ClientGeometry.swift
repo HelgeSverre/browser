@@ -589,6 +589,7 @@ final class ClientGeometry {
                 } else {
                     measurement.reflowText(in: change.parent)
                 }
+                refreshScrollTimelines(in: measurement)
                 return measurement
             }
             self.measurement = nil
@@ -641,6 +642,8 @@ final class ClientGeometry {
                     )
                 }
                 pendingTriggers.removeAll(keepingCapacity: true)
+                // A subject or scrollport can resize without a scroll event.
+                refreshScrollTimelines(in: candidate)
                 return candidate
             case .repositionedOutOfFlow:
                 if wasPresented { layout = candidate } else { measurement = candidate }
@@ -693,7 +696,10 @@ final class ClientGeometry {
             measurement = rebuild(viewport)
             isFullyInvalidated = false
         }
-        if measurement != nil { hasLaidOut = true }
+        if let measurement {
+            hasLaidOut = true
+            refreshScrollTimelines(in: measurement)
+        }
         boxes = nil
         cachedHitRegions = nil
         return measurement

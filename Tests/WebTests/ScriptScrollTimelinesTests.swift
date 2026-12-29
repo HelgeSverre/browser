@@ -269,6 +269,62 @@ import Testing
         #expect(page.scripts?.animations.nextDeadline == nil)
     }
 
+    @Test func namedRangesTrackSubjectSizeAndScrollPosition() async throws {
+        let page = Page(
+            html: """
+                <div id="port" style="height:100px;overflow:auto">
+                  <div style="height:200px"></div>
+                  <div id="item" style="height:50px"></div>
+                  <div style="height:400px"></div>
+                </div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 240, height: 160))
+        _ = try await page.evaluateConsole(
+            """
+            const port = document.querySelector("#port"), item = document.querySelector("#item");
+            port.scrollTop = 175;
+            const motion = item.animate([{opacity:0}, {opacity:1}], {
+              timeline: new ViewTimeline({subject:item}), fill:"both",
+              rangeStart:"entry 50%", rangeEnd:"exit 50%"
+            });
+            const checks = [];
+            function sample(time, progress) {
+              const actual = [motion.currentTime.value, motion.effect.getComputedTiming().progress,
+                              Number(getComputedStyle(item).opacity)];
+              if (!actual.every((v,i) => Math.abs(v - (i ? progress : time)) < 0.00001))
+                checks.push(actual.join(","));
+            }
+            // The active interval is 125..225 in a cover interval of 100..250.
+            sample(100 / 3, .5);
+            item.style.height = "200px";
+            port.scrollTop = 175;
+            // The oversized subject now covers 100..400, with the active interval 150..350.
+            sample(100 / 12, .125);
+            port.scrollTop = 300;
+            sample(50, .75);
+            motion.rangeStart = "entry-crossing";
+            motion.rangeEnd = {rangeName:"entry-crossing"};
+            if (motion.rangeStart.offset.value !== 0 || motion.rangeEnd.offset.value !== 100)
+              checks.push("offsets");
+            port.scrollTop = 175;
+            sample(25, .375);
+            motion.rangeStart = "contain";
+            motion.rangeEnd = "contain";
+            sample(-100 / 12, 0);
+            document.title = checks.length ? checks.join("|") : "ok";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func samplesExplicitScrollSourcesAndSeparateViewSubjects() async throws {
         let page = Page(
             html: """
