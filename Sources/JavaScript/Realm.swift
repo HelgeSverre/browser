@@ -992,31 +992,34 @@ final class JSRealm {
         var droppedObjects = objects.dropRecent(allowSettle: !willSweepScopes)
         var droppedScopes = scopes.dropRecent()
         if willSweepScopes {
-            sweepingClosureCycles = true
-            let heap = JSThreadHeap.unretained.takeUnretainedValue()
             var brokeAny = false
-            scopes.snapshotRecent(into: &sweepScopeBuffer)
-            let count = sweepScopeBuffer.count
-            for index in 0..<count {
-                let scopeRef = sweepScopeBuffer[index]
-                if allowsObjectPooling,
-                    scopeRef._withUnsafeGuaranteedRef({
-                        $0.tryBreakIsolatedClosureCycle(in: self, heap: heap, callerRetains: 1)
-                    })
-                {
-                    brokeAny = true
+            if scopes.hasRecentEntries {
+                sweepingClosureCycles = true
+                let heap = JSThreadHeap.unretained.takeUnretainedValue()
+                scopes.snapshotRecent(into: &sweepScopeBuffer)
+                let count = sweepScopeBuffer.count
+                for index in 0..<count {
+                    let scopeRef = sweepScopeBuffer[index]
+                    if allowsObjectPooling,
+                        scopeRef._withUnsafeGuaranteedRef({
+                            $0.tryBreakIsolatedClosureCycle(in: self, heap: heap, callerRetains: 1)
+                        })
+                    {
+                        brokeAny = true
+                    }
+                    scopeRef.release()
                 }
-                scopeRef.release()
+                sweepScopeBuffer.removeAll(keepingCapacity: true)
+                if brokeAny {
+                    heap.drainIfNeeded()
+                    droppedObjects += objects.dropRecent()
+                    droppedScopes += scopes.dropRecent()
+                }
+                sweepingClosureCycles = false
             }
-            sweepScopeBuffer.removeAll(keepingCapacity: true)
-            if brokeAny {
-                heap.drainIfNeeded()
-                droppedObjects += objects.dropRecent()
-                droppedScopes += scopes.dropRecent()
-            } else if objects.isWindowFull {
+            if !brokeAny && objects.isWindowFull {
                 objects.settleRecent()
             }
-            sweepingClosureCycles = false
         }
         let credit = (droppedObjects + droppedScopes) * 4
         if credit > 0 { quartersSinceCollection = max(0, quartersSinceCollection - credit) }

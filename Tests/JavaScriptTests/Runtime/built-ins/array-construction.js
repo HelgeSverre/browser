@@ -59,6 +59,26 @@ describe("array construction", () => {
     });
 
     test("isolated recursive closure groups reclaim cleanly while escaping closures stay live", () => {
+        function singleSelf(n) {
+            const alias = function self(k) {
+                return k <= 0 ? 0 : 1 + alias(k - 1);
+            };
+            const alias2 = alias;
+            return alias2(n);
+        }
+        function mutualPair(n) {
+            function even(k) { return k === 0 ? true : odd(k - 1); }
+            function odd(k) { return k === 0 ? false : even(k - 1); }
+            return even(n) ? 1 : 0;
+        }
+        function mutualTriple(n) {
+            let sum = 0;
+            function a(k) { if (k > 0) { sum += 1; b(k - 1); } }
+            function b(k) { if (k > 0) { sum += 2; c(k - 1); } }
+            function c(k) { if (k > 0) { sum += 3; a(k - 1); } }
+            a(n);
+            return sum;
+        }
         function localGroup(n) {
             const acc = [];
             const push = x => acc.push(x);
@@ -82,7 +102,18 @@ describe("array construction", () => {
         }
         const escaped = escapingGroup(2);
         let total = 0;
-        for (let i = 0; i < 400; i++) total += localGroup(5);
+        let pairTotal = 0;
+        let tripleTotal = 0;
+        let selfTotal = 0;
+        for (let i = 0; i < 400; i++) {
+            selfTotal += singleSelf(4);
+            pairTotal += mutualPair(i % 6);
+            tripleTotal += mutualTriple(6);
+            total += localGroup(5);
+        }
+        expect(selfTotal).toBe(1600);
+        expect(pairTotal).toBe(200);
+        expect(tripleTotal).toBe(4800);
         expect(total).toBe(2000);
         expect(escaped.walk(3)).toEqual([3, 2, 1]);
         expect(escaped.read()).toEqual([3, 2, 1]);

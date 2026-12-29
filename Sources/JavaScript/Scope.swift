@@ -527,38 +527,117 @@ final class JSScope {
         }
     }
 
+    /// Whether this scope can possibly be an isolated star-shaped closure cycle candidate.
+    @inline(__always)
+    var canFormIsolatedClosureCycle: Bool {
+        registeredInRealm && extra == nil && activation == nil && !isWith && bindings.count > 0
+    }
+
     /// Breaks an isolated star-shaped closure cycle where this registered scope's sole external
     /// strong references are plain script closures stored in its own bindings whose `closure` points
     /// back to this scope. `callerRetains` accounts for temporary snapshot retains held by the caller.
     /// Returns true if the cycle was proven unreachable and broken.
     func tryBreakIsolatedClosureCycle(in realm: JSRealm, heap: JSThreadHeap, callerRetains: Int = 0) -> Bool {
-        guard registeredInRealm, extra == nil, activation == nil, !isWith else { return false }
+        guard canFormIsolatedClosureCycle else { return false }
         let scopeRef = Unmanaged.passUnretained(self)
-        let externalRefs =
-            JSRealm.rawScopeRetainCount(scopeRef) - (JSRealm.singleScopeRetainCount - 1) - 1 - callerRetains
-        guard externalRefs > 0, externalRefs <= bindings.count else { return false }
         let scopeOpaque = scopeRef.toOpaque()
-        var matched: [(fn: Unmanaged<JSFunction>, count: Int)] = []
+        let bindingCount = bindings.count
+        var externalRefs = 0
+        var hasExternalRefs = false
+        var firstFn: Unmanaged<JSFunction>?
+        var firstCount = 0
+        var secondFn: Unmanaged<JSFunction>?
+        var secondCount = 0
+        var overflow: [(fn: Unmanaged<JSFunction>, count: Int)] = []
+        var distinctCount = 0
         var aborted = false
         bindings.forEachStoredValue { value in
-            guard !aborted, case .object(let object) = value, object.kind == .function,
-                object.extra == nil, object.builtinSlots == nil, object.hasNoStoredValues,
-                !object.isWeakKey
-            else { return }
+            guard !aborted, case .object(let object) = value, object.kind == .function else { return }
             let fn = unsafeDowncast(object, to: JSFunction.self)
             guard !fn.isNative, fn.closureRef?.toOpaque() == scopeOpaque else { return }
+            guard object.extra == nil, object.builtinSlots == nil, object.hasNoStoredValues,
+                !object.isWeakKey
+            else { return }
+            if !hasExternalRefs {
+                hasExternalRefs = true
+                externalRefs =
+                    JSRealm.rawScopeRetainCount(scopeRef) - (JSRealm.singleScopeRetainCount - 1) - 1
+                    - callerRetains
+                guard externalRefs > 0, externalRefs <= bindingCount else {
+                    aborted = true
+                    return
+                }
+            }
             let fnRef = Unmanaged.passUnretained(fn)
-            for index in matched.indices where matched[index].fn.toOpaque() == fnRef.toOpaque() {
-                matched[index].count += 1
+            let fnOpaque = fnRef.toOpaque()
+            if let first = firstFn, first.toOpaque() == fnOpaque {
+                firstCount += 1
                 return
             }
-            if matched.isEmpty { matched.reserveCapacity(externalRefs) }
-            matched.append((fnRef, 1))
-            if matched.count > externalRefs { aborted = true }
+            if let second = secondFn, second.toOpaque() == fnOpaque {
+                secondCount += 1
+                return
+            }
+            if !overflow.isEmpty {
+                for index in overflow.indices where overflow[index].fn.toOpaque() == fnOpaque {
+                    overflow[index].count += 1
+                    return
+                }
+            }
+            distinctCount += 1
+            if distinctCount > externalRefs {
+                aborted = true
+                return
+            }
+            if firstFn == nil {
+                firstFn = fnRef
+                firstCount = 1
+            } else if secondFn == nil {
+                secondFn = fnRef
+                secondCount = 1
+            } else {
+                if overflow.isEmpty { overflow.reserveCapacity(externalRefs - 2) }
+                overflow.append((fnRef, 1))
+            }
         }
-        guard !aborted, matched.count == externalRefs else { return false }
+        guard !aborted, hasExternalRefs, distinctCount == externalRefs, let firstFn else { return false }
         let objectBaseline = JSRealm.singleObjectRetainCount - 1
-        for entry in matched {
+        let firstExpected =
+            objectBaseline
+            + (firstFn._withUnsafeGuaranteedRef { $0.isRegistered } ? 1 : 0)
+            + firstCount
+        guard JSRealm.rawObjectRetainCount(firstFn) == firstExpected else { return false }
+        if distinctCount == 1 {
+            // Retain the closure before clearing `self.bindings` so it is not released prematurely.
+            let ref = firstFn.retain()
+            let refs = ref._withUnsafeGuaranteedRef { $0.takeScriptTarget() }
+            refs.node?.release()
+            refs.closure?.release()
+            releaseReferences()
+            Self.releaseOrRecycleClosure(ref, in: realm)
+            return true
+        }
+        guard let secondFn else { return false }
+        let secondExpected =
+            objectBaseline
+            + (secondFn._withUnsafeGuaranteedRef { $0.isRegistered } ? 1 : 0)
+            + secondCount
+        guard JSRealm.rawObjectRetainCount(secondFn) == secondExpected else { return false }
+        if distinctCount == 2 {
+            let ref1 = firstFn.retain()
+            let ref2 = secondFn.retain()
+            let refs1 = ref1._withUnsafeGuaranteedRef { $0.takeScriptTarget() }
+            refs1.node?.release()
+            refs1.closure?.release()
+            let refs2 = ref2._withUnsafeGuaranteedRef { $0.takeScriptTarget() }
+            refs2.node?.release()
+            refs2.closure?.release()
+            releaseReferences()
+            Self.releaseOrRecycleClosure(ref1, in: realm)
+            Self.releaseOrRecycleClosure(ref2, in: realm)
+            return true
+        }
+        for entry in overflow {
             let expected =
                 objectBaseline
                 + (entry.fn._withUnsafeGuaranteedRef { $0.isRegistered } ? 1 : 0)
@@ -567,8 +646,10 @@ final class JSScope {
         }
         // Retain each closure before clearing `self.bindings` so none is released prematurely.
         var retained: [Unmanaged<JSFunction>] = []
-        retained.reserveCapacity(matched.count)
-        for entry in matched {
+        retained.reserveCapacity(distinctCount)
+        retained.append(firstFn.retain())
+        retained.append(secondFn.retain())
+        for entry in overflow {
             retained.append(entry.fn.retain())
         }
         for fn in retained {
@@ -578,17 +659,22 @@ final class JSScope {
         }
         releaseReferences()
         for fn in retained {
-            let objRef = Unmanaged<JSObject>.fromOpaque(fn.toOpaque())
-            if realm.allowsObjectPooling,
-                objRef._withUnsafeGuaranteedRef({ $0.isPoolable && $0.realm === realm }),
-                objRef.isOnlyReference
-            {
-                realm.recycleUnmanaged(objRef)
-            } else {
-                fn.release()
-            }
+            Self.releaseOrRecycleClosure(fn, in: realm)
         }
         return true
+    }
+
+    @inline(__always)
+    private static func releaseOrRecycleClosure(_ fn: Unmanaged<JSFunction>, in realm: JSRealm) {
+        let objRef = Unmanaged<JSObject>.fromOpaque(fn.toOpaque())
+        if realm.allowsObjectPooling,
+            objRef._withUnsafeGuaranteedRef({ $0.isPoolable && $0.realm === realm }),
+            objRef.isOnlyReference
+        {
+            realm.recycleUnmanaged(objRef)
+        } else {
+            fn.release()
+        }
     }
 
     func releaseReferences() {

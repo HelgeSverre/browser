@@ -38,6 +38,7 @@ final class JSLexer {
     private let isModule: Bool
     private let bytes: UnsafePointer<UInt8>
     private let classes = JSByteClass.table
+    private let trivia = JSByteClass.triviaTable
     private let end: Int
     private var index = 0
     private var sawNewline = false
@@ -187,62 +188,124 @@ final class JSLexer {
     // MARK: Trivia
 
     private func skipTrivia() throws {
-        while index < end {
-            switch bytes[index] {
-            case 0x20, 0x09, 0x0B, 0x0C: index += 1
+        let bytes = self.bytes
+        let trivia = self.trivia
+        let end = self.end
+        var cursor = index
+        while cursor < end {
+            let byte = bytes[cursor]
+            if byte == 0x20 || byte == 0x09 {
+                cursor += 1
+                continue
+            }
+            if !trivia[Int(byte)] {
+                index = cursor
+                return
+            }
+            switch byte {
             case 0x0A, 0x0D:
                 sawNewline = true
-                index += 1
+                cursor += 1
+            case 0x0B, 0x0C:
+                cursor += 1
             case UInt8(ascii: "/"):
-                if bytes[index + 1] == UInt8(ascii: "/") {
+                let next = bytes[cursor + 1]
+                if next == UInt8(ascii: "/") {
+                    index = cursor
                     skipLine()
-                } else if bytes[index + 1] == UInt8(ascii: "*") {
+                    cursor = index
+                } else if next == UInt8(ascii: "*") {
+                    index = cursor
                     try skipComment()
+                    cursor = index
                 } else {
+                    index = cursor
                     return
                 }
             case UInt8(ascii: "#"):
-                guard index == 0, bytes[1] == UInt8(ascii: "!") else { return }
+                guard cursor == 0, bytes[1] == UInt8(ascii: "!") else {
+                    index = cursor
+                    return
+                }
+                index = cursor
                 skipLine()
+                cursor = index
             case UInt8(ascii: "<"):
-                guard !isModule, matches("!--", at: index + 1) else { return }
+                guard !isModule,
+                    bytes[cursor + 1] == UInt8(ascii: "!"),
+                    bytes[cursor + 2] == UInt8(ascii: "-"),
+                    bytes[cursor + 3] == UInt8(ascii: "-")
+                else {
+                    index = cursor
+                    return
+                }
+                index = cursor
                 skipLine()
+                cursor = index
             case UInt8(ascii: "-"):
                 // Annex B HTML close comments require the start of a line, including
                 // a line break inside preceding block-comment trivia.
-                guard !isModule, isAtStart || sawNewline, matches("->", at: index + 1) else { return }
+                guard !isModule, isAtStart || sawNewline,
+                    bytes[cursor + 1] == UInt8(ascii: "-"),
+                    bytes[cursor + 2] == UInt8(ascii: ">")
+                else {
+                    index = cursor
+                    return
+                }
+                index = cursor
                 skipLine()
+                cursor = index
             case 0x80...:
-                let (scalar, next) = source.scalar(at: index)
+                let (scalar, next) = source.scalar(at: cursor)
                 if Self.isLineTerminator(scalar) {
                     sawNewline = true
                 } else if !Self.isWhitespace(scalar) {
+                    index = cursor
                     return
                 }
-                index = next
-            default: return
+                cursor = next
+            default:
+                index = cursor
+                return
             }
         }
+        index = cursor
     }
 
     private func skipLine() {
-        while index < end, lineTerminator(at: index) == nil { index += 1 }
+        let bytes = self.bytes
+        let end = self.end
+        var cursor = index
+        while cursor < end {
+            let byte = bytes[cursor]
+            if byte == 0x0A || byte == 0x0D { break }
+            if byte == 0xE2, bytes[cursor + 1] == 0x80, bytes[cursor + 2] & 0xFE == 0xA8 { break }
+            cursor += 1
+        }
+        index = cursor
     }
 
     private func skipComment() throws {
-        index += 2
-        while index < end {
-            if bytes[index] == UInt8(ascii: "*"), bytes[index + 1] == UInt8(ascii: "/") {
-                index += 2
+        let bytes = self.bytes
+        let end = self.end
+        var cursor = index + 2
+        while cursor < end {
+            let byte = bytes[cursor]
+            if byte == UInt8(ascii: "*"), bytes[cursor + 1] == UInt8(ascii: "/") {
+                index = cursor + 2
                 return
             }
-            if let next = lineTerminator(at: index) {
+            if byte == 0x0A || byte == 0x0D {
                 sawNewline = true
-                index = next
+                cursor += 1
+            } else if byte == 0xE2, bytes[cursor + 1] == 0x80, bytes[cursor + 2] & 0xFE == 0xA8 {
+                sawNewline = true
+                cursor += 3
             } else {
-                index += 1
+                cursor += 1
             }
         }
+        index = cursor
         throw JSSyntaxFailure("unterminated comment", atEndOfInput: true)
     }
 
@@ -400,14 +463,23 @@ final class JSLexer {
     var offset: Int { index }
 
     private func readIdentifier() throws -> JSToken {
+        let bytes = self.bytes
+        let classes = self.classes
         let start = index
-        while byteClass(at: index).isIdentifierPart { index += 1 }
-        if bytes[index] >= 0x80 {
+        var cursor = start
+        while classes[Int(bytes[cursor])].rawValue <= JSByteClass.digit.rawValue { cursor += 1 }
+        var stop = bytes[cursor]
+        if stop >= 0x80 {
             // Escapes and scalars outside of ASCII are rare.
+            index = cursor
             while let next = identifierScalar(at: index, isFirst: index == start) { index = next }
+            cursor = index
+            stop = bytes[cursor]
+        } else {
+            index = cursor
         }
-        guard bytes[index] != UInt8(ascii: "\\") else { return try readEscapedIdentifier(from: start) }
-        let name = names.intern(bytes + start, count: index - start)
+        guard stop != UInt8(ascii: "\\") else { return try readEscapedIdentifier(from: start) }
+        let name = names.intern(bytes + start, count: cursor - start)
         return JSToken(kind: name.isKeyword ? .keyword(name) : .identifier, name: name)
     }
 
@@ -816,6 +888,17 @@ private enum JSByteClass: UInt8 {
                 }
             table[Int(value)] = kind
         }
+        return UnsafePointer(table)
+    }()
+
+    /// Bytes that can start whitespace, a line terminator, or a comment.
+    nonisolated(unsafe) static let triviaTable: UnsafePointer<Bool> = {
+        let table = UnsafeMutablePointer<Bool>.allocate(capacity: 256)
+        table.initialize(repeating: false, count: 256)
+        for value in [0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x2F, 0x23, 0x3C, 0x2D] {
+            table[value] = true
+        }
+        for value in 0x80...0xFF { table[value] = true }
         return UnsafePointer(table)
     }()
 }
