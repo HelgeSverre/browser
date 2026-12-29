@@ -72,7 +72,13 @@ enum Bidi {
     }
 
     private enum Token {
-        case char(itemIndex: Int, byteRange: Range<Int>, bidiClass: BidiClass, splitSingle: Bool)
+        case char(
+            itemIndex: Int,
+            byteRange: Range<Int>,
+            bidiClass: BidiClass,
+            scalar: UInt32,
+            splitSingle: Bool
+        )
         case control(BidiClass)
         case atomic(itemIndex: Int)
         case edge(itemIndex: Int, context: InlineContext)
@@ -225,6 +231,7 @@ enum Bidi {
                             itemIndex: index,
                             byteRange: range,
                             bidiClass: cls,
+                            scalar: character.unicodeScalars.first!.value,
                             splitSingle: forceSplit
                         )
                     )
@@ -241,16 +248,19 @@ enum Bidi {
         // Build flat array of classes for UAX #9 resolution.
         var classes: [BidiClass] = []
         classes.reserveCapacity(tokens.count)
-        for token in tokens {
+        var scalars = [UInt32](repeating: 0, count: tokens.count)
+        for (index, token) in tokens.enumerated() {
             switch token {
-            case .char(_, _, let cls, _): classes.append(cls)
+            case .char(_, _, let cls, let scalar, _):
+                classes.append(cls)
+                scalars[index] = scalar
             case .control(let cls): classes.append(cls)
             case .atomic, .edge: classes.append(.on)
             }
         }
 
         // Resolve embedding levels with isolate scoping.
-        var levels = resolveLevels(classes: classes, baseLevel: baseLevel)
+        var levels = resolveLevels(classes: classes, scalars: scalars, baseLevel: baseLevel)
 
         // UAX #9 L1: reset trailing whitespace at line end to paragraph base level.
         var tail = tokens.count
@@ -258,7 +268,7 @@ enum Bidi {
             let idx = tail - 1
             let isTrailingWS: Bool
             switch tokens[idx] {
-            case .char(_, _, let cls, _): isTrailingWS = cls == .ws
+            case .char(_, _, let cls, _, _): isTrailingWS = cls == .ws
             case .control: isTrailingWS = true
             case .edge: isTrailingWS = true
             case .atomic: isTrailingWS = false
@@ -313,7 +323,7 @@ enum Bidi {
                     }
                 }
                 i += 1
-            case .char(let itemIndex, let firstRange, _, let splitSingle):
+            case .char(let itemIndex, let firstRange, _, _, let splitSingle):
                 guard case .text(let run) = items[itemIndex] else {
                     i += 1
                     continue
@@ -323,7 +333,7 @@ enum Bidi {
                 var j = i + 1
                 if !splitSingle {
                     while j < tokens.count,
-                        case .char(let nextIndex, let nextRange, _, let nextSplit) = tokens[j],
+                        case .char(let nextIndex, let nextRange, _, _, let nextSplit) = tokens[j],
                         nextIndex == itemIndex,
                         !nextSplit,
                         levels[j] == runLevel
@@ -503,9 +513,9 @@ enum Bidi {
         }
     }
 
-    // MARK: - UAX #9 level resolution (X1–X8, W1–W7, N1–N2, I1–I2)
+    // MARK: - UAX #9 level resolution (X1–X8, W1–W7, N0–N2, I1–I2)
 
-    private static func resolveLevels(classes: [BidiClass], baseLevel: UInt8) -> [UInt8] {
+    static func resolveLevels(classes: [BidiClass], scalars: [UInt32], baseLevel: UInt8) -> [UInt8] {
         let count = classes.count
         var levels = Array(repeating: baseLevel, count: count)
         var resolved = classes
@@ -569,7 +579,11 @@ enum Bidi {
                 outerIndices.append(index)
                 if index + 1 < end {
                     let subClasses = Array(classes[(index + 1)..<end])
-                    let subLevels = resolveLevels(classes: subClasses, baseLevel: innerBase)
+                    let subLevels = resolveLevels(
+                        classes: subClasses,
+                        scalars: Array(scalars[(index + 1)..<end]),
+                        baseLevel: innerBase
+                    )
                     for (offset, subLevel) in subLevels.enumerated() {
                         levels[index + 1 + offset] = subLevel
                     }
@@ -632,7 +646,7 @@ enum Bidi {
             index += 1
         }
 
-        // Resolve weak (W1–W7), neutral (N1–N2), and implicit levels (I1–I2) on the outer sequence.
+        // Resolve weak (W1–W7), neutral (N0–N2), and implicit levels (I1–I2) on the outer sequence.
         let embedding: BidiClass = (baseLevel & 1 == 1) ? .r : .l
         var seqTypes = outerIndices.map { resolved[$0] }
         let seqCount = seqTypes.count
@@ -715,6 +729,16 @@ enum Bidi {
             }
         }
 
+        // N0 uses the post-W7 types and the original class of following marks.
+        resolveBrackets(
+            &seqTypes,
+            indices: outerIndices,
+            scalars: scalars,
+            original: classes,
+            levels: levels,
+            baseLevel: baseLevel
+        )
+
         // N1 & N2: resolve neutrals (WS, ON, BN).
         func isNeutral(_ cls: BidiClass) -> Bool { cls == .ws || cls == .on || cls == .bn }
         func strongForNeutral(_ cls: BidiClass) -> BidiClass {
@@ -793,6 +817,7 @@ enum Bidi {
             default: return .on
             }
         }
+        if Bracket.pairs[v] != nil { return .on }
         switch v {
         // Explicit formatting controls
         case 0x200E: return .l  // LRM
