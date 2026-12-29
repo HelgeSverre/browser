@@ -8,6 +8,8 @@ import Web
 /// A wheel event can arrive while the document executor is still in layout.
 /// Sample the newest offset again just before rendering the committed frame.
 final class ScrollUpdate: Sendable {
+    static let preparationDelay = Duration.milliseconds(100)
+    private let replacement: (document: ObjectIdentifier, ready: ContinuousClock.Instant)?
     let retained: ScrollContent?
     let unavailable: Bool
     private let moved: Bool
@@ -24,6 +26,26 @@ final class ScrollUpdate: Sendable {
         old?.scroll = request.scroll
         retained = old == request ? previous?.scrolling : nil
         unavailable = old == request && previous?.scrollPreviewUnavailable == true
+
+        // A revision invalidates the old recording. Carry only the identity and
+        // deadline across otherwise identical stationary requests.
+        old?.revision = request.revision
+        if let previous, previous.awaitingFirstScroll, !moved,
+            previous.request.revision != request.revision, old == request
+        {
+            replacement = (previous.documentID, previous.preparedAt + Self.preparationDelay)
+        } else {
+            replacement = nil
+        }
+    }
+
+    /// Count time spent preparing the replacement toward the idle delay.
+    /// Record before yielding the document actor to a potentially long task.
+    func shouldPrepareReplacement(_ frame: Frame) -> Bool {
+        guard let replacement, frame.documentID == replacement.document,
+            frame.height > frame.request.cssSize.height, !frame.hasDocumentScrollRequest
+        else { return false }
+        return frame.preparedAt >= replacement.ready
     }
 
     var latest: Double? { state.withLock { $0.offset } }

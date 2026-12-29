@@ -54,6 +54,7 @@ struct Frame: Sendable {
     let searchResults: PageSearch.Results
     var listBoxes: [ListBoxSnapshot] = []
     var scrolling: ScrollContent?
+    let preparedAt = ContinuousClock.now
     var awaitingFirstScroll = false
     var scrollPreviewUnavailable = false
     var isScrollPreview = false
@@ -661,7 +662,8 @@ actor Content {
             frame.awaitingFirstScroll = !scrolling.isMoving
             frame.scrolling = scrolling.retained
             frame.scrollPreviewUnavailable = scrolling.unavailable
-            if !frame.scrollPreviewUnavailable, scrolling.isMoving,
+            if !frame.scrollPreviewUnavailable,
+                scrolling.isMoving || scrolling.shouldPrepareReplacement(frame),
                 frame.scrolling?.snapshot.needsRasterization(at: offset) ?? true
             {
                 frame.scrolling = scrollContent(for: frame)

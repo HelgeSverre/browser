@@ -1569,6 +1569,19 @@ struct ViewportTests {
             #expect(ScrollUpdate(from: preview, to: changed).retained == nil)
             let resized = FrameRequest(size: CGSize(width: 220, height: 120), scale: 1, scroll: 0)
             #expect(ScrollUpdate(from: preview, to: resized).retained == nil)
+            // A stationary replacement must carry its own preview before the next
+            // document task can occupy the actor. A resize still waits for idle.
+            let stationary = preview
+            let replacement = try await viewport.content.prepareFrame(
+                for: changed,
+                scrolling: ScrollUpdate(from: preview, to: changed)
+            )
+            var fresh = try #require(replacement?.0)
+            let prepared = try #require(fresh.scrolling)
+            #expect(fresh.awaitingFirstScroll)
+            _ = try #require(prepared.position(&fresh, at: 140.1))
+            #expect(fresh.hit(at: CGPoint(x: 14, y: 10))?.linkDestination?.fragment == "a")
+            #expect(fresh.hit(at: CGPoint(x: 24, y: 50))?.linkDestination?.fragment == "b")
             _ = try #require(content.position(&preview, at: 140.1))
             #expect(preview.request.scroll == 140)
             #expect(preview.hit(at: CGPoint(x: 14, y: 10))?.linkDestination?.fragment == "a")
@@ -1578,6 +1591,13 @@ struct ViewportTests {
             await viewport.drawing?.value
             #expect(preview.links == viewport.frameData?.links)
             #expect(preview.focusTargets == viewport.frameData?.focusTargets)
+            var resizedRevision = resized
+            resizedRevision.revision = changed.revision
+            let resizedFrame = try await viewport.content.prepareFrame(
+                for: resizedRevision,
+                scrolling: ScrollUpdate(from: stationary, to: resizedRevision)
+            )
+            #expect(try #require(resizedFrame?.0).scrolling == nil)
         }
     }
 
