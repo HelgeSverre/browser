@@ -285,13 +285,38 @@ extension ScriptBridge {
             return inset
         case .number(let number):
             return ViewTimelineInset(start: .length(number, "px"), end: .length(number, "px"))
-        case .object(let valueObject) where valueObject.numericState != nil:
-            let typed = try valueObject.numericState?.number(context)
-            guard let pixels = try typed?.converted(to: "px", checkpoint: context.hostIterationStep) else {
-                throw JSError.type("ViewTimeline inset must be a length")
+        case .object(let object):
+            var edges: [ViewTimelineInsetEdge] = []
+            let iterable = try context.forEachIterable(value) { item in
+                guard edges.count < 2, case .object(let edge) = item else {
+                    throw JSError.type("Expected one or two typed ViewTimeline insets")
+                }
+                edges.append(try typedInsetEdge(edge))
             }
-            return ViewTimelineInset(start: .length(pixels, "px"), end: .length(pixels, "px"))
-        default: throw JSError.type("ViewTimeline inset must be a length")
+            if !iterable { edges.append(try typedInsetEdge(object)) }
+            guard let start = edges.first, let end = edges.last else {
+                throw JSError.type("Empty ViewTimeline inset")
+            }
+            return ViewTimelineInset(start: start, end: end)
+        default: throw JSError.type("Invalid ViewTimeline inset")
         }
+    }
+
+    private func typedInsetEdge(_ object: JSObject) throws -> ViewTimelineInsetEdge {
+        if let keyword = object.hostState as? KeywordStyleValue, keyword.value == "auto" { return .auto }
+        guard let number = try object.numericState?.number(context) else {
+            throw JSError.type("Expected a length, percentage or auto")
+        }
+        if let percent = try number.converted(to: "percent", checkpoint: context.hostIterationStep) {
+            return .percentage(percent / 100)
+        }
+        if let pixels = try number.converted(to: "px", checkpoint: context.hostIterationStep) {
+            return .length(pixels, "px")
+        }
+        // Relative lengths retain their units until the scrollport is sampled.
+        if case .unit = number.root, let edge = ScrollTimeline.parseInsetEdge(number.cssText) {
+            return edge
+        }
+        throw JSError.type("Expected a length or percentage")
     }
 }

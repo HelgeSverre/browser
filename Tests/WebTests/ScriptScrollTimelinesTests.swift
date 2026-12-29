@@ -172,6 +172,18 @@ import Testing
             );
             const view = new ViewTimeline({ subject, inset: "10px 20%" });
             const symmetric = new ViewTimeline({ subject, inset: "20%" });
+            const endInset = CSS.percent(20);
+            const typed = new ViewTimeline({ subject, inset: new Set([CSS.px(10), endInset]) });
+            endInset.value = 70;
+            const single = new ViewTimeline({ subject, inset: [CSS.percent(20)] });
+            const automatic = new ViewTimeline({ subject, inset: [new CSSKeywordValue("auto")] });
+            const invalid = [
+              [], [CSS.deg(1)], [new CSSKeywordValue("none")], [CSS.px(1), CSS.px(2), CSS.px(3)],
+            ];
+            const rejectsInvalid = invalid.every(inset => {
+              try { new ViewTimeline({ subject, inset }); return false; }
+              catch (e) { return e instanceof TypeError; }
+            });
             let rejected = false;
             try { new ViewTimeline({ subject, inset: "10px 20% auto" }); }
             catch (e) { rejected = e instanceof TypeError; }
@@ -183,7 +195,8 @@ import Testing
             const first = [
               near(scrollAnimation.effect.getComputedTiming().progress, .5),
               near(getComputedStyle(scrollTarget).opacity, .5),
-              rejected,
+              rejected, rejectsInvalid,
+              near(typed.currentTime.value, 100 * 80 / 170),
               near(view.currentTime.value, 100 * 80 / 170),
               near(viewAnimation.effect.getComputedTiming().progress, 80 / 170),
               near(getComputedStyle(viewTarget).opacity, 80 / 170),
@@ -193,6 +206,7 @@ import Testing
             const second = [
               near(scrollAnimation.effect.getComputedTiming().progress, .7),
               near(getComputedStyle(scrollTarget).opacity, .7),
+              near(single.currentTime.value, symmetric.currentTime.value),
               near(symmetric.currentTime.value, 100 * 130 / 160),
               near(view.currentTime.value, 100 * 130 / 170),
               near(viewAnimation.effect.getComputedTiming().progress, 130 / 170),
@@ -201,6 +215,8 @@ import Testing
             viewport.style.height = "200px";
             viewport.scrollTop = 100;
             const resized = [
+              near(typed.currentTime.value, 64),
+              near(automatic.currentTime.value, 100 * 200 / 300),
               near(view.currentTime.value, 100 * 160 / 250),
               near(viewAnimation.effect.getComputedTiming().progress, 160 / 250),
               near(getComputedStyle(viewTarget).opacity, 160 / 250),
