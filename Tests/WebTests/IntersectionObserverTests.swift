@@ -161,6 +161,54 @@ import Web
         #expect(page.title == "100,-100,0")
     }
 
+    @Test func verticalBlockProgressionAndInlineDirectionDetermineScrollOrigins() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  section { width:100px; height:120px; overflow:auto }
+                  div { width:70px; height:60px }
+                  aside { width:80px; height:160px }
+                </style><section><div></div><aside></aside></section>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        _ = try await page.evaluateConsole(
+            """
+            const port = document.querySelector("section"), first = port.firstElementChild;
+            const errors = [];
+            function check(mode, direction, right, bottom) {
+              port.style.writingMode = mode;
+              port.style.direction = direction;
+              port.scrollLeft = port.scrollTop = 0;
+              const bounds = port.getBoundingClientRect();
+              const a = first.getBoundingClientRect(), b = first.nextElementSibling.getBoundingClientRect();
+              if (a.x - bounds.x !== (right ? 30 : 0) || b.x - bounds.x !== (right ? -50 : 70) ||
+                  a.y - bounds.y !== (bottom ? 60 : 0) || b.y - bounds.y !== (bottom ? -40 : 0) ||
+                  port.scrollWidth !== 150 || port.scrollHeight !== 160)
+                errors.push([mode,direction,a.x-bounds.x,b.x-bounds.x,a.y-bounds.y,b.y-bounds.y].join());
+              const dx = right ? -50 : 50, dy = bottom ? -40 : 40;
+              port.scrollLeft = dx;
+              port.scrollTop = dy;
+              const moved = first.getBoundingClientRect();
+              if (port.scrollLeft !== dx || port.scrollTop !== dy || moved.x !== a.x-dx || moved.y !== a.y-dy)
+                errors.push(mode + " scroll " + direction);
+            }
+            check("vertical-lr", "rtl", false, true);
+            check("vertical-rl", "ltr", true, false);
+            check("vertical-rl", "rtl", true, true);
+            check("sideways-lr", "ltr", false, true);
+            check("sideways-lr", "rtl", false, false);
+            document.title = errors.length ? errors.join("|") : "ok";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test(arguments: ["ltr", "rtl"])
     func scrollWritesClampToThePaddedExtentAndSurviveReflow(direction: String) async throws {
         let dx = direction == "rtl" ? -12.5 : 12.5
