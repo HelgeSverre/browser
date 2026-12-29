@@ -325,6 +325,68 @@ import Testing
         #expect(page.title == "ok")
     }
 
+    @Test func lengthRangesResolveAgainstLiveTargetStyles() async throws {
+        let page = Page(
+            html: """
+                <div id="port" style="height:100px;overflow:auto">
+                  <div style="height:200px"></div>
+                  <div id="subject" style="height:50px"></div>
+                  <div style="height:400px"></div>
+                </div>
+                <div id="item" style="font-size:10px"></div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 240, height: 160))
+        _ = try await page.evaluateConsole(
+            """
+            const port = document.querySelector("#port"), item = document.querySelector("#item");
+            const scroll = new ScrollTimeline({source:port}), view = new ViewTimeline({subject:document.querySelector("#subject")});
+            const checks = [];
+            function animate(timeline, rangeStart, rangeEnd) {
+              return item.animate([{opacity:0}, {opacity:1}], {timeline, rangeStart, rangeEnd, fill:"both"});
+            }
+            function sample(anim, start, end, time, progress) {
+              const result = [anim.currentTime.value, anim.effect.getComputedTiming().progress,
+                              Number(getComputedStyle(item).opacity)];
+              if (String(anim.rangeStart.offset) !== start || String(anim.rangeEnd.offset) !== end ||
+                  !result.every((n,i) => Math.abs(n - (i ? progress : time)) < 0.00001))
+                checks.push([anim.rangeStart.offset,anim.rangeEnd.offset,...result].join(","));
+            }
+            try {
+              port.scrollTop = 175;
+              const end = CSS.px(20);
+              const a = animate(view, "entry 10px", {rangeName:"exit",offset:end});
+              end.value = 40;
+              // Cover is 100..250. Entry starts at 100 and exit at 200.
+              sample(a, "10px", "20px", 100 * 65 / 150, 65 / 110);
+              a.rangeStart = "entry 1em";
+              a.rangeEnd = {rangeName:"exit", offset:CSS.em(2)};
+              item.style.fontSize = "12px";
+              sample(a, "12px", "24px", 42, 63 / 112);
+              a.cancel();
+              const b = animate(scroll, "10em", {offset:CSS.px(360)});
+              sample(b, "120px", "360px", 10, 55 / 240);
+              b.rangeEnd = "30em";
+              item.style.fontSize = "10px";
+              sample(b, "100px", "300px", 100 * 75 / 550, 75 / 200);
+              for (const bad of ["entry 5deg", {offset:CSS.s(2)}]) {
+                try { b.rangeStart = bad; checks.push("accepted invalid unit"); }
+                catch (e) { if (!(e instanceof TypeError)) checks.push(String(e)); }
+              }
+            } catch (error) { checks.push(String(error)); }
+            document.title = checks.length ? checks.join("|") : "ok";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func samplesExplicitScrollSourcesAndSeparateViewSubjects() async throws {
         let page = Page(
             html: """

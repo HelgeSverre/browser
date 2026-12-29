@@ -55,7 +55,7 @@ class ScrollTimelineState: TimelineState {
         return node.flatMap { bridge.clientGeometry?.box(for: $0) }
     }
 
-    func progress(in bridge: ScriptBridge) -> Double? {
+    func scrollSample(in bridge: ScriptBridge) -> (offset: Double, extent: Double)? {
         guard let box = sourceBox(in: bridge) else { return nil }
         let horizontal = isHorizontal(in: bridge)
         let offset = horizontal ? Double(box.scrollOffset.x) : Double(box.scrollOffset.y)
@@ -63,7 +63,11 @@ class ScrollTimelineState: TimelineState {
             horizontal
             ? Double(box.scrollSize.width - box.size.width) : Double(box.scrollSize.height - box.size.height)
         guard extent > 0, extent.isFinite else { return nil }
-        return min(1, max(0, offset / extent))
+        return (min(extent, max(0, offset)), extent)
+    }
+
+    func progress(in bridge: ScriptBridge) -> Double? {
+        scrollSample(in: bridge).map { $0.offset / $0.extent }
     }
 
     /// CSS `scroll(nearest ...)` is equivalent to an explicit source only
@@ -337,19 +341,29 @@ extension ScriptBridge {
 
     private func typedInsetEdge(_ object: JSObject) throws -> ViewTimelineInsetEdge {
         if let keyword = object.hostState as? KeywordStyleValue, keyword.value == "auto" { return .auto }
+        switch try AnimationRangeOffset(typed: object, context: context) {
+        case .percentage(let ratio): return .percentage(ratio)
+        case .length(let value, let unit): return .length(value, unit)
+        }
+    }
+}
+
+extension AnimationRangeOffset {
+    init(typed object: JSObject, context: JSContext) throws {
         guard let number = try object.numericState?.number(context) else {
-            throw JSError.type("Expected a length, percentage or auto")
+            throw JSError.type("Expected a length or percentage")
         }
         if let percent = try number.converted(to: "percent", checkpoint: context.hostIterationStep) {
-            return .percentage(percent / 100)
+            self = .percentage(percent / 100)
+        } else if let px = try number.converted(to: "px", checkpoint: context.hostIterationStep) {
+            self = .length(px, "px")
+        } else if case .unit = number.root,
+            case .length(let value, let unit) = ScrollTimeline.parseRangeEdge(number.cssText)
+        {
+            // Preserve relative lengths until the timeline is sampled.
+            self = .length(value, unit)
+        } else {
+            throw JSError.type("Expected a length or percentage")
         }
-        if let pixels = try number.converted(to: "px", checkpoint: context.hostIterationStep) {
-            return .length(pixels, "px")
-        }
-        // Relative lengths retain their units until the scrollport is sampled.
-        if case .unit = number.root, let edge = ScrollTimeline.parseInsetEdge(number.cssText) {
-            return edge
-        }
-        throw JSError.type("Expected a length or percentage")
     }
 }
