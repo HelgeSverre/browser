@@ -1273,12 +1273,13 @@ struct DocumentTimelinePipelineTests {
         #expect(abs(try opacity(of: "exit-box") - 1.0) < 0.01)
         #expect(abs(try opacity(of: "inset-child") - 1.0) < 0.01)
 
-        // Asymmetric inset 40px 10px: cover = [240 - 160 + 40, 240 + 80 - 10] = [120, 310] (midpoint = 215).
-        layout.refreshScrollTimelines(scroll: 120)
+        // The subject enters at the bottom inset and leaves at the top inset.
+        // Cover spans 240 - (160 - 10) = 90 through 320 - 40 = 280.
+        layout.refreshScrollTimelines(scroll: 90)
         #expect(abs(try opacity(of: "asym-child") - 0.0) < 0.01)
-        layout.refreshScrollTimelines(scroll: 215)
+        layout.refreshScrollTimelines(scroll: 185)
         #expect(abs(try opacity(of: "asym-child") - 0.5) < 0.01)
-        layout.refreshScrollTimelines(scroll: 310)
+        layout.refreshScrollTimelines(scroll: 280)
         #expect(abs(try opacity(of: "asym-child") - 1.0) < 0.01)
         #expect(timeline.nextStyleTick == nil)
     }

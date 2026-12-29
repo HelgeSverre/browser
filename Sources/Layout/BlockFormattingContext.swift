@@ -45,6 +45,56 @@ extension Box {
 }
 
 extension Engine {
+    /// In a vertical block formatting context siblings advance horizontally.
+    /// Keep mixed inline runs and floats on the line layout path.
+    func verticalBlocks(in box: Box, width: Double, height: Double) -> Double? {
+        let children = box.children.filter { !$0.isCollapsibleWhitespace }
+        guard !children.isEmpty, !box.isListItem, box.node.tag != "fieldset",
+            children.allSatisfy({ $0.isBlockLevelInFlow && !$0.outOfFlow && floatSide(of: $0) == nil })
+        else { return nil }
+
+        trimChildMargins(of: box, excluding: nil)
+        let mode = box.writingModeKind
+        let fromRight = mode.isBlockRightToLeft
+        let fromBottom = box.directionKind.isRTL != mode.isSidewaysLR
+        var blockEnd = 0.0
+        var inlineExtent = 0.0
+        var adjoining = AdjoiningMargins()
+        for child in children {
+            layout(
+                child,
+                width: width,
+                height: height,
+                stretch: (false, !child.isReplaced),
+                fitContentWidth: true
+            )
+            let margin = child.margin
+            adjoining.include(fromRight ? margin.right : margin.left)
+            blockEnd += adjoining.value
+            let free = max(0, height - child.frame.height - margin.vertical)
+            let topAuto = child["margin-top"] == "auto"
+            let bottomAuto = child["margin-bottom"] == "auto"
+            let inset = fromBottom ? margin.bottom : margin.top
+            let autoInset =
+                (fromBottom ? bottomAuto : topAuto) ? (topAuto && bottomAuto ? free / 2 : free) : 0
+            child.frame.origin = CGPoint(x: blockEnd, y: inset + autoInset)
+            blockEnd += child.frame.width
+            inlineExtent = max(inlineExtent, child.frame.maxY)
+            adjoining = AdjoiningMargins()
+            adjoining.include(fromRight ? margin.left : margin.right)
+        }
+
+        // The scroll origin already translates reversed axes by the overflow.
+        // Store frames relative to the entire scrollable area on those axes.
+        let blockExtent = box.isScrollContainer ? max(width, blockEnd) : width
+        let inlineSize = box.isScrollContainer ? max(height, inlineExtent) : height
+        for child in children {
+            if fromRight { child.frame.origin.x = blockExtent - child.frame.maxX }
+            if fromBottom { child.frame.origin.y = inlineSize - child.frame.maxY }
+        }
+        return inlineExtent
+    }
+
     /// CSS Box 4 §3.1 `margin-trim` on a block container: the first and last in-flow block-level
     /// children lose their block-start and block-end margins, and every in-flow block-level child
     /// loses its inline-start and inline-end margins. Inline content, floats and out-of-flow boxes

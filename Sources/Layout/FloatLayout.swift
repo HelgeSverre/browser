@@ -153,6 +153,11 @@ extension Box {
 
 extension Engine {
     func blockWithFloats(_ box: Box, width: Double, height: Double?, parent: BlockParent?) -> Double {
+        if box.writingModeKind.isVertical, let height,
+            let extent = verticalBlocks(in: box, width: width, height: height)
+        {
+            return extent
+        }
         let inherited = parent?.context(for: box, width: width)
         let activeFirstLine = FirstLineStyle.resolve(
             for: box,
