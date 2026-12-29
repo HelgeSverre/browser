@@ -54,6 +54,7 @@ struct Frame: Sendable {
     let searchResults: PageSearch.Results
     var listBoxes: [ListBoxSnapshot] = []
     var scrolling: ScrollContent?
+    var awaitingFirstScroll = false
     var scrollPreviewUnavailable = false
     var isScrollPreview = false
     /// Retain the visible commands only while another sample can change the image.
@@ -657,25 +658,27 @@ actor Content {
         if let scrolling, !frame.hasTextSelection, request.search.query.isEmpty,
             !request.revealSearch, request.revealTarget == nil, frame.documentViewports.isEmpty
         {
+            frame.awaitingFirstScroll = !scrolling.isMoving
             frame.scrolling = scrolling.retained
             frame.scrollPreviewUnavailable = scrolling.unavailable
             if !frame.scrollPreviewUnavailable, scrolling.isMoving,
                 frame.scrolling?.snapshot.needsRasterization(at: offset) ?? true
             {
-                if let (snapshot, document) = layout.scrollSnapshot(
-                    near: offset,
-                    palette: request.selectionPalette
-                ) {
-                    frame.scrolling = ScrollContent(
-                        snapshot: snapshot,
-                        regions: page.inputRegions(in: document)
-                    )
-                } else {
-                    frame.scrolling = nil
-                    frame.scrollPreviewUnavailable = true
-                }
+                frame.scrolling = scrollContent(for: frame)
+                frame.scrollPreviewUnavailable = frame.scrolling == nil
             }
         }
         return (frame, result.displayList)
+    }
+
+    func scrollContent(for frame: Frame) -> ScrollContent? {
+        guard !Task.isCancelled, let page, ObjectIdentifier(page.document) == frame.documentID,
+            let layout, layout === paintedLayout,
+            let (snapshot, document) = layout.scrollSnapshot(
+                near: frame.request.scroll,
+                palette: frame.request.selectionPalette
+            )
+        else { return nil }
+        return ScrollContent(snapshot: snapshot, regions: page.inputRegions(in: document))
     }
 }

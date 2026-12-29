@@ -1560,19 +1560,46 @@ struct ViewportTests {
             <a id=top href="#a">One</a><div></div><a href="#b"></a>
             """
         ) { viewport, _, _ in
-            viewport.scroll(by: 20)
+            try await waitFor { viewport.frameData?.scrolling != nil }
             await viewport.drawing?.value
             var preview = try #require(viewport.frameData)
             let content = try #require(preview.scrolling)
+            var changed = preview.request
+            changed.revision += 1
+            #expect(ScrollUpdate(from: preview, to: changed).retained == nil)
+            let resized = FrameRequest(size: CGSize(width: 220, height: 120), scale: 1, scroll: 0)
+            #expect(ScrollUpdate(from: preview, to: resized).retained == nil)
             _ = try #require(content.position(&preview, at: 140.1))
             #expect(preview.request.scroll == 140)
             #expect(preview.hit(at: CGPoint(x: 14, y: 10))?.linkDestination?.fragment == "a")
             #expect(preview.hit(at: CGPoint(x: 24, y: 50))?.linkDestination?.fragment == "b")
             #expect(preview.hit(at: CGPoint(x: 1, y: 41))?.linkDestination == nil)
-            viewport.scroll(by: 120)
+            viewport.scroll(by: 140)
             await viewport.drawing?.value
             #expect(preview.links == viewport.frameData?.links)
             #expect(preview.focusTargets == viewport.frameData?.focusTargets)
+        }
+    }
+
+    @Test func scrollPreparationRejectsReplacedDocumentsAndUnsupportedPaint() async throws {
+        try await withSelectionPage("<body style='height:500px'>") { viewport, _, _ in
+            let previous = try #require(viewport.frameData)
+            let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try """
+            <body style="height:600px"><div style="position:sticky;top:0">Label</div>
+            """.write(to: file, atomically: true, encoding: .utf8)
+            _ = try await viewport.content.navigate(to: file)
+            viewport.startPage()
+            await viewport.drawing?.value
+            let current = try #require(viewport.frameData)
+            #expect(current.documentID != previous.documentID)
+            #expect(await viewport.content.scrollContent(for: previous) == nil)
+            #expect(await viewport.content.scrollContent(for: current) == nil)
+            viewport.scroll(by: 50)
+            await viewport.drawing?.value
+            #expect(viewport.frameData?.request.scroll == 50)
+            #expect(viewport.frameData?.isScrollPreview == false)
         }
     }
 
