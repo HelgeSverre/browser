@@ -54,7 +54,7 @@ struct Frame: Sendable {
     let searchResults: PageSearch.Results
     var listBoxes: [ListBoxSnapshot] = []
     var scrolling: ScrollContent?
-    var canPrepareScroll = false
+    var awaitingFirstScroll = false
     var scrollPreviewUnavailable = false
     var isScrollPreview = false
     /// Retain the visible commands only while another sample can change the image.
@@ -658,7 +658,7 @@ actor Content {
         if let scrolling, !frame.hasTextSelection, request.search.query.isEmpty,
             !request.revealSearch, request.revealTarget == nil, frame.documentViewports.isEmpty
         {
-            frame.canPrepareScroll = true
+            frame.awaitingFirstScroll = !scrolling.isMoving
             frame.scrolling = scrolling.retained
             frame.scrollPreviewUnavailable = scrolling.unavailable
             if !frame.scrollPreviewUnavailable, scrolling.isMoving,

@@ -1590,7 +1590,11 @@ final class Viewport: NSView, NSMenuItemValidation {
                 active = request
                 let update = ScrollUpdate(from: frameData, to: request)
                 scrollUpdate = update
-                if update.retained != nil, request.scroll != frameData?.request.scroll { presentScroll() }
+                if frameData?.awaitingFirstScroll == true, update.retained != nil,
+                    request.scroll != frameData?.request.scroll
+                {
+                    presentScroll()
+                }
                 let usesMetal = canRenderMetal(for: request)
                 do {
                     // Run CPU layout and paint before acquiring a CAMetalDrawable so
@@ -1661,7 +1665,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     /// Wait for resize and loading paints to settle before recording the document.
     /// The first input can then move the committed frame while a page task is running.
     private func prepareScroll(after frame: Frame) {
-        guard frame.canPrepareScroll, frame.scrolling == nil, !frame.scrollPreviewUnavailable,
+        guard frame.awaitingFirstScroll, frame.scrolling == nil, !frame.scrollPreviewUnavailable,
             frame.height > frame.request.cssSize.height
         else { return }
         preparingScroll = Task { [weak self, content] in
