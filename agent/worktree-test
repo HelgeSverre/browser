@@ -1,0 +1,48 @@
+#!/bin/bash
+# Checks worktree-slot selection without building or changing the real repository.
+set -euo pipefail
+
+source_main=$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")
+fixture=$(mktemp -d "${TMPDIR:-/tmp}/browser-worktree-test.XXXXXX")
+cleanup() {
+    [[ $fixture == "${TMPDIR:-/tmp}/browser-worktree-test."* ]] || return
+    rm -rf "$fixture"
+}
+trap cleanup EXIT
+
+git init --quiet "$fixture"
+git -C "$fixture" config user.email fixture@example.test
+git -C "$fixture" config user.name fixture
+touch "$fixture/fixture"
+git -C "$fixture" add fixture
+git -C "$fixture" commit --quiet -m fixture
+git -C "$fixture" branch -M main
+git -C "$fixture" update-ref refs/remotes/origin/main HEAD
+mkdir -p "$fixture/agent"
+cp "$source_main/agent/worktree" "$fixture/agent/worktree"
+chmod 755 "$fixture/agent/worktree"
+
+for slot in 01 02 03 04; do
+    mkdir -p "$fixture/.worktrees/$slot"
+    git -C "$fixture" worktree add --quiet --detach "$fixture/.worktrees/$slot/browser" origin/main
+done
+for slot in 02 03 04; do
+    mkdir -p "$fixture/.worktrees/$slot/browser/.build/release"
+    touch "$fixture/.worktrees/$slot/browser/.build/release/Browser"
+    chmod 755 "$fixture/.worktrees/$slot/browser/.build/release/Browser"
+done
+touch "$fixture/.worktrees/03/browser/dirty"
+mkdir "$fixture/.worktrees/04/claim"
+
+default=$("$fixture/agent/worktree" new fixture/default origin/main)
+[[ $default == "$fixture/.worktrees/01/browser" ]]
+"$fixture/agent/worktree" release "$default" >/dev/null
+
+preferred=$(BROWSER_WORKTREE_PREFER_RELEASE=1 "$fixture/agent/worktree" new fixture/preferred origin/main)
+[[ $preferred == "$fixture/.worktrees/02/browser" ]]
+"$fixture/agent/worktree" release "$preferred" >/dev/null
+
+rm "$fixture/.worktrees/02/browser/.build/release/Browser"
+fallback=$(BROWSER_WORKTREE_PREFER_RELEASE=1 "$fixture/agent/worktree" new fixture/fallback origin/main)
+[[ $fallback == "$fixture/.worktrees/01/browser" ]]
+"$fixture/agent/worktree" release "$fallback" >/dev/null
