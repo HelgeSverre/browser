@@ -183,6 +183,7 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var active: FrameRequest?
     private var scrollUpdate: ScrollUpdate?
     private var scrolling: Task<Void, Never>?
+    private var preparingScroll: Task<Void, Never>?
     private(set) var hasLoadingPreview = false
     private var loadingPreviewID: UUID?
     private var animation: (state: WindowAnimation, request: FrameRequest)?
@@ -296,6 +297,8 @@ final class Viewport: NSView, NSMenuItemValidation {
         scrolling = nil
         pending = nil
         scroll = 0
+        preparingScroll?.cancel()
+        preparingScroll = nil
         frameData = nil
         loadingPreviewID = nil
         hasLoadingPreview = false
@@ -1576,6 +1579,8 @@ final class Viewport: NSView, NSMenuItemValidation {
             return
         }
         guard pending != request || drawing == nil else { return }
+        preparingScroll?.cancel()
+        preparingScroll = nil
         pending = request
         guard drawing == nil else { return }
         drawing = Task { [weak self] in
@@ -1585,6 +1590,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                 active = request
                 let update = ScrollUpdate(from: frameData, to: request)
                 scrollUpdate = update
+                if update.retained != nil, request.scroll != frameData?.request.scroll { presentScroll() }
                 let usesMetal = canRenderMetal(for: request)
                 do {
                     // Run CPU layout and paint before acquiring a CAMetalDrawable so
@@ -1640,6 +1646,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                         continue
                     }
                     present(frame, on: drawable)
+                    if pending == nil { prepareScroll(after: frame) }
                 } catch {
                     guard !Task.isCancelled else { return }
                     onError(error)
@@ -1651,6 +1658,23 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
     }
 
+    /// Wait for resize and loading paints to settle before recording the document.
+    /// The first input can then move the committed frame while a page task is running.
+    private func prepareScroll(after frame: Frame) {
+        guard frame.canPrepareScroll, frame.scrolling == nil, !frame.scrollPreviewUnavailable,
+            frame.height > frame.request.cssSize.height
+        else { return }
+        preparingScroll = Task { [weak self, content] in
+            defer { if !Task.isCancelled { self?.preparingScroll = nil } }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            let retained = await content.scrollContent(for: frame)
+            guard !Task.isCancelled, let self, frameData?.documentID == frame.documentID,
+                frameData?.request == frame.request, revision == frame.request.revision
+            else { return }
+            frameData?.scrolling = retained
+        }
+    }
+
     /// Keep coalescing ordinary document requests for layout, observers and
     /// scroll events. Only the intermediate window presentation can bypass it.
     private func presentScroll() {
@@ -1658,7 +1682,7 @@ final class Viewport: NSView, NSMenuItemValidation {
             active.revealTarget == nil, !active.revealSearch
         else { return }
         update.move(to: scroll)
-        guard !update.isRendering, scrolling == nil, let frame = frameData, frame.scrolling != nil,
+        guard !update.isRendering, scrolling == nil, let frame = frameData, update.retained != nil,
             frame.request.size == active.size, frame.request.scale == active.scale,
             frame.request.zoom == active.zoom, frame.request.search == active.search
         else { return }
@@ -1675,7 +1699,9 @@ final class Viewport: NSView, NSMenuItemValidation {
             // after this preview task ends.
             await Self.preemptAnimation(obsoleteAnimation)
             var displayed = frame.request.scroll
-            while !Task.isCancelled, !update.isRendering, let request = pending, request.scroll != displayed,
+            while !Task.isCancelled, !update.isRendering, let request = pending ?? self.active,
+                request.scroll != displayed,
+                request.revision == frame.request.revision,
                 request.size == active.size, request.scale == active.scale, request.zoom == active.zoom,
                 request.search == active.search, request.revealTarget == nil, !request.revealSearch,
                 let drawable = drawable(for: request)
@@ -1686,7 +1712,9 @@ final class Viewport: NSView, NSMenuItemValidation {
                         to: request.scroll,
                         target: WindowTarget(drawable),
                         during: update
-                    ), !Task.isCancelled
+                    ), !Task.isCancelled, revision == request.revision,
+                    bounds.size == request.size, frameData?.documentID == frame.documentID,
+                    zoom == request.zoom, Double(window?.backingScaleFactor ?? 1) == request.scale
                 else { return }
                 displayed = request.scroll
                 present(preview, on: drawable)
