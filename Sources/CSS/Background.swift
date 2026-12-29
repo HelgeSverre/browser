@@ -1,4 +1,5 @@
 import Foundation
+import Platform
 
 let backgroundLonghands = [
     "background-image", "background-position-x", "background-position-y", "background-size",

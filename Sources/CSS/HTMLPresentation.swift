@@ -1,4 +1,5 @@
 import DOM
+import Platform
 
 /// The attributes of HTML elements that map to CSS (HTML §15.3).
 func htmlPresentation(_ node: Node) -> [Declaration] {
