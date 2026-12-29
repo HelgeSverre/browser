@@ -13,7 +13,8 @@ final class TabGroupElement: NSView {
     var name = ""
     var isCollapsed = false
     var count = 0
-    var tabs: [TabItem] = []
+    /// The group's shown tabs: an item each, or one element for both tabs of a split.
+    var tabs: [NSView] = []
 
     init(_ id: GroupID, in strip: TabStripView) {
         self.id = id

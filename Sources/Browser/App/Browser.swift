@@ -34,6 +34,8 @@ final class Browser: NSObject, NSApplicationDelegate {
     let windowSession: WindowSession
     /// Tabs dragged from one window to another, or out into a window of their own.
     private(set) lazy var tabTransfer = TabTransfer(browser: self)
+    /// The tabs closed in this run, for Reopen Closed Tab.
+    var closedTabs = ClosedTabs()
     /// Web addresses the system sent before the first windows opened. Nil once they have opened.
     private var addressesBeforeLaunch: [URL]? = []
     private var themeObservation: Profile.Observation?

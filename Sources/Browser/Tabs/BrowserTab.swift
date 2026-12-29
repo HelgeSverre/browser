@@ -249,10 +249,26 @@ final class BrowserTab: Hashable {
         addressText = url.absoluteString
     }
 
-    /// Load the restored address. The window calls this when the tab is first selected.
+    /// The tab's back and forward list, with the scroll position and state of each entry and the
+    /// session storage, as a closed tab leaves it behind for Reopen Closed Tab.
+    var navigationHistory: NavigationHistory { history }
+
+    /// Take the history a closed tab left behind, without loading anything: its entries before
+    /// and after the one it showed, and that entry as the one to load. A history without entries
+    /// is not taken.
+    func restore(_ history: NavigationHistory, title: String) {
+        guard let entry = history.current else { return }
+        self.history = history
+        awaitsRestoredLoad = true
+        committedTitle = title.isEmpty ? entry.url.host ?? entry.url.absoluteString : title
+        addressText = entry.url.absoluteString
+    }
+
+    /// Load the restored entry, as going back to it would. The window calls this when the tab is
+    /// first selected.
     func loadRestored() {
         guard awaitsRestoredLoad, let entry = history.current else { return }
-        navigate(entry.url, replacing: entry)
+        visit(entry)
     }
 
     nonisolated static func == (lhs: BrowserTab, rhs: BrowserTab) -> Bool { lhs === rhs }

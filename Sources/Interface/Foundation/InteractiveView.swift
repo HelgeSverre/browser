@@ -32,9 +32,9 @@ open class InteractiveView: KitView {
     public override func mouseEntered(with event: NSEvent) { liveInteraction.insert(.hovered) }
     public override func mouseExited(with event: NSEvent) { liveInteraction.remove(.hovered) }
 
-    public override func mouseDown(with event: NSEvent) { liveInteraction.insert(.pressed) }
+    open override func mouseDown(with event: NSEvent) { liveInteraction.insert(.pressed) }
 
-    public override func mouseDragged(with event: NSEvent) {
+    open override func mouseDragged(with event: NSEvent) {
         if bounds.contains(convert(event.locationInWindow, from: nil)) {
             liveInteraction.insert(.pressed)
         } else {
@@ -42,7 +42,7 @@ open class InteractiveView: KitView {
         }
     }
 
-    public override func mouseUp(with event: NSEvent) {
+    open override func mouseUp(with event: NSEvent) {
         guard liveInteraction.contains(.pressed) else { return }
         liveInteraction.remove(.pressed)
         pressed(at: convert(event.locationInWindow, from: nil))

@@ -55,6 +55,10 @@ public enum TabItemStyle {
     public static let waiting: CGFloat = 8
     public static let waitingTrailing: CGFloat = 3
     public static let text = TextStyle.compact
+    /// The title of the selected half of an item that holds two pages.
+    public static let segmentText = TextStyle.compactStrong
+    public static let segmentRadius = Radius.mini
+    public static let segmentPadding = Space.x6
 
     public static func resolve(_ state: TabItemState, _ theme: Theme) -> TabItemAppearance {
         let palette = theme.palette
@@ -105,7 +109,10 @@ public final class TabItem: InteractiveView, TooltipOwner {
     }
 
     public var isSelected = false {
-        didSet { needsDisplay = true }
+        didSet {
+            needsDisplay = true
+            if isSegment { update() }
+        }
     }
 
     /// False while the item's window is not the main window. Only the selected item looks different.
@@ -116,6 +123,12 @@ public final class TabItem: InteractiveView, TooltipOwner {
     /// A pinned item shows only its leading mark and cannot be closed from the item.
     public var isPinned = false {
         didSet { update() }
+    }
+
+    /// A segment is one half of an item that holds two pages. It has no close mark of its own and
+    /// a smaller corner, and its selected state has no ring: the item around it draws that.
+    public var isSegment = false {
+        didSet { if isSegment != oldValue { update() } }
     }
 
     /// Shows a spinner in place of the leading mark.
@@ -195,6 +208,7 @@ public final class TabItem: InteractiveView, TooltipOwner {
 
     private func update() {
         label.text = title
+        label.style = isSegment && isSelected ? TabItemStyle.segmentText : TabItemStyle.text
         slot.leading = leading
         slot.isLoading = isLoading
         slot.spinner?.progress = progress
@@ -282,12 +296,16 @@ public final class TabItem: InteractiveView, TooltipOwner {
             }
             return
         }
-        slot.frame = NSRect(x: TabItemStyle.leadingPadding, y: slotY, width: slot.side, height: slot.side)
-        closeBacking.frame = closeRect
+        let leadingPadding = isSegment ? TabItemStyle.segmentPadding : TabItemStyle.leadingPadding
+        slot.frame = NSRect(x: leadingPadding, y: slotY, width: slot.side, height: slot.side)
+        closeBacking.frame = isSegment ? .zero : closeRect
         closeGlyph.frame = closeBacking.bounds
-        var textX = TabItemStyle.leadingPadding
-        if slot.isOccupied { textX += TabItemStyle.leading + TabItemStyle.gap }
-        var textEnd = closeRect.minX - TabItemStyle.closeGap
+        var textX = leadingPadding
+        if slot.isOccupied {
+            textX += TabItemStyle.leading + (isSegment ? TabItemStyle.segmentPadding : TabItemStyle.gap)
+        }
+        var textEnd =
+            isSegment ? bounds.width - TabItemStyle.segmentPadding : closeRect.minX - TabItemStyle.closeGap
         if indicator != .none {
             // The indicator keeps its place before the close mark, whatever the title's length.
             let side = mark.side
@@ -321,13 +339,13 @@ public final class TabItem: InteractiveView, TooltipOwner {
 
     public func apply(_ appearance: TabItemAppearance) {
         layer?.backgroundColor = appearance.fill.cgColor
-        layer?.cornerRadius = TabItemStyle.radius
-        layer?.borderWidth = appearance.outline == nil ? 0 : 1
+        layer?.cornerRadius = isSegment ? TabItemStyle.segmentRadius : TabItemStyle.radius
+        layer?.borderWidth = appearance.outline == nil || isSegment ? 0 : 1
         layer?.borderColor = appearance.outline?.cgColor
         label.ink = appearance.ink
         slot.ink = appearance.ink
         closeGlyph.ink = appearance.ink
-        closeBacking.isHidden = isPinned || !appearance.showsClose
+        closeBacking.isHidden = isPinned || isSegment || !appearance.showsClose
         closeBacking.layer?.backgroundColor = appearance.closeFill.cgColor
         mark.ink = indicator == .waiting ? appearance.waiting : appearance.capture
     }
@@ -379,7 +397,7 @@ public final class TabItem: InteractiveView, TooltipOwner {
         guard let pointerInWindow else { return false }
         let point = convert(pointerInWindow, from: nil)
         return visibleRect.contains(point)
-            && (isPinned || !closeRect.contains(point))
+            && (isPinned || isSegment || !closeRect.contains(point))
             && !(!audio.isHidden && audio.frame.contains(point))
     }
 

@@ -53,8 +53,16 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     var shownTerminalPage: TerminalPage? {
         shown.flatMap { internalViews[$0.id] as? TerminalPage }
     }
-    /// The tab whose viewport is visible. It differs from `selectedTab` only inside `present()`.
+    /// The tab whose page has the keyboard, the address field and the window's controls. It differs
+    /// from `selectedTab` inside `present()`, and while a held tab shows where it would split.
     private(set) var shown: BrowserTab?
+    /// The other page of the shown tab's split. It is visible and stays live, but the window's
+    /// controls and the keyboard belong to `shown`.
+    private(set) var companion: BrowserTab?
+    /// The tab the page area shows in place of the selected one, while a tab is held over it.
+    var paneDropTarget: TabID? {
+        didSet { if paneDropTarget != oldValue { present() } }
+    }
     /// Whether the current native fullscreen transition was initiated by a
     /// document, rather than the browser's existing window command.
     private var pageOwnsNativeFullscreen = false
@@ -68,7 +76,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     let tabStrip = TabStripView()
     let toolbar = ToolbarView()
     var address: AddressField { toolbar.address }
-    private let pages = PageContainer()
+    let pages = PageContainer()
     /// The address of the link under the pointer, laid over the page area.
     let linkStatus = LinkStatus()
     /// The developer panel and its console.
@@ -113,6 +121,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         configureControls(in: window)
         window.initialFirstResponder = address.keyView
         tabStripPreferences = TabStripPreferences(profile.settings.value)
+        // An initializer does not run the property's observer, so the strip is told here.
+        tabStrip.showsGroupLabels = tabStripPreferences.showsGroupLabels
+        tabStrip.compactTabs = tabStripPreferences.compactTabs
         address.showsFullAddress = profile.settings.value.showsFullAddress
         settingsObservation = profile.settings.observe { [weak self] _, settings in
             self?.address.showsFullAddress = settings.showsFullAddress
@@ -181,6 +192,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         self.chrome = chrome
         chrome.onExitFullscreen = { [weak self] in self?.shown?.viewport.exitFullscreenFromShell() }
         pages.overlay = linkStatus.pill
+        configureSplits()
         developer.chrome = chrome
         placeBookmarks()
         chrome.frame = root.bounds
@@ -254,7 +266,41 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     /// Remove the tab and end its loading and page. Closing the last tab closes the window.
     func close(_ tab: BrowserTab) {
         guard tabs[tab.id] === tab else { return }
+        browser?.closedTabs.record(tab, in: self)
         detach(tab).close()
+    }
+
+    /// Bring a closed tab back and select it: at the place it had in the strip, in its group when
+    /// that still exists, pinned when it was, and on its side of its split when the other page is
+    /// still open and single. It has its back and forward list again and loads the entry it showed,
+    /// as going back to that entry would.
+    @discardableResult
+    func reopen(_ closed: ClosedTab) -> BrowserTab {
+        let tab = BrowserTab(
+            id: closed.page.id,
+            session: session,
+            profile: profile,
+            downloads: downloads,
+            automationPermissions: browser?.automationPermissions ?? AutomationPermissions()
+        )
+        if closed.history.current != nil {
+            tab.restore(closed.history, title: closed.page.title)
+        } else {
+            tab.show(closed.page.url.flatMap(InternalPage.init(url:)) ?? .start)
+        }
+        install(tab)
+        update { strip in
+            strip.insert(tab.id, after: nil, select: false, placement: .endOfStrip)
+            if closed.isPinned { strip.pin(tab.id) }
+            strip.move(tab.id, to: closed.index, joining: closed.group)
+            if let split = closed.split,
+                strip.split(split.partner, with: tab.id, axis: split.axis, leading: split.isLeading)
+            {
+                strip.setSplitFraction(split.fraction, containing: tab.id)
+            }
+            strip.select(tab.id)
+        }
+        return tab
     }
 
     /// Take a tab out of this window with its viewport, page, history and page focus intact,
@@ -264,8 +310,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         guard tabs[tab.id] === tab else { return tab }
         developer.network.detach(tab)
         if shown === tab {
-            conceal(tab)
+            leave(tab)
+            hide(tab)
             shown = nil
+        } else if companion === tab {
+            hide(tab)
+            companion = nil
         }
         tabs[tab.id] = nil
         tab.host = nil
@@ -328,7 +378,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         // Every viewport but the shown one is hidden with its page focus suspended.
         tab.viewport.setDocumentHidden(true)
         tab.viewport.suspendFocus()
-        pages.add(tab.viewport)
+        pages.add(tab.viewport, for: tab.id)
         showLinkAddresses(of: tab)
         showContent(of: tab)
     }
@@ -408,7 +458,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 let view = makeFileBrowserView(for: tab, state: folder)
                 view.lastFolderGeneration = tab.folderGeneration
                 fileViews[tab.id] = view
-                pages.add(view)
+                pages.add(view, for: tab.id)
             }
         } else if let page = tab.page {
             if let removed = fileViews.removeValue(forKey: tab.id) {
@@ -439,7 +489,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 view = created
             }
             internalViews[tab.id] = view
-            pages.add(view)
+            pages.add(view, for: tab.id)
         } else {
             removeInternalView(for: tab.id, closingTerminal: true)
             if let removed = fileViews.removeValue(forKey: tab.id) {
@@ -447,9 +497,10 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
                 removed.removeFromSuperview()
             }
         }
-        guard tab === shown else { return }
+        guard tab === shown || tab === companion else { return }
         if tab.page == nil && tab.folder == nil {
             tab.viewport.isHidden = false
+            guard tab === shown else { return }
             // The document may have replaced the native start page after this window became key.
             if window?.isKeyWindow == true { tab.viewport.windowDidBecomeKey() }
             tab.viewport.resumeFocus()
@@ -537,12 +588,21 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         browser?.windowSession.record(self)
     }
 
-    /// Bring the screen in line with the strip's selection.
+    /// Bring the screen in line with the strip: the selected tab's page, and beside it the other
+    /// page of its split. A page that stays on screen while the selection moves to the other one
+    /// is never hidden on the way.
     private func present() {
-        let next = selectedTab
-        guard next !== shown else { return }
-        if let shown { conceal(shown) }
+        let next = paneDropTarget.flatMap { tabs[$0] } ?? selectedTab
+        let partner = next.flatMap { strip.split(containing: $0.id)?.partner(of: $0.id) }.flatMap { tabs[$0] }
+        let before = [shown, companion].compactMap { $0 }
+        let previous = shown
+        if let previous, previous !== next { leave(previous) }
+        for tab in before where tab !== next && tab !== partner { hide(tab) }
         shown = next
+        companion = partner
+        refreshPanes()
+        if let partner, !before.contains(where: { $0 === partner }) { reveal(partner) }
+        guard next !== previous else { return }
         updateFullscreenPresentation()
         updateDocumentVisibility()
         developer.follow(next)
@@ -566,9 +626,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         tabAsksAboutServer(next)
     }
 
-    /// Hiding a document preserves its focused element.
-    private func conceal(_ tab: BrowserTab) {
-        tab.viewport.setDocumentHidden(true)
+    /// Take the keyboard and the window's controls from a tab, remembering where its focus was.
+    /// Its page keeps its focused element and stays on screen until `hide`.
+    private func leave(_ tab: BrowserTab) {
         dismissFindBar()
         // The popover belongs to this tab. Its request keeps waiting behind the tab's dot.
         permissionPanel.close()
@@ -580,9 +640,63 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         linkStatus.hide()
         tab.viewport.suspendFocus()
         tab.viewport.windowDidResignKey()
+    }
+
+    /// Take a tab's page off the screen. Hiding a document preserves its focused element.
+    private func hide(_ tab: BrowserTab) {
+        tab.viewport.setDocumentHidden(true)
         tab.viewport.isHidden = true
         internalViews[tab.id]?.isHidden = true
         fileViews[tab.id]?.isHidden = true
+    }
+
+    /// Put the page of the split's other tab on screen. It loads and paints, without the keyboard.
+    private func reveal(_ tab: BrowserTab) {
+        if let view = internalViews[tab.id] ?? fileViews[tab.id] {
+            view.isHidden = false
+        } else {
+            tab.viewport.isHidden = false
+        }
+        updateDocumentVisibility()
+        tab.loadRestored()
+    }
+
+    /// Tell the page area which two pages share it, or that one page has it all. A page in its
+    /// own fullscreen session has it all.
+    func refreshPanes() {
+        // Identifiers are unique in a window, and `page-scroll-bar` is the focused page's.
+        shown?.viewport.scroller.setAccessibilityIdentifier("page-scroll-bar")
+        companion?.viewport.scroller.setAccessibilityIdentifier("pane-other-scroll-bar")
+        guard let shown, let companion, let split = strip.split(containing: shown.id) else {
+            pages.panes = nil
+            chrome?.findBar?.place()
+            return
+        }
+        func origin(_ tab: BrowserTab) -> String {
+            (tab.page == nil && tab.folder == nil ? tab.current?.host(percentEncoded: false) : nil)
+                ?? tab.title
+        }
+        // Two pages of one site are told apart by their titles.
+        let sameOrigin = origin(shown) == origin(companion)
+        func pane(_ id: TabID) -> PageContainer.Pane {
+            let tab = id == shown.id ? shown : companion
+            let name = origin(tab)
+            return PageContainer.Pane(
+                tab: id,
+                origin: sameOrigin && name != tab.title && !tab.title.isEmpty
+                    ? "\(name) · \(tab.title)" : name,
+                title: tab.title
+            )
+        }
+        pages.panes = PageContainer.Panes(
+            first: pane(split.first),
+            second: pane(split.second),
+            axis: split.axis,
+            fraction: split.fraction,
+            active: shown.id,
+            isSolo: shown.isFullscreen && shown.page == nil && shown.folder == nil
+        )
+        chrome?.findBar?.place()
     }
 
     private func applyFocus(of tab: BrowserTab) {
@@ -660,6 +774,12 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         if change == .page { showContent(of: tab) }
         if change == .fullscreen, tab === shown { updateFullscreenPresentation() }
         if change == .title || change == .history { browser?.windowSession.record(self) }
+        if tab === shown || tab === companion,
+            change == .title || change == .load || change == .history || change == .page
+                || change == .fullscreen
+        {
+            refreshPanes()
+        }
         if tab === shown, change == .history { dismissFindBar() }
         guard tab === shown else { return }
         // A navigation or an internal page takes away the page under a hovered link's address.
@@ -711,6 +831,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
         tabs = [:]
         strip = TabStrip()
         shown = nil
+        companion = nil
         closeTerminalSessions()
         internalViews = [:]
         fileViews = [:]
@@ -744,6 +865,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     func updateDocumentVisibility() {
         let visible = occlusionState.contains(.visible) && !NSApp.isHidden
         shown?.viewport.setDocumentHidden(!visible)
+        companion?.viewport.setDocumentHidden(!visible)
     }
 
     func windowDidBecomeKey(_ notification: Notification) {

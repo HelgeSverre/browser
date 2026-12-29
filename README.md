@@ -66,9 +66,14 @@ just dev --profile="$HOME/Browser Profiles/Testing"
 | Focus address bar · Reload | ⌘L · ⌘R |
 | Back · Forward | ⌘← · ⌘→ |
 | New window · New tab · Close tab | ⌘N · ⌘T · ⌘W |
+| Reopen closed tab | ⇧⌘T |
 | Next tab · Previous tab | ⌃Tab · ⌃⇧Tab |
 | Select tab by position · Last tab | ⌘1–8 · ⌘9 |
 | Search tabs · Bookmark page | ⇧⌘A · ⌘D |
+| Split right · Split below · Focus other pane | ⌃⌘S · ⌃⇧⌘S · ⌃⌘O |
+| Swap panes · Stack or place side by side | ⌃⌘X · ⌃⌘R |
+| Move divider · Equalize panes | ⌃⌘ arrows · ⌃⌘E |
+| Separate into tabs · Close both panes | ⌃⌘U · ⌥⌘W |
 | Find · Next match · Previous match | ⌘F · ⌘G · ⇧⌘G |
 | Zoom in · Zoom out · Reset | ⌘+ · ⌘− · ⌘0 |
 | History · Downloads | ⌘Y · ⌥⌘L |

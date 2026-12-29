@@ -35,6 +35,8 @@ final class TabStripView: NSView {
     var onStep: (TabID, Int) -> Bool = { _, _ in false }
     /// Assistive technology asks to run a command on a tab. The answer is whether it ran.
     var onTabCommand: (TabID, TabCommand) -> Bool = { _, _ in false }
+    /// Assistive technology asks to run a split command on a tab. The answer is whether it ran.
+    var onSplitCommand: (TabID, SplitCommand) -> Bool = { _, _ in false }
     /// Returns whether a tab accepts dropped file URLs (e.g. a local or writable folder tab).
     var canDropFiles: (TabID) -> Bool = { _ in false }
     /// Called when file URLs are dropped onto a tab that accepted them.
@@ -92,6 +94,8 @@ final class TabStripView: NSView {
         var width: CGFloat
         /// Whether `outsideDrop` takes the tab there.
         var isTakenOutside: Bool
+        /// The tab that was selected before the press that started the drag.
+        var origin: TabID?
     }
 
     /// Other windows and empty space, which take a tab dragged out of the strip.
@@ -125,8 +129,11 @@ final class TabStripView: NSView {
     private var scrollOffset: CGFloat = 0
     private var followsSelection = true
     private var drag: Drag?
-    /// The strip as a tab held over it from another window would leave it. While set, the strip is
-    /// drawn that way, so the other pieces make room where the tab would land.
+    /// The tab that was selected before the last press on a tab, which selects the pressed one.
+    private var selectedBeforePress: TabID?
+    /// The strip as a tab held over it from another window, or a pane held over it by its grip,
+    /// would leave it. While set, the strip is drawn that way, so the other pieces make room where
+    /// the tab would land.
     var guest: TabStrip? {
         didSet {
             guard guest != oldValue else { return }
@@ -150,6 +157,8 @@ final class TabStripView: NSView {
     private var chips: [GroupID: Pill] = [:]
     private var lines: [GroupID: GroupLine] = [:]
     private var groupElements: [GroupID: TabGroupElement] = [:]
+    /// The item of each split, under its first member.
+    private var capsules: [TabID: SplitCapsule] = [:]
 
     init() {
         super.init(frame: .zero)
@@ -177,6 +186,11 @@ final class TabStripView: NSView {
     }
 
     func item(for tab: TabID) -> TabItem? { items[tab] }
+
+    /// The item that holds both tabs of the split a tab is in.
+    func capsule(for tab: TabID) -> SplitCapsule? {
+        strip.split(containing: tab).flatMap { capsules[$0.first] }
+    }
 
     /// The chip drawn for a group. It is hidden while the group shows its tabs without a label.
     func chip(for group: GroupID) -> Pill? { chips[group] }
@@ -207,8 +221,12 @@ final class TabStripView: NSView {
     func show(_ strip: TabStrip, content: [TabID: Content]) {
         guard strip != self.strip || content != self.content else { return }
         if strip != self.strip {
-            // A strip that changes under a drag ends it; nothing is committed.
-            if drag != nil { endDrag(commit: false) }
+            // A strip that changes under a drag ends it; nothing is committed, and what showed
+            // where the piece would go beyond the strip is cleared.
+            if let piece = drag?.piece {
+                endDrag(commit: false)
+                _ = destination(of: piece, heldAt: nil)
+            }
             // A tab held over the strip from another window is placed afresh at its next move.
             guest = nil
             followsSelection = true
@@ -269,6 +287,50 @@ final class TabStripView: NSView {
             item.isSelected = id == selected
             item.isWindowActive = isWindowActive
             item.setAccessibilityParent(self)
+            if let split = strip.split(containing: id), let other = split.partner(of: id) {
+                item.setAccessibilityParent(capsules[split.first] ?? self)
+                let side =
+                    split.axis == .sideBySide
+                    ? (id == split.first ? "Left" : "Right") : (id == split.first ? "Top" : "Bottom")
+                let focus = id == split.active ? ", focused" : ""
+                item.setAccessibilityHelp(
+                    "\(side) page of a split with \(content[other]?.title ?? "")\(focus)"
+                )
+            }
+        }
+        for (id, capsule) in capsules where !strip.splits.contains(where: { $0.first == id }) {
+            capsule.removeFromSuperview()
+            capsules[id] = nil
+        }
+        for split in strip.splits {
+            let capsule = capsules[split.first] ?? SplitCapsule()
+            if capsules[split.first] == nil {
+                capsules[split.first] = capsule
+                tabArea.addSubview(capsule, positioned: .below, relativeTo: nil)
+            }
+            let first = split.first
+            capsule.close.onPress = { [weak self] in
+                guard let self, let active = strip.split(containing: first)?.active else { return }
+                onClose(active)
+            }
+            capsule.axis = split.axis
+            capsule.isSelected = selected.map(split.contains) ?? false
+            let title = content[split.active]?.title ?? ""
+            capsule.close.label = title.isEmpty ? "Close" : "Close \(title)"
+            capsule.close.setAccessibilityParent(capsule)
+            capsule.setAccessibilityParent(self)
+            capsule.titles = split.members.map { content[$0]?.title ?? "" }
+            capsule.activeIndex = split.active == split.second ? 1 : 0
+            capsule.onPress = { [weak self] in
+                guard let self, let active = strip.split(containing: first)?.active else { return }
+                onSelect(active)
+            }
+            capsule.onShowMenu = { [weak self] in
+                guard let self, let active = strip.split(containing: first)?.active else { return }
+                onContextMenu(active, nil)
+            }
+            capsule.moreActions = pairActions(for: split)
+            for id in split.members { items[id]?.setAccessibilityParent(capsule) }
         }
         for (id, chip) in chips where !groups.contains(where: { $0.group.id == id }) {
             chip.removeFromSuperview()
@@ -303,7 +365,7 @@ final class TabStripView: NSView {
             element.name = group.name
             element.isCollapsed = group.isCollapsed
             element.count = members.count
-            element.tabs = group.isCollapsed ? [] : members.compactMap { items[$0] }
+            element.tabs = group.isCollapsed ? [] : elements(for: members)
             element.setAccessibilityIdentifier("tab-group-\(place + 1)")
             for item in element.tabs { item.setAccessibilityParent(element) }
             if groupChanged { NSAccessibility.post(element: element, notification: .valueChanged) }
@@ -311,8 +373,21 @@ final class TabStripView: NSView {
         arrange()
         // Automation addresses a tab by its place among the shown tabs, counted from one. A tab
         // slid out of sight keeps its place and its element.
-        for (place, id) in arrangement.order.enumerated() {
-            items[id]?.setAccessibilityIdentifier("tab-\(place + 1)")
+        // A split is one place: its element takes the number and its parts are named after it.
+        var place = 0
+        var counted = Set<TabID>()
+        for id in arrangement.order {
+            guard let split = strip.split(containing: id) else {
+                place += 1
+                items[id]?.setAccessibilityIdentifier("tab-\(place)")
+                continue
+            }
+            guard counted.insert(split.first).inserted else { continue }
+            place += 1
+            capsules[split.first]?.setAccessibilityIdentifier("tab-\(place)")
+            capsules[split.first]?.close.setAccessibilityIdentifier("tab-\(place)-split-close")
+            items[split.first]?.setAccessibilityIdentifier("tab-\(place)-first")
+            items[split.second]?.setAccessibilityIdentifier("tab-\(place)-second")
         }
     }
 
@@ -348,7 +423,67 @@ final class TabStripView: NSView {
                 }
             )
         }
+        // A single tab can be split; a tab of a split offers what changes the split.
+        let split = strip.split(containing: id)
+        let commands: [SplitCommand] =
+            split != nil
+            ? [
+                .focusOther, .swap, .toggleAxis, .dividerBack, .dividerForward, .equalize, .separate,
+                .closeBoth,
+            ]
+            : strip.isPinned(id) ? [] : [.splitRight, .splitBelow]
+        for command in commands {
+            actions.append(
+                NSAccessibilityCustomAction(name: command.title(axis: split?.axis)) { [weak self] in
+                    self?.onSplitCommand(id, command) ?? false
+                }
+            )
+        }
         return actions
+    }
+
+    /// What a split offers assistive technology as one tab: the focus or the end of either page by
+    /// its title, a step either way for the pair, and the commands that change the split.
+    private func pairActions(for split: TabSplit) -> [NSAccessibilityCustomAction] {
+        var actions: [NSAccessibilityCustomAction] = []
+        for (verb, run) in [("Focus", onSelect), ("Close", onClose)] {
+            for id in split.members {
+                let title = content[id]?.title ?? ""
+                actions.append(
+                    NSAccessibilityCustomAction(name: "\(verb) \(title)") {
+                        run(id)
+                        return true
+                    }
+                )
+            }
+        }
+        let first = split.first
+        for (name, offset) in [("Move Left", -1), ("Move Right", 1)] {
+            actions.append(
+                NSAccessibilityCustomAction(name: name) { [weak self] in self?.onStep(first, offset) ?? false
+                }
+            )
+        }
+        let commands: [SplitCommand] = [
+            .swap, .toggleAxis, .dividerBack, .dividerForward, .equalize, .separate, .closeBoth,
+        ]
+        for command in commands {
+            actions.append(
+                NSAccessibilityCustomAction(name: command.title(axis: split.axis)) { [weak self] in
+                    self?.onSplitCommand(first, command) ?? false
+                }
+            )
+        }
+        return actions
+    }
+
+    /// The elements assistive technology meets for a run's tabs: a tab's item, or one element for
+    /// both tabs of a split.
+    private func elements(for members: [TabID]) -> [NSView] {
+        members.compactMap { id in
+            guard let split = strip.split(containing: id) else { return items[id] }
+            return split.first == id ? capsules[id] : nil
+        }
     }
 
     /// Loose tabs and groups as they read from the leading edge, then the two buttons. A group
@@ -357,7 +492,7 @@ final class TabStripView: NSView {
         var elements: [Any] = []
         for run in runs {
             switch run {
-            case .pinned(let members), .loose(let members): elements += members.compactMap { items[$0] }
+            case .pinned(let members), .loose(let members): elements += self.elements(for: members)
             case .group(let group, _): if let element = groupElements[group.id] { elements.append(element) }
             }
         }
@@ -393,7 +528,7 @@ final class TabStripView: NSView {
     override func accessibilityValue() -> Any? { selected.flatMap { content[$0]?.title } }
     override func accessibilityChildren() -> [Any]? { orderedElements }
     override func accessibilitySelectedChildren() -> [Any]? {
-        guard let selected, let tab = items[selected] else { return [] }
+        guard let selected, let tab = capsule(for: selected) ?? items[selected] else { return [] }
         return [tab]
     }
 
@@ -417,6 +552,7 @@ final class TabStripView: NSView {
             runs: strip.runs,
             selected: strip.selected,
             compact: compactTabs,
+            splits: strip.splits,
             chipWidths: chipWidths,
             showsGroupLabels: showsGroupLabels,
             scroll: scrollOffset,
@@ -460,10 +596,39 @@ final class TabStripView: NSView {
                 view.frame = frame
             }
         }
+        for (first, capsule) in capsules {
+            let pair = arrangement.pairs.first { $0.split.first == first }
+            capsule.isHidden = pair == nil
+            guard let pair else { continue }
+            capsule.markFrame = pair.mark?.offsetBy(dx: -pair.frame.minX, dy: -pair.frame.minY) ?? .zero
+            capsule.closeFrame = pair.close?.offsetBy(dx: -pair.frame.minX, dy: -pair.frame.minY) ?? .zero
+            capsule.composite =
+                pair.isComposite
+                ? pair.split.members.map { id in
+                    SplitCapsule.Tile(image: content[id]?.icon, hue: Self.hue(for: content[id]?.title ?? ""))
+                }
+                : nil
+            // One mark stands for both pages, so the pointer is told what they are.
+            capsule.toolTip =
+                pair.isComposite
+                ? pair.split.members.map { id in
+                    (content[id]?.title ?? "") + (id == pair.split.active ? " (focused)" : "")
+                }
+                .joined(separator: pair.split.axis == .sideBySide ? "  |  " : "  /  ")
+                : nil
+            capsule.halves = pair.isComposite ? [] : pair.split.members.compactMap { items[$0] }
+            put(capsule, at: pair.frame)
+        }
         for (id, item) in items {
+            let pair = arrangement.pairs.first { $0.split.contains(id) }
             item.isHidden = arrangement.tabs[id] == nil
+            item.isSegment = pair != nil
+            // The composite mark is drawn by the capsule. The item stays for assistive technology.
+            item.alphaValue = pair?.isComposite == true ? 0 : 1
             guard let frame = arrangement.tabs[id] else { continue }
-            let showsOnlyMark = frame.width < TabStripLayout.minimumTabWidth
+            let showsOnlyMark =
+                frame.width
+                < (pair == nil ? TabStripLayout.minimumTabWidth : TabStripLayout.minimumTabWidth - 16)
             if item.isPinned != showsOnlyMark {
                 item.isPinned = showsOnlyMark
                 item.moreActions = moreActions(for: id, closes: showsOnlyMark)
@@ -519,13 +684,15 @@ final class TabStripView: NSView {
         return false
     }
 
+    /// The tab at a point. Around the halves of a split, its item counts as the active half.
     private func tab(at point: NSPoint) -> TabID? {
         guard arrangement.tabArea.contains(point) else { return nil }
         return arrangement.order.first { arrangement.tabs[$0]?.contains(point) == true }
+            ?? arrangement.pairs.first { $0.frame.contains(point) }?.split.active
     }
 
     private func closeRect(of id: TabID) -> CGRect? {
-        guard let item = items[id], let frame = arrangement.tabs[id], !item.isPinned,
+        guard let item = items[id], let frame = arrangement.tabs[id], !item.isPinned, !item.isSegment,
             TabItemStyle.resolve(item.state, interfaceTheme).showsClose
         else { return nil }
         return CGRect(
@@ -557,6 +724,7 @@ final class TabStripView: NSView {
             return
         }
         // The press selects; only then may it become a drag.
+        selectedBeforePress = selected
         onSelect(id)
         _ = follow(.tab(id), from: point)
     }
@@ -689,10 +857,12 @@ final class TabStripView: NSView {
     /// The views that make up a dragged piece.
     private func views(of piece: Drag.Piece) -> [NSView] {
         switch piece {
-        case .tab(let id): [items[id]].compactMap { $0 }
+        case .tab(let id):
+            return strip.unit(of: id).compactMap { items[$0] } + [capsule(for: id)].compactMap { $0 }
         case .group(let id):
-            strip.tabs.filter { $0.group == id }.compactMap { items[$0.id] }
-                + [chips[id], lines[id]].compactMap { $0 }
+            let members = strip.tabs.filter { $0.group == id }.map(\.id)
+            let held: [NSView] = members.compactMap { items[$0] } + members.compactMap { capsules[$0] }
+            return held + [chips[id], lines[id]].compactMap { $0 }
         }
     }
 
@@ -709,7 +879,7 @@ final class TabStripView: NSView {
         layoutSubtreeIfNeeded()
         let origin: CGFloat? =
             switch piece {
-            case .tab(let id): arrangement.tabs[id]?.minX
+            case .tab(let id): arrangement.unitFrame(of: id)?.minX
             case .group(let id): arrangement.groups.first { $0.id == id }?.line.minX
             }
         guard let origin else { return nil }
@@ -729,7 +899,7 @@ final class TabStripView: NSView {
                 switch target {
                 case .strip: break
                 case .outside: outsideDrop.drop(id, event.locationInWindow)
-                case .window, .newWindow: transfer.drop(id, target)
+                case .window, .newWindow, .pane: transfer.drop(id, target)
                 }
                 return nil
             case .leftMouseDragged where !isGivenUp:
@@ -746,7 +916,7 @@ final class TabStripView: NSView {
                 case .strip: moveDrag(to: point.x)
                 // A tab held over a place that takes it waits in the strip where it was held last.
                 case .outside: if drag?.isAway == true { moveDrag(to: point.x) }
-                case .window, .newWindow: holdAway()
+                case .window, .newWindow, .pane: holdAway()
                 }
             case .keyDown where event.keyCode == Self.escapeKey:
                 endDrag(commit: false)
@@ -761,7 +931,7 @@ final class TabStripView: NSView {
     }
 
     /// What takes the dragged piece at a point of the window, shown wherever that is. No point
-    /// ends the showing. Groups stay in the strip.
+    /// ends the showing. Groups stay in the strip. The two tabs of a split go together.
     private func destination(of piece: Drag.Piece, heldAt point: NSPoint?) -> TabDrop.Destination {
         guard case .tab(let id) = piece else { return .strip }
         let outside = point.flatMap { bounds.contains(convert($0, from: nil)) ? nil : $0 }
@@ -773,7 +943,8 @@ final class TabStripView: NSView {
                 point: point,
                 grab: drag.grab,
                 width: drag.slot.frame.width,
-                isTakenOutside: isTakenOutside
+                isTakenOutside: isTakenOutside,
+                origin: selectedBeforePress
             )
         )
     }
@@ -836,7 +1007,7 @@ final class TabStripView: NSView {
     private func holdAway() {
         guard var drag, !drag.isAway, case .tab(let id) = drag.piece else { return }
         var left = strip
-        _ = left.remove(id)
+        for member in strip.unit(of: id) { _ = left.remove(member) }
         drag.isAway = true
         drag.layout = arranged(left, chipWidths: drag.chipWidths, revealsSelected: false)
         arrangement = drag.layout

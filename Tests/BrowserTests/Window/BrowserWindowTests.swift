@@ -971,7 +971,8 @@ extension ViewportTests {
         #expect(
             menu.items.map(\.title) == [
                 "New Tab", "", "Reload Tab", "Duplicate Tab", "Pin Tab", "", "Add to New Group",
-                "Move Tab to New Window", "", "Close Tab", "Close Other Tabs",
+                "Move Tab to New Window", "", "Split Right", "Split Below", "", "Close Tab",
+                "Close Other Tabs",
             ]
         )
         #expect(window.strip.selected == second.id)

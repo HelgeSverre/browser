@@ -43,7 +43,8 @@ enum TabDrop {
     /// group after. A collapsed group takes no tab. A tab that is alone in its group keeps the
     /// group wherever it lands outside another, so a short drag does not dissolve it. A pinned tab
     /// has one slot at each place in the pinned run and none elsewhere; any other tab has none in
-    /// the pinned run.
+    /// the pinned run. A tab of a split moves with the other one, so its slots are places for the
+    /// pair, and no tab has a slot between the two tabs of a split.
     ///
     /// - Parameter arranged: The layout of a strip. Every slot's frame is read from the layout of
     ///   the strip after that slot's move, so a slot is exactly what a drop there shows.
@@ -53,7 +54,8 @@ enum TabDrop {
         arranged: (TabStrip) -> TabStripLayout
     ) -> [Slot] {
         guard let dragged = strip.tabs.first(where: { $0.id == id }) else { return [] }
-        let others = strip.tabs.filter { $0.id != id }
+        let unit = strip.unit(of: id)
+        let others = strip.tabs.filter { !unit.contains($0.id) }
         let own = dragged.group.flatMap { group in others.contains { $0.group == group } ? nil : group }
         func takesTabs(_ group: GroupID?) -> GroupID? {
             guard !dragged.isPinned, let group,
@@ -66,6 +68,11 @@ enum TabDrop {
         for index in dragged.isPinned ? 0...pinned : pinned...others.count {
             let before = index > 0 ? others[index - 1].group : nil
             let after = index < others.count ? others[index].group : nil
+            if index > 0, index < others.count,
+                strip.split(containing: others[index].id)?.first == others[index - 1].id
+            {
+                continue
+            }
             if let before, before == after {
                 if let group = takesTabs(before) { moves.append(.tab(id, to: index, joining: group)) }
                 continue
@@ -77,7 +84,7 @@ enum TabDrop {
         return moves.compactMap { move in
             var moved = strip
             move.apply(to: &moved)
-            return arranged(moved).tabs[id].map { Slot(move: move, frame: $0) }
+            return arranged(moved).unitFrame(of: id).map { Slot(move: move, frame: $0) }
         }
     }
 
@@ -95,6 +102,11 @@ enum TabDrop {
             let before = index > 0 ? others[index - 1].group : nil
             let after = index < others.count ? others[index].group : nil
             if let before, before == after { continue }
+            if index > 0, index < others.count,
+                strip.split(containing: others[index].id)?.first == others[index - 1].id
+            {
+                continue
+            }
             moves.append(.group(id, before: index < others.count ? others[index].id : nil))
         }
         return moves.compactMap { move in
@@ -147,6 +159,21 @@ extension TabDrop {
         var tabs: TabStrip
         /// The layout of that window's strip, as `slots(forTab:in:arranged:)` takes it.
         var arranged: (TabStrip) -> TabStripLayout
+        /// The window's page area. Null for a window whose page area takes no tab.
+        var page = CGRect.null
+        /// The tab whose page that area shows while the piece is held over it: in the window the
+        /// piece was pressed in, the tab that was selected before the press. Nil when the window
+        /// takes no tab from the one the piece is in.
+        var target: TabID?
+    }
+
+    /// What a tab held over a page area does there, and what shows it.
+    struct PaneTarget: Equatable {
+        var drop: PaneDrop
+        /// The part of the page area the tab would take, with its origin at the top left.
+        var frame: CGRect
+        /// What the preview says, such as "Split Right".
+        var title: String
     }
 
     /// What takes a dragged piece.
@@ -160,14 +187,72 @@ extension TabDrop {
         case window(Int, Slot)
         /// A window of its own with this frame, before it is fitted to a screen.
         case newWindow(CGRect)
+        /// A pane of a window's page area. The window is counted as for `window`.
+        case pane(Int, PaneTarget)
+    }
+
+    /// What a tab held at a point of a page area does there, or nil when that takes no tab.
+    ///
+    /// Over a page that is not split, a point near an edge asks for a split with the tab on that
+    /// side, and the middle asks for nothing. Over a split, the pane under the point is replaced:
+    /// a split holds two pages, so a third never nests. A pinned tab and a tab of a split are not
+    /// taken, a pinned target takes none, and a tab is never dropped on itself.
+    ///
+    /// - Parameters:
+    ///   - point: Measured from the top left of the page area.
+    ///   - target: The tab whose page the area shows, in `strip`.
+    ///   - isSingle: Whether the held tab is unpinned and in no split where it is.
+    static func paneTarget(
+        for id: TabID,
+        at point: CGPoint,
+        in size: CGSize,
+        strip: TabStrip,
+        target: TabID?,
+        isSingle: Bool
+    ) -> PaneTarget? {
+        guard isSingle, let target, target != id, strip.tabs.contains(where: { $0.id == target }),
+            !strip.isPinned(target)
+        else { return nil }
+        if let split = strip.split(containing: target) {
+            let layout = SplitLayout.frames(
+                in: size,
+                axis: split.axis,
+                fraction: split.fraction,
+                active: target == split.second ? .second : .first
+            )
+            guard let side = layout.side(at: point), let frame = layout.pane(side) else { return nil }
+            let member = side == .first ? split.first : split.second
+            return member == id
+                ? nil : PaneTarget(drop: .replace(member), frame: frame, title: "Replace pane")
+        }
+        guard let edge = SplitLayout.edge(at: point, in: size) else { return nil }
+        let title =
+            switch edge {
+            case .left: "Split Left"
+            case .right: "Split Right"
+            case .top: "Split Above"
+            case .bottom: "Split Below"
+            }
+        return PaneTarget(
+            drop: .split(with: target, axis: edge.axis, leading: edge.isLeading),
+            frame: SplitLayout.half(edge, in: size),
+            title: title
+        )
     }
 
     /// A strip with a tab from another window taken in as a new tab is: last, loose and unpinned.
-    /// Nil when the strip already holds the tab.
-    static func arrival(of id: TabID, in strip: TabStrip) -> TabStrip? {
-        guard !strip.tabs.contains(where: { $0.id == id }) else { return nil }
+    /// A tab of a split arrives with the other one, as the same split. Nil when the strip already
+    /// holds the tab.
+    static func arrival(of id: TabID, in strip: TabStrip, from home: TabStrip? = nil) -> TabStrip? {
+        let split = home?.split(containing: id)
+        let unit = split?.members ?? [id]
+        guard !strip.tabs.contains(where: { unit.contains($0.id) }) else { return nil }
         var arrived = strip
-        arrived.insert(id, after: nil, select: false, placement: .endOfStrip)
+        for member in unit { arrived.insert(member, after: nil, select: false, placement: .endOfStrip) }
+        if let split {
+            arrived.split(split.first, with: split.second, axis: split.axis)
+            arrived.setSplitFraction(split.fraction, containing: id)
+        }
         return arrived
     }
 
@@ -179,13 +264,16 @@ extension TabDrop {
     /// 3. Over another window's strip a tab lands in the slot nearest to where it is held, among
     ///    the slots it would have as a tab of that strip. It arrives unpinned, so it has no slot
     ///    among that window's pinned tabs, and it joins a group by the rule of any drag.
-    /// 4. Anywhere level with its own strip, up to a strip's height above or below it, the piece
+    /// 4. Over a window's page area a tab goes where `paneTarget` says, when that takes it there.
+    ///    The point is converted once, to the page area's own top-left coordinates.
+    /// 5. Anywhere level with its own strip, up to a strip's height above or below it, the piece
     ///    still moves along that strip, so a drag that strays is not a tear-off.
-    /// 5. Anywhere else a tab is torn off into a window as large as the one it leaves, placed so
+    /// 6. Anywhere else a tab is torn off into a window as large as the one it leaves, placed so
     ///    the start of its strip is under the tab. The only tab of a window has no window to
     ///    leave, so it stays in its strip.
     ///
-    /// A group stays in its own strip.
+    /// A group stays in its own strip. The two tabs of a split go together as one piece, to another
+    /// strip or to a window of their own, and no page area takes them.
     ///
     /// - Parameters:
     ///   - grab: From the piece's leading edge to the pointer.
@@ -208,7 +296,7 @@ extension TabDrop {
         if front == source, home.strip.contains(pointer) { return .strip }
         if isTakenOutside { return .outside }
         if let front, front != source, places[front].strip.contains(pointer),
-            let arrived = arrival(of: id, in: places[front].tabs),
+            let arrived = arrival(of: id, in: places[front].tabs, from: home.tabs),
             let slot = slot(
                 at: pointer.x - places[front].strip.minX - grab + width / 2,
                 among: slots(forTab: id, in: arrived, arranged: places[front].arranged)
@@ -216,8 +304,23 @@ extension TabDrop {
         {
             return .window(front, slot)
         }
+        if let front, places[front].page.contains(pointer) {
+            let page = places[front].page
+            let entry = home.tabs.tabs.first { $0.id == id }
+            let target = paneTarget(
+                for: id,
+                at: CGPoint(x: pointer.x - page.minX, y: page.maxY - pointer.y),
+                in: page.size,
+                strip: places[front].tabs,
+                target: places[front].target,
+                isSingle: entry?.isPinned == false && home.tabs.split(containing: id) == nil
+            )
+            if let target { return .pane(front, target) }
+        }
         let level = (home.strip.minY - home.strip.height)...(home.strip.maxY + home.strip.height)
-        guard !level.contains(pointer.y), home.tabs.tabs.count > 1 else { return .strip }
+        guard !level.contains(pointer.y), home.tabs.tabs.count > home.tabs.unit(of: id).count else {
+            return .strip
+        }
         return .newWindow(
             CGRect(
                 x: pointer.x - grab - (home.strip.minX - home.window.minX),

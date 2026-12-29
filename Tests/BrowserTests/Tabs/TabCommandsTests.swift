@@ -320,11 +320,11 @@ extension ViewportTests {
         #expect(
             menu.items.map(\.title) == [
                 "New Tab", "", "Reload Tab", "Duplicate Tab", "Pin Tab", "", "Add to New Group",
-                "Add to Group", "Remove from Group", "Move Tab to New Window", "", "Close Tab",
-                "Close Other Tabs",
+                "Add to Group", "Remove from Group", "Move Tab to New Window", "", "Split Right",
+                "Split Below", "", "Close Tab", "Close Other Tabs",
             ]
         )
-        #expect(menu.items.indices.filter { menu.items[$0].isSeparatorItem } == [1, 5, 10])
+        #expect(menu.items.indices.filter { menu.items[$0].isSeparatorItem } == [1, 5, 10, 13])
         for title in ["Reload Tab", "Duplicate Tab", "Pin Tab", "Close Other Tabs"] {
             let item = try #require(menu.item(withTitle: title))
             #expect(item.target === window)
@@ -386,6 +386,7 @@ extension ViewportTests {
             #expect(
                 actions.map(\.name) == [
                     "Close", "Move Left", "Move Right", "Reload", "Duplicate", "Pin", "Close Others",
+                    "Split Right", "Split Below",
                 ]
             )
             return try #require(actions.first { $0.name == name })

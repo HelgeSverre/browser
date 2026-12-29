@@ -17,6 +17,7 @@ enum KitMenu {
 
         static let window = Name(label: "Menu", identifier: "window-menu")
         static let tab = Name(label: "Tab", identifier: "tab-menu")
+        static let pane = Name(label: "Pane", identifier: "pane-menu")
         static let tabGroup = Name(label: "Tab Group", identifier: "tab-group-menu")
         static let bookmark = Name(label: "Bookmark", identifier: "bookmark-menu")
         static let favorite = Name(label: "Favorite", identifier: "favorite-menu")
