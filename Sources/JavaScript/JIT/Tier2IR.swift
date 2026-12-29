@@ -605,6 +605,10 @@ enum IROp {
         cacheSlot: UnsafeMutablePointer<JSTier2DynamicNamedSlot>,
         deoptID: Int
     )
+    /// Fast string-keyed computed property load (`obj[key]`) on ordinary objects; deopts on non-ordinary/non-string/getter/proto.
+    case getElemString(object: IRValue, key: IRValue, deoptID: Int)
+    /// Fast string-keyed computed property store (`obj[key] = val`) on ordinary objects; deopts on non-ordinary/non-string/setter/non-writable.
+    case setElemString(object: IRValue, key: IRValue, value: IRValue, deoptID: Int)
 
     // MARK: Array Literal & Iterator Ops
     /// Allocates a small dense array `[elems...]`, tagged with pre-allocation `deoptID`
@@ -737,6 +741,7 @@ extension IROp {
             .genericNeg, .genericBitOp, .genericBitNot, .genericCmp, .toNumber,
             .loadPolySlot, .loadSuperBase, .loadCtorPrototype, .instanceOf, .protoInstanceOf,
             .loadFrameReg, .getPrivate, .setPrivate, .hasPrivate, .loadNamedDynamic,
+            .getElemString, .setElemString,
             .storeOwnSlot, .addOwnSlot, .storeDenseElem, .storeTypedElem, .storeEnvVar,
             .arrayPush1, .arrayPop, .appendSpreadDense, .appendSubstitution,
             .iterInit, .iterNextValue, .iterRest, .iterClose, .iterCloseFast,
@@ -777,7 +782,8 @@ extension IROp {
             .loadPolySlot, .checkShape, .loadSuperBase, .loadCtorPrototype,
             .instanceOf, .protoInstanceOf, .mathMinMaxArray, .loadSpreadConcatElem,
             .loadDenseElem, .loadDenseElemBorrowed, .loadTypedElem, .loadArrayLength,
-            .loadArrayStorage, .loadEnvVar, .loadFrameReg, .getPrivate, .hasPrivate, .loadNamedDynamic:
+            .loadArrayStorage, .loadEnvVar, .loadFrameReg, .getPrivate, .hasPrivate, .loadNamedDynamic,
+            .getElemString:
             return .readHeap
         case .setPrivate:
             return .writeSlot(slot: -2, changesShape: false)
@@ -793,7 +799,7 @@ extension IROp {
             return .writeEnvVar(varOffset: varOffset, isGlobal: isGlobal, globalSlot: globalSlot)
         case .genericAdd, .genericSub, .genericMul, .genericDiv, .genericRem, .genericPow,
             .genericNeg, .genericBitOp, .genericBitNot, .genericCmp, .toNumber,
-            .appendSubstitution,
+            .appendSubstitution, .setElemString,
             .iterInit, .iterNextValue, .iterRest, .iterClose,
             .callDirect, .callSpreadDirect, .callGeneric, .constructSpeculative, .runtimeFallback, .throwVal:
             return .clobberAll
@@ -830,6 +836,7 @@ extension IROp {
             .loadEnvVar(_, _, _, _, _, let id), .storeEnvVar(_, _, _, _, _, _, let id),
             .getPrivate(_, _, _, _, let id), .setPrivate(_, _, _, _, _, let id),
             .hasPrivate(_, _, _, _, let id), .loadNamedDynamic(_, _, _, _, let id),
+            .getElemString(_, _, let id), .setElemString(_, _, _, let id),
             .allocArray(_, let id), .allocObject(_, _, _, let id),
             .loadCtorPrototype(_, let id), .allocConstructed(_, _, _, let id),
             .addOwnSlot(_, _, _, _, _, _, _, _, _, _, _, _, _, let id),
@@ -1044,6 +1051,10 @@ extension IROp {
             self = .hasPrivate(code: c, varOffset: off, object: obj, scopeOwner: owner, deoptID: newID)
         case .loadNamedDynamic(let obj, let c, let ni, let cs, _):
             self = .loadNamedDynamic(object: obj, code: c, nameIndex: ni, cacheSlot: cs, deoptID: newID)
+        case .getElemString(let obj, let key, _):
+            self = .getElemString(object: obj, key: key, deoptID: newID)
+        case .setElemString(let obj, let key, let val, _):
+            self = .setElemString(object: obj, key: key, value: val, deoptID: newID)
         case .stepCheck(let c, _): self = .stepCheck(cost: c, deoptID: newID)
         case .throwVal(let v, _): self = .throwVal(v, deoptID: newID)
         default: break
@@ -1135,7 +1146,7 @@ extension IROp {
             .genericBitOp(_, let a, let b, _), .genericCmp(_, let a, let b, _),
             .strictEq(let a, let b), .strictNe(let a, let b),
             .loadDenseElem(let a, let b, _), .loadDenseElemBorrowed(let a, let b, _),
-            .loadTypedElem(let a, let b, _),
+            .loadTypedElem(let a, let b, _), .getElemString(let a, let b, _),
             .arrayPush1(let a, let b, _), .appendSpreadDense(let a, let b, _),
             .loadCharCode(let a, let b), .appendSubstitution(let a, let b, _, _, _),
             .appendSubInt32(let a, let b, _, _), .iterCloseFast(let a, let b, _),
@@ -1156,7 +1167,7 @@ extension IROp {
         case .storeOwnSlot(let a, _, let b, _):
             return [a, b]
         case .storeDenseElem(let a, let b, let c), .storeTypedElem(let a, let b, let c, _),
-            .loadCharCodeFast(let a, let b, let c):
+            .loadCharCodeFast(let a, let b, let c), .setElemString(let a, let b, let c, _):
             return [a, b, c]
         case .loadSpreadConcatElem(let a, let b, let c, let d, _):
             return [a, b, c, d]
@@ -1224,6 +1235,15 @@ extension IROp {
                 code: c,
                 nameIndex: ni,
                 cacheSlot: cs,
+                deoptID: id
+            )
+        case .getElemString(let obj, let key, let id):
+            self = .getElemString(object: transform(obj), key: transform(key), deoptID: id)
+        case .setElemString(let obj, let key, let val, let id):
+            self = .setElemString(
+                object: transform(obj),
+                key: transform(key),
+                value: transform(val),
                 deoptID: id
             )
         case .loadEnvVar(let c, let off, let g, let gs, let owner, let id):
@@ -1755,6 +1775,10 @@ extension IROp {
             return "hasPrivate \(obj) off=\(off)\(ownStr) deopt#\(d)"
         case .loadNamedDynamic(let obj, let c, let ni, _, let d):
             return "loadNamedDynamic \(obj).\(c.names[ni].pointee.text.text) deopt#\(d)"
+        case .getElemString(let obj, let key, let d):
+            return "getElemString \(obj)[\(key)] deopt#\(d)"
+        case .setElemString(let obj, let key, let val, let d):
+            return "setElemString \(obj)[\(key)] = \(val) deopt#\(d)"
         case .osrEntry(let w, let regs): return "osrEntry @\(w) regs=\(regs)"
         case .stepCheck(let c, let d): return "stepCheck cost=\(c) deopt#\(d)"
         case .jump(let t): return "jump bb\(t)"
@@ -1784,6 +1808,14 @@ struct IRInstruction {
 
 // MARK: - Deopt Snapshots
 
+/// Deferred object-slot writeback to flush in a cold deoptimization stub when loop-carried
+/// object-slot promotion keeps an object's slot in an SSA register across loop iterations.
+struct IRSlotWriteback: Equatable, Hashable, Sendable {
+    var object: IRValue
+    let slot: Int
+    var value: IRValue
+}
+
 /// Captures live bytecode virtual registers and nested inline frame chain for deoptimization.
 struct IRDeoptSnapshot: Equatable {
     let id: Int
@@ -1800,12 +1832,14 @@ struct IRDeoptSnapshot: Equatable {
     var postCallLiveRegs: Set<Int>?
     /// Nesting depth (`0` for root frame, `1...` for inlined callees).
     var inlineDepth: Int
+    /// Promoted object-slot values that must be flushed back to `object.slots[slot]` on deopt.
+    var slotWritebacks: [IRSlotWriteback] = []
 
     static func == (lhs: IRDeoptSnapshot, rhs: IRDeoptSnapshot) -> Bool {
         lhs.id == rhs.id && lhs.calleeCode === rhs.calleeCode && lhs.resumeWord == rhs.resumeWord
             && lhs.resultReg == rhs.resultReg && lhs.callerSnapshotID == rhs.callerSnapshotID
             && lhs.liveRegisters == rhs.liveRegisters && lhs.postCallLiveRegs == rhs.postCallLiveRegs
-            && lhs.inlineDepth == rhs.inlineDepth
+            && lhs.inlineDepth == rhs.inlineDepth && lhs.slotWritebacks == rhs.slotWritebacks
     }
 }
 
@@ -1894,7 +1928,8 @@ struct IRFunction {
         callerSnapshotID: Int? = nil,
         liveRegisters: [Int: IRValue],
         postCallLiveRegs: Set<Int>? = nil,
-        inlineDepth: Int = 0
+        inlineDepth: Int = 0,
+        slotWritebacks: [IRSlotWriteback] = []
     ) -> Int {
         let id = deoptSnapshots.count
         deoptSnapshots.append(
@@ -1906,7 +1941,8 @@ struct IRFunction {
                 callerSnapshotID: callerSnapshotID,
                 liveRegisters: liveRegisters,
                 postCallLiveRegs: postCallLiveRegs,
-                inlineDepth: inlineDepth
+                inlineDepth: inlineDepth,
+                slotWritebacks: slotWritebacks
             )
         )
         return id
@@ -1936,6 +1972,14 @@ struct IRFunction {
             for (reg, val) in deoptSnapshots[sIdx].liveRegisters where val.id == oldID {
                 deoptSnapshots[sIdx].liveRegisters[reg] = replacement
             }
+            for wbIdx in deoptSnapshots[sIdx].slotWritebacks.indices {
+                if deoptSnapshots[sIdx].slotWritebacks[wbIdx].object.id == oldID {
+                    deoptSnapshots[sIdx].slotWritebacks[wbIdx].object = replacement
+                }
+                if deoptSnapshots[sIdx].slotWritebacks[wbIdx].value.id == oldID {
+                    deoptSnapshots[sIdx].slotWritebacks[wbIdx].value = replacement
+                }
+            }
         }
     }
 
@@ -1959,6 +2003,14 @@ struct IRFunction {
                     deoptSnapshots[sIdx].liveRegisters[reg] = resolved
                 }
             }
+            for wbIdx in deoptSnapshots[sIdx].slotWritebacks.indices {
+                let obj = deoptSnapshots[sIdx].slotWritebacks[wbIdx].object
+                let rObj = resolve(obj)
+                if rObj.id != obj.id { deoptSnapshots[sIdx].slotWritebacks[wbIdx].object = rObj }
+                let val = deoptSnapshots[sIdx].slotWritebacks[wbIdx].value
+                let rVal = resolve(val)
+                if rVal.id != val.id { deoptSnapshots[sIdx].slotWritebacks[wbIdx].value = rVal }
+            }
         }
     }
 
@@ -1977,6 +2029,12 @@ struct IRFunction {
         for sIdx in deoptSnapshots.indices {
             for (reg, val) in deoptSnapshots[sIdx].liveRegisters {
                 deoptSnapshots[sIdx].liveRegisters[reg] = values[val.id]
+            }
+            for wbIdx in deoptSnapshots[sIdx].slotWritebacks.indices {
+                let obj = deoptSnapshots[sIdx].slotWritebacks[wbIdx].object
+                deoptSnapshots[sIdx].slotWritebacks[wbIdx].object = values[obj.id]
+                let val = deoptSnapshots[sIdx].slotWritebacks[wbIdx].value
+                deoptSnapshots[sIdx].slotWritebacks[wbIdx].value = values[val.id]
             }
         }
     }
@@ -2295,7 +2353,8 @@ enum Tier2IRBuilder {
         code: JSBytecode,
         feedback: (any Tier2IRFeedback)? = nil,
         derivedConstruct: IRDerivedConstructBuildContext? = nil,
-        allowPureArguments: Bool = false
+        allowPureArguments: Bool = false,
+        forceDynamicNamed: Bool = false
     ) -> Result<IRFunction, Tier2IRRejectReason> {
         if code.wordCount == 0 { return .failure(.emptyBytecode) }
         if code.entry.isAsync || code.entry.isGenerator || code.entry.isAsyncGenerator {
@@ -2676,6 +2735,26 @@ enum Tier2IRBuilder {
         var knownArrayMethodValIDs: [Int: (isPush: Bool, directPtr: UInt64)] = [:]
         var entryEnv: [Int: IRValue] = [:]
 
+        // Pre-scan `getIterator` sites that feed `iteratorNext` (`for..of` loops) so array
+        // literals iterated with `for..of` use the dense-array loop path rather than `.iterInit`.
+        var forOfGetIteratorWords = Set<Int>()
+        var hasLocalClass = forceDynamicNamed
+        do {
+            var lastGetIterByPair: [Int: Int] = [:]
+            for insn in instructions {
+                if insn.opcode == .beginClass {
+                    hasLocalClass = true
+                } else if insn.opcode == .getIterator {
+                    lastGetIterByPair[Int(insn.operands[0].word)] = insn.start
+                } else if insn.opcode == .iteratorNext {
+                    let pair = Int(insn.operands[1].word)
+                    if let giWord = lastGetIterByPair[pair] {
+                        forOfGetIteratorWords.insert(giWord)
+                    }
+                }
+            }
+        }
+
         // Emit entry params & initial undefined for live locals in block 0
         let entryBIdx = fn.blockIndex(for: irBlockIDByBC[0]!)!
         func emitEntry(_ op: IROp, type: IRType) -> IRValue {
@@ -2738,6 +2817,8 @@ enum Tier2IRBuilder {
                 } else {
                     entryEnv
                 }
+
+            let domEnv = env
 
             // Bind phis at top of block
             if let phis = phiValueByBlockReg[b] {
@@ -3432,15 +3513,32 @@ enum Tier2IRBuilder {
                             }
                         case .data:
                             if entry.depth == 0 {
-                                _ = emit(
-                                    .guardShape(obj, shapeID: entry.receiverShapeID, deoptID: deoptID),
-                                    word: w
-                                )
-                                env[dst] = emitVal(
-                                    .loadOwnSlot(object: obj, slot: entry.slot),
-                                    type: .tagged,
-                                    word: w
-                                )
+                                if hasLocalClass && code.tier2DeoptCount > 0,
+                                    code.names[ops[2].word].pointee.packed != nil,
+                                    let slot = feedback?.allocateDynamicNamedSlot()
+                                {
+                                    env[dst] = emitVal(
+                                        .loadNamedDynamic(
+                                            object: obj,
+                                            code: code,
+                                            nameIndex: ops[2].word,
+                                            cacheSlot: slot,
+                                            deoptID: deoptID
+                                        ),
+                                        type: .tagged,
+                                        word: w
+                                    )
+                                } else {
+                                    _ = emit(
+                                        .guardShape(obj, shapeID: entry.receiverShapeID, deoptID: deoptID),
+                                        word: w
+                                    )
+                                    env[dst] = emitVal(
+                                        .loadOwnSlot(object: obj, slot: entry.slot),
+                                        type: .tagged,
+                                        word: w
+                                    )
+                                }
                             } else {
                                 _ = emit(.guardProtoChain(obj, entry: entry, deoptID: deoptID), word: w)
                                 let loaded = emitVal(
@@ -3482,8 +3580,51 @@ enum Tier2IRBuilder {
                         polyEntries.count >= 2 && polyEntries.count <= 4,
                         polyEntries.allSatisfy({ $0.kind == .data || $0.kind == .absent })
                     {
+                        // Repeated invocations of a local `class` produce a new shape ID per call
+                        // with the exact same own slot; use `loadNamedDynamic` so subsequent calls
+                        // update the 1-entry cache in place instead of deopting on shape #5.
+                        let allSameOwnDataSlot =
+                            polyEntries.allSatisfy {
+                                $0.kind == .data && $0.depth == 0 && $0.slot == polyEntries[0].slot
+                            }
+                        if (hasLocalClass || polyEntries.count >= 3) && allSameOwnDataSlot,
+                            code.names[ops[2].word].pointee.packed != nil,
+                            let slot = feedback?.allocateDynamicNamedSlot()
+                        {
+                            env[dst] = emitVal(
+                                .loadNamedDynamic(
+                                    object: obj,
+                                    code: code,
+                                    nameIndex: ops[2].word,
+                                    cacheSlot: slot,
+                                    deoptID: deoptID
+                                ),
+                                type: .tagged,
+                                word: w
+                            )
+                        } else {
+                            env[dst] = emitVal(
+                                .loadPolySlot(object: obj, entries: polyEntries, deoptID: deoptID),
+                                type: .tagged,
+                                word: w
+                            )
+                        }
+                    } else if cacheIdx >= 0 && cacheIdx < code.readCaches.count,
+                        code.readCaches.start[cacheIdx].ownShape != .max,
+                        code.readCaches.start[cacheIdx].snapshotOverflowEntries().overflowed,
+                        feedback?.monomorphicCallee(at: w) == nil,
+                        feedback?.polymorphicCallees(at: w).isEmpty != false,
+                        code.names[ops[2].word].pointee.packed != nil,
+                        let slot = feedback?.allocateDynamicNamedSlot()
+                    {
                         env[dst] = emitVal(
-                            .loadPolySlot(object: obj, entries: polyEntries, deoptID: deoptID),
+                            .loadNamedDynamic(
+                                object: obj,
+                                code: code,
+                                nameIndex: ops[2].word,
+                                cacheSlot: slot,
+                                deoptID: deoptID
+                            ),
                             type: .tagged,
                             word: w
                         )
@@ -3632,8 +3773,51 @@ enum Tier2IRBuilder {
                         polyEntries.count >= 2 && polyEntries.count <= 4,
                         polyEntries.allSatisfy({ $0.kind == .data || $0.kind == .absent })
                     {
+                        // Repeated invocations of a local `class` produce a new shape ID per call
+                        // with the exact same own slot; use `loadNamedDynamic` so subsequent calls
+                        // update the 1-entry cache in place instead of deopting on shape #5.
+                        let allSameOwnDataSlot =
+                            polyEntries.allSatisfy {
+                                $0.kind == .data && $0.depth == 0 && $0.slot == polyEntries[0].slot
+                            }
+                        if (hasLocalClass || polyEntries.count >= 3) && allSameOwnDataSlot,
+                            code.names[ops[2].word].pointee.packed != nil,
+                            let slot = feedback?.allocateDynamicNamedSlot()
+                        {
+                            env[dst] = emitVal(
+                                .loadNamedDynamic(
+                                    object: obj,
+                                    code: code,
+                                    nameIndex: ops[2].word,
+                                    cacheSlot: slot,
+                                    deoptID: deoptID
+                                ),
+                                type: .tagged,
+                                word: w
+                            )
+                        } else {
+                            env[dst] = emitVal(
+                                .loadPolySlot(object: obj, entries: polyEntries, deoptID: deoptID),
+                                type: .tagged,
+                                word: w
+                            )
+                        }
+                    } else if cacheIdx >= 0 && cacheIdx < code.readCaches.count,
+                        code.readCaches.start[cacheIdx].ownShape != .max,
+                        code.readCaches.start[cacheIdx].snapshotOverflowEntries().overflowed,
+                        feedback?.monomorphicCallee(at: w) == nil,
+                        feedback?.polymorphicCallees(at: w).isEmpty != false,
+                        code.names[ops[2].word].pointee.packed != nil,
+                        let slot = feedback?.allocateDynamicNamedSlot()
+                    {
                         env[dst] = emitVal(
-                            .loadPolySlot(object: obj, entries: polyEntries, deoptID: deoptID),
+                            .loadNamedDynamic(
+                                object: obj,
+                                code: code,
+                                nameIndex: ops[2].word,
+                                cacheSlot: slot,
+                                deoptID: deoptID
+                            ),
                             type: .tagged,
                             word: w
                         )
@@ -3788,6 +3972,14 @@ enum Tier2IRBuilder {
                             word: w
                         )
                         env[dst] = emitVal(.charFromCode(codeUnit: ch), type: .string, word: w)
+                    } else if (obj.type == .object || mask == .object)
+                        && !knownDenseArrayValIDs.contains(obj.id)
+                    {
+                        env[dst] = emitVal(
+                            .getElemString(object: obj, key: key, deoptID: deoptID),
+                            type: .tagged,
+                            word: w
+                        )
                     } else {
                         env[dst] = emitVal(
                             .runtimeFallback(bytecodeWord: w, operands: [obj, key], deoptID: deoptID),
@@ -3832,6 +4024,13 @@ enum Tier2IRBuilder {
                         }
                         _ = emit(
                             .storeTypedElem(storage: storage, index: idx, value: rawVal, kind: kind),
+                            word: w
+                        )
+                    } else if (obj.type == .object || mask == .object)
+                        && !knownDenseArrayValIDs.contains(obj.id)
+                    {
+                        _ = emit(
+                            .setElemString(object: obj, key: key, value: val, deoptID: deoptID),
                             word: w
                         )
                     } else {
@@ -4692,8 +4891,12 @@ enum Tier2IRBuilder {
                             type: .tagged,
                             word: w
                         )
-                    } else if feedback?.hasPrivateNamedReceiver(at: w) == true,
+                    } else if feedback?.hasPrivateNamedReceiver(at: w) == true
+                        || (hasLocalClass && code.tier2DeoptCount > 0)
+                        || (feedback?.polymorphicReadEntries(at: cacheIdx).count ?? 0) >= 2,
                         let targetCode = feedback?.monomorphicCallee(at: w),
+                        feedback?.isForwardingCall(at: w) != true,
+                        code.names[nameIdx].pointee.packed != nil,
                         let slot = feedback?.allocateDynamicNamedSlot()
                     {
                         let loaded = emitVal(
@@ -4825,7 +5028,9 @@ enum Tier2IRBuilder {
                                             word: w
                                         )
                                     }
-                                } else {
+                                } else if isLast || pair.entry.depth > 1 {
+                                    // For non-last depth-1 arms, `checkShape` already verified
+                                    // `recv.shapeID`, `recv.prototypeRef != nil`, and `proto.shapeID`.
                                     _ = emit(
                                         .guardProtoChain(recv, entry: pair.entry, deoptID: deoptID),
                                         word: w
@@ -4873,6 +5078,39 @@ enum Tier2IRBuilder {
                             }
                             switchToIRBlock(mergeBID)
                             env[dst] = emitVal(.phi(incoming), type: .tagged, word: insn.end)
+                        } else if let targetCode = feedback?.monomorphicCallee(at: w),
+                            feedback?.isForwardingCall(at: w) != true,
+                            code.names[nameIdx].pointee.packed != nil,
+                            let slot = feedback?.allocateDynamicNamedSlot()
+                        {
+                            let loaded = emitVal(
+                                .loadNamedDynamic(
+                                    object: recv,
+                                    code: code,
+                                    nameIndex: nameIdx,
+                                    cacheSlot: slot,
+                                    deoptID: deoptID
+                                ),
+                                type: .tagged,
+                                word: w
+                            )
+                            _ = emit(
+                                .guardFunction(loaded, expectedCode: targetCode, deoptID: deoptID),
+                                word: w
+                            )
+                            env[dst] = emitVal(
+                                .callDirect(
+                                    callee: targetCode,
+                                    calleeValue: loaded,
+                                    receiver: recv,
+                                    args: args,
+                                    resultReg: dst,
+                                    resumeWord: insn.end,
+                                    deoptID: deoptID
+                                ),
+                                type: .tagged,
+                                word: w
+                            )
                         } else {
                             let undef = emitVal(.constUndefined, type: .tagged, word: w)
                             env[dst] = emitVal(
@@ -4891,6 +5129,39 @@ enum Tier2IRBuilder {
                                 word: w
                             )
                         }
+                    } else if let targetCode = feedback?.monomorphicCallee(at: w),
+                        feedback?.isForwardingCall(at: w) != true,
+                        code.names[nameIdx].pointee.packed != nil,
+                        let slot = feedback?.allocateDynamicNamedSlot()
+                    {
+                        let loaded = emitVal(
+                            .loadNamedDynamic(
+                                object: recv,
+                                code: code,
+                                nameIndex: nameIdx,
+                                cacheSlot: slot,
+                                deoptID: deoptID
+                            ),
+                            type: .tagged,
+                            word: w
+                        )
+                        _ = emit(
+                            .guardFunction(loaded, expectedCode: targetCode, deoptID: deoptID),
+                            word: w
+                        )
+                        env[dst] = emitVal(
+                            .callDirect(
+                                callee: targetCode,
+                                calleeValue: loaded,
+                                receiver: recv,
+                                args: args,
+                                resultReg: dst,
+                                resumeWord: insn.end,
+                                deoptID: deoptID
+                            ),
+                            type: .tagged,
+                            word: w
+                        )
                     } else {
                         let undef = emitVal(.constUndefined, type: .tagged, word: w)
                         env[dst] = emitVal(
@@ -5007,9 +5278,11 @@ enum Tier2IRBuilder {
                     let src = readReg(regOf(ops[1].word))
                     let deoptID = makeSnapshot(at: w, live: live, env: env)
                     let mask = feedback?.observedTypes(at: w) ?? []
-                    if !allocArrayValIDs.contains(src.id),
+                    let isForOf = forOfGetIteratorWords.contains(w)
+                    if isForOf || !allocArrayValIDs.contains(src.id),
                         mask.isOnlyDenseArray || (mask.isEmpty && knownDenseArrayValIDs.contains(src.id))
                     {
+                        knownDenseArrayValIDs.insert(src.id)
                         _ = emit(.guardPristineArrayIter(src, deoptID: deoptID), word: w)
                         _ = emit(.guardDenseArray(src, deoptID: deoptID), word: w)
                         let zero = emitVal(.constInt32(0), type: .int32, word: w)
@@ -5029,8 +5302,15 @@ enum Tier2IRBuilder {
                     let exitWord = w + Int(ops[2].word)
                     let deoptID = makeSnapshot(at: w, live: live, env: env)
                     let mask = feedback?.observedTypes(at: w) ?? []
-                    if mask.isOnlyDenseArray,
-                        !iterInitValIDs.contains(readReg(pair).id),
+                    let pairVal = readReg(pair)
+                    let domPairVal = domEnv[pair] ?? initialUndef
+                    let isKnownDensePair =
+                        knownDenseArrayValIDs.contains(pairVal.id)
+                        || (phiValueByBlockReg[b]?[pair]?.id == pairVal.id
+                            && knownDenseArrayValIDs.contains(domPairVal.id)
+                            && !iterInitValIDs.contains(domPairVal.id))
+                    if mask.isOnlyDenseArray || (mask.isEmpty && isKnownDensePair),
+                        !iterInitValIDs.contains(pairVal.id),
                         let exitBC = bcBlockByWord[exitWord],
                         let fallBC = bcBlockByWord[insn.end],
                         let exitIR = irBlockIDByBC[exitBC],
@@ -5303,6 +5583,99 @@ enum Tier2IRBuilder {
                     } else {
                         _ = emit(
                             .runtimeFallback(bytecodeWord: w, operands: [val], deoptID: deoptID),
+                            word: w
+                        )
+                    }
+
+                case .incrementVariable, .postIncrementVariable, .decrementVariable, .postDecrementVariable:
+                    let dst = regOf(ops[0].word)
+                    let varOffset = Int(ops[1].word)
+                    let deoptID = makeSnapshot(at: w, live: live, env: env)
+                    let cachePtr = UnsafeRawPointer(code.variables.start) + varOffset
+                    let envOff = JSJITOffsets.shared.environmentCache
+                    let fixedStart = cachePtr.load(
+                        fromByteOffset: envOff.fixedStart,
+                        as: UnsafeMutableRawPointer?.self
+                    )
+                    let mask = feedback?.observedTypes(at: w) ?? []
+                    let isInc =
+                        insn.opcode == .incrementVariable || insn.opcode == .postIncrementVariable
+                    let keepsOld =
+                        insn.opcode == .postIncrementVariable || insn.opcode == .postDecrementVariable
+                    if fixedStart != nil, mask.isOnlyInt32 || mask.isEmpty {
+                        let old = emitVal(
+                            .loadEnvVar(
+                                code: code,
+                                varOffset: varOffset,
+                                isGlobal: false,
+                                globalSlot: -1,
+                                scopeOwner: nil,
+                                deoptID: deoptID
+                            ),
+                            type: .tagged,
+                            word: w
+                        )
+                        let oldI = emitVal(.unboxInt32(old, deoptID: deoptID), type: .int32, word: w)
+                        let one = emitVal(.constInt32(1), type: .int32, word: w)
+                        let newI = emitVal(
+                            isInc
+                                ? .addI32(oldI, one, deoptID: deoptID)
+                                : .subI32(oldI, one, deoptID: deoptID),
+                            type: .int32,
+                            word: w
+                        )
+                        let newVal = emitVal(.boxInt32(newI), type: .tagged, word: w)
+                        _ = emit(
+                            .storeEnvVar(
+                                code: code,
+                                varOffset: varOffset,
+                                isGlobal: false,
+                                globalSlot: -1,
+                                value: newVal,
+                                scopeOwner: nil,
+                                deoptID: deoptID
+                            ),
+                            word: w
+                        )
+                        env[dst] = keepsOld ? emitVal(.boxInt32(oldI), type: .tagged, word: w) : newVal
+                    } else if fixedStart != nil, mask.isOnlyNumber {
+                        let old = emitVal(
+                            .loadEnvVar(
+                                code: code,
+                                varOffset: varOffset,
+                                isGlobal: false,
+                                globalSlot: -1,
+                                scopeOwner: nil,
+                                deoptID: deoptID
+                            ),
+                            type: .tagged,
+                            word: w
+                        )
+                        let oldF = emitVal(.unboxFloat64(old, deoptID: deoptID), type: .float64, word: w)
+                        let one = emitVal(.constFloat64(1.0), type: .float64, word: w)
+                        let newF = emitVal(
+                            isInc ? .addF64(oldF, one) : .subF64(oldF, one),
+                            type: .float64,
+                            word: w
+                        )
+                        let newVal = emitVal(.boxFloat64(newF), type: .tagged, word: w)
+                        _ = emit(
+                            .storeEnvVar(
+                                code: code,
+                                varOffset: varOffset,
+                                isGlobal: false,
+                                globalSlot: -1,
+                                value: newVal,
+                                scopeOwner: nil,
+                                deoptID: deoptID
+                            ),
+                            word: w
+                        )
+                        env[dst] = keepsOld ? emitVal(.boxFloat64(oldF), type: .tagged, word: w) : newVal
+                    } else {
+                        env[dst] = emitVal(
+                            .runtimeFallback(bytecodeWord: w, operands: [], deoptID: deoptID),
+                            type: .tagged,
                             word: w
                         )
                     }
@@ -6314,6 +6687,22 @@ enum IRVerifier {
                 }
                 try checkValue(val)
             }
+            for wb in snap.slotWritebacks {
+                if !wb.object.type.isTaggedCompatible && wb.object.type != .borrowedObj {
+                    throw IRVerificationError.invalidDeoptSnapshot(
+                        deoptID: snapID,
+                        message: "slotWriteback object \(wb.object) must be object-compatible"
+                    )
+                }
+                if wb.value.type == .rawPtr || wb.value.type == .borrowedObj {
+                    throw IRVerificationError.invalidDeoptSnapshot(
+                        deoptID: snapID,
+                        message: "slotWriteback value \(wb.value) cannot be \(wb.value.type)"
+                    )
+                }
+                try checkValue(wb.object)
+                try checkValue(wb.value)
+            }
             cur = snap.callerSnapshotID
         }
     }
@@ -6684,6 +7073,15 @@ enum IRVerifier {
             if let res = inst.result, !res.type.isTaggedCompatible && res.type != .borrowedObj {
                 try fail("loadNamedDynamic result must be tagged-compatible or borrowedObj, got \(res.type)")
             }
+        case .getElemString(let obj, let key, _):
+            try expectTagged(obj, "getElemString object")
+            try expectTagged(key, "getElemString key")
+            try expectResult(.tagged)
+        case .setElemString(let obj, let key, let val, _):
+            try expectVoid()
+            try expectTagged(obj, "setElemString object")
+            try expectTagged(key, "setElemString key")
+            try expectTagged(val, "setElemString value")
         case .allocArray(let elems, _):
             for (idx, elem) in elems.enumerated() {
                 try expectTagged(elem, "allocArray elem\(idx)")
@@ -6703,7 +7101,7 @@ enum IRVerifier {
             try expectTagged(it, "iterClose iterator")
         case .iterCloseFast(let it, let nxt, _):
             try expectVoid()
-            try expectTagged(it, "iterCloseFast iterator")
+            try expectObjectOperand(it, "iterCloseFast iterator")
             try expectTagged(nxt, "iterCloseFast nextOrPos")
         case .callDirect(_, let calleeVal, let recv, let args, _, _, _):
             if let calleeVal { try expectTagged(calleeVal, "callDirect callee") }

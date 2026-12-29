@@ -153,6 +153,10 @@
                     for (_, v) in snap.liveRegisters {
                         vals.append(v.id)
                     }
+                    for wb in snap.slotWritebacks {
+                        vals.append(wb.object.id)
+                        vals.append(wb.value.id)
+                    }
                     cur = snap.callerSnapshotID
                     steps += 1
                 }

@@ -9,13 +9,13 @@ enum Tier2Optimizer {
     /// Tunable optimization budgets.
     struct Options: Sendable {
         var maxInlineDepth: Int = 4
-        var maxInlinedOps: Int = 650
+        var maxInlinedOps: Int = 1100
         var maxSelfInlineOps: Int = 80
         var verifyEachPass: Bool = false
 
         init(
             maxInlineDepth: Int = 4,
-            maxInlinedOps: Int = 650,
+            maxInlinedOps: Int = 1100,
             maxSelfInlineOps: Int = 80,
             verifyEachPass: Bool = false
         ) {
@@ -83,13 +83,26 @@ enum Tier2Optimizer {
             Tier2IRBuilder.eliminateTrivialPhis(&fn)
         }
 
-        // Pass 4: Loop-Invariant Code Motion (LICM) + Post-LICM GVN/Peephole
+        // Pass 4: Loop-Invariant Code Motion (LICM) + Loop-Carried Object Slot Promotion + Post-LICM GVN/Peephole
         if hoistLoopInvariants(&fn) {
             gvnAndRedundantElim(&fn)
             if boxUnboxAndConstantPeephole(&fn) {
                 _ = boxUnboxAndConstantPeephole(&fn)
                 Tier2IRBuilder.eliminateTrivialPhis(&fn)
             }
+            if hoistLoopInvariants(&fn) {
+                gvnAndRedundantElim(&fn)
+                if boxUnboxAndConstantPeephole(&fn) {
+                    _ = boxUnboxAndConstantPeephole(&fn)
+                    Tier2IRBuilder.eliminateTrivialPhis(&fn)
+                }
+            }
+        }
+
+        if promoteLoopCarriedObjectSlots(&fn) {
+            gvnAndRedundantElim(&fn)
+            specializeTypesAndPeephole(&fn, feedback: feedback)
+            gvnAndRedundantElim(&fn)
             if hoistLoopInvariants(&fn) {
                 gvnAndRedundantElim(&fn)
                 if boxUnboxAndConstantPeephole(&fn) {
@@ -112,7 +125,9 @@ enum Tier2Optimizer {
                 lateSR = true
             }
         }
+        unboxDominatedSnapshotValues(&fn)
         deadCodeElimination(&fn)
+        sinkBoxesToColdExits(&fn)
         if lowerWrappingInt32Ops(&fn) {
             deadCodeElimination(&fn)
         }
@@ -182,6 +197,26 @@ enum Tier2Optimizer {
             }
         }
 
+        if promoteLoopCarriedObjectSlots(&fn) {
+            try IRVerifier.verify(fn)
+            gvnAndRedundantElim(&fn)
+            try IRVerifier.verify(fn)
+            specializeTypesAndPeephole(&fn, feedback: feedback)
+            try IRVerifier.verify(fn)
+            gvnAndRedundantElim(&fn)
+            try IRVerifier.verify(fn)
+            if hoistLoopInvariants(&fn) {
+                try IRVerifier.verify(fn)
+                gvnAndRedundantElim(&fn)
+                try IRVerifier.verify(fn)
+                if boxUnboxAndConstantPeephole(&fn) {
+                    _ = boxUnboxAndConstantPeephole(&fn)
+                    Tier2IRBuilder.eliminateTrivialPhis(&fn)
+                    try IRVerifier.verify(fn)
+                }
+            }
+        }
+
         var lateSR = true
         while lateSR {
             lateSR = false
@@ -196,7 +231,11 @@ enum Tier2Optimizer {
                 lateSR = true
             }
         }
+        unboxDominatedSnapshotValues(&fn)
+        try IRVerifier.verify(fn)
         deadCodeElimination(&fn)
+        try IRVerifier.verify(fn)
+        sinkBoxesToColdExits(&fn)
         try IRVerifier.verify(fn)
         lowerWrappingInt32Ops(&fn)
         try IRVerifier.verify(fn)
@@ -218,6 +257,17 @@ enum Tier2Optimizer {
         var totalInlinedOps = 0
         var madeProgress = true
         var calleeIRCache: [ObjectIdentifier: IRFunction?] = [:]
+        var rootHasLocalClass = false
+        do {
+            var w = 0
+            while w < fn.rootCode.wordCount, let insn = fn.rootCode.instruction(at: w) {
+                if insn.opcode == .beginClass {
+                    rootHasLocalClass = true
+                    break
+                }
+                w = insn.end
+            }
+        }
 
         while madeProgress && totalInlinedOps < options.maxInlinedOps {
             madeProgress = false
@@ -439,11 +489,35 @@ enum Tier2Optimizer {
                     if let existing = calleeIRCache[calleeKey] {
                         cachedIR = existing
                     } else {
-                        let calleeFeedback = feedback?.calleeFeedback(for: site.calleeCode)
+                        var calleeFeedback = feedback?.calleeFeedback(for: site.calleeCode)
+                        if let rootFB = feedback as? JSTier2Feedback {
+                            if let calleeT2 = site.calleeCode.tier2Feedback {
+                                if calleeT2.ordinaryRootShapeID == .max {
+                                    calleeT2.ordinaryRootShapeID = rootFB.ordinaryRootShapeID
+                                }
+                                if calleeT2.arrayPrototypeShapeID == .max {
+                                    calleeT2.arrayPrototypeShapeID = rootFB.arrayPrototypeShapeID
+                                }
+                                if calleeT2.arrayPushDirectPtr == 0 {
+                                    calleeT2.arrayPushDirectPtr = rootFB.arrayPushDirectPtr
+                                }
+                                if calleeT2.arrayPopDirectPtr == 0 {
+                                    calleeT2.arrayPopDirectPtr = rootFB.arrayPopDirectPtr
+                                }
+                            }
+                            if let base = calleeFeedback {
+                                calleeFeedback = JSInlinedCalleeFeedback(
+                                    base: base,
+                                    calleeCode: site.calleeCode,
+                                    rootFB: rootFB
+                                )
+                            }
+                        }
                         if case .success(let built) = Tier2IRBuilder.build(
                             code: site.calleeCode,
                             feedback: calleeFeedback,
-                            allowPureArguments: isPureArgsTarget
+                            allowPureArguments: isPureArgsTarget,
+                            forceDynamicNamed: rootHasLocalClass
                         ) {
                             if isPureArgsTarget {
                                 let argReg =
@@ -889,6 +963,91 @@ enum Tier2Optimizer {
         return true
     }
 
+    /// Inlined callee feedback wrapper that inherits root realm metadata (ordinary root shape ID,
+    /// `Array.prototype` shape/push/pop direct pointers, and root-owned dynamic named cache slots)
+    /// when a callee is inlined before compiling on its own.
+    private struct JSInlinedCalleeFeedback: Tier2IRFeedback {
+        let base: any Tier2IRFeedback
+        private unowned(unsafe) let calleeCode: JSBytecode
+        private unowned(unsafe) let rootFB: JSTier2Feedback
+
+        init(base: any Tier2IRFeedback, calleeCode: JSBytecode, rootFB: JSTier2Feedback) {
+            self.base = base
+            self.calleeCode = calleeCode
+            self.rootFB = rootFB
+        }
+
+        func monomorphicCallee(at word: Int) -> JSBytecode? { base.monomorphicCallee(at: word) }
+        func observedTypes(at word: Int) -> IRTypeMask { base.observedTypes(at: word) }
+        func monomorphicReadCache(at index: Int) -> (shapeID: UInt32, slot: Int, isOwn: Bool)? {
+            base.monomorphicReadCache(at: index)
+        }
+        func monomorphicReadEntry(at index: Int) -> IRReadCacheEntry? { base.monomorphicReadEntry(at: index) }
+        func polymorphicReadEntries(at index: Int) -> [IRReadCacheEntry] {
+            base.polymorphicReadEntries(at: index)
+        }
+        func polymorphicCallees(at word: Int) -> [(shapeID: UInt32, protoShapeID: UInt32, callee: JSBytecode)]
+        {
+            base.polymorphicCallees(at: word)
+        }
+        func monomorphicSetterEntry(at index: Int) -> IRReadCacheEntry? {
+            base.monomorphicSetterEntry(at: index)
+        }
+        func monomorphicWriteCache(at index: Int) -> (
+            beforeShapeID: UInt32, afterShapeID: UInt32, slot: Int
+        )? { base.monomorphicWriteCache(at: index) }
+        func monomorphicWriteAdd(at index: Int) -> IRWriteAddEntry? { base.monomorphicWriteAdd(at: index) }
+        func calleeFeedback(for nestedCode: JSBytecode) -> (any Tier2IRFeedback)? {
+            guard let inner = base.calleeFeedback(for: nestedCode) else { return nil }
+            return JSInlinedCalleeFeedback(base: inner, calleeCode: nestedCode, rootFB: rootFB)
+        }
+        func observedTypedArrayKind(at word: Int) -> JSTypedElementKind? {
+            base.observedTypedArrayKind(at: word)
+        }
+        func isForwardingCall(at word: Int) -> Bool { base.isForwardingCall(at: word) }
+        func isForwardingApply(at word: Int) -> Bool { base.isForwardingApply(at: word) }
+        func monomorphicBoundCallee(at word: Int) -> (targetCode: JSBytecode, boundArgCount: Int)? {
+            base.monomorphicBoundCallee(at: word)
+        }
+        func monomorphicConstructSite(at word: Int) -> IRConstructSiteInfo? {
+            base.monomorphicConstructSite(at: word)
+        }
+        func ordinaryObjectRootShapeID() -> UInt32? {
+            base.ordinaryObjectRootShapeID() ?? rootFB.ordinaryObjectRootShapeID()
+        }
+        func monomorphicMathIntrinsic(at word: Int) -> (intrinsic: IRMathIntrinsic, directPtr: UInt64)? {
+            base.monomorphicMathIntrinsic(at: word)
+        }
+        func monomorphicArrayIntrinsic(
+            at word: Int,
+            cacheIndex: Int,
+            propName: String
+        ) -> (isPush: Bool, directPtr: UInt64)? {
+            if let existing = base.monomorphicArrayIntrinsic(
+                at: word,
+                cacheIndex: cacheIndex,
+                propName: propName
+            ) {
+                return existing
+            }
+            guard rootFB.arrayPrototypeShapeID != .max,
+                let rc = JSTier2Feedback.readEntry(from: calleeCode, at: cacheIndex),
+                rc.kind == .data, rc.depth == 1, rc.hop0 == rootFB.arrayPrototypeShapeID
+            else { return nil }
+            if propName == "push" && rootFB.arrayPushDirectPtr != 0 {
+                return (isPush: true, directPtr: rootFB.arrayPushDirectPtr)
+            }
+            if propName == "pop" && rootFB.arrayPopDirectPtr != 0 {
+                return (isPush: false, directPtr: rootFB.arrayPopDirectPtr)
+            }
+            return nil
+        }
+        func hasPrivateNamedReceiver(at word: Int) -> Bool { base.hasPrivateNamedReceiver(at: word) }
+        func allocateDynamicNamedSlot() -> UnsafeMutablePointer<JSTier2DynamicNamedSlot>? {
+            rootFB.allocateDynamicNamedSlot()
+        }
+    }
+
     private struct InlineCallSite {
         let calleeCode: JSBytecode
         let calleeValue: IRValue?
@@ -907,7 +1066,7 @@ enum Tier2Optimizer {
         allowConstructor: Bool = false,
         allowPureArguments: Bool = false
     ) -> Bool {
-        guard code.wordCount <= 220,
+        guard code.wordCount <= 320,
             (code.entry.isCallable || (allowConstructor && code.entry.isConstructor))
                 && (!code.entry.takesArguments || (allowPureArguments && !code.entry.mirrorsParameters))
                 && !code.entry.mirrorsParameters
@@ -1665,13 +1824,62 @@ enum Tier2Optimizer {
                     if case .boxFloat64(let rawF) = defOp(of: rv) {
                         fn.blocks[bIdx].instructions[i].op = .guardInt32(resolve(rawF), deoptID: deoptID)
                         changed = true
+                    } else {
+                        // Drop `guardInt32(v, d)` when a matching `unboxInt32(v, d)` follows in
+                        // the same block with no intervening side effects or different deoptID
+                        // (unlocks `load + unbox` fusion for binary expressions `a.x + a.y`).
+                        var k = i + 1
+                        var redundant = false
+                        while k < fn.blocks[bIdx].instructions.count {
+                            let nextInst = fn.blocks[bIdx].instructions[k]
+                            if nextInst.op.isTerminator { break }
+                            if case .unboxInt32(let uv, let ud) = nextInst.op,
+                                resolve(uv).id == rv.id && ud == deoptID
+                            {
+                                redundant = true
+                                break
+                            }
+                            if let nd = nextInst.op.deoptID, nd != deoptID { break }
+                            switch nextInst.op.memoryEffect {
+                            case .none, .readHeap, .guardCheck: k += 1
+                            default: k = fn.blocks[bIdx].instructions.count
+                            }
+                        }
+                        if redundant {
+                            fn.blocks[bIdx].instructions.remove(at: i)
+                            changed = true
+                            continue
+                        }
                     }
-                case .guardNumber(let v, _):
+                case .guardNumber(let v, let deoptID):
                     let rv = resolve(v)
                     if rv.type == .int32 || rv.type == .float64 || knownScalar(of: rv, defs: defs).isNumeric {
                         fn.blocks[bIdx].instructions.remove(at: i)
                         changed = true
                         continue
+                    } else {
+                        var k = i + 1
+                        var redundant = false
+                        while k < fn.blocks[bIdx].instructions.count {
+                            let nextInst = fn.blocks[bIdx].instructions[k]
+                            if nextInst.op.isTerminator { break }
+                            if case .unboxFloat64(let uv, let ud) = nextInst.op,
+                                resolve(uv).id == rv.id && ud == deoptID
+                            {
+                                redundant = true
+                                break
+                            }
+                            if let nd = nextInst.op.deoptID, nd != deoptID { break }
+                            switch nextInst.op.memoryEffect {
+                            case .none, .readHeap, .guardCheck: k += 1
+                            default: k = fn.blocks[bIdx].instructions.count
+                            }
+                        }
+                        if redundant {
+                            fn.blocks[bIdx].instructions.remove(at: i)
+                            changed = true
+                            continue
+                        }
                     }
                 case .guardBool(let v, _):
                     let rv = resolve(v)
@@ -1681,7 +1889,55 @@ enum Tier2Optimizer {
                         continue
                     }
                 case .guardObject(let v, _):
-                    if resolve(v).type == .object {
+                    let rv = resolve(v)
+                    if rv.type == .object {
+                        fn.blocks[bIdx].instructions.remove(at: i)
+                        changed = true
+                        continue
+                    }
+                    if case .selectTupleElem(_, let elems) = defOp(of: rv), !elems.isEmpty,
+                        elems.allSatisfy({
+                            let re = resolve($0)
+                            if re.type == .object { return true }
+                            if case .allocArray = defOp(of: re) { return true }
+                            return false
+                        })
+                    {
+                        fn.blocks[bIdx].instructions.remove(at: i)
+                        changed = true
+                        continue
+                    }
+                case .guardDenseArray(let v, _):
+                    let rv = resolve(v)
+                    if case .selectTupleElem(_, let elems) = defOp(of: rv), !elems.isEmpty,
+                        elems.allSatisfy({
+                            if case .allocArray = defOp(of: $0) { return true }
+                            return false
+                        })
+                    {
+                        fn.blocks[bIdx].instructions.remove(at: i)
+                        changed = true
+                        continue
+                    }
+                case .guardPristineArrayIter(let v, let deoptID):
+                    let rv = resolve(v)
+                    if case .selectTupleElem(_, let elems) = defOp(of: rv), !elems.isEmpty,
+                        elems.allSatisfy({
+                            if case .allocArray = defOp(of: $0) { return true }
+                            return false
+                        })
+                    {
+                        fn.blocks[bIdx].instructions[i].op = .guardArrayIteratorIntact(deoptID: deoptID)
+                        changed = true
+                    }
+                case .iterCloseFast(let v, _, _):
+                    let rv = resolve(v)
+                    if case .selectTupleElem(_, let elems) = defOp(of: rv), !elems.isEmpty,
+                        elems.allSatisfy({
+                            if case .allocArray = defOp(of: $0) { return true }
+                            return false
+                        })
+                    {
                         fn.blocks[bIdx].instructions.remove(at: i)
                         changed = true
                         continue
@@ -1721,6 +1977,90 @@ enum Tier2Optimizer {
                 var rewriteOp: IROp?
 
                 switch inst.op {
+                case .loadArrayLength(let arr):
+                    if case .selectTupleElem(_, let elems) = defOp(of: arr), !elems.isEmpty {
+                        var commonLen: Int? = nil
+                        var allMatch = true
+                        for e in elems {
+                            if case .allocArray(let inner, _) = defOp(of: e) {
+                                if let cl = commonLen {
+                                    if cl != inner.count {
+                                        allMatch = false
+                                        break
+                                    }
+                                } else {
+                                    commonLen = inner.count
+                                }
+                            } else {
+                                allMatch = false
+                                break
+                            }
+                        }
+                        if allMatch, let len = commonLen {
+                            rewriteOp = .constInt32(Int32(len))
+                        }
+                    }
+                case .loadDenseElem(let storage, let index, _):
+                    if case .loadArrayStorage(let arr) = defOp(of: storage),
+                        case .selectTupleElem(let outerIdx, let outerElems) = defOp(of: arr),
+                        !outerElems.isEmpty,
+                        case .constInt32(let c) = defOp(of: index), c >= 0
+                    {
+                        let k = Int(c)
+                        var projected: [IRValue] = []
+                        projected.reserveCapacity(outerElems.count)
+                        for e in outerElems {
+                            if case .allocArray(let inner, _) = defOp(of: e), k < inner.count {
+                                projected.append(resolve(inner[k]))
+                            } else {
+                                break
+                            }
+                        }
+                        if projected.count == outerElems.count {
+                            // Verify none of the inner arrays are mutated anywhere in the function.
+                            let innerIDs = Set(outerElems.map { resolve($0).id })
+                            var mutated = false
+                            for blk in fn.blocks where !mutated {
+                                for uInst in blk.instructions {
+                                    switch uInst.op {
+                                    case .storeDenseElem(let st, _, _):
+                                        if case .loadArrayStorage(let a) = defOp(of: st),
+                                            innerIDs.contains(resolve(a).id)
+                                        {
+                                            mutated = true
+                                        }
+                                    case .arrayPush1(let a, _, _), .arrayPop(let a, _),
+                                        .appendSpreadDense(let a, _, _):
+                                        if innerIDs.contains(resolve(a).id) { mutated = true }
+                                    case .callDirect(_, _, let r, let args, _, _, _):
+                                        if innerIDs.contains(resolve(r).id)
+                                            || args.contains(where: { innerIDs.contains(resolve($0).id) })
+                                        {
+                                            mutated = true
+                                        }
+                                    case .callGeneric(let c, let r, let args, _, _, _, _, _, _):
+                                        if innerIDs.contains(resolve(c).id)
+                                            || innerIDs.contains(resolve(r).id)
+                                            || args.contains(where: { innerIDs.contains(resolve($0).id) })
+                                        {
+                                            mutated = true
+                                        }
+                                    case .storeOwnSlot(_, _, let v, _):
+                                        if innerIDs.contains(resolve(v).id) { mutated = true }
+                                    default:
+                                        break
+                                    }
+                                    if mutated { break }
+                                }
+                            }
+                            if !mutated {
+                                rewriteOp = .selectTupleElem(
+                                    index: resolve(outerIdx),
+                                    elems: projected
+                                )
+                            }
+                        }
+                    }
                 case .unboxInt32(let v, let deoptID):
                     if case .boxInt32(let raw) = defOp(of: v) {
                         replacement = resolve(raw)
@@ -2087,6 +2427,18 @@ enum Tier2Optimizer {
                     }
                 }
             }
+            for wbIdx in fn.deoptSnapshots[sIdx].slotWritebacks.indices {
+                let val = fn.deoptSnapshots[sIdx].slotWritebacks[wbIdx].value
+                if let op = defOp(of: val) {
+                    switch op {
+                    case .boxInt32(let raw), .boxFloat64(let raw), .boxBool(let raw):
+                        fn.deoptSnapshots[sIdx].slotWritebacks[wbIdx].value = resolve(raw)
+                        changed = true
+                    default:
+                        break
+                    }
+                }
+            }
         }
         if foldedBranch {
             fn.recomputeCFGAndLoops()
@@ -2096,6 +2448,53 @@ enum Tier2Optimizer {
             changed = true
         }
         return changed
+    }
+
+    /// Replaces tagged values in deopt snapshots with a dominating `unboxInt32`/`unboxFloat64`
+    /// result when every user of that snapshot is strictly dominated by the unbox. Run once before
+    /// final DCE so `loadOwnSlot`/`loadDenseElem` results drop to single-use and fuse cleanly with
+    /// their `unbox*` in codegen without adding repeated fixed-point overhead.
+    private static func unboxDominatedSnapshotValues(_ fn: inout IRFunction) {
+        var unboxByTagged: [Int: (blockID: Int, instIdx: Int, unboxed: IRValue)] = [:]
+        for b in fn.blocks {
+            for (idx, inst) in b.instructions.enumerated() {
+                guard let res = inst.result else { continue }
+                switch inst.op {
+                case .unboxInt32(let src, _), .unboxFloat64(let src, _):
+                    if unboxByTagged[src.id] == nil {
+                        unboxByTagged[src.id] = (b.id, idx, res)
+                    }
+                default:
+                    break
+                }
+            }
+        }
+        guard !unboxByTagged.isEmpty else { return }
+
+        var snapUseSites: [Int: [(blockID: Int, instIdx: Int)]] = [:]
+        for b in fn.blocks {
+            if let eid = b.entrySnapshotID {
+                snapUseSites[eid, default: []].append((b.id, -1))
+            }
+            for (idx, inst) in b.instructions.enumerated() {
+                if let dID = inst.op.deoptID {
+                    snapUseSites[dID, default: []].append((b.id, idx))
+                }
+            }
+        }
+        for sIdx in fn.deoptSnapshots.indices {
+            guard let sites = snapUseSites[sIdx], !sites.isEmpty else { continue }
+            for (reg, val) in fn.deoptSnapshots[sIdx].liveRegisters {
+                if let ub = unboxByTagged[val.id],
+                    sites.allSatisfy({ site in
+                        (site.blockID == ub.blockID && site.instIdx > ub.instIdx)
+                            || (site.blockID != ub.blockID && fn.dominates(ub.blockID, site.blockID))
+                    })
+                {
+                    fn.deoptSnapshots[sIdx].liveRegisters[reg] = ub.unboxed
+                }
+            }
+        }
     }
 
     /// Unboxes tagged phis whose incoming values are all `boxRawBitsI32(...)` (or sibling raw-bits phis),
@@ -2188,6 +2587,12 @@ enum Tier2Optimizer {
             for (reg, val) in fn.deoptSnapshots[sIdx].liveRegisters {
                 if let nb = newBoxVal[val.id] {
                     fn.deoptSnapshots[sIdx].liveRegisters[reg] = nb
+                }
+            }
+            for wbIdx in fn.deoptSnapshots[sIdx].slotWritebacks.indices {
+                let val = fn.deoptSnapshots[sIdx].slotWritebacks[wbIdx].value
+                if let nb = newBoxVal[val.id] {
+                    fn.deoptSnapshots[sIdx].slotWritebacks[wbIdx].value = nb
                 }
             }
         }
@@ -2410,6 +2815,12 @@ enum Tier2Optimizer {
             for (reg, val) in fn.deoptSnapshots[sIdx].liveRegisters {
                 if let unboxed = newPhiVal[val.id] {
                     fn.deoptSnapshots[sIdx].liveRegisters[reg] = unboxed
+                }
+            }
+            for wbIdx in fn.deoptSnapshots[sIdx].slotWritebacks.indices {
+                let val = fn.deoptSnapshots[sIdx].slotWritebacks[wbIdx].value
+                if let unboxed = newPhiVal[val.id] {
+                    fn.deoptSnapshots[sIdx].slotWritebacks[wbIdx].value = unboxed
                 }
             }
         }
@@ -2758,6 +3169,20 @@ enum Tier2Optimizer {
                     kept.append(inst)
                     continue
 
+                case .iterCloseFast(let arr, let nextOrPos, _):
+                    if heap.pristineArrayIterGuards.contains(arr.id) {
+                        // If `nextOrPos` is a known `boxRawBitsI32` (always has `numberTag`),
+                        // closing an already-guarded pristine dense array iterator is a no-op.
+                        var isRawBits = false
+                        for prev in kept.reversed() where prev.result?.id == nextOrPos.id {
+                            if case .boxRawBitsI32 = prev.op { isRawBits = true }
+                            break
+                        }
+                        if isRawBits { continue }
+                    }
+                    kept.append(inst)
+                    continue
+
                 case .isNullish(let v), .isUndefined(let v):
                     if v.type == .object || v.type == .borrowedObj || v.type == .string
                         || !v.type.isTaggedCompatible
@@ -2770,6 +3195,35 @@ enum Tier2Optimizer {
                     }
 
                 // 2. Redundant heap load elimination & store-to-load forwarding
+                case .allocObject(let code, let planIndex, let values, _):
+                    if let res = inst.result {
+                        imm.insert(.object(res.id))
+                        if let planIndex {
+                            let plan = code.plans[Int32(planIndex)].pointee
+                            if plan.methods.isEmpty {
+                                let shapeID = plan.shape.cachedShapeID
+                                if shapeID != 0 {
+                                    heap.shapeGuards[res.id] = shapeID
+                                }
+                                for (slotIdx, val) in values.enumerated() {
+                                    heap.slotLoads[SlotKey(objID: res.id, slot: slotIdx)] = val
+                                }
+                            }
+                        }
+                    }
+                    kept.append(inst)
+                    continue
+
+                case .allocConstructed(_, _, let initShape, _):
+                    if let res = inst.result {
+                        imm.insert(.object(res.id))
+                        if initShape != 0 {
+                            heap.shapeGuards[res.id] = initShape
+                        }
+                    }
+                    kept.append(inst)
+                    continue
+
                 case .loadOwnSlot(let obj, let slot):
                     if let res = inst.result {
                         let key = SlotKey(objID: obj.id, slot: slot)
@@ -3093,11 +3547,12 @@ enum Tier2Optimizer {
             var guardedProtoOutside = Set<Int>()
             var guardedArrayOutside = Set<Int>()
             var guardedStringOutside = Set<Int>()
+            var sawShapeClobber = false
             var curDom: Int? = preheaderID
             var domWalkSteps = 0
             while let d = curDom, domWalkSteps <= fn.blocks.count {
                 if let dIdx = fn.blockIndex(for: d) {
-                    for inst in fn.blocks[dIdx].instructions {
+                    for inst in fn.blocks[dIdx].instructions.reversed() {
                         switch inst.op {
                         case .guardShape(let o, _, _): guardedShapeOutside.insert(o.id)
                         case .guardProtoChain(let o, _, _):
@@ -3107,8 +3562,29 @@ enum Tier2Optimizer {
                             .guardPristineArrayIter(let a, _):
                             guardedArrayOutside.insert(a.id)
                         case .guardString(let s, _): guardedStringOutside.insert(s.id)
-                        default: break
+                        case .allocObject(let c, let planIdx, _, _):
+                            if !sawShapeClobber, let res = inst.result, let planIdx,
+                                c.plans[Int32(planIdx)].pointee.methods.isEmpty
+                            {
+                                guardedShapeOutside.insert(res.id)
+                            }
+                        case .allocConstructed(_, _, let initShape, _):
+                            if !sawShapeClobber, let res = inst.result, initShape != 0 {
+                                guardedShapeOutside.insert(res.id)
+                            }
+                        default:
+                            switch inst.op.memoryEffect {
+                            case .clobberAll:
+                                sawShapeClobber = true
+                            case .writeSlot(_, let changesShape):
+                                if changesShape { sawShapeClobber = true }
+                            default:
+                                break
+                            }
                         }
+                    }
+                    if fn.blocks[dIdx].predecessors.count > 1 {
+                        sawShapeClobber = true
                     }
                     let nextDom = fn.blocks[dIdx].immediateDominator
                     curDom = (nextDom == d) ? nil : nextDom
@@ -3123,11 +3599,153 @@ enum Tier2Optimizer {
                 updatedLoop.bodyBlockIDs.contains(bID)
                     && updatedLoop.latchBlockIDs.allSatisfy { latch in fn.dominates(bID, latch) }
             }
+            let allLoopBlocks = fn.rpoOrder.filter { updatedLoop.bodyBlockIDs.contains($0) }
+
+            // Identify strictly non-escaping, read-only `allocArray`s in `fn` (including nested
+            // constant tuple tables like `[[1, 0], [-1, 0], [0, 1], [0, -1]]`) that can be safely
+            // hoisted out of any loop block when all their elements are loop-invariant.
+            let loopHasAllocArray = allLoopBlocks.contains { bID in
+                guard let bIdx = fn.blockIndex(for: bID) else { return false }
+                return fn.blocks[bIdx].instructions.contains {
+                    if case .allocArray = $0.op { return true }
+                    return false
+                }
+            }
+            var readOnlyAllocArrays = Set<Int>()
+            var defInstInLoop: [Int: (bID: Int, op: IROp)] = [:]
+            if loopHasAllocArray {
+                var allUsesByVal: [Int: [(inst: IRInstruction, resID: Int?)]] = [:]
+                var allocCandidates: [Int] = []
+                for blk in fn.blocks {
+                    for inst in blk.instructions {
+                        if let res = inst.result {
+                            if updatedLoop.bodyBlockIDs.contains(blk.id) {
+                                defInstInLoop[res.id] = (blk.id, inst.op)
+                            }
+                            switch inst.op {
+                            case .allocArray, .selectTupleElem:
+                                allocCandidates.append(res.id)
+                                readOnlyAllocArrays.insert(res.id)
+                            default:
+                                break
+                            }
+                        }
+                        for opnd in inst.op.operands {
+                            allUsesByVal[opnd.id, default: []].append((inst, inst.result?.id))
+                        }
+                    }
+                }
+                var pruning = true
+                while pruning {
+                    pruning = false
+                    for arrID in allocCandidates where readOnlyAllocArrays.contains(arrID) {
+                        let uses = allUsesByVal[arrID] ?? []
+                        let ok = uses.allSatisfy { entry in
+                            switch entry.inst.op {
+                            case .guardDenseArray, .guardPristineArrayIter, .guardObject,
+                                .loadArrayLength, .iterCloseFast, .isNullish, .isUndefined:
+                                return true
+                            case .loadArrayStorage:
+                                guard let storID = entry.resID else { return false }
+                                return (allUsesByVal[storID] ?? []).allSatisfy { sEntry in
+                                    switch sEntry.inst.op {
+                                    case .loadDenseElem, .loadDenseElemBorrowed: return true
+                                    default: return false
+                                    }
+                                }
+                            case .allocArray, .selectTupleElem:
+                                guard let outerID = entry.resID else { return false }
+                                return readOnlyAllocArrays.contains(outerID)
+                            default:
+                                return false
+                            }
+                        }
+                        if !ok {
+                            readOnlyAllocArrays.remove(arrID)
+                            pruning = true
+                        }
+                    }
+                }
+            }
 
             // 6. Fixed-point hoisting into `preheaderID`
             var hoistedAny = true
             while hoistedAny {
                 hoistedAny = false
+
+                // 6a. Hoist strictly non-escaping read-only `allocArray`s (and ONLY the pure
+                //     constants/boxes feeding them) from ANY loop block (even behind `if/continue`).
+                if !readOnlyAllocArrays.isEmpty, let pSnap = preheaderSnapID,
+                    fn.deoptSnapshots[pSnap].inlineDepth == 0
+                {
+                    func isPureHoistableConstOrBox(_ valID: Int, depth: Int = 0) -> Bool {
+                        if depth > 4 { return false }
+                        guard let db = defBlockByValue[valID] else { return false }
+                        if !updatedLoop.bodyBlockIDs.contains(db) { return true }
+                        guard let info = defInstInLoop[valID] else { return false }
+                        switch info.op {
+                        case .constInt32, .constFloat64, .constBool, .constString,
+                            .constNull, .constUndefined, .constTagged:
+                            return true
+                        case .boxInt32(let inner), .boxFloat64(let inner), .boxBool(let inner):
+                            return isPureHoistableConstOrBox(inner.id, depth: depth + 1)
+                        default:
+                            return false
+                        }
+                    }
+                    func hoistValToPreheader(_ valID: Int) {
+                        guard let db = defBlockByValue[valID], updatedLoop.bodyBlockIDs.contains(db),
+                            let srcBIdx = fn.blockIndex(for: db),
+                            let srcIIdx = fn.blocks[srcBIdx].instructions.firstIndex(where: {
+                                $0.result?.id == valID
+                            })
+                        else { return }
+                        let opnds = fn.blocks[srcBIdx].instructions[srcIIdx].op.operands
+                        for opnd in opnds { hoistValToPreheader(opnd.id) }
+                        guard
+                            let curIIdx = fn.blocks[srcBIdx].instructions.firstIndex(where: {
+                                $0.result?.id == valID
+                            })
+                        else { return }
+                        let moved = fn.blocks[srcBIdx].instructions.remove(at: curIIdx)
+                        let preIdx = fn.blockIndex(for: preheaderID)!
+                        let insertPos = max(0, fn.blocks[preIdx].instructions.count - 1)
+                        fn.blocks[preIdx].instructions.insert(moved, at: insertPos)
+                        defBlockByValue[valID] = preheaderID
+                    }
+
+                    for bID in allLoopBlocks {
+                        guard let bIdx = fn.blockIndex(for: bID) else { continue }
+                        var i = 0
+                        while i < fn.blocks[bIdx].instructions.count {
+                            let inst = fn.blocks[bIdx].instructions[i]
+                            guard case .allocArray(let elems, _) = inst.op,
+                                let res = inst.result,
+                                readOnlyAllocArrays.contains(res.id),
+                                fn.rootCode.instruction(at: inst.bytecodeWord)?.opcode == .newArray,
+                                elems.allSatisfy({ isPureHoistableConstOrBox($0.id) })
+                            else {
+                                i += 1
+                                continue
+                            }
+                            for e in elems { hoistValToPreheader(e.id) }
+                            guard
+                                let curIIdx = fn.blocks[bIdx].instructions.firstIndex(where: {
+                                    $0.result?.id == res.id
+                                })
+                            else { break }
+                            var moved = fn.blocks[bIdx].instructions.remove(at: curIIdx)
+                            moved.op.setDeoptID(pSnap)
+                            let preIdx = fn.blockIndex(for: preheaderID)!
+                            let insertPos = max(0, fn.blocks[preIdx].instructions.count - 1)
+                            fn.blocks[preIdx].instructions.insert(moved, at: insertPos)
+                            defBlockByValue[res.id] = preheaderID
+                            hoistedAny = true
+                            hoistedAnythingGlobal = true
+                            i = curIIdx
+                        }
+                    }
+                }
 
                 for bID in alwaysExecutedBlocks {
                     guard let bIdx = fn.blockIndex(for: bID) else { continue }
@@ -3175,7 +3793,7 @@ enum Tier2Optimizer {
                         case .loadSuperBase:
                             canHoist = !loopEffects.clobberAll && preheaderSnapID != nil
                             needsPreheaderSnap = true
-                        case .loadPolySlot:
+                        case .loadPolySlot, .loadNamedDynamic:
                             canHoist =
                                 !loopEffects.clobberAll && !loopEffects.changesShape
                                 && loopEffects.writtenSlots.isEmpty && preheaderSnapID != nil
@@ -3412,6 +4030,595 @@ enum Tier2Optimizer {
             liveRegisters: preLive,
             inlineDepth: headerSnap.inlineDepth
         )
+    }
+
+    // MARK: - Pass 4b: Loop-Carried Object Slot Promotion
+
+    /// Promotes `loadOwnSlot`/`storeOwnSlot` pairs on loop-invariant shape-guarded objects into
+    /// loop-carried SSA phis (which subsequent `unboxTypedPhis` lowers into unboxed GPR/FPR phis)
+    /// when no aliasing store, prototype lookup, shape transition, or call can occur in the loop.
+    ///
+    /// Correctness guarantees:
+    /// - Loop exit edges and in-loop `returnVal` exits flush the promoted slot values back to
+    ///   `object.slots[slot]` via `storeOwnSlot`.
+    /// - Every deoptimization snapshot reachable inside the loop records `slotWritebacks` for the
+    ///   current reaching value of each promoted slot so the cold deopt stub flushes them before
+    ///   entering `deoptExit`, keeping hot loop bodies completely free of memory stores.
+    @discardableResult
+    static func promoteLoopCarriedObjectSlots(_ fn: inout IRFunction) -> Bool {
+        // Fast early exit when no in-place `storeOwnSlot` exists anywhere in the function.
+        let hasAnyStoreOwnSlot = fn.blocks.contains { blk in
+            blk.instructions.contains {
+                if case .storeOwnSlot(_, _, _, nil) = $0.op { return true }
+                return false
+            }
+        }
+        guard hasAnyStoreOwnSlot else { return false }
+        fn.recomputeCFGAndLoops()
+        guard !fn.loops.isEmpty else { return false }
+
+        struct PromotedKey: Hashable {
+            let objID: Int
+            let slot: Int
+        }
+
+        // Identify non-escaping local `allocObject` allocations (cannot alias any other SSA value
+        // and can never appear on another object's prototype chain).
+        var defOpGlobal: [Int: IROp] = [:]
+        var allInstUses: [Int: [IROp]] = [:]
+        for block in fn.blocks {
+            for inst in block.instructions {
+                if let res = inst.result { defOpGlobal[res.id] = inst.op }
+                for opnd in inst.op.operands {
+                    allInstUses[opnd.id, default: []].append(inst.op)
+                }
+            }
+        }
+        var nonEscapingAllocObjIDs = Set<Int>()
+        for (valID, op) in defOpGlobal {
+            guard case .allocObject = op else { continue }
+            let uses = allInstUses[valID] ?? []
+            let nonEscaping = uses.allSatisfy { uOp in
+                switch uOp {
+                case .guardObject, .guardShape, .guardProtoChain, .checkShape, .isNullish, .isUndefined,
+                    .loadOwnSlot, .loadOwnSlotBorrowed:
+                    return true
+                case .storeOwnSlot(let o, _, let v, let newShapeID):
+                    return o.id == valID && v.id != valID && newShapeID == nil
+                default:
+                    return false
+                }
+            }
+            if nonEscaping { nonEscapingAllocObjIDs.insert(valID) }
+        }
+
+        var promotedAnythingGlobal = false
+        let orderedHeaders = fn.loops.sorted { $0.depth > $1.depth }.map(\.headerBlockID)
+
+        for headerID in orderedHeaders {
+            fn.recomputeCFGAndLoops()
+            guard let loop = fn.loops.first(where: { $0.headerBlockID == headerID }) else { continue }
+            let bodyIDs = loop.bodyBlockIDs
+
+            // Require a reducible natural loop (every non-header block's predecessors lie inside the loop).
+            var reducible = true
+            for bID in bodyIDs where bID != headerID {
+                guard let bIdx = fn.blockIndex(for: bID),
+                    fn.blocks[bIdx].predecessors.allSatisfy({ bodyIDs.contains($0) })
+                else {
+                    reducible = false
+                    break
+                }
+            }
+            guard reducible else { continue }
+
+            // Summarize loop memory effects and object-slot accesses.
+            var hasClobberOrShapeOrGlobal = false
+            var hasNonOwnPropertyRead = false
+            var defBlockByVal: [Int: Int] = [:]
+            var defOpByVal: [Int: IROp] = [:]
+            var slotAccessorObjects: [Int: Set<Int>] = [:]
+            var slotHasShapeTransition = Set<Int>()
+            var writtenOwnSlots: [PromotedKey: IRValue] = [:]
+            var writtenSlotOrder: [PromotedKey] = []
+
+            for b in fn.blocks {
+                for inst in b.instructions {
+                    if let res = inst.result {
+                        defBlockByVal[res.id] = b.id
+                        defOpByVal[res.id] = inst.op
+                    }
+                    guard bodyIDs.contains(b.id) else { continue }
+                    switch inst.op.memoryEffect {
+                    case .clobberAll:
+                        hasClobberOrShapeOrGlobal = true
+                    case .writeSlot(_, let changesShape):
+                        if changesShape { hasClobberOrShapeOrGlobal = true }
+                    case .writeEnvVar(_, let isGlobal, _):
+                        if isGlobal { hasClobberOrShapeOrGlobal = true }
+                    default:
+                        break
+                    }
+                    switch inst.op {
+                    case .loadProtoSlot, .loadProtoSlotBorrowed, .loadPolySlot, .loadNamedDynamic,
+                        .addOwnSlot:
+                        hasNonOwnPropertyRead = true
+                    case .loadOwnSlot(let obj, let slot), .loadOwnSlotBorrowed(let obj, let slot, _):
+                        slotAccessorObjects[slot, default: []].insert(obj.id)
+                    case .storeOwnSlot(let obj, let slot, _, let newShapeID):
+                        slotAccessorObjects[slot, default: []].insert(obj.id)
+                        if newShapeID != nil {
+                            slotHasShapeTransition.insert(slot)
+                        } else {
+                            let key = PromotedKey(objID: obj.id, slot: slot)
+                            if writtenOwnSlots[key] == nil {
+                                writtenOwnSlots[key] = obj
+                                writtenSlotOrder.append(key)
+                            }
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+            guard !hasClobberOrShapeOrGlobal, !writtenSlotOrder.isEmpty else { continue }
+
+            // Ensure dedicated preheader before checking dominating shape guards.
+            guard let preheaderID = ensurePreheader(for: loop, in: &fn) else { continue }
+            fn.recomputeCFGAndLoops()
+            guard let updatedLoop = fn.loops.first(where: { $0.headerBlockID == headerID }) else { continue }
+            let updatedBodyIDs = updatedLoop.bodyBlockIDs
+
+            // Walk dominators of `preheaderID` to find shape-guarded objects.
+            var guardedShapeOutside = Set<Int>()
+            var sawShapeClobber = false
+            var curDom: Int? = preheaderID
+            var domWalkSteps = 0
+            while let d = curDom, domWalkSteps <= fn.blocks.count {
+                if let dIdx = fn.blockIndex(for: d) {
+                    for inst in fn.blocks[dIdx].instructions.reversed() {
+                        switch inst.op {
+                        case .guardShape(let o, _, _), .guardProtoChain(let o, _, _):
+                            guardedShapeOutside.insert(o.id)
+                        case .allocObject(let c, let planIdx, _, _):
+                            if !sawShapeClobber, let res = inst.result, let planIdx,
+                                c.plans[Int32(planIdx)].pointee.methods.isEmpty
+                            {
+                                guardedShapeOutside.insert(res.id)
+                            }
+                        case .allocConstructed(_, _, let initShape, _):
+                            if !sawShapeClobber, let res = inst.result, initShape != 0 {
+                                guardedShapeOutside.insert(res.id)
+                            }
+                        default:
+                            switch inst.op.memoryEffect {
+                            case .clobberAll:
+                                sawShapeClobber = true
+                            case .writeSlot(_, let changesShape):
+                                if changesShape { sawShapeClobber = true }
+                            default:
+                                break
+                            }
+                        }
+                    }
+                    if fn.blocks[dIdx].predecessors.count > 1 {
+                        sawShapeClobber = true
+                    }
+                    let nextDom = fn.blocks[dIdx].immediateDominator
+                    curDom = (nextDom == d) ? nil : nextDom
+                } else {
+                    break
+                }
+                domWalkSteps += 1
+            }
+
+            // Select safe loop-invariant `(obj, slot)` candidates.
+            var candidates: [(key: PromotedKey, obj: IRValue)] = []
+            for key in writtenSlotOrder {
+                guard let obj = writtenOwnSlots[key],
+                    obj.type != .borrowedObj,
+                    !slotHasShapeTransition.contains(key.slot),
+                    guardedShapeOutside.contains(key.objID),
+                    let db = defBlockByVal[key.objID],
+                    !updatedBodyIDs.contains(db)
+                else { continue }
+
+                let isNonEscaping = nonEscapingAllocObjIDs.contains(key.objID)
+                let noAlias =
+                    isNonEscaping
+                    || (!hasNonOwnPropertyRead && slotAccessorObjects[key.slot] == [key.objID])
+                if noAlias {
+                    candidates.append((key: key, obj: obj))
+                }
+            }
+            guard !candidates.isEmpty else { continue }
+
+            // Check if any candidate slot is read and unconditionally unboxed inside an always-executed
+            // block so parameter objects (not just local `allocObject`s) can also unbox their header phi.
+            let preheaderSnapID = synthesizePreheaderSnapshot(
+                for: updatedLoop,
+                preheaderID: preheaderID,
+                in: &fn
+            )
+            let alwaysExecutedBlocks = Set(
+                fn.rpoOrder.filter { bID in
+                    updatedBodyIDs.contains(bID)
+                        && updatedLoop.latchBlockIDs.allSatisfy { latch in fn.dominates(bID, latch) }
+                }
+            )
+            // Detect whether all stores to `(obj, slot)` in the loop are `boxInt32` or `boxFloat64`.
+            var storeScalarKind: [PromotedKey: IRType] = [:]
+            var loadResultKeys: [Int: PromotedKey] = [:]
+            for bID in updatedBodyIDs {
+                guard let bIdx = fn.blockIndex(for: bID) else { continue }
+                for inst in fn.blocks[bIdx].instructions {
+                    switch inst.op {
+                    case .loadOwnSlot(let obj, let slot):
+                        if let res = inst.result {
+                            loadResultKeys[res.id] = PromotedKey(objID: obj.id, slot: slot)
+                        }
+                    case .storeOwnSlot(let obj, let slot, let val, nil):
+                        let key = PromotedKey(objID: obj.id, slot: slot)
+                        let sType: IRType? =
+                            switch defOpByVal[val.id] {
+                            case .boxInt32: .int32
+                            case .boxFloat64: .float64
+                            default: nil
+                            }
+                        if let st = sType {
+                            if let existing = storeScalarKind[key] {
+                                if existing != st {
+                                    storeScalarKind[key] =
+                                        (existing == .int32 && st == .float64)
+                                            || (existing == .float64 && st == .int32)
+                                        ? .float64 : .tagged
+                                }
+                            } else {
+                                storeScalarKind[key] = st
+                            }
+                        } else {
+                            storeScalarKind[key] = .tagged
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+            var alwaysUnboxedKind: [PromotedKey: IRType] = [:]
+            for bID in alwaysExecutedBlocks {
+                guard let bIdx = fn.blockIndex(for: bID) else { continue }
+                for inst in fn.blocks[bIdx].instructions {
+                    switch inst.op {
+                    case .unboxInt32(let src, _):
+                        if let key = loadResultKeys[src.id], alwaysUnboxedKind[key] == nil {
+                            alwaysUnboxedKind[key] = .int32
+                        }
+                    case .unboxFloat64(let src, _):
+                        if let key = loadResultKeys[src.id], alwaysUnboxedKind[key] == nil {
+                            alwaysUnboxedKind[key] = .float64
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+
+            // 1. Emit preheader `loadOwnSlot` (and optional speculative preheader unbox+box for
+            //    non-local objects whose slot is always stored & unboxed as a number).
+            guard let preIdx = fn.blockIndex(for: preheaderID) else { continue }
+            var preInsertPos = max(0, fn.blocks[preIdx].instructions.count - 1)
+            let preWord = updatedLoop.headerBytecodeWord
+            var initValByKey: [PromotedKey: IRValue] = [:]
+            for cand in candidates {
+                let loaded = fn.allocateValue(type: .tagged)
+                fn.blocks[preIdx].instructions.insert(
+                    IRInstruction(
+                        result: loaded,
+                        op: .loadOwnSlot(object: cand.obj, slot: cand.key.slot),
+                        bytecodeWord: preWord
+                    ),
+                    at: preInsertPos
+                )
+                preInsertPos += 1
+                var preVal = loaded
+                if !nonEscapingAllocObjIDs.contains(cand.key.objID),
+                    let preSnap = preheaderSnapID,
+                    let uKind = alwaysUnboxedKind[cand.key],
+                    let sKind = storeScalarKind[cand.key],
+                    sKind == uKind || (sKind == .float64 && uKind == .int32)
+                {
+                    let unboxed = fn.allocateValue(type: sKind)
+                    let unboxOp: IROp =
+                        (sKind == .int32)
+                        ? .unboxInt32(loaded, deoptID: preSnap)
+                        : .unboxFloat64(loaded, deoptID: preSnap)
+                    fn.blocks[preIdx].instructions.insert(
+                        IRInstruction(result: unboxed, op: unboxOp, bytecodeWord: preWord),
+                        at: preInsertPos
+                    )
+                    preInsertPos += 1
+                    let reboxed = fn.allocateValue(type: .tagged)
+                    let boxOp: IROp = (sKind == .int32) ? .boxInt32(unboxed) : .boxFloat64(unboxed)
+                    fn.blocks[preIdx].instructions.insert(
+                        IRInstruction(result: reboxed, op: boxOp, bytecodeWord: preWord),
+                        at: preInsertPos
+                    )
+                    preInsertPos += 1
+                    preVal = reboxed
+                }
+                initValByKey[cand.key] = preVal
+            }
+
+            // 2. Allocate header phis and tentative join phis for multi-predecessor blocks in the loop.
+            let bodyRPO = fn.rpoOrder.filter { updatedBodyIDs.contains($0) }
+            var headerPhiByKey: [PromotedKey: IRValue] = [:]
+            var joinPhiByBlockAndKey: [Int: [PromotedKey: IRValue]] = [:]
+            for cand in candidates {
+                headerPhiByKey[cand.key] = fn.allocateValue(type: .tagged)
+            }
+            for bID in bodyRPO where bID != headerID {
+                guard let bIdx = fn.blockIndex(for: bID) else { continue }
+                if fn.blocks[bIdx].predecessors.count >= 2 {
+                    var map: [PromotedKey: IRValue] = [:]
+                    for cand in candidates {
+                        map[cand.key] = fn.allocateValue(type: .tagged)
+                    }
+                    joinPhiByBlockAndKey[bID] = map
+                }
+            }
+
+            // 3. Walk loop blocks in RPO: forward loads, remove stores, record deopt writebacks,
+            //    and track block-end reaching values.
+            struct SnapCloneKey: Hashable {
+                let origID: Int
+                let writebacks: [IRSlotWriteback]
+            }
+            var clonedSnapshots: [SnapCloneKey: Int] = [:]
+            var loadReplacements: [Int: IRValue] = [:]
+            var blockOutVal: [Int: [PromotedKey: IRValue]] = [:]
+            let candKeySet = Set(candidates.map(\.key))
+
+            for bID in bodyRPO {
+                guard let bIdx = fn.blockIndex(for: bID) else { continue }
+                var curVal: [PromotedKey: IRValue] = [:]
+                if bID == headerID {
+                    curVal = headerPhiByKey
+                } else if let jMap = joinPhiByBlockAndKey[bID] {
+                    curVal = jMap
+                } else if let singlePred = fn.blocks[bIdx].predecessors.first,
+                    let predOut = blockOutVal[singlePred]
+                {
+                    curVal = predOut
+                } else {
+                    curVal = headerPhiByKey
+                }
+
+                let oldInsns = fn.blocks[bIdx].instructions
+                var newInsns: [IRInstruction] = []
+                newInsns.reserveCapacity(oldInsns.count)
+
+                for var inst in oldInsns {
+                    // Replace promoted `loadOwnSlot` with the current reaching value.
+                    if case .loadOwnSlot(let obj, let slot) = inst.op,
+                        let res = inst.result,
+                        let cur = curVal[PromotedKey(objID: obj.id, slot: slot)]
+                    {
+                        loadReplacements[res.id] = cur
+                        continue
+                    }
+
+                    // Remove promoted `storeOwnSlot` and update reaching value.
+                    if case .storeOwnSlot(let obj, let slot, let val, nil) = inst.op {
+                        let key = PromotedKey(objID: obj.id, slot: slot)
+                        if candKeySet.contains(key) {
+                            let resolvedVal = loadReplacements[val.id] ?? val
+                            curVal[key] = resolvedVal
+                            continue
+                        }
+                    }
+
+                    // Flush promoted slots before an in-loop `returnVal` / `throwError`.
+                    if case .returnVal = inst.op {
+                        for cand in candidates {
+                            newInsns.append(
+                                IRInstruction(
+                                    op: .storeOwnSlot(
+                                        object: cand.obj,
+                                        slot: cand.key.slot,
+                                        value: curVal[cand.key]!,
+                                        newShapeID: nil
+                                    ),
+                                    bytecodeWord: inst.bytecodeWord
+                                )
+                            )
+                        }
+                    } else if case .throwVal = inst.op {
+                        for cand in candidates {
+                            newInsns.append(
+                                IRInstruction(
+                                    op: .storeOwnSlot(
+                                        object: cand.obj,
+                                        slot: cand.key.slot,
+                                        value: curVal[cand.key]!,
+                                        newShapeID: nil
+                                    ),
+                                    bytecodeWord: inst.bytecodeWord
+                                )
+                            )
+                        }
+                    }
+
+                    // Attach `slotWritebacks` to any deopt snapshot used inside the loop.
+                    if let dID = inst.op.deoptID, dID < fn.deoptSnapshots.count {
+                        let origSnap = fn.deoptSnapshots[dID]
+                        var mergedWBs = origSnap.slotWritebacks
+                        for cand in candidates {
+                            let alreadyHas = mergedWBs.contains {
+                                $0.object.id == cand.key.objID && $0.slot == cand.key.slot
+                            }
+                            if !alreadyHas {
+                                mergedWBs.append(
+                                    IRSlotWriteback(
+                                        object: cand.obj,
+                                        slot: cand.key.slot,
+                                        value: curVal[cand.key]!
+                                    )
+                                )
+                            }
+                        }
+                        if mergedWBs != origSnap.slotWritebacks {
+                            let cloneKey = SnapCloneKey(origID: dID, writebacks: mergedWBs)
+                            let targetSnapID: Int
+                            if let existing = clonedSnapshots[cloneKey] {
+                                targetSnapID = existing
+                            } else {
+                                targetSnapID = fn.addSnapshot(
+                                    calleeCode: origSnap.calleeCode,
+                                    resumeWord: origSnap.resumeWord,
+                                    resultReg: origSnap.resultReg,
+                                    callerSnapshotID: origSnap.callerSnapshotID,
+                                    liveRegisters: origSnap.liveRegisters,
+                                    postCallLiveRegs: origSnap.postCallLiveRegs,
+                                    inlineDepth: origSnap.inlineDepth,
+                                    slotWritebacks: mergedWBs
+                                )
+                                clonedSnapshots[cloneKey] = targetSnapID
+                            }
+                            inst.op.setDeoptID(targetSnapID)
+                        }
+                    }
+
+                    newInsns.append(inst)
+                }
+
+                fn.blocks[bIdx].instructions = newInsns
+                blockOutVal[bID] = curVal
+            }
+
+            // 4. Insert wired header phis and join phis.
+            if let hIdx = fn.blockIndex(for: headerID) {
+                var headerPhis: [IRInstruction] = []
+                let hPreds = fn.blocks[hIdx].predecessors
+                for cand in candidates {
+                    var incoming: [IRPhiIncoming] = []
+                    for pID in hPreds {
+                        if pID == preheaderID {
+                            incoming.append(
+                                IRPhiIncoming(fromBlock: preheaderID, value: initValByKey[cand.key]!)
+                            )
+                        } else if let predOut = blockOutVal[pID]?[cand.key] {
+                            incoming.append(IRPhiIncoming(fromBlock: pID, value: predOut))
+                        }
+                    }
+                    headerPhis.append(
+                        IRInstruction(
+                            result: headerPhiByKey[cand.key]!,
+                            op: .phi(incoming),
+                            bytecodeWord: preWord
+                        )
+                    )
+                }
+                fn.blocks[hIdx].instructions.insert(contentsOf: headerPhis, at: 0)
+            }
+            for (bID, jMap) in joinPhiByBlockAndKey {
+                guard let bIdx = fn.blockIndex(for: bID) else { continue }
+                let preds = fn.blocks[bIdx].predecessors
+                let bWord = fn.blocks[bIdx].bytecodeWord
+                var joinPhis: [IRInstruction] = []
+                for cand in candidates {
+                    var incoming: [IRPhiIncoming] = []
+                    for pID in preds {
+                        if let predOut = blockOutVal[pID]?[cand.key] {
+                            incoming.append(IRPhiIncoming(fromBlock: pID, value: predOut))
+                        }
+                    }
+                    joinPhis.append(
+                        IRInstruction(
+                            result: jMap[cand.key]!,
+                            op: .phi(incoming),
+                            bytecodeWord: bWord
+                        )
+                    )
+                }
+                fn.blocks[bIdx].instructions.insert(contentsOf: joinPhis, at: 0)
+            }
+
+            // 5. Split every loop exit edge `(fromBID -> toBID)` and emit writeback `storeOwnSlot`s.
+            struct ExitEdge: Hashable {
+                let from: Int
+                let to: Int
+            }
+            var seenExits = Set<ExitEdge>()
+            var exitEdges: [ExitEdge] = []
+            for bID in bodyRPO {
+                guard let bIdx = fn.blockIndex(for: bID) else { continue }
+                for succID in fn.blocks[bIdx].successors where !updatedBodyIDs.contains(succID) {
+                    let edge = ExitEdge(from: bID, to: succID)
+                    if seenExits.insert(edge).inserted {
+                        exitEdges.append(edge)
+                    }
+                }
+            }
+            for edge in exitEdges {
+                guard let fromIdx = fn.blockIndex(for: edge.from),
+                    let toIdx = fn.blockIndex(for: edge.to),
+                    !fn.blocks[fromIdx].instructions.isEmpty
+                else { continue }
+                let toWord = fn.blocks[toIdx].bytecodeWord
+                let padID = fn.allocateBlock(bytecodeWord: toWord)
+                let padIdx = fn.blockIndex(for: padID)!
+                let outVals = blockOutVal[edge.from]!
+                for cand in candidates {
+                    fn.blocks[padIdx].instructions.append(
+                        IRInstruction(
+                            op: .storeOwnSlot(
+                                object: cand.obj,
+                                slot: cand.key.slot,
+                                value: outVals[cand.key]!,
+                                newShapeID: nil
+                            ),
+                            bytecodeWord: toWord
+                        )
+                    )
+                }
+                fn.blocks[padIdx].instructions.append(
+                    IRInstruction(op: .jump(target: edge.to), bytecodeWord: toWord)
+                )
+
+                // Redirect `from` -> `pad` and rewrite `to`'s phis `from` -> `pad`.
+                let fromIdxAfter = fn.blockIndex(for: edge.from)!
+                let lastIdx = fn.blocks[fromIdxAfter].instructions.count - 1
+                fn.blocks[fromIdxAfter].instructions[lastIdx].op.replaceTarget(
+                    from: edge.to,
+                    to: padID
+                )
+                let toIdxAfter = fn.blockIndex(for: edge.to)!
+                for i in fn.blocks[toIdxAfter].instructions.indices {
+                    guard case .phi(var incoming) = fn.blocks[toIdxAfter].instructions[i].op else {
+                        break
+                    }
+                    var modified = false
+                    for k in incoming.indices where incoming[k].fromBlock == edge.from {
+                        incoming[k] = IRPhiIncoming(fromBlock: padID, value: incoming[k].value)
+                        modified = true
+                    }
+                    if modified {
+                        fn.blocks[toIdxAfter].instructions[i].op = .phi(incoming)
+                    }
+                }
+            }
+
+            if !loadReplacements.isEmpty {
+                fn.replaceAllUses(mapping: loadReplacements)
+            }
+            Tier2IRBuilder.eliminateTrivialPhis(&fn)
+            promotedAnythingGlobal = true
+        }
+
+        if promotedAnythingGlobal {
+            fn.recomputeCFGAndLoops()
+        }
+        return promotedAnythingGlobal
     }
 
     // MARK: - Pass 1b: Pure Single-Scope Closure Factory Scalar Replacement
@@ -4841,7 +6048,9 @@ enum Tier2Optimizer {
                                         preObjects.insert(o.id)
                                     case .loadArrayLength(let a):
                                         if let lr = pInst.result {
-                                            preLenByArr[a.id] = lr.id
+                                            if preLenByArr[a.id] == nil {
+                                                preLenByArr[a.id] = lr.id
+                                            }
                                             curLenByVal[lr.id] = a.id
                                         }
                                     case .guardBounds(let idx, let len, _):
@@ -4849,7 +6058,9 @@ enum Tier2Optimizer {
                                             curLenByVal[len.id].flatMap { preLenByArr[$0] } ?? len.id
                                         preBounds.insert(BoundsKey(idxID: normIdx(idx.id), lenID: normLen))
                                     default:
-                                        if pInst.op.memoryEffect == .clobberAll {
+                                        if pInst.op.memoryEffect == .clobberAll
+                                            || pInst.op.memoryEffect == .resizeArray
+                                        {
                                             preDenseArrays.removeAll()
                                             preBounds.removeAll()
                                             preLenByArr.removeAll()
@@ -5003,7 +6214,9 @@ enum Tier2Optimizer {
                         var needsIterIntactGuard = false
                         var chainLocs: [(bIdx: Int, iIdx: Int)] = [(bIdx, iIdx)]
                         var lenResIDs: [Int] = []
+                        var lenLocs: [(bIdx: Int, iIdx: Int)] = []
                         var elemReplacements: [(resID: Int, idx: Int32)] = []
+                        var constElemLocs: [(bIdx: Int, iIdx: Int)] = []
                         var dynamicElemRewrites: [(bIdx: Int, iIdx: Int, idxVal: IRValue)] = []
 
                         for u in uses {
@@ -5019,6 +6232,7 @@ enum Tier2Optimizer {
                             case .loadArrayLength(let a) where a.id == arrVal.id:
                                 if let r = uInst.result {
                                     lenResIDs.append(r.id)
+                                    lenLocs.append((u.bIdx, u.iIdx))
                                     // Absorb proven in-bounds `guardBounds(constC, lenRes)` so its
                                     // deopt snapshot doesn't artificially keep `arrVal` alive.
                                     for lu in (instUses[r.id] ?? []) {
@@ -5049,6 +6263,7 @@ enum Tier2Optimizer {
                                             c >= 0 && Int(c) < elems.count
                                         {
                                             elemReplacements.append((r.id, c))
+                                            constElemLocs.append((su.bIdx, su.iIdx))
                                             chainLocs.append((su.bIdx, su.iIdx))
                                         } else if elems.count >= 1 && elems.count <= 4 {
                                             dynamicElemRewrites.append((su.bIdx, su.iIdx, idxVal))
@@ -5344,7 +6559,176 @@ enum Tier2Optimizer {
                             didReplace = true
                             replacedAny = true
                             break search
+                        } else if validDirect,
+                            !dynamicElemRewrites.isEmpty || !elemReplacements.isEmpty
+                                || !lenResIDs.isEmpty
+                        {
+                            // Even when `arrVal` must remain materialized for post-side-effect
+                            // deopt snapshots, it is strictly non-escaping and read-only, so
+                            // fold its length and element loads directly into `selectTupleElem` /
+                            // constants while keeping `allocArray` and its guards intact.
+                            for dyn in dynamicElemRewrites {
+                                fn.blocks[dyn.bIdx].instructions[dyn.iIdx].op = .selectTupleElem(
+                                    index: dyn.idxVal,
+                                    elems: elems
+                                )
+                            }
+                            var repMap: [Int: IRValue] = [:]
+                            var insertedBeforeAlloc = 0
+                            if !lenResIDs.isEmpty {
+                                let lenVal = fn.allocateValue(type: .int32)
+                                fn.blocks[bIdx].instructions.insert(
+                                    IRInstruction(
+                                        result: lenVal,
+                                        op: .constInt32(Int32(elems.count)),
+                                        bytecodeWord: inst.bytecodeWord
+                                    ),
+                                    at: iIdx
+                                )
+                                insertedBeforeAlloc += 1
+                                for lid in lenResIDs { repMap[lid] = lenVal }
+                            }
+                            for rep in elemReplacements {
+                                repMap[rep.resID] = elems[Int(rep.idx)]
+                            }
+                            if !repMap.isEmpty {
+                                fn.replaceAllUses(mapping: repMap)
+                            }
+                            var byBlock: [Int: [Int]] = [:]
+                            for loc in lenLocs + constElemLocs {
+                                let adjustedIdx =
+                                    (loc.bIdx == bIdx && loc.iIdx >= iIdx)
+                                    ? (loc.iIdx + insertedBeforeAlloc) : loc.iIdx
+                                byBlock[loc.bIdx, default: []].append(adjustedIdx)
+                            }
+                            for (blkIdx, indices) in byBlock {
+                                for removeIdx in Set(indices).sorted(by: >) {
+                                    fn.blocks[blkIdx].instructions.remove(at: removeIdx)
+                                }
+                            }
+                            didReplace = true
+                            replacedAny = true
+                            break search
                         }
+                    }
+                }
+            }
+
+            // Pattern 4: Destructuring `iterInit(selectTupleElem(idx, [allocArray_0, ...]))`
+            // (e.g. `for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]])` when the outer
+            // tuple array stays alive for post-side-effect deopt snapshots).
+            if !didReplace {
+                func isReadOnlyAllocArray(_ valID: Int, depth: Int) -> Bool {
+                    guard depth <= 2, case .allocArray = defOp[valID] else { return false }
+                    for u in (instUses[valID] ?? []) {
+                        let uInst = fn.blocks[u.bIdx].instructions[u.iIdx]
+                        switch uInst.op {
+                        case .guardDenseArray, .guardPristineArrayIter, .guardObject,
+                            .loadArrayLength, .iterCloseFast, .isNullish, .isUndefined,
+                            .selectTupleElem:
+                            break
+                        case .loadArrayStorage:
+                            guard let stor = uInst.result else { return false }
+                            for su in (instUses[stor.id] ?? []) {
+                                if case .loadDenseElem = fn.blocks[su.bIdx].instructions[su.iIdx].op {
+                                    continue
+                                }
+                                return false
+                            }
+                        case .allocArray:
+                            guard let parentRes = uInst.result,
+                                isReadOnlyAllocArray(parentRes.id, depth: depth + 1)
+                            else { return false }
+                        default:
+                            return false
+                        }
+                    }
+                    return true
+                }
+
+                tupleIterSearch: for bIdx in fn.blocks.indices {
+                    for iIdx in fn.blocks[bIdx].instructions.indices {
+                        let inst = fn.blocks[bIdx].instructions[iIdx]
+                        guard case .iterInit(let src, let initDeopt) = inst.op,
+                            let iterVal = inst.result,
+                            case .selectTupleElem(let idxVal, let tupleElems) = defOp[src.id],
+                            !tupleElems.isEmpty
+                        else { continue }
+
+                        var innerElemLists: [[IRValue]] = []
+                        innerElemLists.reserveCapacity(tupleElems.count)
+                        var allReadOnly = true
+                        for elem in tupleElems {
+                            guard case .allocArray(let inner, _) = defOp[elem.id],
+                                isReadOnlyAllocArray(elem.id, depth: 0)
+                            else {
+                                allReadOnly = false
+                                break
+                            }
+                            innerElemLists.append(inner)
+                        }
+                        guard allReadOnly else { continue }
+                        let minInnerCount = innerElemLists.map(\.count).min() ?? 0
+                        guard minInnerCount > 0 else { continue }
+
+                        let iterUses = instUses[iterVal.id] ?? []
+                        guard !iterUses.isEmpty else { continue }
+                        var validChain = true
+                        var chainLocs: [(bIdx: Int, iIdx: Int)] = [(bIdx, iIdx)]
+                        var nextValLocs: [(iIdx: Int, hint: Int)] = []
+                        var closeIndices: [Int] = []
+                        var maxIdx = iIdx
+                        for u in iterUses {
+                            guard u.bIdx == bIdx else {
+                                validChain = false
+                                break
+                            }
+                            let uInst = fn.blocks[u.bIdx].instructions[u.iIdx]
+                            switch uInst.op {
+                            case .iterNextValue(let it, let hint, _)
+                            where it.id == iterVal.id && hint >= 0 && hint < minInnerCount:
+                                nextValLocs.append((u.iIdx, hint))
+                                chainLocs.append((u.bIdx, u.iIdx))
+                                maxIdx = max(maxIdx, u.iIdx)
+                            case .iterClose(let it, _) where it.id == iterVal.id:
+                                closeIndices.append(u.iIdx)
+                                chainLocs.append((u.bIdx, u.iIdx))
+                                maxIdx = max(maxIdx, u.iIdx)
+                            default:
+                                validChain = false
+                            }
+                            if !validChain { break }
+                        }
+                        guard validChain, !nextValLocs.isEmpty else { continue }
+                        let chainIdxSet = Set(chainLocs.map(\.iIdx))
+                        for k in (iIdx + 1)..<maxIdx where !chainIdxSet.contains(k) {
+                            if fn.blocks[bIdx].instructions[k].op.hasSideEffects {
+                                validChain = false
+                                break
+                            }
+                        }
+                        let ignoredEncoded = Set(chainLocs.map { $0.bIdx * 1_000_000 + $0.iIdx })
+                        guard validChain,
+                            !isValueUsedInExternalSnapshot(iterVal.id, ignoring: ignoredEncoded)
+                        else { continue }
+
+                        for nv in nextValLocs {
+                            let picked = innerElemLists.map { $0[nv.hint] }
+                            fn.blocks[bIdx].instructions[nv.iIdx].op = .selectTupleElem(
+                                index: idxVal,
+                                elems: picked
+                            )
+                        }
+                        fn.blocks[bIdx].instructions[iIdx] = IRInstruction(
+                            op: .guardArrayIteratorIntact(deoptID: initDeopt),
+                            bytecodeWord: inst.bytecodeWord
+                        )
+                        for rmIdx in Set(closeIndices).sorted(by: >) {
+                            fn.blocks[bIdx].instructions.remove(at: rmIdx)
+                        }
+                        didReplace = true
+                        replacedAny = true
+                        break tupleIterSearch
                     }
                 }
             }
@@ -5388,6 +6772,10 @@ enum Tier2Optimizer {
         for id in liveSnapIDs {
             for (_, v) in fn.deoptSnapshots[id].liveRegisters {
                 snapshotVals.insert(v.id)
+            }
+            for wb in fn.deoptSnapshots[id].slotWritebacks {
+                snapshotVals.insert(wb.object.id)
+                snapshotVals.insert(wb.value.id)
             }
         }
 
@@ -5581,6 +6969,12 @@ enum Tier2Optimizer {
                         fn.deoptSnapshots[sIdx].liveRegisters[reg] = rep
                     }
                 }
+                for wbIdx in fn.deoptSnapshots[sIdx].slotWritebacks.indices {
+                    let val = fn.deoptSnapshots[sIdx].slotWritebacks[wbIdx].value
+                    if let rep = replacements[val.id] {
+                        fn.deoptSnapshots[sIdx].slotWritebacks[wbIdx].value = rep
+                    }
+                }
             }
             // Refresh use map for step 4
             instUses.removeAll(keepingCapacity: true)
@@ -5660,6 +7054,10 @@ enum Tier2Optimizer {
                     for (_, v) in fn.deoptSnapshots[id].liveRegisters {
                         snapshotVals.insert(v.id)
                     }
+                    for wb in fn.deoptSnapshots[id].slotWritebacks {
+                        snapshotVals.insert(wb.object.id)
+                        snapshotVals.insert(wb.value.id)
+                    }
                 }
             }
         }
@@ -5685,6 +7083,7 @@ enum Tier2Optimizer {
         var snapUses: [Int: [(bIdx: Int, iIdx: Int)]] = [:]
 
         var snapValsCache: [Set<Int>] = Array(repeating: [], count: fn.deoptSnapshots.count)
+        var slotWritebackValIDs = Set<Int>()
         for sID in 0..<fn.deoptSnapshots.count {
             var vals = Set<Int>()
             var cur: Int? = sID
@@ -5692,6 +7091,11 @@ enum Tier2Optimizer {
             while let id = cur, steps <= fn.deoptSnapshots.count {
                 let snap = fn.deoptSnapshots[id]
                 for (_, v) in snap.liveRegisters { vals.insert(v.id) }
+                for wb in snap.slotWritebacks {
+                    vals.insert(wb.object.id)
+                    vals.insert(wb.value.id)
+                    slotWritebackValIDs.insert(wb.value.id)
+                }
                 cur = snap.callerSnapshotID
                 steps += 1
             }
@@ -5727,6 +7131,8 @@ enum Tier2Optimizer {
                 .loadOwnSlot, .loadOwnSlotBorrowed, .loadProtoSlot, .loadProtoSlotBorrowed,
                 .loadPolySlot, .loadArrayLength, .loadArrayStorage, .loadSuperBase:
                 return true
+            case .iterCloseFast(let iterVal, let nextOrPos, _):
+                return iterVal.id == valID && nextOrPos.id != valID
             case .storeOwnSlot(let obj, _, let val, let newShapeID):
                 return obj.id == valID && val.id != valID && newShapeID == nil
             case .loadEnvVar(_, _, _, _, let owner, _):
@@ -5847,26 +7253,48 @@ enum Tier2Optimizer {
                 guard rootOwnerID < fn.values.count, fn.values[rootOwnerID].type.isTaggedCompatible else {
                     continue
                 }
-                // Check that `res` has at least one instruction use and every use is borrow-safe.
+                // Check that `res` has at least one instruction use, is not materialized as a
+                // slotWriteback value, and every use is borrow-safe.
                 let uses = instUses[res.id] ?? []
-                guard !uses.isEmpty else { continue }
+                guard !uses.isEmpty, !slotWritebackValIDs.contains(res.id) else { continue }
                 guard
                     uses.allSatisfy({ loc in
                         isBorrowSafeUse(fn.blocks[loc.bIdx].instructions[loc.iIdx].op, valID: res.id)
                     })
                 else { continue }
 
-                // Require an unconditional object guard on `res` in the same block with no
-                // intervening side-effecting instruction so tag-checking at load cannot introduce
+                // Require an unconditional object guard on `res` along a side-effect-free path
+                // starting after `iIdx` (following unconditional single-target `.jump` fallthroughs,
+                // e.g. `iteratorNext` `stepBID -> fallIR`) so tag-checking at load cannot introduce
                 // spurious deopts.
                 var foundUnconditionalGuard = false
-                for k in (iIdx + 1)..<insns.count {
-                    let kInst = insns[k]
-                    if isObjectGuardOn(kInst.op, valID: res.id) {
-                        foundUnconditionalGuard = true
+                var scanBIdx = bIdx
+                var scanStart = iIdx + 1
+                var visitedScanBlocks = Set<Int>([bID])
+                outerGuardScan: while true {
+                    let sInsns = fn.blocks[scanBIdx].instructions
+                    var hitSideEffect = false
+                    for k in scanStart..<sInsns.count {
+                        let kInst = sInsns[k]
+                        if isObjectGuardOn(kInst.op, valID: res.id) {
+                            foundUnconditionalGuard = true
+                            break outerGuardScan
+                        }
+                        if effectHasSideEffect(kInst.op.memoryEffect) {
+                            hitSideEffect = true
+                            break
+                        }
+                    }
+                    if hitSideEffect { break }
+                    if let term = sInsns.last, case .jump(let targetID) = term.op,
+                        visitedScanBlocks.insert(targetID).inserted,
+                        let nextBIdx = fn.blockIndex(for: targetID)
+                    {
+                        scanBIdx = nextBIdx
+                        scanStart = 0
+                    } else {
                         break
                     }
-                    if effectHasSideEffect(kInst.op.memoryEffect) { break }
                 }
                 guard foundUnconditionalGuard else { continue }
 
@@ -5875,8 +7303,8 @@ enum Tier2Optimizer {
                 if let dID = loadDeoptID, !snapValsCache[dID].contains(res.id) {
                     chosenDeoptID = dID
                 } else {
-                    // For `loadOwnSlot` / `loadProtoSlot`, look backwards in the same block for a
-                    // guard on the same bytecode word with no intervening side effects.
+                    // For `loadOwnSlot` / `loadProtoSlot`, look backwards (then forwards) in the
+                    // same block for a guard on the same bytecode word with no intervening side effects.
                     var found: Int? = nil
                     var k = iIdx - 1
                     while k >= 0 {
@@ -5889,6 +7317,18 @@ enum Tier2Optimizer {
                             break
                         }
                         k -= 1
+                    }
+                    if found == nil {
+                        for k2 in (iIdx + 1)..<insns.count {
+                            let kInst = insns[k2]
+                            if kInst.bytecodeWord == inst.bytecodeWord, let dID = kInst.op.deoptID,
+                                !snapValsCache[dID].contains(res.id)
+                            {
+                                found = dID
+                                break
+                            }
+                            if effectHasSideEffect(kInst.op.memoryEffect) { break }
+                        }
                     }
                     guard let dID = found else { continue }
                     chosenDeoptID = dID
@@ -6000,6 +7440,100 @@ enum Tier2Optimizer {
         return promotedAny
     }
 
+    /// Sinks pure boxing ops (`box.i32`, `box.f64`, `box.bool`) out of loops when their result
+    /// is never captured by any deopt snapshot and all instruction uses lie in a single dominated
+    /// colder block (`target.loopDepth < def.loopDepth`). Eliminates hot-loop boxing for values
+    /// only needed on loop exit (e.g. promoted slot writebacks or post-loop return values).
+    static func sinkBoxesToColdExits(_ fn: inout IRFunction) {
+        guard !fn.loops.isEmpty else { return }
+        var hasLoopBox = false
+        for blk in fn.blocks where blk.loopDepth > 0 {
+            for inst in blk.instructions {
+                switch inst.op {
+                case .boxInt32, .boxFloat64, .boxBool:
+                    hasLoopBox = true
+                default:
+                    break
+                }
+            }
+            if hasLoopBox { break }
+        }
+        guard hasLoopBox else { return }
+        fn.recomputeCFGAndLoops()
+
+        var snapUsedIDs = Set<Int>()
+        for snap in fn.deoptSnapshots {
+            for v in snap.liveRegisters.values { snapUsedIDs.insert(v.id) }
+            for wb in snap.slotWritebacks {
+                snapUsedIDs.insert(wb.object.id)
+                snapUsedIDs.insert(wb.value.id)
+            }
+        }
+
+        var useBlocks: [Int: Set<Int>] = [:]
+        var phiUsedIDs = Set<Int>()
+        for blk in fn.blocks {
+            for inst in blk.instructions {
+                if inst.op.isPhi {
+                    for opnd in inst.op.operands {
+                        phiUsedIDs.insert(opnd.id)
+                        useBlocks[opnd.id, default: []].insert(blk.id)
+                    }
+                } else {
+                    for opnd in inst.op.operands {
+                        useBlocks[opnd.id, default: []].insert(blk.id)
+                    }
+                }
+            }
+        }
+
+        var sunkIntoBlock: [Int: [IRInstruction]] = [:]
+        for bIdx in fn.blocks.indices {
+            let defBID = fn.blocks[bIdx].id
+            let defDepth = fn.blocks[bIdx].loopDepth
+            guard defDepth > 0 else { continue }
+            var kept: [IRInstruction] = []
+            kept.reserveCapacity(fn.blocks[bIdx].instructions.count)
+            for inst in fn.blocks[bIdx].instructions {
+                var sunk = false
+                switch inst.op {
+                case .boxInt32, .boxFloat64, .boxBool:
+                    if let res = inst.result,
+                        !snapUsedIDs.contains(res.id),
+                        !phiUsedIDs.contains(res.id),
+                        let uBlocks = useBlocks[res.id],
+                        uBlocks.count == 1,
+                        let targetBID = uBlocks.first,
+                        targetBID != defBID,
+                        let tIdx = fn.blockIndex(for: targetBID),
+                        fn.blocks[tIdx].loopDepth < defDepth,
+                        fn.dominates(defBID, targetBID)
+                    {
+                        sunkIntoBlock[targetBID, default: []].append(inst)
+                        sunk = true
+                    }
+                default:
+                    break
+                }
+                if !sunk { kept.append(inst) }
+            }
+            if kept.count != fn.blocks[bIdx].instructions.count {
+                fn.blocks[bIdx].instructions = kept
+            }
+        }
+
+        guard !sunkIntoBlock.isEmpty else { return }
+        for (targetBID, moved) in sunkIntoBlock {
+            guard let tIdx = fn.blockIndex(for: targetBID) else { continue }
+            let insns = fn.blocks[tIdx].instructions
+            var insertIdx = 0
+            while insertIdx < insns.count && insns[insertIdx].op.isPhi {
+                insertIdx += 1
+            }
+            fn.blocks[tIdx].instructions.insert(contentsOf: moved, at: insertIdx)
+        }
+    }
+
     /// Eliminates dead pure instructions and compacts unreferenced deopt snapshots.
     static func deadCodeElimination(_ fn: inout IRFunction) {
         var changed = true
@@ -6038,6 +7572,10 @@ enum Tier2Optimizer {
                     if !visitedSnaps.insert(id).inserted { break }
                     let snap = fn.deoptSnapshots[id]
                     for (_, v) in snap.liveRegisters { markValue(v) }
+                    for wb in snap.slotWritebacks {
+                        markValue(wb.object)
+                        markValue(wb.value)
+                    }
                     cur = snap.callerSnapshotID
                     steps += 1
                 }
@@ -6152,7 +7690,8 @@ enum Tier2Optimizer {
                     callerSnapshotID: old.callerSnapshotID.map { remap[$0]! },
                     liveRegisters: liveRegs,
                     postCallLiveRegs: old.postCallLiveRegs,
-                    inlineDepth: old.inlineDepth
+                    inlineDepth: old.inlineDepth,
+                    slotWritebacks: old.slotWritebacks
                 )
             )
         }

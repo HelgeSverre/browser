@@ -984,6 +984,18 @@ struct JSJITRuntime: Sendable {
         @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer) -> Void
     var tier2CheckObjectProtoShape: @convention(c) (UnsafeMutableRawPointer, UInt32) -> Bool
     var tier2AllocEmptyObject: @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Void
+    var tier2AllocArray:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeRawPointer?, Int32, UnsafeMutableRawPointer
+        ) -> Void
+    var tier2GetElemString:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer
+        ) -> Bool
+    var tier2SetElemString:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeRawPointer, UnsafeRawPointer
+        ) -> Bool
     var tier2AllocObjectFromPlan:
         @convention(c) (
             UnsafeMutableRawPointer, UnsafeMutableRawPointer, UnsafeRawPointer, Int32,
@@ -1039,6 +1051,11 @@ struct JSJITRuntime: Sendable {
             UnsafeRawPointer, UnsafeMutableRawPointer
         ) -> Bool
     var tier2ConstructFallback: JSJITPerformOneFn
+    var tier2CopyScope: @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Void
+    var tier2NewFunction:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeMutableRawPointer, Int32, UnsafeMutableRawPointer
+        ) -> Void
 
     static let shared = JSJITRuntime(
         performOne: jsJITPerformOne,
@@ -1111,6 +1128,9 @@ struct JSJITRuntime: Sendable {
         tier2LoadTemplateRaw: jsJITTier2LoadTemplateRaw,
         tier2CheckObjectProtoShape: jsJITTier2CheckObjectProtoShape,
         tier2AllocEmptyObject: jsJITTier2AllocEmptyObject,
+        tier2AllocArray: jsJITTier2AllocArray,
+        tier2GetElemString: jsJITTier2GetElemString,
+        tier2SetElemString: jsJITTier2SetElemString,
         tier2AllocObjectFromPlan: jsJITTier2AllocObjectFromPlan,
         tier2AppendSubInt32: jsJITTier2AppendSubInt32,
         tier2AppendSubstitution: jsJITTier2AppendSubstitution,
@@ -1128,7 +1148,9 @@ struct JSJITRuntime: Sendable {
         tier2SetPrivate: jsJITTier2SetPrivate,
         tier2HasPrivate: jsJITTier2HasPrivate,
         tier2LoadNamedDynamic: jsJITTier2LoadNamedDynamic,
-        tier2ConstructFallback: jsJITTier2ConstructFallback
+        tier2ConstructFallback: jsJITTier2ConstructFallback,
+        tier2CopyScope: jsJITTier2CopyScope,
+        tier2NewFunction: jsJITTier2NewFunction
     )
 
     /// Stable heap-allocated pointer to `JSJITRuntime.shared` passed in `x5`/`x28` to compiled code.
@@ -2568,6 +2590,23 @@ private func jsJITTier2CharFromCode(_ codeUnit: Int32, _ rawDst: UnsafeMutableRa
     dst.store(.string(JSString(unit: UInt16(truncatingIfNeeded: codeUnit))))
 }
 
+private struct JSJITArrayIterReturnCache {
+    var p1: UnsafeRawPointer? = nil
+    var s1: UInt32 = 0
+    var p2: UnsafeRawPointer? = nil
+    var s2: UInt32 = 0
+    var p3: UnsafeRawPointer? = nil
+    var s3: UInt32 = 0
+}
+
+private let jsJITArrayIterReturnCacheKey: pthread_key_t = {
+    var key: pthread_key_t = 0
+    pthread_key_create(&key) { raw in
+        raw.assumingMemoryBound(to: JSJITArrayIterReturnCache.self).deallocate()
+    }
+    return key
+}()
+
 private func jsJITTier2CheckArrayIteratorIntact(_ rawState: UnsafeMutableRawPointer) -> Bool {
     let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
     return state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm in
@@ -2579,7 +2618,55 @@ private func jsJITTier2CheckArrayIteratorIntact(_ rawState: UnsafeMutableRawPoin
             ),
             iterFn === vm.arrayValues
         else { return false }
-        var current: JSObject? = vm.arrayIteratorPrototypeObject
+
+        // Fast path: verify the standard 3-hop `ArrayIterator.prototype -> Iterator.prototype ->
+        // Object.prototype -> nil` chain against this thread's cached `"return"`-absence shape tuple.
+        let p1 = vm.arrayIteratorPrototypeObject
+        let s1 = p1.shapeID
+        if s1 != 0, let p2Ref = p1.prototypeRef {
+            let s2 = p2Ref._withUnsafeGuaranteedRef { $0.shapeID }
+            if s2 != 0, let p3Ref = p2Ref._withUnsafeGuaranteedRef({ $0.prototypeRef }) {
+                let s3 = p3Ref._withUnsafeGuaranteedRef { $0.shapeID }
+                let p4Nil = p3Ref._withUnsafeGuaranteedRef { $0.prototypeRef == nil }
+                if s3 != 0 && p4Nil {
+                    let p1Ptr = UnsafeRawPointer(Unmanaged.passUnretained(p1).toOpaque())
+                    let p2Ptr = UnsafeRawPointer(p2Ref.toOpaque())
+                    let p3Ptr = UnsafeRawPointer(p3Ref.toOpaque())
+                    if let rawCache = pthread_getspecific(jsJITArrayIterReturnCacheKey) {
+                        let c = rawCache.assumingMemoryBound(to: JSJITArrayIterReturnCache.self).pointee
+                        if c.p1 == p1Ptr && c.s1 == s1 && c.p2 == p2Ptr && c.s2 == s2
+                            && c.p3 == p3Ptr && c.s3 == s3
+                        {
+                            return true
+                        }
+                    }
+                    if p1.ownProperty("return") != nil
+                        || p2Ref._withUnsafeGuaranteedRef({ $0.ownProperty("return") != nil })
+                        || p3Ref._withUnsafeGuaranteedRef({ $0.ownProperty("return") != nil })
+                    {
+                        return false
+                    }
+                    let cachePtr: UnsafeMutablePointer<JSJITArrayIterReturnCache>
+                    if let existing = pthread_getspecific(jsJITArrayIterReturnCacheKey) {
+                        cachePtr = existing.assumingMemoryBound(to: JSJITArrayIterReturnCache.self)
+                    } else {
+                        cachePtr = .allocate(capacity: 1)
+                        pthread_setspecific(jsJITArrayIterReturnCacheKey, cachePtr)
+                    }
+                    cachePtr.pointee = JSJITArrayIterReturnCache(
+                        p1: p1Ptr,
+                        s1: s1,
+                        p2: p2Ptr,
+                        s2: s2,
+                        p3: p3Ptr,
+                        s3: s3
+                    )
+                    return true
+                }
+            }
+        }
+
+        var current: JSObject? = p1
         while let obj = current {
             if obj.ownProperty("return") != nil { return false }
             current = obj.prototype
@@ -2927,8 +3014,130 @@ private func jsJITTier2AllocEmptyObject(
         return vm.makeObject()
     }
     let dst = dstPtr.assumingMemoryBound(to: JSValue.self)
-    if !dst.isPlain { dst.end() }
-    dst.initialize(to: .object(obj))
+    if dst.isObject {
+        let old = dst.knownObject
+        dst.initialize(to: .object(obj))
+        releaseOrRecycle(old)
+    } else {
+        if !dst.isPlain { dst.end() }
+        dst.initialize(to: .object(obj))
+    }
+}
+
+private func jsJITTier2GetElemString(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawObj: UnsafeRawPointer,
+    _ rawKey: UnsafeRawPointer,
+    _ dstPtr: UnsafeMutableRawPointer
+) -> Bool {
+    let objVal = rawObj.assumingMemoryBound(to: JSValue.self)
+    guard objVal.isObject else { return false }
+    let keyVal = rawKey.assumingMemoryBound(to: JSValue.self)
+    guard case .string(let keyStr) = keyVal.pointee else { return false }
+    let obj = objVal.knownObject.takeUnretainedValue()
+    guard obj.kind == .ordinary, !obj.isProxy, obj.hostProperties == nil else { return false }
+    let dst = dstPtr.assumingMemoryBound(to: JSValue.self)
+    let packed = keyStr.packedASCII
+    if let slot = (packed != nil ? obj.ownDataSlot(packed: packed!) : obj.ownDataSlot(name: keyStr)) {
+        let src = obj.cachedStorage(at: slot)
+        if src.words.pointee.isReferenceFree && dst.words.pointee.isReferenceFree {
+            dst.words.pointee = src.words.pointee
+        } else {
+            dst.store(src.pointee)
+        }
+        return true
+    }
+    let key = JSPropertyKey.string(keyStr)
+    if obj.ownProperty(key) == nil {
+        let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+        let protoMatches = state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm in
+            obj.prototypeRef?.toOpaque() == Unmanaged.passUnretained(vm.objectPrototype).toOpaque()
+                && vm.objectPrototype.ownProperty(key) == nil
+        }
+        if protoMatches {
+            if !dst.isPlain { dst.end() }
+            dst.initialize(to: .undefined)
+            return true
+        }
+    }
+    return false
+}
+
+private func jsJITTier2SetElemString(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawObj: UnsafeRawPointer,
+    _ rawKey: UnsafeRawPointer,
+    _ rawVal: UnsafeRawPointer
+) -> Bool {
+    let objVal = rawObj.assumingMemoryBound(to: JSValue.self)
+    guard objVal.isObject else { return false }
+    let keyVal = rawKey.assumingMemoryBound(to: JSValue.self)
+    guard case .string(let keyStr) = keyVal.pointee else { return false }
+    let obj = objVal.knownObject.takeUnretainedValue()
+    guard obj.kind == .ordinary, !obj.isProxy, obj.hostProperties == nil else { return false }
+    let src = rawVal.assumingMemoryBound(to: JSValue.self)
+    let packed = keyStr.packedASCII
+    let idx: Int? =
+        if let packed { obj.shape.index(packed: packed) } else { obj.shape.index(of: .string(keyStr)) }
+    if let idx {
+        let prop = obj.shape.property(at: idx)
+        guard prop.attributes.isData,
+            prop.attributes.contains(.writable),
+            !prop.attributes.contains(.lazy)
+        else { return false }
+        let dstSlot = obj.cachedStorage(at: prop.slot)
+        if src.words.pointee.isReferenceFree && dstSlot.words.pointee.isReferenceFree {
+            dstSlot.words.pointee = src.words.pointee
+        } else {
+            obj.defineOwn(
+                .string(keyStr),
+                JSProperty(
+                    slot: .data(src.pointee),
+                    writable: prop.attributes.contains(.writable),
+                    enumerable: prop.attributes.contains(.enumerable),
+                    configurable: prop.attributes.contains(.configurable)
+                )
+            )
+        }
+        return true
+    }
+    guard obj.extensible else { return false }
+    let key = JSPropertyKey.string(keyStr)
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let protoClear = state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm in
+        obj.prototypeRef?.toOpaque() == Unmanaged.passUnretained(vm.objectPrototype).toOpaque()
+            && vm.objectPrototype.ownProperty(key) == nil
+    }
+    guard protoClear else { return false }
+    obj.defineOwn(key, JSProperty(slot: .data(src.pointee)))
+    return true
+}
+
+private func jsJITTier2AllocArray(
+    _ rawState: UnsafeMutableRawPointer,
+    _ valuesPtr: UnsafeRawPointer?,
+    _ count32: Int32,
+    _ dstPtr: UnsafeMutableRawPointer
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let count = Int(count32)
+    let array = state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm -> JSObject in
+        let arr = vm.makeArray()
+        if count > 0, let valuesPtr {
+            let vals = valuesPtr.assumingMemoryBound(to: JSValue.self)
+            arr.appendElements(UnsafeBufferPointer(start: vals, count: count))
+        }
+        return arr
+    }
+    let target = dstPtr.assumingMemoryBound(to: JSValue.self)
+    if target.isObject {
+        let old = target.knownObject
+        target.initialize(to: .object(array))
+        releaseOrRecycle(old)
+    } else {
+        if !target.isPlain { target.end() }
+        target.initialize(to: .object(array))
+    }
 }
 
 private func jsJITTier2AllocObjectFromPlan(
@@ -2940,18 +3149,74 @@ private func jsJITTier2AllocObjectFromPlan(
 ) {
     let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
     let plan = rawPlanPtr.assumingMemoryBound(to: JSObjectPlan.self)
+    // `valuesPtr` holds unretained raw 16-byte `JSValue` words whose owners remain live in the
+    // caller's Tier-2 frame across this call; copy reference-free values (primitives + inline
+    // strings) directly and retain heap values once directly into the newly allocated `slots`.
     let values = valuesPtr.assumingMemoryBound(to: JSValue.self)
     let count = Int(count32)
     let slotClass = plan.pointee.slotClass
+    let target = dstPtr.assumingMemoryBound(to: JSValue.self)
+
+    // Ultra-fast in-place reuse when overwriting a uniquely owned, unregistered, plain ordinary
+    // object of the exact same shape & slotClass with reference-free values (zero pool traffic,
+    // zero slot buffer alloc/free, zero ARC).
+    if target.isObject {
+        let old = target.knownObject
+        if old.isOnlyReference {
+            var allRefFree = true
+            for idx in 0..<count {
+                if !(values + idx).words.pointee.isReferenceFree {
+                    allRefFree = false
+                    break
+                }
+            }
+            if allRefFree {
+                let reused = state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+                    vm -> Bool in
+                    guard let shape = plan.pointee.shape.shape(in: vm.realm.shapes) else { return false }
+                    return old._withUnsafeGuaranteedRef { obj -> Bool in
+                        guard obj.kind == .ordinary,
+                            obj.isPoolable,
+                            !obj.isRegistered,
+                            !obj.needsRegistration,
+                            obj.collection == nil,
+                            obj.shape === shape,
+                            obj.slotClass == slotClass,
+                            obj.realm === vm.realm,
+                            obj.prototypeRef?.toOpaque()
+                                == Unmanaged.passUnretained(vm.objectPrototype).toOpaque(),
+                            obj.elements.isEmpty,
+                            let existingSlots = old.toOpaque().load(
+                                fromByteOffset: JSJITOffsets.shared.object.slots,
+                                as: UnsafeMutablePointer<JSValue>?.self
+                            )
+                        else { return false }
+                        for idx in 0..<count {
+                            let dst = existingSlots + idx
+                            if !dst.words.pointee.isReferenceFree { dst.end() }
+                            dst.words.pointee = (values + idx).words.pointee
+                        }
+                        return true
+                    }
+                }
+                if reused { return }
+            }
+        }
+    }
+
     let slots = JSSlotBuffer.allocate(slotClass)
-    let mutableValues = UnsafeMutablePointer(mutating: values)
+    var hasObject = false
     for idx in 0..<count {
-        let src = mutableValues + idx
+        let src = values + idx
         let dst = slots + idx
-        if src.isPlain {
+        if src.words.pointee.isReferenceFree {
             dst.words.pointee = src.words.pointee
+        } else if src.isObject {
+            hasObject = true
+            _ = src.knownObject.retain()
+            dst.copyPayloadAndTag(from: src)
         } else {
-            dst.moveInitialize(from: src, count: 1)
+            dst.initialize(to: src.pointee)
         }
     }
     let object = state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm -> JSObject in
@@ -2962,12 +3227,16 @@ private func jsJITTier2AllocObjectFromPlan(
                 slots: slots,
                 slotClass: slotClass
             ) {
-                pooled.noteStored(UnsafeBufferPointer(start: slots, count: count))
                 vm.realm.add(pooled)
+                if hasObject {
+                    pooled.noteStored(UnsafeBufferPointer(start: slots, count: count))
+                }
                 return pooled
             }
             let created = vm.makeObject(shape: shape, slots, slotClass)
-            created.noteStored(UnsafeBufferPointer(start: slots, count: count))
+            if hasObject {
+                created.noteStored(UnsafeBufferPointer(start: slots, count: count))
+            }
             return created
         }
         let obj = vm.makeObject()
@@ -2975,9 +3244,70 @@ private func jsJITTier2AllocObjectFromPlan(
         JSSlotBuffer.free(slots, slotClass)
         return obj
     }
-    let target = dstPtr.assumingMemoryBound(to: JSValue.self)
-    if !target.isPlain { target.end() }
-    target.initialize(to: .object(object))
+    if target.isObject {
+        let old = target.knownObject
+        target.initialize(to: .object(object))
+        releaseOrRecycle(old)
+    } else {
+        if !target.isPlain { target.end() }
+        target.initialize(to: .object(object))
+    }
+}
+
+private func jsJITTier2CopyScope(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let scope = frame.pointee.environment
+    guard scope.registeredInRealm else { return }
+    let copyRef: Unmanaged<JSScope>
+    if let recycled = JSThreadHeap.takeScopeUnmanaged() {
+        recycled._withUnsafeGuaranteedRef { $0.enter(scope.parent) }
+        copyRef = recycled
+    } else {
+        copyRef = state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm in
+            .passRetained(vm.makeScope(parent: scope.parent))
+        }
+    }
+    copyRef._withUnsafeGuaranteedRef { copy in
+        copy.layoutID = scope.layoutID
+        copy.hasDynamicLayout = scope.hasDynamicLayout
+        copy.copyBindings(of: scope)
+    }
+    frame.pointee.scope = copyRef.toOpaque()
+    Unmanaged.passUnretained(scope).release()
+}
+
+private func jsJITTier2NewFunction(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ funcIndex: Int32,
+    _ dstPtr: UnsafeMutableRawPointer
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let function = state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm -> JSObject in
+        let nodeRef = frame.pointee.code._withUnsafeGuaranteedRef { code in
+            Unmanaged.passUnretained(code.functions[funcIndex].pointee)
+        }
+        let scopeRef = Unmanaged<JSScope>.fromOpaque(frame.pointee.scope)
+        return nodeRef._withUnsafeGuaranteedRef { node in
+            scopeRef._withUnsafeGuaranteedRef { scope in
+                vm.makePooledFunction(node, scope: scope)
+            }
+        }
+    }
+    let dst = dstPtr.assumingMemoryBound(to: JSValue.self)
+    if dst.isObject {
+        let old = dst.knownObject
+        dst.initialize(to: .object(function))
+        releaseOrRecycle(old)
+    } else {
+        if !dst.isPlain { dst.end() }
+        dst.initialize(to: .object(function))
+    }
 }
 
 private func jsJITTier2AppendSubInt32(
