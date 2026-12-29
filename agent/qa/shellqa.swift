@@ -183,9 +183,14 @@ func bringToFront(_ targetPid: pid_t) {
         ]
         task.standardOutput = FileHandle.nullDevice
         task.standardError = FileHandle.nullDevice
-        try? task.run()
-        task.waitUntilExit()
-        for _ in 0..<20 where !isFrontmost(targetPid) { usleep(50_000) }
+        // A permission prompt can outlive the burst. Bound the fallback itself
+        // so it cannot take focus long after the caller gives up.
+        do { try task.run() } catch { return }
+        for _ in 0..<20 {
+            if isFrontmost(targetPid) { break }
+            usleep(50_000)
+        }
+        if task.isRunning { task.terminate() }
     }
 }
 
@@ -645,18 +650,10 @@ case "burst":
     // It waits for a still pointer first, stops when someone else moves the pointer or takes the
     // front, and afterwards puts the pointer and the application that was in front back.
     let keepFront = flag("--keep-front")
-    let previous = NSWorkspace.shared.frontmostApplication
-    let home = CGEvent(source: nil)!.location
-    afterBurst = {
-        CGWarpMouseCursorPosition(home)
-        if !keepFront, let previous, previous.processIdentifier != pid {
-            bringToFront(previous.processIdentifier)
-        }
-    }
     // Someone else at work shows as a moving pointer or a change of the application in front.
     var still = 0
-    var last = home
-    var front = previous?.processIdentifier
+    var last = CGEvent(source: nil)!.location
+    var front = NSWorkspace.shared.frontmostApplication?.processIdentifier
     for _ in 0..<100 where still < 12 {
         usleep(100_000)
         let now = CGEvent(source: nil)!.location
@@ -666,7 +663,16 @@ case "burst":
         front = inFront
     }
     guard still >= 12 else { fail("BUSY: the pointer or the front application kept changing") }
+    let previous = NSWorkspace.shared.frontmostApplication
+    let home = CGEvent(source: nil)!.location
     requireFront()
+    afterBurst = {
+        guard isFrontmost() else { return }
+        CGWarpMouseCursorPosition(home)
+        if !keepFront, let previous, previous.processIdentifier != pid {
+            bringToFront(previous.processIdentifier)
+        }
+    }
     usleep(150_000)
     func capture(_ arguments: [String]) {
         let task = Process()
