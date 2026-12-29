@@ -1636,6 +1636,13 @@ struct Tier2ExecutionTests {
                     s += pair[0] + pair[1];
                 }
                 while (last) { s += last.v; last = last.next; }
+                // Cyclic object literals allocated from the ordinary pool must register for cycle collection.
+                for (let i = 0; i < 40; i++) {
+                    const a = { id: i, peer: null };
+                    const b = { id: i + 1, peer: a };
+                    a.peer = b;
+                    s += a.peer.peer.id;
+                }
                 return s + temp.x + temp.y;
             }
             let r5 = 0;

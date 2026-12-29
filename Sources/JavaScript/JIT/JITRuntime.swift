@@ -3205,12 +3205,14 @@ private func jsJITTier2AllocObjectFromPlan(
     }
 
     let slots = JSSlotBuffer.allocate(slotClass)
+    var hasObject = false
     for idx in 0..<count {
         let src = values + idx
         let dst = slots + idx
         if src.words.pointee.isReferenceFree {
             dst.words.pointee = src.words.pointee
         } else if src.isObject {
+            hasObject = true
             _ = src.knownObject.retain()
             dst.copyPayloadAndTag(from: src)
         } else {
@@ -3226,10 +3228,15 @@ private func jsJITTier2AllocObjectFromPlan(
                 slotClass: slotClass
             ) {
                 vm.realm.add(pooled)
+                if hasObject {
+                    pooled.noteStored(UnsafeBufferPointer(start: slots, count: count))
+                }
                 return pooled
             }
             let created = vm.makeObject(shape: shape, slots, slotClass)
-            created.noteStored(UnsafeBufferPointer(start: slots, count: count))
+            if hasObject {
+                created.noteStored(UnsafeBufferPointer(start: slots, count: count))
+            }
             return created
         }
         let obj = vm.makeObject()
