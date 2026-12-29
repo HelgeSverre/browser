@@ -60,3 +60,21 @@ A separate NRK archive captured after scripting and scrolling was replayed witho
 ## Next change
 
 [Issue #2531](https://github.com/HelgeSverre/browser/issues/2531) covers retaining previews for a single in-flow backdrop blur with static content. Keep the effect correct as the viewport crosses its edges. Compare pixels and hit regions against fresh paint and require at least 450 changing submissions over ten seconds in a bounded synthetic case. Keep the existing fallback for unsupported content. No engine behavior changed in this investigation.
+
+## Separating delivery from submission
+
+Interim [#2548](https://github.com/HelgeSverre/browser/issues/2548) controls, release `0beb86472` on the same Mac. The session was locked. Every Browser tick reported an occluded window. Every drawable callback had a zero presentation timestamp. These runs cannot answer the foreground question.
+
+Use the same 60 Hz schedule and viewport as above. Log the scheduled deadline, main actor delivery immediately before scrolling, changing Metal submissions, drawable timestamps matched by submission ID and window occlusion notifications. Use the Core Animation monotonic clock throughout. Input lateness is delivery minus deadline. For each delivered target, find the first subsequent submission that reaches or passes it. Count from the earliest outstanding delivery when a frame coalesces input. Include the first wait, which inter-submission gaps miss. Apply the same calculation separately to confirmed nonzero presentations.
+
+| Run | Worst input lateness (ms) | Longest delivery to submission (ms) | Largest gap between changes (ms) | Changes |
+| --- | ---: | ---: | ---: | ---: |
+| Neutral, 250 ms delayed tick | 251.9 | 4.5 | 267.5 | 225 |
+| Neutral, opaque covering window | 2.2 | 6.2 | 20.5 | 240 |
+| Live NRK 1 | 2.1 | 736.6 | 76.3 | 540 |
+| Live NRK 2 | 2.1 | 707.3 | 34.4 | 555 |
+| Live NRK 3 | 2.1 | 749.9 | 24.1 | 556 |
+
+The neutral document had 100 alternating 160 px blocks. Scroll 4,800 px in four seconds. Inject the delay once after 1.5 seconds in the first control. All three live runs reached 12,000 px in the ten-second test. Each longest wait preceded the first changing submission, already at 880, 840 or 900 px respectively. The cause remains unresolved. Repeat attempts with any sampled compiler overlap. The accepted runs began with two idle CPU readings averaging at least 75% and neither below 70%.
+
+Windowed Chrome reached 12,000 px in 1,199 animation callbacks. Its largest callback timestamp gap was 23.4 ms and largest callback entry gap was 27.8 ms. The document reported visible throughout despite the locked session. Callback timing cannot substitute for visible presentation. Repeat both controls and three live runs with an unlocked desktop and check visibility before interpreting the difference.
