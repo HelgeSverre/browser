@@ -13,7 +13,7 @@ let webRTCOpenSSL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let packageDependencies: [Package.Dependency] = [
     .package(
         url: "https://github.com/HelgeSverre/terminal",
-        from: "0.8.0"
+        from: "0.8.2"
     )
 ]
 
