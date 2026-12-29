@@ -225,30 +225,49 @@ struct Tier2PlumbingTests {
 
     // MARK: - Mode, Telemetry, and Offsets Plumbing
 
-    @Test("JSJITMode.tier2 parses cleanly and leaves .auto unchanged")
+    @Test("JSJITMode parses all modes and configures Tier-1/Tier-2 thresholds cleanly")
     func tier2ModeAndTelemetryPlumbing() {
+        #expect(JSJITMode(rawValue: "auto") == .auto)
+        #expect(JSJITMode(rawValue: "baseline") == .baseline)
         #expect(JSJITMode(rawValue: "tier2") == .tier2)
+        #expect(JSJITMode(rawValue: "force") == .force)
+        #expect(JSJITMode(rawValue: "off") == .off)
+        #expect(JSJITMode.parse("baseline") == .baseline)
+        #expect(JSJITMode.parse("  BASELINE ") == .baseline)
         #expect(JSJITMode.parse("tier2") == .tier2)
         #expect(JSJITMode.parse("  TIER2 ") == .tier2)
         #expect(JSJITMode.parse("invalid") == .auto)
         #expect(JSJITMode.parse(nil) == .auto)
+        #expect(JSExecutionLimits(jitMode: .baseline).jitMode == .baseline)
         #expect(JSExecutionLimits(jitMode: .tier2).jitMode == .tier2)
 
         let autoCtx = JSContext(limits: JSExecutionLimits(jitMode: .auto))
         defer { autoCtx.invalidate() }
+        let baselineCtx = JSContext(limits: JSExecutionLimits(jitMode: .baseline))
+        defer { baselineCtx.invalidate() }
         let tier2Ctx = JSContext(limits: JSExecutionLimits(jitMode: .tier2))
         defer { tier2Ctx.invalidate() }
+        let forceCtx = JSContext(limits: JSExecutionLimits(jitMode: .force))
+        defer { forceCtx.invalidate() }
         let offCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
         defer { offCtx.invalidate() }
 
         #if arch(arm64) && os(macOS)
             #expect(autoCtx.interpreter.executionState.pointee.jitThreshold == 256)
-            #expect(autoCtx.interpreter.executionState.pointee.tier2Threshold == .max)
+            #expect(
+                autoCtx.interpreter.executionState.pointee.tier2Threshold
+                    == JSInterpreter.defaultTier2Threshold
+            )
+            #expect(baselineCtx.interpreter.executionState.pointee.jitThreshold == 256)
+            #expect(baselineCtx.interpreter.executionState.pointee.tier2Threshold == .max)
             #expect(tier2Ctx.interpreter.executionState.pointee.jitThreshold == 256)
             #expect(
                 tier2Ctx.interpreter.executionState.pointee.tier2Threshold
                     == JSInterpreter.defaultTier2Threshold
             )
+            #expect(forceCtx.interpreter.executionState.pointee.jitThreshold == 1)
+            #expect(forceCtx.interpreter.executionState.pointee.tier2Threshold == .max)
+            #expect(offCtx.interpreter.executionState.pointee.jitThreshold == .max)
             #expect(offCtx.interpreter.executionState.pointee.tier2Threshold == .max)
         #endif
 

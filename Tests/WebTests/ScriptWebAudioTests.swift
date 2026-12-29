@@ -1105,13 +1105,19 @@ struct ScriptWebAudioTests {
         largerSource.deliver(.audio(negativeFrame, timestamp: 0))
 
         live.render()
-        let captured = try #require(outputFrames.frames.first)
-        guard case .audio(let pcm, _) = captured else {
-            Issue.record("Expected audio PCM frame from destination")
-            return
+        // The live context can render a silent quantum as soon as the stream
+        // consumer is attached. Ignore only those leading silent frames. A
+        // non-silent frame still has to come from the selected source.
+        let nonSilent = outputFrames.frames.compactMap { frame -> RTCPCMFrame? in
+            guard case .audio(let pcm, _) = frame,
+                pcm.samples.contains(where: { $0 != 0 })
+            else { return nil }
+            return pcm
         }
+        let pcm = try #require(nonSilent.first)
         #expect(pcm.frameCount == ScriptWebAudioContext.framesPerRender)
         #expect(pcm.samples.allSatisfy { $0 > 10_000 })
+        #expect(nonSilent.allSatisfy { $0.samples.allSatisfy { $0 > 10_000 } })
 
         // Releasing node references detaches raw frame handlers cleanly.
         if case .object(let nodeObj) = try scripts.context.evaluate("streamSourceNode"),

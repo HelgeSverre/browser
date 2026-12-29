@@ -10,6 +10,9 @@
 # SwiftPM can only reuse build output at the path it was built at, so each slot is a git worktree at a
 # fixed path, .worktrees/<nn>/browser in the main checkout. A new branch starts from a freshly fetched
 # origin/main unless <start> is given.
+#
+# Set BROWSER_WORKTREE_PREFER_RELEASE=1 for an explicit benchmark task. It chooses a clean free slot
+# with an executable .build/release/Browser before a cold slot, falling back to the regular choice.
 set -euo pipefail
 
 die() { echo "agent/worktree: $*" >&2; exit 1; }
@@ -59,11 +62,16 @@ check_main() {
 
 # Free slots, fewest changed files from the commit first: that build is the shortest.
 nearest_free_slots() {
-    local slot
+    local slot distance release_rank
     for slot in $(slots); do
         [[ -e $slot/browser/.git && ! -d $slot/claim ]] || continue
-        printf '%s\t%s\n' "$(git -C "$slot/browser" diff --name-only HEAD "$1" | wc -l)" "$slot"
-    done | sort -n | cut -f2
+        distance=$(git -C "$slot/browser" diff --name-only HEAD "$1" | wc -l)
+        release_rank=0
+        if [[ ${BROWSER_WORKTREE_PREFER_RELEASE:-} == 1 && ! -x $slot/browser/.build/release/Browser ]]; then
+            release_rank=1
+        fi
+        printf '%s\t%s\t%s\n' "$release_rank" "$distance" "$slot"
+    done | sort -k1,1n -k2,2n | cut -f3
 }
 
 create_slot() {
@@ -188,6 +196,7 @@ gc() {
 
 usage() {
     sed -n '4,8s/^# *//p' "$0" >&2
+    echo 'Set BROWSER_WORKTREE_PREFER_RELEASE=1 to prefer a warm release Browser slot for an explicit benchmark.' >&2
     exit 64
 }
 

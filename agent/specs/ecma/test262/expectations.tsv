@@ -114,16 +114,6 @@ built-ins/Number/proto-from-ctor-realm.js	sloppy	assertion
 built-ins/Number/proto-from-ctor-realm.js	strict	assertion
 built-ins/Object/proto-from-ctor-realm.js	sloppy	assertion
 built-ins/Object/proto-from-ctor-realm.js	strict	assertion
-built-ins/Promise/Symbol.species/length.js	sloppy	exception: TypeError
-built-ins/Promise/Symbol.species/length.js	strict	exception: TypeError
-built-ins/Promise/Symbol.species/prop-desc.js	sloppy	exception: TypeError
-built-ins/Promise/Symbol.species/prop-desc.js	strict	exception: TypeError
-built-ins/Promise/Symbol.species/return-value.js	sloppy	exception: TypeError
-built-ins/Promise/Symbol.species/return-value.js	strict	exception: TypeError
-built-ins/Promise/Symbol.species/symbol-species-name.js	sloppy	exception: TypeError
-built-ins/Promise/Symbol.species/symbol-species-name.js	strict	exception: TypeError
-built-ins/Promise/Symbol.species/symbol-species.js	sloppy	assertion
-built-ins/Promise/Symbol.species/symbol-species.js	strict	assertion
 built-ins/Promise/all/capability-executor-called-twice.js	sloppy	exception: TypeError
 built-ins/Promise/all/capability-executor-called-twice.js	strict	exception: TypeError
 built-ins/Promise/all/capability-executor-not-callable.js	sloppy	assertion
@@ -132,30 +122,10 @@ built-ins/Promise/all/same-reject-function.js	sloppy	assertion
 built-ins/Promise/all/same-reject-function.js	strict	assertion
 built-ins/Promise/proto-from-ctor-realm.js	sloppy	assertion
 built-ins/Promise/proto-from-ctor-realm.js	strict	assertion
-built-ins/Promise/prototype/catch/invokes-then.js	sloppy	exception: TypeError
-built-ins/Promise/prototype/catch/invokes-then.js	strict	exception: TypeError
-built-ins/Promise/prototype/catch/this-value-obj-coercible.js	sloppy	exception: TypeError
-built-ins/Promise/prototype/catch/this-value-obj-coercible.js	strict	exception: TypeError
-built-ins/Promise/prototype/catch/this-value-then-poisoned.js	sloppy	assertion
-built-ins/Promise/prototype/catch/this-value-then-poisoned.js	strict	assertion
-built-ins/Promise/prototype/catch/this-value-then-throws.js	sloppy	assertion
-built-ins/Promise/prototype/catch/this-value-then-throws.js	strict	assertion
-built-ins/Promise/prototype/then/capability-executor-called-twice.js	sloppy	assertion
-built-ins/Promise/prototype/then/capability-executor-called-twice.js	strict	assertion
+built-ins/Promise/prototype/then/capability-executor-called-twice.js	sloppy	exception: TypeError
+built-ins/Promise/prototype/then/capability-executor-called-twice.js	strict	exception: TypeError
 built-ins/Promise/prototype/then/capability-executor-not-callable.js	sloppy	assertion
 built-ins/Promise/prototype/then/capability-executor-not-callable.js	strict	assertion
-built-ins/Promise/prototype/then/ctor-access-count.js	sloppy	async-failure
-built-ins/Promise/prototype/then/ctor-access-count.js	strict	async-failure
-built-ins/Promise/prototype/then/ctor-custom.js	sloppy	assertion
-built-ins/Promise/prototype/then/ctor-custom.js	strict	assertion
-built-ins/Promise/prototype/then/ctor-null.js	sloppy	assertion
-built-ins/Promise/prototype/then/ctor-null.js	strict	assertion
-built-ins/Promise/prototype/then/ctor-poisoned.js	sloppy	assertion
-built-ins/Promise/prototype/then/ctor-poisoned.js	strict	assertion
-built-ins/Promise/prototype/then/ctor-throws.js	sloppy	exception: TypeError
-built-ins/Promise/prototype/then/ctor-throws.js	strict	exception: TypeError
-built-ins/Promise/prototype/then/deferred-is-resolved-value.js	sloppy	assertion
-built-ins/Promise/prototype/then/deferred-is-resolved-value.js	strict	assertion
 built-ins/Promise/race/capability-executor-called-twice.js	sloppy	exception: TypeError
 built-ins/Promise/race/capability-executor-called-twice.js	strict	exception: TypeError
 built-ins/Promise/race/capability-executor-not-callable.js	sloppy	assertion
@@ -1108,8 +1078,6 @@ built-ins/String/prototype/toString/non-generic-realm.js	sloppy	assertion
 built-ins/String/prototype/toString/non-generic-realm.js	strict	assertion
 built-ins/String/prototype/valueOf/non-generic-realm.js	sloppy	assertion
 built-ins/String/prototype/valueOf/non-generic-realm.js	strict	assertion
-built-ins/Symbol/species/builtin-getter-name.js	sloppy	exception: TypeError
-built-ins/Symbol/species/builtin-getter-name.js	strict	exception: TypeError
 built-ins/TypedArray/prototype/copyWithin/coerced-target-start-grow.js	sloppy	assertion
 built-ins/TypedArray/prototype/copyWithin/coerced-target-start-grow.js	strict	assertion
 built-ins/TypedArray/prototype/copyWithin/coerced-values-end-detached-prototype.js	sloppy	limit
@@ -1195,8 +1163,6 @@ language/expressions/class/private-static-field-multiple-evaluations-of-class-re
 language/expressions/class/private-static-getter-multiple-evaluations-of-class-realm.js	sloppy	assertion
 language/expressions/class/private-static-method-brand-check-multiple-evaluations-of-class-realm.js	sloppy	assertion
 language/expressions/class/private-static-setter-multiple-evaluations-of-class-realm.js	sloppy	assertion
-language/expressions/object/fn-name-class.js	sloppy	assertion
-language/expressions/object/fn-name-class.js	strict	assertion
 language/expressions/super/realm.js	sloppy	assertion
 language/expressions/super/realm.js	strict	assertion
 language/literals/regexp/S7.8.5_A1.1_T2.js	sloppy	limit

@@ -8,6 +8,9 @@ import Web
 /// A wheel event can arrive while the document executor is still in layout.
 /// Sample the newest offset again just before rendering the committed frame.
 final class ScrollUpdate: Sendable {
+    static let preparationDelay = Duration.milliseconds(100)
+    private let replacement:
+        (document: ObjectIdentifier, paintedScroll: Double, awaitingFirstScroll: Bool, settled: Bool)?
     let retained: ScrollContent?
     let unavailable: Bool
     private let moved: Bool
@@ -24,6 +27,39 @@ final class ScrollUpdate: Sendable {
         old?.scroll = request.scroll
         retained = old == request ? previous?.scrolling : nil
         unavailable = old == request && previous?.scrollPreviewUnavailable == true
+
+        // A preview moves the displayed offset while the last document paint stays put.
+        // Recover that paint position even if the preview already reached the request.
+        old?.revision = request.revision
+        if let previous, previous.request.revision != request.revision, old == request {
+            replacement = (
+                previous.documentID, previous.request.scroll + previous.previewScrollOffset,
+                previous.awaitingFirstScroll, previous.preparedScrollWhileIdle
+            )
+        } else {
+            replacement = nil
+        }
+    }
+
+    /// A second revision can keep the document busy for the entire approach.
+    /// Shift half of the trailing raster margin ahead, leaving room to reverse.
+    func recordingCenter(for frame: Frame, in range: ScrollRange) -> Double {
+        let offset = frame.request.scroll
+        guard let replacement, replacement.document == frame.documentID,
+            !frame.hasDocumentScrollRequest, offset != replacement.paintedScroll
+        else { return offset }
+        let lead = range.viewportHeight / 2
+        return range.clamped(offset + (offset > replacement.paintedScroll ? lead : -lead))
+    }
+
+    /// Protect a settled page or an expensive replacement before the next task.
+    /// A speculative recording must not trigger more recordings during a burst.
+    func shouldPrepareReplacement(_ frame: Frame, preparationTime: Duration) -> Bool {
+        guard let replacement, replacement.awaitingFirstScroll, !moved,
+            frame.documentID == replacement.document,
+            frame.height > frame.request.cssSize.height, !frame.hasDocumentScrollRequest
+        else { return false }
+        return replacement.settled || preparationTime >= Self.preparationDelay
     }
 
     var latest: Double? { state.withLock { $0.offset } }
@@ -32,6 +68,36 @@ final class ScrollUpdate: Sendable {
 
     func move(to offset: Double) {
         state.withLock { $0.offset = offset }
+    }
+
+    /// A document frame may have started painting at an intermediate offset
+    /// while native input continued to advance a presented preview. Defer it
+    /// only when the still-pending request is precisely that newer input.
+    func shouldDeferPresentation(
+        of document: Frame,
+        from request: FrameRequest,
+        after preview: Frame?,
+        pending: FrameRequest?
+    ) -> Bool {
+        state.withLock { state in
+            guard let latest = state.offset, let preview, preview.isScrollPreview, let pending,
+                latest == pending.scroll, !document.hasDocumentScrollRequest,
+                !document.taskDeadlineChanged, document.height == preview.height,
+                !request.revealSearch, request.revealTarget == nil
+            else { return false }
+            var matchingPending = request
+            matchingPending.scroll = pending.scroll
+            guard pending == matchingPending else { return false }
+            let documentOffset = document.request.scroll
+            let previewOffset = preview.request.scroll
+            let forward =
+                pending.scroll >= previewOffset && documentOffset >= request.scroll
+                && documentOffset < previewOffset
+            let backward =
+                pending.scroll <= previewOffset && documentOffset <= request.scroll
+                && documentOffset > previewOffset
+            return forward || backward
+        }
     }
 
     /// A subsequent preview would overtake this drawable before the document
@@ -55,12 +121,14 @@ struct ScrollContent: Sendable {
     }
 
     let snapshot: ScrollSnapshot
+    private let recordedAt: Double
     private let stripHeight: CGFloat
     private let regionStrips: [[IndexedRegion]]
     private let tallRegions: [IndexedRegion]
     private let fixedRegions: [IndexedRegion]
 
-    init(snapshot: ScrollSnapshot, regions: [DocumentHitRegion]) {
+    init(snapshot: ScrollSnapshot, regions: [DocumentHitRegion], recordedAt: Double) {
+        self.recordedAt = recordedAt
         self.snapshot = snapshot
         var maxY: CGFloat = 1
         var fixedRegions: [IndexedRegion] = []
@@ -109,6 +177,16 @@ struct ScrollContent: Sendable {
         self.regionStrips = strips
         self.tallRegions = tall
         self.fixedRegions = fixedRegions
+    }
+
+    func needsRefresh(at offset: Double, viewportHeight: Double) -> Bool {
+        if snapshot.needsRasterization(at: offset) { return true }
+        // A recording covers one extra viewport on either side. Once half of that
+        // margin is used, check the next half before the document can become busy.
+        let lead = viewportHeight / 2
+        let travel = offset - recordedAt
+        guard abs(travel) >= lead else { return false }
+        return snapshot.needsRasterization(at: offset + (travel > 0 ? lead : -lead))
     }
 
     func position(_ frame: inout Frame, at offset: Double) -> DisplayList? {

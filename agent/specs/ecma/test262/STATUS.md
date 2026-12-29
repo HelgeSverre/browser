@@ -358,16 +358,16 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Object/setPrototypeOf` | 12 | 24 | 0 | 0 |
 | `built-ins/Object/values` | 20 | 40 | 0 | 0 |
 | `built-ins/Promise` | 58 | 112 | 0 | 2 |
-| `built-ins/Promise/Symbol.species` | 5 | 0 | 0 | 10 |
+| `built-ins/Promise/Symbol.species` | 5 | 10 | 0 | 0 |
 | `built-ins/Promise/all` | 98 | 190 | 0 | 6 |
 | `built-ins/Promise/allKeyed` | 45 | 0 | 90 | 0 |
 | `built-ins/Promise/allSettled` | 104 | 4 | 204 | 0 |
 | `built-ins/Promise/allSettledKeyed` | 44 | 0 | 88 | 0 |
 | `built-ins/Promise/any` | 94 | 4 | 184 | 0 |
 | `built-ins/Promise/prototype` | 6 | 12 | 0 | 0 |
-| `built-ins/Promise/prototype/catch` | 14 | 20 | 0 | 8 |
+| `built-ins/Promise/prototype/catch` | 14 | 28 | 0 | 0 |
 | `built-ins/Promise/prototype/finally` | 29 | 0 | 58 | 0 |
-| `built-ins/Promise/prototype/then` | 75 | 130 | 0 | 16 |
+| `built-ins/Promise/prototype/then` | 75 | 142 | 0 | 4 |
 | `built-ins/Promise/race` | 94 | 180 | 0 | 8 |
 | `built-ins/Promise/reject` | 15 | 26 | 0 | 4 |
 | `built-ins/Promise/resolve` | 30 | 56 | 0 | 4 |
@@ -525,7 +525,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Symbol/prototype/valueOf` | 8 | 16 | 0 | 0 |
 | `built-ins/Symbol/replace` | 2 | 4 | 0 | 0 |
 | `built-ins/Symbol/search` | 2 | 4 | 0 | 0 |
-| `built-ins/Symbol/species` | 4 | 6 | 0 | 2 |
+| `built-ins/Symbol/species` | 4 | 8 | 0 | 0 |
 | `built-ins/Symbol/split` | 2 | 4 | 0 | 0 |
 | `built-ins/Symbol/toPrimitive` | 2 | 4 | 0 | 0 |
 | `built-ins/Symbol/toStringTag` | 2 | 4 | 0 | 0 |
@@ -836,7 +836,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/multiplication` | 40 | 79 | 0 | 0 |
 | `language/expressions/new` | 59 | 114 | 4 | 0 |
 | `language/expressions/new.target` | 14 | 28 | 0 | 0 |
-| `language/expressions/object` | 306 | 554 | 17 | 2 |
+| `language/expressions/object` | 306 | 556 | 17 | 0 |
 | `language/expressions/object/dstr` | 561 | 638 | 484 | 0 |
 | `language/expressions/object/method-definition` | 299 | 422 | 147 | 0 |
 | `language/expressions/object/method-definition/forbidden-ext/b1` | 8 | 4 | 4 | 0 |
@@ -1008,7 +1008,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 37369 | 62562 | 8145 | 1235 |
+| **Total** | 37369 | 62596 | 8145 | 1201 |
 
 ## Skipped
 
@@ -1053,9 +1053,8 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | limit | 960 |
-| assertion | 209 |
-| exception: TypeError | 38 |
+| assertion | 191 |
+| exception: TypeError | 24 |
 | exception: HostError | 12 |
 | exception: SyntaxError | 12 |
-| async-failure | 2 |
 | wrong-error | 2 |

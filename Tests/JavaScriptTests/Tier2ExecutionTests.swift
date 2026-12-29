@@ -566,4 +566,1110 @@ struct Tier2ExecutionTests {
         }
         #expect(threwBudget, "expected JSError.budgetExceeded from Tier-2 stepCheck")
     }
+
+    // MARK: - 9. Phase T2-D: Inline remI32, Math Intrinsics, OSR, Prototype ICs & String Indexing
+
+    @Test("Tier-2 inline remI32 handles constants, negative dividends, and -0.0/zero deopts")
+    func inlineRemI32AndEdgeDeopts() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function remConst(n) {
+                let acc = 0;
+                for (let i = 0; i < n; i++) {
+                    acc += (i % 3) + (i % 5) + (i % 8) + (i % 1009);
+                }
+                return acc;
+            }
+            function remDyn(a, b, n) {
+                let last = 0;
+                for (let i = 0; i < n; i++) {
+                    last = (a + i) % b;
+                }
+                return last;
+            }
+            let c = 0;
+            let d = 0;
+            for (let k = 0; k < 25; k++) {
+                c = remConst(600);
+                d = remDyn(10, 7, 200);
+            }
+            // Verify negative non-zero remainder, -0.0 deopt, divisor 0 -> NaN, INT32_MIN % -1 -> -0.0
+            const negRem = remDyn(-7, 3, 1);
+            const negZero = remDyn(-6, 3, 1);
+            const divZero = remDyn(5, 0, 1);
+            const minNegOne = remDyn(-2147483648, -1, 1);
+            [
+                c,
+                d,
+                negRem,
+                Object.is(negZero, -0),
+                Number.isNaN(divZero),
+                Object.is(minNegOne, -0)
+            ].join(",");
+            """
+        )
+        // remConst(600):
+        // sum(i%3, 0..599) = 200*(0+1+2) = 600
+        // sum(i%5, 0..599) = 120*(0+1+2+3+4) = 1200
+        // sum(i%8, 0..599) = 75*(0..7=28) = 2100
+        // sum(i%1009, 0..599) = 599*600/2 = 179700
+        // total = 183600; remDyn(10, 7, 200): (10+199)%7 = 209%7 = 6
+        expectString(result, "183600,6,-1,true,true,true")
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 2)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    @Test("Tier-2 lowers Math.* intrinsics (1/2/3 args, -0.0/NaN) and deopts when Math is patched")
+    func mathIntrinsicsAndMonkeyPatchDeopt() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function mathLoop(n) {
+                let acc = 0;
+                for (let i = 1; i <= n; i++) {
+                    const f = i * 0.5;
+                    acc += Math.floor(f) + Math.ceil(f) + Math.trunc(f) + Math.round(f)
+                        + Math.abs(-i) + Math.sign(50 - i) + Math.clz32(i) + Math.imul(i, 3)
+                        + Math.min(i, 40, 25) + Math.max(i, 10, 20) + Math.sqrt(i * i);
+                }
+                return acc;
+            }
+            function minMaxEdge(a, b) {
+                let r1 = 0, r2 = 0;
+                for (let i = 0; i < 400; i++) {
+                    r1 = Math.min(a, b);
+                    r2 = Math.max(a, b);
+                }
+                return [Object.is(r1, -0), Object.is(r2, +0), Number.isNaN(r1), Number.isNaN(r2)].join(":");
+            }
+            let warm = 0;
+            for (let k = 0; k < 25; k++) {
+                warm = mathLoop(120);
+                minMaxEdge(-0, +0);
+            }
+            const signedZero = minMaxEdge(-0, +0);
+            const nanEdge = minMaxEdge(NaN, 1);
+
+            const origSqrt = Math.sqrt;
+            Math.sqrt = function(x) { return x + 1; };
+            const patched = mathLoop(2);
+            Math.sqrt = origSqrt;
+            [warm, signedZero, nanEdge, patched].join("|");
+            """
+        )
+        // Compare against independent JS calculation with Math.sqrt patched for n=2:
+        // i=1: f=0.5 -> floor=0, ceil=1, trunc=0, round=1, abs=1, sign=1, clz32=31, imul=3, min=1, max=20, sqrt(1)->2 => 61
+        // i=2: f=1.0 -> floor=1, ceil=1, trunc=1, round=1, abs=2, sign=1, clz32=30, imul=6, min=2, max=20, sqrt(4)->5 => 70
+        // patched = 131
+        let expectedWarm = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(
+            """
+            let acc = 0;
+            for (let i = 1; i <= 120; i++) {
+                const f = i * 0.5;
+                acc += Math.floor(f) + Math.ceil(f) + Math.trunc(f) + Math.round(f)
+                    + Math.abs(-i) + Math.sign(50 - i) + Math.clz32(i) + Math.imul(i, 3)
+                    + Math.min(i, 40, 25) + Math.max(i, 10, 20) + Math.sqrt(i * i);
+            }
+            String(acc);
+            """
+        )
+        guard case .string(let expectedStr) = expectedWarm else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, "\(expectedStr.text)|true:true:false:false|false:false:true:true|131")
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 2)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    @Test("Tier-2 Loop OSR enters single-call hot loops mid-execution with exact result")
+    func loopOSREntry() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            const sumPart = (function() {
+                let sum = 0;
+                for (let i = 0; i < 20000; i++) {
+                    sum = (sum + ((i * 3) ^ (i >>> 1))) | 0;
+                }
+                return sum;
+            })();
+            const pushPart = (function() {
+                const out = [];
+                for (let i = 0; i < 40; i++) {
+                    let inner = 0;
+                    for (let j = 0; j < 40; j++) {
+                        inner += i + j;
+                    }
+                    out.push(inner);
+                }
+                return out.length + ":" + out[4] + ":" + out[39];
+            })();
+            sumPart + ":" + pushPart;
+            """
+        )
+        let ref = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(
+            """
+            const sumPart = (function() {
+                let sum = 0;
+                for (let i = 0; i < 20000; i++) {
+                    sum = (sum + ((i * 3) ^ (i >>> 1))) | 0;
+                }
+                return sum;
+            })();
+            const pushPart = (function() {
+                const out = [];
+                for (let i = 0; i < 40; i++) {
+                    let inner = 0;
+                    for (let j = 0; j < 40; j++) {
+                        inner += i + j;
+                    }
+                    out.push(inner);
+                }
+                return out.length + ":" + out[4] + ":" + out[39];
+            })();
+            sumPart + ":" + pushPart;
+            """
+        )
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+        #endif
+    }
+
+    @Test("Tier-2 specializes prototype getters, setters, absent properties and deopts on prototype mutation")
+    func prototypeAccessorsAbsentAndMutationDeopt() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            const proto = {
+                get doubled() { return this.x * 2; },
+                set doubled(v) { this.x = v >> 1; }
+            };
+            function runAccessors(obj, empty, n) {
+                let sum = 0;
+                for (let i = 0; i < n; i++) {
+                    obj.doubled = i;
+                    sum += obj.doubled + (empty.missing ?? 3);
+                }
+                return sum;
+            }
+            const item = Object.create(proto);
+            item.x = 0;
+            const bare = {};
+            let warm = 0;
+            for (let k = 0; k < 25; k++) {
+                warm = runAccessors(item, bare, 400);
+            }
+            // Mutate prototype: redefine getter and add previously-absent property on Object.prototype.
+            Object.defineProperty(proto, "doubled", {
+                get() { return this.x * 3; },
+                set(v) { this.x = v >> 1; },
+                configurable: true
+            });
+            bare.missing = 10;
+            const afterMutation = runAccessors(item, bare, 4);
+            [warm, afterMutation].join(",");
+            """
+        )
+        // warm: sum_{i=0..399} (((i >> 1) * 2) + 3) = 2 * sum(0,0,1,1,...,199,199) + 1200
+        //     = 4 * (199*200/2) + 1200 = 79600 + 1200 = 80800
+        // afterMutation (n=4): i=0->0+10=10, i=1->0+10=10, i=2->3+10=13, i=3->3+10=13 => 46
+        expectString(result, "80800,46")
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+            #expect(context.interpreter.jitTelemetry.tier2InlinedCalls >= 2)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    @Test("Tier-2 fast ASCII charCodeAt and s[i] indexing handle narrow, packed, and non-ASCII strings")
+    func stringCharCodeAndIndexingFastPath() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function scanString(s) {
+                let codeSum = 0;
+                let spaces = 0;
+                let nonSpaces = 0;
+                for (let i = 0; i < s.length; i++) {
+                    codeSum += s.charCodeAt(i);
+                    const ch = s[i];
+                    if (ch === " ") spaces++;
+                    else if (ch !== "!") nonSpaces++;
+                }
+                return codeSum + ":" + spaces + ":" + nonSpaces;
+            }
+            const narrow = "the quick brown fox jumps over the lazy dog! ".repeat(8);
+            const packed = "a b!c";
+            const shortWide = "α β!γ";
+            const longWide = "α β!γ ".repeat(8);
+            let rNarrow = "";
+            for (let k = 0; k < 25; k++) {
+                rNarrow = scanString(narrow);
+            }
+            const rPacked = scanString(packed);
+            const rShortWide = scanString(shortWide);
+            const rLongWide = scanString(longWide);
+            const rEmpty = scanString("");
+            [rNarrow, rPacked, rShortWide, rLongWide, rEmpty].join("|");
+            """
+        )
+        let ref = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(
+            """
+            function scanString(s) {
+                let codeSum = 0;
+                let spaces = 0;
+                let nonSpaces = 0;
+                for (let i = 0; i < s.length; i++) {
+                    codeSum += s.charCodeAt(i);
+                    const ch = s[i];
+                    if (ch === " ") spaces++;
+                    else if (ch !== "!") nonSpaces++;
+                }
+                return codeSum + ":" + spaces + ":" + nonSpaces;
+            }
+            const narrow = "the quick brown fox jumps over the lazy dog! ".repeat(8);
+            const longWide = "α β!γ ".repeat(8);
+            [scanString(narrow), scanString("a b!c"), scanString("α β!γ"), scanString(longWide), scanString("")].join("|");
+            """
+        )
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+        #endif
+    }
+
+    @Test(
+        "Tier-2 scalar-replaces N-element swaps, rest patterns, and array-element swaps with iterator deopt"
+    )
+    func multiElementDestructuringAndRestExecution() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let result = try context.evaluate(
+            """
+            function runDestructure(n) {
+                let a = 1, b = 2, c = 3, sum = 0;
+                const pair = [10, 20];
+                for (let i = 0; i < n; i++) {
+                    [a, b, c] = [b, c, (a + 1) & 255];
+                    const [x, , ...rest] = [a, b, c, i];
+                    sum += x + rest.length;
+                    const p = i & 1, q = p ^ 1;
+                    [pair[p], pair[q]] = [pair[q], pair[p]];
+                    sum += pair[p];
+                }
+                return sum + a + b + c;
+            }
+            let warm = 0;
+            for (let k = 0; k < 25; k++) warm = runDestructure(80);
+            const origIter = Array.prototype[Symbol.iterator];
+            Array.prototype[Symbol.iterator] = function* () { yield 7; yield 8; yield 9; yield 10; };
+            let mutated = 0;
+            try {
+                mutated = runDestructure(2);
+            } finally {
+                Array.prototype[Symbol.iterator] = origIter;
+            }
+            warm + "," + mutated;
+            """
+        )
+        let ref = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(
+            """
+            function runDestructure(n) {
+                let a = 1, b = 2, c = 3, sum = 0;
+                const pair = [10, 20];
+                for (let i = 0; i < n; i++) {
+                    [a, b, c] = [b, c, (a + 1) & 255];
+                    const [x, , ...rest] = [a, b, c, i];
+                    sum += x + rest.length;
+                    const p = i & 1, q = p ^ 1;
+                    [pair[p], pair[q]] = [pair[q], pair[p]];
+                    sum += pair[p];
+                }
+                return sum + a + b + c;
+            }
+            const warm = runDestructure(80);
+            const origIter = Array.prototype[Symbol.iterator];
+            Array.prototype[Symbol.iterator] = function* () { yield 7; yield 8; yield 9; yield 10; };
+            let mutated = 0;
+            try {
+                mutated = runDestructure(2);
+            } finally {
+                Array.prototype[Symbol.iterator] = origIter;
+            }
+            warm + "," + mutated;
+            """
+        )
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 1)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    @Test(
+        "Tier-2 handles polymorphic reads, shared-shape subclass methods, super methods, and deopts on mutation"
+    )
+    func polymorphicReadsMethodsAndSuperExecution() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let script = """
+            class Base {
+                constructor(n) { this.n = n; }
+                score() { return this.n + 1; }
+                metric() { return this.n * 2; }
+            }
+            class Alpha extends Base {
+                score() { return super.score() + this.n * 2; }
+                metric() { return this.n * this.n; }
+            }
+            class Beta extends Base {
+                metric() { return 3 * this.n; }
+            }
+            function polyReads(list) {
+                let s = 0;
+                for (let i = 0; i < list.length; i++) s += list[i].v + list[i].k;
+                return s;
+            }
+            function polyMethods(items) {
+                let s = 0;
+                for (let r = 0; r < 4; r++) {
+                    for (const item of items) s += item.metric();
+                }
+                return s;
+            }
+            function superLoop(obj, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) s += obj.score();
+                return s;
+            }
+            const objs = [];
+            for (let i = 0; i < 30; i++) {
+                objs.push(i % 3 === 0 ? { v: i, k: 1 } : i % 3 === 1 ? { k: 2, v: i } : { z: 0, k: 3, v: i });
+            }
+            const subs = [];
+            for (let i = 0; i < 20; i++) subs.push((i & 1) ? new Alpha(i) : new Beta(i));
+            const aObj = new Alpha(4);
+            let r1 = 0, r2 = 0, r3 = 0;
+            for (let k = 0; k < 25; k++) {
+                r1 = polyReads(objs);
+                r2 = polyMethods(subs);
+                r3 = superLoop(aObj, 60);
+            }
+            // Mutate inputs & prototype to exercise deopt paths cleanly.
+            objs.push({ q: 9, w: 8, k: 4, v: 5 });
+            const r1After = polyReads(objs);
+            Base.prototype.score = function () { return this.n + 10; };
+            const r3After = superLoop(aObj, 3);
+            [r1, r2, r3, r1After, r3After].join(",");
+            """
+        let result = try context.evaluate(script)
+        let ref = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(script)
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 3)
+            #expect(context.interpreter.jitTelemetry.tier2InlinedCalls >= 3)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    @Test(
+        "Tier-2 accelerates pure self-recursion, closure writes, array push/pop, wrapping i32, and eval loops"
+    )
+    func recursionClosuresArrayPushPopWrappingAndEval() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let script = """
+            function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+            function makeAdder(step) {
+                let acc = 0;
+                return () => (acc += step);
+            }
+            function runClosuresAndPushPop(n) {
+                const buf = [];
+                for (let i = 0; i < n; i++) buf.push({ a: i, b: i & 7 });
+                let total = 0;
+                for (let i = 0; i < 40; i++) {
+                    const inc = makeAdder(i & 3);
+                    for (let j = 0; j < 6; j++) total += inc();
+                }
+                while (buf.length > 0) {
+                    const item = buf.pop();
+                    total = (total * 31 + item.a + item.b) | 0;
+                }
+                return total;
+            }
+            let fVal = 0, cVal = 0;
+            for (let k = 0; k < 20; k++) {
+                fVal = fib(14);
+                cVal = runClosuresAndPushPop(30);
+            }
+            const evalVal = (0, eval)(
+                "var t = 0; for (let i = 0; i < 600; i++) { t = ((t * 31 + i) ^ (i >>> 1)) | 0; } t;"
+            );
+            // Verify Array.prototype.push override triggers clean deopt.
+            const origPush = Array.prototype.push;
+            let pushHits = 0;
+            Array.prototype.push = function (v) { pushHits++; return origPush.call(this, v); };
+            let afterPush = 0;
+            try {
+                afterPush = runClosuresAndPushPop(4);
+            } finally {
+                Array.prototype.push = origPush;
+            }
+            [fVal, cVal, evalVal, afterPush, pushHits].join(",");
+            """
+        let result = try context.evaluate(script)
+        let ref = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(script)
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 2)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
+        #endif
+    }
+
+    @Test(
+        "Tier-2 accelerates call/apply/bind, tagged templates, arguments/rest/spread, and destructured defaults with deopt fidelity"
+    )
+    func callApplyBindTemplatesArgumentsAndDefaults() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let script = """
+            "use strict";
+            function compute(a, b) { return this.k + a * b; }
+            const holder = { k: 5 };
+            const bound = compute.bind(holder, 3);
+            function runCallApplyBind(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    s += compute.call(holder, i, 2) + compute.apply(holder, [i, 4]) + bound(i);
+                }
+                return s;
+            }
+
+            function tag(parts, ...vals) { return parts.raw.length + parts[0].length + vals[0]; }
+            function runTemplates(list) {
+                let s = 0;
+                for (let i = 0; i < 400; i++) {
+                    const v = list[i % list.length] | 0;
+                    s += tag`p=${v}:${99}` + `v=${v}:${v - 1}`.length;
+                }
+                return s;
+            }
+
+            function sumArgs() {
+                let s = 0;
+                for (let i = 0; i < arguments.length; i++) s += arguments[i];
+                return s;
+            }
+            const headAndRest = (first, ...rest) => first + rest.length + rest[0];
+            function runSpreadAndArgs(arr, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    s += sumArgs(i, 2, 3) + headAndRest(i, 7, 8) + sumArgs(...arr, i)
+                        + Math.max(...arr) + Math.min(...arr);
+                }
+                return s;
+            }
+
+            function withDefaults({ a = 1, b: { c = 2 } = {} } = {}, [x, , y = 4] = [3, 5], m = a + x) {
+                return a + c + x + y + m;
+            }
+            function runDefaults(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    s += withDefaults() + withDefaults({ a: i }) + withDefaults({ b: { c: i } }, [i, 0, 2]);
+                }
+                return s;
+            }
+
+            let out = [];
+            for (let r = 0; r < 12; r++) {
+                out = [
+                    runCallApplyBind(200),
+                    runTemplates([0, -1, 42, -9999, 100000]),
+                    runSpreadAndArgs([1, 2, 3, 4], 100),
+                    runDefaults(100),
+                ];
+            }
+
+            // Edge cases & monkey-patch deopts (including Int32.min - 1 overflow in template)
+            const edgeMax = [
+                runTemplates([-2147483648, 0, -1]),
+                Math.max(...[]),
+                Math.min(...[]),
+                runSpreadAndArgs([-0, 0, NaN], 2),
+                runSpreadAndArgs([1, "2", 3], 2),
+            ];
+
+            const origCall = Function.prototype.call;
+            let callIntercepts = 0;
+            Function.prototype.call = function (...args) {
+                callIntercepts++;
+                return origCall.apply(this, args);
+            };
+            let afterCallPatch = 0;
+            try {
+                afterCallPatch = runCallApplyBind(3);
+            } finally {
+                Function.prototype.call = origCall;
+            }
+
+            const origIter = Array.prototype[Symbol.iterator];
+            let iterIntercepts = 0;
+            Array.prototype[Symbol.iterator] = function () {
+                iterIntercepts++;
+                return origIter.call(this);
+            };
+            let afterIterPatch = 0;
+            try {
+                afterIterPatch = runSpreadAndArgs([2, 4], 2);
+            } finally {
+                Array.prototype[Symbol.iterator] = origIter;
+            }
+
+            [...out, ...edgeMax, afterCallPatch, callIntercepts, afterIterPatch, iterIntercepts].join(",");
+            """
+        let result = try context.evaluate(script)
+        let ref = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(script)
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 4)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 2)
+        #endif
+    }
+
+    @Test(
+        "Tier-2 handles derived constructors, private fields, GC shape retention, and transactional closure-factory overflow deopts"
+    )
+    func derivedConstructorsPrivateFieldsPrototypesAndClosureFactories() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let script = """
+            "use strict";
+            class Base {
+                tag = "b";
+                constructor(v) { this.v = v; }
+                get doubled() { return this.v * 2; }
+            }
+            class Derived extends Base {
+                constructor(v) { super(v); this.tag = "d"; }
+            }
+            class Forwarded extends Base {}
+
+            function runDerived(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    const d = new Derived(i);
+                    const f = new Forwarded(i);
+                    s += d.v + f.doubled + (d instanceof Base ? 1 : 0);
+                }
+                return s;
+            }
+
+            function runLocalPrototypeChain(n) {
+                function Parent(x) { this.x = x; }
+                Parent.prototype.read = function () { return this.x; };
+                function Child(x) { Parent.call(this, x); }
+                Child.prototype = Object.create(Parent.prototype, { constructor: { value: Child } });
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    const c = new Child(i);
+                    s += c.read() + (c instanceof Parent ? 1 : 0);
+                }
+                return s;
+            }
+
+            function runPrivateClass(n) {
+                class Counter {
+                    #sum = 0;
+                    static #created = 0;
+                    constructor() { Counter.#created++; }
+                    #accept(x) { return x >= 0; }
+                    add(x) { if (this.#accept(x)) this.#sum += x; return this; }
+                    get value() { return this.#sum; }
+                    static has(o) { return #sum in o; }
+                }
+                const c = new Counter();
+                let seen = 0;
+                for (let i = 0; i < n; i++) {
+                    c.add(i);
+                    if (Counter.has(c)) seen++;
+                }
+                return c.value + seen;
+            }
+
+            function makeStepper(delta) {
+                let cur = 0;
+                return () => (cur += delta);
+            }
+            function runClosureFactory(outerN, stepOverride) {
+                let total = 0;
+                for (let i = 0; i < outerN; i++) {
+                    const step = stepOverride !== 0 ? stepOverride : (i & 3);
+                    const next = makeStepper(step);
+                    for (let j = 0; j < 8; j++) total += next();
+                }
+                return total;
+            }
+
+            let derivedRes = 0, protoRes = 0, privRes = 0, closureRes = 0;
+            for (let r = 0; r < 30; r++) {
+                derivedRes = runDerived(40);
+                protoRes = runLocalPrototypeChain(40);
+                privRes = runPrivateClass(50);
+                closureRes = runClosureFactory(30, 0);
+            }
+
+            // Trigger an Int32 overflow mid-inner-loop inside a scalar-replaced closure factory
+            // to verify exact transactional rollback to pre-call state.
+            const closureOverflow = runClosureFactory(3, 0x30000000);
+
+            // Verify custom Symbol.hasInstance deopts cleanly on `protoInstanceOf`.
+            let customHasInstanceCalls = 0;
+            Object.defineProperty(Base, Symbol.hasInstance, {
+                configurable: true,
+                value() { customHasInstanceCalls++; return false; },
+            });
+            let afterHasInstance = 0;
+            try {
+                afterHasInstance = runDerived(3);
+            } finally {
+                delete Base[Symbol.hasInstance];
+            }
+
+            // 6. Store object/tagged values into a dense array loaded from an object slot
+            //    (promotes the array reference to a borrowed object pointer in Tier-2).
+            function writeBorrowedArray(holder, items) {
+                let sum = 0;
+                for (let i = 0; i < 64; i++) {
+                    const obj = items[i & 3];
+                    holder.buf[i] = obj;
+                    sum += holder.buf[i].v;
+                }
+                return sum;
+            }
+            const holder = { buf: new Array(64).fill(null) };
+            const items = [{ v: 1 }, { v: 2 }, { v: 3 }, { v: 4 }];
+            let borrowedArrRes = 0;
+            for (let k = 0; k < 25; k++) borrowedArrRes = writeBorrowedArray(holder, items);
+
+            [
+                derivedRes,
+                protoRes,
+                privRes,
+                closureRes,
+                closureOverflow,
+                afterHasInstance,
+                customHasInstanceCalls,
+                borrowedArrRes,
+            ].join(",");
+            """
+        let result = try context.evaluate(script)
+        // Exercise GC shape pruning mid-session and re-run `runLocalPrototypeChain` + `runPrivateClass`.
+        _ = context.collectCycles()
+        let postGC = try context.evaluate("runLocalPrototypeChain(40) + ',' + runPrivateClass(50)")
+
+        let refCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
+        defer { refCtx.invalidate() }
+        let ref = try refCtx.evaluate(script)
+        let refPostGC = try refCtx.evaluate("runLocalPrototypeChain(40) + ',' + runPrivateClass(50)")
+        guard case .string(let expected) = ref, case .string(let expectedPostGC) = refPostGC else {
+            Issue.record("expected reference strings")
+            return
+        }
+        expectString(result, expected.text)
+        expectString(postGC, expectedPostGC.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 4)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 2)
+        #endif
+    }
+
+    @Test("Tier-2 compiles try/finally and try/catch happy paths and deopts cleanly on throw")
+    func tryCatchAndFinallyHappyPathAndThrowDeopt() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let script = """
+            // 1. Hot try/finally loop (zero-cost happy path)
+            function tryFinallyLoop(n) {
+                let sum = 0;
+                for (let i = 0; i < n; i++) {
+                    try {
+                        sum += i & 15;
+                    } finally {
+                        sum -= 1;
+                    }
+                }
+                return sum;
+            }
+
+            // 2. try/catch inside loop with live variable read only by catch + late throw
+            function tryCatchLateThrow(n, boomAt) {
+                let sum = 0;
+                for (let i = 0; i < n; i++) {
+                    let snapshot = i * 3 + 7;
+                    try {
+                        sum += i & 7;
+                        if (i === boomAt) throw snapshot + 100;
+                        sum += 1;
+                    } catch (e) {
+                        sum += e + snapshot;
+                    }
+                }
+                return sum;
+            }
+
+            // 3. return and break through finally
+            function returnAndBreakThroughFinally(n, stopAt, retAt) {
+                let acc = 0;
+                let finRuns = 0;
+                for (let i = 0; i < n; i++) {
+                    try {
+                        acc += i;
+                        if (i === retAt) return acc * 10 + finRuns;
+                        if (i === stopAt) break;
+                    } finally {
+                        finRuns += 1;
+                        acc += 2;
+                    }
+                }
+                return acc * 100 + finRuns;
+            }
+
+            // 4. Nested try/finally: happy path + inner throw
+            function nestedTryFinally(n, boomAt) {
+                let total = 0;
+                let log = 0;
+                for (let i = 0; i < n; i++) {
+                    try {
+                        try {
+                            total += i;
+                            if (i === boomAt) throw 17;
+                        } finally {
+                            log = log * 3 + 1;
+                            total += 1;
+                        }
+                    } catch (e) {
+                        total += e;
+                    } finally {
+                        log = log * 3 + 2;
+                        total += 2;
+                    }
+                }
+                return total + ":" + (log & 0xffff);
+            }
+
+            // 5. Exception inside an inlined helper called inside try/catch (non-final & final)
+            function readVal(obj) {
+                return obj.v + 1;
+            }
+            function tryInlinedHelper(list) {
+                let sum = 0;
+                for (let i = 0; i < list.length; i++) {
+                    let before = i * 2 + 5;
+                    try {
+                        sum += readVal(list[i]);
+                    } catch (e) {
+                        sum += before + (e instanceof TypeError ? 1000 : -1);
+                    }
+                }
+                return sum;
+            }
+            function tryFinalCallHelper(list) {
+                let sum = 0;
+                for (let i = 0; i < list.length; i++) {
+                    try {
+                        sum = readVal(list[i]);
+                    } catch (e) {
+                        sum = -99 - i;
+                    }
+                }
+                return sum;
+            }
+
+            // 6. Hot loop inside finally after an exception entered finally
+            function hotLoopInFinallyAfterThrow(n, shouldThrow) {
+                let finSum = 0;
+                try {
+                    if (shouldThrow) throw 42;
+                    finSum = 1;
+                } finally {
+                    for (let i = 0; i < n; i++) finSum += i & 7;
+                }
+                return finSum;
+            }
+
+            let r1 = 0, r2 = 0, r3a = 0, r3b = 0, r3c = 0, r4a = "";
+            const goodList = [];
+            for (let i = 0; i < 64; i++) goodList.push({ v: i });
+            let r5a = 0, r5c = 0;
+
+            for (let k = 0; k < 25; k++) {
+                r1 = tryFinallyLoop(200);
+                r2 = tryCatchLateThrow(120, -1);
+                r3a = returnAndBreakThroughFinally(80, -1, -1);
+                r3b = returnAndBreakThroughFinally(80, 30, -1);
+                r3c = returnAndBreakThroughFinally(80, -1, 25);
+                r4a = nestedTryFinally(80, -1);
+                r5a = tryInlinedHelper(goodList);
+                r5c = tryFinalCallHelper(goodList);
+            }
+
+            // Now trigger throws after Tier-2 compilation!
+            const r2Throw = tryCatchLateThrow(120, 55);
+            const r4Throw = nestedTryFinally(80, 40);
+            const badList = goodList.slice();
+            badList[30] = null;
+            const r5Throw = tryInlinedHelper(badList);
+            const r5FinalThrow = tryFinalCallHelper(badList);
+
+            // Warm hotLoopInFinallyAfterThrow and verify rethrow after hot finally loop
+            let r6Normal = 0;
+            for (let k = 0; k < 20; k++) r6Normal = hotLoopInFinallyAfterThrow(150, false);
+            let r6Caught = -1;
+            try {
+                hotLoopInFinallyAfterThrow(400, true);
+            } catch (e) {
+                r6Caught = e;
+            }
+
+            [
+                r1, r2, r2Throw,
+                r3a, r3b, r3c,
+                r4a, r4Throw,
+                r5a, r5Throw, r5c, r5FinalThrow,
+                r6Normal, r6Caught,
+            ].join("|");
+            """
+        let result = try context.evaluate(script)
+        let refCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
+        defer { refCtx.invalidate() }
+        let ref = try refCtx.evaluate(script)
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 4)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 2)
+        #endif
+    }
+
+    @Test(
+        "Tier-2 slot-promotion writeback on deopt, tuple for-of cache invalidation, string elem deopts, local class inlining, and loop captures"
+    )
+    func tier2SlotPromotionTupleIterStringElemAndLocalClassExecution() throws {
+        let context = JSContext(limits: JSExecutionLimits(jitMode: .tier2))
+        defer { context.invalidate() }
+
+        let script = """
+            // 1. Loop-carried object slot promotion: normal exit, early break, early return, and
+            //    mid-loop Int32 overflow deopt must flush every promoted slot faithfully.
+            function mutateBox(box, n, step, breakAt, returnAt) {
+                for (let i = 0; i < n; i++) {
+                    box.a = i;
+                    box.b += step;
+                    box.c = box.b & 1023;
+                    if (i === breakAt) break;
+                    if (i === returnAt) return box.a + box.b + box.c;
+                }
+                return box.a + box.b + box.c;
+            }
+            let r1Warm = 0;
+            for (let k = 0; k < 25; k++) {
+                const bx = { a: 0, b: 0, c: 0 };
+                r1Warm = mutateBox(bx, 120, 3, -1, -1);
+            }
+            const bxBreak = { a: 0, b: 0, c: 0 };
+            const r1Break = mutateBox(bxBreak, 120, 5, 40, -1);
+            const bxRet = { a: 0, b: 0, c: 0 };
+            const r1Ret = mutateBox(bxRet, 120, 7, -1, 35);
+            // Trigger mid-loop Int32 overflow inside `box.b += step` to verify cold deopt writebacks!
+            const bxOverflow = { a: 0, b: 2147483640, c: 0 };
+            const r1Overflow = mutateBox(bxOverflow, 20, 5, -1, -1);
+
+            // 2. Nested constant tuple for-of with loop side effects + prototype `.return` invalidation.
+            function walkGrid(out, stopAt) {
+                let s = 0;
+                for (let step = 0; step < 30; step++) {
+                    const x = step % 5, y = (step / 5) | 0;
+                    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                        const nx = x + dx, ny = y + dy;
+                        if (nx < 0 || ny < 0 || nx >= 5 || ny >= 5) continue;
+                        const idx = ny * 5 + nx;
+                        out[idx] = (out[idx] || 0) + 1;
+                        s += idx;
+                        if (step === stopAt) break;
+                    }
+                }
+                return s + out[12];
+            }
+            let r2Warm = 0;
+            for (let k = 0; k < 25; k++) r2Warm = walkGrid(new Array(25).fill(0), -1);
+            let protoReturnHits = 0;
+            Object.prototype.return = function () {
+                protoReturnHits++;
+                return { done: true, value: undefined };
+            };
+            const r2ProtoBreak = walkGrid(new Array(25).fill(0), 5);
+            delete Object.prototype.return;
+
+            // 3. Local class re-created per invocation with inlined `.push`/`.pop` methods.
+            function runLocalStack(limit) {
+                class Stack {
+                    items = [];
+                    pushVal(v) {
+                        const a = this.items;
+                        a.push({ v: v, d: v * 2 });
+                        return a.length;
+                    }
+                    popVal() {
+                        const a = this.items;
+                        const top = a.pop();
+                        return top ? top.v + top.d : 0;
+                    }
+                }
+                const st = new Stack();
+                let acc = 0;
+                for (let i = 0; i < limit; i++) {
+                    st.pushVal(i);
+                    if ((i & 1) === 1) acc += st.popVal();
+                }
+                while (st.items.length) acc += st.popVal();
+                return acc;
+            }
+            let r3 = 0;
+            for (let k = 0; k < 30; k++) r3 = runLocalStack(40);
+
+            // 4. String-keyed computed property reads & writes + deopt on non-writable, accessor, proto, Symbol.
+            function tally(target, keys, n) {
+                let sum = 0;
+                for (let i = 0; i < n; i++) {
+                    const k = keys[i % keys.length];
+                    target[k] = (target[k] || 0) + i;
+                    sum += target[k];
+                }
+                return sum;
+            }
+            let r4Warm = 0;
+            const stdKeys = ["a", "bb", "aLongComputedPropertyKey"];
+            for (let k = 0; k < 25; k++) r4Warm = tally({}, stdKeys, 80);
+            const roObj = {};
+            Object.defineProperty(roObj, "a", { value: 10, writable: false, enumerable: true, configurable: false });
+            const r4ReadOnly = tally(roObj, stdKeys, 12) + ":" + roObj.a;
+            let accWrites = 0;
+            const accObj = {
+                _v: 5,
+                get a() { return this._v; },
+                set a(v) { accWrites++; this._v = v; }
+            };
+            const r4Accessor = tally(accObj, stdKeys, 12) + ":" + accWrites + ":" + accObj._v;
+            const sym = Symbol("k");
+            const symObj = {};
+            const r4Sym = tally(symObj, [sym, "a"], 10) + ":" + symObj[sym];
+
+            // 5. Lexical loop captures (increment & decrement) + escaping vs overwritten allocObject + inlined allocArray.
+            function makePair(x) { return [x, x + 1]; }
+            function loopCapsAndAllocs(n) {
+                const fns = [];
+                for (let i = 0; i < n; i++) fns.push(() => i);
+                let s = 0;
+                for (const f of fns) s += f();
+                const decFns = [];
+                for (let j = 15; j > 0; j--) decFns.push(() => j);
+                for (const f of decFns) s += f();
+                // Escaping linked objects must stay distinct; overwritten plain objects reuse safely.
+                let last = { v: 0, next: null };
+                let temp = { x: 0, y: 0 };
+                for (let i = 0; i < 30; i++) {
+                    temp = { x: i, y: i * 2 };
+                    last = { v: i + temp.x, next: i % 5 ? last : null };
+                    const pair = makePair(i);
+                    s += pair[0] + pair[1];
+                }
+                while (last) { s += last.v; last = last.next; }
+                // Cyclic object literals allocated from the ordinary pool must register for cycle collection.
+                for (let i = 0; i < 40; i++) {
+                    const a = { id: i, peer: null };
+                    const b = { id: i + 1, peer: a };
+                    a.peer = b;
+                    s += a.peer.peer.id;
+                }
+                return s + temp.x + temp.y;
+            }
+            let r5 = 0;
+            for (let k = 0; k < 25; k++) r5 = loopCapsAndAllocs(40);
+
+            [
+                r1Warm, r1Break, bxBreak.a, bxBreak.b, bxBreak.c,
+                r1Ret, bxRet.a, bxRet.b, bxRet.c,
+                r1Overflow, bxOverflow.a, bxOverflow.b, bxOverflow.c,
+                r2Warm, r2ProtoBreak, protoReturnHits,
+                r3,
+                r4Warm, r4ReadOnly, r4Accessor, r4Sym,
+                r5,
+            ].join("|");
+            """
+
+        let result = try context.evaluate(script)
+        let refCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
+        defer { refCtx.invalidate() }
+        let ref = try refCtx.evaluate(script)
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 4)
+        #endif
+    }
 }

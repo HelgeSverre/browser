@@ -32,6 +32,7 @@ extension SVGRenderer {
         for (position, run) in content.runs.enumerated() where isVisible(run.style) {
             composite(opacities[position]) {
                 draw(glyphs[position], of: layout, style: run.style, bounds: bounds)
+                drawEmphasis(run, in: layout)
             }
         }
         drawDecorations([.strike], of: layout, bounds: bounds)

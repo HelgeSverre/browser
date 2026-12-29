@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import DOM
 import Graphics
 import Layout
+import Synchronization
 import Testing
 
 @testable import Browser
@@ -1383,6 +1384,170 @@ struct ViewportTests {
         #expect(finished.list != nil && finished.animation == nil)
     }
 
+    @Test nonisolated func newerScrollInputDoesNotReplaceAPreviewWithAnOlderDocumentOffset() {
+        func frame(
+            at scroll: Double,
+            preview: Bool = false,
+            height: Double = 100,
+            documentRequestedScroll: Bool = false,
+            taskDeadlineChanged: Bool = false,
+            revealSearch: Bool = false
+        ) -> Frame {
+            var request = FrameRequest(size: CGSize(width: 80, height: 40), scale: 1, scroll: scroll)
+            request.revealSearch = revealSearch
+            var result = Frame(
+                image: nil,
+                links: [],
+                focusTargets: [],
+                programmaticFocusTargets: [],
+                focusDocuments: [:],
+                overridesNativeFocus: [],
+                inputRegions: [],
+                documentViewports: [],
+                documentID: ObjectIdentifier(NSObject()),
+                hasScripts: false,
+                isFullscreen: false,
+                hasDocumentScrollRequest: documentRequestedScroll,
+                taskDeadlineChanged: taskDeadlineChanged,
+                hasTextSelection: false,
+                focus: nil,
+                height: height,
+                request: request,
+                searchResults: .init(matches: [], currentIndex: nil)
+            )
+            result.isScrollPreview = preview
+            return result
+        }
+        func pending(_ scroll: Double, from request: FrameRequest) -> FrameRequest {
+            var pending = request
+            pending.scroll = scroll
+            return pending
+        }
+        func shouldDefer(
+            _ update: ScrollUpdate,
+            document: Frame,
+            from request: FrameRequest,
+            preview: Double? = nil,
+            pendingOffset: Double? = nil,
+            pendingRequest: FrameRequest? = nil
+        ) -> Bool {
+            update.shouldDeferPresentation(
+                of: document,
+                from: request,
+                after: preview.map { frame(at: $0, preview: true) },
+                pending: pendingRequest ?? pendingOffset.map { pending($0, from: request) }
+            )
+        }
+        let request = frame(at: 100).request
+        let update = ScrollUpdate(from: nil, to: request)
+        update.move(to: 160)
+
+        #expect(
+            shouldDefer(update, document: frame(at: 140), from: request, preview: 150, pendingOffset: 160)
+        )
+        #expect(!shouldDefer(update, document: frame(at: 140), from: request, pendingOffset: 160))
+        #expect(
+            !shouldDefer(update, document: frame(at: 140), from: request, preview: 150, pendingOffset: 150)
+        )
+        let stoppedAtPreview = ScrollUpdate(from: nil, to: request)
+        stoppedAtPreview.move(to: 150)
+        #expect(
+            shouldDefer(
+                stoppedAtPreview,
+                document: frame(at: 140),
+                from: request,
+                preview: 150,
+                pendingOffset: 150
+            )
+        )
+        var changedDocument = frame(at: 160).request
+        changedDocument.revision = 1
+        #expect(
+            !shouldDefer(
+                update,
+                document: frame(at: 140),
+                from: request,
+                preview: 150,
+                pendingRequest: changedDocument
+            )
+        )
+        #expect(
+            !shouldDefer(
+                update,
+                document: frame(at: 140, documentRequestedScroll: true),
+                from: request,
+                preview: 150,
+                pendingOffset: 160
+            )
+        )
+        #expect(
+            !shouldDefer(
+                update,
+                document: frame(at: 140, taskDeadlineChanged: true),
+                from: request,
+                preview: 150,
+                pendingOffset: 160
+            )
+        )
+        #expect(
+            !shouldDefer(
+                update,
+                document: frame(at: 140, height: 101),
+                from: request,
+                preview: 150,
+                pendingOffset: 160
+            )
+        )
+        let reveal = frame(at: 100, revealSearch: true).request
+        #expect(
+            !shouldDefer(update, document: frame(at: 140), from: reveal, preview: 150, pendingOffset: 160)
+        )
+
+        let reverse = frame(at: 200).request
+        let reverseUpdate = ScrollUpdate(from: nil, to: reverse)
+        reverseUpdate.move(to: 140)
+        #expect(
+            shouldDefer(
+                reverseUpdate,
+                document: frame(at: 180),
+                from: reverse,
+                preview: 160,
+                pendingOffset: 140
+            )
+        )
+        #expect(
+            !shouldDefer(
+                reverseUpdate,
+                document: frame(at: 140),
+                from: reverse,
+                preview: 160,
+                pendingOffset: 140
+            )
+        )
+        let stoppedReversePreview = ScrollUpdate(from: nil, to: reverse)
+        stoppedReversePreview.move(to: 160)
+        #expect(
+            shouldDefer(
+                stoppedReversePreview,
+                document: frame(at: 180),
+                from: reverse,
+                preview: 160,
+                pendingOffset: 160
+            )
+        )
+    }
+
+    @Test @MainActor func scrollingPreemptsAnObsoleteAnimationSample() async {
+        let wasCancelled = Mutex(false)
+        let sample = Task {
+            try? await Task.sleep(for: .seconds(10))
+            wasCancelled.withLock { $0 = Task.isCancelled }
+        }
+
+        await Viewport.preemptAnimation(sample)
+        #expect(wasCancelled.withLock { $0 })
+    }
+
     @Test func scrollingDuringLayoutMovesTargetsButKeepsFixedControlsInPlace() async throws {
         try await withSelectionPage(
             """
@@ -1395,19 +1560,146 @@ struct ViewportTests {
             <a id=top href="#a">One</a><div></div><a href="#b"></a>
             """
         ) { viewport, _, _ in
-            viewport.scroll(by: 20)
+            try await waitFor { viewport.frameData?.scrolling != nil }
             await viewport.drawing?.value
             var preview = try #require(viewport.frameData)
             let content = try #require(preview.scrolling)
+            var changed = preview.request
+            changed.revision += 1
+            #expect(ScrollUpdate(from: preview, to: changed).retained == nil)
+            let resized = FrameRequest(size: CGSize(width: 220, height: 120), scale: 1, scroll: 0)
+            #expect(ScrollUpdate(from: preview, to: resized).retained == nil)
+            // A stationary replacement must carry its own preview before the next
+            // document task can occupy the actor. A resize still waits for idle.
+            let stationary = preview
+            let replacement = try await viewport.content.prepareFrame(
+                for: changed,
+                scrolling: ScrollUpdate(from: preview, to: changed)
+            )
+            var fresh = try #require(replacement?.0)
+            let prepared = try #require(fresh.scrolling)
+            #expect(fresh.awaitingFirstScroll)
+            var next = changed
+            next.revision += 1
+            let burst = ScrollUpdate(from: fresh, to: next)
+            #expect(!burst.shouldPrepareReplacement(fresh, preparationTime: .zero))
+            #expect(burst.shouldPrepareReplacement(fresh, preparationTime: ScrollUpdate.preparationDelay))
+            _ = try #require(prepared.position(&fresh, at: 140.1))
+            #expect(fresh.hit(at: CGPoint(x: 14, y: 10))?.linkDestination?.fragment == "a")
+            #expect(fresh.hit(at: CGPoint(x: 24, y: 50))?.linkDestination?.fragment == "b")
             _ = try #require(content.position(&preview, at: 140.1))
             #expect(preview.request.scroll == 140)
             #expect(preview.hit(at: CGPoint(x: 14, y: 10))?.linkDestination?.fragment == "a")
             #expect(preview.hit(at: CGPoint(x: 24, y: 50))?.linkDestination?.fragment == "b")
             #expect(preview.hit(at: CGPoint(x: 1, y: 41))?.linkDestination == nil)
-            viewport.scroll(by: 120)
+            viewport.scroll(by: 140)
             await viewport.drawing?.value
             #expect(preview.links == viewport.frameData?.links)
             #expect(preview.focusTargets == viewport.frameData?.focusTargets)
+            var resizedRevision = resized
+            resizedRevision.revision = changed.revision
+            let resizedFrame = try await viewport.content.prepareFrame(
+                for: resizedRevision,
+                scrolling: ScrollUpdate(from: stationary, to: resizedRevision)
+            )
+            #expect(try #require(resizedFrame?.0).scrolling == nil)
+        }
+    }
+
+    @Test func movingPaintPreparesAnApproachingVectorBeforeItEntersTheViewport() async throws {
+        try await withSelectionPage(
+            """
+            <style>
+              body { margin:0; height:1300px }
+              svg { position:absolute; left:0; top:220px }
+            </style>
+            <svg width="16" height="16"><rect width="12" height="12" fill="blue"/></svg>
+            <svg style="top:500px" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>
+            <svg style="top:1100px" width="16" height="16"><rect width="10" height="10"/></svg>
+            """
+        ) { viewport, _, _ in
+            await viewport.drawing?.value
+            let frame = try #require(viewport.frameData)
+            for (origin, approach, visible) in [(0.0, 90.0, 130.0), (780.0, 550.0, 490.0)] {
+                var previous = frame
+                previous.request.scroll = origin
+                previous.scrolling = await viewport.content.scrollContent(for: previous)
+                let original = try #require(previous.scrolling)
+                #expect(original.snapshot.displayList(at: approach) != nil)
+                #expect(original.snapshot.displayList(at: visible) == nil)
+                var request = previous.request
+                request.scroll = approach
+                let result = try await viewport.content.prepareFrame(
+                    for: request,
+                    scrolling: ScrollUpdate(from: previous, to: request)
+                )
+                let prepared = try #require(result?.0.scrolling)
+                #expect(prepared.snapshot.displayList(at: visible) != nil)
+                #expect(prepared.snapshot.displayList(at: 1050) == nil)
+            }
+        }
+    }
+
+    @Test func consecutiveRevisionsPrepareVectorsBeyondOneViewportOfTravel() async throws {
+        try await withSelectionPage(
+            """
+            <style>
+              body { margin:0; height:1400px }
+              svg { position:absolute; left:0 }
+            </style>
+            <svg style="top:165px" width="16" height="16"><circle cx="8" cy="8" r="7"/></svg>
+            <svg style="top:425px" width="16" height="16"><rect width="16" height="16"/></svg>
+            <svg style="top:620px" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>
+            <svg style="top:765px" width="16" height="16"><circle cx="8" cy="8" r="5"/></svg>
+            <svg style="top:1020px" width="16" height="16"><rect width="12" height="12"/></svg>
+            """
+        ) { viewport, _, _ in
+            await viewport.drawing?.value
+            let frame = try #require(viewport.frameData)
+            for (origin, step) in [(0.0, 100.0), (1100.0, -100.0)] {
+                var previous = frame
+                previous.request.scroll = origin
+                previous.scrolling = await viewport.content.scrollContent(for: previous)
+                for _ in 0..<2 {
+                    var request = previous.request
+                    request.scroll += step
+                    request.revision += 1
+                    let old = try #require(previous.scrolling)
+                    #expect(old.position(&previous, at: request.scroll) != nil)
+                    let result = try await viewport.content.prepareFrame(
+                        for: request,
+                        scrolling: ScrollUpdate(from: previous, to: request)
+                    )
+                    previous = try #require(result?.0)
+                }
+                let snapshot = try #require(previous.scrolling).snapshot
+                let offset = previous.request.scroll
+                #expect(snapshot.displayList(at: offset + 1.4 * step) != nil)
+                #expect(snapshot.displayList(at: offset - 0.4 * step) != nil)
+                #expect(snapshot.displayList(at: 600) == nil)
+            }
+        }
+    }
+
+    @Test func scrollPreparationRejectsReplacedDocumentsAndUnsupportedPaint() async throws {
+        try await withSelectionPage("<body style='height:500px'>") { viewport, _, _ in
+            let previous = try #require(viewport.frameData)
+            let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try """
+            <body style="height:600px"><div style="position:sticky;top:0">Label</div>
+            """.write(to: file, atomically: true, encoding: .utf8)
+            _ = try await viewport.content.navigate(to: file)
+            viewport.startPage()
+            await viewport.drawing?.value
+            let current = try #require(viewport.frameData)
+            #expect(current.documentID != previous.documentID)
+            #expect(await viewport.content.scrollContent(for: previous) == nil)
+            #expect(await viewport.content.scrollContent(for: current) == nil)
+            viewport.scroll(by: 50)
+            await viewport.drawing?.value
+            #expect(viewport.frameData?.request.scroll == 50)
+            #expect(viewport.frameData?.isScrollPreview == false)
         }
     }
 

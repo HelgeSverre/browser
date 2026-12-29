@@ -291,6 +291,14 @@ struct ShellTests {
         #expect(auto.run("--jit", "auto", "-p", "1 + 1") == 0)
         #expect(auto.output == "2\n")
 
+        let baseline = Session()
+        #expect(baseline.run("--jit=baseline", "-p", "3 + 4") == 0)
+        #expect(baseline.output == "7\n")
+
+        let tier2 = Session()
+        #expect(tier2.run("--jit=tier2", "-p", "4 + 5") == 0)
+        #expect(tier2.output == "9\n")
+
         let conflict = Session()
         #expect(conflict.run("--no-jit", "--jit=auto", "-p", "1") == 2)
 

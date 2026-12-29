@@ -91,7 +91,7 @@ import VideoToolbox
         let deadline = Date().addingTimeInterval(1)
         var frame: CGImage?
         while Date() < deadline, frame == nil {
-            frame = playback.copyFrame()?.image
+            frame = playback.copyFrame()?.renderedImage()
             Thread.sleep(forTimeInterval: 0.01)
         }
         #expect(frame != nil)

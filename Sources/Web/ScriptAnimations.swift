@@ -2482,10 +2482,7 @@ final class ScriptAnimations {
         effect.range = AnimationRange(start: cssRangeEdge(rangeStart), end: cssRangeEdge(rangeEnd))
         if let view = state as? ViewTimelineState {
             guard let subject = view.subjectNode else { return (false, nil) }
-            let inset = ViewTimelineInset(
-                start: .length(view.inset.start, "px"),
-                end: .length(view.inset.end, "px")
-            )
+            let inset = view.inset
             if subject === target {
                 effect.timeline = .view(axis: axis, inset: inset)
                 return (true, nil)

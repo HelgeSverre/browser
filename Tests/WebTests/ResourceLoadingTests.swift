@@ -2364,6 +2364,29 @@ struct ResourceLoadingTests {
         #expect(requested == ["retained.ttf", "narrow.ttf", "shorthand.ttf"])
     }
 
+    @Test("An undecodable object image leaves visible fallback text and loads its font")
+    func objectFallbackFont() async throws {
+        ResourceSelectionProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ResourceSelectionProtocol.self]
+        let page = Page(
+            html: """
+                <style>@font-face { font-family: Sample; src: url(fallback.ttf) }
+                a { font-family: Sample }</style>
+                <object data="data:image/png,broken"><a href="/text">Text</a></object>
+                """,
+            url: URL(string: "https://resources.example.test/")!
+        )
+        defer { page.close() }
+        let viewport = CGSize(width: 200, height: 100)
+        try await page.prepare(
+            session: BrowserSession(configuration: configuration),
+            viewport: .init(size: viewport)
+        )
+        #expect(ResourceSelectionProtocol.requested.withLock { $0 } == ["fallback.ttf"])
+        #expect(!page.layout(viewport: viewport).links.isEmpty)
+    }
+
     @Test("Text, style and viewport changes request missing faces once and reflow with their glyphs")
     func fontDemandFollowsRenderedText() async throws {
         ResourceSelectionProtocol.reset()

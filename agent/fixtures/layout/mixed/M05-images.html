@@ -26,3 +26,24 @@ b { flex:1; padding:8px }
 <b></b>
 </div></section>
 <section title="Video fallback and fitted poster"><div><video style="width:132px;height:88px;object-fit:contain" poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='60'%3E%3Crect width='120' height='60' fill='%232f5fd0'/%3E%3C/svg%3E"></video><video style="width:132px;height:88px;object-fit:cover;object-position:right" poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='60'%3E%3Crect width='120' height='60' fill='%23b4530a'/%3E%3C/svg%3E"></video><b>Video</b></div></section>
+<section title="Text crossing a closed contour seam and an open path control"><div>
+<svg width="220" height="96" style="font:16px Ahem">
+<defs><path id="loop" d="M40 32 H80 V72 H40 Z"/><path id="open" d="M150 32 H190 V72 H150 V32"/></defs>
+<text><textPath href="#loop" startOffset="144">XX</textPath></text>
+<text><textPath href="#open" startOffset="144">XX</textPath></text>
+</svg>
+</div></section>
+<section title="SVG emphasis above a run and unmarked control"><div>
+<svg width="240" height="96" style="font:24px Menlo">
+<text x="20" y="60" style="text-emphasis:filled circle red">ABC</text>
+<text x="130" y="60">ABC</text>
+</svg>
+</div></section>
+<section title="Filtered HTML with an inline SVG fragment and equivalent control"><div>
+<svg width="0" height="0"><defs>
+<rect id="stamp" x="4" y="6" width="40" height="32" fill="#0f7480" transform="translate(8 0)"/>
+<filter id="stampFilter" x="0%" y="0%" width="100%" height="100%"><feImage href="#stamp" x="8" width="32" height="48"/></filter>
+</defs></svg>
+<div style="width:80px;height:64px;background:#b4530a;filter:url(#stampFilter)"></div>
+<div style="width:80px;height:64px"><div style="margin:6px 0 0 20px;width:20px;height:32px;background:#0f7480"></div></div>
+</div></section>

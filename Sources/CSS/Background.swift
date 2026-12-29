@@ -1,4 +1,5 @@
 import Foundation
+import Platform
 
 let backgroundLonghands = [
     "background-image", "background-position-x", "background-position-y", "background-size",
@@ -84,7 +85,7 @@ private struct BackgroundLayer {
         var sawAttachment = false
         var sawComposite = false
         var sawMode = false
-        var clipsToText = false
+        var clipOnly: String?
         var hasNoClip = false
         var repeatParts: [String] = []
         var boxes: [String] = []
@@ -124,9 +125,9 @@ private struct BackgroundLayer {
                     guard mask, !sawComposite else { return nil }
                     composite = lower
                     sawComposite = true
-                case "text":
-                    guard !mask, !clipsToText else { return nil }
-                    clipsToText = true
+                case "text", "border-area":
+                    guard !mask, clipOnly == nil else { return nil }
+                    clipOnly = lower
                 case _ where normalizedBackgroundImage(token) != nil:
                     guard !sawImage else { return nil }
                     image = token
@@ -165,11 +166,29 @@ private struct BackgroundLayer {
             guard boxes.count < 2 else { return nil }
             clip = "no-clip"
         }
-        if clipsToText {
+        if let clipOnly {
             guard boxes.count < 2 else { return nil }
-            clip = "text"
+            clip = clipOnly
         }
     }
+}
+
+func normalizedLayerBoxes(_ input: String, for property: String) -> String? {
+    let layers = CSSComponentScanner.splitTopLevel(input, separator: ",", keepEmptyLast: true)
+    let mask = property.hasPrefix("mask-")
+    var values: [String] = []
+    for layer in layers {
+        guard let keyword = cssUnescapeIdentifier(layer)?.asciiLowercased else { return nil }
+        switch keyword {
+        case "border-box", "padding-box", "content-box": break
+        case "border-area", "text": guard property == "background-clip" else { return nil }
+        case "fill-box", "stroke-box", "view-box": guard mask else { return nil }
+        case "no-clip": guard property == "mask-clip" else { return nil }
+        default: return nil
+        }
+        values.append(keyword)
+    }
+    return values.joined(separator: ", ")
 }
 
 func normalizedBackgroundImages(_ value: String) -> String? {

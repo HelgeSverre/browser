@@ -1209,6 +1209,14 @@ public actor BrowserSession {
                         fields[name, default: []].append(value)
                     }
                 }
+                // Streaming headers precede URLSession's transaction metrics. HTTP/2 and
+                // HTTP/3 prohibit connection-specific fields (RFC 9113 §8.2.2, RFC 9114 §4.2).
+                // Check the received fields before filtering or adding local headers.
+                let statusProtocol =
+                    result.transaction?.networkProtocolName
+                    ?? (http.value(forHTTPHeaderField: "Connection") != nil
+                        || http.value(forHTTPHeaderField: "Transfer-Encoding") != nil
+                        || http.value(forHTTPHeaderField: "Keep-Alive") != nil ? "http/1.1" : nil)
                 var response = Response(
                     data: result.data,
                     url: current,
@@ -1218,7 +1226,7 @@ public actor BrowserSession {
                     navigationContext: cookieContext.navigationContext,
                     statusText: Response.reasonPhrase(
                         for: http.statusCode,
-                        networkProtocol: result.transaction?.networkProtocolName
+                        networkProtocol: statusProtocol
                     )
                 )
                 if hop?.isRecording == true { received = response }

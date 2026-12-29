@@ -1979,7 +1979,7 @@ extension JSObject {
     }
 
     @inline(__always)
-    private func noteStored(_ values: UnsafeBufferPointer<JSValue>) {
+    func noteStored(_ values: UnsafeBufferPointer<JSValue>) {
         if !holdsObjects, values.containObject { beginHoldingObjects() }
     }
 
