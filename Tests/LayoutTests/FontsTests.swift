@@ -11,6 +11,27 @@ import Testing
 
 @Suite("CSS font resolution")
 struct FontsTests {
+    @Test("Pending ASCII faces request again after layout drains demand")
+    func pendingASCIIFontDemandCanRepeat() throws {
+        let sheet = StyleSheet(
+            "@font-face { font-family: Pending; src: url(pending.woff2) }",
+            viewportWidth: 320
+        )
+        let face = try #require(sheet.fontFaces.first)
+        let fonts = FontBook(
+            sources: [FontSource(rule: face, pending: "pending.woff2")],
+            viewport: CGSize(width: 320, height: 80)
+        )
+        let cascade = fonts.cascade(for: FontRequest(family: "Pending", size: 16))
+
+        cascade.forEachRun(in: "AAA") { _, _ in }
+        #expect(fonts.demand.sources == ["pending.woff2"])
+        fonts.demand.sources.removeAll()
+
+        cascade.forEachRun(in: "AAA") { _, _ in }
+        #expect(fonts.demand.sources == ["pending.woff2"])
+    }
+
     @Test("CSS font-family parser retains quoted commas and removes quotes")
     func parsesFamilyList() {
         #expect(
