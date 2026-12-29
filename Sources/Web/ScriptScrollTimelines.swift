@@ -44,14 +44,14 @@ class ScrollTimelineState: TimelineState {
     func isHorizontal(in bridge: ScriptBridge, source: Node? = nil) -> Bool {
         if axis == "x" { return true }
         if axis == "y" { return false }
-        let node = source ?? sourceNode ?? bridge.document.firstElementChild
+        let node = source ?? sourceNode ?? bridge.scrollingElement(of: bridge.document)
         let writingMode = node.flatMap { bridge.computedStyle($0, nil)["writing-mode"] } ?? ""
         return ScrollTimelineAxis(rawValue: axis)?.isHorizontal(writingMode: writingMode) ?? false
     }
 
     func sourceBox(in bridge: ScriptBridge) -> ClientBox? {
         guard !sourceIsNull else { return nil }
-        let node = sourceNode ?? bridge.document.firstElementChild
+        let node = sourceNode ?? bridge.scrollingElement(of: bridge.document)
         return node.flatMap { bridge.clientGeometry?.box(for: $0) }
     }
 
@@ -125,7 +125,7 @@ final class ViewTimelineState: ScrollTimelineState {
             guard let box = bridge.clientGeometry?.box(for: node) else { return false }
             return isHorizontal(in: bridge, source: node)
                 ? box.scrollSize.width > box.size.width : box.scrollSize.height > box.size.height
-        } ?? bridge.document.firstElementChild
+        } ?? bridge.scrollingElement(of: bridge.document)
     }
 
     override func progress(in bridge: ScriptBridge) -> Double? {
@@ -206,16 +206,21 @@ extension ScriptBridge {
         ) { [weak self] object, arguments in
             guard let self else { throw JSError.host("Context closed") }
             let options = arguments.first ?? .undefined
-            let source = try scrollTimelineSource(from: options)
             let axis = try scrollTimelineAxis(from: options)
+            let source = try scrollTimelineSource(from: options)
             object.hostState = ScrollTimelineState(bridge: self, source: source, axis: axis)
         }
         scroll.getter("source") { receiver in
-            let state = try TimelineState.from(receiver) as? ScrollTimelineState
-            guard let state, let bridge = state.bridge else { return .null }
+            guard let state = try TimelineState.from(receiver) as? ScrollTimelineState else {
+                throw JSError.type("Expected a ScrollTimeline")
+            }
+            guard let bridge = state.bridge else { return .null }
+            if let view = state as? ViewTimelineState {
+                return bridge.wrap(view.nearestSource(in: bridge))
+            }
             if let source = state.sourceObject { return .object(source) }
             if state.sourceIsNull { return .null }
-            return bridge.document.firstElementChild.map(bridge.wrap) ?? .null
+            return bridge.wrap(bridge.scrollingElement(of: bridge.document))
         }
         scroll.getter("axis") { receiver in
             guard let state = try TimelineState.from(receiver) as? ScrollTimelineState else {
@@ -226,7 +231,7 @@ extension ScriptBridge {
 
         let view = context.installHostInterface(
             "ViewTimeline",
-            length: 0,
+            length: 1,
             inheriting: scroll.prototype
         ) { [weak self] object, arguments in
             guard let self else { throw JSError.host("Context closed") }
@@ -234,12 +239,12 @@ extension ScriptBridge {
             guard case .object(let optionsObject) = options else {
                 throw JSError.type("ViewTimelineOptions requires a subject")
             }
+            let axis = try scrollTimelineAxis(from: options)
+            let inset = try viewTimelineInset(from: options)
             let subjectValue = try context.property("subject", of: .object(optionsObject))
             guard case .object(let subjectObject) = subjectValue,
                 let subject = nodeWrapperTarget(subjectObject), subject.isElement
             else { throw JSError.type("ViewTimeline subject must be an Element") }
-            let axis = try scrollTimelineAxis(from: options)
-            let inset = try viewTimelineInset(from: options)
             object.hostState = ViewTimelineState(
                 bridge: self,
                 subject: (subject, subjectObject),
@@ -253,12 +258,6 @@ extension ScriptBridge {
             }
             return .object(state.subjectObject)
         }
-        view.getter("source") { receiver in
-            guard let state = try TimelineState.from(receiver) as? ViewTimelineState,
-                let bridge = state.bridge
-            else { return .null }
-            return bridge.wrap(state.nearestSource(in: bridge))
-        }
         for name in ["startOffset", "endOffset"] {
             view.getter(name) { receiver in
                 guard let state = try TimelineState.from(receiver) as? ViewTimelineState else {
@@ -269,25 +268,12 @@ extension ScriptBridge {
                 return .object(bridge.typedOM.make(.unit(offset, "px")))
             }
         }
-        view.getter("inset") { [weak self] receiver in
-            guard let self, let state = try TimelineState.from(receiver) as? ViewTimelineState else {
-                throw JSError.type("Expected a ViewTimeline")
-            }
-            func typed(_ edge: ViewTimelineInsetEdge) -> JSValue {
-                switch edge {
-                case .auto: return .object(typedOM.make(.keyword("auto"), property: "view-timeline-inset"))
-                case .percentage(let ratio): return .object(typedOM.make(.unit(ratio * 100, "percent")))
-                case .length(let value, let unit): return .object(typedOM.make(.unit(value, unit)))
-                case .calculation(let expression): return .object(typedOM.make(expression))
-                }
-            }
-            return try context.makeArray([typed(state.inset.start), typed(state.inset.end)])
-        }
     }
 
     private func scrollTimelineSource(from options: JSValue) throws -> ScriptTimelineSource {
         guard case .object(let object) = options else {
             if case .undefined = options { return .automatic }
+            if case .null = options { return .automatic }
             throw JSError.type("ScrollTimelineOptions must be an object")
         }
         let value = try context.property("source", of: .object(object))
@@ -317,30 +303,26 @@ extension ScriptBridge {
     private func viewTimelineInset(from options: JSValue) throws -> ViewTimelineInset {
         guard case .object(let object) = options else { return .auto }
         let value = try context.property("inset", of: .object(object))
-        switch value {
-        case .undefined, .null: return .auto
-        case .string(let text):
-            guard let inset = ScrollTimeline.parseInset(text.text) else {
-                throw JSError.type("Invalid ViewTimeline inset")
+        if case .undefined = value { return .auto }
+        var edges: [ViewTimelineInsetEdge] = []
+        let iterable = try context.forEachIterable(value) { item in
+            guard edges.count < 2 else { throw JSError.type("Expected one or two ViewTimeline insets") }
+            switch item {
+            case .object(let edge): edges.append(try typedInsetEdge(edge))
+            case .string(let text) where text.text == "auto": edges.append(.auto)
+            default: throw JSError.type("Expected a typed inset or auto")
             }
-            return inset
-        case .number(let number):
-            return ViewTimelineInset(start: .length(number, "px"), end: .length(number, "px"))
-        case .object(let object):
-            var edges: [ViewTimelineInsetEdge] = []
-            let iterable = try context.forEachIterable(value) { item in
-                guard edges.count < 2, case .object(let edge) = item else {
-                    throw JSError.type("Expected one or two typed ViewTimeline insets")
-                }
-                edges.append(try typedInsetEdge(edge))
-            }
-            if !iterable { edges.append(try typedInsetEdge(object)) }
+        }
+        if iterable {
             guard let start = edges.first, let end = edges.last else {
                 throw JSError.type("Empty ViewTimeline inset")
             }
             return ViewTimelineInset(start: start, end: end)
-        default: throw JSError.type("Invalid ViewTimeline inset")
         }
+        guard let inset = ScrollTimeline.parseInset(try context.string(value)) else {
+            throw JSError.type("Invalid ViewTimeline inset")
+        }
+        return inset
     }
 
     private func typedInsetEdge(_ object: JSObject) throws -> ViewTimelineInsetEdge {
