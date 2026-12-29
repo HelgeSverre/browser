@@ -14,6 +14,7 @@ enum ServerQuestion: Equatable, Sendable {
     case exposedIdentity(IdentityWouldBeExposed)
     case identity(IdentityRequest)
     case login(LoginRequired)
+    case verifyServer(FileServerTrustRequired, retry: URL, download: Bool)
     case blocked(ContentBlocked)
 }
 
@@ -49,6 +50,25 @@ struct ServerPrompts {
             replaced it, or someone may be intercepting the connection. Nothing was sent.
             """,
             action: "Trust New Certificate",
+            in: window,
+            answer: answer
+        )
+    }
+
+    var verifyServer: (FileServerTrustRequired, NSWindow, @escaping Answer<Bool>) -> Void = {
+        request,
+        window,
+        answer in
+        let previous = request.expected.map { "Previous SHA-256\n\($0)\n\n" } ?? ""
+        ServerPrompts.confirm(
+            request.localizedDescription,
+            """
+            \(previous)Presented SHA-256
+            \(request.presented)
+
+            Check the fingerprint with the server administrator before trusting it. No password was sent.
+            """,
+            action: "Trust Server",
             in: window,
             answer: answer
         )

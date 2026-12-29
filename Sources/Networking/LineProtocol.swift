@@ -291,7 +291,7 @@ extension URLError {
 }
 
 extension ServerCertificate {
-    fileprivate init(_ certificate: SecCertificate) {
+    init(_ certificate: SecCertificate) {
         let digest = SHA256.hash(data: SecCertificateCopyData(certificate) as Data)
         self.init(
             fingerprint: digest.map { String(format: "%02x", $0) }.joined(),

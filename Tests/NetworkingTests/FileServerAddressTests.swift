@@ -53,8 +53,19 @@ struct FileServerAddressTests {
         #expect(credentials.login(for: "sftp://example.test") == ServerLogin(user: "one", password: "a"))
         #expect(credentials.login(for: "sftp://example.test", user: "two")?.password == "b")
         #expect(credentials.login(for: "ftp://example.test") == nil)
+        let url = try #require(URL(string: "ftps://example.test/"))
+        let server = "ftps://example.test"
+        credentials.trust(
+            FileServerTrustRequired(url: url, server: server, expected: nil, presented: "first")
+        )
+        credentials.trust(
+            FileServerTrustRequired(url: url, server: server, expected: nil, presented: "stale")
+        )
+        #expect(credentials.trustedServers == [server: "first"])
         let restored = try JSONDecoder().decode(Credentials.self, from: JSONEncoder().encode(credentials))
         #expect(restored == credentials)
-        #expect(try JSONDecoder().decode(Credentials.self, from: Data("{}".utf8)) == Credentials())
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(Credentials.self, from: Data("{}".utf8))
+        }
     }
 }

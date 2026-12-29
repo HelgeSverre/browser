@@ -65,6 +65,12 @@ package actor FileServerPool {
 
     /// How long an idle primary connection remains open before it is closed.
     package let idleTimeout: Duration
+    private nonisolated let identities = Mutex<[String: String]>([:])
+
+    package nonisolated func setTrustedServers(_ fingerprints: [String: String]) {
+        identities.withLock { $0 = fingerprints }
+    }
+
     private let connect: StreamConnector
     private var slots: [AccountKey: Slot] = [:]
     /// Persists server refusals per `(account, folderPath, action)` until the login is forgotten,
@@ -569,7 +575,12 @@ package actor FileServerPool {
         let client: any FileServerClient =
             address.service == .sftp
             ? try await SFTPClient.logIn(to: address, as: login, over: connect)
-            : try await FTPClient.logIn(to: address, as: login, over: connect)
+            : try await FTPClient.logIn(
+                to: address,
+                as: login,
+                expected: identities.withLock { $0[address.server] },
+                over: connect
+            )
         return client
     }
 

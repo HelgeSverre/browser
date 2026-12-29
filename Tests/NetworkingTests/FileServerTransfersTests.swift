@@ -39,9 +39,17 @@ struct FileServerTransfersTests {
         let bundle = try makeNestedBundle(in: root)
 
         let controller = FTPServerController(extraFeatures: ["REST STREAM", "MFMT"])
-        try await withFTPServer(scheme, files: [:], login: Self.login, controller: controller) { url in
-            let pool = FileServerPool()
+        let certificate = try ClientIdentity(named: "loopback.test")
+        try await withFTPServer(
+            scheme,
+            files: [:],
+            login: Self.login,
+            controller: controller,
+            certificate: certificate
+        ) { url in
+            let pool = loopbackPool(trusting: [certificate])
             let address = try #require(FileServerAddress(url))
+            pool.setTrustedServers([address.server: certificate.fingerprint])
 
             // Upload folder with nested subfolders.
             let uploadResult = await FileServerTransfers.upload(

@@ -411,14 +411,17 @@ package func withFTPServer(
     login: ServerLogin? = nil,
     isModern: Bool = true,
     controller: FTPServerController? = nil,
+    certificate: ClientIdentity? = nil,
+    dataCertificate: ClientIdentity? = nil,
     isolation: isolated (any Actor)? = #isolation,
     run: (URL) async throws -> Void
 ) async throws {
     // The identity never changes, but its type predates Sendable.
     nonisolated(unsafe) let identity =
-        scheme == "ftp" ? nil : try ClientIdentity(named: "loopback.test").securityIdentity
-    @Sendable func parameters() -> NWParameters {
-        guard let identity else { return .tcp }
+        scheme == "ftp" ? nil : try (certificate ?? ClientIdentity(named: "loopback.test")).securityIdentity
+    nonisolated(unsafe) let dataIdentity = dataCertificate?.securityIdentity ?? identity
+    @Sendable func parameters(data: Bool = false) -> NWParameters {
+        guard let identity = data ? dataIdentity : identity else { return .tcp }
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
         return NWParameters(tls: tls)
@@ -439,7 +442,7 @@ package func withFTPServer(
             login: login,
             isModern: isModern,
             controller: controller,
-            dataParameters: parameters
+            dataParameters: { parameters(data: true) }
         )
         .start(greets: !isExplicit)
     }

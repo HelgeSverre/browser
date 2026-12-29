@@ -60,6 +60,12 @@ extension BrowserWindow {
                 profile.credentials.update { $0.identities.allowTLS12(for: exposure.url) }
                 tab?.retry(exposure.url)
             }
+        case .verifyServer(let request, let url, let download):
+            serverPrompts.verifyServer(request, window) { [profile, weak tab] accepted in
+                guard accepted, let tab else { return }
+                profile.credentials.update { $0.trust(request) }
+                if download { tab.downloadFolderEntries([url]) } else { tab.retry(url) }
+            }
         case .login(let request):
             serverPrompts.logIn(request, window) { [profile, session, weak tab] choice in
                 guard let choice else { return }
