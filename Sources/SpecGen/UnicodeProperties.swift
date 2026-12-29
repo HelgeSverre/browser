@@ -70,23 +70,76 @@ struct UnicodeProperties {
         return properties
     }
 
+    private func coalesce(_ ranges: [ClosedRange<UInt32>]) -> [ClosedRange<UInt32>] {
+        let sorted = ranges.sorted { $0.lowerBound < $1.lowerBound }
+        var merged: [ClosedRange<UInt32>] = []
+        for range in sorted {
+            if let last = merged.last, last.upperBound < .max, range.lowerBound <= last.upperBound + 1 {
+                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, range.upperBound)
+            } else {
+                merged.append(range)
+            }
+        }
+        return merged
+    }
+
+    private func bidiMirroredRanges() throws -> [ClosedRange<UInt32>] {
+        let file = "UnicodeData-17.0.0.txt"
+        let source = try String(contentsOf: directory.appending(path: file), encoding: .utf8)
+        var values: [ClosedRange<UInt32>] = []
+        for line in source.split(whereSeparator: \.isNewline) {
+            let fields = line.split(separator: ";", omittingEmptySubsequences: false)
+            guard fields.count >= 10, fields[9] == "Y",
+                let scalar = UInt32(fields[0], radix: 16), scalar <= 0x10FFFF
+            else { continue }
+            values.append(scalar...scalar)
+        }
+        return coalesce(values)
+    }
+
     func renderRegExpData() throws -> String {
         var singles = try ranges(in: "emoji-data")
-        let changes = try ranges(
-            in: "DerivedCoreProperties",
-            including: ["Changes_When_Casefolded", "Changes_When_Casemapped"]
+        let derivedCoreNames: Set<String> = [
+            "Alphabetic", "Case_Ignorable", "Cased",
+            "Changes_When_Casefolded", "Changes_When_Casemapped",
+            "Changes_When_Lowercased", "Changes_When_Titlecased", "Changes_When_Uppercased",
+            "Default_Ignorable_Code_Point", "Grapheme_Base", "Grapheme_Extend",
+            "ID_Continue", "ID_Start", "Lowercase", "Math", "Uppercase",
+            "XID_Continue", "XID_Start",
+        ]
+        let propListNames: Set<String> = [
+            "ASCII_Hex_Digit", "Bidi_Control", "Dash", "Deprecated", "Diacritic",
+            "Extender", "Hex_Digit", "IDS_Binary_Operator", "IDS_Trinary_Operator",
+            "Ideographic", "Join_Control", "Logical_Order_Exception",
+            "Noncharacter_Code_Point", "Pattern_Syntax", "Pattern_White_Space",
+            "Quotation_Mark", "Radical", "Regional_Indicator", "Sentence_Terminal",
+            "Soft_Dotted", "Terminal_Punctuation", "Unified_Ideograph",
+            "Variation_Selector", "White_Space",
+        ]
+        let derivedCore = try ranges(in: "DerivedCoreProperties", including: derivedCoreNames)
+        let normProps = try ranges(
+            in: "DerivedNormalizationProps",
+            including: ["Changes_When_NFKC_Casefolded"]
         )
-        singles.merge(changes) { $0 + $1 }
+        let propList = try ranges(in: "PropList", including: propListNames)
+        for source in [derivedCore, normProps, propList] {
+            singles.merge(source) { coalesce($0 + $1) }
+        }
+        singles["Bidi_Mirrored"] = try bidiMirroredRanges()
+        let categories = try ranges(in: "DerivedGeneralCategory")
         var sequences: [String: [String]] = [:]
         for name in ["emoji-sequences", "emoji-zwj-sequences"] {
             let ranges = try ranges(in: name) { property, values in
                 let escaped = values.map { "\\u{\(String($0, radix: 16, uppercase: true))}" }.joined()
                 sequences[property, default: []].append(escaped)
             }
-            singles.merge(ranges) { $0 + $1 }
+            singles.merge(ranges) { coalesce($0 + $1) }
         }
         let tables = singles.sorted(by: { $0.key < $1.key }).map { name, ranges in
-            "    static let \(name): [UInt32] = [\n\(renderScalarRanges(ranges))\n    ]"
+            "    static let \(name): [UInt32] = [\n\(renderScalarRanges(coalesce(ranges)))\n    ]"
+        }
+        let categoryTables = categories.sorted(by: { $0.key < $1.key }).map { name, ranges in
+            "        \"\(name)\": [\n\(renderScalarRanges(coalesce(ranges)))\n        ],"
         }
         let strings = sequences.sorted(by: { $0.key < $1.key }).map { name, rows in
             let body = rows.map { "            \($0)" }.joined(separator: "\n")
@@ -97,6 +150,10 @@ struct UnicodeProperties {
 
             enum UnicodeRegExpData {
             \(tables.joined(separator: "\n"))
+
+                static let generalCategories: [String: [UInt32]] = [
+            \(categoryTables.joined(separator: "\n"))
+                ]
 
                 // One sequence per line. Single code points are stored in the ranges above.
                 static let sequences: [String: String] = [

@@ -67,12 +67,20 @@ private struct Generator {
             "56030c8bb725c6009e17ca85ef729aa4cecb9f51926a9ef870f36c5ecb37dfd0",
         "agent/specs/unicode/DerivedCoreProperties-17.0.0.txt":
             "24c7fed1195c482faaefd5c1e7eb821c5ee1fb6de07ecdbaa64b56a99da22c08",
+        "agent/specs/unicode/DerivedGeneralCategory-17.0.0.txt":
+            "d62e5bab70ca74f099343f71224fa051cb1fdd61a1ab45c0488c44cfc0b6102e",
+        "agent/specs/unicode/DerivedNormalizationProps-17.0.0.txt":
+            "71fd6a206a2c0cdd41feb6b7f656aa31091db45e9cedc926985d718397f9e488",
+        "agent/specs/unicode/PropList-17.0.0.txt":
+            "130dcddcaadaf071008bdfce1e7743e04fdfbc910886f017d9f9ac931d8c64dd",
         "agent/specs/unicode/PropertyValueAliases-17.0.0.txt":
             "64e9a5f76f7a1e8b5a47d6a1f9a26522a251208f5276bdfa1559dac7cf2e827a",
         "agent/specs/unicode/Scripts-17.0.0.txt":
             "9f5e50d3abaee7d6ce09480f325c706f485ae3240912527e651954d2d6b035bf",
         "agent/specs/unicode/ScriptExtensions-17.0.0.txt":
             "ec2107e58825a1586acee8e0911ce18260394ac8b87e535ca325f1ccbeb06bc6",
+        "agent/specs/unicode/UnicodeData-17.0.0.txt":
+            "2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c",
         "agent/specs/unicode/emoji-data-17.0.0.txt":
             "2cb2bb9455cda83e8481541ecf5b6dfda66a3bb89efa3fa7c5297eccf607b72b",
         "agent/specs/unicode/emoji-sequences-17.0.0.txt":

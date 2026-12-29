@@ -1,42 +1,39 @@
-import Foundation
-
 /// A Unicode property resolved once when the regular expression is compiled.
+/// All General_Category, binary, Script, Script_Extensions, and sequence tables come from
+/// SpecGen-generated Unicode 17.0.0 data (zero dependency on host OS Unicode tables).
 struct JSRegExpProperty: Sendable {
-    private let test: @Sendable (Unicode.Scalar) -> Bool
+    private let test: @Sendable (UInt32) -> Bool
 
     func contains(_ value: UInt32) -> Bool {
-        guard let scalar = Unicode.Scalar(value) else { return false }
-        return test(scalar)
+        guard value <= 0x10FFFF else { return false }
+        return test(value)
     }
 
-    private typealias Category = Unicode.GeneralCategory
-
-    private static let categories: [String: [Category]] = {
-        let single: [(String, String, Category)] = [
-            ("Lu", "Uppercase_Letter", .uppercaseLetter), ("Ll", "Lowercase_Letter", .lowercaseLetter),
-            ("Lt", "Titlecase_Letter", .titlecaseLetter), ("Lm", "Modifier_Letter", .modifierLetter),
-            ("Lo", "Other_Letter", .otherLetter), ("Mn", "Nonspacing_Mark", .nonspacingMark),
-            ("Mc", "Spacing_Mark", .spacingMark), ("Me", "Enclosing_Mark", .enclosingMark),
-            ("Nd", "Decimal_Number", .decimalNumber), ("Nl", "Letter_Number", .letterNumber),
-            ("No", "Other_Number", .otherNumber), ("Pc", "Connector_Punctuation", .connectorPunctuation),
-            ("Pd", "Dash_Punctuation", .dashPunctuation), ("Ps", "Open_Punctuation", .openPunctuation),
-            ("Pe", "Close_Punctuation", .closePunctuation),
-            ("Pi", "Initial_Punctuation", .initialPunctuation),
-            ("Pf", "Final_Punctuation", .finalPunctuation), ("Po", "Other_Punctuation", .otherPunctuation),
-            ("Sm", "Math_Symbol", .mathSymbol), ("Sc", "Currency_Symbol", .currencySymbol),
-            ("Sk", "Modifier_Symbol", .modifierSymbol), ("So", "Other_Symbol", .otherSymbol),
-            ("Zs", "Space_Separator", .spaceSeparator), ("Zl", "Line_Separator", .lineSeparator),
-            ("Zp", "Paragraph_Separator", .paragraphSeparator), ("Cc", "Control", .control),
-            ("Cf", "Format", .format), ("Cs", "Surrogate", .surrogate), ("Co", "Private_Use", .privateUse),
-            ("Cn", "Unassigned", .unassigned),
+    private static let categories: [String: [String]] = {
+        let single: [(String, String, String)] = [
+            ("Lu", "Uppercase_Letter", "Lu"), ("Ll", "Lowercase_Letter", "Ll"),
+            ("Lt", "Titlecase_Letter", "Lt"), ("Lm", "Modifier_Letter", "Lm"),
+            ("Lo", "Other_Letter", "Lo"), ("Mn", "Nonspacing_Mark", "Mn"),
+            ("Mc", "Spacing_Mark", "Mc"), ("Me", "Enclosing_Mark", "Me"),
+            ("Nd", "Decimal_Number", "Nd"), ("Nl", "Letter_Number", "Nl"),
+            ("No", "Other_Number", "No"), ("Pc", "Connector_Punctuation", "Pc"),
+            ("Pd", "Dash_Punctuation", "Pd"), ("Ps", "Open_Punctuation", "Ps"),
+            ("Pe", "Close_Punctuation", "Pe"), ("Pi", "Initial_Punctuation", "Pi"),
+            ("Pf", "Final_Punctuation", "Pf"), ("Po", "Other_Punctuation", "Po"),
+            ("Sm", "Math_Symbol", "Sm"), ("Sc", "Currency_Symbol", "Sc"),
+            ("Sk", "Modifier_Symbol", "Sk"), ("So", "Other_Symbol", "So"),
+            ("Zs", "Space_Separator", "Zs"), ("Zl", "Line_Separator", "Zl"),
+            ("Zp", "Paragraph_Separator", "Zp"), ("Cc", "Control", "Cc"),
+            ("Cf", "Format", "Cf"), ("Cs", "Surrogate", "Cs"), ("Co", "Private_Use", "Co"),
+            ("Cn", "Unassigned", "Cn"),
         ]
-        var table: [String: [Category]] = [:]
-        for (short, long, category) in single {
-            table[short] = [category]
-            table[long] = [category]
+        var table: [String: [String]] = [:]
+        for (short, long, key) in single {
+            table[short] = [key]
+            table[long] = [key]
         }
-        table["digit"] = [.decimalNumber]
-        table["cntrl"] = [.control]
+        table["digit"] = ["Nd"]
+        table["cntrl"] = ["Cc"]
         let groups: [(String, String, String)] = [
             ("L", "Letter", "L"), ("M", "Mark", "M"), ("N", "Number", "N"), ("P", "Punctuation", "P"),
             ("S", "Symbol", "S"), ("Z", "Separator", "Z"), ("C", "Other", "C"),
@@ -48,74 +45,99 @@ struct JSRegExpProperty: Sendable {
         }
         table["punct"] = table["P"]
         table["Combining_Mark"] = table["M"]
-        let cased: [Category] = [.uppercaseLetter, .lowercaseLetter, .titlecaseLetter]
+        let cased = ["Lu", "Ll", "Lt"]
         table["LC"] = cased
         table["Cased_Letter"] = cased
         return table
     }()
 
-    private static let binary: [String: @Sendable (Unicode.Scalar) -> Bool] = {
-        var table: [String: @Sendable (Unicode.Scalar) -> Bool] = [:]
-        func add(_ names: [String], _ test: @escaping @Sendable (Unicode.Scalar) -> Bool) {
+    private static let categorySets: [String: [ClosedRange<UInt32>]] = {
+        var result: [String: [ClosedRange<UInt32>]] = [:]
+        for (alias, members) in categories {
+            var combined: [ClosedRange<UInt32>] = []
+            for key in members {
+                guard let pairs = UnicodeRegExpData.generalCategories[key] else { continue }
+                for index in stride(from: 0, to: pairs.count, by: 2) {
+                    combined.append(pairs[index]...pairs[index + 1])
+                }
+            }
+            combined.sort { $0.lowerBound < $1.lowerBound }
+            var merged: [ClosedRange<UInt32>] = []
+            for range in combined {
+                if let last = merged.last, last.upperBound < .max, range.lowerBound <= last.upperBound + 1 {
+                    merged[merged.count - 1] = last.lowerBound...max(last.upperBound, range.upperBound)
+                } else {
+                    merged.append(range)
+                }
+            }
+            result[alias] = merged
+        }
+        return result
+    }()
+
+    private static let unassignedPairs: [UInt32] = UnicodeRegExpData.generalCategories["Cn"] ?? []
+
+    private static let binary: [String: @Sendable (UInt32) -> Bool] = {
+        var table: [String: @Sendable (UInt32) -> Bool] = [:]
+        func add(_ names: [String], _ test: @escaping @Sendable (UInt32) -> Bool) {
             for name in names { table[name] = test }
         }
         func add(_ names: [String], _ pairs: [UInt32]) {
-            let members = JSRegExpClass.pairs(pairs)
-            add(names) { members.contains($0.value) }
+            add(names) { containsScalar($0, in: pairs) }
         }
-        add(["ASCII"]) { $0.value < 128 }
+        add(["ASCII"]) { $0 < 128 }
         add(["Any"]) { _ in true }
-        add(["Assigned"]) { $0.properties.generalCategory != .unassigned }
-        add(["ASCII_Hex_Digit", "AHex"]) { $0.properties.isASCIIHexDigit }
-        add(["Alphabetic", "Alpha"]) { $0.properties.isAlphabetic }
-        add(["Bidi_Control", "Bidi_C"]) { $0.properties.isBidiControl }
-        add(["Bidi_Mirrored", "Bidi_M"]) { $0.properties.isBidiMirrored }
-        add(["Case_Ignorable", "CI"]) { $0.properties.isCaseIgnorable }
-        add(["Cased"]) { $0.properties.isCased }
+        add(["Assigned"]) { !containsScalar($0, in: unassignedPairs) }
+        add(["ASCII_Hex_Digit", "AHex"], UnicodeRegExpData.ASCII_Hex_Digit)
+        add(["Alphabetic", "Alpha"], UnicodeRegExpData.Alphabetic)
+        add(["Bidi_Control", "Bidi_C"], UnicodeRegExpData.Bidi_Control)
+        add(["Bidi_Mirrored", "Bidi_M"], UnicodeRegExpData.Bidi_Mirrored)
+        add(["Case_Ignorable", "CI"], UnicodeRegExpData.Case_Ignorable)
+        add(["Cased"], UnicodeRegExpData.Cased)
         add(["Changes_When_Casefolded", "CWCF"], UnicodeRegExpData.Changes_When_Casefolded)
         add(["Changes_When_Casemapped", "CWCM"], UnicodeRegExpData.Changes_When_Casemapped)
-        add(["Changes_When_Lowercased", "CWL"]) { $0.properties.changesWhenLowercased }
-        add(["Changes_When_NFKC_Casefolded", "CWKCF"]) { $0.properties.changesWhenNFKCCaseFolded }
-        add(["Changes_When_Titlecased", "CWT"]) { $0.properties.changesWhenTitlecased }
-        add(["Changes_When_Uppercased", "CWU"]) { $0.properties.changesWhenUppercased }
-        add(["Dash"]) { $0.properties.isDash }
-        add(["Default_Ignorable_Code_Point", "DI"]) { $0.properties.isDefaultIgnorableCodePoint }
-        add(["Deprecated", "Dep"]) { $0.properties.isDeprecated }
-        add(["Diacritic", "Dia"]) { $0.properties.isDiacritic }
+        add(["Changes_When_Lowercased", "CWL"], UnicodeRegExpData.Changes_When_Lowercased)
+        add(["Changes_When_NFKC_Casefolded", "CWKCF"], UnicodeRegExpData.Changes_When_NFKC_Casefolded)
+        add(["Changes_When_Titlecased", "CWT"], UnicodeRegExpData.Changes_When_Titlecased)
+        add(["Changes_When_Uppercased", "CWU"], UnicodeRegExpData.Changes_When_Uppercased)
+        add(["Dash"], UnicodeRegExpData.Dash)
+        add(["Default_Ignorable_Code_Point", "DI"], UnicodeRegExpData.Default_Ignorable_Code_Point)
+        add(["Deprecated", "Dep"], UnicodeRegExpData.Deprecated)
+        add(["Diacritic", "Dia"], UnicodeRegExpData.Diacritic)
         add(["Emoji"], UnicodeRegExpData.Emoji)
         add(["Emoji_Component", "EComp"], UnicodeRegExpData.Emoji_Component)
         add(["Emoji_Modifier", "EMod"], UnicodeRegExpData.Emoji_Modifier)
         add(["Emoji_Modifier_Base", "EBase"], UnicodeRegExpData.Emoji_Modifier_Base)
         add(["Emoji_Presentation", "EPres"], UnicodeRegExpData.Emoji_Presentation)
         add(["Extended_Pictographic", "ExtPict"], UnicodeRegExpData.Extended_Pictographic)
-        add(["Extender", "Ext"]) { $0.properties.isExtender }
-        add(["Grapheme_Base", "Gr_Base"]) { $0.properties.isGraphemeBase }
-        add(["Grapheme_Extend", "Gr_Ext"]) { $0.properties.isGraphemeExtend }
-        add(["Hex_Digit", "Hex"]) { $0.properties.isHexDigit }
-        add(["IDS_Binary_Operator", "IDSB"]) { $0.properties.isIDSBinaryOperator }
-        add(["IDS_Trinary_Operator", "IDST"]) { $0.properties.isIDSTrinaryOperator }
-        add(["ID_Continue", "IDC"]) { $0.properties.isIDContinue }
-        add(["ID_Start", "IDS"]) { $0.properties.isIDStart }
-        add(["Ideographic", "Ideo"]) { $0.properties.isIdeographic }
-        add(["Join_Control", "Join_C"]) { $0.properties.isJoinControl }
-        add(["Logical_Order_Exception", "LOE"]) { $0.properties.isLogicalOrderException }
-        add(["Lowercase", "Lower"]) { $0.properties.isLowercase }
-        add(["Math"]) { $0.properties.isMath }
-        add(["Noncharacter_Code_Point", "NChar"]) { $0.properties.isNoncharacterCodePoint }
-        add(["Pattern_Syntax", "Pat_Syn"]) { $0.properties.isPatternSyntax }
-        add(["Pattern_White_Space", "Pat_WS"]) { $0.properties.isPatternWhitespace }
-        add(["Quotation_Mark", "QMark"]) { $0.properties.isQuotationMark }
-        add(["Radical"]) { $0.properties.isRadical }
-        add(["Regional_Indicator", "RI"]) { (0x1F1E6...0x1F1FF).contains($0.value) }
-        add(["Sentence_Terminal", "STerm"]) { $0.properties.isSentenceTerminal }
-        add(["Soft_Dotted", "SD"]) { $0.properties.isSoftDotted }
-        add(["Terminal_Punctuation", "Term"]) { $0.properties.isTerminalPunctuation }
-        add(["Unified_Ideograph", "UIdeo"]) { $0.properties.isUnifiedIdeograph }
-        add(["Uppercase", "Upper"]) { $0.properties.isUppercase }
-        add(["Variation_Selector", "VS"]) { $0.properties.isVariationSelector }
-        add(["White_Space", "space"]) { $0.properties.isWhitespace }
-        add(["XID_Continue", "XIDC"]) { $0.properties.isXIDContinue }
-        add(["XID_Start", "XIDS"]) { $0.properties.isXIDStart }
+        add(["Extender", "Ext"], UnicodeRegExpData.Extender)
+        add(["Grapheme_Base", "Gr_Base"], UnicodeRegExpData.Grapheme_Base)
+        add(["Grapheme_Extend", "Gr_Ext"], UnicodeRegExpData.Grapheme_Extend)
+        add(["Hex_Digit", "Hex"], UnicodeRegExpData.Hex_Digit)
+        add(["IDS_Binary_Operator", "IDSB"], UnicodeRegExpData.IDS_Binary_Operator)
+        add(["IDS_Trinary_Operator", "IDST"], UnicodeRegExpData.IDS_Trinary_Operator)
+        add(["ID_Continue", "IDC"], UnicodeRegExpData.ID_Continue)
+        add(["ID_Start", "IDS"], UnicodeRegExpData.ID_Start)
+        add(["Ideographic", "Ideo"], UnicodeRegExpData.Ideographic)
+        add(["Join_Control", "Join_C"], UnicodeRegExpData.Join_Control)
+        add(["Logical_Order_Exception", "LOE"], UnicodeRegExpData.Logical_Order_Exception)
+        add(["Lowercase", "Lower"], UnicodeRegExpData.Lowercase)
+        add(["Math"], UnicodeRegExpData.Math)
+        add(["Noncharacter_Code_Point", "NChar"], UnicodeRegExpData.Noncharacter_Code_Point)
+        add(["Pattern_Syntax", "Pat_Syn"], UnicodeRegExpData.Pattern_Syntax)
+        add(["Pattern_White_Space", "Pat_WS"], UnicodeRegExpData.Pattern_White_Space)
+        add(["Quotation_Mark", "QMark"], UnicodeRegExpData.Quotation_Mark)
+        add(["Radical"], UnicodeRegExpData.Radical)
+        add(["Regional_Indicator", "RI"], UnicodeRegExpData.Regional_Indicator)
+        add(["Sentence_Terminal", "STerm"], UnicodeRegExpData.Sentence_Terminal)
+        add(["Soft_Dotted", "SD"], UnicodeRegExpData.Soft_Dotted)
+        add(["Terminal_Punctuation", "Term"], UnicodeRegExpData.Terminal_Punctuation)
+        add(["Unified_Ideograph", "UIdeo"], UnicodeRegExpData.Unified_Ideograph)
+        add(["Uppercase", "Upper"], UnicodeRegExpData.Uppercase)
+        add(["Variation_Selector", "VS"], UnicodeRegExpData.Variation_Selector)
+        add(["White_Space", "space"], UnicodeRegExpData.White_Space)
+        add(["XID_Continue", "XIDC"], UnicodeRegExpData.XID_Continue)
+        add(["XID_Start", "XIDS"], UnicodeRegExpData.XID_Start)
         return table
     }()
 
@@ -157,20 +179,55 @@ struct JSRegExpProperty: Sendable {
                     throw JSSyntaxFailure("invalid regular expression: unknown Unicode property '\(text)'")
                 }
                 return JSRegExpProperty {
-                    UnicodeScriptData.matches($0.value, script, extensions: extensions)
+                    UnicodeScriptData.matches($0, script, extensions: extensions)
                 }
             }
-            guard parts[0] == "General_Category" || parts[0] == "gc", let members = categories[parts[1]]
+            guard parts[0] == "General_Category" || parts[0] == "gc", let ranges = categorySets[parts[1]]
             else {
                 throw JSSyntaxFailure("invalid regular expression: unknown Unicode property '\(text)'")
             }
-            return JSRegExpProperty { members.contains($0.properties.generalCategory) }
+            return JSRegExpProperty { containsScalar($0, in: ranges) }
         }
-        if let members = categories[text] {
-            return JSRegExpProperty { members.contains($0.properties.generalCategory) }
+        if let ranges = categorySets[text] {
+            return JSRegExpProperty { containsScalar($0, in: ranges) }
         }
         if let test = binary[text] { return JSRegExpProperty(test: test) }
         throw JSSyntaxFailure("invalid regular expression: unknown Unicode property '\(text)'")
+    }
+
+    private static func containsScalar(_ scalar: UInt32, in pairs: [UInt32]) -> Bool {
+        var lower = 0
+        var upper = pairs.count / 2
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            let start = pairs[middle * 2]
+            let end = pairs[middle * 2 + 1]
+            if scalar < start {
+                upper = middle
+            } else if scalar > end {
+                lower = middle + 1
+            } else {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func containsScalar(_ scalar: UInt32, in ranges: [ClosedRange<UInt32>]) -> Bool {
+        var lower = 0
+        var upper = ranges.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            let range = ranges[middle]
+            if scalar < range.lowerBound {
+                upper = middle
+            } else if scalar > range.upperBound {
+                lower = middle + 1
+            } else {
+                return true
+            }
+        }
+        return false
     }
 }
 
