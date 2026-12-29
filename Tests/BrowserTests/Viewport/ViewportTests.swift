@@ -1606,6 +1606,40 @@ struct ViewportTests {
         }
     }
 
+    @Test func movingPaintPreparesAnApproachingVectorBeforeItEntersTheViewport() async throws {
+        try await withSelectionPage(
+            """
+            <style>
+              body { margin:0; height:1300px }
+              svg { position:absolute; left:0; top:220px }
+            </style>
+            <svg width="16" height="16"><rect width="12" height="12" fill="blue"/></svg>
+            <svg style="top:500px" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>
+            <svg style="top:1100px" width="16" height="16"><rect width="10" height="10"/></svg>
+            """
+        ) { viewport, _, _ in
+            await viewport.drawing?.value
+            let frame = try #require(viewport.frameData)
+            for (origin, approach, visible) in [(0.0, 90.0, 130.0), (780.0, 550.0, 490.0)] {
+                var previous = frame
+                previous.request.scroll = origin
+                previous.scrolling = await viewport.content.scrollContent(for: previous)
+                let original = try #require(previous.scrolling)
+                #expect(original.snapshot.displayList(at: approach) != nil)
+                #expect(original.snapshot.displayList(at: visible) == nil)
+                var request = previous.request
+                request.scroll = approach
+                let result = try await viewport.content.prepareFrame(
+                    for: request,
+                    scrolling: ScrollUpdate(from: previous, to: request)
+                )
+                let prepared = try #require(result?.0.scrolling)
+                #expect(prepared.snapshot.displayList(at: visible) != nil)
+                #expect(prepared.snapshot.displayList(at: 1050) == nil)
+            }
+        }
+    }
+
     @Test func scrollPreparationRejectsReplacedDocumentsAndUnsupportedPaint() async throws {
         try await withSelectionPage("<body style='height:500px'>") { viewport, _, _ in
             let previous = try #require(viewport.frameData)
