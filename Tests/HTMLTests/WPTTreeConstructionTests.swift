@@ -73,7 +73,7 @@ private func loadFixtures(named names: Set<String>) throws -> [String: [TreeCase
 }
 
 private func specificationURL(named fileName: String) -> URL {
-    let sourceDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    let sourceDirectory = sourceFileURL().deletingLastPathComponent()
     return
         sourceDirectory
         .deletingLastPathComponent()

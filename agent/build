@@ -8,6 +8,8 @@
 # Prints errors and the last line of the build. The full output stays in .build/agent-build/ for a
 # day, so read the log instead of piping this command, which would hide its exit status.
 #
+# Builds with the toolchain in agent/toolchain and the build cache that all worktrees share, so a
+# module another worktree already compiled from the same sources is not compiled again.
 # Defaults to -j 4 (override with BROWSER_BUILD_JOBS or an explicit -j/--jobs). While every slot is
 # busy it waits and prints who holds them. Override or disable the slots with BROWSER_BUILD_LOCK=
 # (see agent/build-env.sh).
@@ -29,6 +31,7 @@ for arg in "$@"; do
     args+=("$arg")
 done
 [[ -n $has_jobs ]] || args=(-j "$(browser_build_jobs)" ${args[@]+"${args[@]}"})
+while IFS= read -r arg; do [[ -z $arg ]] || args+=("$arg"); done < <(browser_build_cache_args)
 
 logs=.build/agent-build
 mkdir -p "$logs"

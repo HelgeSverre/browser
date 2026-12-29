@@ -21,7 +21,7 @@ Browser is experimental. Web standards support is incomplete. The engine uses Sw
 
 ## Build and run
 
-Use macOS 15 or later and Xcode with Swift 6.2 or newer. The [preferred toolchain](.swift-version) is Swift 6.4.3. Install [just](https://just.systems/) for the app commands.
+Use macOS 15 or later and Xcode with Swift 6.2 or newer. Releases build with the [stable toolchain](.swift-version), Swift 6.4.3. Local development builds with the [Swift 6.5 snapshot](agent/README.md) for its shared build cache. Install [just](https://just.systems/) for the app commands.
 
 `just` prepares OpenSSL automatically. For direct SwiftPM builds, run `Tools/BuildWebRTCOpenSSL.sh` once after a fresh checkout or `swift package reset`.
 

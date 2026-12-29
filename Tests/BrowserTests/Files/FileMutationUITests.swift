@@ -141,7 +141,7 @@ struct FileMutationUITests {
     }
 
     @Test func webPagesAndAutomationCannotInvokeAnswerOrReadFileChanges() throws {
-        let repoRoot = URL(fileURLWithPath: #filePath)
+        let repoRoot = sourceFileURL()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()

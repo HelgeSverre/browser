@@ -32,12 +32,13 @@ final class LocalDirectoryWatcher {
             eventMask: [.write, .rename, .delete, .extend, .attrib],
             queue: queue
         )
-        source.setEventHandler { [weak self] in
+        // Both handlers run on the watcher's queue, so they must not inherit the main actor.
+        source.setEventHandler { @Sendable [weak self] in
             Task { @MainActor [weak self] in
                 self?.scheduleNotify()
             }
         }
-        source.setCancelHandler {
+        source.setCancelHandler { @Sendable in
             close(fd)
         }
         self.source = source

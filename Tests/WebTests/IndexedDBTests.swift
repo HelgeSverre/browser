@@ -37,7 +37,7 @@ struct IndexedDBTests {
 
     @Test("Executes full 36-test IndexedDB QA harness page to 100% pass")
     func qaHarnessPassesAll36Tests() async throws {
-        let harnessURL = URL(fileURLWithPath: #filePath)
+        let harnessURL = sourceFileURL()
             .deletingLastPathComponent()  // WebTests
             .deletingLastPathComponent()  // Tests
             .deletingLastPathComponent()  // repo root

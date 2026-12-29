@@ -41,7 +41,7 @@ struct Test262Corpus {
     var checksumFile: URL { root.appending(path: "SHA256SUMS") }
 
     static let pinned = Test262Corpus(
-        root: URL(filePath: #filePath)
+        root: sourceFileURL()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "agent/specs/ecma/test262")
     )

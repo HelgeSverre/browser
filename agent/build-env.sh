@@ -15,6 +15,12 @@
 #                              Set to an empty string (BROWSER_BUILD_LOCK=) to disable locking.
 #                              An explicit file path uses <path> as the slot base so parallel tests isolate.
 #   BROWSER_BUILD_LOCK_HELD    Internal re-entrancy guard (colon-separated canonical pool keys).
+#   BROWSER_TOOLCHAIN          Identifier of the toolchain to build with. Defaults to the one named in
+#                              agent/toolchain when it is installed. Set to an empty string to keep
+#                              whatever TOOLCHAINS already selects.
+#   BROWSER_BUILD_CACHE        Folder of the build cache all worktrees share. Defaults to
+#                              <worktree-pool>/build-cache. Set to an empty string to build without it.
+#   BROWSER_BUILD_CACHE_LIMIT  Size limit of that cache (default 10G).
 #   BROWSER_MEMORY_STATE_CMD   Optional command printing "<pressure_level> <free_pct>" (for tests).
 #   BROWSER_SLOT_LABEL         What a waiting command reports for this holder. Defaults to the command line.
 #   BROWSER_SLOT_REPORT_AFTER  Seconds to wait before the first waiting report (default 5).
@@ -23,6 +29,48 @@
 #                              <worktree-pool>/build-records/<date>.jsonl, or <path>.records.jsonl with an
 #                              explicit BROWSER_BUILD_LOCK. Set to an empty string to write none.
 #                              agent/build-records summarizes them.
+
+browser_tools_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+
+# Selects the toolchain in agent/toolchain for every Swift command the caller runs. Build output of two
+# compilers cannot share a build directory, so all commands in a checkout must agree on one.
+browser_select_toolchain() {
+    local wanted plist
+    if [[ ${BROWSER_TOOLCHAIN+x} ]]; then
+        wanted=$BROWSER_TOOLCHAIN
+    else
+        wanted=$(head -n 1 "$browser_tools_dir/toolchain" 2>/dev/null) || wanted=
+    fi
+    [[ -n $wanted && ${TOOLCHAINS:-} != "$wanted" ]] || return 0
+    for plist in "$HOME"/Library/Developer/Toolchains/*.xctoolchain/Info.plist \
+        /Library/Developer/Toolchains/*.xctoolchain/Info.plist; do
+        [[ -f $plist ]] || continue
+        if grep -qF ">$wanted<" "$plist"; then
+            export TOOLCHAINS=$wanted
+            return 0
+        fi
+    done
+    echo "${0##*/}: toolchain $wanted is not installed; building with $(swift --version 2>&1 | head -n 1)." \
+        "See agent/README.md." >&2
+}
+browser_select_toolchain
+
+# Prints the `swift build` arguments, one per line, that share compiled output between worktrees.
+# Empty for a toolchain without the build cache (before Swift 6.5).
+browser_build_cache_args() {
+    local folder common main
+    if [[ ${BROWSER_BUILD_CACHE+x} ]]; then
+        folder=$BROWSER_BUILD_CACHE
+    else
+        common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
+        main=$(dirname "$common")
+        folder=${BROWSER_WORKTREE_POOL:-$main/.worktrees}/build-cache
+    fi
+    [[ -n $folder ]] || return 0
+    swift build --help 2>/dev/null | grep -q -- --enable-build-caching || return 0
+    printf '%s\n' --enable-build-caching --build-cache-path "$folder" \
+        --build-cache-size-limit "${BROWSER_BUILD_CACHE_LIMIT:-10G}"
+}
 
 browser_detected_cpus() {
     local ncpu
@@ -216,8 +264,6 @@ browser_report_holders() {
     done
 }
 
-browser_env_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-
 # Prints the file that takes this run's record, or nothing when records are off.
 browser_records_file() {
     local base=$1
@@ -278,7 +324,7 @@ browser_run_with_slot_pool() {
         trap 'rm -f "$flag" "$flag.peak"' EXIT
         records=$(browser_records_file "$base")
         sampler=
-        [[ -z $records ]] || sampler=$browser_env_dir/slot-sampler
+        [[ -z $records ]] || sampler=$browser_tools_dir/slot-sampler
         start_secs=$SECONDS
         report_after=${BROWSER_SLOT_REPORT_AFTER:-5}
         next_report=$report_after

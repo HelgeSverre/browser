@@ -172,12 +172,9 @@ public struct DisplayList: Sendable {
         var opacities: [Double] = []
         var transforms: [Transform3D?] = []
         var videoFrames: [CGImage] = []
-        struct Result {
-            var changed = false
-            var boundsChanged = false
-        }
-        func sample(_ commands: inout [DrawCommand], in viewport: CGRect, in3DContext: Bool) -> Result {
-            var result = Result()
+        func sample(_ commands: inout [DrawCommand], in viewport: CGRect, in3DContext: Bool) -> SampledChange
+        {
+            var result = SampledChange()
             var clips = Clips(viewport: viewport)
             for index in commands.indices {
                 switch commands[index] {
@@ -311,6 +308,12 @@ public struct DisplayList: Sendable {
         for command in child.commands { commands.append(command.offset(origin)) }
         commands.append(.restore)
     }
+}
+
+/// What sampling one command list changed.
+private struct SampledChange {
+    var changed = false
+    var boundsChanged = false
 }
 
 package struct OpacityFrame: Sendable {

@@ -1,6 +1,9 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 set positional-arguments
 
+# Every Swift command here uses the toolchain that the agents build with.
+export TOOLCHAINS := `head -n 1 agent/toolchain`
+
 [private]
 default:
     @just --list --unsorted
@@ -12,7 +15,7 @@ default:
 # Build the development app bundle.
 [group('build')]
 @build: prepare-webrtc
-    swift build --product Browser
+    agent/build -v --product Browser
     swift Tools/Bundle.swift debug
 
 # Remove the SwiftPM build directory and the development app bundle.
@@ -57,7 +60,7 @@ default:
 # Install an optimized build in ~/Applications.
 [group('install')]
 @install: prepare-webrtc
-    swift build -c release --product Browser
+    agent/build -v -c release --product Browser
     swift Tools/Bundle.swift release install
 
 # Rebuild and replace the installed app.
@@ -87,5 +90,5 @@ reinstall: install
 
 [private]
 @bundle-release: prepare-webrtc
-    swift build -c release --product Browser
+    agent/build -v -c release --product Browser
     swift Tools/Bundle.swift release

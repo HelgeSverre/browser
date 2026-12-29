@@ -58,7 +58,7 @@ cat >"$fixture/bin/swift" <<EOF
 printf '%s|%s|%s\\n' "\$PWD" "\${BROWSER_BUILD_LOCK_HELD:-}" "\$*" >>"$fixture/swift-calls"
 EOF
 chmod 755 "$fixture/bin/swift"
-PATH="$fixture/bin:$PATH" BROWSER_BUILD_JOBS=3 BROWSER_MEMORY_STATE_CMD='echo 1 100' \
+PATH="$fixture/bin:$PATH" BROWSER_BUILD_JOBS=3 BROWSER_MEMORY_STATE_CMD='echo 1 100' BROWSER_BUILD_CACHE= \
     "$fixture/agent/worktree" warm 2>/dev/null
 calls=$(cat "$fixture/swift-calls")
 expected="$fixture/.worktrees/01/browser|build:$fixture/.worktrees/build-locks|build -j 3 --build-tests
