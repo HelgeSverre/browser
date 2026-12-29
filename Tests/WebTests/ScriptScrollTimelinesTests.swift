@@ -146,6 +146,54 @@ import Testing
         #expect(page.title == "50px/150px|40px/200px|45px/150px|-20px/140px|-55px/140px")
     }
 
+    @Test func logicalTimelineAxesFollowTheScrollerWritingMode() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  .port { position:relative; width:100px; height:100px; overflow:scroll }
+                  #rl { writing-mode:vertical-rl }
+                  #lr { writing-mode:vertical-lr }
+                  .item { position:absolute; left:140px; top:80px; width:20px; height:30px }
+                  .tail { width:300px; height:300px }
+                </style>
+                <div id=horizontal class=port><div class=item></div><div class=tail></div></div>
+                <div id=rl class=port><div class=item></div><div class=tail></div></div>
+                <div id=lr class=port><div class=item></div><div class=tail></div></div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 360, height: 360))
+        _ = try await page.evaluateConsole(
+            """
+            const matching = (actual, expected) => actual.currentTime.value === expected.currentTime.value;
+            const offsetMatching = (actual, expected) =>
+              String(actual.startOffset) === String(expected.startOffset) &&
+              String(actual.endOffset) === String(expected.endOffset);
+            function axes(id, vertical) {
+              const source = document.getElementById(id), subject = source.querySelector(".item");
+              source.scrollLeft = 100;
+              source.scrollTop = 40;
+              const scroll = axis => new ScrollTimeline({ source, axis });
+              const view = axis => new ViewTimeline({ subject, axis });
+              const block = vertical ? "x" : "y", inline = vertical ? "y" : "x";
+              return matching(scroll("block"), scroll(block)) &&
+                matching(scroll("inline"), scroll(inline)) &&
+                offsetMatching(view("block"), view(block)) &&
+                offsetMatching(view("inline"), view(inline));
+            }
+            document.title = [axes("horizontal", false), axes("rl", true), axes("lr", true)].every(Boolean)
+              ? "ok" : "failed";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func animationRangeAcceptsRangeObjectsWithTypedOffsets() async throws {
         let page = Page(
             html: "<div id=target></div><script>window.animation = new Animation()</script>",
