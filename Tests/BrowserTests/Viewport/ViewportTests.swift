@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import DOM
 import Graphics
 import Layout
+import Synchronization
 import Testing
 
 @testable import Browser
@@ -1534,6 +1535,17 @@ struct ViewportTests {
                 pendingOffset: 160
             )
         )
+    }
+
+    @Test @MainActor func scrollingPreemptsAnObsoleteAnimationSample() async {
+        let wasCancelled = Mutex(false)
+        let sample = Task {
+            try? await Task.sleep(for: .seconds(10))
+            wasCancelled.withLock { $0 = Task.isCancelled }
+        }
+
+        await Viewport.preemptAnimation(sample)
+        #expect(wasCancelled.withLock { $0 })
     }
 
     @Test func scrollingDuringLayoutMovesTargetsButKeepsFixedControlsInPlace() async throws {
