@@ -573,13 +573,14 @@ package actor FileServerPool {
     ) async throws -> any FileServerClient {
         try Task.checkCancellation()
         let connect = self.connect
+        let expected = identities.withLock { $0[address.server] }
         let client: any FileServerClient =
             address.service == .sftp
-            ? try await SFTPClient.logIn(to: address, as: login, over: connect)
+            ? try await SFTPClient.logIn(to: address, as: login, expected: expected, over: connect)
             : try await FTPClient.logIn(
                 to: address,
                 as: login,
-                expected: identities.withLock { $0[address.server] },
+                expected: expected,
                 over: connect
             )
         return client

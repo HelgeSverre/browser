@@ -88,6 +88,12 @@ package enum X509DER {
         return serial
     }
 
+    /// The DER pair used for RSA public keys and ECDSA signatures. The caller supplies
+    /// minimal signed big-endian integer contents, including any leading sign byte.
+    package static func integerPair(_ first: Data, _ second: Data) -> Data {
+        sequence(integer(first), integer(second))
+    }
+
     private static func sequence(_ values: Data...) -> Data { tagged(0x30, values.reduce(into: Data(), +=)) }
     private static func set(_ values: Data...) -> Data { tagged(0x31, values.reduce(into: Data(), +=)) }
     private static func explicit(_ number: UInt8, _ value: Data) -> Data { tagged(0xA0 | number, value) }
