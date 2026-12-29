@@ -980,13 +980,19 @@ final class Box {
         fonts.cascade(for: FontRequest(style: style, size: fontSize, language: language))
     }
 
-    func refreshFonts(using fonts: FontBook) {
-        fontCascade = Self.cascade(
-            style: style,
-            size: fontSize,
-            fonts: fonts,
-            language: contentLanguage
-        )
+    func refreshFonts(using fonts: FontBook, replacements: inout [ObjectIdentifier: FontCascade]) {
+        let previous = ObjectIdentifier(fontCascade)
+        if let replacement = replacements[previous] {
+            fontCascade = replacement
+        } else {
+            fontCascade = Self.cascade(
+                style: style,
+                size: fontSize,
+                fonts: fonts,
+                language: contentLanguage
+            )
+            replacements[previous] = fontCascade
+        }
         styleGeneration &+= 1
     }
 

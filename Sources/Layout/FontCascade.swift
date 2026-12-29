@@ -11,6 +11,12 @@ package struct FontSource {
     /// What to request before the face can be used.
     let pending: String?
 
+    /// A local or already loaded face can participate in layout without
+    /// discovering any additional resource before the load event.
+    package func needsDownload(in viewport: CGSize) -> Bool {
+        pending != nil && rule?.media?.matches(viewport: viewport) != false
+    }
+
     package init(rule: FontFaceRule, file: FontFile) {
         self.init(family: rule.family, rule: rule, file: file)
     }

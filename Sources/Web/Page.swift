@@ -965,13 +965,17 @@ public final class Page {
         return makeLayoutTree(for: viewport, sheet: sheet)
     }
 
-    private func makeLayoutTree(for viewport: LayoutViewport, sheet: StyleSheet) -> PreparedLayout {
+    private func makeLayoutTree(
+        for viewport: LayoutViewport,
+        sheet: StyleSheet,
+        initialFonts: [FontSource]? = nil
+    ) -> PreparedLayout {
         PreparedLayout(
             document,
             sheet: sheet,
             viewport: viewport.size,
             images: images,
-            fontSources: fontSources(for: sheet),
+            fontSources: initialFonts ?? fontSources(for: sheet),
             scale: viewport.scale,
             scrollbarStyle: viewport.scrollbarStyle,
             scrollOffsets: scrollOffsets,
@@ -3208,9 +3212,12 @@ public final class Page {
         let sheets = authorSheets.revision
         // A local object image can replace its entire fallback subtree. Font demand
         // accumulates during discovery, so build that tree only after image decoding.
-        let hasFaces = !sheet.fontFaces.isEmpty
-        let deferTree = hasFaces && nodes.contains { $0.tag == "object" && $0.imageSource != nil }
-        var tree = hasFaces && !deferTree ? makeLayoutTree(for: target, sheet: sheet) : nil
+        let initialFonts = sheet.fontFaces.isEmpty ? [] : fontSources(for: sheet)
+        let needsDiscovery = initialFonts.contains { $0.needsDownload(in: target.size) }
+        let deferTree = needsDiscovery && nodes.contains { $0.tag == "object" && $0.imageSource != nil }
+        var tree =
+            needsDiscovery && !deferTree
+            ? makeLayoutTree(for: target, sheet: sheet, initialFonts: initialFonts) : nil
         fonts.policy = policy
         var asynchronousInitialFonts = Set<String>()
         var fontDisplayDeadline: ContinuousClock.Instant?
