@@ -669,7 +669,7 @@ actor Content {
                         frame,
                         preparationTime: preparationStart.duration(to: .now)
                     ),
-                frame.scrolling?.snapshot.needsRasterization(at: offset) ?? true
+                frame.scrolling?.needsRefresh(at: offset, viewportHeight: size.height) ?? true
             {
                 frame.scrolling = scrollContent(for: frame)
                 frame.scrollPreviewUnavailable = frame.scrolling == nil
@@ -686,6 +686,10 @@ actor Content {
                 palette: frame.request.selectionPalette
             )
         else { return nil }
-        return ScrollContent(snapshot: snapshot, regions: page.inputRegions(in: document))
+        return ScrollContent(
+            snapshot: snapshot,
+            regions: page.inputRegions(in: document),
+            recordedAt: frame.request.scroll
+        )
     }
 }

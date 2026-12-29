@@ -107,12 +107,14 @@ struct ScrollContent: Sendable {
     }
 
     let snapshot: ScrollSnapshot
+    private let recordedAt: Double
     private let stripHeight: CGFloat
     private let regionStrips: [[IndexedRegion]]
     private let tallRegions: [IndexedRegion]
     private let fixedRegions: [IndexedRegion]
 
-    init(snapshot: ScrollSnapshot, regions: [DocumentHitRegion]) {
+    init(snapshot: ScrollSnapshot, regions: [DocumentHitRegion], recordedAt: Double) {
+        self.recordedAt = recordedAt
         self.snapshot = snapshot
         var maxY: CGFloat = 1
         var fixedRegions: [IndexedRegion] = []
@@ -161,6 +163,16 @@ struct ScrollContent: Sendable {
         self.regionStrips = strips
         self.tallRegions = tall
         self.fixedRegions = fixedRegions
+    }
+
+    func needsRefresh(at offset: Double, viewportHeight: Double) -> Bool {
+        if snapshot.needsRasterization(at: offset) { return true }
+        // A recording covers one extra viewport on either side. Once half of that
+        // margin is used, check the next half before the document can become busy.
+        let lead = viewportHeight / 2
+        let travel = offset - recordedAt
+        guard abs(travel) >= lead else { return false }
+        return snapshot.needsRasterization(at: offset + (travel > 0 ? lead : -lead))
     }
 
     func position(_ frame: inout Frame, at offset: Double) -> DisplayList? {
