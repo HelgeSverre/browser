@@ -1,0 +1,57 @@
+#!/bin/bash
+# Summarize what builds and tests under the slots cost: time waited for a slot, time run, peak memory.
+#
+#   agent/build-records            today's records, one row per kind of command
+#   agent/build-records 7          the last 7 days
+#   agent/build-records 7 Web      only commands whose label contains "Web"
+#
+# agent/build-env.sh writes one JSON line per command into <worktree-pool>/build-records/<date>.jsonl.
+# Digits in a label's -j value and process numbers do not split a row; times are in seconds.
+set -euo pipefail
+script_dir=$(cd "$(dirname "$0")" && pwd -P)
+days=${1:-1}
+match=${2:-}
+[[ $days =~ ^[1-9][0-9]*$ ]] || { sed -n '4,6s/^# *//p' "$0" >&2; exit 64; }
+
+if [[ -n ${BROWSER_BUILD_RECORDS:-} ]]; then
+    files=("$BROWSER_BUILD_RECORDS")
+else
+    main=$(dirname "$(git -C "$script_dir" rev-parse --path-format=absolute --git-common-dir)")
+    dir=${BROWSER_WORKTREE_POOL:-$main/.worktrees}/build-records
+    files=()
+    for ((day = 0; day < days; day++)); do
+        file=$dir/$(date -v-"$day"d +%F).jsonl
+        [[ ! -f $file ]] || files+=("$file")
+    done
+fi
+((${#files[@]})) || { echo "agent/build-records: no records in the last $days day(s)" >&2; exit 1; }
+
+# The writer fixes the key order, so the fields are read by position.
+sed -E 's/^.*"kind":"([a-z]+)".*"label":"((\\.|[^"\\])*)","waited":([0-9]+),"ran":([0-9]+),"peak_mb":([0-9]+),"exit":([0-9]+).*$/\1	\4	\5	\6	\7	\2/' "${files[@]}" \
+    | awk -F'\t' -v match_text="$match" '
+        NF == 6 && (match_text == "" || index($6, match_text)) {
+            label = $6
+            gsub(/-j ?[0-9]+ /, "", label)
+            key = $1 "\t" label
+            n = ++count[key]
+            waited[key, n] = $2; ran[key, n] = $3
+            if ($4 > peak[key]) peak[key] = $4
+            if ($5 != 0) failed[key]++
+            total[key] += $2 + $3
+        }
+        function sorted(values, key, n,    i, j, t, a) {
+            for (i = 1; i <= n; i++) a[i] = values[key, i]
+            for (i = 2; i <= n; i++) { t = a[i]; for (j = i - 1; j >= 1 && a[j] > t; j--) a[j + 1] = a[j]; a[j + 1] = t }
+            p50 = a[int((n + 1) / 2)]; p90 = a[int(n * 0.9 + 0.999)]
+        }
+        END {
+            for (key in count) {
+                n = count[key]
+                sorted(waited, key, n); w50 = p50; w90 = p90
+                sorted(ran, key, n)
+                printf "%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n", total[key], n, failed[key], w50, w90, p50, p90, peak[key], key
+            }
+        }' \
+    | sort -rn \
+    | awk -F'\t' 'BEGIN { printf "%7s %5s %5s %8s %8s %7s %7s %8s  %-5s %s\n", "total", "runs", "fail", "wait50", "wait90", "run50", "run90", "peakMB", "kind", "command" }
+        { printf "%7d %5d %5d %8d %8d %7d %7d %8d  %-5s %s\n", $1, $2, $3, $4, $5, $6, $7, $8, $9, $10 }'

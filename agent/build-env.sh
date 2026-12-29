@@ -18,6 +18,11 @@
 #   BROWSER_MEMORY_STATE_CMD   Optional command printing "<pressure_level> <free_pct>" (for tests).
 #   BROWSER_SLOT_LABEL         What a waiting command reports for this holder. Defaults to the command line.
 #   BROWSER_SLOT_REPORT_AFTER  Seconds to wait before the first waiting report (default 5).
+#   BROWSER_BUILD_RECORDS      File that gets one JSON line per command run under a slot: time waited,
+#                              time run, peak memory, exit status. Defaults to
+#                              <worktree-pool>/build-records/<date>.jsonl, or <path>.records.jsonl with an
+#                              explicit BROWSER_BUILD_LOCK. Set to an empty string to write none.
+#                              agent/build-records summarizes them.
 
 browser_detected_cpus() {
     local ncpu
@@ -211,6 +216,39 @@ browser_report_holders() {
     done
 }
 
+browser_env_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+
+# Prints the file that takes this run's record, or nothing when records are off.
+browser_records_file() {
+    local base=$1
+    if [[ ${BROWSER_BUILD_RECORDS+x} ]]; then
+        printf '%s\n' "$BROWSER_BUILD_RECORDS"
+    elif [[ -d $base ]]; then
+        mkdir -p "$(dirname "$base")/build-records"
+        printf '%s/build-records/%s.jsonl\n' "$(dirname "$base")" "$(date +%F)"
+    else
+        printf '%s.records.jsonl\n' "$base"
+    fi
+}
+
+browser_json_string() {
+    local text=$1
+    text=${text//\\/\\\\}
+    text=${text//\"/\\\"}
+    printf '"%s"' "$text"
+}
+
+# Appends one line; a short O_APPEND write does not interleave with another process's line.
+browser_write_record() {
+    local file=$1 kind=$2 slot=$3 checkout=$4 label=$5 waited=$6 ran=$7 peak=$8 code=$9 free=${10}
+    [[ -n $file ]] || return 0
+    printf '{"time":"%s","kind":"%s","slot":%s,"checkout":%s,"label":%s,"waited":%s,"ran":%s,"peak_mb":%s,"exit":%s,"free_pct":%s,"load":%s}\n' \
+        "$(date -u +%FT%TZ)" "$kind" "$slot" "$(browser_json_string "$checkout")" \
+        "$(browser_json_string "$label")" "$waited" "$ran" "$peak" "$code" "$free" \
+        "$(sysctl -n vm.loadavg 2>/dev/null | awk '{ print ($2 ~ /^[0-9.,]+$/) ? $2 : 0 }' | tr , .)" \
+        >>"$file" 2>/dev/null || true
+}
+
 browser_held_locks_with() {
     printf '%s\n' "${BROWSER_BUILD_LOCK_HELD:+$BROWSER_BUILD_LOCK_HELD:}$1"
 }
@@ -237,7 +275,10 @@ browser_run_with_slot_pool() {
     new_held=$(browser_held_locks_with "$key")
     (
         flag=$(mktemp "${TMPDIR:-/tmp}/browser-slot.XXXXXX") || exit 1
-        trap 'rm -f "$flag"' EXIT
+        trap 'rm -f "$flag" "$flag.peak"' EXIT
+        records=$(browser_records_file "$base")
+        sampler=
+        [[ -z $records ]] || sampler=$browser_env_dir/slot-sampler
         start_secs=$SECONDS
         report_after=${BROWSER_SLOT_REPORT_AFTER:-5}
         next_report=$report_after
@@ -258,16 +299,22 @@ browser_run_with_slot_pool() {
                     if ((waited >= report_after)); then
                         notice="${0##*/}: $kind-slots: ran after waiting $(browser_format_duration "$waited")"
                     fi
+                    began=$SECONDS
                     lockf -s -k -t 0 "$lock_file" \
                         env BROWSER_BUILD_LOCK_HELD="$new_held" \
                         bash -c '
                             printf 1 >"$1"
                             printf "%s\t%s\t%s\t%s\n" "$$" "$(date +%s)" "$3" "$4" >"$2.holder"
                             [[ -z $5 ]] || echo "$5" >&2
-                            shift 5
+                            # The sampler must not hold a pipe that the caller reads to its end.
+                            [[ ! -x $6 ]] || "$6" "$$" "$1.peak" </dev/null >/dev/null 2>&1 &
+                            shift 6
                             exec "$@"
-                        ' _ "$flag" "$lock_file" "$checkout" "$label" "$notice" "$@" || rc=$?
+                        ' _ "$flag" "$lock_file" "$checkout" "$label" "$notice" "$sampler" "$@" || rc=$?
                     if [[ -s $flag ]]; then
+                        peak=$(cat "$flag.peak" 2>/dev/null) || peak=0
+                        browser_write_record "$records" "$kind" "$slot" "$checkout" "$label" \
+                            "$waited" "$((SECONDS - began))" "${peak:-0}" "$rc" "$free"
                         exit "$rc"
                     fi
                 done
