@@ -1408,7 +1408,10 @@ import Testing
 
     @Test func repeatedClassChecksKeepWhitespaceAndQuirksSemantics() {
         let document = Node(tag: "#document")
-        let node = Node(tag: "div", attributes: ["class": "alpha\tbeta Café"])
+        let node = Node(
+            tag: "div",
+            attributes: ["class": "alpha\tbeta Café state-a density-tight mode-card tone-blue"]
+        )
         document.append(node)
         let sheet = StyleSheet(
             """
@@ -1426,13 +1429,19 @@ import Testing
         #expect(standard["outline-color"] == "rgb(3, 0, 0)")
 
         document.quirksMode = true
-        node.setAttribute("class", value: "ALPHA beta Café")
+        node.setAttribute(
+            "class",
+            value: "ALPHA beta Café state-a density-tight mode-card tone-blue"
+        )
         let quirks = sheet.style(for: node)
         #expect(quirks["color"] == "rgb(1, 0, 0)")
         #expect(quirks["background-color"] == "rgb(2, 0, 0)")
         #expect(quirks["outline-color"] == "rgb(3, 0, 0)")
 
-        node.setAttribute("class", value: "ALPHA beta cafÉ")
+        node.setAttribute(
+            "class",
+            value: "ALPHA beta cafÉ state-a density-tight mode-card tone-blue"
+        )
         #expect(sheet.style(for: node)["outline-color"] == nil)
     }
 
