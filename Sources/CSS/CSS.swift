@@ -75,6 +75,28 @@ public struct StyleSheet: Sendable {
         return names
     }
 
+    /// Determines whether an isolated class mutation can retain cached matches
+    /// for all other boxes. The caller still recascades every box, so inherited
+    /// values and container-dependent style values remain current.
+    package func classMutationCanRetainOtherMatches(_ names: Set<String>) -> Bool {
+        guard !names.isEmpty, !hasTreeCountingFunctions, !hasContainerQueries,
+            slottedRules.isEmpty, slottedPseudoElementRules.isEmpty,
+            slottedPseudoElementContentRules.isEmpty, partRulesByName.isEmpty,
+            partPseudoElementRules.isEmpty, partPseudoElementContentRules.isEmpty,
+            userStyles == nil,
+            shadowSheets.values.allSatisfy({ $0.classMutationCanRetainOtherMatches(names) })
+        else { return false }
+
+        func affected(_ buckets: RuleBuckets) -> Bool {
+            buckets.containsRule {
+                !$0.scopes.isEmpty || $0.selector.classMutationCanAffectOtherElements(names)
+            }
+        }
+        return !affected(rules)
+            && !pseudoElementRules.values.contains(where: affected)
+            && !pseudoElementContentRules.values.contains(where: affected)
+    }
+
     /// Highlight styles are resolved during paint, outside the box cascade.
     package var hasSelectionRules: Bool {
         pseudoElementRules["selection"] != nil

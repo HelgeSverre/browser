@@ -152,14 +152,16 @@ final class ScriptBridge {
         changingChildrenOf parent: Node? = nil,
         previous: [Node]? = nil,
         reason: String? = nil,
-        inlineStyleTarget: Node? = nil
+        inlineStyleTarget: Node? = nil,
+        classMutation: (target: Node, changedNames: Set<String>)? = nil
     ) {
         layoutRequired = true
         clientGeometry?.invalidate(
             changingChildrenOf: parent,
             previous: previous,
             reason: reason ?? (parent != nil ? "child-list" : "dom"),
-            inlineStyleTarget: inlineStyleTarget
+            inlineStyleTarget: inlineStyleTarget,
+            classMutation: classMutation
         )
     }
 
