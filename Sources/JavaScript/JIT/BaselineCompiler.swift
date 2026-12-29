@@ -2044,6 +2044,16 @@
                 chargeLoopStubs.removeAll(keepingCapacity: true)
                 for stub in clearDstStubs {
                     asm.bind(stub.label)
+                    // Inline strings hold no heap reference; skip saving live regs and `clearValue`.
+                    let needClear = asm.makeLabel()
+                    asm.cmp(.x9, imm12: UInt32(JSValueWords.stringTag), width: .w32)
+                    asm.b(.ne, needClear)
+                    load8(.x10, base: Self.rRegs, offset: stub.dstOffset + highOffset + 1)
+                    asm.and(.x10, .x10, bitmask: 0xC0, width: .w32)
+                    asm.cmp(.x10, imm12: 0x40, width: .w32)
+                    asm.b(.eq, needClear)
+                    asm.b(stub.returnLabel)
+                    asm.bind(needClear)
                     let fpPairs = (stub.liveFPs.count + 1) / 2
                     let gprPairs = (stub.liveGPRs.count + 1) / 2
                     let stackBytes = (fpPairs + gprPairs) * 16
@@ -2394,16 +2404,46 @@
                 guardTagIsPlain(scratch, tmp: tmp, slow: slow)
             }
 
-            /// Ensures `[rRegs + offset]` holds a plain value, clearing any object/string in-place
-            /// via `JSJITRuntime.clearValue` so numeric/literal ops never exit to `performOne` when
-            /// overwriting a recycled call-window or temporary register.
+            /// Branches to `slow` if `[base + offset]` is neither plain nor an inline string.
+            private mutating func guardIsReferenceFree(
+                base: ARM64Reg,
+                offset: Int,
+                scratch: ARM64Reg = .x9,
+                tmp: ARM64Reg = .x14,
+                slow: ARM64Assembler.Label
+            ) {
+                let ok = asm.makeLabel()
+                load8(scratch, base: base, offset: offset + tagOffset)
+                asm.add(tmp, scratch, imm12: UInt32(JSValueWords.otherTags), width: .w32)
+                asm.tst(tmp, bitmask: 0x80, width: .w32)
+                asm.b(.eq, ok)
+                asm.cmp(scratch, imm12: UInt32(JSValueWords.stringTag), width: .w32)
+                emitBranch(.ne, to: slow)
+                load8(tmp, base: base, offset: offset + highOffset + 1)
+                asm.and(tmp, tmp, bitmask: 0xC0, width: .w32)
+                asm.cmp(tmp, imm12: 0x40, width: .w32)
+                emitBranch(.eq, to: slow)
+                asm.bind(ok)
+            }
+
+            /// Ensures `[rRegs + offset]` holds a reference-free value, clearing any object/heap string
+            /// in-place via `JSJITRuntime.clearValue` so numeric/literal ops never exit to `performOne`
+            /// when overwriting a recycled call-window or temporary register.
             /// Clobbers caller-saved registers if the slow clear runs.
             private mutating func ensurePlainDst(offset: Int) {
+                let slowClear = asm.makeLabel()
                 let done = asm.makeLabel()
                 load8(.x9, base: Self.rRegs, offset: offset + tagOffset)
                 asm.add(.x10, .x9, imm12: UInt32(JSValueWords.otherTags), width: .w32)
                 asm.tst(.x10, bitmask: 0x80, width: .w32)
                 asm.b(.eq, done)
+                asm.cmp(.x9, imm12: UInt32(JSValueWords.stringTag), width: .w32)
+                asm.b(.ne, slowClear)
+                load8(.x10, base: Self.rRegs, offset: offset + highOffset + 1)
+                asm.and(.x10, .x10, bitmask: 0xC0, width: .w32)
+                asm.cmp(.x10, imm12: 0x40, width: .w32)
+                asm.b(.ne, done)
+                asm.bind(slowClear)
                 emitAddress(into: .x0, base: Self.rRegs, offset: offset)
                 asm.ldr(.x9, base: Self.rRuntime, offset: clearValueOffset)
                 asm.blr(.x9)
@@ -2511,16 +2551,21 @@
                 asm.blr(.x9)
             }
 
-            /// Copies a plain value into a plain destination, performs a no-op when both source and
-            /// destination already hold the exact same object reference, or calls `copyValueSlow`
-            /// in-place without leaving JIT. Preserves byte 15 of `dst` (safe for `JSScope.Binding`).
+            /// Copies a reference-free value (plain or inline string) into a reference-free destination,
+            /// performs a no-op when both source and destination already hold the exact same object
+            /// reference, or calls `copyValueSlow` in-place without leaving JIT. Preserves byte 15 of
+            /// `dst` (safe for `JSScope.Binding`).
             private mutating func emitCopyValue(
                 srcBase: ARM64Reg,
                 srcOffset: Int,
                 dstBase: ARM64Reg,
                 dstOffset: Int
             ) {
+                let checkSrc = asm.makeLabel()
                 let dstNotPlain = asm.makeLabel()
+                let srcNotPlain = asm.makeLabel()
+                let fastCopy = asm.makeLabel()
+                let checkSameObject = asm.makeLabel()
                 let slowCopy = asm.makeLabel()
                 let done = asm.makeLabel()
 
@@ -2530,10 +2575,13 @@
                 asm.tst(.x11, bitmask: 0x80, width: .w32)
                 asm.b(.ne, dstNotPlain)
 
-                // Destination is plain: fast path requires source to also be plain.
+                asm.bind(checkSrc)
+                // Destination is reference-free: fast path handles plain or inline-string source.
                 asm.add(.x11, .x10, imm12: UInt32(JSValueWords.otherTags), width: .w32)
                 asm.tst(.x11, bitmask: 0x80, width: .w32)
-                asm.b(.ne, slowCopy)
+                asm.b(.ne, srcNotPlain)
+
+                asm.bind(fastCopy)
                 copy15Bytes(
                     srcBase: srcBase,
                     srcOffset: srcOffset,
@@ -2543,8 +2591,27 @@
                 )
                 asm.b(done)
 
-                // Destination is non-plain: fast no-op if both are the exact same JSObject.
+                // Source is non-plain (dst is already reference-free): allow inline strings.
+                asm.bind(srcNotPlain)
+                asm.cmp(.x10, imm12: UInt32(JSValueWords.stringTag), width: .w32)
+                asm.b(.ne, slowCopy)
+                load8(.x11, base: srcBase, offset: srcOffset + highOffset + 1)
+                asm.and(.x11, .x11, bitmask: 0xC0, width: .w32)
+                asm.cmp(.x11, imm12: 0x40, width: .w32)
+                asm.b(.ne, fastCopy)
+                asm.b(slowCopy)
+
+                // Destination is non-plain: allow inline-string dst, or fast no-op on same JSObject.
                 asm.bind(dstNotPlain)
+                asm.cmp(.x9, imm12: UInt32(JSValueWords.stringTag), width: .w32)
+                asm.b(.ne, checkSameObject)
+                load8(.x11, base: dstBase, offset: dstOffset + highOffset + 1)
+                asm.and(.x11, .x11, bitmask: 0xC0, width: .w32)
+                asm.cmp(.x11, imm12: 0x40, width: .w32)
+                asm.b(.ne, checkSrc)
+                asm.b(slowCopy)
+
+                asm.bind(checkSameObject)
                 asm.cmp(.x9, imm12: UInt32(JSValueWords.objectTag), width: .w32)
                 asm.b(.ne, slowCopy)
                 asm.cmp(.x10, imm12: UInt32(JSValueWords.objectTag), width: .w32)
@@ -4204,7 +4271,7 @@
                 let tryGlobal = asm.makeLabel()
                 let copyValue = asm.makeLabel()
 
-                guardIsPlain(base: Self.rRegs, offset: receiver, slow: slow)
+                guardIsReferenceFree(base: Self.rRegs, offset: receiver, slow: slow)
                 let cachePtr = UnsafeRawPointer(code.variables.start) + varOffset
                 asm.movImmediate(.x0, cachePtr)
 
@@ -4590,8 +4657,13 @@
 
                 let promotedSrc = promotedFPReg(for: src)
                 if promotedSrc == nil {
-                    load8(.x10, base: Self.rRegs, offset: src + tagOffset)
-                    guardTagIsPlain(.x10, tmp: .x11, slow: slow)
+                    guardIsReferenceFree(
+                        base: Self.rRegs,
+                        offset: src,
+                        scratch: .x10,
+                        tmp: .x11,
+                        slow: slow
+                    )
                 }
 
                 // Compare object.shapeID against writeCache.ownShape.
@@ -4601,12 +4673,11 @@
                 asm.cmp(.x1, .x2, width: .w32)
                 emitBranch(.ne, to: slow)
 
-                // Load slot address and guard existing slot holds a plain value.
+                // Load slot address and guard existing slot holds a reference-free value.
                 load32(.x3, base: Self.rWriteCaches, offset: cacheOffset + jitOffsets.writeCache.ownSlot)
                 load64(.x4, base: .x0, offset: jitOffsets.object.slots)
                 asm.add(.x4, .x4, .x3, shift: .lsl, amount: 4)
-                load8(.x9, base: .x4, offset: tagOffset)
-                guardTagIsPlain(.x9, tmp: .x11, slow: slow)
+                guardIsReferenceFree(base: .x4, offset: 0, scratch: .x9, tmp: .x11, slow: slow)
 
                 // Overwrite plain slot with plain source (no refcounting or cycle registration needed).
                 if let pSrc = promotedSrc {
@@ -5367,8 +5438,7 @@
                 asm.b(.hs, fastFresh)
                 let fastUsedLoop = asm.makeLabel()
                 asm.bind(fastUsedLoop)
-                asm.ldrb(.x13, base: .x11, offset: tagOffset)
-                guardTagIsPlain(.x13, tmp: .x15, slow: slow)
+                guardIsReferenceFree(base: .x11, offset: 0, scratch: .x13, tmp: .x15, slow: slow)
                 asm.stp(.xzr, .x14, base: .x11, offset: 0)
                 asm.add(.x11, .x11, imm12: 16)
                 asm.cmp(.x11, .x12)
@@ -5389,7 +5459,7 @@
                 store64(.x6, base: Self.rState, offset: state.stepsRemaining)
                 asm.b(registersReady)
 
-                // Periodic 64-step poll path (~1.5% of calls): verify `[x11, used)` is plain
+                // Periodic 64-step poll path (~1.5% of calls): verify `[x11, used)` is reference-free
                 // without mutating before `chargeLoop`, then initialize `[x11, end)`.
                 asm.bind(chargeSlow)
                 let slowCheckDone = asm.makeLabel()
@@ -5398,8 +5468,7 @@
                 asm.cmp(.x13, .x12)
                 asm.b(.hs, slowCheckDone)
                 asm.bind(slowCheckLoop)
-                asm.ldrb(.x14, base: .x13, offset: tagOffset)
-                guardTagIsPlain(.x14, tmp: .x15, slow: slow)
+                guardIsReferenceFree(base: .x13, offset: 0, scratch: .x14, tmp: .x15, slow: slow)
                 asm.add(.x13, .x13, imm12: 16)
                 asm.cmp(.x13, .x12)
                 asm.b(.lo, slowCheckLoop)
@@ -5588,7 +5657,13 @@
                     asm.b(.ne, notSelfCall)
 
                     asm.bind(selfCheckTail)
-                    guardIsPlain(base: Self.rRegs, offset: window + 16, scratch: .x3, tmp: .x4, slow: slow)
+                    guardIsReferenceFree(
+                        base: Self.rRegs,
+                        offset: window + 16,
+                        scratch: .x3,
+                        tmp: .x4,
+                        slow: slow
+                    )
                     load64(.x3, base: Self.rState, offset: state.callDepth)
                     load64(.x4, base: Self.rState, offset: state.maximumCallDepth)
                     asm.cmp(.x3, .x4)
@@ -5648,8 +5723,7 @@
                         asm.b(.hs, selfFresh)
                         let selfUsedLoop = asm.makeLabel()
                         asm.bind(selfUsedLoop)
-                        asm.ldrb(.x13, base: .x11, offset: tagOffset)
-                        guardTagIsPlain(.x13, tmp: .x15, slow: slow)
+                        guardIsReferenceFree(base: .x11, offset: 0, scratch: .x13, tmp: .x15, slow: slow)
                         asm.stp(.xzr, .x14, base: .x11, offset: 0)
                         asm.add(.x11, .x11, imm12: 16)
                         asm.cmp(.x11, .x12)
@@ -6014,16 +6088,30 @@
                         asm.ldrb(.x5, base: .x3, offset: tagOffset)
                         asm.add(.x6, .x5, imm12: UInt32(JSValueWords.otherTags), width: .w32)
                         asm.tst(.x6, bitmask: 0x80, width: .w32)
+                        asm.b(.eq, checkNext)
+                        asm.cmp(.x5, imm12: UInt32(JSValueWords.stringTag), width: .w32)
                         asm.b(.ne, flushThenClearFrameRegs)
+                        asm.ldrb(.x6, base: .x3, offset: highOffset + 1)
+                        asm.and(.x6, .x6, bitmask: 0xC0, width: .w32)
+                        asm.cmp(.x6, imm12: 0x40, width: .w32)
+                        asm.b(.eq, flushThenClearFrameRegs)
                         asm.bind(checkNext)
                         asm.add(.x3, .x3, imm12: 16)
                         asm.cmp(.x3, .x4)
                         asm.b(.lo, checkLoop)
                     }
+                    let directRetPlain = asm.makeLabel()
                     load8(.x3, base: .x1, offset: tagOffset)
                     asm.add(.x4, .x3, imm12: UInt32(JSValueWords.otherTags), width: .w32)
                     asm.tst(.x4, bitmask: 0x80, width: .w32)
+                    asm.b(.eq, directRetPlain)
+                    asm.cmp(.x3, imm12: UInt32(JSValueWords.stringTag), width: .w32)
                     asm.b(.ne, flushThenClearResultOnly)
+                    load8(.x4, base: .x1, offset: highOffset + 1)
+                    asm.and(.x4, .x4, bitmask: 0xC0, width: .w32)
+                    asm.cmp(.x4, imm12: 0x40, width: .w32)
+                    asm.b(.eq, flushThenClearResultOnly)
+                    asm.bind(directRetPlain)
                     storeNumber(dRet, base: .x1, offset: 0, writeTag: true)
                     load64(.x0, base: Self.rFrame, offset: fr.caller)
                     asm.b(moveDone)
@@ -6065,19 +6153,31 @@
                     asm.ldrb(.x5, base: .x3, offset: tagOffset)
                     asm.add(.x6, .x5, imm12: UInt32(JSValueWords.otherTags), width: .w32)
                     asm.tst(.x6, bitmask: 0x80, width: .w32)
+                    asm.b(.eq, checkNext)
+                    asm.cmp(.x5, imm12: UInt32(JSValueWords.stringTag), width: .w32)
                     asm.b(.ne, clearFrameRegs)
+                    asm.ldrb(.x6, base: .x3, offset: highOffset + 1)
+                    asm.and(.x6, .x6, bitmask: 0xC0, width: .w32)
+                    asm.cmp(.x6, imm12: 0x40, width: .w32)
+                    asm.b(.eq, clearFrameRegs)
                     asm.bind(checkNext)
                     asm.add(.x3, .x3, imm12: 16)
                     asm.cmp(.x3, .x4)
                     asm.b(.lo, checkLoop)
                 }
 
-                // Frame registers are all plain; check `result` alone.
+                // Frame registers are all reference-free; check `result` alone.
                 load8(.x3, base: .x1, offset: tagOffset)
                 asm.add(.x4, .x3, imm12: UInt32(JSValueWords.otherTags), width: .w32)
                 asm.tst(.x4, bitmask: 0x80, width: .w32)
+                asm.b(.eq, regsCleared)
+                asm.cmp(.x3, imm12: UInt32(JSValueWords.stringTag), width: .w32)
                 asm.b(.ne, clearResultOnly)
-                asm.b(regsCleared)
+                load8(.x4, base: .x1, offset: highOffset + 1)
+                asm.and(.x4, .x4, bitmask: 0xC0, width: .w32)
+                asm.cmp(.x4, imm12: 0x40, width: .w32)
+                asm.b(.ne, regsCleared)
+                asm.b(clearResultOnly)
 
                 // Only `result` is non-plain: flush `dRet` if coming from cached FP path, then clear `result`.
                 asm.bind(flushThenClearResultOnly)
@@ -6100,10 +6200,18 @@
                 }
                 asm.bind(clearFrameRegs)
                 let resultAlreadyPlain = asm.makeLabel()
+                let clearResultBeforeFrame = asm.makeLabel()
                 load8(.x3, base: .x1, offset: tagOffset)
                 asm.add(.x4, .x3, imm12: UInt32(JSValueWords.otherTags), width: .w32)
                 asm.tst(.x4, bitmask: 0x80, width: .w32)
                 asm.b(.eq, resultAlreadyPlain)
+                asm.cmp(.x3, imm12: UInt32(JSValueWords.stringTag), width: .w32)
+                asm.b(.ne, clearResultBeforeFrame)
+                load8(.x4, base: .x1, offset: highOffset + 1)
+                asm.and(.x4, .x4, bitmask: 0xC0, width: .w32)
+                asm.cmp(.x4, imm12: 0x40, width: .w32)
+                asm.b(.ne, resultAlreadyPlain)
+                asm.bind(clearResultBeforeFrame)
                 asm.mov(.x0, .x1)
                 asm.ldr(.x9, base: Self.rRuntime, offset: clearValueOffset)
                 asm.blr(.x9)

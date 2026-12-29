@@ -52,6 +52,9 @@ enum Tier2Optimizer {
         }
 
         // Pass 2: Type Specialization & Box/Unbox Peephole
+        if let keysPtr = feedback?.objectKeysDirectPointer(), keysPtr != 0 {
+            _ = foldObjectKeysLength(&fn, objectKeysDirectPtr: keysPtr)
+        }
         specializeTypesAndPeephole(&fn, feedback: feedback)
 
         // Early Scalar Replacement so `[a, b] = [b, a]` and non-escaping object/rest literals
@@ -60,6 +63,10 @@ enum Tier2Optimizer {
         while srProgress {
             srProgress = false
             if scalarReplaceClosureFactories(&fn) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                srProgress = true
+            }
+            if scalarReplaceSpreadRestObjects(&fn) {
                 specializeTypesAndPeephole(&fn, feedback: feedback)
                 srProgress = true
             }
@@ -116,6 +123,10 @@ enum Tier2Optimizer {
         var lateSR = true
         while lateSR {
             lateSR = false
+            if scalarReplaceSpreadRestObjects(&fn) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                lateSR = true
+            }
             if scalarReplaceAllocObject(&fn, feedback: feedback) {
                 specializeTypesAndPeephole(&fn, feedback: feedback)
                 lateSR = true
@@ -125,6 +136,7 @@ enum Tier2Optimizer {
                 lateSR = true
             }
         }
+        _ = fuseAllocSpreadObjects(&fn, feedback: feedback)
         unboxDominatedSnapshotValues(&fn)
         deadCodeElimination(&fn)
         sinkBoxesToColdExits(&fn)
@@ -148,11 +160,22 @@ enum Tier2Optimizer {
         specializeTypesAndPeephole(&fn, feedback: feedback)
         try IRVerifier.verify(fn)
 
+        if let keysPtr = feedback?.objectKeysDirectPointer(), keysPtr != 0,
+            foldObjectKeysLength(&fn, objectKeysDirectPtr: keysPtr)
+        {
+            try IRVerifier.verify(fn)
+        }
+
         var srProgress = true
         while srProgress {
             srProgress = false
             if scalarReplaceClosureFactories(&fn) {
                 specializeTypesAndPeephole(&fn, feedback: feedback)
+                srProgress = true
+            }
+            if scalarReplaceSpreadRestObjects(&fn) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                try IRVerifier.verify(fn)
                 srProgress = true
             }
             if scalarReplaceAllocObject(&fn, feedback: feedback) {
@@ -220,6 +243,11 @@ enum Tier2Optimizer {
         var lateSR = true
         while lateSR {
             lateSR = false
+            if scalarReplaceSpreadRestObjects(&fn) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                try IRVerifier.verify(fn)
+                lateSR = true
+            }
             if scalarReplaceAllocObject(&fn, feedback: feedback) {
                 specializeTypesAndPeephole(&fn, feedback: feedback)
                 try IRVerifier.verify(fn)
@@ -230,6 +258,9 @@ enum Tier2Optimizer {
                 try IRVerifier.verify(fn)
                 lateSR = true
             }
+        }
+        if fuseAllocSpreadObjects(&fn, feedback: feedback) {
+            try IRVerifier.verify(fn)
         }
         unboxDominatedSnapshotValues(&fn)
         try IRVerifier.verify(fn)
@@ -245,6 +276,613 @@ enum Tier2Optimizer {
         try IRVerifier.verify(fn)
         deadCodeElimination(&fn)
         try IRVerifier.verify(fn)
+    }
+
+    /// Read-only `JSDirectBody` pointers that never mutate pre-existing objects or arrays.
+    private static let readOnlyDirectPointers: Set<UInt64> = [
+        unsafeBitCast(JSArrayDirect.slice, to: UInt64.self),
+        unsafeBitCast(JSArrayDirect.at, to: UInt64.self),
+        unsafeBitCast(JSArrayDirect.indexOf, to: UInt64.self),
+        unsafeBitCast(JSArrayDirect.lastIndexOf, to: UInt64.self),
+        unsafeBitCast(JSArrayDirect.includes, to: UInt64.self),
+        unsafeBitCast(JSArrayDirect.concat, to: UInt64.self),
+        unsafeBitCast(JSArrayDirect.toReversed, to: UInt64.self),
+        unsafeBitCast(JSArrayDirect.with, to: UInt64.self),
+        unsafeBitCast(JSArrayDirect.toSpliced, to: UInt64.self),
+        unsafeBitCast(JSArrayDirect.flat, to: UInt64.self),
+    ]
+
+    /// Scalar-replaces intra-block non-escaping chains of `allocObject` + `spreadObject` +
+    /// `defineOwnData` + `restObject` + `guardShape`/`loadOwnSlot`/`objectPlainKeyCount`.
+    @discardableResult
+    static func scalarReplaceSpreadRestObjects(_ fn: inout IRFunction) -> Bool {
+        var anySpreadOrRest = false
+        for blk in fn.blocks where !anySpreadOrRest {
+            for inst in blk.instructions {
+                switch inst.op {
+                case .spreadObject, .restObject:
+                    anySpreadOrRest = true
+                default:
+                    break
+                }
+                if anySpreadOrRest { break }
+            }
+        }
+        guard anySpreadOrRest else { return false }
+
+        var constStrByID: [Int: String] = [:]
+        for blk in fn.blocks {
+            for inst in blk.instructions {
+                if let res = inst.result, case .constString(let s) = inst.op {
+                    constStrByID[res.id] = s
+                }
+            }
+        }
+
+        // Collect all instruction uses across the whole function.
+        var instUses: [Int: [(bIdx: Int, iIdx: Int)]] = [:]
+        for bIdx in fn.blocks.indices {
+            for (iIdx, inst) in fn.blocks[bIdx].instructions.enumerated() {
+                for opnd in inst.op.operands {
+                    instUses[opnd.id, default: []].append((bIdx, iIdx))
+                }
+            }
+        }
+
+        func snapshotContainsAny(_ deoptID: Int, ids: Set<Int>) -> Bool {
+            var dID = deoptID
+            var steps = 0
+            while steps <= fn.deoptSnapshots.count {
+                let snap = fn.deoptSnapshots[dID]
+                for v in snap.liveRegisters.values where ids.contains(v.id) { return true }
+                for wb in snap.slotWritebacks {
+                    if ids.contains(wb.object.id) || ids.contains(wb.value.id) { return true }
+                }
+                guard let parent = snap.callerSnapshotID else { break }
+                dID = parent
+                steps += 1
+            }
+            return false
+        }
+
+        var changed = false
+        for bIdx in fn.blocks.indices {
+            // Find candidate virtual object groups in this block.
+            let insns = fn.blocks[bIdx].instructions
+            var hasSpreadOrRest = false
+            for inst in insns {
+                switch inst.op {
+                case .spreadObject, .restObject: hasSpreadOrRest = true
+                default: break
+                }
+            }
+            guard hasSpreadOrRest else { continue }
+
+            // Build virtual property tables for eligible local `allocObject` / `restObject` values.
+            var virtualProps: [Int: [(key: String, value: IRValue)]] = [:]
+            var groupValIDs = Set<Int>()
+            var groupDefIndices = Set<Int>()
+            var groupRemoveIndices = Set<Int>()
+            var groupRewrites: [(iIdx: Int, newOp: IROp)] = []
+            var repMap: [Int: IRValue] = [:]
+            var groupMinIdx = Int.max
+            var groupMaxIdx = -1
+            var earliestDeopt: Int? = nil
+            var aborted = false
+
+            // Track the most recent `guardShape` calleeCode per object so `loadOwnSlot` knows its `JSBytecode`.
+            var lastGuardCodeByObj: [Int: JSBytecode] = [:]
+
+            for (iIdx, inst) in insns.enumerated() {
+                switch inst.op {
+                case .allocObject(let code, let planIndex, let values, let dID):
+                    guard let res = inst.result else { break }
+                    if let planIndex {
+                        let plan = code.plans[Int32(planIndex)].pointee
+                        guard plan.methods.isEmpty, plan.shape.propertyKeys.count == values.count else {
+                            break
+                        }
+                        var props: [(String, IRValue)] = []
+                        props.reserveCapacity(values.count)
+                        for (k, v) in zip(plan.shape.propertyKeys, values) {
+                            props.append((k.text, v))
+                        }
+                        virtualProps[res.id] = props
+                        groupValIDs.insert(res.id)
+                        groupDefIndices.insert(iIdx)
+                        groupRemoveIndices.insert(iIdx)
+                        if iIdx < groupMinIdx {
+                            groupMinIdx = iIdx
+                            earliestDeopt = dID
+                        }
+                        groupMaxIdx = max(groupMaxIdx, iIdx)
+                    } else {
+                        virtualProps[res.id] = []
+                        groupValIDs.insert(res.id)
+                        groupDefIndices.insert(iIdx)
+                        groupRemoveIndices.insert(iIdx)
+                        if iIdx < groupMinIdx {
+                            groupMinIdx = iIdx
+                            earliestDeopt = dID
+                        }
+                        groupMaxIdx = max(groupMaxIdx, iIdx)
+                    }
+
+                case .spreadObject(let target, let source, _):
+                    guard let tProps = virtualProps[target.id], tProps.isEmpty,
+                        let sProps = virtualProps[source.id]
+                    else {
+                        if groupValIDs.contains(target.id) || groupValIDs.contains(source.id) {
+                            aborted = true
+                        }
+                        break
+                    }
+                    virtualProps[target.id] = sProps
+                    groupRemoveIndices.insert(iIdx)
+                    groupMaxIdx = max(groupMaxIdx, iIdx)
+
+                case .defineOwnData(let target, let code, let propIdx, let val, _):
+                    guard var tProps = virtualProps[target.id] else {
+                        if groupValIDs.contains(val.id) { aborted = true }
+                        break
+                    }
+                    let prop = code.properties[Int32(propIdx)].pointee
+                    guard case .fixed(let name) = prop.key, JSObject.arrayIndex(name) == nil else {
+                        aborted = true
+                        break
+                    }
+                    let keyText = name.text
+                    if let existing = tProps.firstIndex(where: { $0.key == keyText }) {
+                        tProps[existing].value = val
+                    } else {
+                        tProps.append((keyText, val))
+                    }
+                    virtualProps[target.id] = tProps
+                    groupRemoveIndices.insert(iIdx)
+                    groupMaxIdx = max(groupMaxIdx, iIdx)
+
+                case .restObject(let source, let excluded, _):
+                    guard let res = inst.result, let sProps = virtualProps[source.id] else {
+                        if groupValIDs.contains(source.id) { aborted = true }
+                        break
+                    }
+                    var exclSet = Set<String>()
+                    var allConst = true
+                    for ex in excluded {
+                        if let s = constStrByID[ex.id] {
+                            exclSet.insert(s)
+                        } else {
+                            allConst = false
+                            break
+                        }
+                    }
+                    guard allConst else {
+                        aborted = true
+                        break
+                    }
+                    virtualProps[res.id] = sProps.filter { !exclSet.contains($0.key) }
+                    groupValIDs.insert(res.id)
+                    groupDefIndices.insert(iIdx)
+                    groupRemoveIndices.insert(iIdx)
+                    groupMaxIdx = max(groupMaxIdx, iIdx)
+
+                case .guardShape(let obj, _, let dID):
+                    if groupValIDs.contains(obj.id) {
+                        lastGuardCodeByObj[obj.id] = fn.deoptSnapshots[dID].calleeCode
+                        groupRemoveIndices.insert(iIdx)
+                        groupMaxIdx = max(groupMaxIdx, iIdx)
+                    }
+
+                case .loadOwnSlot(let obj, let slot):
+                    guard let res = inst.result, let props = virtualProps[obj.id] else { break }
+                    let ownerCode = lastGuardCodeByObj[obj.id] ?? fn.rootCode
+                    guard slot >= 0 && slot < props.count,
+                        let bcInsn = ownerCode.instruction(at: inst.bytecodeWord),
+                        bcInsn.opcode == .getNamed
+                    else {
+                        aborted = true
+                        break
+                    }
+                    let propName = ownerCode.names[bcInsn.operands[2].word].pointee.text.text
+                    guard props[slot].key == propName else {
+                        aborted = true
+                        break
+                    }
+                    repMap[res.id] = props[slot].value
+                    groupRemoveIndices.insert(iIdx)
+                    groupMaxIdx = max(groupMaxIdx, iIdx)
+
+                case .objectPlainKeyCount(let obj, _):
+                    guard let props = virtualProps[obj.id] else { break }
+                    groupRewrites.append((iIdx, .constInt32(Int32(props.count))))
+                    groupMaxIdx = max(groupMaxIdx, iIdx)
+
+                default:
+                    // Check if any virtual object escapes into an unsupported instruction.
+                    for opnd in inst.op.operands where groupValIDs.contains(opnd.id) {
+                        aborted = true
+                        break
+                    }
+                }
+                if aborted { break }
+            }
+
+            guard !aborted, !groupValIDs.isEmpty, let preDeopt = earliestDeopt,
+                !repMap.isEmpty || !groupRewrites.isEmpty
+            else { continue }
+
+            // Verify NO virtual object is used in any other block, and NO surviving deopt snapshot
+            // anywhere in the function references any virtual object!
+            var escapes = false
+            for vID in groupValIDs {
+                for u in instUses[vID] ?? [] {
+                    if u.bIdx != bIdx
+                        || (!groupRemoveIndices.contains(u.iIdx)
+                            && !groupRewrites.contains(where: { $0.iIdx == u.iIdx }))
+                    {
+                        escapes = true
+                        break
+                    }
+                }
+                if escapes { break }
+            }
+            if escapes { continue }
+
+            // Check snapshots on surviving instructions across the function; any surviving instruction
+            // INSIDE `[groupMinIdx...groupMaxIdx]` whose snapshot references a virtual object can
+            // only be retargeted to `preDeopt` if no externally visible side effect occurred since `groupMinIdx`.
+            var hasSideEffectInSpan = false
+            var retargetIndices: [Int] = []
+            for sbIdx in fn.blocks.indices where !escapes {
+                for (siIdx, si) in fn.blocks[sbIdx].instructions.enumerated() {
+                    if sbIdx == bIdx && groupRemoveIndices.contains(siIdx) { continue }
+                    if sbIdx == bIdx && siIdx > groupMinIdx && siIdx <= groupMaxIdx {
+                        let eff = si.op.memoryEffect
+                        if eff != .none && eff != .readHeap && eff != .guardCheck {
+                            hasSideEffectInSpan = true
+                        }
+                    }
+                    if let dID = si.op.deoptID, snapshotContainsAny(dID, ids: groupValIDs) {
+                        if sbIdx == bIdx && siIdx > groupMinIdx && siIdx <= groupMaxIdx
+                            && !hasSideEffectInSpan
+                        {
+                            retargetIndices.append(siIdx)
+                        } else {
+                            escapes = true
+                            break
+                        }
+                    }
+                }
+            }
+            if escapes { continue }
+
+            // Commit! Rewrite `objectPlainKeyCount` -> `constInt32`, retarget safe snapshots,
+            // remove dead virtual chain instructions, and substitute `repMap`.
+            for rIdx in retargetIndices {
+                fn.blocks[bIdx].instructions[rIdx].op.setDeoptID(preDeopt)
+            }
+            for rw in groupRewrites {
+                fn.blocks[bIdx].instructions[rw.iIdx].op = rw.newOp
+            }
+            for rem in groupRemoveIndices.sorted(by: >) {
+                fn.blocks[bIdx].instructions.remove(at: rem)
+            }
+            if !repMap.isEmpty {
+                // Transitive resolve within repMap
+                func resolve(_ v: IRValue) -> IRValue {
+                    var cur = v
+                    var guardSteps = 0
+                    while let next = repMap[cur.id], guardSteps < 16 {
+                        cur = next
+                        guardSteps += 1
+                    }
+                    return cur
+                }
+                for sbIdx in fn.blocks.indices {
+                    for siIdx in fn.blocks[sbIdx].instructions.indices {
+                        fn.blocks[sbIdx].instructions[siIdx].op.mapOperands(resolve)
+                    }
+                }
+                for sIdx in fn.deoptSnapshots.indices {
+                    for (reg, v) in fn.deoptSnapshots[sIdx].liveRegisters where repMap[v.id] != nil {
+                        fn.deoptSnapshots[sIdx].liveRegisters[reg] = resolve(v)
+                    }
+                    for wbIdx in fn.deoptSnapshots[sIdx].slotWritebacks.indices {
+                        let wb = fn.deoptSnapshots[sIdx].slotWritebacks[wbIdx]
+                        if repMap[wb.object.id] != nil {
+                            fn.deoptSnapshots[sIdx].slotWritebacks[wbIdx].object = resolve(wb.object)
+                        }
+                        if repMap[wb.value.id] != nil {
+                            fn.deoptSnapshots[sIdx].slotWritebacks[wbIdx].value = resolve(wb.value)
+                        }
+                    }
+                }
+            }
+            changed = true
+        }
+        return changed
+    }
+
+    /// Fuses escaping `allocObject(empty) + spreadObject(target, src) + 1..4 defineOwnData(target, ...)`
+    /// sequences in the same block into a single `.allocSpreadObject` using a 1-entry shape cache.
+    @discardableResult
+    static func fuseAllocSpreadObjects(
+        _ fn: inout IRFunction,
+        feedback: (any Tier2IRFeedback)?
+    ) -> Bool {
+        guard let feedback else { return false }
+        var anySpread = false
+        for blk in fn.blocks where !anySpread {
+            for inst in blk.instructions {
+                if case .spreadObject = inst.op {
+                    anySpread = true
+                    break
+                }
+            }
+        }
+        guard anySpread else { return false }
+
+        var changed = false
+        for bIdx in fn.blocks.indices {
+            var iIdx = 0
+            while iIdx < fn.blocks[bIdx].instructions.count {
+                let inst = fn.blocks[bIdx].instructions[iIdx]
+                guard let targetVal = inst.result,
+                    case .allocObject(_, nil, let initVals, let allocDeopt) = inst.op,
+                    initVals.isEmpty
+                else {
+                    iIdx += 1
+                    continue
+                }
+                // Next instruction must be `spreadObject(target: targetVal, source: src)`!
+                let spreadIdx = iIdx + 1
+                guard spreadIdx < fn.blocks[bIdx].instructions.count,
+                    case .spreadObject(let spreadTarget, let sourceVal, _) =
+                        fn.blocks[bIdx].instructions[spreadIdx].op,
+                    spreadTarget.id == targetVal.id
+                else {
+                    iIdx += 1
+                    continue
+                }
+                // Collect consecutive `defineOwnData(target: targetVal, ...)` (allowing side-effect-free
+                // or fresh-local-array value-computing instructions in between that do NOT reference
+                // `targetVal` or mutate any pre-existing state!).
+                var propCode: JSBytecode? = nil
+                var propIndices: [Int32] = []
+                var overrideVals: [IRValue] = []
+                var defineIndices: [Int] = []
+                var freshLocalArrays = Set<Int>()
+                var pendingRetargets: [Int] = []
+                var committedRetargets: [Int] = []
+                var scan = spreadIdx + 1
+                var lastDefineIdx = spreadIdx
+                var valid = true
+                while scan < fn.blocks[bIdx].instructions.count && propIndices.count < 4 {
+                    let sInst = fn.blocks[bIdx].instructions[scan]
+                    if case .defineOwnData(let dTarget, let c, let pIdx, let dVal, _) = sInst.op,
+                        dTarget.id == targetVal.id
+                    {
+                        if let existingCode = propCode, existingCode !== c {
+                            valid = false
+                            break
+                        }
+                        propCode = c
+                        propIndices.append(Int32(pIdx))
+                        overrideVals.append(dVal)
+                        defineIndices.append(scan)
+                        lastDefineIdx = scan
+                        if !pendingRetargets.isEmpty {
+                            committedRetargets.append(contentsOf: pendingRetargets)
+                            pendingRetargets.removeAll(keepingCapacity: true)
+                        }
+                        scan += 1
+                        continue
+                    }
+                    // If an intervening instruction uses `targetVal`, stop scanning further defines.
+                    if sInst.op.operands.contains(where: { $0.id == targetVal.id }) {
+                        break
+                    }
+                    // Record fresh local arrays before the effect check (`.allocArray` has `.none`).
+                    if case .allocArray = sInst.op, let res = sInst.result {
+                        freshLocalArrays.insert(res.id)
+                    }
+                    // Only skip over ops with NO externally observable side effects so retargeting
+                    // any intervening deopt snapshot to `allocDeopt` is 100% sound.
+                    let eff = sInst.op.memoryEffect
+                    if eff != .none && eff != .readHeap && eff != .guardCheck {
+                        var safeLocalEffect = false
+                        switch sInst.op {
+                        case .arrayPush1(let arr, _, _), .appendSpreadDense(let arr, _, _):
+                            if freshLocalArrays.contains(arr.id) {
+                                safeLocalEffect = true
+                            }
+                        case .callNativeDirect(let directPtr, let recv, _, _):
+                            if recv.id != sourceVal.id && readOnlyDirectPointers.contains(directPtr) {
+                                safeLocalEffect = true
+                            }
+                        default:
+                            break
+                        }
+                        if !safeLocalEffect {
+                            break
+                        }
+                    }
+                    // Track any intervening instruction whose deopt snapshot chain references `targetVal`
+                    // so we can retarget its `deoptID` to `allocDeopt` once the fusion commits.
+                    if let dID = sInst.op.deoptID {
+                        var snapHasTarget = false
+                        var curID = dID
+                        var steps = 0
+                        while steps <= fn.deoptSnapshots.count {
+                            let snap = fn.deoptSnapshots[curID]
+                            if snap.liveRegisters.values.contains(where: { $0.id == targetVal.id })
+                                || snap.slotWritebacks.contains(where: {
+                                    $0.object.id == targetVal.id || $0.value.id == targetVal.id
+                                })
+                            {
+                                snapHasTarget = true
+                                break
+                            }
+                            guard let parent = snap.callerSnapshotID else { break }
+                            curID = parent
+                            steps += 1
+                        }
+                        if snapHasTarget {
+                            pendingRetargets.append(scan)
+                        }
+                    }
+                    scan += 1
+                }
+                guard valid, !defineIndices.isEmpty, let code = propCode,
+                    let cacheSlot = feedback.allocateSpreadObjectCache()
+                else {
+                    iIdx += 1
+                    continue
+                }
+                for rIdx in committedRetargets {
+                    fn.blocks[bIdx].instructions[rIdx].op.setDeoptID(allocDeopt)
+                }
+                let fusedInst = IRInstruction(
+                    result: targetVal,
+                    op: .allocSpreadObject(
+                        source: sourceVal,
+                        code: code,
+                        propertyIndices: propIndices,
+                        values: overrideVals,
+                        cacheSlot: cacheSlot,
+                        deoptID: allocDeopt
+                    ),
+                    bytecodeWord: inst.bytecodeWord
+                )
+                fn.blocks[bIdx].instructions[lastDefineIdx] = fusedInst
+                var toRemove = Set(defineIndices.dropLast())
+                toRemove.insert(spreadIdx)
+                toRemove.insert(iIdx)
+                for rem in toRemove.sorted(by: >) {
+                    fn.blocks[bIdx].instructions.remove(at: rem)
+                }
+                changed = true
+                iIdx = max(0, lastDefineIdx - toRemove.count + 1)
+            }
+        }
+        return changed
+    }
+
+    /// Replaces dead-array `Object.keys(obj).length` sequences with `.objectPlainKeyCount(obj)`
+    /// when the returned keys array is never escaped and only used for `guardDenseArray` + `loadArrayLength`.
+    @discardableResult
+    static func foldObjectKeysLength(_ fn: inout IRFunction, objectKeysDirectPtr: UInt64) -> Bool {
+        guard objectKeysDirectPtr != 0 else { return false }
+        var hasObjectKeys = false
+        for blk in fn.blocks where !hasObjectKeys {
+            for inst in blk.instructions {
+                if case .callNativeDirect(let dp, _, let args, _) = inst.op,
+                    dp == objectKeysDirectPtr, args.count == 1
+                {
+                    hasObjectKeys = true
+                    break
+                }
+            }
+        }
+        guard hasObjectKeys else { return false }
+
+        func buildInstUses() -> [Int: [(bIdx: Int, iIdx: Int)]] {
+            var map: [Int: [(bIdx: Int, iIdx: Int)]] = [:]
+            for sbIdx in fn.blocks.indices {
+                for (siIdx, si) in fn.blocks[sbIdx].instructions.enumerated() {
+                    for opnd in si.op.operands {
+                        map[opnd.id, default: []].append((sbIdx, siIdx))
+                    }
+                }
+            }
+            return map
+        }
+
+        var instUses = buildInstUses()
+        var changed = false
+        for bIdx in fn.blocks.indices {
+            var restart = true
+            while restart {
+                restart = false
+                for iIdx in fn.blocks[bIdx].instructions.indices {
+                    let inst = fn.blocks[bIdx].instructions[iIdx]
+                    guard let keysVal = inst.result,
+                        case .callNativeDirect(let directPtr, _, let args, let callDeoptID) = inst.op,
+                        directPtr == objectKeysDirectPtr,
+                        args.count == 1
+                    else { continue }
+                    guard let uses = instUses[keysVal.id], !uses.isEmpty else { continue }
+                    var lengthLocs: [Int] = []
+                    var guardLocs: [Int] = []
+                    var ok = true
+                    for u in uses {
+                        guard u.bIdx == bIdx && u.iIdx > iIdx else {
+                            ok = false
+                            break
+                        }
+                        let uOp = fn.blocks[bIdx].instructions[u.iIdx].op
+                        switch uOp {
+                        case .guardDenseArray(let v, _) where v.id == keysVal.id:
+                            guardLocs.append(u.iIdx)
+                        case .loadArrayLength(let v) where v.id == keysVal.id:
+                            lengthLocs.append(u.iIdx)
+                        default:
+                            ok = false
+                        }
+                        if !ok { break }
+                    }
+                    guard ok, !lengthLocs.isEmpty else { continue }
+                    let guardSet = Set(guardLocs)
+                    var badSnap = false
+                    for (sbIdx, sb) in fn.blocks.enumerated() where !badSnap {
+                        for (siIdx, si) in sb.instructions.enumerated() {
+                            if sbIdx == bIdx && guardSet.contains(siIdx) { continue }
+                            if var dID = si.op.deoptID {
+                                var steps = 0
+                                while steps <= fn.deoptSnapshots.count {
+                                    let snap = fn.deoptSnapshots[dID]
+                                    if snap.liveRegisters.values.contains(where: { $0.id == keysVal.id }) {
+                                        badSnap = true
+                                        break
+                                    }
+                                    guard let parent = snap.callerSnapshotID else { break }
+                                    dID = parent
+                                    steps += 1
+                                }
+                                if badSnap { break }
+                            }
+                        }
+                    }
+                    if badSnap { continue }
+                    let maxUseIdx = uses.map(\.iIdx).max()!
+                    var clobbered = false
+                    for k in (iIdx + 1)..<maxUseIdx where !guardSet.contains(k) {
+                        let eff = fn.blocks[bIdx].instructions[k].op.memoryEffect
+                        if eff != .none && eff != .readHeap && eff != .guardCheck {
+                            clobbered = true
+                            break
+                        }
+                    }
+                    if clobbered { continue }
+                    for loc in lengthLocs {
+                        fn.blocks[bIdx].instructions[loc].op = .objectPlainKeyCount(
+                            object: args[0],
+                            deoptID: callDeoptID
+                        )
+                    }
+                    var toRemove = guardSet
+                    toRemove.insert(iIdx)
+                    for rem in toRemove.sorted(by: >) {
+                        fn.blocks[bIdx].instructions.remove(at: rem)
+                    }
+                    instUses = buildInstUses()
+                    changed = true
+                    restart = true
+                    break
+                }
+            }
+        }
+        return changed
     }
 
     // MARK: - Pass 1: Speculative Inlining
@@ -359,52 +997,103 @@ enum Tier2Optimizer {
                         let resumeWord,
                         let deoptID
                     ):
-                        // If `argsArray` was just built by pure `allocArray([]) -> appendSpreadDense -> arrayPush1`
-                        // in the same block, rolling back to `allocArray`'s pre-alloc `deoptID` keeps `argsArray`
-                        // out of all inlined snapshots so Pattern 3 scalar replacement can eliminate it completely.
-                        var rollbackID = deoptID
-                        if let allocIdx = insns[0..<iIdx].lastIndex(where: {
-                            $0.result?.id == argsArray.id
-                        }), case .allocArray(let initElems, let allocDeopt) = insns[allocIdx].op,
-                            initElems.isEmpty
-                        {
-                            var onlyBuildOps = true
-                            for k in (allocIdx + 1)..<iIdx {
-                                let opK = insns[k].op
-                                switch opK {
-                                case .appendSpreadDense(let d, _, _) where d.id == argsArray.id:
-                                    break
-                                case .arrayPush1(let a, _, _) where a.id == argsArray.id:
-                                    break
-                                case .guardDenseArray, .guardPristineArrayIter, .guardFunction,
-                                    .guardObject:
-                                    break
-                                default:
-                                    if opK.hasSideEffects { onlyBuildOps = false }
-                                }
-                                if !onlyBuildOps { break }
-                            }
-                            if onlyBuildOps {
-                                rollbackID = allocDeopt
-                                for k in (allocIdx + 1)..<iIdx {
-                                    if fn.blocks[bIdx].instructions[k].op.deoptID != nil {
-                                        fn.blocks[bIdx].instructions[k].op.setDeoptID(allocDeopt)
+                        if !callee.entry.takesArguments {
+                            // Plain JS callee invoked with `f(...argsArray)`: inline directly when
+                            // `argsArray` is a non-mutated `allocArray(elems)` (e.g. rest-param forward).
+                            var spreadElems: [IRValue]? = nil
+                            var defBlockIdx: Int? = nil
+                            var defInstIdx: Int? = nil
+                            for (sbIdx, sb) in fn.blocks.enumerated() {
+                                for (siIdx, si) in sb.instructions.enumerated() {
+                                    if si.result?.id == argsArray.id {
+                                        if case .allocArray(let elems, _) = si.op {
+                                            spreadElems = elems
+                                            defBlockIdx = sbIdx
+                                            defInstIdx = siIdx
+                                        }
+                                        break
                                     }
                                 }
                             }
+                            if let elems = spreadElems, defBlockIdx != nil, defInstIdx != nil {
+                                var safeUses = true
+                                for sb in fn.blocks where safeUses {
+                                    for si in sb.instructions {
+                                        guard si.op.operands.contains(where: { $0.id == argsArray.id })
+                                        else { continue }
+                                        switch si.op {
+                                        case .guardDenseArray, .guardPristineArrayIter, .callSpreadDirect:
+                                            break
+                                        default:
+                                            safeUses = false
+                                        }
+                                    }
+                                }
+                                if safeUses {
+                                    site = InlineCallSite(
+                                        calleeCode: callee,
+                                        calleeValue: calleeVal,
+                                        receiver: receiver,
+                                        args: elems,
+                                        resultReg: resultReg,
+                                        resumeWord: resumeWord,
+                                        deoptID: deoptID,
+                                        needsGuardFunction: false
+                                    )
+                                } else {
+                                    site = nil
+                                }
+                            } else {
+                                site = nil
+                            }
+                        } else {
+                            // If `argsArray` was just built by pure `allocArray([]) -> appendSpreadDense -> arrayPush1`
+                            // in the same block, rolling back to `allocArray`'s pre-alloc `deoptID` keeps `argsArray`
+                            // out of all inlined snapshots so Pattern 3 scalar replacement can eliminate it completely.
+                            var rollbackID = deoptID
+                            if let allocIdx = insns[0..<iIdx].lastIndex(where: {
+                                $0.result?.id == argsArray.id
+                            }), case .allocArray(let initElems, let allocDeopt) = insns[allocIdx].op,
+                                initElems.isEmpty
+                            {
+                                var onlyBuildOps = true
+                                for k in (allocIdx + 1)..<iIdx {
+                                    let opK = insns[k].op
+                                    switch opK {
+                                    case .appendSpreadDense(let d, _, _) where d.id == argsArray.id:
+                                        break
+                                    case .arrayPush1(let a, _, _) where a.id == argsArray.id:
+                                        break
+                                    case .guardDenseArray, .guardPristineArrayIter, .guardFunction,
+                                        .guardObject:
+                                        break
+                                    default:
+                                        if opK.hasSideEffects { onlyBuildOps = false }
+                                    }
+                                    if !onlyBuildOps { break }
+                                }
+                                if onlyBuildOps {
+                                    rollbackID = allocDeopt
+                                    for k in (allocIdx + 1)..<iIdx {
+                                        if fn.blocks[bIdx].instructions[k].op.deoptID != nil {
+                                            fn.blocks[bIdx].instructions[k].op.setDeoptID(allocDeopt)
+                                        }
+                                    }
+                                }
+                            }
+                            site = InlineCallSite(
+                                calleeCode: callee,
+                                calleeValue: calleeVal,
+                                receiver: receiver,
+                                args: [],
+                                resultReg: resultReg,
+                                resumeWord: resumeWord,
+                                deoptID: deoptID,
+                                needsGuardFunction: false,
+                                rollbackDeoptID: rollbackID,
+                                spreadArgsArray: argsArray
+                            )
                         }
-                        site = InlineCallSite(
-                            calleeCode: callee,
-                            calleeValue: calleeVal,
-                            receiver: receiver,
-                            args: [],
-                            resultReg: resultReg,
-                            resumeWord: resumeWord,
-                            deoptID: deoptID,
-                            needsGuardFunction: false,
-                            rollbackDeoptID: rollbackID,
-                            spreadArgsArray: argsArray
-                        )
                     case .constructSpeculative(
                         let ctorVal,
                         let args,
@@ -517,7 +1206,7 @@ enum Tier2Optimizer {
                             code: site.calleeCode,
                             feedback: calleeFeedback,
                             allowPureArguments: isPureArgsTarget,
-                            forceDynamicNamed: rootHasLocalClass
+                            forceDynamicNamed: rootHasLocalClass && fn.rootCode.tier2DeoptCount > 0
                         ) {
                             if isPureArgsTarget {
                                 let argReg =
@@ -1043,8 +1732,23 @@ enum Tier2Optimizer {
             return nil
         }
         func hasPrivateNamedReceiver(at word: Int) -> Bool { base.hasPrivateNamedReceiver(at: word) }
+        func monomorphicNativeDirect(at word: Int) -> UInt64? {
+            base.monomorphicNativeDirect(at: word)
+        }
+        func stringPrototypeDirect(named name: String) -> (
+            protoShapeID: UInt32, slot: Int, directPtr: UInt64
+        )? {
+            base.stringPrototypeDirect(named: name) ?? rootFB.stringPrototypeDirect(named: name)
+        }
+        func objectKeysDirectPointer() -> UInt64 {
+            let p = base.objectKeysDirectPointer()
+            return p != 0 ? p : rootFB.objectKeysDirectPointer()
+        }
         func allocateDynamicNamedSlot() -> UnsafeMutablePointer<JSTier2DynamicNamedSlot>? {
             rootFB.allocateDynamicNamedSlot()
+        }
+        func allocateSpreadObjectCache() -> UnsafeMutablePointer<JSTier2SpreadObjectCache>? {
+            rootFB.allocateSpreadObjectCache()
         }
     }
 

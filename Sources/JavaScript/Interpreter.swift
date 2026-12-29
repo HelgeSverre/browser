@@ -913,6 +913,16 @@ final class JSInterpreter {
             fb.lastCompileAttemptSample = fb.profileSamples
             fb.ordinaryRootShapeID = realm.shapes.root(.ordinary).id
             fb.arrayPrototypeShapeID = arrayPrototype.shapeID
+            fb.stringPrototypeShapeID = stringPrototype.shapeID
+            fb.transientStringPrototype = Unmanaged.passUnretained(stringPrototype)
+            if case .data(.object(let objectCtor))? = globalObject.ownProperty("Object")?.slot,
+                case .data(.object(let keysFn))? = objectCtor.ownProperty("keys")?.slot,
+                let keysDirect = keysFn.directBody
+            {
+                fb.objectKeysDirectPtr = unsafeBitCast(keysDirect, to: UInt64.self)
+            } else {
+                fb.objectKeysDirectPtr = 0
+            }
             if case .data(.object(let pushFn))? = arrayPrototype.ownProperty("push")?.slot,
                 let pushDirect = pushFn.directBody,
                 unsafeBitCast(pushDirect, to: UInt64.self)
@@ -967,7 +977,8 @@ final class JSInterpreter {
                                 switch inst.op {
                                 case .callGeneric:
                                     if fb.hasAnyCalleeObservation(at: inst.bytecodeWord),
-                                        fb.monomorphicCallee(at: inst.bytecodeWord) == nil
+                                        fb.monomorphicCallee(at: inst.bytecodeWord) == nil,
+                                        fb.monomorphicNativeDirect(at: inst.bytecodeWord) == nil
                                     {
                                         isPermanentDirty = true
                                     }
@@ -977,11 +988,18 @@ final class JSInterpreter {
                                     .genericMul(_, _, let dID), .genericDiv(_, _, let dID),
                                     .genericRem(_, _, let dID), .genericPow(_, _, let dID),
                                     .genericNeg(_, let dID), .genericBitOp(_, _, _, let dID),
-                                    .genericBitNot(_, let dID), .genericCmp(_, _, _, let dID),
-                                    .toNumber(_, let dID):
+                                    .genericBitNot(_, let dID), .genericCmp(_, _, _, let dID):
                                     if let opFB = ir.deoptSnapshots[dID].calleeCode.tier2Feedback {
                                         let mask: IRTypeMask = opFB.observedTypes(at: inst.bytecodeWord)
                                         if !mask.isEmpty && !mask.isOnlyNumber {
+                                            hasNonNumericLoopOp = true
+                                            isPermanentDirty = true
+                                        }
+                                    }
+                                case .toNumber(_, let dID):
+                                    if let opFB = ir.deoptSnapshots[dID].calleeCode.tier2Feedback {
+                                        let mask: IRTypeMask = opFB.observedTypes(at: inst.bytecodeWord)
+                                        if !mask.isEmpty && !mask.isOnlyNumber && !mask.isOnlyString {
                                             hasNonNumericLoopOp = true
                                             isPermanentDirty = true
                                         }
@@ -990,8 +1008,8 @@ final class JSInterpreter {
                                     if let op = code.instruction(at: w)?.opcode {
                                         switch op {
                                         case .iteratorNext, .forInStart, .forInNext,
-                                            .deleteMember, .restObject, .dispose, .getDisposer,
-                                            .newRegExp, .defineProperty, .defineComputedProperty:
+                                            .deleteMember, .dispose, .getDisposer,
+                                            .newRegExp, .defineComputedProperty:
                                             isPermanentDirty = true
                                         default:
                                             break
@@ -1051,6 +1069,8 @@ final class JSInterpreter {
                     case .guardShape(_, let sID, _):
                         guardedShapeIDs.insert(sID)
                     case .guardObjectProtoShape(let sID, _):
+                        guardedShapeIDs.insert(sID)
+                    case .guardStringProtoDirect(let sID, _, _, _):
                         guardedShapeIDs.insert(sID)
                     case .checkShape(_, let sID, let pSID):
                         guardedShapeIDs.insert(sID)

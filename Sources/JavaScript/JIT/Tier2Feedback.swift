@@ -3,12 +3,29 @@
 struct JSTier2DynamicNamedSlot {
     /// Expected receiver `shapeID`, or `UInt32.max` when uninitialized.
     var receiverShape: UInt32 = .max
-    /// Expected depth-1 prototype `shapeID` (when `depth == 1`).
+    /// Expected depth-1 prototype `shapeID` (when `depth >= 1`).
     var protoShape: UInt32 = .max
-    /// Property slot index on the holder (`receiver` if `depth == 0`, `receiver.prototype` if `depth == 1`).
+    /// Property slot index on the holder (`receiver` if `depth == 0`, prototype chain if `depth >= 1`).
     var slot: UInt32 = 0
-    /// `0` = own data slot on receiver, `1` = data slot on `receiver.prototype`, `255` = uncached.
+    /// `0` = own data slot, `1` = depth-1 prototype, `2` = depth-2 prototype, `255` = uncached.
     var depth: UInt32 = 255
+    /// Expected depth-2 prototype `shapeID` (when `depth == 2`).
+    var protoShape2: UInt32 = .max
+}
+
+/// 1-entry inline shape-transition cache for fused `.allocSpreadObject` (`{ ...src, k1: v1, ... }`).
+struct JSTier2SpreadObjectCache {
+    var sourceShapeID: UInt32 = .max
+    var generation: UInt32 = 0
+    var targetShape: Unmanaged<JSShape>? = nil
+    var slotClass: UInt8 = 0
+    var sourceSlotCount: UInt8 = 0
+    var overrideCount: UInt8 = 0
+    var overrideMask: UInt64 = 0
+    var overrideSlot0: Int16 = -1
+    var overrideSlot1: Int16 = -1
+    var overrideSlot2: Int16 = -1
+    var overrideSlot3: Int16 = -1
 }
 
 /// Weak reference box for a `JSBytecode` observed at a call or construct site.
@@ -289,12 +306,19 @@ final class JSTier2Feedback {
     private var mathSites: [Int: (intrinsic: IRMathIntrinsic, directPtr: UInt64)] = [:]
     /// Per-word observed monomorphic `Array.prototype.push` (1-arg) / `pop` (0-arg) (`directPtr == 0` = megamorphic).
     private var arrayDirectSites: [Int: (isPush: Bool, directPtr: UInt64)] = [:]
+    /// Per-word observed monomorphic `JSDirectBody` native call (`0` = megamorphic).
+    private var nativeDirectSites: [Int: UInt64] = [:]
     /// Snapshot of `realm.shapes.root(.ordinary).id` populated at compile time.
     var ordinaryRootShapeID: UInt32 = .max
     /// Snapshot of `Array.prototype` shape & intact `push`/`pop` direct pointers populated at compile time.
     var arrayPrototypeShapeID: UInt32 = .max
     var arrayPushDirectPtr: UInt64 = 0
     var arrayPopDirectPtr: UInt64 = 0
+    /// Compile-time snapshot of `String.prototype` (cleared in `clearTransientCallees()`).
+    var stringPrototypeShapeID: UInt32 = .max
+    var transientStringPrototype: Unmanaged<JSObject>? = nil
+    /// Compile-time snapshot of `Object.keys` direct body pointer (for `Object.keys(obj).length` folding).
+    var objectKeysDirectPtr: UInt64 = 0
     /// Number of warmup profiling bursts executed for this function.
     var profileSamples: UInt16 = 0
     /// `profileSamples` value at the most recent `compileForTier2JIT` attempt.
@@ -318,6 +342,8 @@ final class JSTier2Feedback {
     private var privateNamedReceiverWords: Set<Int> = []
     /// Heap-allocated 1-entry inline cache slots for `.loadNamedDynamic` instructions, freed on `deinit`.
     private var dynamicNamedSlots: [UnsafeMutablePointer<JSTier2DynamicNamedSlot>] = []
+    /// Heap-allocated 1-entry shape caches for fused `.allocSpreadObject` instructions, freed on `deinit`.
+    private var spreadObjectCaches: [UnsafeMutablePointer<JSTier2SpreadObjectCache>] = []
 
     private static let allTypedKinds: [JSTypedElementKind] = JSTypedElementKind.allCases
 
@@ -331,6 +357,10 @@ final class JSTier2Feedback {
 
     deinit {
         for ptr in dynamicNamedSlots {
+            ptr.deinitialize(count: 1)
+            ptr.deallocate()
+        }
+        for ptr in spreadObjectCaches {
             ptr.deinitialize(count: 1)
             ptr.deallocate()
         }
@@ -348,6 +378,13 @@ final class JSTier2Feedback {
         let ptr = UnsafeMutablePointer<JSTier2DynamicNamedSlot>.allocate(capacity: 1)
         ptr.initialize(to: JSTier2DynamicNamedSlot())
         dynamicNamedSlots.append(ptr)
+        return ptr
+    }
+
+    func allocateSpreadObjectCache() -> UnsafeMutablePointer<JSTier2SpreadObjectCache>? {
+        let ptr = UnsafeMutablePointer<JSTier2SpreadObjectCache>.allocate(capacity: 1)
+        ptr.initialize(to: JSTier2SpreadObjectCache())
+        spreadObjectCaches.append(ptr)
         return ptr
     }
 
@@ -489,6 +526,7 @@ final class JSTier2Feedback {
         transientPolyCalleeSites.removeAll(keepingCapacity: false)
         transientBoundCalleeSites.removeAll(keepingCapacity: false)
         transientConstructSites.removeAll(keepingCapacity: false)
+        transientStringPrototype = nil
     }
 
     /// Returns a monomorphic bound-function `(targetCode, boundArgCount)` observed at `word`, if any.
@@ -841,6 +879,47 @@ final class JSTier2Feedback {
         return nil
     }
 
+    func recordNativeDirect(at word: Int, directPtr: UInt64) {
+        guard word >= 0, word < wordCount, directPtr != 0 else { return }
+        if let existing = nativeDirectSites[word] {
+            if existing != directPtr {
+                nativeDirectSites[word] = 0
+            }
+        } else {
+            nativeDirectSites[word] = directPtr
+        }
+    }
+
+    func monomorphicNativeDirect(at word: Int) -> UInt64? {
+        guard let ptr = nativeDirectSites[word], ptr != 0 else { return nil }
+        return ptr
+    }
+
+    func stringPrototypeDirect(named name: String) -> (protoShapeID: UInt32, slot: Int, directPtr: UInt64)? {
+        guard stringPrototypeShapeID != .max, let protoRef = transientStringPrototype else { return nil }
+        return protoRef._withUnsafeGuaranteedRef {
+            proto -> (protoShapeID: UInt32, slot: Int, directPtr: UInt64)? in
+            guard proto.shapeID == stringPrototypeShapeID, !proto.shape.isDictionary else { return nil }
+            let key = JSShapeKey.string(JSString(name))
+            guard let idx = proto.shape.index(of: key) else { return nil }
+            let prop = proto.shape.property(at: idx)
+            guard prop.attributes.isData, !prop.attributes.contains(.lazy) else { return nil }
+            let slot = Int(prop.slot)
+            let slotPtr = proto.cachedStorage(at: UInt32(slot))
+            guard slotPtr.isObject else { return nil }
+            guard let direct = slotPtr.knownObject._withUnsafeGuaranteedRef({ $0.directBody }) else {
+                return nil
+            }
+            return (
+                protoShapeID: stringPrototypeShapeID,
+                slot: slot,
+                directPtr: unsafeBitCast(direct, to: UInt64.self)
+            )
+        }
+    }
+
+    func objectKeysDirectPointer() -> UInt64 { objectKeysDirectPtr }
+
     /// Marks `word` as a forwarding `Function.prototype.call` invocation site.
     func recordForwardingCall(at word: Int) {
         guard word >= 0, word < wordCount else { return }
@@ -1060,9 +1139,19 @@ struct JSProtoScopedFeedback: Tier2IRFeedback {
     ) -> (isPush: Bool, directPtr: UInt64)? {
         base.monomorphicArrayIntrinsic(at: word, cacheIndex: cacheIndex, propName: propName)
     }
+    func monomorphicNativeDirect(at word: Int) -> UInt64? {
+        base.monomorphicNativeDirect(at: word)
+    }
+    func stringPrototypeDirect(named name: String) -> (protoShapeID: UInt32, slot: Int, directPtr: UInt64)? {
+        base.stringPrototypeDirect(named: name)
+    }
+    func objectKeysDirectPointer() -> UInt64 { base.objectKeysDirectPointer() }
     func hasPrivateNamedReceiver(at word: Int) -> Bool { base.hasPrivateNamedReceiver(at: word) }
     func allocateDynamicNamedSlot() -> UnsafeMutablePointer<JSTier2DynamicNamedSlot>? {
         base.allocateDynamicNamedSlot()
+    }
+    func allocateSpreadObjectCache() -> UnsafeMutablePointer<JSTier2SpreadObjectCache>? {
+        base.allocateSpreadObjectCache()
     }
 }
 
@@ -1584,6 +1673,13 @@ func jsJITRecordInstructionFeedback(
                             directPtr: directPtr
                         )
                         if isProfileBurst { fb.recordTransientNonBytecodeCall(at: word) }
+                    } else if let directPtr = source.knownObject._withUnsafeGuaranteedRef({
+                        fnObj -> UInt64? in
+                        guard let direct = fnObj.directBody else { return nil }
+                        return unsafeBitCast(direct, to: UInt64.self)
+                    }) {
+                        fb.recordNativeDirect(at: word, directPtr: directPtr)
+                        if isProfileBurst { fb.recordTransientNonBytecodeCall(at: word) }
                     } else if isProfileBurst {
                         fb.recordCallTarget(at: word, function: UnsafePointer(source), transient: true)
                         let (recvShape, protoShape) = receiver.knownObject._withUnsafeGuaranteedRef {
@@ -1660,13 +1756,19 @@ func jsJITRecordInstructionFeedback(
             guard isProfileBurst else { return }
             let receiver = pc.register(1, registers)
             if receiver.isObject {
+                let fb = code.ensureTier2Feedback()
+                if receiver.knownObject._withUnsafeGuaranteedRef({
+                    $0.shape.flags.contains(.hasPrivateNames)
+                }) {
+                    fb.markPrivateNamedReceiver(at: word)
+                }
                 let cache = pc.writeCache(4, UnsafeMutableRawPointer(code.writeCaches.start))
                 if let setter = JSWriteCache.findSetter(cache, of: receiver.knownObject),
                     let setterCode = setter._withUnsafeGuaranteedRef({
                         $0.codeToEnter?.takeUnretainedValue()
                     })
                 {
-                    code.ensureTier2Feedback().recordTransientCallee(at: word, code: setterCode)
+                    fb.recordTransientCallee(at: word, code: setterCode)
                 }
             }
 

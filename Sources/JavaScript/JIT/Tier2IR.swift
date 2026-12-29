@@ -148,11 +148,23 @@ protocol Tier2IRFeedback {
         propName: String
     ) -> (isPush: Bool, directPtr: UInt64)?
 
+    /// Optional monomorphic `JSDirectBody` native function pointer observed at `callNamed` site `word`.
+    func monomorphicNativeDirect(at word: Int) -> UInt64?
+
+    /// Compile-time lookup for an intact own `JSDirectBody` method on `String.prototype`.
+    func stringPrototypeDirect(named name: String) -> (protoShapeID: UInt32, slot: Int, directPtr: UInt64)?
+
+    /// Compile-time `Object.keys` direct body pointer (0 if unavailable or mutated).
+    func objectKeysDirectPointer() -> UInt64
+
     /// Whether a receiver whose shape contains private names was observed at `getNamed`/`callNamed` `word`.
     func hasPrivateNamedReceiver(at word: Int) -> Bool
 
     /// Allocates a 1-entry inline cache slot for `.loadNamedDynamic` owned by the feedback object.
     func allocateDynamicNamedSlot() -> UnsafeMutablePointer<JSTier2DynamicNamedSlot>?
+
+    /// Allocates a 1-entry shape cache slot for fused `.allocSpreadObject` owned by the feedback object.
+    func allocateSpreadObjectCache() -> UnsafeMutablePointer<JSTier2SpreadObjectCache>?
 }
 
 extension Tier2IRFeedback {
@@ -194,8 +206,14 @@ extension Tier2IRFeedback {
     ) -> (isPush: Bool, directPtr: UInt64)? {
         nil
     }
+    func monomorphicNativeDirect(at word: Int) -> UInt64? { nil }
+    func stringPrototypeDirect(named name: String) -> (protoShapeID: UInt32, slot: Int, directPtr: UInt64)? {
+        nil
+    }
+    func objectKeysDirectPointer() -> UInt64 { 0 }
     func hasPrivateNamedReceiver(at word: Int) -> Bool { false }
     func allocateDynamicNamedSlot() -> UnsafeMutablePointer<JSTier2DynamicNamedSlot>? { nil }
+    func allocateSpreadObjectCache() -> UnsafeMutablePointer<JSTier2SpreadObjectCache>? { nil }
 }
 
 // MARK: - IR Types & Value Masks
@@ -400,6 +418,8 @@ enum IROp {
     /// Guards that `array` is a pristine dense array with standard `Array.prototype[Symbol.iterator]`
     /// and returnless array iterators (protects lowered dense-array `for-of` / destructuring).
     case guardPristineArrayIter(IRValue, deoptID: Int)
+    /// Guards that `String.prototype` still has `shapeID` and its own `slot` holds `expectedDirect`.
+    case guardStringProtoDirect(shapeID: UInt32, slot: Int, expectedDirect: UInt64, deoptID: Int)
 
     // MARK: Unboxed Int32 Arithmetic, Bitwise & Compare
     case addI32(IRValue, IRValue, deoptID: Int)
@@ -485,6 +505,29 @@ enum IROp {
     case loadTemplateObject(code: JSBytecode, siteIndex: Int)
     case loadTemplateRaw(code: JSBytecode, siteIndex: Int)
     case allocObject(code: JSBytecode, planIndex: Int?, values: [IRValue], deoptID: Int)
+    case spreadObject(target: IRValue, source: IRValue, deoptID: Int)
+    case defineOwnData(target: IRValue, code: JSBytecode, propertyIndex: Int, value: IRValue, deoptID: Int)
+    case restObject(source: IRValue, excluded: [IRValue], deoptID: Int)
+    /// Fused `{ ...source, k1: v1, ... }` allocation using a 1-entry shape-transition cache.
+    case allocSpreadObject(
+        source: IRValue,
+        code: JSBytecode,
+        propertyIndices: [Int32],
+        values: [IRValue],
+        cacheSlot: UnsafeMutablePointer<JSTier2SpreadObjectCache>,
+        deoptID: Int
+    )
+    /// Returns the number of own enumerable string keys of a plain ordinary object, or deopts.
+    case objectPlainKeyCount(object: IRValue, deoptID: Int)
+    /// Dynamic named property store backed by a 1-entry inline shape cache (for private-named receivers).
+    case storeNamedDynamic(
+        object: IRValue,
+        code: JSBytecode,
+        nameIndex: Int32,
+        value: IRValue,
+        cacheSlot: UnsafeMutablePointer<JSTier2DynamicNamedSlot>,
+        deoptID: Int
+    )
     case loadCtorPrototype(ctor: IRValue, deoptID: Int)
     case allocConstructed(ctor: IRValue, proto: IRValue, initialShapeID: UInt32, deoptID: Int)
     case selectConstructResult(instance: IRValue, returned: IRValue)
@@ -633,6 +676,8 @@ enum IROp {
         resumeWord: Int,
         deoptID: Int
     )
+    /// Direct invocation of a guarded `@convention(c)` `JSDirectBody` native built-in; deopts if it returns `false`.
+    case callNativeDirect(directPtr: UInt64, receiver: IRValue, args: [IRValue], deoptID: Int)
     case callSpreadDirect(
         callee: JSBytecode,
         calleeValue: IRValue?,
@@ -735,17 +780,19 @@ extension IROp {
         case .guardInt32, .guardNumber, .guardBool, .guardObject, .guardString,
             .guardShape, .guardProtoChain, .guardFunction, .guardConstructTarget,
             .guardForwarding, .guardBoundFunction,
-            .guardObjectProtoShape, .guardNativeDirect, .guardDenseArray,
+            .guardObjectProtoShape, .guardStringProtoDirect, .guardNativeDirect, .guardDenseArray,
             .guardTypedArray, .guardBounds, .guardArrayIteratorIntact, .guardPristineArrayIter,
             .genericAdd, .genericSub, .genericMul, .genericDiv, .genericRem, .genericPow,
             .genericNeg, .genericBitOp, .genericBitNot, .genericCmp, .toNumber,
             .loadPolySlot, .loadSuperBase, .loadCtorPrototype, .instanceOf, .protoInstanceOf,
             .loadFrameReg, .getPrivate, .setPrivate, .hasPrivate, .loadNamedDynamic,
-            .getElemString, .setElemString,
+            .storeNamedDynamic, .objectPlainKeyCount,
+            .getElemString, .setElemString, .spreadObject, .defineOwnData, .restObject, .allocSpreadObject,
             .storeOwnSlot, .addOwnSlot, .storeDenseElem, .storeTypedElem, .storeEnvVar,
             .arrayPush1, .arrayPop, .appendSpreadDense, .appendSubstitution,
             .iterInit, .iterNextValue, .iterRest, .iterClose, .iterCloseFast,
-            .callDirect, .callSpreadDirect, .callGeneric, .constructSpeculative, .runtimeFallback,
+            .callDirect, .callNativeDirect, .callSpreadDirect, .callGeneric, .constructSpeculative,
+            .runtimeFallback,
             .osrEntry, .stepCheck,
             .jump, .branch, .switchI32, .returnVal, .throwVal, .unreachable:
             return true
@@ -774,7 +821,7 @@ extension IROp {
         case .guardInt32, .guardNumber, .guardBool, .guardObject, .guardString,
             .guardShape, .guardProtoChain, .guardFunction, .guardConstructTarget,
             .guardForwarding, .guardBoundFunction,
-            .guardObjectProtoShape, .guardNativeDirect, .guardDenseArray,
+            .guardObjectProtoShape, .guardStringProtoDirect, .guardNativeDirect, .guardDenseArray,
             .guardTypedArray, .guardBounds, .guardArrayIteratorIntact, .guardPristineArrayIter,
             .iterCloseFast:
             return .guardCheck
@@ -783,7 +830,7 @@ extension IROp {
             .instanceOf, .protoInstanceOf, .mathMinMaxArray, .loadSpreadConcatElem,
             .loadDenseElem, .loadDenseElemBorrowed, .loadTypedElem, .loadArrayLength,
             .loadArrayStorage, .loadEnvVar, .loadFrameReg, .getPrivate, .hasPrivate, .loadNamedDynamic,
-            .getElemString:
+            .getElemString, .restObject, .allocSpreadObject, .objectPlainKeyCount:
             return .readHeap
         case .setPrivate:
             return .writeSlot(slot: -2, changesShape: false)
@@ -799,9 +846,10 @@ extension IROp {
             return .writeEnvVar(varOffset: varOffset, isGlobal: isGlobal, globalSlot: globalSlot)
         case .genericAdd, .genericSub, .genericMul, .genericDiv, .genericRem, .genericPow,
             .genericNeg, .genericBitOp, .genericBitNot, .genericCmp, .toNumber,
-            .appendSubstitution, .setElemString,
+            .appendSubstitution, .setElemString, .spreadObject, .defineOwnData, .storeNamedDynamic,
             .iterInit, .iterNextValue, .iterRest, .iterClose,
-            .callDirect, .callSpreadDirect, .callGeneric, .constructSpeculative, .runtimeFallback, .throwVal:
+            .callDirect, .callNativeDirect, .callSpreadDirect, .callGeneric, .constructSpeculative,
+            .runtimeFallback, .throwVal:
             return .clobberAll
         }
     }
@@ -815,6 +863,7 @@ extension IROp {
             .guardConstructTarget(_, _, _, let id),
             .guardForwarding(_, _, let id), .guardBoundFunction(_, _, _, let id),
             .guardObjectProtoShape(_, let id),
+            .guardStringProtoDirect(_, _, _, let id),
             .guardNativeDirect(_, _, let id),
             .guardDenseArray(_, let id), .guardTypedArray(_, _, let id),
             .guardBounds(_, _, let id), .guardArrayIteratorIntact(let id),
@@ -836,8 +885,11 @@ extension IROp {
             .loadEnvVar(_, _, _, _, _, let id), .storeEnvVar(_, _, _, _, _, _, let id),
             .getPrivate(_, _, _, _, let id), .setPrivate(_, _, _, _, _, let id),
             .hasPrivate(_, _, _, _, let id), .loadNamedDynamic(_, _, _, _, let id),
+            .storeNamedDynamic(_, _, _, _, _, let id), .objectPlainKeyCount(_, let id),
             .getElemString(_, _, let id), .setElemString(_, _, _, let id),
             .allocArray(_, let id), .allocObject(_, _, _, let id),
+            .spreadObject(_, _, let id), .defineOwnData(_, _, _, _, let id), .restObject(_, _, let id),
+            .allocSpreadObject(_, _, _, _, _, let id),
             .loadCtorPrototype(_, let id), .allocConstructed(_, _, _, let id),
             .addOwnSlot(_, _, _, _, _, _, _, _, _, _, _, _, _, let id),
             .instanceOf(_, _, let id), .protoInstanceOf(_, _, let id),
@@ -846,6 +898,7 @@ extension IROp {
             .iterNextValue(_, _, let id), .iterRest(_, _, let id), .iterClose(_, let id),
             .iterCloseFast(_, _, let id),
             .callDirect(_, _, _, _, _, _, let id),
+            .callNativeDirect(_, _, _, let id),
             .callSpreadDirect(_, _, _, _, _, _, _, let id),
             .callGeneric(_, _, _, _, _, _, _, _, let id),
             .runtimeFallback(_, _, let id), .stepCheck(_, let id), .throwVal(_, let id):
@@ -872,6 +925,8 @@ extension IROp {
         case .guardBoundFunction(let v, let c, let n, _):
             self = .guardBoundFunction(v, expectedTargetCode: c, boundArgCount: n, deoptID: newID)
         case .guardObjectProtoShape(let s, _): self = .guardObjectProtoShape(shapeID: s, deoptID: newID)
+        case .guardStringProtoDirect(let s, let sl, let p, _):
+            self = .guardStringProtoDirect(shapeID: s, slot: sl, expectedDirect: p, deoptID: newID)
         case .guardNativeDirect(let v, let p, _):
             self = .guardNativeDirect(v, expectedDirect: p, deoptID: newID)
         case .guardDenseArray(let v, _): self = .guardDenseArray(v, deoptID: newID)
@@ -1051,10 +1106,38 @@ extension IROp {
             self = .hasPrivate(code: c, varOffset: off, object: obj, scopeOwner: owner, deoptID: newID)
         case .loadNamedDynamic(let obj, let c, let ni, let cs, _):
             self = .loadNamedDynamic(object: obj, code: c, nameIndex: ni, cacheSlot: cs, deoptID: newID)
+        case .storeNamedDynamic(let obj, let c, let ni, let val, let cs, _):
+            self = .storeNamedDynamic(
+                object: obj,
+                code: c,
+                nameIndex: ni,
+                value: val,
+                cacheSlot: cs,
+                deoptID: newID
+            )
+        case .objectPlainKeyCount(let obj, _):
+            self = .objectPlainKeyCount(object: obj, deoptID: newID)
         case .getElemString(let obj, let key, _):
             self = .getElemString(object: obj, key: key, deoptID: newID)
         case .setElemString(let obj, let key, let val, _):
             self = .setElemString(object: obj, key: key, value: val, deoptID: newID)
+        case .spreadObject(let t, let s, _):
+            self = .spreadObject(target: t, source: s, deoptID: newID)
+        case .defineOwnData(let t, let c, let pi, let v, _):
+            self = .defineOwnData(target: t, code: c, propertyIndex: pi, value: v, deoptID: newID)
+        case .restObject(let s, let ex, _):
+            self = .restObject(source: s, excluded: ex, deoptID: newID)
+        case .allocSpreadObject(let s, let c, let pis, let vals, let cs, _):
+            self = .allocSpreadObject(
+                source: s,
+                code: c,
+                propertyIndices: pis,
+                values: vals,
+                cacheSlot: cs,
+                deoptID: newID
+            )
+        case .callNativeDirect(let p, let r, let a, _):
+            self = .callNativeDirect(directPtr: p, receiver: r, args: a, deoptID: newID)
         case .stepCheck(let c, _): self = .stepCheck(cost: c, deoptID: newID)
         case .throwVal(let v, _): self = .throwVal(v, deoptID: newID)
         default: break
@@ -1083,6 +1166,7 @@ extension IROp {
         switch self {
         case .constInt32, .constFloat64, .constBool, .constString, .constNull, .constUndefined,
             .constTagged, .param, .loadFrameReg, .guardArrayIteratorIntact, .guardObjectProtoShape,
+            .guardStringProtoDirect,
             .loadTemplateObject, .loadTemplateRaw, .osrEntry, .stepCheck,
             .jump, .unreachable:
             return []
@@ -1094,8 +1178,10 @@ extension IROp {
             return owner.map { [obj, $0] } ?? [obj]
         case .setPrivate(_, _, let obj, let val, let owner, _):
             return owner.map { [obj, val, $0] } ?? [obj, val]
-        case .loadNamedDynamic(let obj, _, _, _, _):
+        case .loadNamedDynamic(let obj, _, _, _, _), .objectPlainKeyCount(let obj, _):
             return [obj]
+        case .storeNamedDynamic(let obj, _, _, let val, _, _):
+            return [obj, val]
         case .phi(let incoming):
             return incoming.map(\.value)
         case .guardInt32(let a, _), .guardNumber(let a, _), .guardBool(let a, _),
@@ -1151,7 +1237,8 @@ extension IROp {
             .loadCharCode(let a, let b), .appendSubstitution(let a, let b, _, _, _),
             .appendSubInt32(let a, let b, _, _), .iterCloseFast(let a, let b, _),
             .allocConstructed(let a, let b, _, _), .selectConstructResult(let a, let b),
-            .instanceOf(let a, let b, _), .protoInstanceOf(let a, let b, _):
+            .instanceOf(let a, let b, _), .protoInstanceOf(let a, let b, _),
+            .spreadObject(let a, let b, _), .defineOwnData(let a, _, _, let b, _):
             return [a, b]
         case .addOwnSlot(let a, let b, _, _, _, _, _, _, _, _, _, _, let src, _):
             if case .classField(let ctorVal, _, _) = src {
@@ -1187,6 +1274,18 @@ extension IROp {
             result.append(receiver)
             result.append(contentsOf: args)
             return result
+        case .callNativeDirect(_, let receiver, let args, _):
+            var result = [receiver]
+            result.append(contentsOf: args)
+            return result
+        case .restObject(let source, let excluded, _):
+            var result = [source]
+            result.append(contentsOf: excluded)
+            return result
+        case .allocSpreadObject(let source, _, _, let values, _, _):
+            var result = [source]
+            result.append(contentsOf: values)
+            return result
         case .callGeneric(let callee, let receiver, let args, _, _, _, _, _, _):
             var result = [callee, receiver]
             result.append(contentsOf: args)
@@ -1201,6 +1300,7 @@ extension IROp {
         switch self {
         case .constInt32, .constFloat64, .constBool, .constString, .constNull, .constUndefined,
             .constTagged, .param, .loadFrameReg, .guardArrayIteratorIntact, .guardObjectProtoShape,
+            .guardStringProtoDirect,
             .loadTemplateObject, .loadTemplateRaw, .osrEntry, .stepCheck,
             .jump, .unreachable:
             break
@@ -1237,6 +1337,17 @@ extension IROp {
                 cacheSlot: cs,
                 deoptID: id
             )
+        case .storeNamedDynamic(let obj, let c, let ni, let val, let cs, let id):
+            self = .storeNamedDynamic(
+                object: transform(obj),
+                code: c,
+                nameIndex: ni,
+                value: transform(val),
+                cacheSlot: cs,
+                deoptID: id
+            )
+        case .objectPlainKeyCount(let obj, let id):
+            self = .objectPlainKeyCount(object: transform(obj), deoptID: id)
         case .getElemString(let obj, let key, let id):
             self = .getElemString(object: transform(obj), key: transform(key), deoptID: id)
         case .setElemString(let obj, let key, let val, let id):
@@ -1510,6 +1621,34 @@ extension IROp {
                 resumeWord: w,
                 deoptID: id
             )
+        case .callNativeDirect(let p, let r, let args, let id):
+            self = .callNativeDirect(
+                directPtr: p,
+                receiver: transform(r),
+                args: args.map(transform),
+                deoptID: id
+            )
+        case .spreadObject(let t, let s, let id):
+            self = .spreadObject(target: transform(t), source: transform(s), deoptID: id)
+        case .defineOwnData(let t, let c, let pi, let v, let id):
+            self = .defineOwnData(
+                target: transform(t),
+                code: c,
+                propertyIndex: pi,
+                value: transform(v),
+                deoptID: id
+            )
+        case .restObject(let s, let ex, let id):
+            self = .restObject(source: transform(s), excluded: ex.map(transform), deoptID: id)
+        case .allocSpreadObject(let s, let c, let pis, let vals, let cs, let id):
+            self = .allocSpreadObject(
+                source: transform(s),
+                code: c,
+                propertyIndices: pis,
+                values: vals.map(transform),
+                cacheSlot: cs,
+                deoptID: id
+            )
         case .callSpreadDirect(let c, let cv, let r, let aa, let sr, let reg, let w, let id):
             self = .callSpreadDirect(
                 callee: c,
@@ -1603,6 +1742,8 @@ extension IROp {
             return "guardBoundFunction \(v) code=\(c.name ?? "<anon>")(\(n)) deopt#\(d)"
         case .guardObjectProtoShape(let s, let d):
             return "guardObjectProtoShape #\(s) deopt#\(d)"
+        case .guardStringProtoDirect(let s, let sl, let p, let d):
+            return "guardStringProtoDirect #\(s)[\(sl)] fn=0x\(String(p, radix: 16)) deopt#\(d)"
         case .guardNativeDirect(let v, let p, let d):
             return "guardNativeDirect \(v) fn=0x\(String(p, radix: 16)) deopt#\(d)"
         case .guardDenseArray(let v, let d): return "guardDenseArray \(v) deopt#\(d)"
@@ -1689,6 +1830,16 @@ extension IROp {
         case .allocObject(_, let p, let vals, let d):
             let s = vals.map(\.description).joined(separator: ", ")
             return "allocObject plan=\(p.map(String.init) ?? "empty") {\(s)} deopt#\(d)"
+        case .spreadObject(let t, let s, let d):
+            return "spreadObject \(t) <- \(s) deopt#\(d)"
+        case .defineOwnData(let t, _, let pi, let v, let d):
+            return "defineOwnData \(t)[prop#\(pi)] = \(v) deopt#\(d)"
+        case .restObject(let s, let ex, let d):
+            let es = ex.map(\.description).joined(separator: ", ")
+            return "restObject \(s) - [\(es)] deopt#\(d)"
+        case .allocSpreadObject(let s, _, let pis, let vals, _, let d):
+            let vs = vals.map(\.description).joined(separator: ", ")
+            return "allocSpreadObject {...\(s), props=\(pis), vals=[\(vs)]} deopt#\(d)"
         case .loadCtorPrototype(let c, let d): return "loadCtorPrototype \(c) deopt#\(d)"
         case .allocConstructed(let c, let p, let s, let d):
             return "allocConstructed \(c) proto=\(p) shape=#\(s) deopt#\(d)"
@@ -1753,6 +1904,9 @@ extension IROp {
         case .callDirect(let c, _, let r, let args, _, _, let d):
             let argStr = args.map(\.description).joined(separator: ", ")
             return "callDirect \(c.name ?? "<anon>")(this=\(r), \(argStr)) deopt#\(d)"
+        case .callNativeDirect(let p, let r, let args, let d):
+            let argStr = args.map(\.description).joined(separator: ", ")
+            return "callNativeDirect 0x\(String(p, radix: 16))(this=\(r), \(argStr)) deopt#\(d)"
         case .callSpreadDirect(let c, _, let r, let aa, _, _, _, let d):
             return "callSpreadDirect \(c.name ?? "<anon>")(this=\(r), ...\(aa)) deopt#\(d)"
         case .callGeneric(let c, let r, let args, let m, _, _, _, _, let d):
@@ -1775,6 +1929,10 @@ extension IROp {
             return "hasPrivate \(obj) off=\(off)\(ownStr) deopt#\(d)"
         case .loadNamedDynamic(let obj, let c, let ni, _, let d):
             return "loadNamedDynamic \(obj).\(c.names[ni].pointee.text.text) deopt#\(d)"
+        case .storeNamedDynamic(let obj, let c, let ni, let val, _, let d):
+            return "storeNamedDynamic \(obj).\(c.names[ni].pointee.text.text) = \(val) deopt#\(d)"
+        case .objectPlainKeyCount(let obj, let d):
+            return "objectPlainKeyCount \(obj) deopt#\(d)"
         case .getElemString(let obj, let key, let d):
             return "getElemString \(obj)[\(key)] deopt#\(d)"
         case .setElemString(let obj, let key, let val, let d):
@@ -3513,7 +3671,7 @@ enum Tier2IRBuilder {
                             }
                         case .data:
                             if entry.depth == 0 {
-                                if hasLocalClass && code.tier2DeoptCount > 0,
+                                if forceDynamicNamed || (hasLocalClass && code.tier2DeoptCount > 0),
                                     code.names[ops[2].word].pointee.packed != nil,
                                     let slot = feedback?.allocateDynamicNamedSlot()
                                 {
@@ -3539,6 +3697,21 @@ enum Tier2IRBuilder {
                                         word: w
                                     )
                                 }
+                            } else if forceDynamicNamed || (hasLocalClass && code.tier2DeoptCount > 0),
+                                code.names[ops[2].word].pointee.packed != nil,
+                                let slot = feedback?.allocateDynamicNamedSlot()
+                            {
+                                env[dst] = emitVal(
+                                    .loadNamedDynamic(
+                                        object: obj,
+                                        code: code,
+                                        nameIndex: ops[2].word,
+                                        cacheSlot: slot,
+                                        deoptID: deoptID
+                                    ),
+                                    type: .tagged,
+                                    word: w
+                                )
                             } else {
                                 _ = emit(.guardProtoChain(obj, entry: entry, deoptID: deoptID), word: w)
                                 let loaded = emitVal(
@@ -3840,6 +4013,24 @@ enum Tier2IRBuilder {
                         // post-materialization shape in cold entry-block setup code.
                         _ = emit(
                             .runtimeFallback(bytecodeWord: w, operands: [obj, val], deoptID: deoptID),
+                            word: w
+                        )
+                    } else if feedback?.hasPrivateNamedReceiver(at: w) == true
+                        || forceDynamicNamed
+                        || (hasLocalClass && code.tier2DeoptCount > 0),
+                        feedback?.monomorphicCallee(at: w) == nil,
+                        code.names[ops[1].word].pointee.packed != nil,
+                        let slot = feedback?.allocateDynamicNamedSlot()
+                    {
+                        _ = emit(
+                            .storeNamedDynamic(
+                                object: obj,
+                                code: code,
+                                nameIndex: ops[1].word,
+                                value: val,
+                                cacheSlot: slot,
+                                deoptID: deoptID
+                            ),
                             word: w
                         )
                     } else if let wc = feedback?.monomorphicWriteCache(at: cacheIdx) {
@@ -4245,8 +4436,10 @@ enum Tier2IRBuilder {
                         )
                         env[dst] = emitVal(.boxFloat64(rawF64), type: .tagged, word: w)
                     } else if let targetCode = feedback?.monomorphicCallee(at: w),
-                        targetCode.entry.takesArguments && !targetCode.entry.mirrorsParameters
-                            && targetCode.parameterCount == 0 && !targetCode.entry.takesRest
+                        !targetCode.entry.mirrorsParameters && !targetCode.entry.takesRest,
+                        (targetCode.entry.takesArguments && targetCode.parameterCount == 0)
+                            || (!targetCode.entry.takesArguments
+                                && Tier2Optimizer.isInlinableCallee(targetCode))
                     {
                         _ = emit(.guardFunction(callee, expectedCode: targetCode, deoptID: deoptID), word: w)
                         if isSingleRaw {
@@ -4668,6 +4861,29 @@ enum Tier2IRBuilder {
                             word: w
                         )
                         env[dst] = emitVal(.boxInt32(ch), type: .tagged, word: w)
+                    } else if mask.isOnlyString,
+                        let strDirect = feedback?.stringPrototypeDirect(named: propName)
+                    {
+                        _ = emit(.guardString(recv, deoptID: deoptID), word: w)
+                        _ = emit(
+                            .guardStringProtoDirect(
+                                shapeID: strDirect.protoShapeID,
+                                slot: strDirect.slot,
+                                expectedDirect: strDirect.directPtr,
+                                deoptID: deoptID
+                            ),
+                            word: w
+                        )
+                        env[dst] = emitVal(
+                            .callNativeDirect(
+                                directPtr: strDirect.directPtr,
+                                receiver: recv,
+                                args: args,
+                                deoptID: deoptID
+                            ),
+                            type: .tagged,
+                            word: w
+                        )
                     } else if (propName == "push" && argc == 1) || (propName == "pop" && argc == 0),
                         let arrInfo = feedback?.monomorphicArrayIntrinsic(
                             at: w,
@@ -4892,6 +5108,7 @@ enum Tier2IRBuilder {
                             word: w
                         )
                     } else if feedback?.hasPrivateNamedReceiver(at: w) == true
+                        || forceDynamicNamed
                         || (hasLocalClass && code.tier2DeoptCount > 0)
                         || (feedback?.polymorphicReadEntries(at: cacheIdx).count ?? 0) >= 2,
                         let targetCode = feedback?.monomorphicCallee(at: w),
@@ -5162,6 +5379,44 @@ enum Tier2IRBuilder {
                             type: .tagged,
                             word: w
                         )
+                    } else if let directPtr = feedback?.monomorphicNativeDirect(at: w),
+                        let entry = feedback?.monomorphicReadEntry(at: cacheIdx),
+                        entry.kind == .data
+                    {
+                        if entry.depth == 0 {
+                            _ = emit(
+                                .guardShape(recv, shapeID: entry.receiverShapeID, deoptID: deoptID),
+                                word: w
+                            )
+                        } else {
+                            _ = emit(.guardProtoChain(recv, entry: entry, deoptID: deoptID), word: w)
+                        }
+                        let fnSlot =
+                            entry.depth == 0
+                            ? emitVal(.loadOwnSlot(object: recv, slot: entry.slot), type: .tagged, word: w)
+                            : emitVal(
+                                .loadProtoSlot(object: recv, depth: entry.depth, slot: entry.slot),
+                                type: .tagged,
+                                word: w
+                            )
+                        _ = emit(
+                            .guardNativeDirect(
+                                fnSlot,
+                                expectedDirect: directPtr,
+                                deoptID: deoptID
+                            ),
+                            word: w
+                        )
+                        env[dst] = emitVal(
+                            .callNativeDirect(
+                                directPtr: directPtr,
+                                receiver: recv,
+                                args: args,
+                                deoptID: deoptID
+                            ),
+                            type: .tagged,
+                            word: w
+                        )
                     } else {
                         let undef = emitVal(.constUndefined, type: .tagged, word: w)
                         env[dst] = emitVal(
@@ -5214,6 +5469,57 @@ enum Tier2IRBuilder {
                     } else {
                         env[dst] = emitVal(
                             .runtimeFallback(bytecodeWord: w, operands: elems, deoptID: deoptID),
+                            type: .object,
+                            word: w
+                        )
+                    }
+
+                case .defineProperty:
+                    let target = readReg(regOf(ops[0].word))
+                    let propIdx = Int(ops[1].word)
+                    let val = readReg(regOf(ops[2].word))
+                    let deoptID = makeSnapshot(at: w, live: live, env: env)
+                    let prop = code.properties[Int32(propIdx)].pointee
+                    let needsHome: Bool =
+                        if case .function(let fnNode) = prop.value { fnNode.needsHomeObject } else { false }
+                    if prop.kind == .spread {
+                        _ = emit(.spreadObject(target: target, source: val, deoptID: deoptID), word: w)
+                    } else if prop.kind == .value, case .fixed = prop.key, !needsHome {
+                        _ = emit(
+                            .defineOwnData(
+                                target: target,
+                                code: code,
+                                propertyIndex: propIdx,
+                                value: val,
+                                deoptID: deoptID
+                            ),
+                            word: w
+                        )
+                    } else {
+                        _ = emit(
+                            .runtimeFallback(bytecodeWord: w, operands: [target, val], deoptID: deoptID),
+                            word: w
+                        )
+                    }
+
+                case .restObject:
+                    let dst = regOf(ops[0].word)
+                    let src = readReg(regOf(ops[1].word))
+                    let win = regOf(ops[2].word)
+                    let count = Int(ops[3].word)
+                    let deoptID = makeSnapshot(at: w, live: live, env: env)
+                    if count <= 8 {
+                        let excl = (0..<count).map { readReg(win + $0) }
+                        env[dst] = emitVal(
+                            .restObject(source: src, excluded: excl, deoptID: deoptID),
+                            type: .object,
+                            word: w
+                        )
+                    } else {
+                        var opsList = [src]
+                        for k in 0..<count { opsList.append(readReg(win + k)) }
+                        env[dst] = emitVal(
+                            .runtimeFallback(bytecodeWord: w, operands: opsList, deoptID: deoptID),
                             type: .object,
                             word: w
                         )
@@ -6776,7 +7082,7 @@ enum IRVerifier {
             .guardDenseArray(let v, _), .guardTypedArray(let v, _, _):
             try expectVoid()
             try expectObjectOperand(v, "object guard operand")
-        case .guardObjectProtoShape:
+        case .guardObjectProtoShape, .guardStringProtoDirect:
             try expectVoid()
         case .guardString(let v, _):
             try expectVoid()
@@ -7073,6 +7379,13 @@ enum IRVerifier {
             if let res = inst.result, !res.type.isTaggedCompatible && res.type != .borrowedObj {
                 try fail("loadNamedDynamic result must be tagged-compatible or borrowedObj, got \(res.type)")
             }
+        case .storeNamedDynamic(let obj, _, _, let val, _, _):
+            try expectVoid()
+            try expectTagged(obj, "storeNamedDynamic object")
+            try expectTagged(val, "storeNamedDynamic value")
+        case .objectPlainKeyCount(let obj, _):
+            try expectTagged(obj, "objectPlainKeyCount object")
+            try expectResult(.int32)
         case .getElemString(let obj, let key, _):
             try expectTagged(obj, "getElemString object")
             try expectTagged(key, "getElemString key")
@@ -7082,6 +7395,35 @@ enum IRVerifier {
             try expectTagged(obj, "setElemString object")
             try expectTagged(key, "setElemString key")
             try expectTagged(val, "setElemString value")
+        case .spreadObject(let target, let source, _):
+            try expectVoid()
+            try expectTagged(target, "spreadObject target")
+            try expectTagged(source, "spreadObject source")
+        case .defineOwnData(let target, _, _, let val, _):
+            try expectVoid()
+            try expectTagged(target, "defineOwnData target")
+            try expectTagged(val, "defineOwnData value")
+        case .restObject(let source, let excluded, _):
+            try expectTagged(source, "restObject source")
+            for (idx, ex) in excluded.enumerated() {
+                try expectTagged(ex, "restObject excluded\(idx)")
+            }
+            try expectResult(.object)
+        case .allocSpreadObject(let source, _, let pis, let vals, _, _):
+            try expectTagged(source, "allocSpreadObject source")
+            if pis.count != vals.count || vals.isEmpty || vals.count > 4 {
+                try fail("allocSpreadObject invalid override count")
+            }
+            for (idx, v) in vals.enumerated() {
+                try expectTagged(v, "allocSpreadObject val\(idx)")
+            }
+            try expectResult(.object)
+        case .callNativeDirect(_, let recv, let args, _):
+            try expectTagged(recv, "callNativeDirect receiver")
+            for (idx, a) in args.enumerated() {
+                try expectTagged(a, "callNativeDirect arg\(idx)")
+            }
+            try expectResult(.tagged)
         case .allocArray(let elems, _):
             for (idx, elem) in elems.enumerated() {
                 try expectTagged(elem, "allocArray elem\(idx)")
