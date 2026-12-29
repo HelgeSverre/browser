@@ -124,7 +124,7 @@ extension Box {
 
     func backgroundBox(_ value: String, in rect: CGRect, slice: InlineSlice = .whole) -> CGRect {
         switch BackgroundBox(value, default: .paddingBox) {
-        case .borderBox: rect
+        case .borderBox, .borderArea: rect
         case .contentBox: rect.inset(by: slice.edges(border)).inset(by: slice.edges(padding))
         case .paddingBox, .text: rect.inset(by: slice.edges(border))
         }
@@ -203,6 +203,35 @@ extension Engine {
             let bounds = box.backgroundBox(clip, in: rect, slice: slice)
             return (space.snapped(bounds), radii.inset(from: rect, to: bounds))
         }
+        func clipsToBorder(_ index: Int) -> Bool {
+            root == nil && BackgroundBox(clips[index]) == .borderArea
+        }
+
+        // The border occupies the area between the two rounded boxes. Keep the
+        // hole local to one layer so lower layers can show through it.
+        func paintLayer(
+            _ index: Int,
+            bounds: CGRect,
+            corner: CornerRadii,
+            commands: inout [DrawCommand],
+            draw: (inout [DrawCommand], CornerRadii) -> Void
+        ) {
+            guard clipsToBorder(index) else {
+                draw(&commands, corner)
+                return
+            }
+            let padding = rect.inset(by: slice.edges(box.border))
+            let inner = space.snapped(padding)
+            guard inner != space.snapped(rect) else { return }
+            commands.append(.clip(bounds, radii: corner))
+            if !inner.isEmpty {
+                commands.append(.clipOut(inner, radii: radii.inset(from: rect, to: padding)))
+            }
+            draw(&commands, .zero)
+            if !inner.isEmpty { commands.append(.restore) }
+            commands.append(.restore)
+        }
+
         func clipsToText(_ index: Int) -> Bool {
             textMask != nil && BackgroundBox(clips[index], default: .borderBox) == .text
         }
@@ -238,7 +267,11 @@ extension Engine {
         if let color, color.w > 0 {
             begin(bottom, in: &commands)
             let (area, corner) = clip(bottom)
-            if !area.isEmpty { commands.append(.fill(area, color, radii: corner)) }
+            if !area.isEmpty {
+                paintLayer(bottom, bounds: area, corner: corner, commands: &commands) { commands, radii in
+                    commands.append(.fill(area, color, radii: radii))
+                }
+            }
         }
         guard hasImages else { return }
 
@@ -335,7 +368,8 @@ extension Engine {
                 // Painting a hidden fill applies fractional edge coverage twice.
                 // An opaque gradient must cover the same clip without gaps, and
                 // blended backgrounds keep background-color to blend against.
-                if !mayBlend, commands.count > backgroundStart, clipsToText(index) == clipsToText(bottom),
+                if !mayBlend, !clipsToBorder(index), commands.count > backgroundStart,
+                    clipsToText(index) == clipsToText(bottom),
                     case .fill(let fill, _, let radii) = commands[backgroundStart],
                     fill == bounds, radii == corner, geometry.bounds.contains(fill),
                     geometry.pattern.step == geometry.pattern.size,
@@ -349,18 +383,21 @@ extension Engine {
             }
             begin(index, in: &commands)
             let layerStart = commands.count
-            if let layerCommands {
-                var group = layerCommands
-                group.isolate(GroupEffects(opacity: 1), from: 0)
-                if geometry.bounds != bounds || corner != .zero {
-                    var effects = GroupEffects(opacity: 1)
-                    effects.clipShape = ClipShape(path: corner.path(in: bounds), evenOdd: false)
-                    group.isolate(effects, from: 0)
+            paintLayer(index, bounds: bounds, corner: corner, commands: &commands) { commands, corner in
+                if let layerCommands {
+                    var group = layerCommands
+                    group.isolate(GroupEffects(opacity: 1), from: 0)
+                    if geometry.bounds != bounds || corner != .zero {
+                        var effects = GroupEffects(opacity: 1)
+                        effects.clipShape = ClipShape(path: corner.path(in: bounds), evenOdd: false)
+                        group.isolate(effects, from: 0)
+                    }
+                    commands.append(contentsOf: group)
+                } else {
+                    commands.append(command, bounds: geometry.bounds, clippedTo: bounds, radii: corner)
                 }
-                commands.append(contentsOf: group)
-            } else {
-                commands.append(command, bounds: geometry.bounds, clippedTo: bounds, radii: corner)
             }
+            guard commands.count > layerStart else { continue }
             let mode = BlendMode(name: blendModes[index]) ?? .normal
             if mode != .normal {
                 hasBlendedLayer = true

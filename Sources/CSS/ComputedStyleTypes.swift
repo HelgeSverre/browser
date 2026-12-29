@@ -2066,12 +2066,14 @@ package enum CSSBackgroundBox: UInt8, Equatable, Hashable, Sendable {
     case paddingBox
     case contentBox
     case text
+    case borderArea
 
     package init?(exact raw: String) {
         switch raw {
         case "border-box": self = .borderBox
         case "padding-box": self = .paddingBox
         case "content-box": self = .contentBox
+        case "border-area": self = .borderArea
         case "text": self = .text
         default: return nil
         }
@@ -2086,6 +2088,7 @@ package enum CSSBackgroundBox: UInt8, Equatable, Hashable, Sendable {
         case .borderBox: "border-box"
         case .paddingBox: "padding-box"
         case .contentBox: "content-box"
+        case .borderArea: "border-area"
         case .text: "text"
         }
     }
