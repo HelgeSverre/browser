@@ -1662,7 +1662,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
     }
 
-    /// Yield to any pending resize or loading paint before recording the document.
+    /// Debounce resize and loading paints to avoid recording every intermediate layout.
     /// The first input can then move the committed frame while a page task is running.
     private func prepareScroll(after frame: Frame) {
         guard frame.awaitingFirstScroll, frame.scrolling == nil, !frame.scrollPreviewUnavailable,
@@ -1670,8 +1670,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         else { return }
         preparingScroll = Task { [weak self, content] in
             defer { if !Task.isCancelled { self?.preparingScroll = nil } }
-            await Task.yield()
-            guard !Task.isCancelled else { return }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             let retained = await content.scrollContent(for: frame)
             guard !Task.isCancelled, let self, frameData?.documentID == frame.documentID,
                 frameData?.request == frame.request, revision == frame.request.revision
