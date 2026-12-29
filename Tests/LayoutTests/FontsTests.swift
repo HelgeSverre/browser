@@ -280,8 +280,20 @@ struct FontsTests {
         #expect(systemFromSecond === systemFromThird)
 
         let uiFromSecond = secondBook.font(family: "system-ui", size: 15, weight: 600, italic: false)
-        let uiFromThird = thirdBook.font(family: "-apple-system", size: 15, weight: 600, italic: false)
+        let uiFromThird = thirdBook.font(family: "BlinkMacSystemFont", size: 15, weight: 600, italic: false)
         #expect(uiFromSecond === uiFromThird)
+
+        for family in ["Menlo", "Helvetica"] {
+            let fallback = secondBook.font(
+                family: "-apple-system, " + family,
+                size: 15,
+                weight: 600,
+                italic: false
+            )
+            let ui = thirdBook.font(family: "system-ui, " + family, size: 15, weight: 600, italic: false)
+            #expect(CTFontCopyFamilyName(fallback) as String == family)
+            #expect(ui === uiFromSecond)
+        }
 
         let missingFallbackA = secondBook.font(
             family: "Nonexistent Platform Face, Menlo",

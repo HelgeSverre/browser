@@ -9,6 +9,19 @@ shaping. macOS CoreText supplies the native face database, glyph fallback and
 OpenType shaping backend for this project. The browser owns CSS parsing,
 resource loading, matching order and layout metrics.
 
+## System family compatibility on macOS
+
+Treat `-apple-system` as an ordinary family name. A matching page face or
+installed family can supply it. When neither exists, continue to the next
+family in the author's list. This matches Chrome on macOS and preserves
+the different line lengths authors get with trailing Menlo and Helvetica.
+A stack that relied on this name alone to select the platform UI font may
+now use the default fallback.
+
+Use `system-ui` for the platform UI font in browser-generated documents.
+Keep `BlinkMacSystemFont` as a compatibility alias. The T09 fallback strip
+compares the two trailing families with direct selections and a UI control.
+
 ## Glossary 🟢
 
 | CSS term | Browser model | Description |

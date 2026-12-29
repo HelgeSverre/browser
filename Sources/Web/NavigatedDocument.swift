@@ -172,7 +172,7 @@ enum NavigatedDocument {
     }
 
     private static let localFileStyle = Array(
-        "body{font:14px/1.5 -apple-system,sans-serif;margin:24px;max-width:48em}"
+        "body{font:14px/1.5 system-ui,sans-serif;margin:24px;max-width:48em}"
             .appending("h1{font-size:18px;margin:0 0 12px}")
             .appending("p{margin:6px 0}")
             .appending("button{margin-top:12px;padding:6px 12px;font:inherit}").utf8
