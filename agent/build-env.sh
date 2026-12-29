@@ -16,6 +16,8 @@
 #                              An explicit file path uses <path> as the slot base so parallel tests isolate.
 #   BROWSER_BUILD_LOCK_HELD    Internal re-entrancy guard (colon-separated canonical pool keys).
 #   BROWSER_MEMORY_STATE_CMD   Optional command printing "<pressure_level> <free_pct>" (for tests).
+#   BROWSER_SLOT_LABEL         What a waiting command reports for this holder. Defaults to the command line.
+#   BROWSER_SLOT_REPORT_AFTER  Seconds to wait before the first waiting report (default 5).
 
 browser_detected_cpus() {
     local ncpu
@@ -182,6 +184,33 @@ browser_slot_lock_file() {
     fi
 }
 
+# Prints a duration in seconds as 42s, 3m05s or 1h02m.
+browser_format_duration() {
+    local secs=$1
+    if ((secs < 60)); then
+        printf '%ss\n' "$secs"
+    elif ((secs < 3600)); then
+        printf '%sm%02ds\n' "$((secs / 60))" "$((secs % 60))"
+    else
+        printf '%sh%02dm\n' "$((secs / 3600))" "$((secs % 3600 / 60))"
+    fi
+}
+
+# Prints one line for each slot this command just failed to take: its checkout, age and label.
+# A holder writes its record after taking the lock, so a record is current only while the lock is held;
+# the caller passes only slots whose lock was busy, and a killed holder's record is never shown.
+browser_report_holders() {
+    local base=$1 kind=$2 now pid started checkout label slot record
+    shift 2
+    now=$(date +%s)
+    for slot in "$@"; do
+        record=$(browser_slot_lock_file "$base" "$kind" "$slot").holder
+        IFS=$'\t' read -r pid started checkout label <"$record" 2>/dev/null || continue
+        [[ $started =~ ^[0-9]+$ ]] || continue
+        echo "    $kind slot $slot: $checkout, $(browser_format_duration $((now - started))), $label (pid $pid)" >&2
+    done
+}
+
 browser_held_locks_with() {
     printf '%s\n' "${BROWSER_BUILD_LOCK_HELD:+$BROWSER_BUILD_LOCK_HELD:}$1"
 }
@@ -210,7 +239,12 @@ browser_run_with_slot_pool() {
         flag=$(mktemp "${TMPDIR:-/tmp}/browser-slot.XXXXXX") || exit 1
         trap 'rm -f "$flag"' EXIT
         start_secs=$SECONDS
-        next_report=5
+        report_after=${BROWSER_SLOT_REPORT_AFTER:-5}
+        next_report=$report_after
+        checkout=$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)
+        label=${BROWSER_SLOT_LABEL:-$*}
+        label=${label//[$'\t\n']/ }
+        ((${#label} <= 120)) || label=${label:0:117}...
         while true; do
             read -r pressure free < <(browser_memory_state)
             allowed=$(browser_allowed_slots "$kind" "$max_slots" "$pressure" "$free")
@@ -218,9 +252,21 @@ browser_run_with_slot_pool() {
                 for ((slot = 1; slot <= allowed; slot++)); do
                     lock_file=$(browser_slot_lock_file "$base" "$kind" "$slot")
                     rc=0
+                    # The command says how long it waited once it holds the slot, if that was long.
+                    notice=
+                    waited=$((SECONDS - start_secs))
+                    if ((waited >= report_after)); then
+                        notice="${0##*/}: $kind-slots: ran after waiting $(browser_format_duration "$waited")"
+                    fi
                     lockf -s -k -t 0 "$lock_file" \
                         env BROWSER_BUILD_LOCK_HELD="$new_held" \
-                        bash -c 'printf 1 >"$1"; shift; exec "$@"' _ "$flag" "$@" || rc=$?
+                        bash -c '
+                            printf 1 >"$1"
+                            printf "%s\t%s\t%s\t%s\n" "$$" "$(date +%s)" "$3" "$4" >"$2.holder"
+                            [[ -z $5 ]] || echo "$5" >&2
+                            shift 5
+                            exec "$@"
+                        ' _ "$flag" "$lock_file" "$checkout" "$label" "$notice" "$@" || rc=$?
                     if [[ -s $flag ]]; then
                         exit "$rc"
                     fi
@@ -228,13 +274,16 @@ browser_run_with_slot_pool() {
             fi
             elapsed=$((SECONDS - start_secs))
             if ((elapsed >= next_report)); then
+                waited=$(browser_format_duration "$elapsed")
                 if ((allowed == 0)); then
-                    echo "${0##*/}: $kind-slots: paused by critical memory pressure (pressure $pressure, free ${free}%)" >&2
+                    echo "${0##*/}: $kind-slots: waited $waited, paused by critical memory pressure (pressure $pressure, free ${free}%)" >&2
                 elif ((allowed < max_slots)); then
-                    echo "${0##*/}: $kind-slots: throttled by memory (pressure $pressure, free ${free}%, $allowed/$max_slots slots eligible)" >&2
+                    echo "${0##*/}: $kind-slots: waited $waited, throttled by memory (pressure $pressure, free ${free}%, $allowed/$max_slots slots eligible)" >&2
                 else
-                    echo "${0##*/}: $kind-slots: waiting ($max_slots/$max_slots busy, pressure $pressure, free ${free}%)" >&2
+                    echo "${0##*/}: $kind-slots: waited $waited ($max_slots/$max_slots busy, pressure $pressure, free ${free}%)" >&2
                 fi
+                # Every slot up to $allowed was busy a moment ago.
+                ((allowed == 0)) || browser_report_holders "$base" "$kind" $(seq 1 "$allowed")
                 next_report=$((elapsed + 15))
             fi
             sleep 0.3

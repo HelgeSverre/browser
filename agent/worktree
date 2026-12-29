@@ -157,6 +157,17 @@ list() {
     done
 }
 
+# Builds under a build slot with the shared -j cap, as agent/build does, so warming every free slot
+# does not starve the builds of working agents.
+warm_build() (
+    tools=$(cd "$(dirname "$0")" && pwd -P)
+    cd "$1"
+    # shellcheck source=agent/build-env.sh
+    source "$tools/build-env.sh"
+    BROWSER_SLOT_LABEL='agent/worktree warm' \
+        browser_run_with_build_lock swift build -j "$(browser_build_jobs)" --build-tests
+)
+
 warm() {
     local slot result=0
     fetch_main
@@ -167,7 +178,7 @@ warm() {
             git -C "$slot/browser" switch --quiet --detach origin/main
             share_openssl "$slot/browser"
             echo "agent/worktree: building $slot" >&2
-            if ! (cd "$slot/browser" && swift build --build-tests) >"$slot/warm.log" 2>&1; then
+            if ! warm_build "$slot/browser" >"$slot/warm.log" 2>&1; then
                 echo "agent/worktree: build failed, see $slot/warm.log" >&2
                 result=1
             fi

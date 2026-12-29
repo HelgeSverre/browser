@@ -10,7 +10,7 @@ source "$script_dir/build-env.sh"
 jobs=$(browser_build_jobs)
 out=agent/output/layout-atlas
 mkdir -p "$out"
-browser_run_with_build_lock bash -euo pipefail -c '
+BROWSER_SLOT_LABEL='agent/layout-atlas (build)' browser_run_with_build_lock bash -euo pipefail -c '
     out=$1
     jobs=$2
     swift build -j "$jobs" --product Snapshot
