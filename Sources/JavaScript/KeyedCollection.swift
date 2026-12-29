@@ -10,18 +10,28 @@ enum JSValueKey {
         return hash == 0 ? 1 : hash
     }
 
+    /// Fast 64-bit Fibonacci mix for IEEE-754 numbers. Both zeros map to 1 and all NaNs map to 2.
+    @inline(__always)
+    static func hashNumber(_ number: Double) -> UInt32 {
+        if number == 0 { return 1 }
+        if number != number { return 2 }
+        let bits = number.bitPattern
+        let hash = UInt32(truncatingIfNeeded: ((bits ^ (bits >> 32)) &* 0x9E37_79B9_7F4A_7C15) >> 32)
+        return hash == 0 ? 3 : hash
+    }
+
     /// Values that are the same key have the same hash.
     @inline(__always)
     static func hash(_ value: UnsafePointer<JSValue>) -> UInt32 {
-        if value.isNumber {
-            // Both zeros are one key, and all NaNs are another.
-            let number = value.number
-            return mix(number == 0 ? 0 : number == number ? number.bitPattern : 1)
-        }
+        if value.isNumber { return hashNumber(value.number) }
         if value.isObject {
             let bits = UInt64(UInt(bitPattern: value.knownObject.toOpaque()))
             let hash = UInt32(truncatingIfNeeded: ((bits ^ (bits >> 4)) &* 0x9E37_79B9_7F4A_7C15) >> 32)
             return hash == 0 ? 1 : hash
+        }
+        let words = value.words.pointee
+        if words.isInlineString {
+            return mix(words.payload.bitPattern, UInt64(words.upper) | (UInt64(words.high) << 32))
         }
         return hashOther(value.pointee)
     }
@@ -43,8 +53,14 @@ enum JSValueKey {
     /// Whether two values with the same hash are the same key.
     @inline(__always)
     static func areSame(_ left: UnsafePointer<JSValue>, _ right: UnsafePointer<JSValue>) -> Bool {
-        if left.words.pointee.isSame(as: right.words.pointee) { return true }
-        if left.isObject || right.isObject { return false }
+        let leftWords = left.words.pointee
+        let rightWords = right.words.pointee
+        if leftWords.isSame(as: rightWords) { return true }
+        if left.isObject || right.isObject || leftWords.isInlineString
+            || rightWords.isInlineString
+        {
+            return false
+        }
         return areSameOther(left.pointee, right.pointee)
     }
 
@@ -333,7 +349,7 @@ final class JSCollection {
     @inline(never)
     private func makeRoom() {
         let needed = count + count / 4 + 1
-        rebuild(capacity: needed <= used ? needed : (used < 128 ? used * 4 : used * 2))
+        rebuild(capacity: needed <= used ? needed : (used < 512 ? used * 4 : used * 2))
     }
 
     /// Moves the entries together, to storage for at least `capacity`.
@@ -435,6 +451,22 @@ final class JSCollection {
                 next = links[slot]
             }
             return -1
+        }
+        if key.isNumber {
+            let number = key.number
+            if number == number, number != 0 {
+                let target = key.words.pointee
+                while next != 0 {
+                    let slot = Int(next) &- 1
+                    if hashes[slot] == hash,
+                        (values + slot &* valuesPerEntry).words.pointee.isSame(as: target)
+                    {
+                        return slot
+                    }
+                    next = links[slot]
+                }
+                return -1
+            }
         }
         while next != 0 {
             let slot = Int(next) &- 1
@@ -562,6 +594,156 @@ final class JSCollection {
         if find(value, hash) < 0 { _ = append(value, hash) }
     }
 
+    /// The value of a number key, until something changes the collection.
+    @inline(__always)
+    func value(forNumber key: UnsafePointer<JSValue>) -> UnsafePointer<JSValue>? {
+        let number = key.number
+        let hash = JSValueKey.hashNumber(number)
+        if number == number {
+            guard let values else { return nil }
+            let canonical = number == 0 ? 0.0 : number
+            let slot: Int
+            if bucketMask == 0 {
+                var index = first
+                var found = -1
+                while index < used {
+                    if hashes[index] == hash {
+                        let candidate = values + index &* 2
+                        if candidate.isNumber, candidate.number == canonical {
+                            found = index
+                            break
+                        }
+                    }
+                    index &+= 1
+                }
+                slot = found
+            } else {
+                var next = buckets[Int(truncatingIfNeeded: hash) & bucketMask]
+                var found = -1
+                while next != 0 {
+                    let index = Int(next) &- 1
+                    if hashes[index] == hash {
+                        let candidate = values + index &* 2
+                        if candidate.isNumber, candidate.number == canonical {
+                            found = index
+                            break
+                        }
+                    }
+                    next = links[index]
+                }
+                slot = found
+            }
+            return slot < 0 ? nil : UnsafePointer(values + (slot &* 2 &+ 1))
+        }
+        let slot = find(key, hash)
+        return slot < 0 ? nil : value(at: slot)
+    }
+
+    /// Inserts or updates a number key entry without generic key-tag branching.
+    @inline(__always)
+    func setNumberKey(_ key: UnsafePointer<JSValue>, _ value: UnsafePointer<JSValue>) {
+        let number = key.number
+        let hash = JSValueKey.hashNumber(number)
+        let slot: Int
+        if number == number, let values {
+            let canonical = number == 0 ? 0.0 : number
+            if bucketMask == 0 {
+                var index = first
+                var found = -1
+                while index < used {
+                    if hashes[index] == hash {
+                        let candidate = values + index &* 2
+                        if candidate.isNumber, candidate.number == canonical {
+                            found = index
+                            break
+                        }
+                    }
+                    index &+= 1
+                }
+                slot = found
+            } else {
+                var next = buckets[Int(truncatingIfNeeded: hash) & bucketMask]
+                var found = -1
+                while next != 0 {
+                    let index = Int(next) &- 1
+                    if hashes[index] == hash {
+                        let candidate = values + index &* 2
+                        if candidate.isNumber, candidate.number == canonical {
+                            found = index
+                            break
+                        }
+                    }
+                    next = links[index]
+                }
+                slot = found
+            }
+        } else {
+            slot = find(key, hash)
+        }
+        if !value.isPlain {
+            holdsNonPlain = true
+            if value.isObject, !holdsObjects { noteObject() }
+        }
+        if slot >= 0 {
+            (values.unsafelyUnwrapped + (slot &* 2 &+ 1)).store(value.pointee)
+            return
+        }
+        if used == capacity { makeRoom() }
+        let newSlot = used
+        let entry = values.unsafelyUnwrapped + newSlot &* 2
+        entry.setNumber(number == 0 ? 0 : number)
+        hashes[newSlot] = hash
+        link(newSlot, hash)
+        positions?[newSlot] = endPosition
+        endPosition &+= 1
+        used = newSlot &+ 1
+        count &+= 1
+        (entry + 1).initializeCopy(of: value)
+    }
+
+    /// Adds a number value to a `Set` that lacks it without generic key-tag branching.
+    @inline(__always)
+    func addNumber(_ value: UnsafePointer<JSValue>) {
+        let number = value.number
+        let hash = JSValueKey.hashNumber(number)
+        if number == number {
+            let canonical = number == 0 ? 0.0 : number
+            if let values {
+                if bucketMask == 0 {
+                    var index = first
+                    while index < used {
+                        if hashes[index] == hash {
+                            let candidate = values + index
+                            if candidate.isNumber, candidate.number == canonical { return }
+                        }
+                        index &+= 1
+                    }
+                } else {
+                    var next = buckets[Int(truncatingIfNeeded: hash) & bucketMask]
+                    while next != 0 {
+                        let index = Int(next) &- 1
+                        if hashes[index] == hash {
+                            let candidate = values + index
+                            if candidate.isNumber, candidate.number == canonical { return }
+                        }
+                        next = links[index]
+                    }
+                }
+            }
+            if used == capacity { makeRoom() }
+            let newSlot = used
+            (values.unsafelyUnwrapped + newSlot).setNumber(canonical)
+            hashes[newSlot] = hash
+            link(newSlot, hash)
+            positions?[newSlot] = endPosition
+            endPosition &+= 1
+            used = newSlot &+ 1
+            count &+= 1
+            return
+        }
+        if find(value, hash) < 0 { _ = append(value, hash) }
+    }
+
     /// The value of an object key, until something changes the collection.
     @inline(__always)
     func value(forObject key: UnsafePointer<JSValue>) -> UnsafePointer<JSValue>? {
@@ -628,12 +810,20 @@ final class JSCollection {
                 }
             }
         }
-        if !value.isPlain { holdsNonPlain = true }
         if slot >= 0 {
-            if value.isObject, !holdsObjects { noteObject() }
-            (values.unsafelyUnwrapped + (slot &* 2 &+ 1)).store(value.pointee)
+            let valuePtr = values.unsafelyUnwrapped + (slot &* 2 &+ 1)
+            if value.isPlain, valuePtr.holdsPlainData {
+                valuePtr.words.pointee = value.words.pointee
+            } else {
+                if !value.isPlain {
+                    holdsNonPlain = true
+                    if value.isObject, !holdsObjects { noteObject() }
+                }
+                valuePtr.store(value.pointee)
+            }
             return
         }
+        if !value.isPlain { holdsNonPlain = true }
         if used == capacity { makeRoom() }
         let newSlot = used
         let entry = values.unsafelyUnwrapped + newSlot &* 2
@@ -741,11 +931,13 @@ final class JSCollection {
             first == 0, other.first == 0, count == used, other.count == other.used,
             combined <= Self.smallSetCapacities.two
         {
-            let result = target ?? JSCollection(isSet: true, initialCapacity: combined)
-            if target != nil { result.prepareForReuse(initialCapacity: combined) }
+            let initial = max(count, other.count)
+            let result = target ?? JSCollection(isSet: true, initialCapacity: initial)
+            if target != nil { result.prepareForReuse(initialCapacity: initial) }
             guard combined > 0 else { return result }
-            let dstValues = result.values.unsafelyUnwrapped
-            let dstHashes = result.hashes
+            var dstValues = result.values.unsafelyUnwrapped
+            var dstHashes = result.hashes
+            var dstCapacity = result.capacity
             var written = count
             if let srcValues = values, written > 0 {
                 if !holdsNonPlain {
@@ -773,8 +965,20 @@ final class JSCollection {
                         index &+= 1
                     }
                     if found { continue }
+                    if written == dstCapacity {
+                        result.used = written
+                        result.count = written
+                        result.endPosition = written
+                        result.holdsNonPlain = nonPlain
+                        if objects { result.holdsObjects = true }
+                        result.rebuild(capacity: combined)
+                        dstValues = result.values.unsafelyUnwrapped
+                        dstHashes = result.hashes
+                        dstCapacity = result.capacity
+                    }
                     (dstValues + written).initializeCopy(of: key)
                     dstHashes[written] = hash
+                    if result.bucketMask != 0 { result.link(written, hash) }
                     if other.holdsNonPlain, !key.isPlain {
                         nonPlain = true
                         if key.isObject { objects = true }
@@ -929,6 +1133,30 @@ final class JSCollection {
 
     func isSubset(of other: JSCollection) -> Bool {
         guard count <= other.count else { return false }
+        if count == 0 { return true }
+        if bucketMask == 0, other.bucketMask == 0, positions == nil, other.positions == nil,
+            first == 0, other.first == 0, count == used, other.count == other.used,
+            let srcValues = values, let otherValues = other.values
+        {
+            let srcHashes = hashes
+            let otherHashes = other.hashes
+            let otherCount = other.used
+            for srcSlot in 0..<used {
+                let hash = srcHashes[srcSlot]
+                let key = srcValues + srcSlot
+                var found = false
+                var otherSlot = 0
+                while otherSlot < otherCount {
+                    if otherHashes[otherSlot] == hash, JSValueKey.areSame(otherValues + otherSlot, key) {
+                        found = true
+                        break
+                    }
+                    otherSlot &+= 1
+                }
+                if !found { return false }
+            }
+            return true
+        }
         var isSubset = true
         forEach { key, hash in
             isSubset = other.find(key, hash) >= 0
@@ -939,6 +1167,28 @@ final class JSCollection {
 
     func isDisjoint(from other: JSCollection) -> Bool {
         let (smaller, larger) = count <= other.count ? (self, other) : (other, self)
+        if smaller.count == 0 { return true }
+        if smaller.bucketMask == 0, larger.bucketMask == 0, smaller.positions == nil,
+            larger.positions == nil, smaller.first == 0, larger.first == 0,
+            smaller.count == smaller.used, larger.count == larger.used,
+            let smallValues = smaller.values, let largeValues = larger.values
+        {
+            let smallHashes = smaller.hashes
+            let largeHashes = larger.hashes
+            let largeCount = larger.used
+            for smallSlot in 0..<smaller.used {
+                let hash = smallHashes[smallSlot]
+                let key = smallValues + smallSlot
+                var largeSlot = 0
+                while largeSlot < largeCount {
+                    if largeHashes[largeSlot] == hash, JSValueKey.areSame(largeValues + largeSlot, key) {
+                        return false
+                    }
+                    largeSlot &+= 1
+                }
+            }
+            return true
+        }
         var isDisjoint = true
         smaller.forEach { key, hash in
             isDisjoint = larger.find(key, hash) < 0

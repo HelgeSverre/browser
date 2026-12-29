@@ -47,41 +47,57 @@ extension JSInterpreter {
     }
 
     /// The next value of an iteration, or nil if there is none. Then, and after an error, it has ended.
+    @inline(__always)
     func nextValue(of registers: UnsafeMutablePointer<JSValue>) throws -> JSValue? {
+        switch try nextStep(of: registers, reusing: nil) {
+        case .done: return nil
+        case .value(let value): return value
+        case .reused: preconditionFailure("unused reuse")
+        }
+    }
+
+    /// The next step of an iteration, optionally reusing a uniquely owned 2-element entry tuple.
+    func nextStep(
+        of registers: UnsafeMutablePointer<JSValue>,
+        reusing reuse: UnsafeMutablePointer<JSValue>?
+    ) throws -> JSIterationStep {
         guard registers.isObject else {
             guard case .string(let text) = registers.pointee, case .number(let position) = registers[1] else {
-                return nil
+                return .done
             }
-            return try nextCharacter(of: text, at: position, registers)
+            guard let value = try nextCharacter(of: text, at: position, registers) else { return .done }
+            return .value(value)
         }
         do {
             try step()
-            let yielded: JSValue? = try registers.knownObject._withUnsafeGuaranteedRef {
-                iterator -> JSValue? in
+            let outcome: JSIterationStep = try registers.knownObject._withUnsafeGuaranteedRef {
+                iterator -> JSIterationStep in
                 if case .number(let position) = registers[1] {
                     guard iterator.kind == .array else {
                         var index = Int(truncatingIfNeeded: position.bitPattern)
-                        let value = try nextValue(ofBuiltin: iterator, at: &index)
+                        let step = try nextStep(ofBuiltin: iterator, at: &index, reusing: reuse)
                         (registers + 1).initialize(to: .number(Double(bitPattern: UInt64(index))))
-                        return value
+                        return step
                     }
                     let index = Int(truncatingIfNeeded: position.bitPattern)
-                    guard index < iterator.arrayLength else { return nil }
+                    guard index < iterator.arrayLength else { return .done }
                     (registers + 1).initialize(to: .number(Double(bitPattern: UInt64(index + 1))))
-                    if index < iterator.elements.count { return iterator.elements[index] }
+                    if index < iterator.elements.count { return .value(iterator.elements[index]) }
                     // A hole takes what the prototypes have for it.
-                    return try get(iterator, String(index))
+                    return .value(try get(iterator, String(index)))
                 }
                 if let coroutine = resumable(iterator, registers + 1) {
                     let (value, outcome) = try resume(coroutine, .next, .undefined)
-                    if outcome == .value { return value }
-                    if outcome == .result { return try iteratorStepValue(value) }
-                    return nil
+                    if outcome == .value { return .value(value) }
+                    if outcome == .result {
+                        return try iteratorStepValue(value).map(JSIterationStep.value) ?? .done
+                    }
+                    return .done
                 }
                 if case .iteration(let state) = iterator.builtinSlots,
                     isOriginalNext(registers[1], of: state)
                 {
-                    return try nextValue(of: state)
+                    return try nextStep(of: state, reusing: reuse)
                 }
                 var result = JSValue.undefined
                 if (registers + 1).isObject {
@@ -114,10 +130,10 @@ extension JSInterpreter {
                     ptr.end()
                     return value
                 }
-                return value
+                return value.map(JSIterationStep.value) ?? .done
             }
-            if yielded == nil { registers.store(.undefined) }
-            return yielded
+            if case .done = outcome { registers.store(.undefined) }
+            return outcome
         } catch {
             registers.store(.undefined)
             throw error
@@ -188,9 +204,19 @@ extension JSInterpreter {
                 throw error
             }
         }
-        let value = try nextValue(of: registers)
-        if value != nil || !isLoop { target.store(value ?? .undefined) }
-        frame.pointee.instruction = pc + (isLoop ? value == nil ? Int(pc[3]) : 4 : 3)
+        let step = try nextStep(of: registers, reusing: isLoop ? target : nil)
+        let isDone: Bool
+        switch step {
+        case .done:
+            if !isLoop { target.store(.undefined) }
+            isDone = true
+        case .value(let value):
+            target.store(value)
+            isDone = false
+        case .reused:
+            isDone = false
+        }
+        frame.pointee.instruction = pc + (isLoop ? isDone ? Int(pc[3]) : 4 : 3)
         return frame
     }
 
