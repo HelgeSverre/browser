@@ -58,6 +58,27 @@ extension DocumentTimeline {
         case view(metrics: ViewTimelineMetrics, lengths: CSSLength)
     }
 
+    /// Sources and consumers can occur in either order. Each scope collects only
+    /// its own names and resolves consumers after visiting the whole subtree.
+    private final class TimelineScope {
+        enum Declaration {
+            case unique(NamedTimelineEntry)
+            case ambiguous
+        }
+
+        let names: Set<String>?
+        var declarations: [String: Declaration] = [:]
+        var consumers: [(AnimationInstance, String, CSSLength)] = []
+
+        init(_ value: String) {
+            names = value == "all" ? nil : Set(splitTopLevel(value, separator: ","))
+        }
+
+        func register(_ name: String, entry: NamedTimelineEntry) {
+            declarations[name] = declarations[name] == nil ? .unique(entry) : .ambiguous
+        }
+    }
+
     private struct ExplicitTimelineGeometry {
         let frame: CGRect
         let lengths: CSSLength
@@ -87,6 +108,50 @@ extension DocumentTimeline {
         }
         var explicitGeometry: [ObjectIdentifier: ExplicitTimelineGeometry] = [:]
         var deferred: [(AnimationInstance, ScriptProgressTimelineBinding, CSSLength)] = []
+
+        var scopes: [TimelineScope] = []
+        func scope(for name: String) -> TimelineScope? {
+            scopes.last { $0.names?.contains(name) ?? true }
+        }
+
+        func update(
+            _ animation: AnimationInstance,
+            _ progress: Double?,
+            _ mapping: ViewTimelineKeyframeMapping?
+        ) {
+            if animation.scrollProgress != progress || animation.rule.viewKeyframeMapping != mapping {
+                animation.scrollProgress = progress
+                animation.rule.viewKeyframeMapping = mapping
+                changed = true
+            }
+        }
+
+        func sampleNamed(_ anim: AnimationInstance, entry: NamedTimelineEntry?, lengths: CSSLength) {
+            let nextProgress: Double?
+            let nextViewMapping: ViewTimelineKeyframeMapping?
+            switch entry {
+            case .scroll(let sample, _):
+                nextProgress = anim.rule.range.progress(
+                    scrollOffset: sample.offset,
+                    maxScroll: sample.maxScroll,
+                    lengths: lengths
+                )
+                nextViewMapping = nil
+            case .view(let metrics, let subjectLengths):
+                nextProgress = anim.rule.range.viewProgress(
+                    metrics: metrics,
+                    lengths: subjectLengths
+                )
+                nextViewMapping = anim.rule.range.viewKeyframeMapping(
+                    metrics: metrics,
+                    lengths: subjectLengths
+                )
+            case nil:
+                nextProgress = nil
+                nextViewMapping = nil
+            }
+            update(anim, nextProgress, nextViewMapping)
+        }
 
         func visit(
             _ box: Box,
@@ -131,14 +196,26 @@ extension DocumentTimeline {
                     nil
                 }
 
+            let scopeValue = box.style["timeline-scope"] ?? "none"
+            if scopeValue != "none" { scopes.append(TimelineScope(scopeValue)) }
             var currentNamed = named
+            func declare(_ name: String, _ entry: NamedTimelineEntry) {
+                if let owner = scope(for: name) {
+                    owner.register(name, entry: entry)
+                } else {
+                    currentNamed[name] = entry
+                }
+            }
             let declared = ScrollTimeline.definitions(in: box.style)
             if !declared.isEmpty {
                 let source = ownScroll ?? rootSource
                 for def in declared {
-                    currentNamed[def.name] = .scroll(
-                        sample: source.sample(for: def.axis),
-                        writingMode: writingMode
+                    declare(
+                        def.name,
+                        .scroll(
+                            sample: source.sample(for: def.axis),
+                            writingMode: writingMode
+                        )
                     )
                 }
             }
@@ -151,7 +228,7 @@ extension DocumentTimeline {
                         inset: def.inset,
                         lengths: box.lengths
                     )
-                    currentNamed[def.name] = .view(metrics: metrics, lengths: box.lengths)
+                    declare(def.name, .view(metrics: metrics, lengths: box.lengths))
                 }
             }
 
@@ -211,35 +288,14 @@ extension DocumentTimeline {
                                 lengths: box.lengths
                             )
                         case .named(let name):
-                            switch currentNamed[name] {
-                            case .scroll(let sample, _):
-                                nextProgress = anim.rule.range.progress(
-                                    scrollOffset: sample.offset,
-                                    maxScroll: sample.maxScroll,
-                                    lengths: box.lengths
-                                )
-                                nextViewMapping = nil
-                            case .view(let metrics, let subjectLengths):
-                                nextProgress = anim.rule.range.viewProgress(
-                                    metrics: metrics,
-                                    lengths: subjectLengths
-                                )
-                                nextViewMapping = anim.rule.range.viewKeyframeMapping(
-                                    metrics: metrics,
-                                    lengths: subjectLengths
-                                )
-                            case nil:
-                                nextProgress = nil
-                                nextViewMapping = nil
+                            if let owner = scope(for: name) {
+                                owner.consumers.append((anim, name, box.lengths))
+                            } else {
+                                sampleNamed(anim, entry: currentNamed[name], lengths: box.lengths)
                             }
+                            continue
                         }
-                        if anim.scrollProgress != nextProgress
-                            || anim.rule.viewKeyframeMapping != nextViewMapping
-                        {
-                            anim.scrollProgress = nextProgress
-                            anim.rule.viewKeyframeMapping = nextViewMapping
-                            changed = true
-                        }
+                        update(anim, nextProgress, nextViewMapping)
                     }
                 }
             }
@@ -247,6 +303,16 @@ extension DocumentTimeline {
             let childNearest = ownScroll ?? nearest
             for child in box.children {
                 visit(child, parentOrigin: contentOrigin, nearest: childNearest, named: currentNamed)
+            }
+            if scopeValue != "none" {
+                let owner = scopes.removeLast()
+                for (anim, name, lengths) in owner.consumers {
+                    if case .unique(let entry) = owner.declarations[name] {
+                        sampleNamed(anim, entry: entry, lengths: lengths)
+                    } else {
+                        sampleNamed(anim, entry: nil, lengths: lengths)
+                    }
+                }
             }
         }
         visit(root, parentOrigin: .zero, nearest: rootSource, named: [:])
@@ -287,11 +353,7 @@ extension DocumentTimeline {
                 progress = animation.rule.range.viewProgress(metrics: metrics, lengths: subject.lengths)
                 mapping = animation.rule.range.viewKeyframeMapping(metrics: metrics, lengths: subject.lengths)
             }
-            if animation.scrollProgress != progress || animation.rule.viewKeyframeMapping != mapping {
-                animation.scrollProgress = progress
-                animation.rule.viewKeyframeMapping = mapping
-                changed = true
-            }
+            update(animation, progress, mapping)
         }
         let time = now()
         if changed || needsBoxSync {
