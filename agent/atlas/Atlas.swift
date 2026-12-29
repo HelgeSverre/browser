@@ -81,7 +81,7 @@ func compare(_ page: Page, id: String, width: Int, environment: String, refresh:
     }
     let trace = try run(
         URL(fileURLWithPath: ".build/debug/Snapshot"),
-        [file.path, browser.path, String(width), String(height), "--trace"]
+        [file.path, browser.path, String(width), String(height), "--trace", "--trace-client-rects"]
     )
     if page.usesAhem, trace.split(separator: "\n").first?.contains("\"Ahem\"") != true {
         throw AtlasError("Snapshot did not load Ahem")
