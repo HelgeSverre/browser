@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Browser window with a split tab</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+input::placeholder{color:inherit;opacity:1}
+</style>
+</helmet>
+<div style="position: relative; width: 100%; height: 100vh; min-height: 600px; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; background: {{t.window}}; color: {{t.text}}; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.3">
+
+<div style="height: 40px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 10px 0 14px">
+<div aria-hidden="true" style="display: flex; gap: 8px; margin-right: 14px; flex: none">
+<span style="width: 12px; height: 12px; border-radius: 50%; background: #FF5F57"></span>
+<span style="width: 12px; height: 12px; border-radius: 50%; background: #FEBC2E"></span>
+<span style="width: 12px; height: 12px; border-radius: 50%; background: #28C840"></span>
+</div>
+<sc-for list="{{tabs}}" as="tab" hint-placeholder-count="3">
+<sc-if value="{{tab.single}}" hint-placeholder-val="{{true}}">
+<div style="flex: 0 1 184px; min-width: 0; height: 28px; margin: 2px 0; box-sizing: border-box; display: flex; align-items: center; gap: 4px; padding: 0 6px 0 8px; border-radius: 7px; background: {{tab.bg}}; color: {{tab.fg}}; box-shadow: {{tab.ring}}">
+<button style="all: unset; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer">
+<span aria-hidden="true" style="flex: none; width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font-size: 10px; font-weight: 700; color: #FFFFFF; background: {{tab.fav}}">{{tab.letter}}</span>
+<span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{tab.title}}</span>
+</button>
+<sc-if value="{{tab.active}}" hint-placeholder-val="{{false}}">
+<button aria-label="Close tab" style="all: unset; flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+</sc-if>
+</div>
+</sc-if>
+<sc-if value="{{tab.pair}}" hint-placeholder-val="{{false}}">
+<div role="group" aria-label="{{tab.label}}" style="flex: 0 1 {{tab.basis}}; min-width: 0; height: 28px; margin: 2px 0; box-sizing: border-box; display: flex; align-items: center; gap: 3px; padding: 0 5px 0 8px; border-radius: 7px; color: {{tab.fg}}; box-shadow: {{tab.ring}}">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" role="img" aria-label="{{tab.markLabel}}" style="flex: none; margin-right: 2px; color: {{tab.markFg}}"><path d="{{tab.mark}}"></path></svg>
+<sc-for list="{{tab.halves}}" as="h" hint-placeholder-count="2">
+<button aria-label="{{h.label}}" style="all: unset; position: relative; flex: {{h.flex}}; min-width: 0; height: 22px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 6px; border-radius: 5px; font-size: 12.5px; cursor: pointer; font-weight: {{h.weight}}; background: {{h.bg}}; color: {{h.fg}}">
+<span aria-hidden="true" style="flex: none; width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font-size: 10px; font-weight: 700; color: #FFFFFF; background: {{h.fav}}">{{h.letter}}</span>
+<sc-if value="{{h.titled}}" hint-placeholder-val="{{true}}"><span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{h.title}}</span></sc-if>
+</button>
+</sc-for>
+<sc-if value="{{tab.active}}" hint-placeholder-val="{{false}}">
+<button aria-label="{{tab.closeLabel}}" style="all: unset; flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+</sc-if>
+</div>
+</sc-if>
+</sc-for>
+<button aria-label="New tab" style="all: unset; flex: none; width: 28px; height: 28px; margin-left: 6px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{t.text2}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+<div style="flex: 1"></div>
+<button aria-label="Search tabs" style="all: unset; flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{t.text2}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+</div>
+
+<div style="height: 44px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 10px">
+<sc-for list="{{nav}}" as="b" hint-placeholder-count="3">
+<button aria-label="{{b.label}}" style="all: unset; flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{b.fg}}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{b.d}}"></path></svg></button>
+</sc-for>
+<label style="flex: 1; min-width: 0; height: 32px; box-sizing: border-box; margin: 0 6px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px; border-radius: 9px; background: {{t.field}}; box-shadow: inset 0 0 0 1px {{t.border}}; color: {{t.text2}}">
+<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"></path></svg>
+<input aria-label="Address" placeholder="{{addr}}" style="all: unset; flex: 1; min-width: 0; font-size: 13px; color: {{t.text}}">
+<button aria-label="Bookmark this page" style="all: unset; flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; cursor: pointer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l2.5 5.2 5.7.8-4.1 4 1 5.6L12 17l-5.1 2.6 1-5.6-4.1-4 5.7-.8z"></path></svg></button>
+</label>
+<sc-for list="{{actions}}" as="b" hint-placeholder-count="3">
+<button aria-label="{{b.label}}" style="all: unset; flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; cursor: pointer; color: {{b.fg}}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{{b.sw}}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{b.d}}"></path></svg></button>
+</sc-for>
+</div>
+
+<div style="height: 32px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 10px 4px; overflow: hidden; font-size: 12px; color: {{t.text2}}">
+<sc-for list="{{marks}}" as="m" hint-placeholder-count="6">
+<button style="all: unset; flex: none; display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; cursor: pointer; white-space: nowrap">
+<sc-if value="{{m.folder}}" hint-placeholder-val="{{false}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"></path></svg></sc-if>
+<sc-if value="{{m.link}}" hint-placeholder-val="{{true}}"><span aria-hidden="true" style="width: 14px; height: 14px; border-radius: 4px; display: grid; place-items: center; font-size: 9px; font-weight: 700; color: #FFFFFF; background: {{m.fav}}">{{m.letter}}</span></sc-if>
+<span>{{m.label}}</span>
+</button>
+</sc-for>
+</div>
+
+<div style="position: relative; flex: 1; min-height: 0; display: flex; flex-direction: {{direction}}; border-top: 1px solid {{t.border}}; background: {{t.page}}">
+<sc-for list="{{panes}}" as="p" hint-placeholder-count="2">
+<sc-if value="{{p.divided}}" hint-placeholder-val="{{false}}">
+<div role="separator" aria-orientation="{{p.dividerAxis}}" aria-label="Resize panes" style="position: relative; z-index: 2; flex: none; width: {{p.dividerW}}; height: {{p.dividerH}}; background: {{p.dividerBg}}">
+<sc-if value="{{p.showTarget}}" hint-placeholder-val="{{false}}">
+<div aria-hidden="true" style="position: absolute; left: {{p.targetX}}; right: {{p.targetX}}; top: {{p.targetY}}; bottom: {{p.targetY}}; background: {{p.targetBg}}"></div>
+<div aria-hidden="true" style="position: absolute; left: {{p.lineX}}; right: {{p.lineX}}; top: {{p.lineY}}; bottom: {{p.lineY}}; background: {{p.accent}}"></div>
+<div style="position: absolute; left: {{p.noteLeft}}; top: {{p.noteTop}}; white-space: nowrap; padding: 6px 10px; border-radius: 8px; font-size: 11.5px; background: {{p.raised}}; color: {{p.text}}; box-shadow: {{p.pop}}">Line 1 px, drag target 9 px. Shown here on hover: 3 px accent. Double-click sets equal halves.</div>
+</sc-if>
+</div>
+</sc-if>
+<section aria-label="{{p.groupLabel}}" style="position: relative; flex: {{p.flex}}; min-width: 0; min-height: 0; display: flex; flex-direction: column">
+<sc-if value="{{p.captioned}}" hint-placeholder-val="{{true}}">
+<div style="height: 22px; flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 4px 0 6px; font-size: 11.5px; background: {{p.capBg}}; color: {{p.capFg}}">
+<svg width="10" height="14" viewBox="6 3 12 18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" role="img" aria-label="Drag to move this pane" style="flex: none; cursor: grab"><path d="M9 7h.01M15 7h.01M9 12h.01M15 12h.01M9 17h.01M15 17h.01"></path></svg>
+<span style="min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: {{p.capWeight}}">{{p.origin}}</span>
+<div style="flex: 1"></div>
+<sc-if value="{{p.switcher}}" hint-placeholder-val="{{false}}">
+<button style="all: unset; flex: none; box-sizing: border-box; height: 18px; display: flex; align-items: center; gap: 5px; padding: 0 6px 0 3px; border-radius: 5px; cursor: pointer; white-space: nowrap; background: {{p.surface}}; color: {{p.text}}; box-shadow: inset 0 0 0 1px {{p.border}}">
+<span aria-hidden="true" style="width: 12px; height: 12px; border-radius: 3px; display: grid; place-items: center; font-size: 8px; font-weight: 700; color: #FFFFFF; background: {{p.otherFav}}">{{p.otherLetter}}</span>
+<span>{{p.switchLabel}}</span>
+<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 8h12l-3-3M17 16H5l3 3"></path></svg>
+</button>
+</sc-if>
+<sc-if value="{{p.showMore}}" hint-placeholder-val="{{false}}">
+<button aria-label="Pane menu" aria-haspopup="menu" style="all: unset; flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; cursor: pointer; background: {{p.moreBg}}; color: {{p.text}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"></path></svg></button>
+</sc-if>
+</div>
+</sc-if>
+<div style="flex: 1; min-height: 0; overflow: hidden; background: {{p.page}}; color: {{p.text}}">
+<sc-if value="{{p.docs}}" hint-placeholder-val="{{true}}">
+<article style="box-sizing: border-box; max-width: 640px; padding: 28px 32px; display: flex; flex-direction: column; gap: 12px">
+<h1 style="margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em">Grid layout</h1>
+<p style="margin: 0; font-size: 13.5px; line-height: 1.55; color: {{p.text2}}">A grid divides its box into rows and columns. Each track takes a fixed length, a share of the free space, or the size of its content.</p>
+<h2 style="margin: 8px 0 0; font-size: 15px; font-weight: 600">Track sizes</h2>
+<pre style="margin: 0; padding: 12px 14px; border-radius: 8px; overflow: hidden; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 12px; line-height: 1.6; background: {{p.tile}}; color: {{p.text}}">.board {
+  display: grid;
+  grid-template-columns: 200px 1fr 1fr;
+  gap: 16px;
+}</pre>
+<p style="margin: 0; font-size: 13.5px; line-height: 1.55; color: {{p.text2}}">The first column keeps 200 pixels. The other two share what is left in equal parts, after the gaps.</p>
+<h2 style="margin: 8px 0 0; font-size: 15px; font-weight: 600">Placing items</h2>
+<p style="margin: 0; font-size: 13.5px; line-height: 1.55; color: {{p.text2}}">An item without a position takes the next free cell, row by row. A line number or a named area places it by hand.</p>
+</article>
+</sc-if>
+<sc-if value="{{p.notes}}" hint-placeholder-val="{{false}}">
+<article style="box-sizing: border-box; max-width: 640px; padding: 28px 32px; display: flex; flex-direction: column; gap: 14px">
+<h1 style="margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em">Notes</h1>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 600; color: {{p.text2}}">New note
+<span style="min-height: 64px; box-sizing: border-box; padding: 9px 11px; border-radius: 8px; font-size: 13px; font-weight: 400; line-height: 1.5; background: {{p.fieldBg}}; color: {{p.text}}; box-shadow: inset 0 0 0 1px {{p.border}}">Fixed first column, two equal shares. Check the gap against the draft<span aria-hidden="true" style="display: inline-block; width: 1px; height: 15px; margin-left: 1px; vertical-align: -2px; background: {{p.text}}"></span></span>
+</label>
+<div style="display: flex; flex-direction: column; gap: 8px; font-size: 13.5px">
+<label style="display: flex; align-items: center; gap: 9px"><input type="checkbox" checked style="margin: 0; accent-color: {{p.accent}}"><span style="color: {{p.text2}}">Read the track sizing section</span></label>
+<label style="display: flex; align-items: center; gap: 9px"><input type="checkbox" style="margin: 0; accent-color: {{p.accent}}"><span>Try the three-column example</span></label>
+<label style="display: flex; align-items: center; gap: 9px"><input type="checkbox" style="margin: 0; accent-color: {{p.accent}}"><span>Compare named areas with line numbers</span></label>
+</div>
+</article>
+</sc-if>
+</div>
+<sc-if value="{{p.replacing}}" hint-placeholder-val="{{false}}">
+<div style="position: absolute; inset: 6px; z-index: 3; box-sizing: border-box; display: grid; place-items: center; border-radius: 8px; background: {{p.previewBg}}; border: 1.5px solid {{p.accent}}">
+<span style="height: 24px; line-height: 24px; padding: 0 10px; border-radius: 6px; font-size: 12px; font-weight: 600; background: {{p.accent}}; color: {{p.onAccent}}">Replace pane</span>
+</div>
+</sc-if>
+<sc-if value="{{p.menu}}" hint-placeholder-val="{{false}}">
+<div role="menu" aria-label="Pane" style="position: absolute; z-index: 4; top: 22px; right: 4px; width: 236px; box-sizing: border-box; display: flex; flex-direction: column; padding: 6px; border-radius: 10px; background: {{p.raised}}; box-shadow: {{p.pop}}">
+<sc-for list="{{p.menuItems}}" as="m" hint-placeholder-count="8">
+<sc-if value="{{m.sep}}" hint-placeholder-val="{{false}}"><div style="height: 1px; margin: 4px 10px; background: {{m.rule}}"></div></sc-if>
+<sc-if value="{{m.item}}" hint-placeholder-val="{{true}}">
+<button role="menuitem" style="all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 6px; cursor: pointer; background: {{m.bg}}; color: {{m.fg}}">
+<span style="flex: 1">{{m.label}}</span>
+<span style="font-size: 12px; color: {{m.sc}}">{{m.shortcut}}</span>
+</button>
+</sc-if>
+</sc-for>
+</div>
+</sc-if>
+</section>
+</sc-for>
+
+<sc-if value="{{dropping}}" hint-placeholder-val="{{false}}">
+<div style="position: absolute; z-index: 3; left: {{drop.left}}; top: {{drop.top}}; right: 0; bottom: 0; box-sizing: border-box; padding: 6px; display: flex">
+<div style="flex: 1; box-sizing: border-box; display: grid; place-items: center; border-radius: 8px; background: {{drop.bg}}; border: 1.5px solid {{t.accent}}">
+<span style="height: 24px; line-height: 24px; padding: 0 10px; border-radius: 6px; font-size: 12px; font-weight: 600; background: {{t.accent}}; color: {{t.onAccent}}">{{drop.label}}</span>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{dragging}}" hint-placeholder-val="{{false}}">
+<div aria-hidden="true" style="position: absolute; z-index: 5; left: {{ghost.left}}; top: {{ghost.top}}; width: 168px; height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 7px; font-size: 12.5px; background: {{t.surface}}; color: {{t.text}}; box-shadow: {{t.pop}}">
+<span style="flex: none; width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font-size: 10px; font-weight: 700; color: #FFFFFF; background: {{ghost.fav}}">{{ghost.letter}}</span>
+<span style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{ghost.title}}</span>
+<svg width="16" height="16" viewBox="0 0 24 24" fill="#FFFFFF" stroke="#111214" stroke-width="1.5" stroke-linejoin="round" style="position: absolute; left: 44px; top: 16px"><path d="M5 3l14 8-6 1.5L10 19z"></path></svg>
+</div>
+</sc-if>
+</div>
+
+<sc-if value="{{tabMenuOpen}}" hint-placeholder-val="{{false}}">
+<div role="menu" aria-label="Tab" style="position: absolute; z-index: 6; left: 262px; top: 36px; width: 236px; box-sizing: border-box; display: flex; flex-direction: column; padding: 6px; border-radius: 10px; background: {{t.raised}}; box-shadow: {{t.pop}}">
+<sc-for list="{{tabMenu}}" as="m" hint-placeholder-count="10">
+<sc-if value="{{m.sep}}" hint-placeholder-val="{{false}}"><div style="height: 1px; margin: 4px 10px; background: {{m.rule}}"></div></sc-if>
+<sc-if value="{{m.item}}" hint-placeholder-val="{{true}}">
+<button role="menuitem" style="all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 6px; cursor: pointer; background: {{m.bg}}; color: {{m.fg}}">
+<span style="flex: 1">{{m.label}}</span>
+<span style="font-size: 12px; color: {{m.sc}}">{{m.shortcut}}</span>
+<sc-if value="{{m.sub}}" hint-placeholder-val="{{false}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></sc-if>
+</button>
+</sc-if>
+</sc-for>
+</div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"axis":{"editor":"enum","options":["sideBySide","stacked"],"default":"sideBySide"},"active":{"editor":"enum","options":["first","second"],"default":"first"},"scene":{"editor":"enum","options":["plain","details","dropRight","dropBelow","replace","narrow","tabMenu"],"default":"plain"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  tokens(theme) {
+    return theme === 'light'
+      ? { window: '#E8E9EC', surface: '#FFFFFF', field: '#FBFBFC', border: '#CFD2D8', text: '#1B1C1F', text2: '#4E5259', text3: '#5F636B', accent: '#3457D5', onAccent: '#FFFFFF', page: '#FFFFFF', tile: '#F3F4F6', hover: '#DCDEE3', raised: '#FFFFFF', pop: '0 0 0 1px #CFD2D8, 0 12px 32px rgba(20, 22, 28, 0.16)' }
+      : { window: '#18191C', surface: '#2B2D33', field: '#0F1012', border: '#34373E', text: '#ECEDEF', text2: '#B1B5BD', text3: '#8E939D', accent: '#7C9CFF', onAccent: '#0E1220', page: '#111214', tile: '#1C1D21', hover: '#26282D', raised: '#2B2D33', pop: '0 0 0 1px #3D4048, 0 12px 32px rgba(0, 0, 0, 0.45)' };
+  }
+  renderVals() {
+    const theme = this.props.theme === 'light' ? 'light' : 'dark';
+    const t = this.tokens(theme);
+    const stacked = this.props.axis === 'stacked';
+    const scene = this.props.scene ?? 'plain';
+    const second = this.props.active === 'second';
+    const sub = theme === 'light' ? '#5F636B' : '#A4A8B1';
+    const pages = {
+      docs: { title: 'Docs', origin: 'docs.test', fav: '#2F5FD0', addr: 'docs.test/layout/grid' },
+      notes: { title: 'Notes', origin: 'notes.test', fav: '#1F7A46', addr: 'notes.test/today' },
+    };
+    // The tab is still one ordinary page while another tab is dragged to its edge, or its menu is open.
+    const single = scene === 'dropRight' || scene === 'dropBelow' || scene === 'tabMenu';
+    const narrow = scene === 'narrow';
+    const activeKey = !single && second ? 'notes' : 'docs';
+    const ring = 'inset 0 0 0 1px ' + t.border;
+
+    const tab = (title, fav, active) => ({
+      single: true, pair: false, halves: [], title, letter: title[0], fav, active: !!active,
+      bg: active ? t.surface : 'transparent', fg: active ? t.text : t.text2, ring: active ? ring : 'none',
+    });
+    const half = (key, compact) => {
+      const page = pages[key];
+      const active = key === activeKey;
+      return {
+        title: page.title, letter: page.title[0], fav: page.fav, active,
+        label: page.title + (active ? ', focused pane' : ''),
+        titled: active || !compact, flex: active || !compact ? '1 1 0' : 'none',
+        weight: active ? 600 : 400, bg: active ? t.surface : 'transparent', fg: active ? t.text : t.text2,
+        accent: t.accent,
+      };
+    };
+    const pairTab = {
+      single: false, pair: true, active: true, basis: narrow ? '150px' : '300px',
+      label: 'Split tab: Docs and Notes, ' + (stacked ? 'stacked' : 'side by side'),
+      closeLabel: 'Close ' + pages[activeKey].title,
+      fg: t.text, ring, markFg: t.text3,
+      markLabel: stacked ? 'Stacked' : 'Side by side',
+      mark: stacked ? 'M4 5h16v14H4zM4 12h16' : 'M4 5h16v14H4zM12 5v14',
+      halves: [half('docs', narrow), half('notes', narrow)],
+    };
+    const tabs = single
+      ? [tab('News', '#B4530A'), tab('Docs', pages.docs.fav, true)]
+          .concat(scene === 'tabMenu' ? [tab('Notes', pages.notes.fav)] : [], [tab('Release notes', '#B93A7A')])
+      : [tab('News', '#B4530A')].filter(() => scene !== 'replace')
+          .concat([pairTab], narrow ? [] : [tab('Release notes', '#B93A7A')]);
+
+    const item = (label, shortcut, hot, extra) => Object.assign({
+      item: true, sep: false, label, shortcut: shortcut || '', sub: false,
+      bg: hot ? t.accent : 'transparent', fg: hot ? t.onAccent : t.text, sc: hot ? t.onAccent : sub,
+    }, extra);
+    const sep = () => ({ sep: true, item: false, rule: t.border });
+
+    const pane = (key, index) => {
+      const page = pages[key];
+      const active = key === activeKey;
+      const other = pages[key === 'docs' ? 'notes' : 'docs'];
+      const details = scene === 'details';
+      return {
+        docs: key === 'docs', notes: key === 'notes', origin: page.origin,
+        groupLabel: single ? page.title : page.title + ', ' + (stacked ? (index ? 'bottom' : 'top') : (index ? 'right' : 'left')) + ' pane',
+        flex: '1 1 0', captioned: !single, focused: !single && !narrow && active,
+        capBg: t.window, capFg: active ? t.text : t.text3, capWeight: active ? 600 : 400,
+        showMore: (details && active) || narrow, moreBg: details ? t.hover : 'transparent',
+        switcher: narrow, switchLabel: 'Show ' + other.origin, otherFav: other.fav, otherLetter: other.title[0],
+        menu: details && active,
+        menuItems: [
+          item('Focus Other Pane', '⌃⌘O', true), item('Swap Panes', '⌃⌘X'),
+          item(stacked ? 'Place Side by Side' : 'Stack Panes', '⌃⌘R'), sep(),
+          item('Separate into Tabs', '⌃⌘U'), sep(),
+          item('Close Pane', '⌘W'), item('Close Both', '⌥⌘W'),
+        ],
+        replacing: scene === 'replace' && index === 1,
+        divided: index > 0, dividerAxis: stacked ? 'horizontal' : 'vertical',
+        dividerW: stacked ? 'auto' : '1px', dividerH: stacked ? '1px' : 'auto', dividerBg: t.border,
+        showTarget: details,
+        targetX: stacked ? '0' : '-4px', targetY: stacked ? '-4px' : '0', targetBg: t.accent + '2E',
+        lineX: stacked ? '0' : '-1px', lineY: stacked ? '-1px' : '0',
+        noteLeft: stacked ? '32px' : '16px', noteTop: stacked ? '14px' : '62%',
+        page: t.page, tile: t.tile, fieldBg: t.field, surface: t.surface, raised: t.raised, pop: t.pop,
+        border: t.border, text: t.text, text2: t.text2, accent: t.accent, onAccent: t.onAccent,
+        previewBg: t.accent + '2E',
+      };
+    };
+    const panes = single
+      ? [pane('docs', 0)]
+      : narrow ? [pane(activeKey, 0)] : [pane('docs', 0), pane('notes', 1)];
+
+    const below = scene === 'dropBelow';
+    return {
+      t, tabs, panes,
+      direction: stacked ? 'column' : 'row',
+      addr: pages[activeKey].addr,
+      dropping: scene === 'dropRight' || below,
+      drop: { left: below ? '0' : '50%', top: below ? '50%' : '0', bg: t.accent + '2E', label: below ? 'Split Below' : 'Split Right' },
+      dragging: scene === 'dropRight' || below || scene === 'replace',
+      ghost: scene === 'replace'
+        ? { title: 'News', letter: 'N', fav: '#B4530A', left: '70%', top: '34%' }
+        : { title: 'Notes', letter: 'N', fav: pages.notes.fav, left: below ? '46%' : '82%', top: below ? '80%' : '40%' },
+      tabMenuOpen: scene === 'tabMenu',
+      tabMenu: [
+        item('Reload Tab', '⌘R'), item('Duplicate Tab'), item('Pin Tab'), item('Add to Group', '', false, { sub: true }), sep(),
+        item('Split Right', '⌃⌘S', true), item('Split Below', '⌃⇧⌘S'), sep(),
+        item('Close Tab', '⌘W'), item('Close Other Tabs'),
+      ],
+      nav: [
+        { label: 'Back', d: 'M15 5l-7 7 7 7', fg: t.text2 },
+        { label: 'Forward', d: 'M9 5l7 7-7 7', fg: t.border },
+        { label: 'Reload', d: 'M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5', fg: t.text2 },
+      ],
+      actions: [
+        { label: 'Downloads', d: 'M12 4v11M7 11l5 5 5-5M5 20h14', sw: 1.75, fg: t.text2 },
+        { label: 'Bookmarks panel', d: 'M4 5h16v14H4zM9 5v14', sw: 1.75, fg: t.text2 },
+        { label: 'Menu', d: 'M5 12h.01M12 12h.01M19 12h.01', sw: 3, fg: t.text2 },
+      ],
+      marks: [['Standards', true], ['Reference', true], ['Grid layout'], ['Fetch standard'], ['Test results'], ['Docs'], ['Mail'], ['Calendar']]
+        .map((m, i) => ({
+          label: m[0], letter: m[0][0], folder: !!m[1], link: !m[1],
+          fav: ['#2F5FD0', '#B4530A', '#1F7A46', '#7445C7', '#B93A7A', '#0F7480'][i % 6],
+        })),
+    };
+  }
+}
+</script>
+</body>
+</html>

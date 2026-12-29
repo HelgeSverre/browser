@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Split tab treatments in the strip</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1280px; height: 880px; box-sizing: border-box; display: flex; flex-direction: column; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.3">
+<sc-for list="{{themes}}" as="th" hint-placeholder-count="2">
+<section style="flex: 1; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px; padding: 24px 32px; background: {{th.window}}; color: {{th.text}}">
+<h1 style="margin: 0; font-size: 15px; font-weight: 600">{{th.name}}</h1>
+<sc-for list="{{th.rows}}" as="row" hint-placeholder-count="4">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<h2 style="margin: 0; font-size: 12px; font-weight: 600; color: {{row.headFg}}">{{row.head}}</h2>
+<div style="display: flex; align-items: flex-start; gap: 16px">
+<sc-for list="{{row.items}}" as="it" hint-placeholder-count="3">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; align-items: center; gap: 2px; border-bottom: {{it.groupLine}}">
+<sc-if value="{{it.grouped}}" hint-placeholder-val="{{false}}"><span style="flex: none; height: 22px; line-height: 22px; padding: 0 8px; margin-right: 2px; border-radius: 6px; font-size: 11.5px; font-weight: 600; background: {{it.chipBg}}; color: {{it.chipFg}}">Layout</span></sc-if>
+<sc-if value="{{it.capsule}}" hint-placeholder-val="{{true}}">
+<div style="width: {{it.w}}; height: 28px; margin: 2px 0; box-sizing: border-box; display: flex; align-items: center; gap: 3px; padding: 0 5px 0 8px; border-radius: 7px; background: {{it.bg}}; color: {{it.fg}}; box-shadow: {{it.ring}}">
+<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" role="img" aria-label="{{it.markLabel}}" style="flex: none; margin-right: 2px; color: {{it.markFg}}"><path d="{{it.mark}}"></path></svg>
+<sc-for list="{{it.halves}}" as="h" hint-placeholder-count="2">
+<div style="position: relative; flex: {{h.flex}}; min-width: 0; height: 22px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 6px; border-radius: 5px; font-size: 12.5px; font-weight: {{h.weight}}; background: {{h.bg}}; color: {{h.fg}}">
+<sc-if value="{{h.icon}}" hint-placeholder-val="{{true}}"><span aria-hidden="true" style="flex: none; width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font-size: 10px; font-weight: 700; color: #FFFFFF; background: {{h.fav}}">{{h.letter}}</span></sc-if>
+<sc-if value="{{h.spin}}" hint-placeholder-val="{{false}}"><span role="img" aria-label="Loading" style="flex: none; width: 12px; height: 12px; margin: 0 2px; box-sizing: border-box; border-radius: 50%; border: 2px solid {{h.track}}; border-top-color: {{h.accent}}"></span></sc-if>
+<sc-if value="{{h.titled}}" hint-placeholder-val="{{true}}"><span style="flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">{{h.title}}</span></sc-if>
+<sc-if value="{{h.audio}}" hint-placeholder-val="{{false}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Playing audio" style="flex: none"><path d="M4 10v4h3l5 4V6L7 10zM16 9a4 4 0 0 1 0 6"></path></svg></sc-if>
+</div>
+</sc-for>
+<sc-if value="{{it.close}}" hint-placeholder-val="{{false}}"><span style="flex: none; width: 18px; height: 18px; display: grid; place-items: center"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" role="img" aria-label="Close the focused page"><path d="M6 6l12 12M18 6L6 18"></path></svg></span></sc-if>
+</div>
+</sc-if>
+<sc-if value="{{it.composite}}" hint-placeholder-val="{{false}}">
+<div role="img" aria-label="{{it.markLabel}}" style="width: 34px; height: 28px; margin: 2px 0; display: grid; place-items: center; border-radius: 7px; background: {{it.bg}}">
+<span style="width: 16px; height: 16px; display: flex; flex-direction: {{it.tileDir}}; gap: 2px">
+<span style="flex: 1; border-radius: 2px; background: {{it.favA}}"></span>
+<span style="flex: 1; border-radius: 2px; background: {{it.favB}}"></span>
+</span>
+</div>
+</sc-if>
+</div>
+<span style="max-width: {{it.capW}}; font-size: 11.5px; color: {{it.cap}}">{{it.label}}</span>
+</div>
+</sc-for>
+</div>
+</div>
+</sc-for>
+</section>
+</sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":880}}'>
+class Component extends DCLogic {
+  theme(name) {
+    const light = name === 'Light';
+    const t = light
+      ? { window: '#E8E9EC', surface: '#FFFFFF', border: '#CFD2D8', text: '#1B1C1F', text2: '#4E5259', text3: '#5F636B', accent: '#3457D5', hover: '#DCDEE3' }
+      : { window: '#18191C', surface: '#2B2D33', border: '#34373E', text: '#ECEDEF', text2: '#B1B5BD', text3: '#8E939D', accent: '#7C9CFF', hover: '#26282D' };
+    const ring = 'inset 0 0 0 1px ' + t.border;
+    const blue = light ? ['#2F5FD0', '#1B3A85'] : ['#8AB4FF', '#A9C8FF'];
+    const docs = { title: 'Docs', fav: '#2F5FD0' };
+    const notes = { title: 'Notes', fav: '#1F7A46' };
+    const music = { title: 'Music', fav: '#B93A7A' };
+    const half = (page, active, o) => Object.assign({
+      title: page.title, letter: page.title[0], fav: page.fav, active,
+      icon: true, spin: false, audio: false, titled: true, flex: '1 1 0',
+      weight: active ? 600 : 400, bg: active ? t.surface : 'transparent', fg: active ? t.text : t.text2,
+      accent: t.accent, track: t.border,
+    }, o);
+    const marks = { row: 'M4 5h16v14H4zM12 5v14', column: 'M4 5h16v14H4zM4 12h16' };
+    // selected: 0 = in the background, 1 = first half focused, 2 = second half focused.
+    const capsule = (label, a, b, selected, o) => Object.assign({
+      capsule: true, composite: false, grouped: false, groupLine: 'none', label, cap: t.text3, capW: '300px',
+      w: '300px', bg: 'transparent', fg: t.text, ring: selected ? ring : 'none', close: selected > 0,
+      mark: marks.row, markLabel: 'Side by side', markFg: t.text3,
+      halves: [half(a, selected === 1), half(b, selected === 2)],
+    }, o);
+    const composite = (label, axis, hot) => ({
+      capsule: false, composite: true, halves: [], grouped: false, groupLine: 'none', label, cap: t.text3, capW: '120px',
+      bg: hot ? t.hover : 'transparent', favA: docs.fav, favB: notes.fav,
+      tileDir: axis === 'column' ? 'column' : 'row',
+      markLabel: 'Docs and Notes, ' + (axis === 'column' ? 'stacked' : 'side by side'),
+    });
+    const compact = (label, first) => capsule(label, docs, notes, first ? 1 : 2, {
+      w: '132px', capW: '132px',
+      halves: [
+        half(docs, first, first ? {} : { titled: false, flex: 'none' }),
+        half(notes, !first, first ? { titled: false, flex: 'none' } : {}),
+      ],
+    });
+    const row = (head, items) => ({ head, headFg: t.text3, items });
+    return Object.assign({ name }, t, {
+      rows: [
+        row('One tab, two halves. The focused half is on the selected surface, with stronger text. One × closes the focused page.', [
+          capsule('Selected, left focused', docs, notes, 1, { w: '280px' }),
+          capsule('Selected, right focused', docs, notes, 2, { w: '280px' }),
+          capsule('In the background', docs, notes, 0, { w: '280px' }),
+          capsule('Hover in the background', docs, notes, 0, { w: '280px', bg: t.hover, close: true }),
+        ]),
+        row('Each half keeps its own loading and audio indication. The mark tells side by side from stacked.', [
+          capsule('Left half loading', docs, notes, 2, { halves: [half({ title: 'Loading…', fav: docs.fav }, false, { icon: false, spin: true }), half(notes, true)] }),
+          capsule('Right half playing audio, in the background', docs, music, 0, { halves: [half(docs, false), half(music, false, { audio: true })] }),
+          capsule('Stacked', docs, notes, 1, { mark: marks.column, markLabel: 'Stacked' }),
+        ]),
+        row('Tight strip. A selected pair keeps the focused title and both icons. A background pair is one mark that follows the orientation.', [
+          compact('Selected, left focused', true),
+          compact('Selected, right focused', false),
+          composite('Background, side by side', 'row'),
+          composite('Background, stacked', 'column'),
+          composite('Hover', 'row', true),
+        ]),
+        row('In a group the pair is one member. The group colour stays on the chip and the line; focus stays on the selected surface of the focused half.', [
+          capsule('Selected pair in a group', docs, notes, 1, { grouped: true, groupLine: '2px solid ' + blue[0] + '8C', chipBg: blue[0] + '2E', chipFg: blue[1] }),
+          capsule('Background pair in a group', docs, notes, 0, { grouped: true, groupLine: '2px solid ' + blue[0] + '8C', chipBg: blue[0] + '2E', chipFg: blue[1] }),
+        ]),
+      ],
+    });
+  }
+  renderVals() {
+    return { themes: [this.theme('Dark'), this.theme('Light')] };
+  }
+}
+</script>
+</body>
+</html>

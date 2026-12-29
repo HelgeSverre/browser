@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Split tab metrics, commands and rules</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.rules{border-collapse:separate;border-spacing:0;overflow:clip;border-radius:12px;background:#1C1D21;box-shadow:inset 0 0 0 1px #34373E}
+.rules th,.rules td{padding:8px 14px;text-align:left;vertical-align:top;font-size:12.5px;line-height:1.4}
+.rules thead th{font-size:12px;font-weight:600;color:#A4A8B1}
+.rules tbody th,.rules tbody td{border-top:1px solid #34373E}
+.rules tbody th{font-weight:600;color:#ECEDEF}
+.rules tbody td{color:#B1B5BD}
+.rules kbd{font:inherit;color:#ECEDEF;white-space:nowrap}
+</style>
+</helmet>
+<div style="width: 1360px; height: 1040px; box-sizing: border-box; display: flex; flex-direction: column; gap: 18px; padding: 32px; background: #18191C; color: #ECEDEF; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.4">
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start">
+<div style="display: flex; flex-direction: column; gap: 12px">
+<h1 style="margin: 0; font-size: 15px; font-weight: 600">Metrics</h1>
+<table class="rules" style="width: 100%">
+<thead>
+<tr><th scope="col" style="width: 34%">Part</th><th scope="col">Value</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Divider</th><td>1 px line in the border colour. Drag target 9 px, centred on the line. 3 px accent on hover and while dragged.</td></tr>
+<tr><th scope="row">Pane minimum</th><td>320 px wide side by side, 200 px tall stacked, caption included. The divider stops there.</td></tr>
+<tr><th scope="row">Default and reset</th><td>Equal halves. The fraction is kept from 0 to 1 and applied again after every resize of the page area.</td></tr>
+<tr><th scope="row">Pane caption</th><td>22 px tall, window colour, no line below. Grip 10 × 14, then the page origin at 11.5 px. Focused pane: text colour, semibold. Other pane: tertiary text.</td></tr>
+<tr><th scope="row">Pane menu button</th><td>18 × 18 at the trailing end of the caption. Shown on hover of the caption and on keyboard focus.</td></tr>
+<tr><th scope="row">Focused pane</th><td>No outline and no dimming. The focused pane has the stronger caption text, and the focused half of the tab is on the selected surface.</td></tr>
+<tr><th scope="row">Drop preview</th><td>Accent at 18% with a 1.5 px accent border, radius 8, inset 6 px from the destination half. Label 24 px tall, radius 6, 12 px semibold on accent.</td></tr>
+<tr><th scope="row">Edge zones</th><td>Distance to each edge divided by that side's length. The nearest edge wins when its share is under 25%. Corner ties: left, right, top, bottom. The middle takes no tab.</td></tr>
+<tr><th scope="row">Split tab in the strip</th><td>28 px tall, radius 7, up to 300 px. Mark 14 × 14, halves 22 px tall with radius 5, one × of 18 × 18. The focused half is on the selected surface with stronger text; no accent mark.</td></tr>
+<tr><th scope="row">Tight strip</th><td>Under 56 px of title per half, the other half drops to its icon. A background pair in a compact strip is a 34 px item with a 16 × 16 two-tile mark.</td></tr>
+</tbody>
+</table>
+</div>
+<div style="display: flex; flex-direction: column; gap: 12px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 600">Commands</h2>
+<table class="rules" style="width: 100%">
+<thead>
+<tr><th scope="col" style="width: 38%">Command</th><th scope="col" style="width: 16%">Keys</th><th scope="col">Where</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">Split Right</th><td><kbd>⌃⌘S</kbd></td><td>Tab menu, Window menu</td></tr>
+<tr><th scope="row">Split Below</th><td><kbd>⌃⇧⌘S</kbd></td><td>Tab menu, Window menu</td></tr>
+<tr><th scope="row">Focus Other Pane</th><td><kbd>⌃⌘O</kbd></td><td>Pane menu, Window menu</td></tr>
+<tr><th scope="row">Swap Panes</th><td><kbd>⌃⌘X</kbd></td><td>Pane menu, Window menu</td></tr>
+<tr><th scope="row">Stack Panes, Place Side by Side</th><td><kbd>⌃⌘R</kbd></td><td>Pane menu, Window menu</td></tr>
+<tr><th scope="row">Move Divider</th><td><kbd>⌃⌘←</kbd> <kbd>⌃⌘→</kbd> <kbd>⌃⌘↑</kbd> <kbd>⌃⌘↓</kbd></td><td>Window menu. Steps of 5% along the split.</td></tr>
+<tr><th scope="row">Equalize Panes</th><td><kbd>⌃⌘E</kbd></td><td>Window menu, double-click on the divider</td></tr>
+<tr><th scope="row">Separate into Tabs</th><td><kbd>⌃⌘U</kbd></td><td>Pane menu, tab menu, Window menu</td></tr>
+<tr><th scope="row">Close Pane</th><td><kbd>⌘W</kbd></td><td>Pane menu, the × of the tab</td></tr>
+<tr><th scope="row">Close Both</th><td><kbd>⌥⌘W</kbd></td><td>Pane menu, tab menu</td></tr>
+</tbody>
+</table>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">No button is added to the toolbar or the strip. ⌘D stays with bookmarks.</p>
+</div>
+</div>
+
+<h2 style="margin: 6px 0 0; font-size: 15px; font-weight: 600">Rules</h2>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 32px">
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">One tab, two live pages</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">Both pages lay out, load and paint at their own size. One strip, one address field, one toolbar, one bookmarks bar.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">The chrome follows the focused pane</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">Address, title, back, reload, zoom, find, the star and developer tools act on it. Each page keeps its own address draft.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">A click focuses and still counts</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">A press in the other pane focuses it and reaches the page once. Scrolling goes to the pane under the pointer and moves no focus.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Splitting opens a start page</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">Split Right and Split Below keep the page and open a new one beside or below it, with the address field focused.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">A dragged tab keeps everything</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">Dropped on an edge it becomes that half, with its history, scroll position, form text, media and scripts.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Replace never closes</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">A third tab dropped on a pane takes its place. The page it replaces goes to where the dragged tab was, still open. No nested splits.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Closing one leaves the other</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">⌘W or × closes the focused page. Its sibling fills the tab in the same place in the strip. Separate gives two tabs next to each other.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">A pair moves as one</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">It is one stop for tab cycling and ⌘1 to ⌘9, one member of a group and one item to drag. A pinned tab is unpinned before it can pair.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 3px">
+<h3 style="margin: 0; font-size: 13px; font-weight: 600">Too little room shows one pane</h3>
+<p style="margin: 0; font-size: 12.5px; color: #B1B5BD">When two minimum panes do not fit, the focused one fills the area and its caption offers the other. Both return with the room.</p>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1360,"height":1040}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>
