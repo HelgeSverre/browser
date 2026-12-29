@@ -410,6 +410,28 @@ struct DeclarationTests {
             """,
             viewportWidth: 320
         )
+        let root = Node(tag: "html")
+        let head = Node(tag: "head")
+        root.append(head)
+        head.append(
+            Node(
+                tag: "meta",
+                attributes: [
+                    "name": "color-scheme", "media": "print", "content": "light",
+                ]
+            )
+        )
+        head.append(Node(tag: "meta", attributes: ["name": "COLOR-SCHEME", "content": "light dark"]))
+        let child = Node(tag: "div", attributes: ["style": "background-color: Canvas"])
+        for dark in [false, true] {
+            let themed = sheet.preferring(dark: dark)
+            let parent = themed.style(for: root)
+            let inherited = themed.style(for: child, inheriting: parent)
+            #expect(inherited["color-scheme"] == nil)
+            let canvas = inherited["background-color"].flatMap(serializedCSSColor)
+            #expect(canvas == (dark ? "rgb(18, 18, 18)" : "rgb(255, 255, 255)"))
+        }
+
         let lightStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "light"]))
         let darkStyle = sheet.style(for: Node(tag: "div", attributes: ["class": "dark"]))
         #expect(lightStyle["color"].flatMap(serializedCSSColor) == "rgb(0, 0, 0)")
