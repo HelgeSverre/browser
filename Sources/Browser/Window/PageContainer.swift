@@ -157,7 +157,12 @@ final class PageContainer: NSView {
         let side: SplitLayout.Side? =
             tab == panes.first.tab ? .first : tab == panes.second.tab ? .second : nil
         guard let side else { return bounds }
-        guard arrangement.pane(side) != nil else { return bounds.offsetBy(dx: bounds.width + 1, dy: 0) }
+        guard arrangement.pane(side) != nil else {
+            // The size of the page that is shown, so bringing this one forward lays nothing out again.
+            let other: SplitLayout.Side = side == .first ? .second : .first
+            let shown = panes.isSolo ? bounds : arrangement.content(other).map(placed) ?? bounds
+            return shown.offsetBy(dx: bounds.width + 1, dy: 0)
+        }
         return panes.isSolo ? bounds : arrangement.content(side).map(placed) ?? bounds
     }
 

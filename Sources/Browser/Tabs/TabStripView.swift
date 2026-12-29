@@ -421,7 +421,10 @@ final class TabStripView: NSView {
             case .pinned(let members), .loose(let members):
                 for id in members {
                     // Among compact tabs a pair that is one mark shows only its active tab.
-                    if let item = items[id], !item.isHidden { elements.append(item) }
+                    let isUnseenHalf = arrangement.pairs.contains {
+                        $0.isComposite && $0.split.contains(id) && $0.split.active != id
+                    }
+                    if let item = items[id], !isUnseenHalf { elements.append(item) }
                     // A split's close mark follows its second half.
                     if let split = strip.split(containing: id), split.second == id,
                         let capsule = capsules[split.first],
