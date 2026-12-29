@@ -418,9 +418,9 @@ package struct ScrollSnapshot: Sendable {
         func acceptsRetainedBackdrop(
             _ effects: GroupEffects,
             for box: Box,
-            hasBackdropAncestor: Bool
+            hasEffectAncestor: Bool
         ) -> Bool {
-            guard !hasFixedContent, !hasUnsafeBackdropContext, !hasBackdropAncestor,
+            guard !hasFixedContent, !hasUnsafeBackdropContext, !hasEffectAncestor,
                 effects.opacity == 1, effects.opacityEffect == nil, effects.filters.isEmpty,
                 effects.mask == nil, effects.clipShape == nil, effects.blendMode == .normal,
                 effects.transform.isIdentity, effects.transformEffect == nil,
@@ -438,11 +438,16 @@ package struct ScrollSnapshot: Sendable {
             return true
         }
 
-        /// A second rendering surface can change the coordinate space or the available backdrop.
-        /// Conservatively reject the whole recording: deferred positioned descendants otherwise no
-        /// longer have their ancestor on the paint stack when their backdrop is encountered.
+        /// A sibling with only constant opacity blends in paint order without moving
+        /// the sampled pixels. An ancestor still changes the backdrop root and is
+        /// tracked by the visit context even when a positioned child paints later.
         func recordBackdropContext(_ effects: GroupEffects?) {
             guard let effects, effects.backdrop == nil else { return }
+            if effects.opacity < 1, effects.opacityEffect == nil, effects.filters.isEmpty,
+                effects.blendMode == .normal, !effects.needsRasterization
+            {
+                return
+            }
             hasUnsafeBackdropContext = true
             if hasFixedBlur || !retainedBackdropAreas.isEmpty { supported = false }
         }
@@ -462,9 +467,13 @@ package struct ScrollSnapshot: Sendable {
 
         func record(_ box: Box, commands: Range<Int>, isolated: Bool) {
             if box.isViewportFixed || box.isTopLayer {
-                if !retainedBackdropAreas.isEmpty || (hasFixedBlur && hasFixedContent) { supported = false }
-                hasFixedContent = true
-                anchored.insert(integersIn: commands)
+                if !commands.isEmpty {
+                    if !retainedBackdropAreas.isEmpty || (hasFixedBlur && hasFixedContent) {
+                        supported = false
+                    }
+                    hasFixedContent = true
+                    anchored.insert(integersIn: commands)
+                }
                 fixed.insert(ObjectIdentifier(box.node))
                 fixed.formUnion(box.node.flatTreeDescendants.map(ObjectIdentifier.init))
             } else if isolated, let last = anchored.last, last >= commands.lowerBound {

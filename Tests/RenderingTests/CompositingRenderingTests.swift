@@ -622,8 +622,12 @@ struct CompositingRenderingTests {
         }
     }
 
-    @Test("A fixed blur samples the projected stripes and keeps its link anchored", arguments: renderers)
-    func retainedFixedBlur(metal: Bool) throws {
+    @Test(
+        "A fixed blur samples the projected stripes and keeps its link anchored",
+        arguments: renderers,
+        [false, true]
+    )
+    func retainedFixedBlur(metal: Bool, transparent: Bool) throws {
         let document = HTMLParser.parse(
             String(repeating: "<section></section>", count: 100) + "<div><a href='#more'></a></div>"
         )
@@ -633,6 +637,7 @@ struct CompositingRenderingTests {
                 body { margin:0 }
                 section { height:24px; background:red }
                 section:nth-child(even) { background:blue }
+                \(transparent ? "section:first-child {opacity:.5} div {opacity:0}" : "")
                 div { position:fixed; left:4px; top:6px; width:48px; height:36px;
                       background:rgba(255,255,255,.1); backdrop-filter:blur(3px) }
                 a { display:block; width:12px; height:12px; background:black }
@@ -663,7 +668,7 @@ struct CompositingRenderingTests {
             #expect(retained.elementsEqual(expected), "offset \(offset)")
             samples.insert(retained[(24 * 128 + 64) * 4])
         }
-        #expect(samples.count == 3)
+        if !transparent { #expect(samples.count == 3) }
     }
 
     @Test("A retained page blur re-rasterizes while visible", arguments: renderers)
@@ -780,6 +785,30 @@ struct CompositingRenderingTests {
         #expect(snapshot.displayList(at: 250) == nil)
     }
 
+    @Test("Independent opacity groups do not change an offscreen backdrop", arguments: renderers)
+    func scrollingPastOpacitySiblings(metal: Bool) throws {
+        let engine = LayoutEngine(
+            HTMLParser.parse("<section></section><div></div><section></section>"),
+            css: """
+                body { margin:0; background:white }
+                section { height:100px; background:red; opacity:.5 }
+                div { height:24px; backdrop-filter:blur(4px) }
+                """,
+            viewport: CGSize(width: 40, height: 40),
+            images: [:],
+            fonts: [:]
+        )
+        let (snapshot, _) = try #require(engine.scrollSnapshot(near: 0, palette: .fallback))
+        #expect(snapshot.displayList(at: 90) == nil)
+        for offset in [0.0, 140] {
+            let projected = try #require(snapshot.displayList(at: offset))
+            let fresh = engine.paint(scroll: offset).displayList
+            let actual = try metal ? MetalRenderer().render(projected) : SoftwareRenderer.render(projected)
+            let expected = try metal ? MetalRenderer().render(fresh) : SoftwareRenderer.render(fresh)
+            #expect(rgbaBytes(actual).elementsEqual(rgbaBytes(expected)))
+        }
+    }
+
     @Test("Retained backdrops reject mixed, nested, transformed and fixed-background contexts")
     func unsupportedRetainedBackdropsFallBack() {
         let cases = [
@@ -787,10 +816,15 @@ struct CompositingRenderingTests {
             "<section></section><i><div></div></i>",
             "<section></section><div></div><i></i>",
             "<section><div><i></i></div></section>",
+            "<section style='opacity:.5'><div></div></section>",
+            "<section style='opacity:.5'><div style='position:absolute'></div></section>",
+            "<section></section><i style='opacity:.5'></i>",
+            "<section></section><i style='opacity:0;animation:fade 10s linear infinite'></i>",
             "<section style='transform:rotate(1deg)'><div></div></section>",
             "<section style='background-attachment:fixed'><div></div></section>",
         ]
         let css = """
+            @keyframes fade { from { opacity:0 } to { opacity:1 } }
             body { margin:0 } section { height:200px } div, i { display:block; width:30px; height:30px;
             backdrop-filter:blur(4px) } i { position:fixed; top:0 }
             """
