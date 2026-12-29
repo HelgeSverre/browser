@@ -10,6 +10,65 @@ import Testing
 @Suite("Geometry rectangles")
 struct DOMRectTests {
     @Test(arguments: [false, true])
+    func blockSpacingWritesReflowTheMeasuredSibling(overflowing: Bool) async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  body {margin:0} #panel {height:100px;overflow:auto;background:green}
+                  #next {display:block;height:14px;background:blue} footer {height:160px}
+                </style>
+                <div id=panel>\(overflowing ? "<div style='height:150px'>content</div>" : "text")</div>
+                <a id=next href="#end"></a><footer></footer>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.forcedLayoutTrace = trace
+        let size = CGSize(width: 200, height: 120)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let measurements = try context.evaluate(
+            """
+            const panel = document.getElementById('panel'), after = document.getElementById('next');
+            const rows = [after.getBoundingClientRect().top];
+            for (let i = 0; i < 3; ++i) {
+                panel.style.marginRight = (5 + i) + 'px';
+                panel.style.marginBottom = (8 + i) + 'px';
+                panel.style.maxHeight = (70 - 4*i) + 'px';
+                const top = after.getBoundingClientRect().top;
+                rows.push(top, panel.getBoundingClientRect().width, panel.scrollHeight);
+                if (document.elementFromPoint(5, top + 1) !== after) throw Error('miss');
+            }
+            rows.join(',');
+            """
+        )
+        let expected =
+            overflowing
+            ? "100,78,195,150,75,194,150,72,193,150"
+            : "100,78,195,70,75,194,66,72,193,62"
+        #expect(measurements.description == expected)
+        let retained = try #require(page.clientGeometry?.interactionLayout())
+        #expect(trace.entries.filter { $0.kind == .full }.count == 1)
+        #expect(trace.entries.filter { $0.kind == .flow }.count == 3)
+        let fresh = page.makeLayout(viewport: size).paint(scroll: 0)
+        #expect(retained.contentHeight == 246)
+        #expect(retained.contentHeight == fresh.contentHeight)
+        #expect(retained.frames == fresh.frames)
+        #expect(retained.hitRegions.map(\.rect) == fresh.hitRegions.map(\.rect))
+        #expect(retained.hitRegions.map(\.nodeID) == fresh.hitRegions.map(\.nodeID))
+        func backgrounds(_ result: LayoutResult) -> [CGRect] {
+            result.displayList.commands.compactMap {
+                guard case .fill(let rect, _, _) = $0 else { return nil }
+                return rect
+            }
+        }
+        #expect(backgrounds(retained).contains(CGRect(x: 0, y: 72, width: 200, height: 14)))
+        #expect(backgrounds(retained) == backgrounds(fresh))
+    }
+
+    @Test(arguments: [false, true])
     func dependentBlockHeightWritesRebuildGeometry(selector: Bool) async throws {
         let session = BrowserSession()
         let page = Page(
@@ -31,10 +90,14 @@ struct DOMRectTests {
             const next = document.getElementById('next');
             const before = next.offsetTop;
             document.getElementById('pad').style.height = '\(selector ? "20px" : "50%")';
+            if (\(selector)) {
+                document.getElementById('pad').style.maxHeight = '18px';
+                document.getElementById('pad').style.marginBottom = '2px';
+            }
             [before, next.offsetTop].join(',');
             """
         )
-        #expect(offsets.description == (selector ? "10,27" : "10,60"))
+        #expect(offsets.description == (selector ? "10,25" : "10,60"))
         #expect(trace.entries.map(\.kind) == [.full, .full])
     }
 
@@ -75,7 +138,7 @@ struct DOMRectTests {
         #expect(offsets.description == (25...36).map { String($0 + top) }.joined(separator: ","))
         let retained = try #require(page.clientGeometry?.interactionLayout())
         #expect(trace.entries.filter { $0.kind == .full }.count == 1)
-        #expect(trace.entries.filter { $0.kind == .height }.count == 11)
+        #expect(trace.entries.filter { $0.kind == .flow }.count == 11)
         let fresh = page.makeLayout(viewport: size).paint(scroll: 0)
         #expect(retained.contentHeight == Double(36 + top + 12 + 150))
         #expect(retained.contentHeight == fresh.contentHeight)

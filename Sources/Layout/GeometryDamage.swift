@@ -64,7 +64,8 @@ extension Engine {
     /// style/attribute mutations. Returns `.unchanged` or `.paintOnly` when no
     /// layout geometry changed, `.repositionedOutOfFlow` when only provably
     /// overflow- and size-invariant out-of-flow boxes moved or a fixed box
-    /// needs fresh transformed client rects, `.reflow` for a single block height,
+    /// needs fresh transformed client rects, `.reflow` for isolated block sizing,
+    /// or `.rebuild` when the original tree must be replaced.
     func updateGeometryStyles(_ root: Box, inlineStyleTarget: ObjectIdentifier? = nil) -> GeometryStyleResult
     {
         discardOtherContainerContents()
@@ -528,19 +529,7 @@ extension Engine {
                 parent: inlineChange.parent
             )
             let changed = updated.changedNames(from: box.cascadedStyle)
-            // A height change can move every later sibling. Keep their cascade,
-            // but let ordinary flow recompute positions, overflow and hit regions.
-            if changed == ["height"], box.displayKind == .block, box.positioning == .static,
-                !box.floatSideKind.isFloating, box.node.namespace == .html,
-                !box.isReplaced, box.node.isElement, box.node.tag != "body", box.node.tag != "html",
-                !Self.unsupportedDefiniteTags.contains(box.node.tag),
-                box.children.isEmpty, box.styleChildren.isEmpty, box.node.shadowRoot == nil,
-                inlineChange.parent?.displayKind == .block, !box.isTopLayer,
-                !sheet.hasContainerQueries, !hasQueryContainers, !hasAutoContentVisibility,
-                updated["transition-duration"] == nil, updated["transition-delay"] == nil,
-                let height = updated["height"], height.hasSuffix("px"),
-                let pixels = Double(height.dropLast(2)), pixels.isFinite, pixels >= 0
-            {
+            if canReflowBlock(box, parent: inlineChange.parent, updated: updated, changed: changed) {
                 return GeometryStyleResult(
                     update: .reflow,
                     requiresPaintRebuild: false,
@@ -657,6 +646,41 @@ extension Engine {
             updatedViewportFixedBox: nil,
             updatedOutOfFlowClientBox: nil
         )
+    }
+
+    /// Rebuild the changed subtree and rerun flow so later boxes move and
+    /// overflow is recomputed. The direct target lookup already excluded
+    /// selectors and generated content that depend on the style attribute.
+    private func canReflowBlock(
+        _ box: Box,
+        parent: Box?,
+        updated: ComputedStyle,
+        changed: Set<String>
+    ) -> Bool {
+        guard !changed.isEmpty, box.displayKind == .block, parent?.displayKind == .block,
+            box.positioning == .static, !box.floatSideKind.isFloating, !box.isTopLayer,
+            !box.isReplaced, box.node.namespace == .html, box.node.isElement,
+            box.node.tag != "body", box.node.tag != "html", box.node.shadowRoot == nil,
+            !Self.unsupportedDefiniteTags.contains(box.node.tag),
+            !sheet.hasContainerQueries, !hasQueryContainers, !hasAutoContentVisibility,
+            updated["transition-duration"] == nil, updated["transition-delay"] == nil
+        else { return false }
+
+        return changed.allSatisfy { property in
+            let dimension: CSSDimension?
+            switch property {
+            case "height", "min-height", "max-height":
+                dimension = updated.sizingDimension(property)
+            case "margin-top", "margin-right", "margin-bottom", "margin-left":
+                dimension = updated.spacingDimension(property)
+            default: return false
+            }
+            switch dimension {
+            case .zero: return true
+            case .px(let value): return value.isFinite
+            default: return false
+            }
+        }
     }
 
     /// Computes a provably independent `offsetWidth`/`offsetHeight`/`clientWidth`/`clientHeight`

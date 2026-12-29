@@ -16,7 +16,7 @@ package final class ForcedLayoutTrace: Sendable {
         package enum Kind: String, Sendable {
             case full
             case text = "text-reflow"
-            case height = "height-reflow"
+            case flow = "block-reflow"
         }
         package let kind: Kind
 
@@ -65,7 +65,7 @@ package final class ForcedLayoutTrace: Sendable {
         }
         let totalMS = milliseconds(recorded.reduce(.zero) { $0 + $1.duration })
         let counts = Dictionary(grouping: recorded, by: \.kind).mapValues(\.count)
-        let kinds: [Entry.Kind] = [.full, .text, .height]
+        let kinds: [Entry.Kind] = [.full, .text, .flow]
         let breakdown = kinds.compactMap { kind in
             counts[kind].map { "\($0) \(kind.rawValue)" }
         }.joined(separator: ", ")
@@ -632,7 +632,7 @@ final class ClientGeometry {
                             duration: start.duration(to: .now),
                             triggers: pendingTriggers,
                             reader: reader,
-                            kind: .height
+                            kind: .flow
                         )
                     )
                 }

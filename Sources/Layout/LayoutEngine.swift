@@ -752,7 +752,7 @@ public final class LayoutEngine {
 
     /// Classifies and applies isolated style/attribute updates for script
     /// geometry reads without forcing a full layout rebuild when changes are
-    /// paint-only, isolated height changes or out-of-flow repositioning.
+    /// paint-only, isolated block sizing changes or out-of-flow repositioning.
     package func updateForGeometry(
         inlineStyleTarget: ObjectIdentifier? = nil,
         classMutation: (target: ObjectIdentifier, changedNames: Set<String>, usesQuirksMode: Bool)? = nil
