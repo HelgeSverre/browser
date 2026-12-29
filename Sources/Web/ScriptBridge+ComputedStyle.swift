@@ -55,7 +55,7 @@ extension ScriptBridge {
         return ComputedStyleReader(
             names: reader.names,
             value: { [weak self, weak node] property in
-                if property == "transform", let self, let node {
+                if property == "transform", let self, let node, node.isConnected {
                     return computedStyle(node, nil)[property] ?? "none"
                 }
                 return StyleSheet.isShorthand(property) ? "" : reader.value(property)
@@ -78,7 +78,7 @@ extension ScriptBridge {
         usesLayout: Bool = true
     ) -> ComputedStyleReader {
         let read = { [weak self, weak node] (property: String) -> String in
-            guard let self, let node else { return "" }
+            guard let self, let node, node.isConnected else { return "" }
             var style = computedStyle(node, pseudo)
             if property == "transform" || property == "translate",
                 pseudo == nil,
@@ -100,7 +100,7 @@ extension ScriptBridge {
             return resolvedValue(property, of: node, pseudo: pseudo, style: style, usesLayout: usesLayout)
         }
         let names = { [weak self, weak node] () -> [String] in
-            guard let self, let node else { return [] }
+            guard let self, let node, node.isConnected else { return [] }
             // Loops over a style read the names once per index, so only the element's own are sorted.
             return CSSResolvedStyle.longhands
                 + computedStyle(node, pseudo).customProperties.keys.sorted()

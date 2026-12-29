@@ -9,6 +9,64 @@ import Testing
     private let url = URL(string: "https://example.test/")!
 
     @Test(arguments: [false, true])
+    func computedStyleFollowsExplicitTimelineAcrossBoxRemoval(initiallyHidden: Bool) async throws {
+        let page = Page(
+            html: """
+                <!doctype html>
+                <div id="port" style="height:100px;overflow:auto"><div style="height:300px"></div></div>
+                <main><aside\(initiallyHidden ? " hidden" : "")></aside><i style="opacity:0.6"></i></main>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 240, height: 160))
+        _ = try await page.evaluateConsole(
+            """
+            const port = document.querySelector("#port"), parentBox = document.querySelector("main");
+            const item = document.querySelector("aside"), control = document.querySelector("i");
+            const motion = item.animate([{opacity:0},{opacity:1}], {
+              timeline:new ScrollTimeline({source:port}), fill:"both"
+            });
+            const live = getComputedStyle(item), plain = getComputedStyle(control);
+            const errors = [];
+            function check(label, progress, connected = true) {
+              const expected = connected ? String(progress) : "";
+              if (!(Math.abs(motion.effect.getComputedTiming().progress - progress) < 1e-6) ||
+                  live.opacity !== expected || getComputedStyle(item).opacity !== expected ||
+                  (live.length > 0) !== connected || (plain.length > 0) !== connected ||
+                  plain.getPropertyValue("opacity") !== (connected ? "0.6" : ""))
+                errors.push(label + ":" + [live.opacity, plain.opacity, live.length]);
+            }
+            port.scrollTop = 50;
+            check("initial", 0.25);
+            item.hidden = false;
+            parentBox.remove();
+            check("detached", 0.25, false);
+            document.body.append(parentBox);
+            check("reattached", 0.25);
+            item.style.display = "none";
+            check("hidden", 0.25);
+            port.scrollTop = 150;
+            check("scrolled", 0.75);
+            item.style.display = "block";
+            check("restored", 0.75);
+            parentBox.style.display = "none";
+            port.scrollTop = 100;
+            check("hidden ancestor", 0.5);
+            parentBox.style.display = "block";
+            check("visible", 0.5);
+            document.title = errors.join("|") || "ok";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test(arguments: [false, true])
     func timelineConstructorsConvertOptionsAndInheritTheSource(quirks: Bool) async throws {
         let page = Page(html: (quirks ? "" : "<!doctype html>") + "<div></div>", url: url)
         defer { page.close() }
