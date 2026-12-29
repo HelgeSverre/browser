@@ -96,3 +96,21 @@ Later waits start with the next target beyond the first observed offset for each
 On NRK all 600 ticks arrived in each run and all runs reached 12,000 px on both submission and confirmed presentation. The first changed submissions were already at 1,580, 1,360 and 1,320 px. After startup the largest gaps between changing submissions were 33.9, 33.5 and 33.7 ms. Corresponding gaps between confirmed presentations were 66.7, 158.3 and 200 ms. Of 559, 581 and 569 total submissions, 63, 134 and 106 had zero presentation timestamps. Those samples cannot prove what was visible. No one-second input delay recurred. The reproducible initial wait was downstream of input delivery. Trace preparation and the first retained preview separately before attributing that wait to a particular stage.
 
 Windowed Chrome reached 12,000 px on the live page with 1,201 visible animation callbacks. The largest timestamp gap was 9.4 ms and the longest callback entry interval was 11.4 ms. Chrome measured 14,543 px document height versus about 14,519 in Browser. The callbacks describe script scheduling, not physical presentation.
+
+### First changing submission
+
+On release `2847ce38a`, measure from the first delivered input to the first changing submission with temporary `CACurrentMediaTime()` probes. Repeat the unlocked protocol above with active scripts and assets, two seconds of settling after the first long frame, and no sampled compiler overlap. Every recorded tick was visible. The control uses the alternating blocks above. In the second control sleep 100 ms inside `Content.prepareFrame` for nonzero requests.
+
+All times are milliseconds. The columns partition the wait. Dispatch runs from input delivery to the call to `withTaskExecutorPreference`. Queue ends on entry to `Content.prepareFrame`, so it includes actor admission and executor hops. Preparation excludes snapshot recording, region extraction and indexing. Render includes obtaining a drawable and awaiting the compositor. Handoff covers the return to the main actor, preview cancellation and the final work up to submission.
+
+| Run | Dispatch | Queue | Preparation | Snapshot | Regions | Index | Render | Handoff | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Neutral | 1.30 | 0.04 | 3.73 | 3.49 | 0.11 | 0.28 | 3.49 | 0.08 | 12.54 |
+| Neutral delayed | 0.41 | 0.02 | 106.03 | 3.71 | 0.11 | 0.21 | 1.88 | 0.07 | 112.46 |
+| Live NRK 1 | 0.40 | 1180.85 | 18.74 | 17.47 | 0.51 | 0.79 | 10.92 | 2.73 | 1232.43 |
+| Live NRK 2 | 0.38 | 1104.56 | 18.31 | 17.82 | 0.42 | 0.82 | 9.98 | 1.84 | 1154.13 |
+| Live NRK 3 | 0.42 | 981.05 | 18.24 | 17.77 | 0.39 | 0.80 | 8.78 | 5.67 | 1033.11 |
+
+The injected interval measured 102.79 ms within preparation. The two control totals differed by 99.92 ms. Unaccounted time after rounding was at most 0.03 ms. Ordinary viewport paint alone took 15.84–16.34 ms within preparation on the live page. Waiting to enter preparation accounted for 95–96% of the total. The first changing submissions were already at 1,480, 1,380 and 1,240 px. All three runs reached 12,000 px. Visible Chrome reached the same offset in 1,200 callbacks with maximum timestamp and entry gaps of 17.1 and 16.4 ms. Neither submission nor callback timing measures physical display.
+
+A separate one-second sample during startup caught the document actor executing an inserted module. Both stack samples showed a custom element upgrade callback reading geometry and triggering document layout through `ClientGeometry.currentLayout`. Three other document workers were waiting. Two samples cannot establish the share of time spent in that callback. Sampling increased the observed wait to 3.00 s, so exclude this run from the table. Issue #2566 tests whether the first preview can use committed content while the actor is busy.
