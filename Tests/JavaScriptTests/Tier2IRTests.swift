@@ -1571,4 +1571,69 @@ struct Tier2IRTests {
             }
         )
     }
+
+    @Test("IRFunction tracks cfgDirty accurately across CFG-preserving and CFG-mutating passes")
+    func cfgDirtyTrackingAndStaticProfileCache() throws {
+        let (ctx, _, code) = try compileFunction(
+            """
+            function sumLoop(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    s += i;
+                }
+                return s;
+            }
+            sumLoop(10);
+            """,
+            name: "sumLoop"
+        )
+        defer { ctx.invalidate() }
+
+        var ir = try Tier2IRBuilder.build(code: code).get()
+        // Initial IR build computes CFG and clears cfgDirty.
+        #expect(!ir.cfgDirty)
+
+        // CFG-preserving passes keep cfgDirty == false.
+        Tier2Optimizer.gvnAndRedundantElim(&ir)
+        #expect(!ir.cfgDirty)
+        Tier2Optimizer.deadCodeElimination(&ir)
+        #expect(!ir.cfgDirty)
+        Tier2Optimizer.sinkBoxesToColdExits(&ir)
+        #expect(!ir.cfgDirty)
+
+        // Allocating a block marks cfgDirty == true; ensureCFGAndLoops clears it.
+        _ = ir.allocateBlock(bytecodeWord: 0)
+        #expect(ir.cfgDirty)
+        ir.ensureCFGAndLoops()
+        #expect(!ir.cfgDirty)
+
+        #if arch(arm64) && os(macOS)
+            // Static profile info caches eligibility and loop count on JSTier2Feedback.
+            let fb = code.ensureTier2Feedback()
+            let info = Tier2Codegen.staticProfileInfo(code)
+            #expect(info.eligible)
+            #expect(info.loopCount == 1)
+            #expect(fb.cachedMayBeEligible == true)
+            #expect(fb.cachedLoopCount == 1)
+
+            // Loop inside `finally` is rejected statically in `mayBeEligible`.
+            let (finCtx, _, finCode) = try compileFunction(
+                """
+                function loopInFinally(n) {
+                    let s = 0;
+                    try {
+                        s = n;
+                    } finally {
+                        for (let i = 0; i < n; i++) s += i;
+                    }
+                    return s;
+                }
+                loopInFinally(4);
+                """,
+                name: "loopInFinally"
+            )
+            defer { finCtx.invalidate() }
+            #expect(!Tier2Codegen.mayBeEligible(finCode))
+        #endif
+    }
 }

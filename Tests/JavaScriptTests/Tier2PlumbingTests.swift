@@ -291,6 +291,29 @@ struct Tier2PlumbingTests {
             stats.summaryLine
                 == "[jit] compiled=3 skipped=1 deopts=0 code=1024B compile=1.50ms fallbacks=7 tier2_compiled=2 tier2_deopts=1 tier2_inlined=5"
         )
+
+        stats.tier2RejectedFunctions = 2
+        stats.tier2RejectedNanoseconds = 750_000
+        #expect(
+            stats.summaryLine
+                == "[jit] compiled=3 skipped=1 deopts=0 code=1024B compile=1.50ms fallbacks=7 tier2_compiled=2 tier2_deopts=1 tier2_inlined=5 tier2_reject=2(0.75ms)"
+        )
+
+        // Baseline threshold scaling preserves .off/.force and small/medium functions,
+        // and scales monotonically for large bytecode functions without overflow.
+        #expect(JSInterpreter.baselineThreshold(base: .max, wordCount: 50_000) == .max)
+        #expect(JSInterpreter.baselineThreshold(base: 1, wordCount: 50_000) == 1)
+        #expect(JSInterpreter.baselineThreshold(base: 256, wordCount: 64) == 256)
+        #expect(JSInterpreter.baselineThreshold(base: 256, wordCount: 512) == 256)
+        let t1024 = JSInterpreter.baselineThreshold(base: 256, wordCount: 1024)
+        let t2048 = JSInterpreter.baselineThreshold(base: 256, wordCount: 2048)
+        let t4096 = JSInterpreter.baselineThreshold(base: 256, wordCount: 4096)
+        let t16384 = JSInterpreter.baselineThreshold(base: 256, wordCount: 16384)
+        #expect(t1024 == 512)
+        #expect(t2048 == 1024)
+        #expect(t4096 > t2048)
+        #expect(t16384 > t4096)
+        #expect(JSInterpreter.baselineThreshold(base: 256, wordCount: 1_000_000_000) == UInt32.max - 1)
     }
 
     @Test("JSJITOffsets and JSJITDeoptSaveArea byte offsets match live memory")

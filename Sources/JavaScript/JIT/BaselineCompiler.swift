@@ -687,7 +687,11 @@
                 self.hasSetStrict = foundSetStrict
                 self.offsets = UnsafeMutablePointer<UInt32>.allocate(capacity: code.wordCount)
                 self.offsets.initialize(repeating: UInt32.max, count: code.wordCount)
-                self.asm = ARM64Assembler(capacity: max(64, instructions.count * 12))
+                self.asm = ARM64Assembler(
+                    capacity: max(64, instructions.count * 24),
+                    labelCapacity: max(16, instructions.count * 4),
+                    fixupCapacity: max(16, instructions.count * 6)
+                )
                 self.epilogueFalse = self.asm.makeLabel()
                 self.epilogueTrue = self.asm.makeLabel()
                 self.insnLabels.reserveCapacity(instructions.count)
@@ -2184,10 +2188,8 @@
 
             private mutating func emitBranch(_ cond: ARM64Cond, to target: ARM64Assembler.Label) {
                 if useLongBranches {
-                    let skip = asm.makeLabel()
-                    asm.b(cond.inverted, skip)
+                    asm.b(cond.inverted, wordOffset: 2)
                     asm.b(target)
-                    asm.bind(skip)
                 } else {
                     asm.b(cond, target)
                 }
@@ -2199,10 +2201,8 @@
                 to target: ARM64Assembler.Label
             ) {
                 if useLongBranches {
-                    let skip = asm.makeLabel()
-                    asm.cbnz(reg, skip, width: width)
+                    asm.cbnz(reg, wordOffset: 2, width: width)
                     asm.b(target)
-                    asm.bind(skip)
                 } else {
                     asm.cbz(reg, target, width: width)
                 }
@@ -2214,10 +2214,8 @@
                 to target: ARM64Assembler.Label
             ) {
                 if useLongBranches {
-                    let skip = asm.makeLabel()
-                    asm.cbz(reg, skip, width: width)
+                    asm.cbz(reg, wordOffset: 2, width: width)
                     asm.b(target)
-                    asm.bind(skip)
                 } else {
                     asm.cbnz(reg, target, width: width)
                 }

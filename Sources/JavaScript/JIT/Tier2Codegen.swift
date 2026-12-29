@@ -28,56 +28,114 @@
 
         private static let allTypedKinds: [JSTypedElementKind] = JSTypedElementKind.allCases
 
+        /// Returns cached static Tier-2 eligibility and `.loop` backedge count for `code`,
+        /// computing both in a single O(N) bytecode scan when not yet cached on `code.tier2Feedback`.
+        static func staticProfileInfo(_ code: JSBytecode) -> (eligible: Bool, loopCount: Int) {
+            if let fb = code.tier2Feedback,
+                let eligible = fb.cachedMayBeEligible,
+                fb.cachedLoopCount >= 0
+            {
+                return (eligible, fb.cachedLoopCount)
+            }
+            let info = computeStaticProfileInfo(code)
+            if let fb = code.tier2Feedback {
+                fb.cachedMayBeEligible = info.eligible
+                fb.cachedLoopCount = info.loopCount
+            }
+            return info
+        }
+
         /// Counts the number of `.loop` backedges in `code` (used to size warmup profiling bursts).
         static func loopCount(in code: JSBytecode) -> Int {
-            var count = 0
-            var word = 0
-            while word < code.wordCount {
-                guard let insn = code.instruction(at: word) else { break }
-                if insn.opcode == .loop { count += 1 }
-                word = insn.end
+            if let fb = code.tier2Feedback, fb.cachedLoopCount >= 0 {
+                return fb.cachedLoopCount
             }
-            return count
+            return staticProfileInfo(code).loopCount
         }
 
         /// Cheap O(N) static pre-filter run before warmup profiling to immediately rule out
         /// functions that Tier-2 IR/codegen cannot compile or would never profit from.
         static func mayBeEligible(_ code: JSBytecode) -> Bool {
-            guard code.wordCount > 0 && code.wordCount <= 1500 else { return false }
+            staticProfileInfo(code).eligible
+        }
+
+        private static func computeStaticProfileInfo(
+            _ code: JSBytecode
+        ) -> (eligible: Bool, loopCount: Int) {
+            guard code.wordCount > 0 && code.wordCount <= 1500 else { return (false, 0) }
             if code.entry.isAsync || code.entry.isGenerator || code.entry.isAsyncGenerator {
-                return false
+                return (false, 0)
             }
             if code.entry.takesArguments || code.entry.takesRest || code.entry.forwardsArguments {
-                return false
+                return (false, 0)
             }
-            if code.entry.isDerived { return false }
+            if code.entry.isDerived { return (false, 0) }
 
-            var hasLoop = false
+            // Collect `.finally` handler body ranges up front so functions with loops inside
+            // `finally` blocks are rejected before warmup profiling or IR construction.
+            var finallyRanges: [(start: Int, end: Int, reg: Int32)] = []
+            if code.handlers.count > 0 {
+                for hIdx in 0..<code.handlers.count {
+                    let h = code.handlers.start[hIdx]
+                    if h.kind == .finally {
+                        finallyRanges.append(
+                            (start: Int(h.target), end: code.wordCount, reg: h.register)
+                        )
+                    }
+                }
+            }
+
+            var loopCount = 0
+            var loopHeaders: [Int] = []
             var callCount = 0
             var hasLoopFreeDisqualifier = false
             var word = 0
             while word < code.wordCount {
-                guard let insn = code.instruction(at: word) else { return false }
+                guard let insn = code.instruction(at: word) else { return (false, 0) }
                 let op = insn.opcode
-                if Tier2IRBuilder.isUnsupportedOpcode(op) { return false }
+                if Tier2IRBuilder.isUnsupportedOpcode(op) { return (false, 0) }
                 switch op {
                 case .pushWith, .getSuperConstructor, .getSuper,
                     .setSuper, .bindThis, .bindOuterThis,
                     .forInStart, .forInNext:
-                    return false
+                    return (false, 0)
                 case .loop:
-                    hasLoop = true
+                    loopCount += 1
+                    if !finallyRanges.isEmpty, let back = insn.operands.first?.word {
+                        loopHeaders.append(insn.start + Int(back))
+                    }
+                case .endFinally:
+                    if !finallyRanges.isEmpty, let reg = insn.operands.first?.word {
+                        for idx in finallyRanges.indices
+                        where finallyRanges[idx].end == code.wordCount
+                            && finallyRanges[idx].reg == reg
+                            && insn.start >= finallyRanges[idx].start
+                        {
+                            finallyRanges[idx].end = insn.end
+                        }
+                    }
                 case .call, .callMethod, .callNamed:
                     callCount += 1
                 case .newObject, .newObjectFromPlan, .newArray, .newFunction, .construct,
-                    .pushScope, .popScope, .copyScope:
+                    .pushScope, .popScope, .copyScope,
+                    .newRegExp, .deleteMember, .deleteVariable, .defineComputedProperty,
+                    .beginClass, .finishClass, .classKey,
+                    .getIterator, .iteratorNext, .typeOf, .typeOfVariable, .isIn:
                     hasLoopFreeDisqualifier = true
                 default:
                     break
                 }
                 word = insn.end
             }
-            return hasLoop || (callCount >= 2 && !hasLoopFreeDisqualifier)
+            if !finallyRanges.isEmpty && !loopHeaders.isEmpty {
+                for header in loopHeaders {
+                    for r in finallyRanges where header >= r.start && header < r.end {
+                        return (false, 0)
+                    }
+                }
+            }
+            let eligible = loopCount > 0 || (callCount >= 2 && !hasLoopFreeDisqualifier)
+            return (eligible, loopCount)
         }
 
         /// Fast pre-inlining filter run before `inlineSpeculative` so functions whose loops are
@@ -188,18 +246,74 @@
             guard totalInsts > 0 && totalInsts <= 5_000 else { return false }
             let rootCode = fn.rootCode
 
+            var cfHandlers: [(start: Int, end: Int)] = []
+            for hIdx in 0..<rootCode.handlers.count {
+                let h = rootCode.handlers.start[hIdx]
+                if h.kind != .close {
+                    cfHandlers.append((start: Int(h.start), end: Int(h.end)))
+                }
+            }
+            func isCoveredByCFHandler(_ word: Int) -> Bool {
+                for h in cfHandlers where word >= h.start && word < h.end { return true }
+                return false
+            }
+            func rootSnapshotInfo(for deoptID: Int) -> (resumeWord: Int, isInlined: Bool) {
+                var snap = fn.deoptSnapshots[deoptID]
+                let isInlined = snap.inlineDepth > 0
+                var steps = 0
+                while let parent = snap.callerSnapshotID, steps <= fn.deoptSnapshots.count {
+                    snap = fn.deoptSnapshots[parent]
+                    steps += 1
+                }
+                return (snap.resumeWord, isInlined)
+            }
+            func isUnavoidableNonDeoptThrowingOp(_ op: IROp) -> Bool {
+                switch op {
+                case .callDirect, .callGeneric, .runtimeFallback:
+                    return true
+                default:
+                    return false
+                }
+            }
+
             var blockDirtyFallbacks: [Int: Int] = [:]
             var blockDirtyCalls: [Int: Int] = [:]
             var blockHasTypedArray = Set<Int>()
             var rootDirtyFallbacks = 0
             var rootDirtyCalls = 0
             var rootSelfRecursiveCalls = 0
+            var rootHasStringHelper = false
 
             for block in fn.blocks {
                 var fallbacks = 0
                 var calls = 0
                 for inst in block.instructions {
+                    if !cfHandlers.isEmpty {
+                        if let dID = inst.op.deoptID {
+                            let (rootWord, isInlined) = rootSnapshotInfo(for: dID)
+                            if isInlined {
+                                for h in cfHandlers where rootWord > h.start && rootWord <= h.end {
+                                    if rootWord == h.end {
+                                        return false
+                                    }
+                                }
+                            } else if isCoveredByCFHandler(inst.bytecodeWord),
+                                isUnavoidableNonDeoptThrowingOp(inst.op)
+                            {
+                                return false
+                            }
+                        } else if isCoveredByCFHandler(inst.bytecodeWord),
+                            isUnavoidableNonDeoptThrowingOp(inst.op)
+                        {
+                            return false
+                        }
+                    }
+
                     switch inst.op {
+                    case .storeOwnSlot(_, _, _, let newShapeID):
+                        if newShapeID != nil { return false }
+                    case .stringLength, .loadStringNarrowBytes:
+                        rootHasStringHelper = true
                     case .callGeneric(_, _, _, let isMethod, _, _, _, _, let deoptID):
                         // Inlined calls may reside in dead branches eliminated by Pass 2 constant folding.
                         if fn.deoptSnapshots[deoptID].inlineDepth > 0 { break }
@@ -237,10 +351,21 @@
                         if let targets = rootCode.targets(of: bcInsn), !targets.isEmpty {
                             return false
                         }
+                        if bcInsn.opcode != .getCallVariable && bcInsn.opcode != .beginClass {
+                            var defCount = 0
+                            for op in bcInsn.operands {
+                                switch op.kind {
+                                case .destination, .update: defCount += 1
+                                case .pair: defCount += 2
+                                default: break
+                                }
+                            }
+                            if defCount > 1 { return false }
+                        }
                         switch bcInsn.opcode {
                         case .iteratorNext, .forInStart, .forInNext,
-                            .deleteMember, .dispose, .getDisposer,
-                            .newRegExp, .defineComputedProperty:
+                            .deleteMember, .deleteVariable, .dispose, .getDisposer,
+                            .newRegExp, .defineComputedProperty, .typeOf, .typeOfVariable, .isIn:
                             fallbacks += 1
                             rootDirtyFallbacks += 1
                         case .beginClass, .finishClass, .classKey:
@@ -251,8 +376,16 @@
                             .setSuper, .bindThis, .bindOuterThis,
                             .postIncrement, .postDecrement:
                             return false
-                        default:
+                        case .getVariable, .getCallVariable, .copyScope, .newFunction,
+                            .getLength, .getElement:
                             break
+                        default:
+                            // When no calls were inlined, root fallbacks cannot be dead-branch
+                            // folded away by constant arguments and will survive to `isEligible`.
+                            if fn.inlinedCallCount == 0 {
+                                fallbacks += 1
+                                rootDirtyFallbacks += 1
+                            }
                         }
                     case .genericAdd(_, _, let deoptID), .genericSub(_, _, let deoptID),
                         .genericMul(_, _, let deoptID), .genericDiv(_, _, let deoptID),
@@ -300,6 +433,7 @@
             if fn.loops.isEmpty {
                 return (fn.inlinedCallCount >= 2 || rootSelfRecursiveCalls >= 1)
                     && rootDirtyFallbacks == 0 && rootDirtyCalls == 0
+                    && !rootHasStringHelper
             }
 
             var maxCleanLoopDepth = 0
@@ -960,7 +1094,12 @@
             init(fn: IRFunction, alloc: Tier2RegAlloc.Allocation) {
                 self.fn = fn
                 self.alloc = alloc
-                self.asm = ARM64Assembler(capacity: max(128, fn.blocks.count * 32))
+                let totalInsts = fn.blocks.reduce(0) { $0 + $1.instructions.count }
+                self.asm = ARM64Assembler(
+                    capacity: max(128, max(fn.blocks.count * 32, totalInsts * 10)),
+                    labelCapacity: max(32, fn.blocks.count * 3 + totalInsts / 2),
+                    fixupCapacity: max(32, fn.blocks.count * 4 + totalInsts)
+                )
                 self.epilogueFalse = self.asm.makeLabel()
                 self.epilogueTrue = self.asm.makeLabel()
                 self.epiloguePreserveX0 = self.asm.makeLabel()
@@ -8331,6 +8470,9 @@
             let inlinedCalls: Int
         }
 
+        static func staticProfileInfo(_ code: JSBytecode) -> (eligible: Bool, loopCount: Int) {
+            (false, 0)
+        }
         static func loopCount(in code: JSBytecode) -> Int { 0 }
         static func mayBeEligible(_ code: JSBytecode) -> Bool { false }
         static func isEligible(_ fn: IRFunction) -> Bool { false }

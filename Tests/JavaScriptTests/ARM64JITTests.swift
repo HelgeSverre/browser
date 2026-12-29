@@ -683,6 +683,39 @@ import Testing
                 #expect(result == expected)
             }
 
+            @Test("Immediate-offset conditional branches match label-based skip-one encodings")
+            func immediateWordOffsetBranchesMatchLabels() {
+                var viaLabel = ARM64Assembler(capacity: 16, labelCapacity: 8, fixupCapacity: 8)
+                let target = viaLabel.makeLabel()
+                let s1 = viaLabel.makeLabel()
+                viaLabel.b(.ne, s1)
+                viaLabel.b(target)
+                viaLabel.bind(s1)
+                let s2 = viaLabel.makeLabel()
+                viaLabel.cbnz(.x0, s2, width: .x64)
+                viaLabel.b(target)
+                viaLabel.bind(s2)
+                let s3 = viaLabel.makeLabel()
+                viaLabel.cbz(.x1, s3, width: .w32)
+                viaLabel.b(target)
+                viaLabel.bind(s3)
+                viaLabel.bind(target)
+                viaLabel.ret()
+
+                var viaImm = ARM64Assembler(capacity: 16, labelCapacity: 2, fixupCapacity: 4)
+                let immTarget = viaImm.makeLabel()
+                viaImm.b(.ne, wordOffset: 2)
+                viaImm.b(immTarget)
+                viaImm.cbnz(.x0, wordOffset: 2, width: .x64)
+                viaImm.b(immTarget)
+                viaImm.cbz(.x1, wordOffset: 2, width: .w32)
+                viaImm.b(immTarget)
+                viaImm.bind(immTarget)
+                viaImm.ret()
+
+                #expect(viaImm.finish() == viaLabel.finish())
+            }
+
         #endif
     }
 
