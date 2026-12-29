@@ -1662,7 +1662,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         }
     }
 
-    /// Wait for resize and loading paints to settle before recording the document.
+    /// Yield to any pending resize or loading paint before recording the document.
     /// The first input can then move the committed frame while a page task is running.
     private func prepareScroll(after frame: Frame) {
         guard frame.awaitingFirstScroll, frame.scrolling == nil, !frame.scrollPreviewUnavailable,
@@ -1670,7 +1670,8 @@ final class Viewport: NSView, NSMenuItemValidation {
         else { return }
         preparingScroll = Task { [weak self, content] in
             defer { if !Task.isCancelled { self?.preparingScroll = nil } }
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
             let retained = await content.scrollContent(for: frame)
             guard !Task.isCancelled, let self, frameData?.documentID == frame.documentID,
                 frameData?.request == frame.request, revision == frame.request.revision
@@ -1686,7 +1687,10 @@ final class Viewport: NSView, NSMenuItemValidation {
             active.revealTarget == nil, !active.revealSearch
         else { return }
         update.move(to: scroll)
-        guard !update.isRendering, scrolling == nil, let frame = frameData, update.retained != nil,
+        // A speculative snapshot must still match the request. Once motion starts,
+        // keep projecting the displayed frame until its replacement commits.
+        guard !update.isRendering, scrolling == nil, let frame = frameData, frame.scrolling != nil,
+            !frame.awaitingFirstScroll || update.retained != nil,
             frame.request.size == active.size, frame.request.scale == active.scale,
             frame.request.zoom == active.zoom, frame.request.search == active.search
         else { return }
@@ -1705,7 +1709,7 @@ final class Viewport: NSView, NSMenuItemValidation {
             var displayed = frame.request.scroll
             while !Task.isCancelled, !update.isRendering, let request = pending ?? self.active,
                 request.scroll != displayed,
-                request.revision == frame.request.revision,
+                !frame.awaitingFirstScroll || request.revision == frame.request.revision,
                 request.size == active.size, request.scale == active.scale, request.zoom == active.zoom,
                 request.search == active.search, request.revealTarget == nil, !request.revealSearch,
                 let drawable = drawable(for: request)
@@ -1716,7 +1720,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                         to: request.scroll,
                         target: WindowTarget(drawable),
                         during: update
-                    ), !Task.isCancelled, revision == request.revision,
+                    ), !Task.isCancelled, !frame.awaitingFirstScroll || revision == request.revision,
                     bounds.size == request.size, frameData?.documentID == frame.documentID,
                     zoom == request.zoom, Double(window?.backingScaleFactor ?? 1) == request.scale
                 else { return }
