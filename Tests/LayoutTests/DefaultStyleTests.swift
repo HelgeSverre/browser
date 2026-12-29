@@ -642,14 +642,18 @@ struct DefaultStyleTests {
     }
 
     @Test func formControlsAdaptToDarkColorSchemeAndKeepAuthorOverrides() throws {
-        func findBoxes(_ html: String, css: String = "") -> [String: Box] {
+        func findBoxes(_ html: String, css: String = "", prefersDark: Bool = false) -> [String: Box] {
             let document = HTMLParser.parse("<!doctype html>" + html)
+            let viewport = CGSize(width: 400, height: 300)
+            let sheet = LayoutEngine.styleSheet(css: css, scriptingEnabled: true, viewport: viewport)
             let layout = LayoutEngine(
                 document,
-                css: css,
-                viewport: CGSize(width: 400, height: 300),
+                sheet: sheet.preferring(dark: prefersDark),
+                viewport: viewport,
                 images: [:],
-                fonts: [:]
+                fontSources: [],
+                scale: 1,
+                scrollbarStyle: .overlay
             )
             var found: [String: Box] = [:]
             func visit(_ box: Box) {
@@ -721,6 +725,23 @@ struct DefaultStyleTests {
         let darkPaper = checkDark.compactMap { if case .fill(_, let c, _) = $0 { c } else { nil } }.first
         #expect(try #require(lightPaper) == Color(repeating: 1))
         #expect(try #require(darkPaper).relativeLuminance < 0.1)
+
+        for prefersDark in [false, true] {
+            let paired = findBoxes(
+                """
+                <input type=checkbox id=a style="color:black">
+                <input type=checkbox id=b style="color:white">
+                """,
+                css: "body { color-scheme: light dark }",
+                prefersDark: prefersDark
+            )
+            for id in ["a", "b"] {
+                var commands: [DrawCommand] = []
+                try #require(paired[id]).paintCheckable(.checkbox, in: rect, commands: &commands)
+                let paper = commands.compactMap { if case .fill(_, let c, _) = $0 { c } else { nil } }.first
+                #expect(paper == (prefersDark ? darkPaper : lightPaper))
+            }
+        }
 
         var rangeDark: [DrawCommand] = []
         try #require(dark["rng"]).paintRange(in: rect, commands: &rangeDark)

@@ -249,9 +249,7 @@ package struct CSSResolvedStyle {
             let server = "url(\(serializedCSSString(url)))"
             return fallback.map { "\(server) \(color($0, for: property))" } ?? server
         }
-        if let absolute = serializedCSSColor(value) { return absolute }
-        let ink = style["color"].flatMap(parseColor) ?? SIMD4(0, 0, 0, 1)
-        return parseColor(value, currentColor: ink).map(serializedCSSColor) ?? value
+        return computedCSSColor(value, elementColor: style["color"]) ?? value
     }
 
     /// SVG 2 §8.9. A number in an SVG property is a length in user units.

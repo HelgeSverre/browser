@@ -13,12 +13,15 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
 
     // Document metadata supplies a used scheme for normal, without changing
     // the computed CSS property exposed by getComputedStyle.
-    var documentPrefersDark = false
+    struct SchemePreferences: Equatable, Sendable {
+        var document = false
+        var user = false
+    }
+    var prefersDark = SchemePreferences()
 
-    package var effectiveColorScheme: String? {
-        let value = self["color-scheme"]
-        if documentPrefersDark && (value == nil || value == "normal") { return "dark" }
-        return value
+    package var usesDarkColorScheme: Bool {
+        guard let scheme = self["color-scheme"], scheme != "normal" else { return prefersDark.document }
+        return CSSElementContext.usesDarkScheme(scheme, prefersDark: prefersDark.user)
     }
 
     public init() {}
@@ -27,12 +30,12 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
         inheritedStorage: InheritedStorage,
         nonInheritedStorage: NonInheritedStorage,
         customProperties: [String: String],
-        documentPrefersDark: Bool
+        prefersDark: SchemePreferences
     ) {
         self.inheritedStorage = inheritedStorage
         self.nonInheritedStorage = nonInheritedStorage
         self.customProperties = customProperties
-        self.documentPrefersDark = documentPrefersDark
+        self.prefersDark = prefersDark
     }
 
     public init(dictionaryLiteral elements: (String, String)...) {
@@ -93,7 +96,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
             inheritedStorage: inheritedStorage,
             nonInheritedStorage: .empty,
             customProperties: customProperties,
-            documentPrefersDark: documentPrefersDark
+            prefersDark: prefersDark
         )
     }
 
@@ -111,7 +114,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
                 inheritedStorage: inh,
                 nonInheritedStorage: .empty,
                 customProperties: [:],
-                documentPrefersDark: documentPrefersDark
+                prefersDark: prefersDark
             )
         }
         let filtered = inh.copyForText(includeBlock: includeBlock)
@@ -119,7 +122,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
             inheritedStorage: filtered.isEmpty ? .empty : filtered,
             nonInheritedStorage: .empty,
             customProperties: [:],
-            documentPrefersDark: documentPrefersDark
+            prefersDark: prefersDark
         )
     }
 
@@ -836,10 +839,19 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
         return nil
     }
 
+    private func resolveColor(_ raw: String, currentColor: SIMD4<Float>) -> SIMD4<Float>? {
+        let input = raw.trimmingCSSWhitespace().asciiLowercased
+        let parser =
+            input.contains("currentcolor")
+            ? ColorParser(elementColor: self["color"], fallback: currentColor)
+            : ColorParser.standalone
+        return parser.color(input)
+    }
+
     package func resolvedBackgroundColor(currentColor: SIMD4<Float>) -> SIMD4<Float>? {
         if let c = nonInheritedStorage.backgroundColor { return c.resolved(currentColor: currentColor) }
         if !nonInheritedStorage.extras.isEmpty, let raw = nonInheritedStorage.extras["background-color"] {
-            return parseColor(raw, currentColor: currentColor)
+            return resolveColor(raw, currentColor: currentColor)
         }
         return nil
     }
@@ -872,7 +884,7 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
             break
         }
         guard let raw = self[property], !raw.isEmpty else { return nil }
-        return parseColor(raw, currentColor: currentColor)
+        return resolveColor(raw, currentColor: currentColor)
     }
 
     package var fontSizeDimension: CSSDimension? { inheritedStorage.fontSize }

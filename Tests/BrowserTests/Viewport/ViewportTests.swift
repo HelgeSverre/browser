@@ -2135,7 +2135,8 @@ struct ViewportTests {
         body { margin:0 }
         div { height:50px }
         p { margin:0; font-size:18px; line-height:24px }
-        @media (max-width:500px) { div { height:220px } }
+        html { color-scheme: light }
+        @media (max-width:500px) { html { color-scheme: dark } div { height:220px } }
         </style>
         <div></div><p>\(String(repeating: "real text with line breaks ", count: 18))</p>
         <a href="/end">Bottom</a>
@@ -2175,6 +2176,7 @@ struct ViewportTests {
         #expect(moved.rect.minY > previous.rect.minY + 170)
 
         let scroller = viewport.scroller
+        #expect(scroller.knobStyle == .light)
         // Automation and assistive technology meet it by name, as every part of the window.
         #expect(
             seen(scroller)
@@ -2209,6 +2211,7 @@ struct ViewportTests {
         #expect(final.request.size == viewport.bounds.size)
         #expect(final.height < 640)
         #expect(scroller.isHidden)
+        #expect(scroller.knobStyle == .dark)
         #expect(final.links.first?.rect.minY == previous.rect.minY)
     }
 

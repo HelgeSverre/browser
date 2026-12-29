@@ -13,6 +13,7 @@ public struct LayoutResult {
     /// Embedded document paint order, used when their visible areas overlap.
     public internal(set) var embeddedViewportOrder: [ObjectIdentifier] = []
     public var contentHeight: Double
+    package internal(set) var usesDarkColorScheme = false
     public var links: [LinkRegion]
     public internal(set) var focusTargets: [FocusTarget] = []
     package var overridesNativeFocus = Set<ObjectIdentifier>()

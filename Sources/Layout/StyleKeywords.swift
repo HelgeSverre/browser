@@ -131,23 +131,6 @@ struct TextTransformKind: Sendable, Equatable {
     }
 }
 
-/// CSS Color Adjustment 1 `color-scheme` token.
-enum ColorSchemeKeyword: Sendable, Equatable {
-    case normal
-    case light
-    case dark
-    case only
-
-    init(_ raw: String) {
-        switch normalizeCSSKeyword(raw) {
-        case "light": self = .light
-        case "dark": self = .dark
-        case "only": self = .only
-        default: self = .normal
-        }
-    }
-}
-
 /// The physical margin edges that a block container's `margin-trim` removes from a child.
 struct TrimmedEdges: OptionSet, Sendable, Equatable {
     let rawValue: UInt8

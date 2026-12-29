@@ -75,9 +75,23 @@ package func usesLegacyColorSyntax(_ input: String) -> Bool {
 /// Parses colors in lowercase without space around them. A color that needs a value which is nil here
 /// is not a color.
 struct ColorParser {
-    var currentColor: SIMD4<Float>?
+    private let currentColor: ParsedColor?
     /// Which side of light-dark() applies.
     var isDark: Bool?
+
+    init(currentColor: SIMD4<Float>? = nil, isDark: Bool? = nil) {
+        self.currentColor = currentColor.map { ParsedColor(encodedSRGB: $0) }
+        self.isDark = isDark
+    }
+
+    /// Resolve nested currentColor before conversion to the paint surface's gamut.
+    init(elementColor: String?, fallback: SIMD4<Float> = SIMD4(0, 0, 0, 1)) {
+        self.currentColor =
+            elementColor.flatMap {
+                ColorParser().parsedColor($0.trimmingCSSWhitespace().asciiLowercased)
+            } ?? ParsedColor(encodedSRGB: fallback)
+        self.isDark = false
+    }
 
     static let standalone = ColorParser(currentColor: SIMD4(0, 0, 0, 1), isDark: false)
 
@@ -86,14 +100,14 @@ struct ColorParser {
     }
 
     func parsedColor(_ input: String) -> ParsedColor? {
-        if input == "currentcolor" { return currentColor.map { ParsedColor(encodedSRGB: $0) } }
+        if input == "currentcolor" { return currentColor }
         if input == "transparent" { return .zero }
         if input.first == "#" {
             return parseHexColor(String(input.dropFirst())).map { ParsedColor(encodedSRGB: $0) }
         }
         if let rgb = CSSNamedColors.rgb[input] { return ParsedColor(encodedSRGB: CSS.color(rgb)) }
-        if let rgba = CSSSystemColors.rgba(input, isDark: isDark ?? false) {
-            return ParsedColor(encodedSRGB: rgba)
+        if let system = CSSSystemColor(rawValue: input) {
+            return ParsedColor(encodedSRGB: system.rgba(isDark: isDark ?? false))
         }
 
         guard let open = input.firstIndex(of: "("), input.last == ")" else { return nil }
@@ -167,9 +181,6 @@ enum PredefinedColorSpace: String {
     case xyzD50 = "xyz-d50"
     case xyzD65 = "xyz-d65"
 
-    /// CSS Color 4 §15.5: `xyz` serializes as its alias `xyz-d65`.
-    var canonicalName: String { self == .xyz ? "xyz-d65" : rawValue }
-
     var nativeSpace: ParsedColor.Space {
         switch self {
         case .srgb: .srgb
@@ -200,32 +211,26 @@ enum PredefinedColorSpace: String {
     }
 }
 
+/// CSS Color 5 §3. One or more colors, with an optional interpolation method.
+private func colorMixArguments(_ body: String) -> (ColorMixSpace, ArraySlice<String>)? {
+    let items = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
+    guard let first = items.first, !items.contains("") else { return nil }
+    let tokens = splitWhitespace(first)
+    if tokens.first != "in" { return (.oklab, items[...]) }
+    guard items.count > 1, let space = ColorMixSpace(tokens) else { return nil }
+    return (space, items.dropFirst())
+}
+
 extension ColorParser {
-    /// CSS Color 5 §3. Omitted `in <colorspace>` defaults to `in oklab`.
-    /// Carries full `(space, components, alpha, missingMask)` through without premature sRGB clamping.
     fileprivate func parsedMix(_ body: String) -> ParsedColor? {
-        let arguments = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
-        guard arguments.count >= 2 else { return nil }
-        let firstTokens = splitWhitespace(arguments[0])
-        let hasExplicitSpace = firstTokens.first == "in"
-        let space: ColorMixSpace
-        let colorArguments: ArraySlice<String>
-        if hasExplicitSpace {
-            guard let parsed = ColorMixSpace(firstTokens) else { return nil }
-            space = parsed
-            colorArguments = arguments.dropFirst()
-        } else {
-            space = .oklab
-            colorArguments = arguments[...]
-        }
-        guard !colorArguments.isEmpty else { return nil }
+        guard let (space, colorArguments) = colorMixArguments(body) else { return nil }
         var items: [(color: ParsedColor, percentage: Double?)] = []
         items.reserveCapacity(colorArguments.count)
         for argument in colorArguments {
             guard let item = mixItem(argument) else { return nil }
             items.append(item)
         }
-        if hasExplicitSpace && items.count == 1 {
+        if items.count == 1 {
             var color = items[0].color.converted(to: space.nativeSpace)
             if (color.missing & (1 << 3)) == 0 {
                 color.alpha *= (items[0].percentage ?? 100) / 100
@@ -242,19 +247,12 @@ extension ColorParser {
             guard let color = self.parsedColor(parts[0]) else { return nil }
             return (color, nil)
         }
-        if let weight = mixPercentage(parts[1]), let color = self.parsedColor(parts[0]) {
+        if let weight = parseMixPercentage(parts[1]), let color = self.parsedColor(parts[0]) {
             return (color, weight)
         }
-        guard let weight = mixPercentage(parts[0]), let color = self.parsedColor(parts[1])
+        guard let weight = parseMixPercentage(parts[0]), let color = self.parsedColor(parts[1])
         else { return nil }
         return (color, weight)
-    }
-
-    private func mixPercentage(_ token: String) -> Double? {
-        guard let value = CSSLength.calculatedPercentage(token) else { return nil }
-        // Only a calculation is clamped to the valid range.
-        if token.last == ")" { return min(100, max(0, value)) }
-        return (0...100).contains(value) ? value : nil
     }
 }
 
@@ -267,7 +265,7 @@ func serializedSpecifiedCSSColor(_ source: String) -> String? {
     guard !trimmed.isEmpty else { return nil }
     let lower = trimmed.asciiLowercased
     if lower == "transparent" || lower == "currentcolor" || CSSNamedColors.rgb[lower] != nil
-        || CSSSystemColors.rgb[lower] != nil
+        || CSSSystemColor(rawValue: lower) != nil
     {
         return lower
     }
@@ -278,13 +276,11 @@ func serializedSpecifiedCSSColor(_ source: String) -> String? {
     let function = String(lower[..<open])
     let body = String(lower[lower.index(after: open)..<lower.index(before: lower.endIndex)])
     switch function {
-    case "rgb", "rgba", "hsl", "hsla", "hwb":
+    case "rgb", "rgba", "hsl", "hsla", "hwb", "color":
         if isRelativeColorBody(body) {
             return isCSSColor(lower) ? trimmed : nil
         }
-        return serializedCSSColor(lower)
-    case "color":
-        return serializedColorFunction(body, original: trimmed)
+        return computedCSSColor(lower)
     case "color-mix":
         return serializedColorMix(body)
     case "contrast-color":
@@ -314,49 +310,9 @@ private func isRelativeColorBody(_ body: String) -> Bool {
     return trimmed.dropFirst(4).first.map(isCSSWhitespace) == true
 }
 
-private func serializedColorFunction(_ body: String, original: String) -> String? {
-    if isRelativeColorBody(body) {
-        return isCSSColor("color(\(body))") ? original : nil
-    }
-    let text = body.trimmingCharacters(in: .cssWhitespace)
-    guard let spaceEnd = text.firstIndex(where: isCSSWhitespace) else { return nil }
-    let spaceName = String(text[..<spaceEnd])
-    guard let space = PredefinedColorSpace(rawValue: spaceName) else { return nil }
-    let rest = String(text[spaceEnd...])
-    guard let arguments = ColorArguments(rest, ColorParser.standalone), !arguments.isLegacy,
-        let c0 = arguments.number(0, percentageReference: 1),
-        let c1 = arguments.number(1, percentageReference: 1),
-        let c2 = arguments.number(2, percentageReference: 1),
-        let alpha = arguments.alpha
-    else { return nil }
-    func channel(_ index: Int, _ value: Double) -> String {
-        arguments.isNone(index) ? "none" : cssOMNumber(value)
-    }
-    let components = "\(channel(0, c0)) \(channel(1, c1)) \(channel(2, c2))"
-    if arguments.isNone(3) {
-        return "color(\(space.canonicalName) \(components) / none)"
-    }
-    if alpha < 1 {
-        return "color(\(space.canonicalName) \(components) / \(cssOMNumber(alpha)))"
-    }
-    return "color(\(space.canonicalName) \(components))"
-}
-
 private func serializedColorMix(_ body: String) -> String? {
     guard ColorParser.standalone.color("color-mix(\(body))") != nil else { return nil }
-    let arguments = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
-    guard arguments.count >= 2 else { return nil }
-    let firstTokens = splitWhitespace(arguments[0])
-    let space: ColorMixSpace
-    let colorArguments: ArraySlice<String>
-    if firstTokens.first == "in" {
-        guard let parsed = ColorMixSpace(firstTokens) else { return nil }
-        space = parsed
-        colorArguments = arguments.dropFirst()
-    } else {
-        space = .oklab
-        colorArguments = arguments[...]
-    }
+    guard let (space, colorArguments) = colorMixArguments(body) else { return nil }
     let spaceText = space.serialized
 
     var parsed: [(color: String, percentage: Double?)] = []
@@ -408,13 +364,52 @@ private func serializedColorMix(_ body: String) -> String? {
 
 private func parseMixPercentage(_ token: String) -> Double? {
     guard let value = CSSLength.calculatedPercentage(token) else { return nil }
+    // Only a calculation is clamped to the valid range.
     if token.last == ")" { return min(100, max(0, value)) }
     return (0...100).contains(value) ? value : nil
 }
 
-/// Serializes a parsed CSS color in the legacy CSSOM form used by computed
-/// style declarations. Keeping it beside the parser makes script reads agree
-/// with the colors that layout and paint consume.
+extension ParsedColor {
+    /// CSS Color 4 §16. HSL and HWB use sRGB unless doing so would lose a missing component.
+    fileprivate func modernText(number: (Double) -> String) -> String {
+        let cylindricalSRGB = space == .hsl || space == .hwb
+        if cylindricalSRGB && missing == 0 {
+            return converted(to: .srgb).modernText(number: number)
+        }
+        var values = (0..<3).map { channel in
+            if missing & (1 << channel) != 0 { return "none" }
+            if cylindricalSRGB && channel != 0 { return number(components[channel] * 100) + "%" }
+            return number(components[channel])
+        }.joined(separator: " ")
+        if missing & 8 != 0 {
+            values += " / none"
+        } else if alpha != 1 {
+            values += " / " + number(alpha)
+        }
+        switch space {
+        case .hsl, .hwb, .lab, .lch, .oklab, .oklch: return "\(space.rawValue)(\(values))"
+        default: return "color(\(space.rawValue) \(values))"
+        }
+    }
+}
+
+/// Serialize modern colors in their computed color space. Only legacy colors round to byte channels.
+func computedCSSColor(
+    _ value: String,
+    elementColor: String? = nil,
+    number: (Double) -> String = cssOMNumber
+) -> String? {
+    let input = value.trimmingCSSWhitespace().asciiLowercased
+    if input == "currentcolor", let elementColor { return computedCSSColor(elementColor, number: number) }
+    let parser = input.contains("currentcolor") ? ColorParser(elementColor: elementColor) : .standalone
+    guard let color = parser.parsedColor(input) else { return nil }
+    if color.missing == 0 && (usesLegacyColorSyntax(input) || input.hasPrefix("contrast-color(")) {
+        return serializedCSSColor(color.toEncodedSRGB())
+    }
+    return color.modernText(number: number)
+}
+
+/// Legacy sRGB serialization for callers that consume an absolute paint color.
 public func serializedCSSColor(_ source: String) -> String? {
     parseColor(source).map(serializedCSSColor)
 }
@@ -851,32 +846,51 @@ package func normalizedComponent(_ text: String) -> Double? {
 private func clamp(_ value: Double) -> Double { min(1, max(0, value)) }
 
 /// CSS Color 4 §6.2 system color keywords with light and dark scheme sRGB values.
-enum CSSSystemColors {
-    static let rgb: [String: (light: UInt32, dark: UInt32)] = [
-        "canvas": (0xFFFFFF, 0x121212),
-        "canvastext": (0x000000, 0xFFFFFF),
-        "linktext": (0x0000EE, 0x9E9EFF),
-        "visitedtext": (0x551A8B, 0xD0ADF0),
-        "activetext": (0xFF0000, 0xFF6666),
-        "buttonface": (0xEFEFEF, 0x6B6B6B),
-        "buttontext": (0x000000, 0xFFFFFF),
-        "buttonborder": (0x767676, 0x858585),
-        "field": (0xFFFFFF, 0x3B3B3B),
-        "fieldtext": (0x000000, 0xFFFFFF),
-        "highlight": (0x0078D7, 0x3A7BD5),
-        "highlighttext": (0xFFFFFF, 0xFFFFFF),
-        "selecteditem": (0x0078D7, 0x3A7BD5),
-        "selecteditemtext": (0xFFFFFF, 0xFFFFFF),
-        "mark": (0xFFFF00, 0xFFFF00),
-        "marktext": (0x000000, 0x000000),
-        "graytext": (0x6D6D6D, 0x8D8D8D),
-        "accentcolor": (0x0060DF, 0x4D9BFF),
-        "accentcolortext": (0xFFFFFF, 0x000000),
-    ]
+package enum CSSSystemColor: String {
+    case canvas
+    case canvasText = "canvastext"
+    case linkText = "linktext"
+    case visitedText = "visitedtext"
+    case activeText = "activetext"
+    case buttonFace = "buttonface"
+    case buttonText = "buttontext"
+    case buttonBorder = "buttonborder"
+    case field
+    case fieldText = "fieldtext"
+    case highlight
+    case highlightText = "highlighttext"
+    case selectedItem = "selecteditem"
+    case selectedItemText = "selecteditemtext"
+    case mark
+    case markText = "marktext"
+    case grayText = "graytext"
+    case accentColor = "accentcolor"
+    case accentColorText = "accentcolortext"
 
-    static func rgba(_ lower: String, isDark: Bool) -> SIMD4<Float>? {
-        guard let pair = rgb[lower] else { return nil }
-        return CSS.color(isDark ? pair.dark : pair.light)
+    package func rgba(isDark: Bool) -> SIMD4<Float> {
+        let rgb: UInt32 =
+            switch self {
+            case .canvas: isDark ? 0x121212 : 0xFFFFFF
+            case .canvasText: isDark ? 0xFFFFFF : 0x000000
+            case .linkText: isDark ? 0x9E9EFF : 0x0000EE
+            case .visitedText: isDark ? 0xD0ADF0 : 0x551A8B
+            case .activeText: isDark ? 0xFF6666 : 0xFF0000
+            case .buttonFace: isDark ? 0x6B6B6B : 0xEFEFEF
+            case .buttonText: isDark ? 0xFFFFFF : 0x000000
+            case .buttonBorder: isDark ? 0x858585 : 0x767676
+            case .field: isDark ? 0x3B3B3B : 0xFFFFFF
+            case .fieldText: isDark ? 0xFFFFFF : 0x000000
+            case .highlight: isDark ? 0x3A7BD5 : 0x0078D7
+            case .highlightText: 0xFFFFFF
+            case .selectedItem: isDark ? 0x3A7BD5 : 0x0078D7
+            case .selectedItemText: 0xFFFFFF
+            case .mark: 0xFFFF00
+            case .markText: 0x000000
+            case .grayText: isDark ? 0x8D8D8D : 0x6D6D6D
+            case .accentColor: isDark ? 0x4D9BFF : 0x0060DF
+            case .accentColorText: isDark ? 0x000000 : 0xFFFFFF
+            }
+        return CSS.color(rgb)
     }
 
     static func containsKeyword(in value: String) -> Bool {
@@ -890,7 +904,7 @@ enum CSSSystemColors {
             while index < value.endIndex, isIdentByte(value.utf8[index]) {
                 index = value.index(after: index)
             }
-            if rgb[String(value[start..<index]).asciiLowercased] != nil { return true }
+            if Self(rawValue: String(value[start..<index]).asciiLowercased) != nil { return true }
         }
         return false
     }

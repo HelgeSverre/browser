@@ -834,27 +834,17 @@ public struct StyleSheet: Sendable {
         }
     }
 
-    /// HTML uses the first applicable color-scheme metadata for the document.
+    /// HTML §4.2.5.1. Use the first valid color-scheme in document order.
     private func prefersDarkCanvas(_ root: Node) -> Bool {
-        guard let head = root.children.first(where: { $0.tag == "head" }) else { return false }
-        for meta in head.children where meta.tag == "meta" && meta["name"]?.asciiLowercased == "color-scheme"
-        {
-            guard let content = meta["content"]?.asciiLowercased else { continue }
-            if let media = meta["media"], !media.isEmpty,
-                !MediaQuery(media, preferences: .init(dark: prefersDark)).matches(
-                    viewportWidth,
-                    height: viewportHeight
-                )
-            {
-                continue
-            }
-            let schemes = splitWhitespace(content)
-            guard !schemes.isEmpty else { continue }
-            if schemes == ["normal"] || schemes == ["only", "light"] { return false }
-            guard schemes.allSatisfy({ $0 == "light" || $0 == "dark" }) else { continue }
-            return CSSElementContext.usesDarkScheme(content, prefersDark: prefersDark)
+        var scheme: String?
+        _ = root.firstElementDescendant { node in
+            guard node.tag == "meta", node.namespace == .html,
+                node["name"]?.asciiLowercased == "color-scheme", let content = node["content"]
+            else { return false }
+            scheme = CSSPropertyValue.normalizedColorScheme(content)
+            return scheme != nil
         }
-        return false
+        return CSSElementContext.usesDarkScheme(scheme, prefersDark: prefersDark)
     }
 
     /// Matches ordinary element rules or the generated pseudo-element attached
@@ -1553,10 +1543,7 @@ public struct StyleSheet: Sendable {
             originatingStyle: originatingStyle,
             inheriting: parent,
             registrations: registeredProperties,
-            isDark: CSSElementContext.usesDarkScheme(
-                originatingStyle.effectiveColorScheme,
-                prefersDark: prefersDark
-            ),
+            isDark: originatingStyle.usesDarkColorScheme,
             rollBack: rollback.next
         )
     }
@@ -1962,7 +1949,8 @@ public struct StyleSheet: Sendable {
                 }[name] ?? []
             }
         }
-        if matched.documentPrefersDark { result.documentPrefersDark = true }
+        result.prefersDark.user = prefersDark
+        if matched.documentPrefersDark { result.prefersDark.document = true }
         let fontSize = winners["font-size"]?.declaration
         if fontSize != nil || winners["font-family"] != nil {
             CSSFontSize.compute(in: &result, inheriting: parent, declaration: fontSize)
@@ -2098,7 +2086,7 @@ public struct StyleSheet: Sendable {
         )
         return CSSElementContext(
             lengths: elementLengths,
-            isDark: CSSElementContext.usesDarkScheme(style.effectiveColorScheme, prefersDark: prefersDark),
+            isDark: style.usesDarkColorScheme,
             inheritedColor: parent["color"],
             treeCount: treeCount
         )
