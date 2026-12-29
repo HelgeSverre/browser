@@ -9,6 +9,73 @@ import Testing
 
 @Suite("Geometry rectangles")
 struct DOMRectTests {
+    @Test(arguments: [false, true])
+    func positionedDisplayChangesKeepUnrelatedStyles(inline: Bool) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                main { color:green; counter-reset:item }
+                aside { display:none; position:absolute; top:10px; width:90px; counter-increment:item }
+                aside.open { display:block; color:blue }
+                aside a { color:inherit }
+                aside.closed { display:none }
+                main:has(aside.closed) footer { height:45px }
+                \(inline ? "main { container-type:inline-size } @container (min-width:160px) { aside a { font-size:21px } }" : "")
+                aside::before, footer::after { content:counter(item) }
+                </style>
+                <main><p>before</p><aside id=panel><a href='#'>inside</a></aside><footer>after</footer></main>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let size = CGSize(width: 300, height: 200)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let initial = page.makeLayout(viewport: size)
+        var layout: LayoutEngine? = initial
+        _ = initial.paint(scroll: 0)
+        func text(_ result: LayoutResult) -> [(String, Color, CGPoint)] {
+            result.displayList.commands.compactMap {
+                guard case .text(let value, _, let color, let origin, _) = $0 else { return nil }
+                return (value, color, origin)
+            }
+        }
+        for shown in [true, false, true] {
+            let script =
+                inline
+                ? "document.querySelector('aside').style.display = '\(shown ? "block" : "none")'"
+                : "document.querySelector('aside').classList.toggle('open')"
+            let update = try #require(
+                try await page.evaluateConsole(script, in: page.console, session: session)
+            )
+            #expect(update.applyLayout(to: &layout))
+            try #require(layout === initial)
+            let retained = initial.paint(scroll: 0)
+            let fresh = page.makeLayout(viewport: size).paint(scroll: 0)
+            #expect(text(retained).elementsEqual(text(fresh), by: ==))
+            // Generated text nodes get new identities on a fresh build.
+            // Compare their painted runs above and match DOM frames by node.
+            for node in page.document.descendants {
+                let id = ObjectIdentifier(node)
+                #expect(retained.frames[id] == fresh.frames[id])
+            }
+            #expect(retained.hitRegions.map(\.nodeID) == fresh.hitRegions.map(\.nodeID))
+            #expect(retained.hitRegions.map(\.rect) == fresh.hitRegions.map(\.rect))
+        }
+        if !inline {
+            // This class also changes a sibling through the parent.
+            let dependent = try #require(
+                try await page.evaluateConsole(
+                    "document.querySelector('aside').classList.add('closed')",
+                    in: page.console,
+                    session: session
+                )
+            )
+            #expect(dependent.applyLayout(to: &layout))
+            #expect(layout == nil)
+        }
+    }
+
     @Test(arguments: [false, true], [false, true])
     func blockSpacingWritesReflowTheMeasuredSibling(overflowing: Bool, flex: Bool) async throws {
         let session = BrowserSession()

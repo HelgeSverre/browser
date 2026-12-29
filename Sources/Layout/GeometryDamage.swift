@@ -66,7 +66,8 @@ extension Engine {
     /// overflow- and size-invariant out-of-flow boxes moved or a fixed box
     /// needs fresh transformed client rects, `.reflow` for isolated block sizing,
     /// or `.rebuild` when the original tree must be replaced.
-    func updateGeometryStyles(_ root: Box, inlineStyleTarget: ObjectIdentifier? = nil) -> GeometryStyleResult
+    func updateGeometryStyles(_ root: Box, inlineStyleTarget: ObjectIdentifier?, retainingOtherMatches: Bool)
+        -> GeometryStyleResult
     {
         discardOtherContainerContents()
 
@@ -551,6 +552,16 @@ extension Engine {
                 parent: inlineChange.parent
             )
             let changed = updated.changedNames(from: box.cascadedStyle)
+            // Removing an isolated positioned box needs a structural update.
+            // Let the owner remove it before walking unrelated siblings.
+            if retainingOtherMatches, box.positioning == .absolute, updated.displayKind == .none {
+                return GeometryStyleResult(
+                    update: .rebuild,
+                    requiresPaintRebuild: false,
+                    invalidatesScrollGeometry: true,
+                    effectsChanged: false
+                )
+            }
             if canReflowBlock(box, parent: inlineChange.parent, updated: updated, changed: changed) {
                 return blockReflow
             }
@@ -577,7 +588,7 @@ extension Engine {
         // A direct target probe may populate selector caches without visiting
         // its contextual ancestors. Reset before falling back to the normal
         // top-down pass.
-        if inlineChange != nil, !updatedInlineTransform { clearMatches() }
+        if inlineChange != nil, !updatedInlineTransform, !retainingOtherMatches { clearMatches() }
 
         guard
             updatedInlineTransform
@@ -594,7 +605,7 @@ extension Engine {
                 )
         else {
             restoreAll()
-            clearMatches()
+            if !retainingOtherMatches { clearMatches() }
             return GeometryStyleResult(
                 update: .rebuild,
                 requiresPaintRebuild: false,
