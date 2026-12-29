@@ -303,6 +303,7 @@ final class PaintPass {
         let enclosingPort: ScrollPort?
         let inheritedVisibility: Visibility
         let ancestorTextVisible: Bool
+        let hasBackdropAncestor: Bool
         let flow: FlowPaint?
         let fixedBackgroundArea: CGRect?
 
@@ -313,6 +314,7 @@ final class PaintPass {
             enclosingPort: ScrollPort?,
             inheritedVisibility: Visibility,
             ancestorTextVisible: Bool,
+            hasBackdropAncestor: Bool = false,
             flow: FlowPaint?,
             fixedBackgroundArea: CGRect? = nil
         ) {
@@ -322,6 +324,7 @@ final class PaintPass {
             self.enclosingPort = enclosingPort
             self.inheritedVisibility = inheritedVisibility
             self.ancestorTextVisible = ancestorTextVisible
+            self.hasBackdropAncestor = hasBackdropAncestor
             self.flow = flow
             self.fixedBackgroundArea = fixedBackgroundArea
         }
@@ -334,6 +337,7 @@ final class PaintPass {
                 enclosingPort: nil,
                 inheritedVisibility: .visible,
                 ancestorTextVisible: true,
+                hasBackdropAncestor: false,
                 flow: nil
             )
         }
@@ -899,6 +903,7 @@ final class PaintPass {
             port: frame.port,
             visibility: frame.visibility,
             textVisible: frame.textVisible,
+            hasBackdropAncestor: frame.context.hasBackdropAncestor || frame.effects?.backdrop != nil,
             flow: delayed ? nil : flow,
             fixedBackgroundArea: frame.fixedBackgroundArea
         )
@@ -991,7 +996,8 @@ final class PaintPass {
                 if effects.backdrop != nil,
                     !recording.acceptsRetainedBackdrop(
                         effects,
-                        for: box
+                        for: box,
+                        hasBackdropAncestor: frame.context.hasBackdropAncestor
                     )
                 {
                     recording.supported = false
@@ -1122,6 +1128,7 @@ final class PaintPass {
         port: ScrollPort?,
         visibility: Visibility,
         textVisible: Bool,
+        hasBackdropAncestor: Bool,
         flow: FlowPaint?,
         fixedBackgroundArea: CGRect?
     ) -> VisitContext {
@@ -1135,6 +1142,7 @@ final class PaintPass {
             enclosingPort: port,
             inheritedVisibility: visibility,
             ancestorTextVisible: textVisible,
+            hasBackdropAncestor: hasBackdropAncestor,
             flow: flow,
             fixedBackgroundArea: fixed ? nil : fixedBackgroundArea
         )
