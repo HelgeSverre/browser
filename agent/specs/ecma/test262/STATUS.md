@@ -426,7 +426,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `built-ins/Symbol/prototype/valueOf` | 8 | 16 | 0 | 0 |
 | `built-ins/Symbol/replace` | 2 | 2 | 2 | 0 |
 | `built-ins/Symbol/search` | 2 | 2 | 2 | 0 |
-| `built-ins/Symbol/species` | 4 | 4 | 2 | 2 |
+| `built-ins/Symbol/species` | 4 | 6 | 2 | 0 |
 | `built-ins/Symbol/split` | 2 | 2 | 2 | 0 |
 | `built-ins/Symbol/toPrimitive` | 2 | 2 | 2 | 0 |
 | `built-ins/Symbol/toStringTag` | 2 | 2 | 2 | 0 |
@@ -577,7 +577,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/expressions/multiplication` | 40 | 79 | 0 | 0 |
 | `language/expressions/new` | 59 | 112 | 6 | 0 |
 | `language/expressions/new.target` | 14 | 28 | 0 | 0 |
-| `language/expressions/object` | 306 | 554 | 17 | 2 |
+| `language/expressions/object` | 306 | 556 | 17 | 0 |
 | `language/expressions/object/dstr` | 561 | 638 | 484 | 0 |
 | `language/expressions/object/method-definition` | 299 | 422 | 147 | 0 |
 | `language/expressions/object/method-definition/forbidden-ext/b1` | 8 | 4 | 4 | 0 |
@@ -741,7 +741,7 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | `language/types/string` | 24 | 48 | 0 | 0 |
 | `language/types/undefined` | 8 | 15 | 0 | 0 |
 | `language/white-space` | 67 | 134 | 0 | 0 |
-| **Total** | 32537 | 54794 | 8056 | 80 |
+| **Total** | 32537 | 54798 | 8056 | 76 |
 
 ## Skipped
 
@@ -769,6 +769,5 @@ file in one mode. Files without `onlyStrict`, `noStrict` or `raw` run in both mo
 | Category | Scenarios |
 | --- | ---: |
 | limit | 72 |
-| assertion | 4 |
+| assertion | 2 |
 | exception: SyntaxError | 2 |
-| exception: TypeError | 2 |
