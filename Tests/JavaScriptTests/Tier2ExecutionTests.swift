@@ -1330,4 +1330,176 @@ struct Tier2ExecutionTests {
             #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 2)
         #endif
     }
+
+    @Test("Tier-2 compiles try/finally and try/catch happy paths and deopts cleanly on throw")
+    func tryCatchAndFinallyHappyPathAndThrowDeopt() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let script = """
+            // 1. Hot try/finally loop (zero-cost happy path)
+            function tryFinallyLoop(n) {
+                let sum = 0;
+                for (let i = 0; i < n; i++) {
+                    try {
+                        sum += i & 15;
+                    } finally {
+                        sum -= 1;
+                    }
+                }
+                return sum;
+            }
+
+            // 2. try/catch inside loop with live variable read only by catch + late throw
+            function tryCatchLateThrow(n, boomAt) {
+                let sum = 0;
+                for (let i = 0; i < n; i++) {
+                    let snapshot = i * 3 + 7;
+                    try {
+                        sum += i & 7;
+                        if (i === boomAt) throw snapshot + 100;
+                        sum += 1;
+                    } catch (e) {
+                        sum += e + snapshot;
+                    }
+                }
+                return sum;
+            }
+
+            // 3. return and break through finally
+            function returnAndBreakThroughFinally(n, stopAt, retAt) {
+                let acc = 0;
+                let finRuns = 0;
+                for (let i = 0; i < n; i++) {
+                    try {
+                        acc += i;
+                        if (i === retAt) return acc * 10 + finRuns;
+                        if (i === stopAt) break;
+                    } finally {
+                        finRuns += 1;
+                        acc += 2;
+                    }
+                }
+                return acc * 100 + finRuns;
+            }
+
+            // 4. Nested try/finally: happy path + inner throw
+            function nestedTryFinally(n, boomAt) {
+                let total = 0;
+                let log = 0;
+                for (let i = 0; i < n; i++) {
+                    try {
+                        try {
+                            total += i;
+                            if (i === boomAt) throw 17;
+                        } finally {
+                            log = log * 3 + 1;
+                            total += 1;
+                        }
+                    } catch (e) {
+                        total += e;
+                    } finally {
+                        log = log * 3 + 2;
+                        total += 2;
+                    }
+                }
+                return total + ":" + (log & 0xffff);
+            }
+
+            // 5. Exception inside an inlined helper called inside try/catch (non-final & final)
+            function readVal(obj) {
+                return obj.v + 1;
+            }
+            function tryInlinedHelper(list) {
+                let sum = 0;
+                for (let i = 0; i < list.length; i++) {
+                    let before = i * 2 + 5;
+                    try {
+                        sum += readVal(list[i]);
+                    } catch (e) {
+                        sum += before + (e instanceof TypeError ? 1000 : -1);
+                    }
+                }
+                return sum;
+            }
+            function tryFinalCallHelper(list) {
+                let sum = 0;
+                for (let i = 0; i < list.length; i++) {
+                    try {
+                        sum = readVal(list[i]);
+                    } catch (e) {
+                        sum = -99 - i;
+                    }
+                }
+                return sum;
+            }
+
+            // 6. Hot loop inside finally after an exception entered finally
+            function hotLoopInFinallyAfterThrow(n, shouldThrow) {
+                let finSum = 0;
+                try {
+                    if (shouldThrow) throw 42;
+                    finSum = 1;
+                } finally {
+                    for (let i = 0; i < n; i++) finSum += i & 7;
+                }
+                return finSum;
+            }
+
+            let r1 = 0, r2 = 0, r3a = 0, r3b = 0, r3c = 0, r4a = "";
+            const goodList = [];
+            for (let i = 0; i < 64; i++) goodList.push({ v: i });
+            let r5a = 0, r5c = 0;
+
+            for (let k = 0; k < 25; k++) {
+                r1 = tryFinallyLoop(200);
+                r2 = tryCatchLateThrow(120, -1);
+                r3a = returnAndBreakThroughFinally(80, -1, -1);
+                r3b = returnAndBreakThroughFinally(80, 30, -1);
+                r3c = returnAndBreakThroughFinally(80, -1, 25);
+                r4a = nestedTryFinally(80, -1);
+                r5a = tryInlinedHelper(goodList);
+                r5c = tryFinalCallHelper(goodList);
+            }
+
+            // Now trigger throws after Tier-2 compilation!
+            const r2Throw = tryCatchLateThrow(120, 55);
+            const r4Throw = nestedTryFinally(80, 40);
+            const badList = goodList.slice();
+            badList[30] = null;
+            const r5Throw = tryInlinedHelper(badList);
+            const r5FinalThrow = tryFinalCallHelper(badList);
+
+            // Warm hotLoopInFinallyAfterThrow and verify rethrow after hot finally loop
+            let r6Normal = 0;
+            for (let k = 0; k < 20; k++) r6Normal = hotLoopInFinallyAfterThrow(150, false);
+            let r6Caught = -1;
+            try {
+                hotLoopInFinallyAfterThrow(400, true);
+            } catch (e) {
+                r6Caught = e;
+            }
+
+            [
+                r1, r2, r2Throw,
+                r3a, r3b, r3c,
+                r4a, r4Throw,
+                r5a, r5Throw, r5c, r5FinalThrow,
+                r6Normal, r6Caught,
+            ].join("|");
+            """
+        let result = try context.evaluate(script)
+        let refCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
+        defer { refCtx.invalidate() }
+        let ref = try refCtx.evaluate(script)
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 4)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 2)
+        #endif
+    }
 }

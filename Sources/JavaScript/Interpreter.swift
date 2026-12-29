@@ -880,6 +880,11 @@ final class JSInterpreter {
             let fb = code.ensureTier2Feedback()
             defer { fb.clearTransientCallees() }
             guard !fb.tier2Disabled else { return nil }
+            // Loop-free functions require callee feedback from a profiling burst before compiling;
+            // skip premature sample-0 attempts triggered by Tier-1 slow-call deopt.
+            if fb.profileSamples == 0 && Tier2Codegen.loopCount(in: code) == 0 {
+                return nil
+            }
             fb.lastCompileAttemptSample = fb.profileSamples
             fb.ordinaryRootShapeID = realm.shapes.root(.ordinary).id
             fb.arrayPrototypeShapeID = arrayPrototype.shapeID
@@ -907,48 +912,96 @@ final class JSInterpreter {
                 code.tier2Feedback = nil
                 return nil
             }
-            Tier2Optimizer.optimize(&ir, feedback: fb)
+            Tier2Optimizer.optimize(
+                &ir,
+                feedback: fb,
+                preInlineBailout: { !Tier2Codegen.isPotentiallyEligibleBeforeInline($0) },
+                earlyBailout: { !Tier2Codegen.isPotentiallyEligibleAfterInline($0) }
+            )
             guard Tier2Codegen.isEligible(ir) else {
-                var allLoopsBlockedByNonInlinableCalls = !ir.loops.isEmpty && ir.inlinedCallCount == 0
-                if allLoopsBlockedByNonInlinableCalls {
+                // Determine whether this rejection is permanent (no additional profiling samples
+                // could turn blocked loops into clean compute loops). Only disable after at least
+                // one profiling burst (`fb.profileSamples > 0`) so sample-0 Tier-1 deopt attempts
+                // never prematurely disable functions that still need callee/constructor/setter
+                // profiling.
+                if fb.profileSamples > 0 {
+                    var allLoopsPermanentlyBlocked = !ir.loops.isEmpty && ir.inlinedCallCount == 0
+                    var hasNonNumericLoopOp = false
+                    var hasTypedArray = false
+                    var maxLoopDepth = 0
+                    var permanentDirtyByDepth: [Int: Int] = [:]
+
                     for loop in ir.loops {
-                        var hasObservedUninlinableCall = false
+                        maxLoopDepth = max(maxLoopDepth, loop.depth)
+                        var loopBlocked = false
                         for bID in loop.bodyBlockIDs {
                             guard let bIdx = ir.blockIndex(for: bID) else { continue }
+                            let isOwnDepth = ir.blocks[bIdx].loopDepth == loop.depth
                             for inst in ir.blocks[bIdx].instructions {
+                                var isPermanentDirty = false
                                 switch inst.op {
                                 case .callGeneric:
                                     if fb.hasAnyCalleeObservation(at: inst.bytecodeWord),
                                         fb.monomorphicCallee(at: inst.bytecodeWord) == nil
                                     {
-                                        hasObservedUninlinableCall = true
+                                        isPermanentDirty = true
                                     }
                                 case .callDirect:
-                                    // A surviving (non-inlined) direct call inside a loop (e.g.
-                                    // recursive walker or non-inlinable callee) cannot pass
-                                    // `isEligible` on retry.
-                                    hasObservedUninlinableCall = true
-                                case .runtimeFallback(let w, _, _):
-                                    if code.instruction(at: w)?.opcode == .iteratorNext {
-                                        hasObservedUninlinableCall = true
+                                    isPermanentDirty = true
+                                case .genericAdd(_, _, let dID), .genericSub(_, _, let dID),
+                                    .genericMul(_, _, let dID), .genericDiv(_, _, let dID),
+                                    .genericRem(_, _, let dID), .genericPow(_, _, let dID),
+                                    .genericNeg(_, let dID), .genericBitOp(_, _, _, let dID),
+                                    .genericBitNot(_, let dID), .genericCmp(_, _, _, let dID),
+                                    .toNumber(_, let dID):
+                                    if let opFB = ir.deoptSnapshots[dID].calleeCode.tier2Feedback {
+                                        let mask: IRTypeMask = opFB.observedTypes(at: inst.bytecodeWord)
+                                        if !mask.isEmpty && !mask.isOnlyNumber {
+                                            hasNonNumericLoopOp = true
+                                            isPermanentDirty = true
+                                        }
                                     }
+                                case .runtimeFallback(let w, _, _):
+                                    if let op = code.instruction(at: w)?.opcode {
+                                        switch op {
+                                        case .iteratorNext, .forInStart, .forInNext,
+                                            .deleteMember, .restObject, .dispose, .getDisposer,
+                                            .newRegExp, .defineProperty, .defineComputedProperty:
+                                            isPermanentDirty = true
+                                        default:
+                                            break
+                                        }
+                                    }
+                                case .loadTypedElem, .storeTypedElem:
+                                    hasTypedArray = true
                                 default:
                                     break
                                 }
-                                if hasObservedUninlinableCall { break }
+                                if isPermanentDirty {
+                                    loopBlocked = true
+                                    if isOwnDepth {
+                                        permanentDirtyByDepth[loop.depth, default: 0] += 1
+                                    }
+                                }
                             }
-                            if hasObservedUninlinableCall { break }
                         }
-                        if !hasObservedUninlinableCall {
-                            allLoopsBlockedByNonInlinableCalls = false
-                            break
+                        if !loopBlocked {
+                            allLoopsPermanentlyBlocked = false
                         }
                     }
-                }
-                if (disableOnReject || allLoopsBlockedByNonInlinableCalls) && fb.profileSamples > 0 {
-                    fb.tier2Disabled = true
-                    code.tier2DeoptCount = Self.tier2MaxDeoptCount
-                    code.tier2Feedback = nil
+                    var outerPermanentDirty = 0
+                    for (d, count) in permanentDirtyByDepth where d < maxLoopDepth {
+                        outerPermanentDirty += count
+                    }
+                    let outerBlockedTooDirty =
+                        !ir.loops.isEmpty && outerPermanentDirty > 4 && !hasTypedArray
+                    if disableOnReject || allLoopsPermanentlyBlocked || hasNonNumericLoopOp
+                        || outerBlockedTooDirty
+                    {
+                        fb.tier2Disabled = true
+                        code.tier2DeoptCount = Self.tier2MaxDeoptCount
+                        code.tier2Feedback = nil
+                    }
                 }
                 return nil
             }

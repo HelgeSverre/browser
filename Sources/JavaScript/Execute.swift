@@ -100,9 +100,14 @@ extension JSInterpreter {
                             }
                         }
                     } else if tier2Threshold != .max,
-                        code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
-                        code.tier2Feedback?.tier2Disabled != true
+                        code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount
                     {
+                        if let fb = code.tier2Feedback {
+                            if fb.tier2Disabled { return false }
+                            if fb.profileSamples > 0 && fb.profileSamples <= fb.lastCompileAttemptSample {
+                                return false
+                            }
+                        }
                         let count = code.callCount < tier2Threshold ? code.callCount &+ 1 : code.callCount
                         code.callCount = count
                         if count >= tier2Threshold { return true }

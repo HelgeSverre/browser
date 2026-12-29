@@ -30,14 +30,26 @@ enum Tier2Optimizer {
     static func optimize(
         _ fn: inout IRFunction,
         feedback: (any Tier2IRFeedback)? = nil,
-        options: Options = Options()
+        options: Options = Options(),
+        preInlineBailout: ((IRFunction) -> Bool)? = nil,
+        earlyBailout: ((IRFunction) -> Bool)? = nil
     ) {
+        if let preInlineBailout, preInlineBailout(fn) {
+            return
+        }
+
         // Pass 1: Speculative Inlining
         inlineSpeculative(&fn, feedback: feedback, options: options)
 
         // Scalar-replace non-escaping pure single-scope closure factories whose captured slots
         // are only accessed inside a pure region (e.g. `counter(step)` -> `() => (n += step)`).
         _ = scalarReplaceClosureFactories(&fn)
+
+        // Bail out early before running heavy optimization passes when uninlinable calls or
+        // unavoidable fallbacks already disqualify the function from Tier-2 codegen.
+        if let earlyBailout, earlyBailout(fn) {
+            return
+        }
 
         // Pass 2: Type Specialization & Box/Unbox Peephole
         specializeTypesAndPeephole(&fn, feedback: feedback)
@@ -101,10 +113,12 @@ enum Tier2Optimizer {
             }
         }
         deadCodeElimination(&fn)
-        lowerWrappingInt32Ops(&fn)
-        deadCodeElimination(&fn)
-        promoteBorrowedObjects(&fn)
-        deadCodeElimination(&fn)
+        if lowerWrappingInt32Ops(&fn) {
+            deadCodeElimination(&fn)
+        }
+        if promoteBorrowedObjects(&fn) {
+            deadCodeElimination(&fn)
+        }
     }
 
     /// Runs the full Tier-2 optimization pipeline in place, verifying IR invariants after every pass.
@@ -388,6 +402,26 @@ enum Tier2Optimizer {
                     let callSnap = fn.deoptSnapshots[site.deoptID]
                     guard callSnap.inlineDepth < options.maxInlineDepth else { continue }
 
+                    // When the root function has catch/finally handlers, only inline a root-level
+                    // call if `callWord` and `site.resumeWord` fall under the exact same set of
+                    // non-.close handlers (deopt materializes `rootFrame.instruction = resumeWord`).
+                    if callSnap.inlineDepth == 0 && fn.rootCode.handlers.count > 0 {
+                        var handlerMismatch = false
+                        let callW = inst.bytecodeWord
+                        let resumeW = site.resumeWord
+                        for hIdx in 0..<fn.rootCode.handlers.count {
+                            let h = fn.rootCode.handlers.start[hIdx]
+                            guard h.kind != .close else { continue }
+                            let callIn = callW >= Int(h.start) && callW < Int(h.end)
+                            let resumeIn = resumeW >= Int(h.start) && resumeW < Int(h.end)
+                            if callIn != resumeIn {
+                                handlerMismatch = true
+                                break
+                            }
+                        }
+                        if handlerMismatch { continue }
+                    }
+
                     // Recursion check: allow non-recursive calls or 1-level direct self-inline at
                     // root depth; disallow mutual recursion inside already-inlined frames.
                     let activeOccurrences = activeCalleeOccurrences(
@@ -417,7 +451,17 @@ enum Tier2Optimizer {
                                     + (site.calleeCode.entry.takesRest ? 1 : 0)
                                 cachedIR = isPureArgumentsCallee(built, argReg: argReg) ? built : nil
                             } else {
-                                cachedIR = built
+                                #if arch(arm64) && os(macOS)
+                                    if !built.loops.isEmpty,
+                                        !Tier2Codegen.isPotentiallyEligibleBeforeInline(built)
+                                    {
+                                        cachedIR = nil
+                                    } else {
+                                        cachedIR = built
+                                    }
+                                #else
+                                    cachedIR = built
+                                #endif
                             }
                         } else {
                             cachedIR = nil
@@ -1235,8 +1279,10 @@ enum Tier2Optimizer {
             var changed = false
             if specializeGenericOps(&fn, feedback: feedback) { changed = true }
             if boxUnboxAndConstantPeephole(&fn) { changed = true }
-            if unboxTypedPhis(&fn) { changed = true }
-            if boxUnboxAndConstantPeephole(&fn) { changed = true }
+            if unboxTypedPhis(&fn) {
+                changed = true
+                _ = boxUnboxAndConstantPeephole(&fn)
+            }
             Tier2IRBuilder.eliminateTrivialPhis(&fn)
             if !changed { break }
         }
@@ -2988,13 +3034,21 @@ enum Tier2Optimizer {
         let orderedHeaders = fn.loops.sorted { $0.depth > $1.depth }.map(\.headerBlockID)
 
         for headerID in orderedHeaders {
-            fn.recomputeCFGAndLoops()
             guard let loop = fn.loops.first(where: { $0.headerBlockID == headerID }) else { continue }
 
             // 1. Ensure a dedicated preheader block for this loop
+            let hadPreheader = loop.preheaderBlockID != nil
             guard let preheaderID = ensurePreheader(for: loop, in: &fn) else { continue }
-            fn.recomputeCFGAndLoops()
-            guard let updatedLoop = fn.loops.first(where: { $0.headerBlockID == headerID }) else { continue }
+            let updatedLoop: IRLoopInfo
+            if hadPreheader {
+                updatedLoop = loop
+            } else {
+                fn.recomputeCFGAndLoops()
+                guard let refreshed = fn.loops.first(where: { $0.headerBlockID == headerID }) else {
+                    continue
+                }
+                updatedLoop = refreshed
+            }
 
             // 2. Synthesize a preheader deopt snapshot resuming at the loop header
             let preheaderSnapID = synthesizePreheaderSnapshot(
@@ -3234,7 +3288,9 @@ enum Tier2Optimizer {
             }
         }
 
-        fn.recomputeCFGAndLoops()
+        if hoistedAnythingGlobal {
+            fn.recomputeCFGAndLoops()
+        }
         return hoistedAnythingGlobal
     }
 
@@ -5302,7 +5358,8 @@ enum Tier2Optimizer {
     /// into non-deopting wrapping 32-bit operations when the result does not escape to any deopt
     /// snapshot and all its consumers truncate to 32-bit integers (e.g. `| 0`, `&`, `^`, shifts,
     /// `Int32Array`/`Uint32Array` stores).
-    static func lowerWrappingInt32Ops(_ fn: inout IRFunction) {
+    @discardableResult
+    static func lowerWrappingInt32Ops(_ fn: inout IRFunction) -> Bool {
         // 1. Collect all value IDs referenced by LIVE deopt snapshots (only snapshots still
         //    attached to live instructions or root loop headers; dead snapshots from already
         //    specialized/eliminated ops must not block wrapping i32 lowering).
@@ -5536,6 +5593,7 @@ enum Tier2Optimizer {
             }
         }
 
+        var loweredAny = !replacements.isEmpty
         // 4. Iteratively promote `addI32`/`subI32`/`mulI32` (small const)/`ushrI32` with only
         //    non-snapshot ToInt32 consumers into wrapping/raw variants.
         var changed = true
@@ -5577,6 +5635,7 @@ enum Tier2Optimizer {
                     if let newOp {
                         fn.blocks[bIdx].instructions[iIdx].op = newOp
                         changed = true
+                        loweredAny = true
                     }
                 }
             }
@@ -5604,6 +5663,7 @@ enum Tier2Optimizer {
                 }
             }
         }
+        return loweredAny
     }
 
     /// Promotes non-escaping `loadDenseElem`, `loadOwnSlot`, and `loadProtoSlot` object loads into
@@ -5615,7 +5675,8 @@ enum Tier2Optimizer {
     /// 3. The owning container is strongly rooted and no instruction anywhere along paths from the
     ///    definition to any instruction or deopt-snapshot use can overwrite the owner's slot/element
     ///    or clobber heap state.
-    static func promoteBorrowedObjects(_ fn: inout IRFunction) {
+    @discardableResult
+    static func promoteBorrowedObjects(_ fn: inout IRFunction) -> Bool {
         // Precompute storage -> ownerArray map and snapshot-to-value membership.
         var storageOwnerArray: [Int: Int] = [:]
         var defBlockByVal: [Int: Int] = [:]
@@ -5936,6 +5997,7 @@ enum Tier2Optimizer {
                 }
             }
         }
+        return promotedAny
     }
 
     /// Eliminates dead pure instructions and compacts unreferenced deopt snapshots.
