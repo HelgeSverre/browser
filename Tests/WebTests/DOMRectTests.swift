@@ -1,5 +1,7 @@
 import Foundation
+import Graphics
 import JavaScript
+import Layout
 import Networking
 import Testing
 
@@ -7,6 +9,92 @@ import Testing
 
 @Suite("Geometry rectangles")
 struct DOMRectTests {
+    @Test func paintOnlyClassMutationRetainsThePresentedLayout() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html>
+                <style>
+                  #card { width: 120px; height: 40px; background-color: rgb(5, 6, 7); }
+                  #card.tone { background-color: rgb(20, 40, 60); }
+                  #card.descendant .label { background-color: rgb(20, 40, 60); }
+                  #card.wide { width: 180px; }
+                  #other { width: 60px; height: 20px; }
+                  #other.tone { background-color: rgb(20, 40, 60); }
+                </style>
+                <div id=card><span class=label>sample</span></div>
+                <div id=other>other</div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let viewport = CGSize(width: 300, height: 200)
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        var layout: LayoutEngine? = page.makeLayout(viewport: viewport)
+        let initial = try #require(layout)
+        _ = initial.paint(scroll: 0)
+
+        let paintOnly = try #require(
+            try await page.evaluateConsole(
+                "const card = document.querySelector('#card'); card.classList.add('tone'); card.style.backgroundColor = 'rgb(1, 2, 3)'",
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(paintOnly.needsLayout)
+        #expect(paintOnly.retainedStyleMutation != nil)
+        #expect(paintOnly.applyLayout(to: &layout))
+        #expect(layout === initial)
+        let painted = try #require(layout?.paint(scroll: 0))
+        let fills = painted.displayList.commands.compactMap { command -> Color? in
+            guard case .fill(_, let color, _) = command else { return nil }
+            return color
+        }
+        #expect(fills.contains(Color(1.0 / 255, 2.0 / 255, 3.0 / 255, 1)))
+
+        let descendantPaint = try #require(
+            try await page.evaluateConsole(
+                "card.classList.add('descendant'); card.style.backgroundColor = 'rgb(1, 2, 3)'",
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(descendantPaint.applyLayout(to: &layout))
+        #expect(layout == nil)
+        layout = page.makeLayout(viewport: viewport)
+        let rebuilt = try #require(layout?.paint(scroll: 0))
+        let rebuiltFills = rebuilt.displayList.commands.compactMap { command -> Color? in
+            guard case .fill(_, let color, _) = command else { return nil }
+            return color
+        }
+        #expect(rebuiltFills.contains(Color(1.0 / 255, 2.0 / 255, 3.0 / 255, 1)))
+        #expect(rebuiltFills.contains(Color(20.0 / 255, 40.0 / 255, 60.0 / 255, 1)))
+
+        let geometry = try #require(
+            try await page.evaluateConsole(
+                "document.querySelector('#card').classList.add('wide')",
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(geometry.needsLayout)
+        #expect(geometry.applyLayout(to: &layout))
+        #expect(layout == nil)
+        layout = page.makeLayout(viewport: viewport)
+        _ = layout?.paint(scroll: 0)
+
+        let multipleTargets = try #require(
+            try await page.evaluateConsole(
+                "document.querySelector('#card').classList.remove('tone'); document.querySelector('#other').classList.add('tone')",
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(multipleTargets.retainedStyleMutation == nil)
+        #expect(multipleTargets.applyLayout(to: &layout))
+        #expect(layout == nil)
+    }
+
     @Test func workersConvertInputsAndRecomputeSignedBounds() async {
         let worker = DedicatedWorkerRuntime()
         defer { worker.terminate() }

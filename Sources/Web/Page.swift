@@ -2197,6 +2197,7 @@ public final class Page {
         var needsPaint = false
         var animatedStylesChanged = false
         package var animationTickImpact: DocumentTimeline.StyleTickImpact = .none
+        var retainedStyleMutation: ScriptBridge.RetainedStyleMutation?
         var refreshedLayout: ObjectIdentifier?
         package let styleAttributesChanged: Bool
         package let userActions: UserActionState
@@ -2219,6 +2220,24 @@ public final class Page {
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
+            if needsLayout, !needsPaint, !animatedStylesChanged, !styleAttributesChanged,
+                userActions.isEmpty, editedTextControls.isEmpty, refreshedLayout == nil, history == nil,
+                let mutation = retainedStyleMutation, let current = layout
+            {
+                switch current.updateForGeometry(
+                    inlineStyleTarget: mutation.inlineStyleTarget,
+                    classMutation: mutation.classMutationTarget.map {
+                        ($0, mutation.classMutationNames, mutation.classMutationUsesQuirksMode)
+                    }
+                ) {
+                case .unchanged, .paintOnly, .repositionedOutOfFlow:
+                    if current.requiresPaintRebuild { layout = nil }
+                    return true
+                case .rebuild:
+                    layout = nil
+                    return true
+                }
+            }
             if needsLayout || (refreshedLayout != nil && refreshedLayout != layout.map(ObjectIdentifier.init))
             {
                 layout = nil
@@ -2838,11 +2857,16 @@ public final class Page {
         bridge.styleAttributesChanged = false
         let scrolled = bridge.scrollChanged
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
+        let retainedStyleMutation =
+            !formControlsChanged && !measuredScroll && !scrolled
+                && !animatedStylesChanged && !bridge.animatedStylesChanged && plannedSubmissions.isEmpty
+            ? bridge.takeRetainedStyleMutation() : nil
         return TaskUpdate(
             needsLayout: bridge.needsLayout || formControlsChanged || measuredScroll,
             needsPaint: needsPaint || scrolled || bridge.needsPaint || location.pendingScroll != nil,
             animatedStylesChanged: animatedStylesChanged || bridge.animatedStylesChanged,
             animationTickImpact: tickImpact,
+            retainedStyleMutation: retainedStyleMutation,
             styleAttributesChanged: styleAttributesChanged,
             userActions: changes,
             editedTextControls: document.takeEditedTextControls(),
@@ -3013,6 +3037,11 @@ public final class Page {
         // A write measured after a mutation may have updated only a provisional
         // layout. Reflow the retained tree from the shared offsets in that case.
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
+        let retainedStyleMutation =
+            wasFullscreen == isFullscreen && arrival == nil && !formControlsChanged
+                && !imagesNeedLayout && !measuredScroll && !scrolled && scripts?.animatedStylesChanged != true
+                && plannedSubmissions.isEmpty && followed?.scrolledFrame != true
+            ? scripts?.takeRetainedStyleMutation() : nil
         if scripts?.observesAnimationLifecycleEvents != true {
             _ = timeline.pollLifecycleEvents()
         }
@@ -3025,6 +3054,7 @@ public final class Page {
             needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil
                 || location.pendingScroll != nil,
             animatedStylesChanged: scripts?.animatedStylesChanged == true,
+            retainedStyleMutation: retainedStyleMutation,
             refreshedLayout: refreshedLayout,
             styleAttributesChanged: styleAttributesChanged,
             userActions: outcome.changes,
