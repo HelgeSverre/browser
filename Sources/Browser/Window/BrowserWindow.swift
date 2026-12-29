@@ -272,7 +272,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
 
     /// Bring a closed tab back and select it: at the place it had in the strip, in its group when
     /// that still exists, pinned when it was, and on its side of its split when the other page is
-    /// still open and single. It shows its address and title and loads as a restored tab does.
+    /// still open and single. It has its back and forward list again and loads the entry it showed,
+    /// as going back to that entry would.
     @discardableResult
     func reopen(_ closed: ClosedTab) -> BrowserTab {
         let tab = BrowserTab(
@@ -282,8 +283,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
             downloads: downloads,
             automationPermissions: browser?.automationPermissions ?? AutomationPermissions()
         )
-        if let url = closed.page.url, url.isNavigable {
-            tab.restore(url, title: closed.page.title)
+        if closed.history.current != nil {
+            tab.restore(closed.history, title: closed.page.title)
         } else {
             tab.show(closed.page.url.flatMap(InternalPage.init(url:)) ?? .start)
         }

@@ -1,4 +1,5 @@
 import AppKit
+import Web
 import Workspace
 
 /// A tab the user closed, as Reopen Closed Tab brings it back: what it showed and where it was.
@@ -17,6 +18,8 @@ struct ClosedTab {
 
     /// The tab's identity, committed address and title. No address means the start page.
     var page: SavedTab
+    /// Its back and forward list, with each entry's scroll position and state.
+    var history: NavigationHistory
     /// The window it was closed in.
     weak var window: BrowserWindow?
     /// Its place in that window's strip.
@@ -27,7 +30,7 @@ struct ClosedTab {
 }
 
 /// The tabs closed in this run of the browser, the last one last. Nothing is dropped from it: an
-/// entry is an address and a title, and the list ends with the run.
+/// entry is a title and a history list, without the page itself, and the list ends with the run.
 @MainActor
 struct ClosedTabs {
     private(set) var entries: [ClosedTab] = []
@@ -51,6 +54,7 @@ struct ClosedTabs {
         entries.append(
             ClosedTab(
                 page: SavedTab(id: tab.id, url: tab.savedAddress, title: tab.committedTitle),
+                history: tab.navigationHistory,
                 window: window,
                 index: index,
                 group: strip.tabs[index].group,

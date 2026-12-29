@@ -118,4 +118,35 @@ extension ViewportTests {
         await settle(reopened)
         #expect(reopened.current?.path == "/two")
     }
+
+    @Test func aReopenedTabHasItsBackAndForwardListAgain() async throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let kept = browser.openTab()
+        let window = try #require(kept.host as? BrowserWindow)
+        let tab = window.openTab(beside: kept)
+        await load("/next", in: tab)
+        await load("/two", in: tab)
+        await load("/start", in: tab)
+        // It is closed one step back, so there is a page either way.
+        tab.previous()
+        await settle(tab)
+        #expect(tab.current?.path == "/two" && tab.canGoBack && tab.canGoForward)
+
+        window.close(tab)
+        #expect(try reopenClosedTab(in: window))
+        let reopened = try #require(window.tabs[tab.id])
+        await settle(reopened)
+        #expect(reopened.current?.path == "/two")
+        #expect(reopened.canGoBack && reopened.canGoForward)
+        #expect(window.toolbar.back.isEnabled && window.toolbar.forward.isEnabled)
+        reopened.previous()
+        await settle(reopened)
+        #expect(reopened.current?.path == "/next" && reopened.canGoForward)
+        reopened.next()
+        await settle(reopened)
+        reopened.next()
+        await settle(reopened)
+        #expect(reopened.current?.path == "/start" && !reopened.canGoForward)
+    }
 }
