@@ -2328,9 +2328,8 @@ enum Tier2IRBuilder {
         }
         guard !instructions.isEmpty else { return .failure(.emptyBytecode) }
 
-        // 2. Identify basic block leaders
+        // 2. Identify basic block leaders (including catch/finally handler targets for liveness)
         var leaderWords: Set<Int> = [0]
-        var backEdgeRanges: [ClosedRange<Int>] = []
         for insn in instructions {
             if let targets = code.targets(of: insn) {
                 for t in targets {
@@ -2338,9 +2337,6 @@ enum Tier2IRBuilder {
                         return .failure(.invalidBytecode("invalid jump target \(t) from word \(insn.start)"))
                     }
                     leaderWords.insert(t)
-                    if t <= insn.start {
-                        backEdgeRanges.append(t...insn.start)
-                    }
                 }
             }
             if isControlFlowOpcode(insn.opcode), insn.end < code.wordCount {
@@ -2348,25 +2344,16 @@ enum Tier2IRBuilder {
             }
         }
 
-        // 3. Reject catch/finally handlers that overlap loops (allow `.close` handlers for destructuring
-        //    and non-loop catch/finally around non-throwing regions).
+        // 3. Validate catch/finally handler targets and record them as block leaders so backward
+        //    liveness preserves every register live into any enclosing catch/finally handler.
         for idx in 0..<code.handlers.count {
             let h = code.handlers.start[idx]
             guard h.kind != .close else { continue }
-            let hStart = Int(h.start)
-            let hEnd = Int(h.end)
             let hTarget = Int(h.target)
-            for loopRange in backEdgeRanges {
-                let overlapsRange = hStart <= loopRange.upperBound && hEnd > loopRange.lowerBound
-                let targetInLoop = loopRange.contains(hTarget)
-                if overlapsRange || targetInLoop {
-                    return .failure(
-                        .unsupportedExceptionHandler(
-                            "\(h.kind) handler \(hStart)..<\(hEnd) overlaps loop \(loopRange)"
-                        )
-                    )
-                }
+            guard insnIndexAtWord[hTarget] != nil else {
+                return .failure(.invalidBytecode("invalid exception handler target \(hTarget)"))
             }
+            leaderWords.insert(hTarget)
         }
 
         // 4. Partition instructions into bytecode basic blocks
@@ -2491,20 +2478,72 @@ enum Tier2IRBuilder {
             }
         }
 
-        // 6. Backward bytecode register liveness analysis (for pruned SSA & minimal deopt snapshots)
+        // 6. Backward bytecode register liveness analysis (for pruned SSA & minimal deopt snapshots).
+        //    When `.catch`/`.finally` handlers exist, also compute liveness for blocks reachable from
+        //    handler targets and union handler-entry live registers at every covered bytecode word so
+        //    deopt/throw inside `try` preserves all registers read by `catch`/`finally`.
+        struct CFHandlerInfo {
+            let start: Int
+            let end: Int
+            let targetBlock: Int
+            let defReg0: Int?
+            let defReg1: Int?
+        }
+        var cfHandlers: [CFHandlerInfo] = []
+        for idx in 0..<code.handlers.count {
+            let h = code.handlers.start[idx]
+            guard h.kind != .close, let targetBlock = bcBlockByWord[Int(h.target)] else { continue }
+            let r0 = JSBytecode.value(ofOperand: h.register)
+            let r1: Int? = (h.kind == .finally) ? r0.map { $0 + 1 } : nil
+            cfHandlers.append(
+                CFHandlerInfo(
+                    start: Int(h.start),
+                    end: Int(h.end),
+                    targetBlock: targetBlock,
+                    defReg0: r0,
+                    defReg1: r1
+                )
+            )
+        }
+
+        var handlerReachable = Set<Int>()
+        var allLivePostOrder = postOrder
+        if !cfHandlers.isEmpty {
+            var handlerPostOrder: [Int] = []
+            func dfsHandler(_ b: Int) {
+                guard handlerReachable.insert(b).inserted else { return }
+                for s in bcBlocks[b].successors { dfsHandler(s) }
+                if !visited.contains(b) {
+                    handlerPostOrder.append(b)
+                }
+            }
+            for h in cfHandlers { dfsHandler(h.targetBlock) }
+            allLivePostOrder.append(contentsOf: handlerPostOrder)
+        }
+
         var blockUse: [Set<Int>] = Array(repeating: [], count: bcBlocks.count)
         var blockDef: [Set<Int>] = Array(repeating: [], count: bcBlocks.count)
         var allDefBlocks: [Int: Set<Int>] = [:]
+        var blockOverlapsCFHandler = Array(repeating: false, count: bcBlocks.count)
 
-        for b in rpo {
+        for b in allLivePostOrder {
+            let isReachableFromEntry = visited.contains(b)
             var defined = Set<Int>()
             var used = Set<Int>()
             for insn in bcBlocks[b].instructions {
+                if !cfHandlers.isEmpty && !blockOverlapsCFHandler[b] {
+                    for h in cfHandlers where insn.start >= h.start && insn.start < h.end {
+                        blockOverlapsCFHandler[b] = true
+                        break
+                    }
+                }
                 let (u, d) = registerUsesAndDefs(of: insn)
                 for r in u where !defined.contains(r) { used.insert(r) }
                 for r in d {
                     defined.insert(r)
-                    allDefBlocks[r, default: []].insert(b)
+                    if isReachableFromEntry {
+                        allDefBlocks[r, default: []].insert(b)
+                    }
                 }
             }
             blockUse[b] = used
@@ -2513,15 +2552,41 @@ enum Tier2IRBuilder {
 
         var liveIn: [Set<Int>] = Array(repeating: [], count: bcBlocks.count)
         var liveOut: [Set<Int>] = Array(repeating: [], count: bcBlocks.count)
+
+        func handlerLiveAt(_ word: Int) -> Set<Int> {
+            var extra = Set<Int>()
+            for h in cfHandlers where word >= h.start && word < h.end {
+                var hLive = liveIn[h.targetBlock]
+                if let r0 = h.defReg0 { hLive.remove(r0) }
+                if let r1 = h.defReg1 { hLive.remove(r1) }
+                extra.formUnion(hLive)
+            }
+            return extra
+        }
+
         var liveChanged = true
         while liveChanged {
             liveChanged = false
-            for b in postOrder {
+            for b in allLivePostOrder {
                 var outSet = Set<Int>()
-                for s in bcBlocks[b].successors where visited.contains(s) {
+                for s in bcBlocks[b].successors
+                where visited.contains(s) || handlerReachable.contains(s) {
                     outSet.formUnion(liveIn[s])
                 }
-                let inSet = blockUse[b].union(outSet.subtracting(blockDef[b]))
+                let inSet: Set<Int>
+                if !blockOverlapsCFHandler[b] {
+                    inSet = blockUse[b].union(outSet.subtracting(blockDef[b]))
+                } else {
+                    var live = outSet
+                    for insn in bcBlocks[b].instructions.reversed() {
+                        let hLive = handlerLiveAt(insn.start)
+                        let (u, d) = registerUsesAndDefs(of: insn)
+                        live.subtract(d)
+                        live.formUnion(u)
+                        live.formUnion(hLive)
+                    }
+                    inSet = live
+                }
                 if outSet != liveOut[b] || inSet != liveIn[b] {
                     liveOut[b] = outSet
                     liveIn[b] = inSet
@@ -2538,11 +2603,14 @@ enum Tier2IRBuilder {
             var before = Array(repeating: Set<Int>(), count: insns.count)
             var after = Array(repeating: Set<Int>(), count: insns.count)
             var live = liveOut[b]
+            let hasHandler = blockOverlapsCFHandler[b]
             for i in stride(from: insns.count - 1, through: 0, by: -1) {
-                after[i] = live
+                let hLive = hasHandler ? handlerLiveAt(insns[i].start) : []
+                after[i] = hLive.isEmpty ? live : live.union(hLive)
                 let (u, d) = registerUsesAndDefs(of: insns[i])
                 live.subtract(d)
                 live.formUnion(u)
+                if !hLive.isEmpty { live.formUnion(hLive) }
                 before[i] = live
             }
             insnLiveBefore[b] = before
@@ -5434,6 +5502,34 @@ enum Tier2IRBuilder {
                     let undef = emitVal(.constUndefined, type: .tagged, word: w)
                     _ = emit(.throwVal(undef, deoptID: deoptID), word: w)
                     blockTerminated = true
+
+                case .endFinally:
+                    // Zero-cost happy path: `endFinally` is a no-op unless the completion register
+                    // equals `JSExceptionHandler.thrownCompletion` (`1.0`). When `completion` is
+                    // known (`0` on normal exit, `2+` on break/continue/return), constant folding
+                    // eliminates this check completely; if a pending error entered `finally`, we
+                    // deopt cleanly at `w` so the interpreter rethrows the held error.
+                    let completionReg = regOf(ops[0].word)
+                    let completionVal = readReg(completionReg)
+                    let deoptID = makeSnapshot(at: w, live: live, env: env)
+                    let thrownI32 = emitVal(
+                        .constInt32(Int32(JSExceptionHandler.thrownCompletion)),
+                        type: .int32,
+                        word: w
+                    )
+                    let boxedThrown = emitVal(.boxInt32(thrownI32), type: .tagged, word: w)
+                    let isThrown = emitVal(.strictEq(completionVal, boxedThrown), type: .bool, word: w)
+                    let rethrowBlockID = fn.allocateBlock(bytecodeWord: w)
+                    let contWord = insn.end < code.wordCount ? insn.end : w
+                    let contBlockID = fn.allocateBlock(bytecodeWord: contWord)
+                    _ = emit(
+                        .branch(condition: isThrown, trueTarget: rethrowBlockID, falseTarget: contBlockID),
+                        word: w
+                    )
+                    switchToIRBlock(rethrowBlockID)
+                    let undef = emitVal(.constUndefined, type: .tagged, word: w)
+                    _ = emit(.throwVal(undef, deoptID: deoptID), word: w)
+                    switchToIRBlock(contBlockID)
 
                 // MARK: Class & Private Field Ops
                 case .beginClass:

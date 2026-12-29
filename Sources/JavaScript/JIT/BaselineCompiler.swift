@@ -385,13 +385,15 @@
             guard cursor == code.wordCount, !instructions.isEmpty else { return .failed }
 
             if checkEligibility {
-                // Dynamic `with` scopes and class-definition boilerplate always execute through
-                // runtime helpers; skip in `.auto` to avoid compile + deopt churn.
-                if instructions.contains(where: { $0.opcode == .pushWith || $0.opcode == .beginClass }) {
+                // Dynamic `with` scopes, direct `eval`, and class-definition boilerplate always
+                // execute through runtime helpers; skip in `.auto` to avoid compile + deopt churn.
+                if instructions.contains(where: {
+                    $0.opcode == .pushWith || $0.opcode == .beginClass
+                }) {
                     code.callCount = UInt32.max
                     return .skipped
                 }
-                if code.entry.isGenerator {
+                if code.entry.isGenerator || code.entry.isAsyncGenerator {
                     // Generators suspend/resume through C/interpreter paths; only compile in `.auto`
                     // if there is a loop body free of yield/suspend opcodes.
                     var hasSuspendFreeLoop = false
@@ -415,6 +417,115 @@
                         }
                     }
                     if !hasSuspendFreeLoop {
+                        code.callCount = UInt32.max
+                        return .skipped
+                    }
+                }
+                if code.entry.isAsync && instructions.contains(where: { $0.opcode == .await }) {
+                    // Async functions that suspend on every call or every loop iteration bounce
+                    // between JIT and interpreter and deopt. Keep compiling only when at least one
+                    // loop has either no `.await` or only conditionally-skipped `.await` (e.g.
+                    // periodic yields inside a tight compute loop).
+                    var hasHotSyncLoop = false
+                    for idx in instructions.indices where instructions[idx].opcode == .loop {
+                        let headerWord = instructions[idx].start + Int(instructions[idx].operands[0].word)
+                        if let headerIdx = wordToIndex[headerWord], headerIdx < idx {
+                            var hasUnconditionalAwait = false
+                            for k in headerIdx...idx where instructions[k].opcode == .await {
+                                let awaitWord = instructions[k].start
+                                var skippedByBranch = false
+                                for b in headerIdx..<k {
+                                    for operand in instructions[b].operands where operand.kind == .jump {
+                                        let target = instructions[b].start + Int(operand.word)
+                                        if target > awaitWord && target <= instructions[idx].start {
+                                            skippedByBranch = true
+                                            break
+                                        }
+                                    }
+                                    if skippedByBranch { break }
+                                }
+                                if !skippedByBranch {
+                                    hasUnconditionalAwait = true
+                                    break
+                                }
+                            }
+                            if !hasUnconditionalAwait {
+                                hasHotSyncLoop = true
+                                break
+                            }
+                        }
+                    }
+                    if !hasHotSyncLoop {
+                        code.callCount = UInt32.max
+                        return .skipped
+                    }
+                }
+                // Explicit resource disposal (`using`) executes through runtime helpers on every
+                // iteration; skip when every loop disposes resources.
+                if instructions.contains(where: {
+                    $0.opcode == .getDisposer || $0.opcode == .dispose
+                }) {
+                    var hasNonDisposeLoop = false
+                    var sawLoop = false
+                    for idx in instructions.indices where instructions[idx].opcode == .loop {
+                        sawLoop = true
+                        let headerWord = instructions[idx].start + Int(instructions[idx].operands[0].word)
+                        if let headerIdx = wordToIndex[headerWord], headerIdx < idx {
+                            var hasDispose = false
+                            for k in headerIdx...idx {
+                                if instructions[k].opcode == .getDisposer
+                                    || instructions[k].opcode == .dispose
+                                {
+                                    hasDispose = true
+                                    break
+                                }
+                            }
+                            if !hasDispose {
+                                hasNonDisposeLoop = true
+                                break
+                            }
+                        }
+                    }
+                    if !sawLoop || !hasNonDisposeLoop {
+                        code.callCount = UInt32.max
+                        return .skipped
+                    }
+                }
+                // Loops that unconditionally throw on every iteration always unwind through
+                // `performOne` / `recover` and immediately deopt; skip when every loop does so.
+                if instructions.contains(where: { $0.opcode == .throw }) {
+                    var hasNonThrowLoop = false
+                    var sawLoop = false
+                    for idx in instructions.indices where instructions[idx].opcode == .loop {
+                        sawLoop = true
+                        let headerWord = instructions[idx].start + Int(instructions[idx].operands[0].word)
+                        if let headerIdx = wordToIndex[headerWord], headerIdx < idx {
+                            var hasUnconditionalThrow = false
+                            for k in headerIdx...idx where instructions[k].opcode == .throw {
+                                let throwWord = instructions[k].start
+                                var skippedByBranch = false
+                                for b in headerIdx..<k {
+                                    for operand in instructions[b].operands where operand.kind == .jump {
+                                        let target = instructions[b].start + Int(operand.word)
+                                        if target > throwWord && target <= instructions[idx].start {
+                                            skippedByBranch = true
+                                            break
+                                        }
+                                    }
+                                    if skippedByBranch { break }
+                                }
+                                if !skippedByBranch {
+                                    hasUnconditionalThrow = true
+                                    break
+                                }
+                            }
+                            if !hasUnconditionalThrow {
+                                hasNonThrowLoop = true
+                                break
+                            }
+                        }
+                    }
+                    if sawLoop && !hasNonThrowLoop {
                         code.callCount = UInt32.max
                         return .skipped
                     }

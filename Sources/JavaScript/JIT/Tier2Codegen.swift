@@ -51,11 +51,6 @@
                 return false
             }
             if code.entry.isDerived { return false }
-            for hIdx in 0..<code.handlers.count {
-                if code.handlers.start[hIdx].kind != .close {
-                    return false
-                }
-            }
 
             var hasLoop = false
             var callCount = 0
@@ -72,7 +67,7 @@
                     return false
                 case .loop:
                     hasLoop = true
-                case .call, .callMethod, .callNamed, .getNamed:
+                case .call, .callMethod, .callNamed:
                     callCount += 1
                 case .newObject, .newObjectFromPlan, .newArray, .newFunction, .construct,
                     .pushScope, .popScope, .copyScope:
@@ -85,17 +80,300 @@
             return hasLoop || (callCount >= 2 && !hasLoopFreeDisqualifier)
         }
 
+        /// Fast pre-inlining filter run before `inlineSpeculative` so functions whose loops are
+        /// already permanently disqualified (observed non-inlinable native/polymorphic calls,
+        /// observed non-numeric generic arithmetic/comparisons, or unsupported loop fallbacks)
+        /// skip inlining and all downstream optimization passes completely.
+        static func isPotentiallyEligibleBeforeInline(_ fn: IRFunction) -> Bool {
+            guard !fn.blocks.isEmpty else { return false }
+            let rootCode = fn.rootCode
+            guard let fb = rootCode.tier2Feedback else { return true }
+            if fn.loops.isEmpty { return true }
+
+            var blockBlocked = Set<Int>()
+            var blockHasTypedArray = Set<Int>()
+            var blockOwnBlockedCount: [Int: Int] = [:]
+
+            for block in fn.blocks where block.loopDepth > 0 {
+                var ownBlocked = 0
+                for inst in block.instructions {
+                    switch inst.op {
+                    case .callGeneric(_, _, _, let isMethod, _, _, _, _, _):
+                        let w = inst.bytecodeWord
+                        if fb.hasAnyCalleeObservation(at: w),
+                            fb.monomorphicCallee(at: w) == nil,
+                            !(isMethod && fb.isForwardingCall(at: w)),
+                            fb.monomorphicBoundCallee(at: w) == nil
+                        {
+                            blockBlocked.insert(block.id)
+                            ownBlocked += 1
+                        }
+                    case .genericAdd(_, _, _), .genericSub(_, _, _),
+                        .genericMul(_, _, _), .genericDiv(_, _, _),
+                        .genericRem(_, _, _), .genericPow(_, _, _),
+                        .genericNeg(_, _), .genericBitOp(_, _, _, _),
+                        .genericBitNot(_, _), .genericCmp(_, _, _, _),
+                        .toNumber(_, _):
+                        let mask: IRTypeMask = fb.observedTypes(at: inst.bytecodeWord)
+                        if !mask.isEmpty && !mask.isOnlyNumber {
+                            return false
+                        }
+                    case .runtimeFallback(let w, _, _):
+                        if let op = rootCode.instruction(at: w)?.opcode {
+                            switch op {
+                            case .iteratorNext, .forInStart, .forInNext,
+                                .deleteMember, .restObject, .dispose, .getDisposer,
+                                .newRegExp, .defineProperty, .defineComputedProperty:
+                                blockBlocked.insert(block.id)
+                                ownBlocked += 1
+                            default:
+                                break
+                            }
+                        }
+                    case .loadTypedElem, .storeTypedElem:
+                        blockHasTypedArray.insert(block.id)
+                    default:
+                        break
+                    }
+                }
+                if ownBlocked > 0 { blockOwnBlockedCount[block.id] = ownBlocked }
+            }
+
+            var maxPotentiallyCleanDepth = 0
+            var hasTypedArrayLoop = false
+            var ownBlockedByDepth: [Int: Int] = [:]
+            for loop in fn.loops {
+                var isBlocked = false
+                var hasTyped = false
+                for bID in loop.bodyBlockIDs {
+                    if blockBlocked.contains(bID) { isBlocked = true }
+                    if blockHasTypedArray.contains(bID) { hasTyped = true }
+                    if let bIdx = fn.blockIndex(for: bID), fn.blocks[bIdx].loopDepth == loop.depth {
+                        ownBlockedByDepth[loop.depth, default: 0] += blockOwnBlockedCount[bID] ?? 0
+                    }
+                }
+                if !isBlocked {
+                    maxPotentiallyCleanDepth = max(maxPotentiallyCleanDepth, loop.depth)
+                    if hasTyped { hasTypedArrayLoop = true }
+                }
+            }
+            guard maxPotentiallyCleanDepth > 0 else { return false }
+            var outerBlocked = 0
+            for (d, c) in ownBlockedByDepth where d < maxPotentiallyCleanDepth { outerBlocked += c }
+            if outerBlocked > 4 && !hasTypedArrayLoop { return false }
+            return true
+        }
+
+        /// Fast post-inlining pre-filter called before running the heavy optimization passes
+        /// (type specialization, GVN, LICM, scalar replacement, DCE, borrowed objects).
+        /// Returns `false` only when uninlinable calls or non-scalar-replaceable fallbacks
+        /// guarantee `isEligible` will reject the function regardless of later passes.
+        static func isPotentiallyEligibleAfterInline(_ fn: IRFunction) -> Bool {
+            guard !fn.blocks.isEmpty else { return false }
+            let totalInsts = fn.blocks.reduce(0) { $0 + $1.instructions.count }
+            guard totalInsts > 0 && totalInsts <= 5_000 else { return false }
+            let rootCode = fn.rootCode
+
+            var blockDirtyFallbacks: [Int: Int] = [:]
+            var blockDirtyCalls: [Int: Int] = [:]
+            var blockHasTypedArray = Set<Int>()
+            var rootDirtyFallbacks = 0
+            var rootDirtyCalls = 0
+            var rootSelfRecursiveCalls = 0
+
+            for block in fn.blocks {
+                var fallbacks = 0
+                var calls = 0
+                for inst in block.instructions {
+                    switch inst.op {
+                    case .callGeneric(_, _, _, let isMethod, _, _, _, _, let deoptID):
+                        // Inlined calls may reside in dead branches eliminated by Pass 2 constant folding.
+                        if fn.deoptSnapshots[deoptID].inlineDepth > 0 { break }
+                        let isDeadOptionalBranch: Bool =
+                            if block.loopDepth > 0, !block.isLoopHeader, isMethod,
+                                fn.inlinedCallCount > 0,
+                                let fb = rootCode.tier2Feedback
+                            {
+                                !fb.hasAnyCalleeObservation(at: inst.bytecodeWord)
+                                    && fb.observedTypes(at: inst.bytecodeWord).isEmpty
+                            } else {
+                                false
+                            }
+                        if !isDeadOptionalBranch {
+                            calls += 1
+                            rootDirtyCalls += 1
+                        }
+                    case .callDirect(let callee, _, _, _, _, _, let deoptID):
+                        let depth = fn.deoptSnapshots[deoptID].inlineDepth
+                        if depth > 0 {
+                            if callee === rootCode && depth == 1 && fn.loops.isEmpty {
+                                rootSelfRecursiveCalls += 1
+                            }
+                        } else if block.loopDepth > 0 {
+                            calls += 1
+                            rootDirtyCalls += 1
+                        } else if callee === rootCode {
+                            rootSelfRecursiveCalls += 1
+                        }
+                    case .runtimeFallback(let w, _, let deoptID):
+                        // Inlined property/element fallbacks can be eliminated by scalar replacement
+                        // in Pass 2; only inspect root-level fallbacks here.
+                        if fn.deoptSnapshots[deoptID].inlineDepth > 0 { break }
+                        guard let bcInsn = rootCode.instruction(at: w) else { return false }
+                        if let targets = rootCode.targets(of: bcInsn), !targets.isEmpty {
+                            return false
+                        }
+                        switch bcInsn.opcode {
+                        case .iteratorNext, .forInStart, .forInNext,
+                            .deleteMember, .restObject, .dispose, .getDisposer,
+                            .newRegExp, .defineProperty, .defineComputedProperty:
+                            fallbacks += 1
+                            rootDirtyFallbacks += 1
+                        case .beginClass, .finishClass, .classKey:
+                            if block.loopDepth > 0 { return false }
+                            fallbacks += 1
+                            rootDirtyFallbacks += 1
+                        case .pushWith, .getSuperConstructor, .getSuper,
+                            .setSuper, .bindThis, .bindOuterThis,
+                            .postIncrement, .postDecrement:
+                            return false
+                        default:
+                            break
+                        }
+                    case .genericAdd(_, _, let deoptID), .genericSub(_, _, let deoptID),
+                        .genericMul(_, _, let deoptID), .genericDiv(_, _, let deoptID),
+                        .genericRem(_, _, let deoptID), .genericPow(_, _, let deoptID),
+                        .genericNeg(_, let deoptID), .genericBitOp(_, _, _, let deoptID),
+                        .genericBitNot(_, let deoptID), .genericCmp(_, _, _, let deoptID),
+                        .toNumber(_, let deoptID):
+                        if block.loopDepth > 0,
+                            let fb = fn.deoptSnapshots[deoptID].calleeCode.tier2Feedback
+                        {
+                            let mask: IRTypeMask = fb.observedTypes(at: inst.bytecodeWord)
+                            if !mask.isEmpty && !mask.isOnlyNumber {
+                                return false
+                            }
+                        }
+                    case .loadTypedElem, .storeTypedElem:
+                        blockHasTypedArray.insert(block.id)
+                    default:
+                        break
+                    }
+                }
+                blockDirtyFallbacks[block.id] = fallbacks
+                blockDirtyCalls[block.id] = calls
+            }
+
+            if fn.loops.isEmpty {
+                return (fn.inlinedCallCount >= 2 || rootSelfRecursiveCalls >= 1)
+                    && rootDirtyFallbacks == 0 && rootDirtyCalls == 0
+            }
+
+            var maxCleanLoopDepth = 0
+            var maxDirtyCallDepth = 0
+            var maxDirtyFallbackDepth = 0
+            var hasTypedArrayLoop = false
+            var ownDirtyByDepth: [Int: Int] = [:]
+
+            for loop in fn.loops {
+                var loopFallbacks = 0
+                var loopCalls = 0
+                var loopTyped = false
+                for bID in loop.bodyBlockIDs {
+                    loopFallbacks += blockDirtyFallbacks[bID] ?? 0
+                    loopCalls += blockDirtyCalls[bID] ?? 0
+                    if blockHasTypedArray.contains(bID) { loopTyped = true }
+                }
+                if loopFallbacks == 0 && loopCalls == 0 {
+                    maxCleanLoopDepth = max(maxCleanLoopDepth, loop.depth)
+                    if loopTyped { hasTypedArrayLoop = true }
+                }
+                var ownFallbacks = 0
+                var ownCalls = 0
+                for bID in loop.bodyBlockIDs {
+                    if let bIdx = fn.blockIndex(for: bID), fn.blocks[bIdx].loopDepth == loop.depth {
+                        ownFallbacks += blockDirtyFallbacks[bID] ?? 0
+                        ownCalls += blockDirtyCalls[bID] ?? 0
+                    }
+                }
+                if ownFallbacks > 0 { maxDirtyFallbackDepth = max(maxDirtyFallbackDepth, loop.depth) }
+                if ownCalls > 0 { maxDirtyCallDepth = max(maxDirtyCallDepth, loop.depth) }
+                ownDirtyByDepth[loop.depth, default: 0] += ownFallbacks + ownCalls
+            }
+
+            guard maxCleanLoopDepth > 0 else { return false }
+            if maxDirtyFallbackDepth >= maxCleanLoopDepth { return false }
+            if maxDirtyCallDepth >= maxCleanLoopDepth { return false }
+            var outerDirtyOps = 0
+            for (d, count) in ownDirtyByDepth where d < maxCleanLoopDepth {
+                outerDirtyOps += count
+            }
+            if outerDirtyOps > 4 && !hasTypedArrayLoop { return false }
+            return true
+        }
+
         /// Checks whether `fn` is eligible and profitable for Tier-2 ARM64 codegen.
         static func isEligible(_ fn: IRFunction) -> Bool {
             guard !fn.blocks.isEmpty else { return false }
             let totalInsts = fn.blocks.reduce(0) { $0 + $1.instructions.count }
             guard totalInsts > 0 && totalInsts <= 5_000 else { return false }
 
-            // Reject functions with non-.close exception handlers (try/catch/finally) for now so
-            // Tier-1 handles exception handler register state without catch-site complexity.
+            // Collect `.catch`/`.finally` handlers. Non-throwing happy paths run natively in Tier-2,
+            // while any throw/guard failure inside a handler range must deopt cleanly (reconstructing
+            // all live registers before the interpreter runs `catch`/`finally`). Therefore reject any
+            // non-deopt throwing instruction inside a catch/finally range.
             let rootCode = fn.rootCode
+            var cfHandlers: [(start: Int, end: Int)] = []
             for hIdx in 0..<rootCode.handlers.count {
-                if rootCode.handlers.start[hIdx].kind != .close {
+                let h = rootCode.handlers.start[hIdx]
+                if h.kind != .close {
+                    cfHandlers.append((start: Int(h.start), end: Int(h.end)))
+                    if h.kind == .finally && !fn.loops.isEmpty {
+                        // Reject when a loop header lies inside a `finally` block: OSR entry at
+                        // that loop after an exception entered `finally` would observe a stale
+                        // constant-folded completion register instead of `thrownCompletion`.
+                        let finStart = Int(h.target)
+                        var finEnd = rootCode.wordCount
+                        var scanW = finStart
+                        while scanW < rootCode.wordCount {
+                            guard let scanInsn = rootCode.instruction(at: scanW) else { break }
+                            if scanInsn.opcode == .endFinally,
+                                scanInsn.operands.first?.word == h.register
+                            {
+                                finEnd = scanInsn.end
+                                break
+                            }
+                            scanW = scanInsn.end
+                        }
+                        for loop in fn.loops {
+                            if loop.headerBytecodeWord >= finStart && loop.headerBytecodeWord < finEnd {
+                                return false
+                            }
+                        }
+                    }
+                }
+            }
+            func isCoveredByCFHandler(_ word: Int) -> Bool {
+                for h in cfHandlers where word >= h.start && word < h.end { return true }
+                return false
+            }
+            func rootSnapshotInfo(for deoptID: Int) -> (resumeWord: Int, isInlined: Bool) {
+                var snap = fn.deoptSnapshots[deoptID]
+                let isInlined = snap.inlineDepth > 0
+                var steps = 0
+                while let parent = snap.callerSnapshotID, steps <= fn.deoptSnapshots.count {
+                    snap = fn.deoptSnapshots[parent]
+                    steps += 1
+                }
+                return (snap.resumeWord, isInlined)
+            }
+            func isNonDeoptThrowingOp(_ op: IROp) -> Bool {
+                switch op {
+                case .callDirect, .callGeneric, .runtimeFallback, .appendSubstitution,
+                    .genericAdd, .genericSub, .genericMul, .genericDiv, .genericRem, .genericPow,
+                    .genericNeg, .genericBitOp, .genericBitNot, .genericCmp, .toNumber:
+                    return true
+                default:
                     return false
                 }
             }
@@ -115,6 +393,30 @@
                 var genericCalls = 0
                 var fastOps = 0
                 for inst in block.instructions {
+                    if !cfHandlers.isEmpty {
+                        if let dID = inst.op.deoptID {
+                            let (rootWord, isInlined) = rootSnapshotInfo(for: dID)
+                            if isInlined {
+                                for h in cfHandlers where rootWord > h.start && rootWord <= h.end {
+                                    // `deoptExit` sets `rootFrame.instruction = rootWord`; reject if
+                                    // an inlined call ended right on `h.end` or holds a non-deopt
+                                    // throwing op inside the handler.
+                                    if rootWord == h.end || isNonDeoptThrowingOp(inst.op) {
+                                        return false
+                                    }
+                                }
+                            } else if isCoveredByCFHandler(inst.bytecodeWord),
+                                isNonDeoptThrowingOp(inst.op)
+                            {
+                                return false
+                            }
+                        } else if isCoveredByCFHandler(inst.bytecodeWord),
+                            isNonDeoptThrowingOp(inst.op)
+                        {
+                            return false
+                        }
+                    }
+
                     switch inst.op {
                     case .storeOwnSlot(_, _, _, let newShapeID):
                         if newShapeID != nil { return false }
@@ -340,16 +642,8 @@
             }
 
             guard maxCleanLoopDepth > 0 else { return false }
-            if maxDirtyFallbackDepth > maxCleanLoopDepth {
+            if maxDirtyFallbackDepth >= maxCleanLoopDepth {
                 return false
-            }
-            if maxDirtyFallbackDepth == maxCleanLoopDepth {
-                // Allow a sibling clean loop alongside a mildly dirty setup loop (e.g. closure
-                // capture array population followed by a clean inlined iteration loop).
-                let sameDepthDirty = ownDirtyByDepth[maxCleanLoopDepth] ?? 0
-                if sameDepthDirty > 4 || fn.inlinedCallCount == 0 {
-                    return false
-                }
             }
             if maxDirtyCallDepth >= maxCleanLoopDepth {
                 return false

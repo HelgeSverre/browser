@@ -896,7 +896,7 @@ struct Tier2IRTests {
             Issue.record("expected unsupportedFunctionKind for async function")
         }
 
-        // 5. Exception handler inside a loop
+        // 5. Exception handler inside a loop is accepted and preserves handler liveness cleanly
         let (ctxTryLoop, _, tryLoopCode) = try compileFunction(
             """
             function tryInLoop(n) {
@@ -911,11 +911,9 @@ struct Tier2IRTests {
             name: "tryInLoop"
         )
         defer { ctxTryLoop.invalidate() }
-        if case .failure(.unsupportedExceptionHandler) = Tier2IRBuilder.build(code: tryLoopCode) {
-            // expected
-        } else {
-            Issue.record("expected unsupportedExceptionHandler for catch inside loop")
-        }
+        var tryLoopIR = try Tier2IRBuilder.build(code: tryLoopCode).get()
+        try Tier2Optimizer.optimizeAndVerify(&tryLoopIR)
+        try IRVerifier.verify(tryLoopIR)
 
         // 6. Non-throwing try region OUTSIDE loops is accepted and verifies cleanly!
         let (ctxTryOut, _, tryOutCode) = try compileFunction(
