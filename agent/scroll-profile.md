@@ -78,3 +78,21 @@ Use the same 60 Hz schedule and viewport as above. Log the scheduled deadline, m
 The neutral document had 100 alternating 160 px blocks. Scroll 4,800 px in four seconds. Inject the delay once after 1.5 seconds in the first control. All three live runs reached 12,000 px in the ten-second test. Each longest wait preceded the first changing submission, already at 880, 840 or 900 px respectively. The cause remains unresolved. Repeat attempts with any sampled compiler overlap. The accepted runs began with two idle CPU readings averaging at least 75% and neither below 70%.
 
 Windowed Chrome reached 12,000 px in 1,199 animation callbacks. Its largest callback timestamp gap was 23.4 ms and largest callback entry gap was 27.8 ms. The document reported visible throughout despite the locked session. Callback timing cannot substitute for visible presentation. Repeat both controls and three live runs with an unlocked desktop and check visibility before interpreting the difference.
+
+### Unlocked foreground verification
+
+Repeat with the same instrumented release, viewport, scripts, schedule and idle check. Hold the three build locks and discard runs with overlapping compiler activity. During the neutral control, delay one scheduled tick by 250 ms. For the covered control, place an opaque window over the test window during the two-second settling interval. The occlusion notification arrived 1.99 s before scrolling. All 240 covered ticks were occluded and all 240 submitted drawables returned zero presentation timestamps. All other rows stayed visible throughout.
+
+| Run | Max lateness (ms) | First input to submission (ms) | Max later wait to submission (ms) | First input to display (ms) | Max later wait to display (ms) | Changed submissions / presentations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Neutral delayed tick | 253.9 | 7.1 | 5.3 | 56.6 | 24.4 | 225 / 223 |
+| Neutral covered | 1.3 | 5.4 | 6.8 | unavailable | unavailable | 240 / 0 |
+| Live NRK 1 | 12.3 | 1322.0 | 23.8 | 1389.7 | 73.9 | 515 / 466 |
+| Live NRK 2 | 1.7 | 1132.9 | 23.4 | 1477.3 | 160.6 | 528 / 413 |
+| Live NRK 3 | 13.6 | 1097.3 | 20.7 | 1155.1 | 213.5 | 528 / 432 |
+
+Later waits start with the next target beyond the first observed offset for each stage. The deliberate delay caused a 272.4 ms gap between submissions even though every delivered input reached submission within 7.1 ms. This distinguishes a late tick from a renderer delay.
+
+On NRK all 600 ticks arrived in each run and all runs reached 12,000 px on both submission and confirmed presentation. The first changed submissions were already at 1,580, 1,360 and 1,320 px. After startup the largest gaps between changing submissions were 33.9, 33.5 and 33.7 ms. Corresponding gaps between confirmed presentations were 66.7, 158.3 and 200 ms. Of 559, 581 and 569 total submissions, 63, 134 and 106 had zero presentation timestamps. Those samples cannot prove what was visible. No one-second input delay recurred. The reproducible initial wait was downstream of input delivery. Trace preparation and the first retained preview separately before attributing that wait to a particular stage.
+
+Windowed Chrome reached 12,000 px on the live page with 1,201 visible animation callbacks. The largest timestamp gap was 9.4 ms and the longest callback entry interval was 11.4 ms. Chrome measured 14,543 px document height versus about 14,519 in Browser. The callbacks describe script scheduling, not physical presentation.
