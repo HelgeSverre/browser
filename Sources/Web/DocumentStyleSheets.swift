@@ -389,7 +389,7 @@ final class DocumentStyleSheets {
                 continue
             }
             let css = styleText(source)
-            guard !ImportPrelude(css: css).imports.isEmpty else {
+            guard ImportPrelude.hasImports(in: css) else {
                 importlessStyles[id] = source
                 continue
             }
