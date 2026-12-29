@@ -240,11 +240,16 @@ extension BrowserWindow {
 
     // MARK: - Dragging a pane
 
-    /// Follows a pane dragged by its grip: over the other pane it offers to swap the two, and
-    /// released over the strip it leaves the split as a tab of its own.
+    /// Follows a pane dragged by its grip: over the other pane it offers to swap the two, and over
+    /// the strip the tabs make room where the pane would land as a tab of its own. No point gives
+    /// the drag up.
     private func dragPane(_ id: TabID, to point: NSPoint?, released: Bool) {
         var preview: PageContainer.DropPreview?
-        defer { pages.dropPreview = released ? nil : preview }
+        var landing: TabStrip?
+        defer {
+            pages.dropPreview = released ? nil : preview
+            tabStrip.guest = released ? nil : landing
+        }
         guard let point, let tab = tabs[id], let split = strip.split(containing: id) else { return }
         let local = pages.convert(point, from: nil)
         if let other = pages.pane(at: local), other != id, let arrangement = pages.arrangement,
@@ -252,9 +257,25 @@ extension BrowserWindow {
         {
             preview = PageContainer.DropPreview(frame: frame, title: "Swap Panes")
             if released { run(.swap, on: tab) }
-        } else if released, tabStrip.bounds.contains(tabStrip.convert(point, from: nil)) {
-            run(.separate, on: tab)
+        } else if let landed = stripLanding(ofPane: id, at: point) {
+            landing = landed
+            if released { update { $0 = landed } }
         }
+    }
+
+    /// The strip as a pane released at a point of the window leaves it, when the point is over the
+    /// tab strip: the pane is a tab of its own in the slot under the pointer, by the rules of any
+    /// tab drag, and it is the selected one. The other page stays where the split was.
+    func stripLanding(ofPane id: TabID, at point: NSPoint) -> TabStrip? {
+        let held = tabStrip.convert(point, from: nil)
+        guard tabStrip.bounds.contains(held), strip.split(containing: id) != nil else { return nil }
+        var landed = strip
+        landed.separate(id)
+        if let target = TabDrop.target(for: id, center: held.x, in: landed, arranged: tabStrip.layout) {
+            landed.move(id, to: target.index, joining: target.group)
+        }
+        landed.select(id)
+        return landed
     }
 
     // MARK: - Actions

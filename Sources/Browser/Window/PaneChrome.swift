@@ -29,6 +29,8 @@ final class PaneCaption: InteractiveView {
     var onDrag: (NSPoint?, _ released: Bool) -> Void = { _, _ in }
 
     static let dragThreshold: CGFloat = 4
+    private static let escapeKey: UInt16 = 53
+    private var escapeMonitor: Any?
 
     private let grip = IconView(.grip, side: 14)
     private let label = Label(style: .caption)
@@ -128,16 +130,35 @@ final class PaneCaption: InteractiveView {
         if !isDragging {
             guard hypot(point.x - pressOrigin.x, point.y - pressOrigin.y) > Self.dragThreshold else { return }
             isDragging = true
+            // The keyboard stays with the page, so Escape is read on its way there.
+            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard event.keyCode == Self.escapeKey, let self, isDragging else { return event }
+                giveUpDrag()
+                return nil
+            }
         }
         onDrag(point, false)
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer {
-            pressOrigin = nil
-            isDragging = false
-        }
-        if isDragging { onDrag(event.locationInWindow, true) }
+        let wasDragging = isDragging
+        endDrag()
+        if wasDragging { onDrag(event.locationInWindow, true) }
+    }
+
+    /// Ends a drag of the grip as Escape does: every preview goes, nothing moves and the rest of
+    /// the press does nothing.
+    func giveUpDrag() {
+        guard isDragging else { return }
+        endDrag()
+        onDrag(nil, false)
+    }
+
+    private func endDrag() {
+        pressOrigin = nil
+        isDragging = false
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+        escapeMonitor = nil
     }
 
     override func rightMouseDown(with event: NSEvent) { onMenu(more) }

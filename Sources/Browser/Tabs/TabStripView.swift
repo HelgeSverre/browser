@@ -131,8 +131,9 @@ final class TabStripView: NSView {
     private var drag: Drag?
     /// The tab that was selected before the last press on a tab, which selects the pressed one.
     private var selectedBeforePress: TabID?
-    /// The strip as a tab held over it from another window would leave it. While set, the strip is
-    /// drawn that way, so the other pieces make room where the tab would land.
+    /// The strip as a tab held over it from another window, or a pane held over it by its grip,
+    /// would leave it. While set, the strip is drawn that way, so the other pieces make room where
+    /// the tab would land.
     var guest: TabStrip? {
         didSet {
             guard guest != oldValue else { return }
@@ -220,8 +221,12 @@ final class TabStripView: NSView {
     func show(_ strip: TabStrip, content: [TabID: Content]) {
         guard strip != self.strip || content != self.content else { return }
         if strip != self.strip {
-            // A strip that changes under a drag ends it; nothing is committed.
-            if drag != nil { endDrag(commit: false) }
+            // A strip that changes under a drag ends it; nothing is committed, and what showed
+            // where the piece would go beyond the strip is cleared.
+            if let piece = drag?.piece {
+                endDrag(commit: false)
+                _ = destination(of: piece, heldAt: nil)
+            }
             // A tab held over the strip from another window is placed afresh at its next move.
             guest = nil
             followsSelection = true

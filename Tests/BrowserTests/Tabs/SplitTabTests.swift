@@ -263,6 +263,169 @@ extension ViewportTests {
         #expect(window.strip == pinned && settled.splits == pinned.splits)
     }
 
+    /// Presses a tab, drags it to the right edge of the page area and hands the strip what `later`
+    /// makes of that point, which is in the strip's coordinates. `observe` is called before each
+    /// event with the number handed so far: at 2 the tab is held over the edge.
+    private func hold(
+        _ tab: BrowserTab,
+        overTheRightEdgeOf window: BrowserWindow,
+        in browser: Browser,
+        then later: (CGPoint) throws -> [NSEvent],
+        observe: @escaping (Int) -> Void
+    ) throws {
+        let size = try #require(window.window).frame.size
+        browser.tabTransfer.frame = { _ in CGRect(origin: CGPoint(x: 100, y: 100), size: size) }
+        browser.tabTransfer.screens = { [CGRect(x: 0, y: 0, width: 2 * size.width, height: 2 * size.height)] }
+        let strip = window.tabStrip
+        let pages = window.pages
+        let frame = try #require(strip.frame(of: tab.id))
+        let start = CGPoint(x: frame.midX, y: frame.midY)
+        let edge = strip.convert(
+            pages.convert(CGPoint(x: pages.bounds.maxX - 10, y: pages.bounds.midY), to: nil),
+            from: nil
+        )
+        strip.nextPointerEvent = handing(
+            [
+                try mouseEvent(.leftMouseDragged, in: strip, at: CGPoint(x: start.x + 8, y: start.y)),
+                try mouseEvent(.leftMouseDragged, in: strip, at: edge),
+            ] + (try later(edge)),
+            observe: observe
+        )
+        strip.mouseDown(with: try mouseEvent(.leftMouseDown, in: strip, at: start))
+        #expect(!strip.isDragging)
+    }
+
+    @Test func escapeWhileATabIsHeldOverAPageEdgeClearsThePreviewAndNothingMoves() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tabs) = try windowForSplits(withTabs: 3, in: browser)
+        let strip = window.tabStrip
+        var previews: [Int: String] = [:]
+        var targets: [Int: TabID?] = [:]
+        try hold(
+            tabs[2],
+            overTheRightEdgeOf: window,
+            in: browser,
+            then: { edge in
+                [
+                    try escapeKeyDown(in: window.window),
+                    try mouseEvent(.leftMouseDragged, in: strip, at: edge),
+                    try mouseEvent(.leftMouseUp, in: strip, at: edge),
+                ]
+            }
+        ) { handed in
+            previews[handed] = window.pages.dropPreview?.title ?? ""
+            targets[handed] = window.paneDropTarget
+        }
+        // Held over the edge, the page that was selected before the press shows where the tab
+        // would go. Escape ends that, and neither the rest of the drag nor the release brings it back.
+        #expect(previews == [0: "", 1: "", 2: "Split Right", 3: "", 4: ""])
+        #expect(targets == [0: nil, 1: nil, 2: tabs[0].id, 3: nil, 4: nil])
+        #expect(window.pages.dropPreview == nil && window.paneDropTarget == nil)
+        #expect(window.strip.tabs.map(\.id) == tabs.map(\.id))
+        #expect(window.strip.splits.isEmpty)
+        // The press selected the tab, as any press on a tab does.
+        #expect(window.shown === tabs[2] && window.companion == nil)
+    }
+
+    @Test func aTabThatClosesWhileHeldOverAPageEdgeTakesItsPreviewWithItAndTheRestStay() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tabs) = try windowForSplits(withTabs: 3, in: browser)
+        let strip = window.tabStrip
+        var previews: [Int: String] = [:]
+        try hold(
+            tabs[2],
+            overTheRightEdgeOf: window,
+            in: browser,
+            then: { edge in
+                [
+                    try mouseEvent(.leftMouseDragged, in: strip, at: edge),
+                    try mouseEvent(.leftMouseUp, in: strip, at: edge),
+                ]
+            }
+        ) { handed in
+            previews[handed] = window.pages.dropPreview?.title ?? ""
+            if handed == 2 {
+                window.close(tabs[2])
+                previews[-1] = window.pages.dropPreview?.title ?? ""
+            }
+        }
+        // The preview goes at once, not at the next move of the pointer.
+        #expect(previews == [0: "", 1: "", 2: "Split Right", -1: "", 3: ""])
+        #expect(window.pages.dropPreview == nil && window.paneDropTarget == nil)
+        #expect(window.strip.tabs.map(\.id) == [tabs[0].id, tabs[1].id])
+        #expect(window.strip.splits.isEmpty)
+        #expect(window.tabs[tabs[2].id] == nil)
+        #expect(window.shown != nil && window.companion == nil)
+    }
+
+    @Test func aPaneDraggedByItsGripLandsWhereItIsReleasedInTheStripAndEscapeGivesTheDragUp() throws {
+        let browser = makeBrowser()
+        defer { for tab in browser.tabs { tab.close() } }
+        let (window, tabs) = try windowForSplits(withTabs: 4, in: browser)
+        let ids = tabs.map(\.id)
+        window.update { $0.split(ids[0], with: ids[1], axis: .sideBySide) }
+        try #require(window.window?.contentView).layoutSubtreeIfNeeded()
+        let strip = window.tabStrip
+        let pages = window.pages
+        let caption = pages.captions[1]
+        let before = window.strip
+        let press = try mouseEvent(.leftMouseDown, in: caption, at: CGPoint(x: 10, y: 10))
+        let otherPane = window.content(of: tabs[0]).frame
+        let overOther = try mouseEvent(
+            .leftMouseDragged,
+            in: pages,
+            at: CGPoint(x: otherPane.midX, y: otherPane.midY)
+        )
+        // A point at the end of the strip is past the middle of every slot but the last.
+        let end = CGPoint(x: strip.bounds.maxX - 1, y: strip.bounds.midY)
+        let start = CGPoint(x: strip.bounds.minX + 1, y: strip.bounds.midY)
+
+        // Escape over the other pane: the offer to swap goes and the pages stay on their sides.
+        caption.mouseDown(with: press)
+        caption.mouseDragged(with: overOther)
+        #expect(pages.dropPreview?.title == "Swap Panes")
+        caption.giveUpDrag()
+        #expect(pages.dropPreview == nil)
+        caption.mouseUp(with: try mouseEvent(.leftMouseUp, in: pages, at: CGPoint(x: otherPane.midX, y: 40)))
+        #expect(window.strip == before)
+
+        // Held over the strip, the tabs make room where the pane would land. Escape puts them back
+        // and the release does nothing.
+        caption.mouseDown(with: press)
+        caption.mouseDragged(with: try mouseEvent(.leftMouseDragged, in: strip, at: end))
+        #expect(strip.guest?.tabs.map(\.id) == [ids[0], ids[2], ids[3], ids[1]])
+        #expect(strip.guest?.splits.isEmpty == true)
+        #expect(window.strip == before)
+        caption.giveUpDrag()
+        #expect(strip.guest == nil)
+        caption.mouseDragged(with: try mouseEvent(.leftMouseDragged, in: strip, at: end))
+        caption.mouseUp(with: try mouseEvent(.leftMouseUp, in: strip, at: end))
+        #expect(strip.guest == nil && window.strip == before)
+
+        // Released there, the pane is a tab of its own in that place and has the window.
+        caption.mouseDown(with: press)
+        caption.mouseDragged(with: try mouseEvent(.leftMouseDragged, in: strip, at: end))
+        caption.mouseUp(with: try mouseEvent(.leftMouseUp, in: strip, at: end))
+        #expect(window.strip.tabs.map(\.id) == [ids[0], ids[2], ids[3], ids[1]])
+        #expect(window.strip.splits.isEmpty && strip.guest == nil)
+        #expect(window.shown === tabs[1] && window.companion == nil)
+
+        // The first place of the strip takes a pane as well, from the other side of a split.
+        window.update { $0.split(ids[2], with: ids[3], axis: .stacked) }
+        try #require(window.window?.contentView).layoutSubtreeIfNeeded()
+        window.select(tabs[2])
+        pages.captions[0].mouseDown(
+            with: try mouseEvent(.leftMouseDown, in: pages.captions[0], at: CGPoint(x: 10, y: 10))
+        )
+        pages.captions[0].mouseDragged(with: try mouseEvent(.leftMouseDragged, in: strip, at: start))
+        pages.captions[0].mouseUp(with: try mouseEvent(.leftMouseUp, in: strip, at: start))
+        #expect(window.strip.tabs.map(\.id) == [ids[2], ids[0], ids[3], ids[1]])
+        #expect(window.strip.splits.isEmpty)
+        #expect(window.shown === tabs[2])
+    }
+
     @Test func aTabFromAnotherWindowJoinsASplitAndAReplacedPageGoesBackInItsPlace() throws {
         let browser = makeBrowser()
         defer { for tab in browser.tabs { tab.close() } }
