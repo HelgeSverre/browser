@@ -16,10 +16,23 @@ enum InternalPageView {
         credentials: any CredentialStoreBackend,
         history: HistoryController,
         adBlocker: AdBlocker,
-        show: @escaping @MainActor (InternalPage) -> Void
+        terminalRuntime: TerminalRuntime = TerminalRuntime(),
+        show: @escaping @MainActor (InternalPage) -> Void,
+        onTitle: @escaping @MainActor (String) -> Void = { _ in },
+        onOpenLink: @escaping @MainActor (URL) -> Void = { _ in },
+        onHoverLink: @escaping @MainActor (URL?) -> Void = { _ in },
+        onClose: @escaping @MainActor () -> Void = {}
     ) -> NSView {
         switch page {
         case .start: StartPage()
+        case .terminal:
+            TerminalPage(
+                runtime: terminalRuntime,
+                onTitle: onTitle,
+                onOpenLink: onOpenLink,
+                onHoverLink: onHoverLink,
+                onClose: onClose
+            )
         case .settings(let section):
             SettingsPage(
                 section: section,
