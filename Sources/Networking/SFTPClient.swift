@@ -85,9 +85,14 @@ final class SFTPClient: FileServerClient, @unchecked Sendable {
     static func logIn(
         to address: FileServerAddress,
         as login: ServerLogin,
+        expected: String?,
         over connect: StreamConnector
     ) async throws -> SFTPClient {
-        let connection = try await SSHConnection.open(connect(address.host, address.port, .none))
+        let trust = try FileServerTrust(address, expected: expected)
+        let connection = try await SSHConnection.open(
+            connect(address.host, address.port, .none),
+            trust: trust
+        )
         do {
             try await connection.logIn(login)
             try await connection.startSubsystem("sftp")

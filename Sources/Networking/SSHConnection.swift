@@ -6,10 +6,7 @@ import Foundation
 /// (RFC 4254).
 final class SSHConnection {
     private static let keyExchanges = ["curve25519-sha256", "curve25519-sha256@libssh.org"]
-    private static let hostKeys = [
-        "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "rsa-sha2-512",
-        "rsa-sha2-256", "ssh-rsa",
-    ]
+    private static let hostKeys = SSHHostKey.algorithms
     private static let ciphers = ["aes256-gcm@openssh.com", "aes128-gcm@openssh.com"]
     /// The cipher authenticates its own packets, but some servers insist on agreeing on a name here.
     private static let authentications = ["hmac-sha2-256", "hmac-sha2-512", "hmac-sha1"]
@@ -18,6 +15,7 @@ final class SSHConnection {
 
     private let stream: any ByteStream
     private let reader: StreamReader
+    private let trust: FileServerTrust
     private let clientVersion = "SSH-2.0-Browser"
     private var serverVersion = Data()
     /// The hash of the first key exchange names the connection for good.
@@ -34,7 +32,8 @@ final class SSHConnection {
     private var channelData = Data()
     private var channelEnded = false
 
-    private init(_ stream: any ByteStream) {
+    private init(_ stream: any ByteStream, trust: FileServerTrust) {
+        self.trust = trust
         self.stream = stream
         reader = StreamReader(stream)
     }
@@ -43,8 +42,8 @@ final class SSHConnection {
 
     func close() { stream.close() }
 
-    static func open(_ stream: any ByteStream) async throws -> SSHConnection {
-        let connection = SSHConnection(stream)
+    static func open(_ stream: any ByteStream, trust: FileServerTrust) async throws -> SSHConnection {
+        let connection = SSHConnection(stream, trust: trust)
         try await connection.exchangeVersions()
         try await connection.exchangeKeys()
         return connection
@@ -128,7 +127,7 @@ final class SSHConnection {
         try await send(ours)
         var theirs = offer ?? Data()
         if offer == nil { theirs = try await readPacket() }
-        let (ciphers, guessedWrong) = try Self.agree(on: theirs)
+        let (ciphers, hostAlgorithm, guessedWrong) = try Self.agree(on: theirs)
 
         let key = Curve25519.KeyAgreement.PrivateKey()
         let ourPoint = key.publicKey.rawRepresentation
@@ -143,8 +142,8 @@ final class SSHConnection {
         var reply = SSHReader(answer.dropFirst())
         let hostKey = try reply.string()
         let theirPoint = try reply.string()
-        // TODO: Verify the signature that follows, and compare the host key with the one from earlier visits.
-        // Every server is accepted for now, on purpose (#1597).
+        let signature = try reply.string()
+        guard !reply.hasRemaining else { throw URLError(.badServerResponse) }
 
         let secret = try key.sharedSecretFromKeyAgreement(with: .init(rawRepresentation: theirPoint))
         var shared = SSHWriter()
@@ -153,6 +152,13 @@ final class SSHConnection {
         transcript.string(clientVersion)
         for part in [serverVersion, ours, theirs, hostKey, ourPoint, theirPoint] { transcript.string(part) }
         let hash = Data(SHA256.hash(data: transcript.data + shared.data))
+        let fingerprint = try SSHHostKey.verify(
+            hostKey,
+            algorithm: hostAlgorithm,
+            signature: signature,
+            hash: hash
+        )
+        try trust.verify(fingerprint)
         let identifier = identifier ?? hash
         self.identifier = identifier
 
@@ -186,7 +192,7 @@ final class SSHConnection {
     }
 
     private static func agree(on offer: Data) throws -> (
-        ciphers: (outgoing: String, incoming: String), guessedWrong: Bool
+        ciphers: (outgoing: String, incoming: String), hostAlgorithm: String, guessedWrong: Bool
     ) {
         guard offer.first == SSHMessage.keyExchangeInit.rawValue else { throw URLError(.badServerResponse) }
         var message = SSHReader(offer.dropFirst(17))
@@ -200,11 +206,13 @@ final class SSHConnection {
                     "The server offers no encryption that Browser knows: \(theirs.joined(separator: ", "))"
             )
         }
-        _ = try choose(keyExchanges, lists[0])
-        _ = try choose(hostKeys, lists[1])
+        let exchange = try choose(keyExchanges, lists[0])
+        let hostAlgorithm = try choose(hostKeys, lists[1])
         let ciphers = (try choose(ciphers, lists[2]), try choose(ciphers, lists[3]))
         let guesses = try message.bool()
-        return (ciphers, guesses && (lists[0].first != keyExchanges[0] || lists[1].first != hostKeys[0]))
+        return (
+            ciphers, hostAlgorithm, guesses && (lists[0].first != exchange || lists[1].first != hostAlgorithm)
+        )
     }
 
     // MARK: Login

@@ -95,7 +95,7 @@ final class FileServerProtocol: URLProtocol, @unchecked Sendable {
         let connect = FileServerPool.defaultConnect
         let client: any FileServerClient =
             address.service == .sftp
-            ? try await SFTPClient.logIn(to: address, as: login, over: connect)
+            ? try await SFTPClient.logIn(to: address, as: login, expected: nil, over: connect)
             : try await FTPClient.logIn(to: address, as: login, expected: nil, over: connect)
         defer { client.close() }
         try await serve(address: address, login: login, using: client, markDelivered: {})

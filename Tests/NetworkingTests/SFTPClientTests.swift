@@ -1,15 +1,148 @@
 import CryptoKit
 import Foundation
+import Security
 import Testing
 
 @testable import Networking
 
 struct SFTPClientTests {
+
+    @Test(arguments: SSHHostKey.algorithms)
+    func eachOfferedAlgorithmAuthenticatesOnlyTheSignedExchange(algorithm: String) throws {
+        let hash = Data(SHA256.hash(data: Data("exchange".utf8)))
+        var key = SSHWriter()
+        var signed = SSHWriter()
+        signed.string(algorithm)
+        func ecdsa(_ curve: String, _ point: Data, _ raw: Data) {
+            key.string(algorithm)
+            key.string(curve)
+            key.string(point)
+            var pair = SSHWriter()
+            pair.number(raw.prefix(raw.count / 2))
+            pair.number(raw.suffix(raw.count / 2))
+            signed.string(pair.data)
+        }
+        switch algorithm {
+        case "ssh-ed25519":
+            let signer = Curve25519.Signing.PrivateKey()
+            key.string(algorithm)
+            key.string(signer.publicKey.rawRepresentation)
+            signed.string(try signer.signature(for: hash))
+        case "ecdsa-sha2-nistp256":
+            let signer = P256.Signing.PrivateKey()
+            try ecdsa(
+                "nistp256",
+                signer.publicKey.x963Representation,
+                signer.signature(for: hash).rawRepresentation
+            )
+        case "ecdsa-sha2-nistp384":
+            let signer = P384.Signing.PrivateKey()
+            try ecdsa(
+                "nistp384",
+                signer.publicKey.x963Representation,
+                signer.signature(for: hash).rawRepresentation
+            )
+        case "ecdsa-sha2-nistp521":
+            let signer = P521.Signing.PrivateKey()
+            try ecdsa(
+                "nistp521",
+                signer.publicKey.x963Representation,
+                signer.signature(for: hash).rawRepresentation
+            )
+        case "rsa-sha2-256", "rsa-sha2-512":
+            let attributes: [CFString: Any] = [
+                kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048,
+            ]
+            let signer = try #require(SecKeyCreateRandomKey(attributes as CFDictionary, nil))
+            let publicKey = try #require(SecKeyCopyPublicKey(signer))
+            let pkcs1 = try #require(SecKeyCopyExternalRepresentation(publicKey, nil) as Data?)
+            // Security's 2048-bit fixture has a sign-protected modulus and public exponent 65537.
+            let prefix: [UInt8] = [0x30, 0x82, 1, 10, 2, 0x82, 1, 1, 0]
+            try #require(pkcs1.starts(with: prefix) && pkcs1.suffix(5) == Data([2, 3, 1, 0, 1]))
+            key.string("ssh-rsa")
+            key.number(Data([1, 0, 1]))
+            key.number(pkcs1.dropFirst(prefix.count).prefix(256))
+            let scheme: SecKeyAlgorithm =
+                algorithm == "rsa-sha2-256"
+                ? .rsaSignatureMessagePKCS1v15SHA256 : .rsaSignatureMessagePKCS1v15SHA512
+            let signature = try #require(SecKeyCreateSignature(signer, scheme, hash as CFData, nil) as Data?)
+            signed.string(signature)
+        default:
+            Issue.record("Missing a signing fixture for \(algorithm)")
+            return
+        }
+        let fingerprint = try SSHHostKey.verify(
+            key.data,
+            algorithm: algorithm,
+            signature: signed.data,
+            hash: hash
+        )
+        #expect(fingerprint.hasPrefix("SHA256:"))
+        for (name, bytes, digest) in [
+            (algorithm, signed.data, Data([0])), (algorithm, signed.data + Data([0]), hash),
+            ("other", signed.data, hash),
+        ] {
+            #expect(throws: URLError.self) {
+                try SSHHostKey.verify(key.data, algorithm: name, signature: bytes, hash: digest)
+            }
+        }
+    }
+
     private static let login = ServerLogin(user: "name", password: "secret")
 
     private func logIn(to server: SSHServer, as login: ServerLogin = login) async throws -> SFTPClient {
         let address = try #require(URL(string: "sftp://example.test").flatMap(FileServerAddress.init))
-        return try await SFTPClient.logIn(to: address, as: login) { _, _, _ in server }
+        return try await SFTPClient.logIn(to: address, as: login, expected: SSHServer.fingerprint) {
+            _,
+            _,
+            _ in server
+        }
+    }
+
+    @Test(arguments: ["password", "keyboard-interactive"])
+    func anUnverifiedSSHServerReceivesNoAuthentication(method: String) async throws {
+        let address = try #require(URL(string: "sftp://example.test").flatMap(FileServerAddress.init))
+        func attempt(expected: String?, invalidSignature: Bool = false) async throws
+            -> FileServerTrustRequired?
+        {
+            let server = SSHServer(login: Self.login, method: method, file: Data())
+            server.badSignatureAt = invalidSignature ? 1 : nil
+            let pool = FileServerPool(connect: { _, _, _ in server })
+            if let expected { pool.setTrustedServers([address.server: expected]) }
+            defer { #expect(server.authenticationRequests == 0) }
+            if invalidSignature {
+                let error = await #expect(throws: URLError.self) {
+                    try await pool.list(address, login: Self.login)
+                }
+                #expect(error?.code == .secureConnectionFailed)
+                return nil
+            }
+            return await #expect(throws: FileServerTrustRequired.self) {
+                try await pool.list(address, login: Self.login)
+            }
+        }
+        let first = try await attempt(expected: nil)
+        #expect(first?.expected == nil && first?.presented == SSHServer.fingerprint)
+        let changed = try await attempt(expected: "previous")
+        #expect(changed?.expected == "previous" && changed?.presented == SSHServer.fingerprint)
+        _ = try await attempt(expected: SSHServer.fingerprint, invalidSignature: true)
+        let accepted = SSHServer(login: Self.login, method: method, file: Data())
+        let pool = FileServerPool(connect: { _, _, _ in accepted })
+        var credentials = Credentials()
+        credentials.trust(try #require(first))
+        pool.setTrustedServers(credentials.trustedServers)
+        _ = try await pool.list(address, login: Self.login)
+        #expect(accepted.authenticationRequests > 0)
+    }
+
+    @Test func aBadSignatureOnRekeyStopsTheTransfer() async throws {
+        let server = SSHServer(login: Self.login, file: Data(count: 3_000_001))
+        server.badSignatureAt = 2
+        let client = try await logIn(to: server)
+        _ = try await client.open(Data("/file".utf8))
+        let error = await #expect(throws: URLError.self) { try await client.read { _ in } }
+        #expect(error?.code == .secureConnectionFailed)
+        #expect(server.keyExchanges == 2)
     }
 
     @Test(arguments: ["password", "keyboard-interactive"])
@@ -114,6 +247,7 @@ struct SFTPClientTests {
         let poolA = FileServerPool(connect: serverState.connect)
         let poolB = FileServerPool(connect: serverState.connect)
         let address = try #require(URL(string: "sftp://example.test").flatMap(FileServerAddress.init))
+        for pool in [poolA, poolB] { pool.setTrustedServers([address.server: SSHServer.fingerprint]) }
         let alice = ServerLogin(user: "alice", password: "one")
         let bob = ServerLogin(user: "bob", password: "two")
 
@@ -184,6 +318,7 @@ struct SFTPClientTests {
         let mutations = FileServerMutations(pool: pool) { _ in Self.login }
         let baseURL = try #require(URL(string: "sftp://example.test/home/"))
         let baseAddress = try #require(FileServerAddress(baseURL))
+        pool.setTrustedServers([baseAddress.server: SSHServer.fingerprint])
 
         // Capabilities expose duplicate when copy-data is advertised.
         let caps = try await pool.capabilities(for: baseAddress, login: Self.login)
@@ -308,6 +443,7 @@ struct SFTPClientTests {
         let server = serverStore
         let remoteFolder = try #require(FileServerAddress(URL(string: "sftp://example.test/home/")!))
 
+        pool.setTrustedServers([remoteFolder.server: SSHServer.fingerprint])
         // 1. Recursive folder upload succeeds byte-for-byte with atomic rename & mtime preserved.
         let upState = await FileServerTransfers.upload(
             localURLs: [uploadDir],
@@ -472,7 +608,17 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
     }
 
     private let store: BackingStore
+    private static let signingKey = Curve25519.Signing.PrivateKey()
+    static let hostKey: Data = {
+        var key = SSHWriter()
+        key.string("ssh-ed25519")
+        key.string(signingKey.publicKey.rawRepresentation)
+        return key.data
+    }()
+    static let fingerprint = "SHA256:" + Data(SHA256.hash(data: hostKey)).base64EncodedString().dropLast()
+    var badSignatureAt: Int?
     private(set) var keyExchanges = 0
+    private(set) var authenticationRequests = 0
     private(set) var closedHandles: [Data] = []
     var files: [String: Data] {
         get { store.files }
@@ -667,11 +813,7 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
         keyExchanges += 1
         let key = Curve25519.KeyAgreement.PrivateKey()
         let ourPoint = key.publicKey.rawRepresentation
-        let hostKey = Data("key".utf8)
-        var reply = SSHWriter(.keyExchangeECDHReply)
-        for part in [hostKey, ourPoint, Data("signature".utf8)] { reply.string(part) }
-        try send(reply, duringKeyExchange: true)
-        try send(SSHWriter(.newKeys), duringKeyExchange: true)
+        let hostKey = Self.hostKey
 
         let secret = try key.sharedSecretFromKeyAgreement(with: .init(rawRepresentation: theirPoint))
         var transcript = SSHWriter()
@@ -682,6 +824,14 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
         var shared = SSHWriter()
         shared.number(secret.withUnsafeBytes { Data($0) })
         let hash = Data(SHA256.hash(data: transcript.data + shared.data))
+        var signature = SSHWriter()
+        signature.string("ssh-ed25519")
+        let signer = badSignatureAt == keyExchanges ? Curve25519.Signing.PrivateKey() : Self.signingKey
+        signature.string(try signer.signature(for: hash))
+        var reply = SSHWriter(.keyExchangeECDHReply)
+        for part in [hostKey, ourPoint, signature.data] { reply.string(part) }
+        try send(reply, duringKeyExchange: true)
+        try send(SSHWriter(.newKeys), duringKeyExchange: true)
         if identifier.isEmpty { identifier = hash }
         func derive(_ letter: String, _ size: Int) -> Data {
             Data(SHA256.hash(data: shared.data + hash + Data(letter.utf8) + identifier)).prefix(size)
@@ -706,6 +856,7 @@ private final class SSHServer: ByteStream, @unchecked Sendable {
             accept.string(try body.string())
             try send(accept)
         case .userAuthRequest:
+            authenticationRequests += 1
             let user = try body.text()
             _ = try body.string()
             switch try body.text() {
