@@ -9,7 +9,7 @@ import Graphics
 /// private page faces before querying this cache.
 final class SystemFontCache: @unchecked Sendable {
     private static let systemFamilies: Set<String> = [
-        "system-ui", "-apple-system", "blinkmacsystemfont", "ui-sans-serif",
+        "system-ui", "blinkmacsystemfont", "ui-sans-serif",
     ]
     private static let genericFamilies: [String: String] = [
         "serif": "Times",
