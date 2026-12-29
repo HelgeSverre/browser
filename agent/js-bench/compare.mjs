@@ -1,6 +1,6 @@
 // Runs language.js on every engine it finds and prints a table: node agent/js-bench/compare.mjs
 //
-//   --engine name=/path/to/js   add an engine, such as a build of this one (repeatable)
+//   --engine name="/path/to/js --flag"   add an engine, with optional flags (repeatable)
 //   --only node,jsc             use only these engines
 //   --rounds 3                  runs per engine, interleaved so that load affects all alike
 //   --baseline name             show how much faster each engine is than this one
@@ -24,6 +24,46 @@ const engines = new Map();
 const own = [];
 const add = (name, command, options = {}) => engines.set(name, { command, ...options });
 const found = (command) => command.includes("/") ? existsSync(command) : spawnSync("which", [command]).status === 0;
+function parseCommand(spec) {
+    const trimmed = spec.trim();
+    if (!trimmed) return [];
+    if (existsSync(trimmed)) return [trimmed];
+    const tokens = [];
+    let current = "", inToken = false, quote = null;
+    for (let i = 0; i < trimmed.length; i++) {
+        const ch = trimmed[i];
+        if (quote) {
+            if (ch === "\\" && quote === '"' && i + 1 < trimmed.length) {
+                const next = trimmed[i + 1];
+                if (next === '"' || next === "\\") {
+                    current += next;
+                    i++;
+                    continue;
+                }
+            }
+            if (ch === quote) quote = null;
+            else current += ch;
+        } else if (ch === "'" || ch === '"') {
+            quote = ch;
+            inToken = true;
+        } else if (/\s/.test(ch)) {
+            if (inToken) {
+                tokens.push(current);
+                current = "";
+                inToken = false;
+            }
+        } else {
+            current += ch;
+            inToken = true;
+        }
+    }
+    if (quote) {
+        console.error(`compare.mjs: unterminated quote in --engine command: ${spec}`);
+        process.exit(1);
+    }
+    if (inToken) tokens.push(current);
+    return tokens;
+}
 add("node", ["node"]);
 add("node-jitless", ["node", "--jitless", "--no-warnings"]);
 add("bun", ["bun"]);
@@ -37,8 +77,19 @@ let cycles = false, only = null, rounds = 3, baseline = null, json = null, show 
 const rest = [];
 for (let args = process.argv.slice(2), i = 0; i < args.length; i++) {
     if (args[i] === "--engine") {
-        const [name, ...path] = args[++i].split("=");
-        add(name, [path.join("=")], { separator: true });
+        const raw = args[++i] ?? "";
+        const eq = raw.indexOf("=");
+        if (eq <= 0 || eq === raw.length - 1) {
+            console.error(`compare.mjs: --engine expects name=command (got ${JSON.stringify(raw)})`);
+            process.exit(1);
+        }
+        const name = raw.slice(0, eq);
+        const command = parseCommand(raw.slice(eq + 1));
+        if (!command.length) {
+            console.error(`compare.mjs: --engine ${name}: empty command`);
+            process.exit(1);
+        }
+        add(name, command, { separator: true });
         own.push(name);
     } else if (args[i] === "--only") only = args[++i].split(",");
     else if (args[i] === "--rounds") rounds = Number(args[++i]);
@@ -49,7 +100,15 @@ for (let args = process.argv.slice(2), i = 0; i < args.length; i++) {
     else rest.push(args[i]);
 }
 for (const [name, engine] of engines) {
-    if ((only && !only.includes(name)) || !found(engine.command[0])) engines.delete(name);
+    if (only && !only.includes(name)) {
+        engines.delete(name);
+    } else if (!found(engine.command[0])) {
+        if (own.includes(name)) {
+            console.error(`compare.mjs: --engine ${name}: executable not found: ${engine.command[0]}`);
+            process.exit(1);
+        }
+        engines.delete(name);
+    }
 }
 
 const folder = mkdtempSync(join(tmpdir(), "js-bench-"));
