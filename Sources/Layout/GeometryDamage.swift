@@ -18,6 +18,47 @@ extension Engine {
         "left", "right", "top", "bottom",
     ]
 
+    private static let borderStyleKeys = [
+        "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+    ]
+
+    private static func borderSide(forWidthProperty property: String) -> Int? {
+        switch property {
+        case "border-top-width": return 0
+        case "border-right-width": return 1
+        case "border-bottom-width": return 2
+        case "border-left-width": return 3
+        default: return nil
+        }
+    }
+
+    private static func isHiddenBorderStyle(in style: ComputedStyle, side: Int) -> Bool {
+        if let typed = style.borderStyleAndWidth(side: side).style {
+            return !typed.drawsBorder
+        }
+        guard let raw = style[borderStyleKeys[side]], !raw.isEmpty else { return true }
+        let lower = raw.lowercased()
+        return lower == "none" || lower == "hidden"
+    }
+
+    /// Changing `border-<side>-width` while `border-<side>-style` stays `none`
+    /// or `hidden` (and without `border-image-source`) leaves the used border
+    /// width at 0, affecting neither layout nor paint.
+    private static func isNoOpBorderWidthChange(
+        _ property: String,
+        from box: Box,
+        updated: ComputedStyle
+    ) -> Bool {
+        guard let side = borderSide(forWidthProperty: property) else { return false }
+        let sourceKey = "border-image-source"
+        if let src = box.style[sourceKey], !src.isEmpty, src != "none" { return false }
+        if let src = box.cascadedStyle[sourceKey], !src.isEmpty, src != "none" { return false }
+        if let src = updated[sourceKey], !src.isEmpty, src != "none" { return false }
+        return isHiddenBorderStyle(in: box.style, side: side)
+            && isHiddenBorderStyle(in: box.cascadedStyle, side: side)
+            && isHiddenBorderStyle(in: updated, side: side)
+    }
+
     private static let unsupportedDefiniteTags: Set<String> = [
         "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "colgroup", "col",
         "img", "svg", "canvas", "video", "iframe", "frame", "frameset", "object", "embed",
@@ -306,12 +347,14 @@ extension Engine {
             // Continue checking the whole cascade, including hidden children and
             // generated content, before accepting an isolated sizing change.
             let styleChanged = updated != box.cascadedStyle
+            let changedNames = styleChanged ? updated.changedNames(from: box.cascadedStyle) : []
             if styleChanged, ObjectIdentifier(box.node) == inlineStyleTarget,
+                !changedNames.allSatisfy({ Self.isNoOpBorderWidthChange($0, from: box, updated: updated) }),
                 canReflowBlock(
                     box,
                     parent: styleParent,
                     updated: updated,
-                    changed: updated.changedNames(from: box.cascadedStyle)
+                    changed: changedNames
                 )
             {
                 guard !reflow, rollback.isEmpty else { return false }
@@ -324,11 +367,16 @@ extension Engine {
                 {
                     return false
                 }
-                let changed = updated.changedNames(from: box.cascadedStyle)
+                let changed = changedNames
                 var insetChanges = Set<String>()
                 var localPaintRebuild = false
+                var hasPaintChange = false
                 for property in changed {
                     if isPaintOnlyForGeometry(property, on: box, needsPaintRebuild: &localPaintRebuild) {
+                        hasPaintChange = true
+                        continue
+                    }
+                    if Self.isNoOpBorderWidthChange(property, from: box, updated: updated) {
                         continue
                     }
                     if Self.outOfFlowInsetProperties.contains(property) {
@@ -439,9 +487,9 @@ extension Engine {
                     }
                     recordRollback(box)
                     applyStyleDiff(to: box, parent: styleParent, updated: updated, changed: changed)
-                    paintChanged = true
+                    if hasPaintChange { paintChanged = true }
                     if localPaintRebuild { requiresPaintRebuild = true }
-                    if box.isGenerated || box.pseudoElement != nil || box.node.isElement {
+                    if hasPaintChange, box.isGenerated || box.pseudoElement != nil || box.node.isElement {
                         changedBoxes.append((box, styleParent))
                     }
                 }
@@ -562,7 +610,10 @@ extension Engine {
                     effectsChanged: false
                 )
             }
-            if canReflowBlock(box, parent: inlineChange.parent, updated: updated, changed: changed) {
+            if !changed.isEmpty,
+                !changed.allSatisfy({ Self.isNoOpBorderWidthChange($0, from: box, updated: updated) }),
+                canReflowBlock(box, parent: inlineChange.parent, updated: updated, changed: changed)
+            {
                 return blockReflow
             }
             let transformProperties: Set<String> = ["transform", "translate", "rotate", "scale"]
@@ -715,6 +766,10 @@ extension Engine {
                 dimension = updated.sizingDimension(property)
             case "margin-top", "margin-right", "margin-bottom", "margin-left":
                 dimension = updated.spacingDimension(property)
+            case "border-top-width", "border-right-width", "border-bottom-width", "border-left-width":
+                guard let side = Self.borderSide(forWidthProperty: property) else { return false }
+                if Self.isHiddenBorderStyle(in: updated, side: side) { return true }
+                dimension = updated.borderStyleAndWidth(side: side).width
             default: return false
             }
             switch dimension {

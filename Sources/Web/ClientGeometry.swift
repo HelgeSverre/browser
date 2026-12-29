@@ -709,31 +709,7 @@ final class ClientGeometry {
     }
 
     func measureText<Result>(_ measure: (LayoutEngine, Double) -> Result?) -> Result? {
-        guard let viewport else { return nil }
-        let current: LayoutEngine?
-        if let layout {
-            current = layout
-        } else if let trace {
-            let start = ContinuousClock.now
-            let rebuilt = rebuild(viewport)
-            let duration = start.duration(to: .now)
-            current = rebuilt
-            if rebuilt != nil {
-                let triggers = pendingTriggers
-                pendingTriggers.removeAll(keepingCapacity: true)
-                trace.record(
-                    ForcedLayoutTrace.Entry(
-                        duration: duration,
-                        triggers: triggers,
-                        reader: "measureText",
-                        kind: .full
-                    )
-                )
-            }
-        } else {
-            current = rebuild(viewport)
-        }
-        guard let current else { return nil }
+        guard let viewport, let current = currentLayout(reader: "measureText") else { return nil }
         return measure(current, viewport.scroll)
     }
 
