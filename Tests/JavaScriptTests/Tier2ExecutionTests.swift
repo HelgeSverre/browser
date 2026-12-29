@@ -1502,4 +1502,167 @@ struct Tier2ExecutionTests {
             #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 2)
         #endif
     }
+
+    @Test(
+        "Tier-2 slot-promotion writeback on deopt, tuple for-of cache invalidation, string elem deopts, local class inlining, and loop captures"
+    )
+    func tier2SlotPromotionTupleIterStringElemAndLocalClassExecution() throws {
+        let context = JSContext(limits: JSExecutionLimits(jitMode: .tier2))
+        defer { context.invalidate() }
+
+        let script = """
+            // 1. Loop-carried object slot promotion: normal exit, early break, early return, and
+            //    mid-loop Int32 overflow deopt must flush every promoted slot faithfully.
+            function mutateBox(box, n, step, breakAt, returnAt) {
+                for (let i = 0; i < n; i++) {
+                    box.a = i;
+                    box.b += step;
+                    box.c = box.b & 1023;
+                    if (i === breakAt) break;
+                    if (i === returnAt) return box.a + box.b + box.c;
+                }
+                return box.a + box.b + box.c;
+            }
+            let r1Warm = 0;
+            for (let k = 0; k < 25; k++) {
+                const bx = { a: 0, b: 0, c: 0 };
+                r1Warm = mutateBox(bx, 120, 3, -1, -1);
+            }
+            const bxBreak = { a: 0, b: 0, c: 0 };
+            const r1Break = mutateBox(bxBreak, 120, 5, 40, -1);
+            const bxRet = { a: 0, b: 0, c: 0 };
+            const r1Ret = mutateBox(bxRet, 120, 7, -1, 35);
+            // Trigger mid-loop Int32 overflow inside `box.b += step` to verify cold deopt writebacks!
+            const bxOverflow = { a: 0, b: 2147483640, c: 0 };
+            const r1Overflow = mutateBox(bxOverflow, 20, 5, -1, -1);
+
+            // 2. Nested constant tuple for-of with loop side effects + prototype `.return` invalidation.
+            function walkGrid(out, stopAt) {
+                let s = 0;
+                for (let step = 0; step < 30; step++) {
+                    const x = step % 5, y = (step / 5) | 0;
+                    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                        const nx = x + dx, ny = y + dy;
+                        if (nx < 0 || ny < 0 || nx >= 5 || ny >= 5) continue;
+                        const idx = ny * 5 + nx;
+                        out[idx] = (out[idx] || 0) + 1;
+                        s += idx;
+                        if (step === stopAt) break;
+                    }
+                }
+                return s + out[12];
+            }
+            let r2Warm = 0;
+            for (let k = 0; k < 25; k++) r2Warm = walkGrid(new Array(25).fill(0), -1);
+            let protoReturnHits = 0;
+            Object.prototype.return = function () {
+                protoReturnHits++;
+                return { done: true, value: undefined };
+            };
+            const r2ProtoBreak = walkGrid(new Array(25).fill(0), 5);
+            delete Object.prototype.return;
+
+            // 3. Local class re-created per invocation with inlined `.push`/`.pop` methods.
+            function runLocalStack(limit) {
+                class Stack {
+                    items = [];
+                    pushVal(v) {
+                        const a = this.items;
+                        a.push({ v: v, d: v * 2 });
+                        return a.length;
+                    }
+                    popVal() {
+                        const a = this.items;
+                        const top = a.pop();
+                        return top ? top.v + top.d : 0;
+                    }
+                }
+                const st = new Stack();
+                let acc = 0;
+                for (let i = 0; i < limit; i++) {
+                    st.pushVal(i);
+                    if ((i & 1) === 1) acc += st.popVal();
+                }
+                while (st.items.length) acc += st.popVal();
+                return acc;
+            }
+            let r3 = 0;
+            for (let k = 0; k < 30; k++) r3 = runLocalStack(40);
+
+            // 4. String-keyed computed property reads & writes + deopt on non-writable, accessor, proto, Symbol.
+            function tally(target, keys, n) {
+                let sum = 0;
+                for (let i = 0; i < n; i++) {
+                    const k = keys[i % keys.length];
+                    target[k] = (target[k] || 0) + i;
+                    sum += target[k];
+                }
+                return sum;
+            }
+            let r4Warm = 0;
+            const stdKeys = ["a", "bb", "aLongComputedPropertyKey"];
+            for (let k = 0; k < 25; k++) r4Warm = tally({}, stdKeys, 80);
+            const roObj = {};
+            Object.defineProperty(roObj, "a", { value: 10, writable: false, enumerable: true, configurable: false });
+            const r4ReadOnly = tally(roObj, stdKeys, 12) + ":" + roObj.a;
+            let accWrites = 0;
+            const accObj = {
+                _v: 5,
+                get a() { return this._v; },
+                set a(v) { accWrites++; this._v = v; }
+            };
+            const r4Accessor = tally(accObj, stdKeys, 12) + ":" + accWrites + ":" + accObj._v;
+            const sym = Symbol("k");
+            const symObj = {};
+            const r4Sym = tally(symObj, [sym, "a"], 10) + ":" + symObj[sym];
+
+            // 5. Lexical loop captures (increment & decrement) + escaping vs overwritten allocObject + inlined allocArray.
+            function makePair(x) { return [x, x + 1]; }
+            function loopCapsAndAllocs(n) {
+                const fns = [];
+                for (let i = 0; i < n; i++) fns.push(() => i);
+                let s = 0;
+                for (const f of fns) s += f();
+                const decFns = [];
+                for (let j = 15; j > 0; j--) decFns.push(() => j);
+                for (const f of decFns) s += f();
+                // Escaping linked objects must stay distinct; overwritten plain objects reuse safely.
+                let last = { v: 0, next: null };
+                let temp = { x: 0, y: 0 };
+                for (let i = 0; i < 30; i++) {
+                    temp = { x: i, y: i * 2 };
+                    last = { v: i + temp.x, next: i % 5 ? last : null };
+                    const pair = makePair(i);
+                    s += pair[0] + pair[1];
+                }
+                while (last) { s += last.v; last = last.next; }
+                return s + temp.x + temp.y;
+            }
+            let r5 = 0;
+            for (let k = 0; k < 25; k++) r5 = loopCapsAndAllocs(40);
+
+            [
+                r1Warm, r1Break, bxBreak.a, bxBreak.b, bxBreak.c,
+                r1Ret, bxRet.a, bxRet.b, bxRet.c,
+                r1Overflow, bxOverflow.a, bxOverflow.b, bxOverflow.c,
+                r2Warm, r2ProtoBreak, protoReturnHits,
+                r3,
+                r4Warm, r4ReadOnly, r4Accessor, r4Sym,
+                r5,
+            ].join("|");
+            """
+
+        let result = try context.evaluate(script)
+        let refCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
+        defer { refCtx.invalidate() }
+        let ref = try refCtx.evaluate(script)
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 4)
+        #endif
+    }
 }
