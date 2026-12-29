@@ -28,6 +28,7 @@ package enum CSSMotionPath {
     package enum Path: Equatable, Sendable {
         case none
         case path(SVGPathSegments)
+        case url(String)
         case ray(degrees: Double, size: RaySize, contain: Bool, position: CSSPosition?)
         case shape(CSSClipPath)
 
@@ -47,6 +48,11 @@ package enum CSSMotionPath {
                     trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)]
                 ).trimmingCSSWhitespace()
                 switch fn {
+                case "url":
+                    guard let url = parseURLFunction(trimmed, from: trimmed.startIndex),
+                        url.end == trimmed.endIndex
+                    else { return nil }
+                    return .url(url.value)
                 case "path":
                     var parts = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
                         .map { $0.trimmingCSSWhitespace() }
@@ -114,6 +120,8 @@ package enum CSSMotionPath {
             switch self {
             case .none:
                 return "none"
+            case .url(let reference):
+                return "url(\(serializedCSSString(reference)))"
             case .path(let segments):
                 return "path(\(serializedCSSString(segments.text)))"
             case .ray(let degrees, let size, let contain, let position):
@@ -229,7 +237,7 @@ package enum CSSMotionPath {
         }
         func isPathStartToken(_ token: String) -> Bool {
             let lower = token.asciiLowercased
-            return lower == "none" || lower.hasPrefix("ray(")
+            return lower == "none" || lower.hasPrefix("ray(") || lower.hasPrefix("url(")
                 || isBasicShapeToken(token) || isCoordBoxToken(token)
         }
 
