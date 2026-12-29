@@ -128,9 +128,28 @@ extension PaintPass {
             highlight.map {
                 SelectionPalette(foreground: $0.foreground ?? box.color, background: $0.background)
             } ?? controlSelectionPalette
+        let bounds = target.space.map(target.content)
+        // An input's editor is inset horizontally by its content box, but its
+        // line box is vertically centred in the inner border box. In
+        // particular, a border-box height can be smaller than its line height
+        // after vertical padding is removed. Keep text, selection and the
+        // caret inside the inner border while preserving the inline inset.
+        let clipBounds: CGRect
+        if box.node.tag == "input" {
+            let innerBorder = target.space.map(target.bounds.inset(by: box.border))
+            clipBounds = CGRect(
+                x: bounds.minX,
+                y: innerBorder.minY,
+                width: bounds.width,
+                height: innerBorder.height
+            )
+        } else {
+            clipBounds = bounds
+        }
         field.paint(
             box: box,
-            bounds: target.space.map(target.content),
+            bounds: bounds,
+            clipBounds: clipBounds,
             origin: origin,
             placeholder: placeholder,
             palette: palette,

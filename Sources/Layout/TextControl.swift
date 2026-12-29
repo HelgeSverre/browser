@@ -641,16 +641,17 @@ final class TextControlGeometry {
     func paint(
         box: Box,
         bounds: CGRect,
+        clipBounds: CGRect,
         origin: CGPoint,
         placeholder: TextControlPlaceholderStyle?,
         palette: SelectionPalette,
         scale: Double,
         commands: inout [DrawCommand]
     ) {
-        guard !bounds.isEmpty else { return }
+        guard !bounds.isEmpty, !clipBounds.isEmpty else { return }
         let focused = box.node.userActionState.contains(.focus) && !box.node.isDisabledFormControl
         let selection = focused ? box.node.textSelection?.range : nil
-        let clippedBounds = bounds.snapped(to: scale)
+        let clippedBounds = clipBounds.snapped(to: scale)
         commands.append(.clip(clippedBounds, radii: .zero))
         if showsPlaceholder, let placeholder {
             paintPlaceholder(
@@ -658,7 +659,6 @@ final class TextControlGeometry {
                 box: box,
                 focused: focused,
                 bounds: bounds,
-                clippedBounds: clippedBounds,
                 origin: origin,
                 scale: scale,
                 commands: &commands
@@ -818,7 +818,6 @@ final class TextControlGeometry {
         box: Box,
         focused: Bool,
         bounds: CGRect,
-        clippedBounds: CGRect,
         origin: CGPoint,
         scale: Double,
         commands: inout [DrawCommand]
@@ -833,7 +832,7 @@ final class TextControlGeometry {
             textColor.w *= Float(placeholder.opacity)
         }
         if let background = placeholder.backgroundColor {
-            commands.append(.fill(clippedBounds, background, radii: .zero))
+            commands.append(.fill(bounds.snapped(to: scale), background, radii: .zero))
         }
         let textStart = commands.count
         let rawText = placeholderText ?? ""
