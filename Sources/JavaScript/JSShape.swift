@@ -1145,6 +1145,21 @@ final class JSShapeTable {
         )
     }
 
+    /// Returns strong references to all currently live shapes whose IDs are in `ids`.
+    /// Used by the Tier-2 JIT to pin guarded shapes so GC pruning does not discard shapes that
+    /// compiled machine code is actively specializing on.
+    func lookupShapes(ids: Set<UInt32>) -> [JSShape] {
+        guard !ids.isEmpty else { return [] }
+        var found: [JSShape] = []
+        found.reserveCapacity(ids.count)
+        for shape in all {
+            if let shape, ids.contains(shape.id) {
+                found.append(shape)
+            }
+        }
+        return found
+    }
+
     /// Frees the shapes that no object, child or fixed shape uses.
     func prune() {
         var freed = false

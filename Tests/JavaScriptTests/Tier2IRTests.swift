@@ -1247,4 +1247,76 @@ struct Tier2IRTests {
         #expect(wrapOps.contains { if case .addI32Wrap = $0 { true } else { false } })
         #expect(wrapOps.contains { if case .mulI32Wrap = $0 { true } else { false } })
     }
+
+    @Test(
+        "Borrowed object promotion, private field ops, and pure closure factory scalar replacement verify cleanly"
+    )
+    func borrowedObjectsPrivateFieldsAndClosureFactoriesIR() throws {
+        // 1. Borrowed dense-element object load promotion (`loadDenseElemBorrowed`)
+        let (ctxBorrow, _, borrowCode) = try compileFunction(
+            """
+            function sumPoints(pts) {
+                let s = 0;
+                for (let i = 0; i < pts.length; i++) {
+                    const p = pts[i];
+                    s += p.x + p.y;
+                }
+                return s;
+            }
+            const pts = [{ x: 1, y: 2 }, { x: 3, y: 4 }];
+            for (let k = 0; k < 5; k++) sumPoints(pts);
+            """,
+            name: "sumPoints"
+        )
+        defer { ctxBorrow.invalidate() }
+
+        let borrowFB = JSTier2Feedback(for: borrowCode)
+        var bw = 0
+        while bw < borrowCode.wordCount, let insn = borrowCode.instruction(at: bw) {
+            switch insn.opcode {
+            case .getLength, .getElement:
+                borrowFB.recordElementKind(at: bw, kind: .denseArray)
+            case .add, .less:
+                borrowFB.recordType(at: bw, mask: .int32)
+            default:
+                break
+            }
+            bw = insn.end
+        }
+        var borrowIR = try Tier2IRBuilder.build(code: borrowCode, feedback: borrowFB).get()
+        try Tier2Optimizer.optimizeAndVerify(&borrowIR, feedback: borrowFB)
+        try IRVerifier.verify(borrowIR)
+        #expect(
+            allOps(in: borrowIR).contains {
+                if case .loadDenseElemBorrowed = $0 { return true }
+                return false
+            }
+        )
+
+        // 2. Private field & `#field in obj` IR lowering (`getPrivate` / `setPrivate` / `hasPrivate`)
+        let (ctxPriv, _, privCode) = try compileFunction(
+            """
+            class Box {
+                #v = 0;
+                bump(d) {
+                    if (#v in this) this.#v += d;
+                    return this.#v;
+                }
+            }
+            const b = new Box();
+            for (let k = 0; k < 4; k++) b.bump(k);
+            const bumpFn = Box.prototype.bump;
+            """,
+            name: "bumpFn"
+        )
+        defer { ctxPriv.invalidate() }
+
+        var privIR = try Tier2IRBuilder.build(code: privCode).get()
+        try Tier2Optimizer.optimizeAndVerify(&privIR)
+        try IRVerifier.verify(privIR)
+        let privOps = allOps(in: privIR)
+        #expect(privOps.contains { if case .getPrivate = $0 { true } else { false } })
+        #expect(privOps.contains { if case .setPrivate = $0 { true } else { false } })
+        #expect(privOps.contains { if case .hasPrivate = $0 { true } else { false } })
+    }
 }

@@ -880,6 +880,8 @@ final class JSInterpreter {
             let fb = code.ensureTier2Feedback()
             defer { fb.clearTransientCallees() }
             guard !fb.tier2Disabled else { return nil }
+            fb.lastCompileAttemptSample = fb.profileSamples
+            fb.ordinaryRootShapeID = realm.shapes.root(.ordinary).id
             fb.arrayPrototypeShapeID = arrayPrototype.shapeID
             if case .data(.object(let pushFn))? = arrayPrototype.ownProperty("push")?.slot,
                 let pushDirect = pushFn.directBody,
@@ -907,7 +909,43 @@ final class JSInterpreter {
             }
             Tier2Optimizer.optimize(&ir, feedback: fb)
             guard Tier2Codegen.isEligible(ir) else {
-                if disableOnReject && fb.profileSamples > 0 {
+                var allLoopsBlockedByNonInlinableCalls = !ir.loops.isEmpty && ir.inlinedCallCount == 0
+                if allLoopsBlockedByNonInlinableCalls {
+                    for loop in ir.loops {
+                        var hasObservedUninlinableCall = false
+                        for bID in loop.bodyBlockIDs {
+                            guard let bIdx = ir.blockIndex(for: bID) else { continue }
+                            for inst in ir.blocks[bIdx].instructions {
+                                switch inst.op {
+                                case .callGeneric:
+                                    if fb.hasAnyCalleeObservation(at: inst.bytecodeWord),
+                                        fb.monomorphicCallee(at: inst.bytecodeWord) == nil
+                                    {
+                                        hasObservedUninlinableCall = true
+                                    }
+                                case .callDirect:
+                                    // A surviving (non-inlined) direct call inside a loop (e.g.
+                                    // recursive walker or non-inlinable callee) cannot pass
+                                    // `isEligible` on retry.
+                                    hasObservedUninlinableCall = true
+                                case .runtimeFallback(let w, _, _):
+                                    if code.instruction(at: w)?.opcode == .iteratorNext {
+                                        hasObservedUninlinableCall = true
+                                    }
+                                default:
+                                    break
+                                }
+                                if hasObservedUninlinableCall { break }
+                            }
+                            if hasObservedUninlinableCall { break }
+                        }
+                        if !hasObservedUninlinableCall {
+                            allLoopsBlockedByNonInlinableCalls = false
+                            break
+                        }
+                    }
+                }
+                if (disableOnReject || allLoopsBlockedByNonInlinableCalls) && fb.profileSamples > 0 {
                     fb.tier2Disabled = true
                     code.tier2DeoptCount = Self.tier2MaxDeoptCount
                     code.tier2Feedback = nil
@@ -927,6 +965,55 @@ final class JSInterpreter {
                 code.tier2DeoptCount = Self.tier2MaxDeoptCount
                 code.tier2Feedback = nil
                 return nil
+            }
+            var guardedShapeIDs = Set<UInt32>()
+            for blk in ir.blocks {
+                for inst in blk.instructions {
+                    switch inst.op {
+                    case .guardShape(_, let sID, _):
+                        guardedShapeIDs.insert(sID)
+                    case .guardObjectProtoShape(let sID, _):
+                        guardedShapeIDs.insert(sID)
+                    case .checkShape(_, let sID, let pSID):
+                        guardedShapeIDs.insert(sID)
+                        if let pSID { guardedShapeIDs.insert(pSID) }
+                    case .guardProtoChain(_, let entry, _):
+                        guardedShapeIDs.insert(entry.receiverShapeID)
+                        for h in 0..<Int(entry.depth) { guardedShapeIDs.insert(entry.hop(at: h)) }
+                    case .addOwnSlot(
+                        _,
+                        _,
+                        let beforeID,
+                        let afterID,
+                        _,
+                        let depth,
+                        let h0,
+                        let h1,
+                        let h2,
+                        let h3,
+                        let h4,
+                        _,
+                        _,
+                        _
+                    ):
+                        guardedShapeIDs.insert(beforeID)
+                        guardedShapeIDs.insert(afterID)
+                        let hops = [h0, h1, h2, h3, h4]
+                        for h in 0..<min(Int(depth), 5) { guardedShapeIDs.insert(hops[h]) }
+                    case .allocConstructed(_, _, let initialShapeID, _):
+                        guardedShapeIDs.insert(initialShapeID)
+                    case .loadPolySlot(_, let entries, _):
+                        for entry in entries {
+                            guardedShapeIDs.insert(entry.receiverShapeID)
+                            for h in 0..<Int(entry.depth) { guardedShapeIDs.insert(entry.hop(at: h)) }
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+            if !guardedShapeIDs.isEmpty {
+                fb.retainedShapes = realm.shapes.lookupShapes(ids: guardedShapeIDs)
             }
             let elapsedNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- startNs
             jitTelemetry.tier2CompiledFunctions &+= 1

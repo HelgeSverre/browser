@@ -61,7 +61,8 @@ struct JSEnvironmentCache {
             globalPlaceSlot: Int,
             globalWritePlaceShape: Int,
             globalWritePlaceSlot: Int,
-            isGlobal: Int
+            isGlobal: Int,
+            privateName: Int
         )
     {
         let globalPlace = MemoryLayout<JSEnvironmentCache>.offset(of: \.globalPlace)!
@@ -79,7 +80,8 @@ struct JSEnvironmentCache {
             globalPlaceSlot: globalPlace + slotIndex,
             globalWritePlaceShape: globalWritePlace + slotShape,
             globalWritePlaceSlot: globalWritePlace + slotIndex,
-            isGlobal: MemoryLayout<JSEnvironmentCache>.offset(of: \.isGlobal)!
+            isGlobal: MemoryLayout<JSEnvironmentCache>.offset(of: \.isGlobal)!,
+            privateName: MemoryLayout<JSEnvironmentCache>.offset(of: \.privateName)!
         )
     }
 }

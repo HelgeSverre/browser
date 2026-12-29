@@ -177,10 +177,16 @@
                     }
                     for opnd in inst.op.operands {
                         if !defs.contains(opnd.id) { uses.insert(opnd.id) }
+                        if let ownerID = fn.borrowedOwners[opnd.id], !defs.contains(ownerID) {
+                            uses.insert(ownerID)
+                        }
                     }
                     if let deoptID = inst.op.deoptID {
                         for vID in snapshotLiveValues[deoptID] {
                             if !defs.contains(vID) { uses.insert(vID) }
+                            if let ownerID = fn.borrowedOwners[vID], !defs.contains(ownerID) {
+                                uses.insert(ownerID)
+                            }
                         }
                     }
                     if let res = inst.result {
@@ -280,10 +286,16 @@
 
                     for opnd in inst.op.operands {
                         extend(opnd.id, from: bStart, to: pos, weight: weight)
+                        if let ownerID = fn.borrowedOwners[opnd.id] {
+                            extend(ownerID, from: bStart, to: pos, weight: weight)
+                        }
                     }
                     if let deoptID = inst.op.deoptID {
                         for vID in snapshotLiveValues[deoptID] {
                             extend(vID, from: bStart, to: pos, weight: weight)
+                            if let ownerID = fn.borrowedOwners[vID] {
+                                extend(ownerID, from: bStart, to: pos, weight: weight)
+                            }
                         }
                     }
                 }
@@ -347,7 +359,7 @@
                     loopWeight: intervalWeight[v.id]
                 )
                 switch v.type {
-                case .int32, .bool, .rawPtr:
+                case .int32, .bool, .rawPtr, .borrowedObj:
                     gprIntervals.append(iv)
                 case .float64:
                     fprIntervals.append(iv)
@@ -420,7 +432,7 @@
                         }
                         if dstLoc == srcLoc { continue }
                         switch phi.res.type {
-                        case .int32, .bool, .rawPtr:
+                        case .int32, .bool, .rawPtr, .borrowedObj:
                             gprPairs.append((dst: dstLoc, src: srcLoc))
                         case .float64:
                             fprPairs.append((dst: dstLoc, src: srcLoc))

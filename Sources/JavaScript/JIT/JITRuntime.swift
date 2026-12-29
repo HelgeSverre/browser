@@ -191,6 +191,7 @@ struct JSJITOffsets: Sendable {
         let globalWritePlaceShape: Int
         let globalWritePlaceSlot: Int
         let isGlobal: Int
+        let privateName: Int
     }
 
     struct ScopeOffsets: Sendable {
@@ -362,7 +363,8 @@ struct JSJITOffsets: Sendable {
             globalPlaceSlot: envLayout.globalPlaceSlot,
             globalWritePlaceShape: envLayout.globalWritePlaceShape,
             globalWritePlaceSlot: envLayout.globalWritePlaceSlot,
-            isGlobal: envLayout.isGlobal
+            isGlobal: envLayout.isGlobal,
+            privateName: envLayout.privateName
         )
 
         let scopeLayout = JSScope.jitFieldOffsets()
@@ -972,6 +974,71 @@ struct JSJITRuntime: Sendable {
     var tier2ArrayPush1: @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeRawPointer) -> Int64
     var tier2ArrayPop:
         @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer) -> Bool
+    var tier2CheckBoundFunction: @convention(c) (UnsafeRawPointer, UnsafeRawPointer, Int32) -> Bool
+    var tier2LoadBoundTarget: @convention(c) (UnsafeRawPointer, UnsafeMutableRawPointer) -> Void
+    var tier2LoadBoundThis: @convention(c) (UnsafeRawPointer, UnsafeMutableRawPointer) -> Void
+    var tier2LoadBoundArg: @convention(c) (UnsafeRawPointer, Int32, UnsafeMutableRawPointer) -> Void
+    var tier2LoadTemplateObject:
+        @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer) -> Void
+    var tier2LoadTemplateRaw:
+        @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer) -> Void
+    var tier2CheckObjectProtoShape: @convention(c) (UnsafeMutableRawPointer, UInt32) -> Bool
+    var tier2AllocEmptyObject: @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Void
+    var tier2AllocObjectFromPlan:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeMutableRawPointer, UnsafeRawPointer, Int32,
+            UnsafeMutableRawPointer
+        ) -> Void
+    var tier2AppendSubInt32:
+        @convention(c) (UnsafeRawPointer, Int32, UnsafeRawPointer, UnsafeMutableRawPointer) -> Void
+    var tier2AppendSubstitution:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeMutableRawPointer, UInt64,
+            UnsafeRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer,
+            UnsafeMutablePointer<UnsafeMutableRawPointer?>, UnsafeMutablePointer<UnsafePointer<Int32>?>
+        ) -> Bool
+    var tier2CheckConstructTarget:
+        @convention(c) (UnsafeRawPointer, UnsafeRawPointer, UnsafeRawPointer?) -> Bool
+    var tier2LoadCtorPrototype: @convention(c) (UnsafeRawPointer, UnsafeMutableRawPointer) -> Bool
+    var tier2AllocConstructed:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer
+        ) -> Void
+    var tier2AddOwnSlotFromCache:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeRawPointer,
+            UnsafeMutableRawPointer, UnsafeRawPointer, UInt64
+        ) -> Bool
+    var tier2InitClassField:
+        @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeRawPointer, UInt64) -> Bool
+    var tier2InstanceOf: @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeRawPointer) -> Int8
+    var tier2ProtoInstanceOf:
+        @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeRawPointer) -> Int8
+    var tier2ResolveLazyFunctionCode: @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer) -> Bool
+    var tier2MathMinMaxArray: @convention(c) (UInt8, UnsafeRawPointer, UnsafeMutablePointer<Double>) -> Bool
+    var tier2AppendSpreadDense:
+        @convention(c) (UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeRawPointer) -> Bool
+    var tier2GetPrivate:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer,
+            UnsafeRawPointer, UnsafeMutableRawPointer
+        ) -> Bool
+    var tier2SetPrivate:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer,
+            UnsafeRawPointer, UnsafeRawPointer
+        ) -> Bool
+    var tier2HasPrivate:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer,
+            UnsafeRawPointer
+        ) -> Int8
+    var tier2LoadNamedDynamic:
+        @convention(c) (
+            UnsafeMutableRawPointer, UnsafeRawPointer, UnsafeMutableRawPointer,
+            UnsafeRawPointer, UnsafeMutableRawPointer
+        ) -> Bool
+    var tier2ConstructFallback: JSJITPerformOneFn
 
     static let shared = JSJITRuntime(
         performOne: jsJITPerformOne,
@@ -1035,7 +1102,33 @@ struct JSJITRuntime: Sendable {
         tier2LoadSuperBase: jsJITTier2LoadSuperBase,
         tier2ChargeStepsFast: jsJITTier2ChargeStepsFast,
         tier2ArrayPush1: jsJITTier2ArrayPush1,
-        tier2ArrayPop: jsJITTier2ArrayPop
+        tier2ArrayPop: jsJITTier2ArrayPop,
+        tier2CheckBoundFunction: jsJITTier2CheckBoundFunction,
+        tier2LoadBoundTarget: jsJITTier2LoadBoundTarget,
+        tier2LoadBoundThis: jsJITTier2LoadBoundThis,
+        tier2LoadBoundArg: jsJITTier2LoadBoundArg,
+        tier2LoadTemplateObject: jsJITTier2LoadTemplateObject,
+        tier2LoadTemplateRaw: jsJITTier2LoadTemplateRaw,
+        tier2CheckObjectProtoShape: jsJITTier2CheckObjectProtoShape,
+        tier2AllocEmptyObject: jsJITTier2AllocEmptyObject,
+        tier2AllocObjectFromPlan: jsJITTier2AllocObjectFromPlan,
+        tier2AppendSubInt32: jsJITTier2AppendSubInt32,
+        tier2AppendSubstitution: jsJITTier2AppendSubstitution,
+        tier2CheckConstructTarget: jsJITTier2CheckConstructTarget,
+        tier2LoadCtorPrototype: jsJITTier2LoadCtorPrototype,
+        tier2AllocConstructed: jsJITTier2AllocConstructed,
+        tier2AddOwnSlotFromCache: jsJITTier2AddOwnSlotFromCache,
+        tier2InitClassField: jsJITTier2InitClassField,
+        tier2InstanceOf: jsJITTier2InstanceOf,
+        tier2ProtoInstanceOf: jsJITTier2ProtoInstanceOf,
+        tier2ResolveLazyFunctionCode: jsJITTier2ResolveLazyFunctionCode,
+        tier2MathMinMaxArray: jsJITTier2MathMinMaxArray,
+        tier2AppendSpreadDense: jsJITTier2AppendSpreadDense,
+        tier2GetPrivate: jsJITTier2GetPrivate,
+        tier2SetPrivate: jsJITTier2SetPrivate,
+        tier2HasPrivate: jsJITTier2HasPrivate,
+        tier2LoadNamedDynamic: jsJITTier2LoadNamedDynamic,
+        tier2ConstructFallback: jsJITTier2ConstructFallback
     )
 
     /// Stable heap-allocated pointer to `JSJITRuntime.shared` passed in `x5`/`x28` to compiled code.
@@ -2720,6 +2813,522 @@ private func jsJITTier2ArrayPop(
     return true
 }
 
+private func jsJITTier2CheckBoundFunction(
+    _ rawCallee: UnsafeRawPointer,
+    _ rawExpectedCode: UnsafeRawPointer,
+    _ expectedBoundArgCount: Int32
+) -> Bool {
+    let obj = Unmanaged<JSObject>.fromOpaque(rawCallee).takeUnretainedValue()
+    guard let native = obj.asFunction?.native,
+        case .bound(let target, _) = native.callee,
+        native.boundArguments.count == Int(expectedBoundArgCount),
+        let code = target.enteredCode
+    else { return false }
+    return code.toOpaque() == rawExpectedCode
+}
+
+private func jsJITTier2LoadBoundTarget(
+    _ rawCallee: UnsafeRawPointer,
+    _ dstPtr: UnsafeMutableRawPointer
+) {
+    let obj = Unmanaged<JSObject>.fromOpaque(rawCallee).takeUnretainedValue()
+    guard let native = obj.asFunction?.native, case .bound(let target, _) = native.callee else {
+        preconditionFailure("tier2LoadBoundTarget called on non-bound function")
+    }
+    dstPtr.assumingMemoryBound(to: JSValue.self).store(.object(target))
+}
+
+private func jsJITTier2LoadBoundThis(
+    _ rawCallee: UnsafeRawPointer,
+    _ dstPtr: UnsafeMutableRawPointer
+) {
+    let obj = Unmanaged<JSObject>.fromOpaque(rawCallee).takeUnretainedValue()
+    guard let native = obj.asFunction?.native, case .bound(_, let boundThis) = native.callee else {
+        preconditionFailure("tier2LoadBoundThis called on non-bound function")
+    }
+    dstPtr.assumingMemoryBound(to: JSValue.self).store(boundThis)
+}
+
+private func jsJITTier2LoadBoundArg(
+    _ rawCallee: UnsafeRawPointer,
+    _ index: Int32,
+    _ dstPtr: UnsafeMutableRawPointer
+) {
+    let obj = Unmanaged<JSObject>.fromOpaque(rawCallee).takeUnretainedValue()
+    guard let native = obj.asFunction?.native else {
+        preconditionFailure("tier2LoadBoundArg called on non-bound function")
+    }
+    dstPtr.assumingMemoryBound(to: JSValue.self).store(native.boundArguments[Int(index)])
+}
+
+private func jsJITTier2LoadTemplateObject(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawSitePtr: UnsafeRawPointer,
+    _ dstPtr: UnsafeMutableRawPointer
+) {
+    let site = rawSitePtr.assumingMemoryBound(to: JSTemplateSite.self).pointee
+    if let existing = site.object {
+        dstPtr.assumingMemoryBound(to: JSValue.self).store(.object(existing))
+        return
+    }
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let obj = state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+        $0.templateObject(for: site)
+    }
+    dstPtr.assumingMemoryBound(to: JSValue.self).store(.object(obj))
+}
+
+private func jsJITTier2LoadTemplateRaw(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawSitePtr: UnsafeRawPointer,
+    _ dstPtr: UnsafeMutableRawPointer
+) {
+    let site = rawSitePtr.assumingMemoryBound(to: JSTemplateSite.self).pointee
+    let obj: JSObject
+    if let existing = site.object {
+        obj = existing
+    } else {
+        let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+        obj = state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef {
+            $0.templateObject(for: site)
+        }
+    }
+    if case .data(let rawVal)? = obj.ownProperty("raw")?.slot {
+        dstPtr.assumingMemoryBound(to: JSValue.self).store(rawVal)
+    } else {
+        dstPtr.assumingMemoryBound(to: JSValue.self).store(.undefined)
+    }
+}
+
+private func jsJITTier2CheckObjectProtoShape(
+    _ rawState: UnsafeMutableRawPointer,
+    _ expectedShapeID: UInt32
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    return state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm in
+        let proto = vm.objectPrototype
+        return proto.shapeID == expectedShapeID && proto.prototypeRef == nil
+    }
+}
+
+private func jsJITTier2AllocEmptyObject(
+    _ rawState: UnsafeMutableRawPointer,
+    _ dstPtr: UnsafeMutableRawPointer
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let obj = state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm -> JSObject in
+        if let pooled = vm.realm.takeOrdinaryObject(
+            prototype: vm.objectPrototype,
+            shape: vm.realm.shapes.root(.ordinary)
+        ) {
+            vm.realm.add(pooled)
+            return pooled
+        }
+        return vm.makeObject()
+    }
+    let dst = dstPtr.assumingMemoryBound(to: JSValue.self)
+    if !dst.isPlain { dst.end() }
+    dst.initialize(to: .object(obj))
+}
+
+private func jsJITTier2AllocObjectFromPlan(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawPlanPtr: UnsafeMutableRawPointer,
+    _ valuesPtr: UnsafeRawPointer,
+    _ count32: Int32,
+    _ dstPtr: UnsafeMutableRawPointer
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let plan = rawPlanPtr.assumingMemoryBound(to: JSObjectPlan.self)
+    let values = valuesPtr.assumingMemoryBound(to: JSValue.self)
+    let count = Int(count32)
+    let slotClass = plan.pointee.slotClass
+    let slots = JSSlotBuffer.allocate(slotClass)
+    let mutableValues = UnsafeMutablePointer(mutating: values)
+    for idx in 0..<count {
+        let src = mutableValues + idx
+        let dst = slots + idx
+        if src.isPlain {
+            dst.words.pointee = src.words.pointee
+        } else {
+            dst.moveInitialize(from: src, count: 1)
+        }
+    }
+    let object = state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm -> JSObject in
+        if let shape = plan.pointee.shape.shape(in: vm.realm.shapes) {
+            if let pooled = vm.realm.takeOrdinaryObject(
+                prototype: vm.objectPrototype,
+                shape: shape,
+                slots: slots,
+                slotClass: slotClass
+            ) {
+                pooled.noteStored(UnsafeBufferPointer(start: slots, count: count))
+                vm.realm.add(pooled)
+                return pooled
+            }
+            let created = vm.makeObject(shape: shape, slots, slotClass)
+            created.noteStored(UnsafeBufferPointer(start: slots, count: count))
+            return created
+        }
+        let obj = vm.makeObject()
+        plan.pointee.shape.define(slots, on: obj)
+        JSSlotBuffer.free(slots, slotClass)
+        return obj
+    }
+    let target = dstPtr.assumingMemoryBound(to: JSValue.self)
+    if !target.isPlain { target.end() }
+    target.initialize(to: .object(object))
+}
+
+private func jsJITTier2AppendSubInt32(
+    _ basePtr: UnsafeRawPointer,
+    _ value: Int32,
+    _ suffixPtr: UnsafeRawPointer,
+    _ dstPtr: UnsafeMutableRawPointer
+) {
+    guard case .string(let text) = basePtr.assumingMemoryBound(to: JSValue.self).pointee,
+        case .string(let suffix) = suffixPtr.assumingMemoryBound(to: JSValue.self).pointee
+    else {
+        preconditionFailure("tier2AppendSubInt32 requires string base and suffix")
+    }
+    let result = text.appending(JSString(String(value)), suffix)
+    dstPtr.assumingMemoryBound(to: JSValue.self).store(.string(result))
+}
+
+private let tier2PrototypePacked = "prototype".packedASCII.unsafelyUnwrapped
+
+private func jsJITTier2ResolveLazyFunctionCode(
+    _ rawFn: UnsafeMutableRawPointer,
+    _ expectedCode: UnsafeRawPointer
+) -> Bool {
+    let fn = Unmanaged<JSFunction>.fromOpaque(rawFn).takeUnretainedValue()
+    guard !fn.isNative,
+        let raw = fn.node?.compiledRaw,
+        UnsafeRawPointer(raw) == expectedCode,
+        let closure = fn.closure, !closure.hasWith
+    else { return false }
+    fn.code = Unmanaged.fromOpaque(raw)
+    return true
+}
+
+private func jsJITTier2MathMinMaxArray(
+    _ isMax: UInt8,
+    _ arrPtr: UnsafeRawPointer,
+    _ outResult: UnsafeMutablePointer<Double>
+) -> Bool {
+    let arr = Unmanaged<JSObject>.fromOpaque(arrPtr).takeUnretainedValue()
+    guard arr.kind == .array, arr.elements.isComplete else { return false }
+    let count = arr.arrayLength
+    if count == 0 {
+        outResult.pointee = isMax != 0 ? -Double.infinity : Double.infinity
+        return true
+    }
+    let storage = arr.elements.storage(at: 0)
+    var best = isMax != 0 ? -Double.infinity : Double.infinity
+    var sawNaN = false
+    for idx in 0..<count {
+        let slot = storage + idx
+        guard slot.words.pointee.tag == JSValueWords.numberTag else { return false }
+        let v = slot.words.pointee.payload
+        if v.isNaN {
+            sawNaN = true
+            continue
+        }
+        if !sawNaN {
+            if isMax != 0 {
+                if v > best || (v == 0 && best == 0 && v.sign == .plus) {
+                    best = v
+                }
+            } else {
+                if v < best || (v == 0 && best == 0 && v.sign == .minus) {
+                    best = v
+                }
+            }
+        }
+    }
+    outResult.pointee = sawNaN ? .nan : best
+    return true
+}
+
+private func jsJITTier2AppendSpreadDense(
+    _ rawState: UnsafeMutableRawPointer,
+    _ dstPtr: UnsafeRawPointer,
+    _ srcPtr: UnsafeRawPointer
+) -> Bool {
+    let dstVal = dstPtr.assumingMemoryBound(to: JSValue.self)
+    let srcVal = srcPtr.assumingMemoryBound(to: JSValue.self)
+    guard dstVal.isObject, srcVal.isObject else { return false }
+    guard jsJITTier2CheckPristineArrayIter(rawState, srcVal.knownObject.toOpaque()) else { return false }
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    return state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm in
+        dstVal.knownObject._withUnsafeGuaranteedRef { dst in
+            srcVal.knownObject._withUnsafeGuaranteedRef { src in
+                guard dst.kind == .array, dst.elements.isComplete, !dst.isProxy else { return false }
+                let count = src.arrayLength
+                guard count > 0 else { return true }
+                let storage = src.elements.storage(at: 0)
+                guard vm.appendsPlainly(count, to: dst) else { return false }
+                dst.appendElements(UnsafeBufferPointer(start: storage, count: count))
+                return true
+            }
+        }
+    }
+}
+
+private func jsJITTier2CheckConstructTarget(
+    _ valPtr: UnsafeRawPointer,
+    _ expectedCode: UnsafeRawPointer,
+    _ expectedSuperCode: UnsafeRawPointer?
+) -> Bool {
+    let val = valPtr.assumingMemoryBound(to: JSValue.self)
+    guard val.isObject else { return false }
+    return val.knownObject._withUnsafeGuaranteedRef { obj in
+        guard let code = obj.enteredCode, UnsafeRawPointer(code.toOpaque()) == expectedCode else {
+            return false
+        }
+        if let expectedSuperCode {
+            guard let superObj = obj.prototypeRef?.takeUnretainedValue(),
+                !superObj.isProxy,
+                let superCode = superObj.enteredCode,
+                UnsafeRawPointer(superCode.toOpaque()) == expectedSuperCode
+            else { return false }
+        }
+        return true
+    }
+}
+
+private func jsJITTier2LoadCtorPrototype(
+    _ ctorPtr: UnsafeRawPointer,
+    _ dstPtr: UnsafeMutableRawPointer
+) -> Bool {
+    let val = ctorPtr.assumingMemoryBound(to: JSValue.self)
+    guard val.isObject else { return false }
+    return val.knownObject._withUnsafeGuaranteedRef { obj in
+        guard !obj.isProxy,
+            case .object(let proto)? = obj.ownData(packed: tier2PrototypePacked)
+        else { return false }
+        dstPtr.assumingMemoryBound(to: JSValue.self).store(.object(proto))
+        return true
+    }
+}
+
+private func jsJITTier2AllocConstructed(
+    _ rawState: UnsafeMutableRawPointer,
+    _ ctorPtr: UnsafeRawPointer,
+    _ protoPtr: UnsafeRawPointer,
+    _ dstPtr: UnsafeMutableRawPointer
+) {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let ctorVal = ctorPtr.assumingMemoryBound(to: JSValue.self)
+    let protoVal = protoPtr.assumingMemoryBound(to: JSValue.self)
+    guard ctorVal.isObject, protoVal.isObject else {
+        preconditionFailure("tier2AllocConstructed requires object ctor and proto")
+    }
+    let instance: JSObject = state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm in
+        ctorVal.knownObject._withUnsafeGuaranteedRef { ctor in
+            protoVal.knownObject._withUnsafeGuaranteedRef { proto in
+                let obj: JSObject
+                if let pooled = vm.realm.takeOrdinaryObject(
+                    prototype: proto,
+                    shape: vm.realm.shapes.root(.ordinary)
+                ) {
+                    vm.realm.add(pooled)
+                    obj = pooled
+                } else {
+                    obj = vm.makeObject(prototype: proto)
+                }
+                obj.reserveSlots(ctor.instanceSlots)
+                return obj
+            }
+        }
+    }
+    let dst = dstPtr.assumingMemoryBound(to: JSValue.self)
+    if !dst.isPlain { dst.end() }
+    dst.initialize(to: .object(instance))
+}
+
+private func jsJITTier2AddOwnSlotFromCache(
+    _ rawState: UnsafeMutableRawPointer,
+    _ objPtr: UnsafeRawPointer,
+    _ valPtr: UnsafeRawPointer,
+    _ writeCachePtr: UnsafeMutableRawPointer,
+    _ namePtr: UnsafeRawPointer,
+    _ beforeAndAfterShapes: UInt64
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let objVal = objPtr.assumingMemoryBound(to: JSValue.self)
+    guard objVal.isObject else { return false }
+    let val = valPtr.assumingMemoryBound(to: JSValue.self).pointee
+    let cache = writeCachePtr.assumingMemoryBound(to: JSWriteCache.self)
+    let expectedBefore = UInt32(truncatingIfNeeded: beforeAndAfterShapes)
+    let expectedAfter = UInt32(truncatingIfNeeded: beforeAndAfterShapes >> 32)
+    return state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm in
+        let gen = vm.realm.shapes.generation.pointee
+        return objVal.knownObject._withUnsafeGuaranteedRef { obj in
+            if obj.addProperty(val, by: cache, gen) { return true }
+            let matched =
+                JSWriteCache.firstMatch(cache, obj.shapeID) { entry -> Bool? in
+                    guard entry.pointee.kind == .add,
+                        entry.pointee.generation == gen,
+                        let next = entry.pointee.next,
+                        let end = obj.end(of: JSWriteEntry.hops(of: entry), depth: entry.pointee.depth),
+                        !entry.pointee.endsChain || end._withUnsafeGuaranteedRef({ $0.prototypeRef == nil })
+                    else { return nil }
+                    next._withUnsafeGuaranteedRef { obj.appendCached(val, reaching: $0) }
+                    return true
+                } ?? false
+            if matched { return true }
+            // After a GC shape-table prune bumps `generation`, refresh the write cache in-place
+            // when `obj` still has `expectedBefore` and transitions cleanly to `expectedAfter`.
+            guard obj.shapeID == expectedBefore else { return false }
+            let propName = namePtr.assumingMemoryBound(to: JSPropertyName.self).pointee
+            do {
+                try vm.writeNamed(obj, propName.text, propName.packed, val, cache)
+                return obj.shapeID == expectedAfter
+            } catch {
+                return false
+            }
+        }
+    }
+}
+
+private func jsJITTier2InitClassField(
+    _ rawState: UnsafeMutableRawPointer,
+    _ objPtr: UnsafeRawPointer,
+    _ ctorPtr: UnsafeRawPointer,
+    _ isSuperAndFieldIdx: UInt64
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let objVal = objPtr.assumingMemoryBound(to: JSValue.self)
+    let ctorVal = ctorPtr.assumingMemoryBound(to: JSValue.self)
+    guard objVal.isObject, ctorVal.isObject else { return false }
+    let isSuper = (isSuperAndFieldIdx >> 32) != 0
+    let fieldIdx = Int(UInt32(truncatingIfNeeded: isSuperAndFieldIdx))
+    return state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm in
+        objVal.knownObject._withUnsafeGuaranteedRef { obj in
+            ctorVal.knownObject._withUnsafeGuaranteedRef { ctor in
+                let owner: JSObject
+                if isSuper {
+                    guard let superObj = ctor.prototypeRef?.takeUnretainedValue() else { return false }
+                    owner = superObj
+                } else {
+                    owner = ctor
+                }
+                guard let elements = owner.classElements,
+                    fieldIdx >= 0 && fieldIdx < elements.fields.count,
+                    obj.allowsPrivateElements
+                else { return false }
+                return elements.fields.withUnsafeMutableBufferPointer { fields in
+                    obj.addConstantField(&fields.baseAddress.unsafelyUnwrapped[fieldIdx], vm.realm)
+                }
+            }
+        }
+    }
+}
+
+private func jsJITTier2InstanceOf(
+    _ rawState: UnsafeMutableRawPointer,
+    _ lhsPtr: UnsafeRawPointer,
+    _ rhsPtr: UnsafeRawPointer
+) -> Int8 {
+    let lhsVal = lhsPtr.assumingMemoryBound(to: JSValue.self)
+    let rhsVal = rhsPtr.assumingMemoryBound(to: JSValue.self)
+    guard lhsVal.isObject, rhsVal.isObject else { return -1 }
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    return state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm in
+        lhsVal.knownObject._withUnsafeGuaranteedRef { lhsObj in
+            rhsVal.knownObject._withUnsafeGuaranteedRef { rhsObj in
+                vm.tryOrdinaryInstanceOf(lhsObj, rhsObj)
+            }
+        }
+    }
+}
+
+private func jsJITTier2ProtoInstanceOf(
+    _ rawState: UnsafeMutableRawPointer,
+    _ protoPtr: UnsafeRawPointer,
+    _ rhsPtr: UnsafeRawPointer
+) -> Int8 {
+    let protoVal = protoPtr.assumingMemoryBound(to: JSValue.self)
+    let rhsVal = rhsPtr.assumingMemoryBound(to: JSValue.self)
+    guard protoVal.isObject, rhsVal.isObject else { return -1 }
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    return state.pointee.interpreter.unsafelyUnwrapped._withUnsafeGuaranteedRef { vm in
+        protoVal.knownObject._withUnsafeGuaranteedRef { startProto in
+            rhsVal.knownObject._withUnsafeGuaranteedRef { constructor in
+                guard !constructor.isProxy, constructor.isCallable,
+                    constructor.hostProperties?.value == nil,
+                    !constructor.shape.flags.contains(.hasSymbols)
+                else { return -1 }
+                if let native = constructor.asFunction?.native, case .bound = native.callee { return -1 }
+                var meta = constructor.prototypeRef?.takeUnretainedValue()
+                var metaRemaining = 8
+                while let current = meta {
+                    if current === vm.functionPrototype { break }
+                    guard metaRemaining > 0, !current.isProxy,
+                        current.hostProperties?.value == nil,
+                        !current.shape.flags.contains(.hasSymbols)
+                    else { return -1 }
+                    metaRemaining -= 1
+                    meta = current.prototypeRef?.takeUnretainedValue()
+                }
+                guard meta === vm.functionPrototype, !vm.functionPrototype.isProxy,
+                    case .object(let expected)? = constructor.ownData(packed: tier2PrototypePacked)
+                else { return -1 }
+                var current: JSObject? = startProto
+                var remaining = 128
+                while let candidate = current {
+                    if candidate === expected { return 1 }
+                    guard remaining > 0, !candidate.isProxy else { return -1 }
+                    remaining -= 1
+                    current = candidate.prototypeRef?.takeUnretainedValue()
+                }
+                return 0
+            }
+        }
+    }
+}
+
+private func jsJITTier2AppendSubstitution(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ wordAndConstIdx: UInt64,
+    _ basePtr: UnsafeRawPointer,
+    _ valPtr: UnsafeRawPointer,
+    _ dstPtr: UnsafeMutableRawPointer,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    let interpreter = state.pointee.interpreter.unsafelyUnwrapped
+    let word = Int(wordAndConstIdx >> 32)
+    let constIdx = Int(UInt32(truncatingIfNeeded: wordAndConstIdx))
+    let (pc, suffixVal): (UnsafePointer<Int32>, JSValue) = frame.pointee.code._withUnsafeGuaranteedRef {
+        code in
+        (UnsafePointer(code.words + word), code.constants[constIdx])
+    }
+    guard case .string(var text) = basePtr.assumingMemoryBound(to: JSValue.self).pointee,
+        case .string(let suffix) = suffixVal
+    else {
+        preconditionFailure("tier2AppendSubstitution requires string base and suffix")
+    }
+    do {
+        frame.pointee.instruction = pc
+        let subVal = valPtr.assumingMemoryBound(to: JSValue.self).pointee
+        try interpreter._withUnsafeGuaranteedRef {
+            try $0.appendSubstitution(subVal, suffix: suffix, to: &text)
+        }
+        dstPtr.assumingMemoryBound(to: JSValue.self).store(.string(text))
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
+        outFrame.pointee = target.map { UnsafeMutableRawPointer($0) }
+        outPC.pointee = target?.pointee.instruction
+        return false
+    }
+}
+
 private func jsJITTier2CallGeneric(
     _ rawState: UnsafeMutableRawPointer,
     _ rawFrame: UnsafeMutableRawPointer,
@@ -2812,6 +3421,208 @@ private func jsJITTier2CallGeneric(
         return true
     } catch {
         let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, desc.pc) }
+        outFrame.pointee = target.map { UnsafeMutableRawPointer($0) }
+        outPC.pointee = target?.pointee.instruction
+        return false
+    }
+}
+
+/// Tier-2 cold fallback for `.getPrivate` when `cache.privateName` or `object.shapeID` misses
+/// (e.g. a class re-created inside a function on a new invocation). Updates `cache.remember(...)`
+/// so subsequent iterations hit the inline ARM64 fast path with zero deopts.
+private func jsJITTier2GetPrivate(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawScope: UnsafeRawPointer,
+    _ rawSite: UnsafeMutableRawPointer,
+    _ rawObj: UnsafeRawPointer,
+    _ outVal: UnsafeMutableRawPointer
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    guard let interpreter = state.pointee.interpreter else { return false }
+    let scope = Unmanaged<JSScope>.fromOpaque(rawScope).takeUnretainedValue()
+    let site = rawSite.assumingMemoryBound(to: JSEnvironmentSite.self)
+    let base = rawObj.assumingMemoryBound(to: JSValue.self).pointee
+    let dst = outVal.assumingMemoryBound(to: JSValue.self)
+    do {
+        let value: JSValue = try interpreter._withUnsafeGuaranteedRef { vm in
+            let name = try vm.resolvePrivateName(site, from: scope)
+            if case .object(let object) = base, let element = vm.privateData(name, of: object, site) {
+                return object.cachedValue(at: element.slot)
+            }
+            return try vm.privateGet(base, name)
+        }
+        dst.store(value)
+        return true
+    } catch {
+        return false
+    }
+}
+
+/// Tier-2 cold fallback for `.setPrivate` when `cache.privateName`, `object.shapeID`, or
+/// non-plain value/slot misses. Updates `cache.remember(...)` so subsequent iterations hit fast path.
+private func jsJITTier2SetPrivate(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawScope: UnsafeRawPointer,
+    _ rawSite: UnsafeMutableRawPointer,
+    _ rawObj: UnsafeRawPointer,
+    _ rawVal: UnsafeRawPointer
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    guard let interpreter = state.pointee.interpreter else { return false }
+    let scope = Unmanaged<JSScope>.fromOpaque(rawScope).takeUnretainedValue()
+    let site = rawSite.assumingMemoryBound(to: JSEnvironmentSite.self)
+    let base = rawObj.assumingMemoryBound(to: JSValue.self).pointee
+    let value = rawVal.assumingMemoryBound(to: JSValue.self).pointee
+    do {
+        try interpreter._withUnsafeGuaranteedRef { vm in
+            let name = try vm.resolvePrivateName(site, from: scope)
+            if case .object(let object) = base, let element = vm.privateData(name, of: object, site),
+                element.attributes.contains(.writable)
+            {
+                object.replacePrivateField(at: element.slot, value)
+            } else {
+                try vm.privateSet(base, name, value)
+            }
+        }
+        return true
+    } catch {
+        return false
+    }
+}
+
+/// Tier-2 cold fallback for `.hasPrivate` (`#field in obj`). Returns `1` (true), `0` (false),
+/// or `-1` (exception -> deopt). Updates `cache.remember(...)` when `obj` has the private element.
+private func jsJITTier2HasPrivate(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawScope: UnsafeRawPointer,
+    _ rawSite: UnsafeMutableRawPointer,
+    _ rawObj: UnsafeRawPointer
+) -> Int8 {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    guard let interpreter = state.pointee.interpreter else { return -1 }
+    let scope = Unmanaged<JSScope>.fromOpaque(rawScope).takeUnretainedValue()
+    let site = rawSite.assumingMemoryBound(to: JSEnvironmentSite.self)
+    let base = rawObj.assumingMemoryBound(to: JSValue.self).pointee
+    do {
+        let found: Bool = try interpreter._withUnsafeGuaranteedRef { vm in
+            let name = try vm.resolvePrivateName(site, from: scope)
+            if case .object(let object) = base {
+                _ = vm.privateData(name, of: object, site)
+            }
+            if case .boolean(let b) = try vm.hasPrivate(name, in: base) {
+                return b
+            }
+            return false
+        }
+        return found ? 1 : 0
+    } catch {
+        return -1
+    }
+}
+
+/// Tier-2 cold refill for `.loadNamedDynamic` (objects whose shapes contain per-class-evaluation
+/// private names and therefore change `shapeID` across invocations of an enclosing function).
+/// Populates the 1-entry inline cache for own (depth 0) or prototype (depth 1) data properties.
+private func jsJITTier2LoadNamedDynamic(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawObj: UnsafeRawPointer,
+    _ rawSlotCache: UnsafeMutableRawPointer,
+    _ rawName: UnsafeRawPointer,
+    _ outVal: UnsafeMutableRawPointer
+) -> Bool {
+    _ = rawState
+    let basePtr = rawObj.assumingMemoryBound(to: JSValue.self)
+    guard basePtr.isObject else { return false }
+    let obj = basePtr.knownObject.takeUnretainedValue()
+    guard !obj.isProxy, obj.kind == .ordinary || obj.kind == .function else { return false }
+    let propName = rawName.assumingMemoryBound(to: JSPropertyName.self).pointee
+    guard let packed = propName.packed else { return false }
+    let slotCache = rawSlotCache.assumingMemoryBound(to: JSTier2DynamicNamedSlot.self)
+    let dst = outVal.assumingMemoryBound(to: JSValue.self)
+    if let idx = obj.shape.index(packed: packed) {
+        let prop = obj.shape.property(at: idx)
+        guard prop.attributes.isData else { return false }
+        if let shapeID = obj.observedShapeID(absence: false) {
+            slotCache.pointee = JSTier2DynamicNamedSlot(
+                receiverShape: shapeID,
+                protoShape: .max,
+                slot: prop.slot,
+                depth: 0
+            )
+        }
+        dst.store(obj.cachedValue(at: prop.slot))
+        return true
+    }
+    if obj.kind == .function {
+        let text = propName.text.text
+        if text == "prototype" || text == "length" || text == "name" {
+            return false
+        }
+    }
+    if let proto = obj.prototype, !proto.isProxy, proto.kind == .ordinary || proto.kind == .function,
+        let pIdx = proto.shape.index(packed: packed)
+    {
+        let prop = proto.shape.property(at: pIdx)
+        guard prop.attributes.isData else { return false }
+        if let rShape = obj.observedShapeID(absence: false),
+            let pShape = proto.observedShapeID(absence: false)
+        {
+            slotCache.pointee = JSTier2DynamicNamedSlot(
+                receiverShape: rShape,
+                protoShape: pShape,
+                slot: prop.slot,
+                depth: 1
+            )
+        }
+        dst.store(proto.cachedValue(at: prop.slot))
+        return true
+    }
+    return false
+}
+
+/// Synchronous Tier-2 fallback for `.construct` bytecodes (e.g. `new Account()`, `new Array(500)`,
+/// `new Int32Array(64)` in `bb0` before a hot loop). Invokes `interpreter.construct` in-frame so
+/// execution stays in Tier-2 and enters the hot loop at iteration 0 without needing mid-loop OSR.
+private func jsJITTier2ConstructFallback(
+    _ rawState: UnsafeMutableRawPointer,
+    _ rawFrame: UnsafeMutableRawPointer,
+    _ pc: UnsafePointer<Int32>,
+    _ outFrame: UnsafeMutablePointer<UnsafeMutableRawPointer?>,
+    _ outPC: UnsafeMutablePointer<UnsafePointer<Int32>?>
+) -> Bool {
+    let state = rawState.assumingMemoryBound(to: JSInterpreter.ExecutionState.self)
+    let frame = rawFrame.assumingMemoryBound(to: JSFrame.self)
+    guard let interpreter = state.pointee.interpreter else {
+        outFrame.pointee = nil
+        outPC.pointee = nil
+        return false
+    }
+    let registers = frame.pointee.registers
+    let dst = pc.register(1, registers)
+    let window = pc.register(2, registers)
+    let argCount = Int(pc[3])
+    do {
+        frame.pointee.instruction = pc
+        let ctorVal = window.pointee
+        var args: [JSValue] = []
+        if argCount > 0 {
+            args.reserveCapacity(argCount)
+            for i in 0..<argCount {
+                args.append((window + 2 + i).pointee)
+            }
+        }
+        let constructed: JSValue = try interpreter._withUnsafeGuaranteedRef { vm in
+            guard case .object(let ctorObj) = ctorVal, JSInterpreter.isConstructor(ctorObj) else {
+                throw JSError.type("value is not a constructor")
+            }
+            return try vm.construct(ctorObj, args)
+        }
+        dst.store(constructed)
+        outFrame.pointee = rawFrame
+        outPC.pointee = pc + 4
+        return true
+    } catch {
+        let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
         outFrame.pointee = target.map { UnsafeMutableRawPointer($0) }
         outPC.pointee = target?.pointee.instruction
         return false
