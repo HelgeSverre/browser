@@ -211,7 +211,8 @@ extension ViewportTests {
         #expect(
             described.map(\.title) == [
                 "New Tab", "", "Reload Tab", "Duplicate Tab", "Pin Tab", "", "Add to New Group",
-                "Add to Group", "Move Tab to New Window", "", "Close Tab", "Close Other Tabs",
+                "Add to Group", "Move Tab to New Window", "", "Split Right", "Split Below", "", "Close Tab",
+                "Close Other Tabs",
             ]
         )
         // No panel took the keyboard from the window.
@@ -236,6 +237,8 @@ extension ViewportTests {
                     role: .menuItem,
                     label: "Move Tab to New Window"
                 ),
+                Seen(identifier: "tab-menu.split-right", role: .menuItem, label: "Split Right"),
+                Seen(identifier: "tab-menu.split-below", role: .menuItem, label: "Split Below"),
                 Seen(identifier: "tab-menu.close-tab", role: .menuItem, label: "Close Tab"),
                 Seen(identifier: "tab-menu.close-other-tabs", role: .menuItem, label: "Close Other Tabs"),
             ]

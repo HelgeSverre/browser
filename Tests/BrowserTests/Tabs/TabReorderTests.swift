@@ -604,6 +604,7 @@ extension ViewportTests {
             #expect(
                 item.accessibilityCustomActions()?.map(\.name) == [
                     "Close", "Move Left", "Move Right", "Reload", "Duplicate", "Pin", "Close Others",
+                    "Split Right", "Split Below",
                 ]
             )
         }
@@ -633,6 +634,7 @@ extension ViewportTests {
             #expect(
                 item.accessibilityCustomActions()?.map(\.name) == [
                     "Close", "Move Left", "Move Right", "Reload", "Duplicate", "Pin", "Close Others",
+                    "Split Right", "Split Below",
                 ]
             )
             return try #require(item.accessibilityCustomActions()?.first { $0.name == name })

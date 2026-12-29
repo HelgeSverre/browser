@@ -181,6 +181,9 @@ extension ViewportTests {
         window.pages.setFrameSize(NSSize(width: 600, height: area.height))
         #expect(window.pages.arrangement?.isCollapsed == true)
         #expect(window.content(of: tabs[0]).frame.width == 600)
+        // The other page stays live at the same size just outside the area, which clips it.
+        #expect(window.content(of: tabs[1]).frame.size == window.content(of: tabs[0]).frame.size)
+        #expect(window.content(of: tabs[1]).frame.minX >= 600 && !window.content(of: tabs[1]).isHidden)
         #expect(!window.pages.captions[0].isHidden && window.pages.captions[1].isHidden)
         #expect(window.pages.captions[0].hiddenOrigin != nil)
         #expect(window.pages.divider.isHidden)

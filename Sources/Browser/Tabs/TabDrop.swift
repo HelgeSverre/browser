@@ -102,6 +102,11 @@ enum TabDrop {
             let before = index > 0 ? others[index - 1].group : nil
             let after = index < others.count ? others[index].group : nil
             if let before, before == after { continue }
+            if index > 0, index < others.count,
+                strip.split(containing: others[index].id)?.first == others[index - 1].id
+            {
+                continue
+            }
             moves.append(.group(id, before: index < others.count ? others[index].id : nil))
         }
         return moves.compactMap { move in

@@ -27,6 +27,9 @@ final class PageContainer: NSView {
         var fraction: Double
         /// The pane that has the keyboard and the window's controls.
         var active: TabID
+        /// Whether the active page has the whole area to itself, without captions, as a page in
+        /// its own fullscreen session does.
+        var isSolo = false
 
         var activeSide: SplitLayout.Side { active == second.tab ? .second : .first }
         func pane(_ side: SplitLayout.Side) -> Pane { side == .first ? first : second }
@@ -79,12 +82,17 @@ final class PageContainer: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        // The page of a pane that does not fit waits beside the area at full size.
+        clipsToBounds = true
         setAccessibilityIdentifier("page-container")
         for (index, caption) in captions.enumerated() {
             let side: SplitLayout.Side = index == 0 ? .first : .second
             caption.isHidden = true
             caption.setAccessibilityIdentifier(index == 0 ? "pane-first" : "pane-second")
             caption.more.setAccessibilityIdentifier(index == 0 ? "pane-first-menu" : "pane-second-menu")
+            caption.other.setAccessibilityIdentifier(
+                index == 0 ? "pane-first-show-other" : "pane-second-show-other"
+            )
             caption.onMenu = { [weak self] anchor in
                 guard let self, let pane = panes?.pane(side) else { return }
                 onMenu(pane.tab, anchor)
@@ -140,11 +148,17 @@ final class PageContainer: NSView {
     }
 
     /// Where a tab's page is: its pane below the caption, or the whole page area.
+    ///
+    /// While only one pane of the shown split fits, or the active page has the area to itself, the
+    /// other page keeps the area's size just outside it. It stays live and laid out at that size,
+    /// and is in place the moment it is brought forward.
     func frame(for tab: TabID) -> CGRect {
         guard let panes, let arrangement else { return bounds }
         let side: SplitLayout.Side? =
             tab == panes.first.tab ? .first : tab == panes.second.tab ? .second : nil
-        return side.flatMap(arrangement.content).map(placed) ?? bounds
+        guard let side else { return bounds }
+        guard arrangement.pane(side) != nil else { return bounds.offsetBy(dx: bounds.width + 1, dy: 0) }
+        return panes.isSolo ? bounds : arrangement.content(side).map(placed) ?? bounds
     }
 
     /// The pane a point of the container is in, for the tab shown there.
@@ -171,13 +185,21 @@ final class PageContainer: NSView {
     }
 
     private func arrange() {
-        arrangement = panes.map {
-            SplitLayout.frames(
-                in: bounds.size,
-                axis: $0.axis,
-                fraction: dragFraction ?? $0.fraction,
-                active: $0.activeSide
-            )
+        arrangement = panes.map { panes in
+            let whole = CGRect(origin: .zero, size: bounds.size)
+            return panes.isSolo
+                ? SplitLayout(
+                    first: panes.activeSide == .first ? whole : nil,
+                    second: panes.activeSide == .second ? whole : nil,
+                    divider: nil,
+                    fraction: panes.fraction
+                )
+                : SplitLayout.frames(
+                    in: bounds.size,
+                    axis: panes.axis,
+                    fraction: dragFraction ?? panes.fraction,
+                    active: panes.activeSide
+                )
         }
         for view in subviews {
             guard let tab = owners[ObjectIdentifier(view)] else { continue }
@@ -186,7 +208,7 @@ final class PageContainer: NSView {
         }
         for (index, caption) in captions.enumerated() {
             let side: SplitLayout.Side = index == 0 ? .first : .second
-            guard let panes, let arrangement, let frame = arrangement.caption(side) else {
+            guard let panes, !panes.isSolo, let arrangement, let frame = arrangement.caption(side) else {
                 caption.isHidden = true
                 continue
             }

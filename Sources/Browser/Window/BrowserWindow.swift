@@ -627,9 +627,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     /// Tell the page area which two pages share it, or that one page has it all. A page in its
     /// own fullscreen session has it all.
     func refreshPanes() {
-        guard let shown, let companion, let split = strip.split(containing: shown.id),
-            !(shown.isFullscreen && shown.page == nil && shown.folder == nil)
-        else {
+        guard let shown, let companion, let split = strip.split(containing: shown.id) else {
             pages.panes = nil
             chrome?.findBar?.place()
             return
@@ -655,7 +653,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
             second: pane(split.second),
             axis: split.axis,
             fraction: split.fraction,
-            active: shown.id
+            active: shown.id,
+            isSolo: shown.isFullscreen && shown.page == nil && shown.folder == nil
         )
         chrome?.findBar?.place()
     }
