@@ -382,12 +382,17 @@ struct DeclarationTests {
         #expect(keywords.count == 19)
         for keyword in keywords {
             #expect(StyleSheet.supports("color: \(keyword)"))
+            #expect(StyleSheet.supports("background: \(keyword)"))
             #expect(StyleSheet.supports("color: \(keyword.uppercased())"))
             #expect(StyleSheet.supports("color: \(keyword.lowercased())"))
             #expect(parseColor(keyword) != nil)
             #expect(serializedSpecifiedCSSColor(keyword) == keyword.lowercased())
             #expect(GradientColor(keyword) != nil)
         }
+
+        #expect(StyleSheet.supports("background-image: conic-gradient(Canvas, CanvasText)"))
+        #expect(!StyleSheet.supports("background: NoSuchColor"))
+        #expect(!StyleSheet.supports("background-image: conic-gradient(Canvas, NoSuchColor)"))
 
         // Composition inside color-mix(), light-dark(), and relative color syntax.
         #expect(StyleSheet.supports("background: color-mix(in srgb, Highlight 50%, Canvas)"))
@@ -402,8 +407,8 @@ struct DeclarationTests {
         // Light vs dark scheme resolution via color-scheme and prefersDark.
         let sheet = StyleSheet(
             """
-            .light { color-scheme: light; color: CanvasText; background-color: Canvas; }
-            .dark { color-scheme: dark; color: CanvasText; background-color: Canvas; border: 1px solid AccentColor; }
+            .light { color-scheme: light; color: CanvasText; background: Canvas; }
+            .dark { color-scheme: dark; color: CanvasText; background: no-repeat Canvas; border: 1px solid AccentColor; }
             .auto { color-scheme: light dark; color: BUTTONFACE; background-color: light-dark(white, Field); }
             .safe { content: "CanvasText"; color: color-mix(in srgb, Canvas 50%, CanvasText); }
             .mixed { color-scheme: dark; background-color: rgb(from CanvasText r g b / 0.5); }
