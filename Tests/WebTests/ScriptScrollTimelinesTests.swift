@@ -107,6 +107,45 @@ import Testing
         )
     }
 
+    @Test func automaticViewTimelineInsetsUseSourceScrollPadding() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  #port {
+                    width: 200px; height: 100px; overflow: auto;
+                    scroll-padding: 10% 20px 30% 40px;
+                  }
+                  #item { margin-left: 220px; margin-top: 120px; width: 20px; height: 40px }
+                  #tail { width: 500px; height: 500px }
+                </style>
+                <div id=port><div id=item></div><div id=tail></div></div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 260, height: 240))
+        _ = try await page.evaluateConsole(
+            """
+            const port = document.getElementById("port");
+            const subject = document.getElementById("item");
+            const vertical = new ViewTimeline({ subject, axis: "y" });
+            const horizontal = new ViewTimeline({ subject, axis: "x" });
+            const mixed = new ViewTimeline({ subject, axis: "y", inset: "auto 25px" });
+            const offsets = timeline => [timeline.startOffset, timeline.endOffset].map(String).join("/");
+            const before = [offsets(vertical), offsets(horizontal), offsets(mixed)].join("|");
+            port.style.height = "200px";
+            const resized = [offsets(vertical), offsets(mixed)].join("|");
+            document.title = before + "|" + resized;
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "50px/150px|40px/200px|45px/150px|-20px/140px|-55px/140px")
+    }
+
     @Test func animationRangeAcceptsRangeObjectsWithTypedOffsets() async throws {
         let page = Page(
             html: "<div id=target></div><script>window.animation = new Animation()</script>",
