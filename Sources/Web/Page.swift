@@ -957,7 +957,11 @@ public final class Page {
         {
             return prepared.tree
         }
-        return PreparedLayout(
+        return makeLayoutTree(for: viewport, sheet: sheet)
+    }
+
+    private func makeLayoutTree(for viewport: LayoutViewport, sheet: StyleSheet) -> PreparedLayout {
+        PreparedLayout(
             document,
             sheet: sheet,
             viewport: viewport.size,
@@ -3197,42 +3201,27 @@ public final class Page {
         let target = viewport ?? LayoutViewport(size: .zero)
         let selectors = document.selectorRevision
         let sheets = authorSheets.revision
-        let tree: PreparedLayout?
-        if sheet.fontFaces.isEmpty {
-            tree = nil
-        } else {
-            tree = PreparedLayout(
-                document,
-                sheet: sheet,
-                viewport: target.size,
-                fontSources: fontSources(for: sheet),
-                scale: target.scale,
-                scrollbarStyle: target.scrollbarStyle,
-                scrollOffsets: scrollOffsets,
-                visitedLink: visitedLink,
-                imageProvider: imageProvider,
-                canvasProvider: canvasProvider,
-                videoControlsProvider: videoControlsProvider
-            )
-        }
-        let initialFontPaths = tree?.requestedFonts() ?? []
-        fonts.retainEarlyDemand(for: initialFontPaths)
+        // A local object image can replace its entire fallback subtree. Font demand
+        // accumulates during discovery, so build that tree only after image decoding.
+        let hasFaces = !sheet.fontFaces.isEmpty
+        let deferTree = hasFaces && nodes.contains { $0.tag == "object" && $0.imageSource != nil }
+        var tree = hasFaces && !deferTree ? makeLayoutTree(for: target, sheet: sheet) : nil
         fonts.policy = policy
         var asynchronousInitialFonts = Set<String>()
         var fontDisplayDeadline: ContinuousClock.Instant?
-        // Defer initial font prefetch when unresolved `<object data>` elements exist so
-        // fonts referenced only by `<object>` fallback content are not fetched before image
-        // resolution determines whether the fallback is replaced.
-        let deferFontsForObjects = nodes.contains { $0.tag == "object" && $0["data"] != nil }
-        if let tree, !deferFontsForObjects {
-            try await prepareFonts(
-                in: tree,
-                fonts: fonts,
-                sheet: sheet,
-                paths: initialFontPaths,
-                asynchronous: &asynchronousInitialFonts,
-                displayDeadline: &fontDisplayDeadline
-            )
+        if !deferTree {
+            let initialFontPaths = tree?.requestedFonts() ?? []
+            fonts.retainEarlyDemand(for: initialFontPaths)
+            if let tree {
+                try await prepareFonts(
+                    in: tree,
+                    fonts: fonts,
+                    sheet: sheet,
+                    paths: initialFontPaths,
+                    asynchronous: &asynchronousInitialFonts,
+                    displayDeadline: &fontDisplayDeadline
+                )
+            }
         }
         var (files, failedImages, blocked) = try await imageFiles
         if !preloadedImageTasks.isEmpty {
@@ -3280,16 +3269,20 @@ public final class Page {
         refreshResponsiveImages(requests)
         requests.finishInitial(nodes, notify: scripts != nil)
         requests.forEachSelection { if blocked.contains($0.source) { _ = collapse($0.node) } }
+        if deferTree { tree = makeLayoutTree(for: target, sheet: sheet) }
         if let tree {
-            if !images.isEmpty || !responsiveImages.isEmpty {
+            let hasImages = !images.isEmpty || !responsiveImages.isEmpty
+            if !deferTree && hasImages {
                 tree.updateImages(images, provider: imageProvider)
             }
-            if deferFontsForObjects || !images.isEmpty || !responsiveImages.isEmpty {
+            if deferTree || hasImages {
+                let paths = tree.requestedFonts()
+                if deferTree { fonts.retainEarlyDemand(for: paths) }
                 try await prepareFonts(
                     in: tree,
                     fonts: fonts,
                     sheet: sheet,
-                    paths: tree.requestedFonts(),
+                    paths: paths,
                     asynchronous: &asynchronousInitialFonts,
                     displayDeadline: &fontDisplayDeadline
                 )
