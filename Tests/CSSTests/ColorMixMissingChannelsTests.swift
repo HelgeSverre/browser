@@ -115,14 +115,21 @@ struct ColorMixMissingChannelsTests {
         )
         expectClose(hwbToOklab, hwbRef, tolerance: 0.01, "hwb w/b non-analogous in oklab")
 
-        // XYZ channels do NOT analogously map into sRGB channels.
+        // CSS Color 4 §12.2 pairs X with R, Y with G, and Z with B.
         let xyzToSRGB = try #require(
             parseColor("color-mix(in srgb, color(xyz-d65 none 0.5 0.5), color(srgb 0.9 0 0))")
         )
-        let xyzZero = try #require(
-            parseColor("color-mix(in srgb, color(xyz-d65 0 0.5 0.5), color(srgb 0.9 0 0))")
-        )
-        expectClose(xyzToSRGB, xyzZero, tolerance: 0.01, "xyz non-analogous in srgb")
+        #expect(abs(xyzToSRGB.x - 0.9) < 0.005)
+
+        // With no individual analogs, the three missing channels form one set.
+        let carried = try #require(parseColor("color-mix(in oklab, rgb(none none none), oklab(0.6 0.1 0))"))
+        let reference = try #require(parseColor("oklab(0.6 0.1 0)"))
+        expectClose(carried, reference, tolerance: 0.005, "missing RGB triplet")
+
+        // Lab and LCH share lightness. Only a fully missing opponent pair carries both C and H.
+        let polar = try #require(parseColor("color-mix(in lch, lab(50 none none), lch(50 30 90))"))
+        let polarReference = try #require(parseColor("lch(50 30 90)"))
+        expectClose(polar, polarReference, tolerance: 0.005, "missing Lab pair")
     }
 
     @Test("Wide-gamut native-space mixing and light-dark() avoid premature sRGB clamping")

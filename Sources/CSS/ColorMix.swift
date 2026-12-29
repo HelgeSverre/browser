@@ -66,7 +66,7 @@ struct ParsedColor: Equatable {
         /// CSS Color 4 §12.2 analogous component category for channel index `0..2`.
         func analogousCategory(for channel: Int) -> AnalogousColorCategory? {
             switch self {
-            case .srgb, .srgbLinear, .displayP3, .a98RGB, .prophotoRGB, .rec2020:
+            case .srgb, .srgbLinear, .displayP3, .a98RGB, .prophotoRGB, .rec2020, .xyzD50, .xyzD65:
                 switch channel {
                 case 0: .red
                 case 1: .green
@@ -96,8 +96,6 @@ struct ParsedColor: Equatable {
                 }
             case .hwb:
                 channel == 0 ? .hue : nil
-            case .xyzD50, .xyzD65:
-                nil
             }
         }
 
@@ -110,17 +108,19 @@ struct ParsedColor: Equatable {
             if self == sourceSpace {
                 return result | colorBits
             }
-            var categories = Set<AnalogousColorCategory>()
-            for channel in 0..<3 where (colorBits & (1 << channel)) != 0 {
-                if let category = sourceSpace.analogousCategory(for: channel) {
-                    categories.insert(category)
+            // After matching individual analogs, the remaining components form
+            // one set. Carry it only when every remaining source component is missing.
+            var sourceSet: UInt8 = 0b0111
+            var targetSet: UInt8 = 0b0111
+            for source in 0..<3 {
+                guard let category = sourceSpace.analogousCategory(for: source) else { continue }
+                for target in 0..<3 where analogousCategory(for: target) == category {
+                    sourceSet &= ~(1 << source)
+                    targetSet &= ~(1 << target)
+                    if colorBits & (1 << source) != 0 { result |= 1 << target }
                 }
             }
-            for targetChannel in 0..<3 {
-                if let category = analogousCategory(for: targetChannel), categories.contains(category) {
-                    result |= 1 << targetChannel
-                }
-            }
+            if sourceSet != 0, colorBits & sourceSet == sourceSet { result |= targetSet }
             return result
         }
 
