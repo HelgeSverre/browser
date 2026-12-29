@@ -793,6 +793,59 @@ public final class LayoutEngine {
         }
     }
 
+    /// Updates the affected path for a direct class write whose selectors cannot
+    /// change any other element. This keeps the existing box tree and avoids a
+    /// full document recascade for paint-only changes. A failure deliberately
+    /// falls back to `updateForGeometry`, which can classify broader changes.
+    package func updateForIsolatedClassPaint(
+        target: ObjectIdentifier,
+        changedNames: Set<String>,
+        usesQuirksMode: Bool
+    ) -> GeometryStyleUpdate? {
+        guard !needsRebuildForPaint, !usesQuirksMode,
+            engine.sheet.classMutationCanRetainOtherMatches(changedNames)
+        else { return nil }
+
+        var stack = [root]
+        var styleParents = [ObjectIdentifier: Box]()
+        var ancestorIDs: Set<ObjectIdentifier>?
+        while let box = stack.popLast() {
+            if ObjectIdentifier(box.node) == target {
+                var ancestors = Set<ObjectIdentifier>()
+                var current = box
+                while let parent = styleParents[ObjectIdentifier(current)] {
+                    ancestors.insert(ObjectIdentifier(parent.node))
+                    current = parent
+                }
+                ancestorIDs = ancestors
+                break
+            }
+            for child in box.styleChildren {
+                styleParents[ObjectIdentifier(child)] = box
+                stack.append(child)
+            }
+        }
+        guard let ancestorIDs else { return nil }
+
+        engine.evictMatches(for: [target])
+        engine.scrollGeometry = nil
+        userActionMatcher = nil
+        var update = Engine.PaintStyleUpdate(
+            attributesChanged: true,
+            changedIDs: [target],
+            ancestorIDs: ancestorIDs
+        )
+        guard engine.updatePaintStyles(root, update: &update) else {
+            update.restore()
+            engine.clearMatches()
+            return .rebuild
+        }
+        guard !update.previous.isEmpty || update.effectsChanged else { return .unchanged }
+        textIndex = nil
+        hasUnpaintedStyleUpdates = true
+        return .paintOnly
+    }
+
     /// Fast-path `offsetWidth`/`offsetHeight`/`clientWidth`/`clientHeight` for
     /// elements whose border-box / padding-box extent is provably independent
     /// of the rest of the document.

@@ -2224,6 +2224,21 @@ public final class Page {
                 userActions.isEmpty, editedTextControls.isEmpty, refreshedLayout == nil, history == nil,
                 let mutation = retainedStyleMutation, let current = layout
             {
+                if mutation.inlineStyleTarget == nil, let target = mutation.classMutationTarget,
+                    let isolated = current.updateForIsolatedClassPaint(
+                        target: target,
+                        changedNames: mutation.classMutationNames,
+                        usesQuirksMode: mutation.classMutationUsesQuirksMode
+                    )
+                {
+                    switch isolated {
+                    case .unchanged, .paintOnly: return true
+                    case .repositionedOutOfFlow: break
+                    case .rebuild:
+                        layout = nil
+                        return true
+                    }
+                }
                 switch current.updateForGeometry(
                     inlineStyleTarget: mutation.inlineStyleTarget,
                     classMutation: mutation.classMutationTarget.map {
