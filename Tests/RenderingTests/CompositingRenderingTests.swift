@@ -662,6 +662,79 @@ struct CompositingRenderingTests {
         }
     }
 
+    @Test("Static absolute backdrops re-rasterize while either control is visible", arguments: renderers)
+    func scrollingAbsoluteBackdrops(metal: Bool) throws {
+        let engine = LayoutEngine(
+            HTMLParser.parse(
+                "<section><div></div></section><section><div></div></section><section></section>"
+            ),
+            css: """
+                body { margin:0 } section { position:relative; box-sizing:border-box; height:180px;
+                overflow:hidden; background:repeating-linear-gradient(red 0 8px, blue 8px 16px) }
+                div { position:absolute; right:5px; top:50%; width:30px; height:30px;
+                transform:translateY(-50%); backdrop-filter:blur(4px); border-radius:8px }
+                """,
+            viewport: CGSize(width: 40, height: 40),
+            images: [:],
+            fonts: [:],
+            scale: 2
+        )
+        let (snapshot, _) = try #require(engine.scrollSnapshot(near: 80, palette: .fallback))
+        for offset in [0.0, 70, 120, 250, 300] {
+            let retainedList = snapshot.displayList(at: offset)
+            let freshList = engine.paint(scroll: offset).displayList
+            if offset == 70 || offset == 250 {
+                #expect(retainedList == nil, "scroll \(offset)")
+                continue
+            }
+            let retained = try #require(retainedList)
+            let recorded =
+                try metal
+                ? MetalRenderer().render(retained, scale: 2)
+                : SoftwareRenderer.render(retained, scale: 2)
+            let scrolled =
+                try metal
+                ? MetalRenderer().render(freshList, scale: 2)
+                : SoftwareRenderer.render(freshList, scale: 2)
+            #expect(rgbaBytes(recorded) == rgbaBytes(scrolled), "scroll \(offset)")
+        }
+    }
+
+    @Test("Separate in-flow and absolute backdrops retain when both are offscreen", arguments: renderers)
+    func mixedScrollingBackdrops(metal: Bool) throws {
+        let engine = LayoutEngine(
+            HTMLParser.parse(
+                "<section><div class=flow></div></section><section><div class=absolute></div></section>"
+            ),
+            css: """
+                body { margin:0 } section { position:relative; box-sizing:border-box; height:180px;
+                overflow:hidden; background:repeating-linear-gradient(red 0 8px, blue 8px 16px) }
+                div { width:30px; height:30px; backdrop-filter:blur(4px); border-radius:8px }
+                .flow { margin:80px 5px 0 } .absolute { position:absolute; right:5px; top:50%;
+                transform:translateY(-50%) }
+                """,
+            viewport: CGSize(width: 40, height: 40),
+            images: [:],
+            fonts: [:],
+            scale: 2
+        )
+        let (snapshot, _) = try #require(engine.scrollSnapshot(near: 80, palette: .fallback))
+        for offset in [0.0, 120] {
+            let retained = try #require(snapshot.displayList(at: offset))
+            let recorded =
+                try metal
+                ? MetalRenderer().render(retained, scale: 2)
+                : SoftwareRenderer.render(retained, scale: 2)
+            let fresh =
+                try metal
+                ? MetalRenderer().render(engine.paint(scroll: offset).displayList, scale: 2)
+                : SoftwareRenderer.render(engine.paint(scroll: offset).displayList, scale: 2)
+            #expect(rgbaBytes(recorded) == rgbaBytes(fresh), "scroll \(offset)")
+        }
+        #expect(snapshot.displayList(at: 70) == nil)
+        #expect(snapshot.displayList(at: 250) == nil)
+    }
+
     @Test("Retained backdrops reject fixed, nested, transformed and fixed-background contexts")
     func unsupportedRetainedBackdropsFallBack() {
         let cases = [
