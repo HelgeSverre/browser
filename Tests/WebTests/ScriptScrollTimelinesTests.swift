@@ -241,6 +241,68 @@ import Testing
         #expect(page.diagnostics.isEmpty)
     }
 
+    @Test func progressTimelinesDriveConstructedAndReassignedAnimations() async throws {
+        let page = Page(
+            html: """
+                <!doctype html>
+                <div id=port style="width:100px;height:100px;overflow:auto">
+                  <div style="height:400px;padding-top:150px;box-sizing:border-box">
+                    <div id=subject style="height:50px"></div>
+                  </div>
+                </div>
+                <div id=target></div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 360, height: 360))
+        _ = try await page.evaluateConsole(
+            """
+            const source = document.getElementById("port"), target = document.getElementById("target");
+            const scroll = new ScrollTimeline({source});
+            const view = new ViewTimeline({subject:document.getElementById("subject")});
+            const frames = [{opacity:0}, {opacity:1}];
+            const motion = new Animation(new KeyframeEffect(target, frames, {fill:"both"}), scroll);
+            const errors = [];
+            function checkIdle(anim) {
+              if (anim.currentTime !== null || anim.playState !== "idle" || getComputedStyle(target).opacity !== "1")
+                errors.push("idle " + anim.playState);
+            }
+            function check(anim, timeline, offset, expected) {
+              anim.timeline = timeline;
+              source.scrollTop = offset;
+              const values = [anim.currentTime?.value / 100, anim.effect.getComputedTiming().progress,
+                              Number(getComputedStyle(target).opacity)];
+              if (anim.timeline !== timeline || !values.every(v => Math.abs(v - expected) < .00001))
+                errors.push([offset, ...values].join(","));
+            }
+            checkIdle(motion);
+            motion.play();
+            function exercise(anim) {
+              check(anim, scroll, 75, .25);
+              check(anim, view, 125, .5);
+              check(anim, view, 175, 5/6);
+              anim.timeline = new ScrollTimeline({source:null});
+              if (anim.currentTime !== null || anim.effect.getComputedTiming().progress !== null ||
+                  anim.playState !== "running" || getComputedStyle(target).opacity !== "1")
+                errors.push("inactive " + anim.playState);
+              check(anim, scroll, 150, .5);
+              anim.cancel();
+              checkIdle(anim);
+            }
+            exercise(motion);
+            exercise(target.animate(frames, {timeline:scroll, fill:"both"}));
+            document.title = errors.length ? errors.join("|") : "ok";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func logicalTimelineAxesFollowTheScrollerWritingMode() async throws {
         let page = Page(
             html: """

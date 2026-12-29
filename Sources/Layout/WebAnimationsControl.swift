@@ -315,11 +315,16 @@ extension DocumentTimeline {
         }
     }
 
-    package func updateWebAnimationEffect(_ handle: AnimationHandle, effect: CSSAnimationEffect) -> Bool {
+    package func updateWebAnimationEffect(
+        _ handle: AnimationHandle,
+        effect: CSSAnimationEffect,
+        scriptTimeline: ScriptProgressTimelineBinding?
+    ) -> Bool {
         guard let target = handleIndex[handle], let state = states[target] else { return false }
         guard let anim = state.webAnimations.first(where: { $0.handle == handle }) else { return false }
         let time = now()
         anim.rule = effect
+        anim.scriptTimeline = scriptTimeline
         needsBoxSync = true
         recomputeStyleTick(at: time)
         recomputeLifecycleEventDeadline(at: time)
