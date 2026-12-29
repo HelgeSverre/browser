@@ -9,7 +9,8 @@ import Web
 /// Sample the newest offset again just before rendering the committed frame.
 final class ScrollUpdate: Sendable {
     static let preparationDelay = Duration.milliseconds(100)
-    private let replacement: (document: ObjectIdentifier, settled: Bool)?
+    private let replacement:
+        (document: ObjectIdentifier, paintedScroll: Double, awaitingFirstScroll: Bool, settled: Bool)?
     let retained: ScrollContent?
     let unavailable: Bool
     private let moved: Bool
@@ -27,22 +28,35 @@ final class ScrollUpdate: Sendable {
         retained = old == request ? previous?.scrolling : nil
         unavailable = old == request && previous?.scrollPreviewUnavailable == true
 
-        // A revision invalidates the old recording. Carry only the identity and
-        // idle state across otherwise identical stationary requests.
+        // A preview moves the displayed offset while the last document paint stays put.
+        // Recover that paint position even if the preview already reached the request.
         old?.revision = request.revision
-        if let previous, previous.awaitingFirstScroll, !moved,
-            previous.request.revision != request.revision, old == request
-        {
-            replacement = (previous.documentID, previous.preparedScrollWhileIdle)
+        if let previous, previous.request.revision != request.revision, old == request {
+            replacement = (
+                previous.documentID, previous.request.scroll + previous.previewScrollOffset,
+                previous.awaitingFirstScroll, previous.preparedScrollWhileIdle
+            )
         } else {
             replacement = nil
         }
     }
 
+    /// A second revision can keep the document busy for the entire approach.
+    /// Shift half of the trailing raster margin ahead, leaving room to reverse.
+    func recordingCenter(for frame: Frame, in range: ScrollRange) -> Double {
+        let offset = frame.request.scroll
+        guard let replacement, replacement.document == frame.documentID,
+            !frame.hasDocumentScrollRequest, offset != replacement.paintedScroll
+        else { return offset }
+        let lead = range.viewportHeight / 2
+        return range.clamped(offset + (offset > replacement.paintedScroll ? lead : -lead))
+    }
+
     /// Protect a settled page or an expensive replacement before the next task.
     /// A speculative recording must not trigger more recordings during a burst.
     func shouldPrepareReplacement(_ frame: Frame, preparationTime: Duration) -> Bool {
-        guard let replacement, frame.documentID == replacement.document,
+        guard let replacement, replacement.awaitingFirstScroll, !moved,
+            frame.documentID == replacement.document,
             frame.height > frame.request.cssSize.height, !frame.hasDocumentScrollRequest
         else { return false }
         return replacement.settled || preparationTime >= Self.preparationDelay
