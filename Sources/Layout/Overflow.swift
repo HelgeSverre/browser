@@ -324,7 +324,7 @@ extension Box {
 
     /// Content past the left edge scrolls into view only where lines start at the right one.
     /// The viewport takes its direction from the root element.
-    private var reachableStartOverflow: Double {
+    var reachableStartOverflow: Double {
         guard startOverflow > 0 else { return 0 }
         let source = node.tag == "#document" ? children.first { $0.node.tag == "html" } : self
         return source?.directionKind.isRTL == true ? startOverflow : 0
@@ -346,12 +346,17 @@ extension Box {
         return CGPoint(x: fromRight ? overflowExtent.width : 0, y: fromBottom ? overflowExtent.height : 0)
     }
 
+    /// Position of CSSOM offset zero measured from the scrollable area's top left.
+    var scrollRangeOrigin: CGPoint {
+        let origin = scrollOrigin
+        return CGPoint(x: origin.x + reachableStartOverflow, y: origin.y)
+    }
+
     /// The far edge of each signed scroll range. Fractional overflow may
     /// leave no movement at all after snapping to the backing pixel grid.
     var scrollLimit: CGPoint {
         guard scrollableExtent != .zero else { return .zero }
-        var origin = scrollOrigin
-        origin.x += reachableStartOverflow
+        let origin = scrollRangeOrigin
         let gutters = scrollbarGutters
         let rawPort = frame.inset(by: border).size
         let port = CGSize(

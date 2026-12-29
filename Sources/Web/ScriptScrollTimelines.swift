@@ -63,7 +63,7 @@ class ScrollTimelineState: TimelineState {
             horizontal
             ? Double(box.scrollSize.width - box.size.width) : Double(box.scrollSize.height - box.size.height)
         guard extent > 0, extent.isFinite else { return nil }
-        return (min(extent, max(0, offset)), extent)
+        return (min(extent, abs(offset)), extent)
     }
 
     func progress(in bridge: ScriptBridge) -> Double? {
@@ -151,6 +151,9 @@ final class ViewTimelineState: ScrollTimelineState {
         let extent = horizontal ? Double(source.scrollSize.width) : Double(source.scrollSize.height)
         guard extent > portSize else { return nil }
         let offset = horizontal ? Double(source.scrollOffset.x) : Double(source.scrollOffset.y)
+        // Recover the physical subject position using the signed CSSOM
+        // displacement. Timeline progress uses distance from the start edge.
+        let origin = horizontal ? source.scrollRangeOrigin.x : source.scrollRangeOrigin.y
         let portStart: Double
         if source.scrollsViewport {
             portStart = 0
@@ -179,12 +182,12 @@ final class ViewTimelineState: ScrollTimelineState {
         }
         // Client rectangles already include the current scroll displacement.
         return ViewTimelineMetrics(
-            subjectStart: subjectStart - portStart + offset,
+            subjectStart: subjectStart - portStart + offset + origin,
             subjectSize: subjectSize,
             scrollportSize: portSize,
             insetStart: pixels(inset.start, automaticInset: padding?.start ?? 0),
             insetEnd: pixels(inset.end, automaticInset: padding?.end ?? 0),
-            scrollOffset: offset
+            scrollOffset: abs(offset)
         )
     }
 
