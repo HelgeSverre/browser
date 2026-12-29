@@ -531,6 +531,84 @@ struct LibraryCollectionTests {
                 && out2.join() === "1,2,3"
                 && out3.join() === "42" && selfRef.value === 42
             """,
+            // Entry tuple reuse preserves identity when tuples escape or become WeakMap keys.
+            """
+            const items = [10, 20, 30];
+            let sum = 0;
+            for (const [i, x] of items.entries()) sum += i * 100 + x;
+            const saved = [];
+            for (const pair of items.entries()) saved.push(pair);
+            const wm = new WeakMap();
+            const seen = [];
+            for (const pair of items.entries()) { wm.set(pair, pair[0] + 1); seen.push(wm.get(pair)); }
+            const map = new Map([[1, "a"], [2, "b"], [3, "c"]]);
+            const mapSaved = [];
+            for (const entry of map) mapSaved.push(entry);
+            let mapSum = "";
+            for (const [k, v] of map) mapSum += k + v;
+            sum === 360
+                && saved.length === 3 && saved[0] !== saved[1] && saved[1] !== saved[2]
+                && saved[0].join() === "0,10" && saved[2].join() === "2,30"
+                && seen.join() === "1,2,3"
+                && mapSaved.length === 3 && mapSaved[0] !== mapSaved[1]
+                && mapSaved[0].join() === "1,a" && mapSaved[2].join() === "3,c"
+                && mapSum === "1a2b3c"
+            """,
+            // Fused Iterator Helper pipelines match spec for counters, short-circuit take, errors,
+            // re-entrancy, and monkey-patched next/return.
+            """
+            const calls = [];
+            const r1 = [1, 2, 3, 4, 5, 6].values()
+                .map((x, i) => { calls.push("m" + i); return x * 2; })
+                .filter((x, i) => { calls.push("f" + i); return x > 4; })
+                .drop(1)
+                .take(2)
+                .reduce((acc, x, i) => { calls.push("r" + i); return acc + x; }, 0);
+            const r2 = [1, 2, 3, 4].values().map(x => x * 10).reduce((a, b) => a + b);
+            const r3 = [1, 2, 3].values().map(() => { throw "never"; }).take(0).reduce((a, b) => a + b, 7);
+            let emptyErr = false;
+            try { [1, 2].values().take(0).reduce((a, b) => a + b); } catch (e) { emptyErr = e instanceof TypeError; }
+            let reentrantErr = false;
+            const selfPipe = [1, 2, 3].values().map(x => { selfPipe.next(); return x; });
+            try { selfPipe.reduce((a, b) => a + b, 0); } catch (e) { reentrantErr = e instanceof TypeError; }
+            let closed = 0;
+            const arrIter = [1, 2, 3, 4].values();
+            arrIter.return = () => { closed++; return { done: true }; };
+            const r4 = arrIter.take(2).reduce((a, b) => a + b, 0);
+            const customNext = [1, 2].values();
+            let customCalls = 0;
+            const origNext = customNext.next.bind(customNext);
+            customNext.next = () => { customCalls++; return origNext(); };
+            const r5 = customNext.map(x => x + 1).reduce((a, b) => a + b, 0);
+            let midErr = false;
+            const boomPipe = [1, 2, 3].values().map(x => { if (x === 2) throw "boom"; return x; });
+            try { boomPipe.filter(Boolean).reduce((a, b) => a + b, 0); } catch (e) { midErr = e === "boom"; }
+            r1 === 18 && calls.join() === "m0,f0,m1,f1,m2,f2,m3,f3,r0,m4,f4,r1"
+                && r2 === 100 && r3 === 7 && emptyErr && reentrantErr
+                && r4 === 3 && closed === 1 && r5 === 5 && customCalls === 3
+                && midErr && boomPipe.next().done === true
+            """,
+            // Keyed collection number canonicalization, inline string keys, object->plain overwrite,
+            // and small-set algebra boundaries.
+            """
+            const m = new Map();
+            m.set(-0, "zero");
+            m.set(NaN, "nan1");
+            m.set(NaN, "nan2");
+            m.set("k1", "s1");
+            m.set("longer-string-key-value", "s2");
+            const obj = { id: 1 };
+            m.set(obj, { nested: true });
+            m.set(obj, 42);
+            const s1 = new Set([1, 2, 3, 4, 5, 6]);
+            const s2 = new Set([4, 5, 6, 7]);
+            const s3 = new Set([2, 3]);
+            m.get(0) === "zero" && m.get(NaN) === "nan2" && m.get("k1") === "s1"
+                && m.get("longer-string-key-value") === "s2" && m.get(obj) === 42
+                && s1.union(s2).size === 7 && s1.intersection(s2).size === 3
+                && s1.difference(s2).size === 3 && s3.isSubsetOf(s1) && !s2.isSubsetOf(s1)
+                && !s1.isDisjointFrom(s2) && s3.isDisjointFrom(new Set([9, 10]))
+            """,
         ])
     }
 }
