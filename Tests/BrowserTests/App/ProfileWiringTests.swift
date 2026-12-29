@@ -82,7 +82,9 @@ extension ViewportTests {
             browser.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         }
 
+        await released(directory)
         let reopened = Browser(profile: UserProfile(location: .directory(directory)))
+        try #require(!reopened.profile.isReadOnly)
         #expect(await reopened.browserSession.documentCookie(for: url) == "saved=one")
         let other = Browser(profile: UserProfile(location: .directory(otherDirectory)))
         #expect(await other.browserSession.documentCookie(for: url).isEmpty)
@@ -97,10 +99,12 @@ extension ViewportTests {
         #expect(attributes[.posixPermissions] as? Int == 0o600)
         let original = try Data(contentsOf: cookieFile)
         let reader = Browser(profile: UserProfile(location: .directory(directory)))
+        try #require(reader.profile.isReadOnly)
         #expect(await reader.browserSession.documentCookie(for: url) == "saved=one")
         await reader.browserSession.setDocumentCookie("saved=read-only; Max-Age=3600", for: url)
         #expect(await reader.browserSession.documentCookie(for: url) == "saved=read-only")
         #expect(try Data(contentsOf: cookieFile) == original)
+        #expect(await reopened.browserSession.documentCookie(for: url) == "saved=one")
         #expect(!manager.fileExists(atPath: otherDirectory.appending(path: "cookies.json").path()))
     }
 
