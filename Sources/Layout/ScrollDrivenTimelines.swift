@@ -350,8 +350,9 @@ extension DocumentTimeline {
                     inset: inset,
                     lengths: subject.lengths
                 )
-                progress = animation.rule.range.viewProgress(metrics: metrics, lengths: subject.lengths)
-                mapping = animation.rule.range.viewKeyframeMapping(metrics: metrics, lengths: subject.lengths)
+                // Insets belong to the view subject. Attachment offsets use the animated target.
+                progress = animation.rule.range.viewProgress(metrics: metrics, lengths: targetLengths)
+                mapping = animation.rule.range.viewKeyframeMapping(metrics: metrics, lengths: targetLengths)
             }
             update(animation, progress, mapping)
         }
