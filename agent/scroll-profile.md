@@ -309,3 +309,53 @@ approach but could not project the newly visible vector. The candidate in
 [#2600](https://github.com/HelgeSverre/browser/issues/2600) passed both
 directions and kept the distant vector deferred. This checks coverage.
 The contribution to elapsed time needs a separate busy-document comparison.
+
+### Six visible runs on the live page
+
+The 363 ms stall did **not** recur in six complete release runs on
+`ffb64ee1e`. Each took 600 visible input ticks to reach 12,000 px on
+NRK. Wait for two CPU readings of at least 70% idle averaging 75% or more,
+hold shared locks during each run and discard detected build overlap.
+Two covered runs and a visible run with only 597 ticks were excluded.
+The latter had an 83.9 ms maximum gap.
+
+| Run | Changed submissions | Largest gap (ms) | Offsets spanning it (px) | Deferred-image rejections |
+| --- | ---: | ---: | --- | ---: |
+| 1 | 591 | 35.4 | 11660–11700 | 0 |
+| 2 | 593 | 73.8 | 7500–7580 | 4 |
+| 3 | 591 | 93.1 | 7500–7600 | 5 |
+| 4 | 591 | 33.7 | 9420–9460 | 0 |
+| 5 | 586 | 34.2 | 10400–10440 | 0 |
+| 6 | 588 | 85.0 | 7500–7580 | 4 |
+
+On run 3 the browser recorded revision 13 near 6740 px. Revision 14
+began at 5717 ms and entered frame preparation at 5928 ms. The last
+changing submission before the gap was at 6238 ms. Input continued every
+16–18 ms. The compositor received the existing revision 13 recording
+but could not project 7520, 7540, 7560, 7580 or 7600 px. In each case
+the raster coverage check failed. The revision 14 recording took 21 ms
+and finished at 6318 ms. Motion resumed at 6331 ms.
+
+All three runs with rejections first lost coverage at 7520 px. The
+other three had no rejections and gaps under 36 ms. This explains the
+smaller stalls here. The earlier 363 ms event lacked these probes and
+cannot be attributed to the same cause with certainty. The fresh visible
+Chrome reference reached 12,000 px in 1201 samples, with a maximum
+callback entry gap of 13.9 ms and timestamp gap of 10.4 ms.
+
+### Reproducing the timing gap without live content
+
+In an 1100 × 720 viewport, use a zero-margin body 6000 px tall and one
+absolutely positioned 64 × 64 inline SVG containing a filled rectangle
+at y = 1500 px. When the scroll position first reaches at least 480 px,
+remove the scroll listener and occupy the document task for 500 ms.
+Drive 240 ticks at 20 px per tick. At 780 px the bottom of the viewport
+reaches the SVG. The one-pixel guard requires raster coverage here.
+
+Three visible release runs on `f1444606f` stopped at 760 px, rejected 16
+previews and next submitted 1080 px. The gaps were 272.2, 272.8 and
+271.8 ms. On `fff97815f` each run refreshed the recording once at 420 px
+before the task started. This took 0.3–1.3 ms. No preview was rejected.
+The worst gaps were 32.4, 33.0 and 33.0 ms. This control isolates the
+timing of raster preparation. If a document task starts before coverage
+can be refreshed, projection can still stall.
