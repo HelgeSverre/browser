@@ -553,7 +553,8 @@ import Testing
               <script src="/p.js"></script>
               <script>
                 window.onload = async () => {
-                  await (await fetch("/p.txt")).text();
+                  const response = await fetch("/p.txt");
+                  await response.text();
                   await new Promise(resolve => {
                     const xhr = new XMLHttpRequest();
                     xhr.open("GET", "/p-xhr.txt");
@@ -574,7 +575,8 @@ import Testing
                   const missingSummary = window.missingProto
                     ? window.missingProto.responseStatus + ":" + window.missingProto.nextHopProtocol
                     : "none";
-                  document.title = protocols.join(",") + "|" + missingSummary;
+                  const navigation = performance.getEntriesByType("navigation")[0];
+                  document.title = [navigation.nextHopProtocol, response.statusText, protocols.join(","), missingSummary].join("|");
                 };
               </script>
             </body>
@@ -583,6 +585,8 @@ import Testing
         try await withLoopbackServer { line, _, _ in
             let path = line.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
             switch path {
+            case "/":
+                return ("200 OK\r\nContent-Type: text/html", html)
             case "/p.css":
                 return ("200 OK\r\nContent-Type: text/css", "body { margin: 0 }")
             case "/p.svg":
@@ -600,11 +604,10 @@ import Testing
                 return ("404 Not Found\r\nContent-Type: text/plain", "")
             }
         } run: { serverURL in
-            let page = Page(html: html, url: serverURL)
+            let page = try await Page.load(serverURL, session: session)
             defer { page.close() }
-            try await page.prepare(session: session)
             try await drainImports(on: page, session: session)
-            #expect(page.title == "http/1.1,http/1.1,http/1.1,http/1.1,http/1.1|404:http/1.1")
+            #expect(page.title == "http/1.1|OK|http/1.1,http/1.1,http/1.1,http/1.1,http/1.1|404:http/1.1")
         }
     }
 }
