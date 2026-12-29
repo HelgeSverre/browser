@@ -628,6 +628,59 @@ import Testing
         #expect(page.title == "ok")
     }
 
+    @Test func viewSourcesFollowScrollContainersWhileExplicitSourcesStayBound() async throws {
+        let page = Page(
+            html: """
+                <!doctype html>
+                <div id=outer style="height:100px;overflow:auto">
+                  <div id=inner style="height:300px">
+                    <div id=subject style="height:40px"></div>
+                    <div id=target></div>
+                  </div>
+                </div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 360, height: 360))
+        _ = try await page.evaluateConsole(
+            """
+            const outer = document.getElementById("outer"), inner = document.getElementById("inner");
+            const subject = document.getElementById("subject"), target = document.getElementById("target");
+            outer.scrollTop = 50;
+            const view = new ViewTimeline({subject}), scroll = new ScrollTimeline({source:inner});
+            const fixed = new ScrollTimeline({source:outer});
+            target.animate([{opacity:0}, {opacity:1}], {timeline:fixed, fill:"both"});
+            const errors = [];
+            function check(source, height, offset) {
+              const expected = 100 * (height + offset) / (height + 40);
+              if (view.source !== source || view.startOffset?.value !== -height || view.endOffset?.value !== 40 ||
+                  !(Math.abs(view.currentTime?.value - expected) < .00001) || scroll.currentTime !== null ||
+                  getComputedStyle(target).opacity !== "0.25")
+                errors.push([inner.style.overflow, view.currentTime?.value, getComputedStyle(target).opacity].join(","));
+            }
+            for (const value of ["auto", "scroll", "hidden", "visible", "clip"]) {
+              inner.style.overflow = value;
+              if (value === "visible" || value === "clip") check(outer, 100, 50);
+              else check(inner, 300, 0);
+            }
+            subject.remove();
+            if (view.source !== null || view.currentTime !== null) errors.push("detached");
+            inner.append(subject);
+            check(outer, 100, 50);
+            subject.style.display = "none";
+            if (view.source !== null || view.startOffset !== null) errors.push("hidden");
+            document.title = errors.length ? errors.join("|") : "ok";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func samplesExplicitScrollSourcesAndSeparateViewSubjects() async throws {
         let page = Page(
             html: """
