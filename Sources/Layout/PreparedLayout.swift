@@ -48,13 +48,13 @@ package final class PreparedLayout {
     /// The initial load runs before line breaking. Consult the same cluster
     /// matcher used for shaping on transformed text, including pseudo boxes.
     package func requestedFonts() -> Set<String> {
-        let hasPendingFaces = engine.fonts.hasPendingFaces
+        guard engine.fonts.hasPendingFaces else { return [] }
         var stack = [root]
         while let box = stack.popLast() {
             if !box.skipsContents {
                 stack.append(contentsOf: box.styleChildren)
             }
-            if hasPendingFaces, box.node.tag == "svg", box.node.namespace == .svg {
+            if box.node.tag == "svg", box.node.namespace == .svg {
                 SVGBounds(box, in: nil, engine: engine).requestFonts()
                 continue
             }
@@ -99,9 +99,14 @@ package final class PreparedLayout {
             viewport: engine.viewport,
             featureValues: engine.sheet.fontFeatureValues
         )
+        // A FontBook resolves each distinct request to its own cascade. All
+        // boxes sharing it can reuse one replacement for this batch of files.
+        var replacements: [ObjectIdentifier: FontCascade] = [:]
         var selects: [Box] = []
         root.visitStyleTree { box in
-            if box.fontCascade.hasPendingFaces { box.refreshFonts(using: engine.fonts) }
+            if box.fontCascade.hasPendingFaces {
+                box.refreshFonts(using: engine.fonts, replacements: &replacements)
+            }
             if box.select != nil { selects.append(box) }
         }
         engine.clearTextMeasurements()
