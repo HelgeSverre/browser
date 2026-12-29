@@ -758,13 +758,21 @@ public final class LayoutEngine {
         inlineStyleTarget: ObjectIdentifier? = nil,
         classMutation: (target: ObjectIdentifier, changedNames: Set<String>, usesQuirksMode: Bool)? = nil
     ) -> GeometryStyleUpdate {
-        if let classMutation, !classMutation.usesQuirksMode,
-            engine.sheet.classMutationCanRetainOtherMatches(classMutation.changedNames)
-        {
-            engine.evictMatches(for: [classMutation.target])
-            // `clearMatches` also discards scroll mapping derived from the old
-            // styles. Keep that invalidation when only the target match leaves
-            // the selector cache.
+        // Only the edited element can have different matches when the
+        // attribute is not referenced by other selectors or generated content.
+        let isolatedTarget: ObjectIdentifier?
+        if let mutation = classMutation {
+            let isolated =
+                !mutation.usesQuirksMode && !usesStyleAttribute("class")
+                && (inlineStyleTarget == nil
+                    || (inlineStyleTarget == mutation.target && !usesStyleAttribute("style")))
+                && engine.sheet.classMutationCanRetainOtherMatches(mutation.changedNames)
+            isolatedTarget = isolated ? mutation.target : nil
+        } else {
+            isolatedTarget = usesStyleAttribute("style") ? nil : inlineStyleTarget
+        }
+        if let isolatedTarget {
+            engine.evictMatches(for: [isolatedTarget])
             engine.scrollGeometry = nil
         } else {
             engine.clearMatches()
@@ -773,7 +781,11 @@ public final class LayoutEngine {
         geometryUpdatedViewportFixedBox = nil
         geometryUpdatedViewportFixedHitRegionIsUnclipped = false
         geometryUpdatedOutOfFlowClientBox = nil
-        let result = engine.updateGeometryStyles(root, inlineStyleTarget: inlineStyleTarget)
+        let result = engine.updateGeometryStyles(
+            root,
+            inlineStyleTarget: inlineStyleTarget,
+            retainingOtherMatches: isolatedTarget != nil
+        )
         geometryUpdatedViewportFixedBox = result.updatedViewportFixedBox
         geometryUpdatedViewportFixedHitRegionIsUnclipped = result.updatedViewportFixedHitRegionIsUnclipped
         geometryUpdatedOutOfFlowClientBox = result.updatedOutOfFlowClientBox
@@ -798,15 +810,72 @@ public final class LayoutEngine {
             if result.requiresPaintRebuild { needsRebuildForPaint = true }
             return .repositionedOutOfFlow
         case .rebuild:
+            if let isolatedTarget, let update = reflowPositionedDisplay(isolatedTarget) {
+                return update
+            }
             return .rebuild
         }
     }
 
+    /// A display:none child has a place in the flat tree, but no box. Restore
+    /// its position among its siblings before reflow so counters, static
+    /// positions and paint order see the same sequence as a fresh build.
+    private func reflowPositionedDisplay(_ target: ObjectIdentifier) -> GeometryStyleUpdate? {
+        guard !needsRebuildForPaint else { return nil }
+        var pending = [root]
+        while let parent = pending.popLast() {
+            let children = parent.styleChildren
+            let hidden = parent.hiddenChildren.firstIndex { ObjectIdentifier($0) == target }
+            let visible = children.firstIndex { ObjectIdentifier($0.node) == target }
+            guard hidden != nil || visible != nil else {
+                pending.append(contentsOf: children)
+                continue
+            }
+            // Flattened contents, table fixup and generated siblings need the
+            // full formatting-child preparation pass.
+            guard parent.node.namespace == .html, parent.displayKind == .block,
+                parent.node.tag != "details",
+                !parent.isAnonymousBox, !parent.isGenerated,
+                !children.contains(where: {
+                    $0.displayKind == .contents || $0.isGenerated || $0.isAnonymousBox
+                        || $0.pseudoElement != nil
+                })
+            else { return nil }
+            if let hidden {
+                let node = parent.hiddenChildren[hidden]
+                guard node.namespace == .html, !node.isHTMLDialog else { return nil }
+                let style = engine.cascadedStyle(for: node, parent: parent)
+                guard style.displayKind != .none, style.displayKind != .contents,
+                    style.positionValue == .absolute
+                else { return nil }
+                let siblings = parent.node.flatTreeChildren
+                guard let index = siblings.firstIndex(where: { $0 === node }) else { return nil }
+                let preceding = Set(siblings[..<index].map(ObjectIdentifier.init))
+                let insertion = children.prefix { preceding.contains(ObjectIdentifier($0.node)) }.count
+                let child = engine.build(node, parent: parent)
+                parent.hiddenChildren.remove(at: hidden)
+                parent.children.insert(child, at: insertion)
+            } else if let visible {
+                let child = children[visible]
+                guard child.positioning == .absolute, !child.isTopLayer, child.node.namespace == .html,
+                    engine.cascadedStyle(for: child.node, parent: parent).displayKind == .none
+                else { return nil }
+                parent.children.remove(at: visible)
+                parent.hiddenChildren.append(child.node)
+            }
+            textIndex = nil
+            root = engine.reflow(root)
+            engine.layoutDocument(root)
+            hasUnpaintedStyleUpdates = true
+            return .reflow
+        }
+        return nil
+    }
+
     /// Updates the affected path for a direct class write whose selectors cannot
     /// change any other element. This keeps the existing box tree and avoids a
-    /// full document recascade for paint-only changes. A failure deliberately
-    /// falls back to `updateForGeometry`, which can classify broader changes.
-    package func updateForIsolatedClassPaint(
+    /// full document recascade for paint changes and positioned display toggles.
+    package func updateForIsolatedClassMutation(
         target: ObjectIdentifier,
         changedNames: Set<String>,
         usesQuirksMode: Bool
@@ -846,6 +915,7 @@ public final class LayoutEngine {
         )
         guard engine.updatePaintStyles(root, update: &update) else {
             update.restore()
+            if !usesStyleAttribute("class"), let result = reflowPositionedDisplay(target) { return result }
             engine.clearMatches()
             return .rebuild
         }

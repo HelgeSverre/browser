@@ -2233,15 +2233,15 @@ public final class Page {
                 let mutation = retainedStyleMutation, let current = layout
             {
                 if mutation.inlineStyleTarget == nil, let target = mutation.classMutationTarget,
-                    let isolated = current.updateForIsolatedClassPaint(
+                    let isolated = current.updateForIsolatedClassMutation(
                         target: target,
                         changedNames: mutation.classMutationNames,
                         usesQuirksMode: mutation.classMutationUsesQuirksMode
                     )
                 {
                     switch isolated {
-                    case .unchanged, .paintOnly: return true
-                    case .repositionedOutOfFlow, .reflow: break
+                    case .unchanged, .paintOnly, .reflow: return true
+                    case .repositionedOutOfFlow: break
                     case .rebuild:
                         layout = nil
                         return true
