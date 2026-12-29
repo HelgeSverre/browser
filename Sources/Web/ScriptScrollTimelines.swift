@@ -146,9 +146,20 @@ final class ViewTimelineState: ScrollTimelineState {
         } else {
             portStart = horizontal ? frame.minX + source.borderOffset.x : frame.minY + source.borderOffset.y
         }
-        func pixels(_ edge: ViewTimelineInsetEdge) -> Double {
+        let padding: (start: Double, end: Double)?
+        switch (inset.start, inset.end) {
+        case (.auto, _), (_, .auto):
+            padding = bridge.resolvedScrollPadding(
+                of: node,
+                horizontal: horizontal,
+                scrollportSize: portSize
+            )
+        default:
+            padding = nil
+        }
+        func pixels(_ edge: ViewTimelineInsetEdge, automaticInset: Double) -> Double {
             switch edge {
-            case .auto: return 0
+            case .auto: return automaticInset
             case .percentage(let ratio): return portSize * ratio
             case .length(let value, "px"): return value
             case .length(let value, let unit):
@@ -160,8 +171,8 @@ final class ViewTimelineState: ScrollTimelineState {
             subjectStart: subjectStart - portStart + offset,
             subjectSize: subjectSize,
             scrollportSize: portSize,
-            insetStart: pixels(inset.start),
-            insetEnd: pixels(inset.end),
+            insetStart: pixels(inset.start, automaticInset: padding?.start ?? 0),
+            insetEnd: pixels(inset.end, automaticInset: padding?.end ?? 0),
             scrollOffset: offset
         )
     }
