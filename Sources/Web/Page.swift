@@ -90,7 +90,7 @@ public final class Page {
     // cannot run scripts. Keep that realm out of the document task loop.
     private(set) var windowRealm: ScriptBridge?
     /// Documents of removed frames that scripts still refer to. They end with this page at the latest.
-    let detachedFrames = NSHashTable<Page>(options: [.weakMemory, .objectPointerPersonality])
+    let detachedFrames = WeakObjectSet<Page>()
     var scripts: ScriptBridge? { permitsScripting ? windowRealm : nil }
     private(set) var clientGeometry: ClientGeometry?
     private var formControlsChanged = false

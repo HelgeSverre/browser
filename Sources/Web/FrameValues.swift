@@ -2,6 +2,151 @@ import DOM
 import Foundation
 import JavaScript
 
+/// Pure-Swift weak collections that avoid Objective-C `NSHashTable` / `NSMapTable`
+/// autoreleasing retrieved objects onto Swift Concurrency worker-thread pools.
+final class WeakObjectSet<Element: AnyObject> {
+    private struct Entry {
+        weak var value: Element?
+    }
+
+    private var entries: [ObjectIdentifier: Entry] = [:]
+    private var nextPrune = 16
+
+    var allObjects: [Element] {
+        var live: [Element] = []
+        var dead: [ObjectIdentifier] = []
+        live.reserveCapacity(entries.count)
+        for (id, entry) in entries {
+            if let value = entry.value {
+                live.append(value)
+            } else {
+                dead.append(id)
+            }
+        }
+        for id in dead { entries.removeValue(forKey: id) }
+        nextPrune = max(16, entries.count * 2)
+        return live
+    }
+
+    func add(_ object: Element) {
+        if entries.count >= nextPrune { prune() }
+        entries[ObjectIdentifier(object)] = Entry(value: object)
+    }
+
+    func union(_ other: WeakObjectSet<Element>) {
+        guard other !== self else { return }
+        if entries.count >= nextPrune { prune() }
+        for (id, entry) in other.entries {
+            if let value = entry.value { entries[id] = Entry(value: value) }
+        }
+    }
+
+    func removeAllObjects() {
+        entries.removeAll()
+        nextPrune = 16
+    }
+
+    private func prune() {
+        entries = entries.filter { $0.value.value != nil }
+        nextPrune = max(16, entries.count * 2)
+    }
+}
+
+final class WeakKeyMap<Key: AnyObject, Value> {
+    private struct Entry {
+        weak var key: Key?
+        var value: Value
+    }
+
+    private var entries: [ObjectIdentifier: Entry] = [:]
+    private var nextPrune = 16
+
+    func object(forKey key: Key) -> Value? {
+        let id = ObjectIdentifier(key)
+        guard let entry = entries[id] else { return nil }
+        guard entry.key === key else {
+            entries.removeValue(forKey: id)
+            return nil
+        }
+        return entry.value
+    }
+
+    func setObject(_ value: Value, forKey key: Key) {
+        if entries.count >= nextPrune { prune() }
+        entries[ObjectIdentifier(key)] = Entry(key: key, value: value)
+    }
+
+    func removeObject(forKey key: Key) {
+        let id = ObjectIdentifier(key)
+        if let entry = entries[id], entry.key === key || entry.key == nil {
+            entries.removeValue(forKey: id)
+        }
+    }
+
+    func removeAllObjects() {
+        entries.removeAll()
+        nextPrune = 16
+    }
+
+    func prune() {
+        entries = entries.filter { $0.value.key != nil }
+        nextPrune = max(16, entries.count * 2)
+    }
+}
+
+final class WeakMap<Key: AnyObject, Value: AnyObject> {
+    private struct Entry {
+        weak var key: Key?
+        weak var value: Value?
+    }
+
+    private var entries: [ObjectIdentifier: Entry] = [:]
+    private var nextPrune = 16
+
+    func object(forKey key: Key) -> Value? {
+        let id = ObjectIdentifier(key)
+        guard let entry = entries[id] else { return nil }
+        guard entry.key === key, let value = entry.value else {
+            entries.removeValue(forKey: id)
+            return nil
+        }
+        return value
+    }
+
+    func setObject(_ value: Value, forKey key: Key) {
+        if entries.count >= nextPrune { prune() }
+        entries[ObjectIdentifier(key)] = Entry(key: key, value: value)
+    }
+
+    func firstKey(where predicate: (Value) -> Bool) -> Key? {
+        var dead: [ObjectIdentifier] = []
+        var found: Key?
+        for (id, entry) in entries {
+            guard let key = entry.key, let value = entry.value else {
+                dead.append(id)
+                continue
+            }
+            if predicate(value) {
+                found = key
+                break
+            }
+        }
+        for id in dead { entries.removeValue(forKey: id) }
+        if found == nil { nextPrune = max(16, entries.count * 2) }
+        return found
+    }
+
+    func removeAllObjects() {
+        entries.removeAll()
+        nextPrune = 16
+    }
+
+    private func prune() {
+        entries = entries.filter { $0.value.key != nil && $0.value.value != nil }
+        nextPrune = max(16, entries.count * 2)
+    }
+}
+
 /// Keeps the document of a removed frame alive for the scripts that still refer to it.
 /// Every view of a realm shares one hold, so losing the last view releases the document.
 final class RealmHold: JSReferenceHolder {
@@ -51,13 +196,11 @@ extension ScriptBridge {
 
     func heldRealms() -> [JSHeldRealm] {
         guard let page = frames?.page, page.windowRealm === self else { return [] }
-        return autoreleasepool {
-            page.detachedFrames.allObjects.compactMap { frame in
-                guard let realm = frame.windowRealm, realm.isDetached, let hold = realm.hold else {
-                    return nil
-                }
-                return JSHeldRealm(context: realm.context, hold: hold) { frame.close() }
+        return page.detachedFrames.allObjects.compactMap { frame in
+            guard let realm = frame.windowRealm, realm.isDetached, let hold = realm.hold else {
+                return nil
             }
+            return JSHeldRealm(context: realm.context, hold: hold) { frame.close() }
         }
     }
 
@@ -99,8 +242,7 @@ extension ScriptBridge {
             throw JSHostException("SecurityError", "Inactive frame document")
         }
         if object === source.window { return try proxy(for: source.windowDocument.window) }
-        for case let window as WindowIdentity in source.windowViews.keyEnumerator()
-        where source.windowViews.object(forKey: window)?.object === object {
+        if let window = source.windowViews.firstKey(where: { $0.object === object }) {
             return try proxy(for: window)
         }
         if let view = object.hostState as? FrameObject, let owner = view.owner, let value = view.value {

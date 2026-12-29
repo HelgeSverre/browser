@@ -1591,20 +1591,18 @@ struct FramePolicyTests {
         defer { page.close() }
         try await page.prepare(session: BrowserSession())
         let context = try #require(page.scripts?.context)
-        func removedFrames() -> Int { autoreleasepool { page.detachedFrames.allObjects.count } }
-        autoreleasepool { _ = context.collectCycles() }
+        func removedFrames() -> Int { page.detachedFrames.allObjects.count }
+        _ = context.collectCycles()
         #expect(removedFrames() == 1)
-        let works = try autoreleasepool {
-            try context.evaluate(
-                "kept.read() === kept && kept.list[0] === 1 && kept.window().Array.of(2)[0] === 2 && kept.window().closed"
-            )
-        }
+        let works = try context.evaluate(
+            "kept.read() === kept && kept.list[0] === 1 && kept.window().Array.of(2)[0] === 2 && kept.window().closed"
+        )
         guard case .boolean(true) = works else {
             Issue.record("The kept frame no longer works")
             return
         }
-        try autoreleasepool { _ = try context.evaluate("kept = null") }
-        autoreleasepool { _ = context.collectCycles() }
+        _ = try context.evaluate("kept = null")
+        _ = context.collectCycles()
         #expect(removedFrames() == 0)
     }
 
