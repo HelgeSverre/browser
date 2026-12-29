@@ -22,6 +22,7 @@ extension DocumentTimeline {
         let writingMode: String
         let scrollportSize: CGSize
         let contentOrigin: CGPoint
+        let scroller: Box?
 
         func sample(for axis: ScrollTimelineAxis) -> ScrollTimelineSample {
             axis.isHorizontal(writingMode: writingMode) ? x : y
@@ -40,8 +41,19 @@ extension DocumentTimeline {
                 : Double(subjectFrame.minY - contentOrigin.y)
             let subjectSize = horizontal ? Double(subjectFrame.width) : Double(subjectFrame.height)
             let portSize = horizontal ? Double(scrollportSize.width) : Double(scrollportSize.height)
-            let insetStart = inset.start.resolve(scrollportSize: portSize, lengths: lengths)
-            let insetEnd = inset.end.resolve(scrollportSize: portSize, lengths: lengths)
+            // Automatic edges use the source's scroll padding, while explicit
+            // lengths are relative to the subject and percentages to the port.
+            let padding =
+                inset.start == .auto || inset.end == .auto
+                ? scroller?.scrollPadding(in: scrollportSize) ?? Edges() : Edges()
+            let insetStart =
+                inset.start == .auto
+                ? (horizontal ? padding.left : padding.top)
+                : inset.start.resolve(scrollportSize: portSize, lengths: lengths)
+            let insetEnd =
+                inset.end == .auto
+                ? (horizontal ? padding.right : padding.bottom)
+                : inset.end.resolve(scrollportSize: portSize, lengths: lengths)
             return ViewTimelineMetrics(
                 subjectStart: subjectStart,
                 subjectSize: subjectSize,
@@ -188,7 +200,8 @@ extension DocumentTimeline {
                         ),
                         writingMode: writingMode,
                         scrollportSize: box.frame.inset(by: box.border).size,
-                        contentOrigin: paddingOrigin
+                        contentOrigin: paddingOrigin,
+                        scroller: box
                     )
                 } else if box.propagatesOverflowToViewport {
                     rootSource
@@ -372,13 +385,14 @@ extension LayoutEngine {
     package func refreshScrollTimelines(scroll: Double) {
         guard let timeline = engine.timeline, timeline.hasScrollDrivenAnimations else { return }
         let maxRootY = max(0, contentHeight - engine.viewport.height)
-        let rootWritingMode = root.children.first { $0.node.tag == "html" }?["writing-mode"] ?? ""
+        let rootElement = root.children.first { $0.node.tag == "html" }
         let rootSource = DocumentTimeline.ScrollTimelineSource(
             x: DocumentTimeline.ScrollTimelineSample(offset: 0, maxScroll: 0),
             y: DocumentTimeline.ScrollTimelineSample(offset: scroll, maxScroll: maxRootY),
-            writingMode: rootWritingMode,
+            writingMode: rootElement?["writing-mode"] ?? "",
             scrollportSize: engine.viewport,
-            contentOrigin: .zero
+            contentOrigin: .zero,
+            scroller: rootElement
         )
         timeline.applyScrollTimelines(
             in: root,

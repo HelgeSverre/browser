@@ -46,12 +46,23 @@ package enum ViewTimelineInsetEdge: Sendable, Equatable {
     case auto
     case percentage(Double)
     case length(Double, String)
+    case calculation(CSSTypedNumber)
+
+    package init(offset: AnimationRangeOffset) {
+        switch offset {
+        case .percentage(let ratio): self = .percentage(ratio)
+        case .length(let value, let unit): self = .length(value, unit)
+        case .calculation(let expression): self = .calculation(expression)
+        }
+    }
 
     package func resolve(scrollportSize: Double, lengths: CSSLength) -> Double {
         let clampedSize = max(0, scrollportSize.isFinite ? scrollportSize : 0)
         switch self {
         case .auto:
             return 0
+        case .calculation(let expression):
+            return lengths.resolve(expression.cssText, basis: clampedSize) ?? 0
         case .percentage(let ratio):
             return clampedSize * ratio
         case .length(let number, let unit):
@@ -388,14 +399,7 @@ package enum ScrollTimeline {
     package static func parseInsetEdge(_ token: String) -> ViewTimelineInsetEdge? {
         let trimmed = token.trimmingCSSWhitespace()
         if trimmed.asciiLowercased == "auto" { return .auto }
-        guard let primitive = CSSPropertyValue.primitive(trimmed), primitive.number.isFinite else {
-            return nil
-        }
-        if primitive.unit == "%" {
-            return .percentage(primitive.number / 100)
-        }
-        guard isLengthUnit(primitive.unit) else { return nil }
-        return .length(primitive.number, primitive.unit)
+        return parseLengthPercentage(trimmed).map(ViewTimelineInsetEdge.init(offset:))
     }
 
     package static func parseInset(_ value: String) -> ViewTimelineInset? {
@@ -476,7 +480,7 @@ package enum ScrollTimeline {
         return nil
     }
 
-    private static func parseRangeOffset(_ token: String) -> AnimationRangeOffset? {
+    private static func parseLengthPercentage(_ token: String) -> AnimationRangeOffset? {
         guard let primitive = CSSPropertyValue.primitive(token), primitive.number.isFinite else {
             guard CSSLength.acceptsCalculation(token), let expression = CSSTypedNumber(parsing: token)
             else { return nil }
@@ -495,7 +499,7 @@ package enum ScrollTimeline {
         let firstLower = tokens[0].asciiLowercased
         if tokens.count == 2 {
             guard let name = ViewTimelineRangeName(rawValue: firstLower),
-                let offset = parseRangeOffset(tokens[1])
+                let offset = parseLengthPercentage(tokens[1])
             else { return nil }
             return .named(name, offset: offset)
         }
@@ -503,11 +507,12 @@ package enum ScrollTimeline {
         if let name = ViewTimelineRangeName(rawValue: firstLower) {
             return .named(name, offset: .percentage(isEnd ? 1.0 : 0.0))
         }
-        return parseRangeOffset(tokens[0]).map(AnimationRangeEdge.init(offset:))
+        return parseLengthPercentage(tokens[0]).map(AnimationRangeEdge.init(offset:))
     }
 
     package static func serialize(_ edge: ViewTimelineInsetEdge) -> String {
         switch edge {
+        case .calculation(let expression): return expression.cssText
         case .auto: return "auto"
         case .percentage(let ratio): return "\(CSSPropertyValue.serialize(ratio * 100))%"
         case .length(let number, let unit): return "\(CSSPropertyValue.serialize(number))\(unit)"
@@ -668,7 +673,7 @@ package enum ScrollTimeline {
             var cursor = 0
             if let rangeName = ViewTimelineRangeName(rawValue: tokens[cursor].asciiLowercased) {
                 cursor += 1
-                if cursor < tokens.count, let offset = parseRangeOffset(tokens[cursor]) {
+                if cursor < tokens.count, let offset = parseLengthPercentage(tokens[cursor]) {
                     start = .named(rangeName, offset: offset)
                     cursor += 1
                 } else {
