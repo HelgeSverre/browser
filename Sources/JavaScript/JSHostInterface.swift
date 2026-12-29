@@ -182,11 +182,12 @@ extension JSContext {
         object.realm === interpreter.realm && JSInterpreter.isConstructor(object)
     }
 
-    /// Invoke a script constructor inside the current host call, preserving thrown values.
+    /// A host task can construct on a different thread from the last script.
+    /// Nested construction shares the caller's activation and preserves thrown values.
     package func construct(_ constructor: JSObject, arguments: [JSValue] = []) throws -> JSValue {
         try requireLive()
         guard isConstructor(constructor) else { throw JSError.type("Expected a constructor") }
-        return try interpreter.construct(constructor, arguments)
+        return try interpreter.withActivation { try interpreter.construct(constructor, arguments) }
     }
 
     package func setPrototype(of object: JSObject, to prototype: JSObject) throws {
