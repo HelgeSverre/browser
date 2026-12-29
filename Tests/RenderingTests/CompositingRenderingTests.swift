@@ -1,4 +1,5 @@
 import CoreGraphics
+import Graphics
 import HTML
 import Layout
 import Metal
@@ -621,6 +622,50 @@ struct CompositingRenderingTests {
         }
     }
 
+    @Test("A fixed blur samples the projected stripes and keeps its link anchored", arguments: renderers)
+    func retainedFixedBlur(metal: Bool) throws {
+        let document = HTMLParser.parse(
+            String(repeating: "<section></section>", count: 100) + "<div><a href='#more'></a></div>"
+        )
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 }
+                section { height:24px; background:red }
+                section:nth-child(even) { background:blue }
+                div { position:fixed; left:4px; top:6px; width:48px; height:36px;
+                      background:rgba(255,255,255,.1); backdrop-filter:blur(3px) }
+                a { display:block; width:12px; height:12px; background:black }
+                """,
+            viewport: CGSize(width: 64, height: 52),
+            images: [:],
+            fonts: [:],
+            scale: 2
+        )
+        let (snapshot, recorded) = try #require(engine.scrollSnapshot(near: 0, palette: .fallback))
+        let point = CGPoint(x: 8, y: 10)
+        let link = try #require(recorded.hitRegions.last { $0.contains(point) && $0.linkHref != nil })
+        #expect(snapshot.fixed.contains(link.nodeID))
+        func pixels(_ list: DisplayList) throws -> [UInt8] {
+            let image =
+                try metal ? MetalRenderer().render(list, scale: 2) : SoftwareRenderer.render(list, scale: 2)
+            return rgbaBytes(image)
+        }
+        var samples = Set<UInt8>()
+        for offset in [0.0, 12.5, 264] {
+            let projected = try #require(snapshot.displayList(at: offset))
+            let fresh = engine.paint(scroll: offset)
+            let hit = fresh.hitRegions.last { $0.contains(point) }
+            #expect(hit?.nodeID == link.nodeID)
+            #expect(hit?.rect == link.rect)
+            let retained = try pixels(projected)
+            let expected = try pixels(fresh.displayList)
+            #expect(retained.elementsEqual(expected), "offset \(offset)")
+            samples.insert(retained[(24 * 128 + 64) * 4])
+        }
+        #expect(samples.count == 3)
+    }
+
     @Test("A retained page blur re-rasterizes while visible", arguments: renderers)
     func scrollingPageBackdrop(metal: Bool) throws {
         let engine = LayoutEngine(
@@ -735,9 +780,11 @@ struct CompositingRenderingTests {
         #expect(snapshot.displayList(at: 250) == nil)
     }
 
-    @Test("Retained backdrops reject fixed, nested, transformed and fixed-background contexts")
+    @Test("Retained backdrops reject mixed, nested, transformed and fixed-background contexts")
     func unsupportedRetainedBackdropsFallBack() {
         let cases = [
+            "<section></section><i></i><i style='left:40px'></i>",
+            "<section></section><i><div></div></i>",
             "<section></section><div></div><i></i>",
             "<section><div><i></i></div></section>",
             "<section style='transform:rotate(1deg)'><div></div></section>",
