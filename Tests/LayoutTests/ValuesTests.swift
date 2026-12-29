@@ -164,6 +164,7 @@ import Testing
         #expect(color(xyzMix, is: xyzD65Mix ?? .zero, accuracy: 0.0001))
 
         // Omitted `in <colorspace>` defaults to `in oklab` (CSS Color 5).
+        #expect(parseColor("color-mix(red)") == Color(1, 0, 0, 1))
         let omitted = parseColor("color-mix(red, blue)")
         let explicitOKLab = parseColor("color-mix(in oklab, red, blue)")
         #expect(color(omitted, is: explicitOKLab ?? .zero, accuracy: 0.0001))
@@ -248,7 +249,7 @@ import Testing
             "in srgb, red 50% 30%, blue", "in srgb, red, blue,", "in srgb, red, unknown 0%",
             "in unknown-space, red, blue", "in srgb shorter hue, red, blue",
             "in oklab longer hue, red, blue", "in oklch shorter, red, blue",
-            "in oklch sideways hue, red, blue", "in, red, blue", "red",
+            "in oklch sideways hue, red, blue", "in, red, blue", "", "50%",
         ] {
             #expect(parseColor("color-mix(\(value))") == nil, "\(value)")
         }
