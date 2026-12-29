@@ -753,13 +753,13 @@ public final class LayoutEngine {
     /// geometry reads without forcing a full layout rebuild when changes are
     /// paint-only or overflow-invariant out-of-flow repositioning.
     package func updateForGeometry(
-        inlineStyleTarget: Node? = nil,
-        classMutation: (target: Node, changedNames: Set<String>)? = nil
+        inlineStyleTarget: ObjectIdentifier? = nil,
+        classMutation: (target: ObjectIdentifier, changedNames: Set<String>, usesQuirksMode: Bool)? = nil
     ) -> GeometryStyleUpdate {
-        if let classMutation, classMutation.target.nodeDocument?.quirksMode != true,
+        if let classMutation, !classMutation.usesQuirksMode,
             engine.sheet.classMutationCanRetainOtherMatches(classMutation.changedNames)
         {
-            engine.evictMatches(for: [ObjectIdentifier(classMutation.target)])
+            engine.evictMatches(for: [classMutation.target])
             // `clearMatches` also discards scroll mapping derived from the old
             // styles. Keep that invalidation when only the target match leaves
             // the selector cache.

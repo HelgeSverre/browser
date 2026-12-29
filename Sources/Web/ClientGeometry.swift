@@ -598,8 +598,13 @@ final class ClientGeometry {
             classMutationTarget = nil
             classMutationNames.removeAll(keepingCapacity: true)
             switch candidate.updateForGeometry(
-                inlineStyleTarget: targetedInlineStyle,
-                classMutation: targetedClassMutation
+                inlineStyleTarget: targetedInlineStyle.map(ObjectIdentifier.init),
+                classMutation: targetedClassMutation.map {
+                    (
+                        ObjectIdentifier($0.0), $0.1,
+                        $0.0.nodeDocument?.quirksMode == true
+                    )
+                }
             ) {
             case .unchanged, .paintOnly:
                 if wasPresented { layout = candidate } else { measurement = candidate }

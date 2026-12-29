@@ -31,6 +31,13 @@ final class ScriptBridgeRef {
 
 /// Installs the browser host objects in a fresh realm per document.
 final class ScriptBridge {
+    struct RetainedStyleMutation: Sendable {
+        let inlineStyleTarget: ObjectIdentifier?
+        let classMutationTarget: ObjectIdentifier?
+        let classMutationNames: Set<String>
+        let classMutationUsesQuirksMode: Bool
+    }
+
     let selfRef = ScriptBridgeRef()
     var hasCustomElementDefinitions = false
     enum ReadyState: String { case loading, interactive, complete }
@@ -135,10 +142,16 @@ final class ScriptBridge {
     )
     var cachedNames: (revision: UInt64, names: [String: [Node]])?
     private var layoutRequired = false
+    private var retainedStyleMutation: RetainedStyleMutation?
     var needsLayout: Bool {
         get { layoutRequired }
         set {
-            if newValue { invalidateLayout() } else { layoutRequired = false }
+            if newValue {
+                invalidateLayout()
+            } else {
+                layoutRequired = false
+                retainedStyleMutation = nil
+            }
         }
     }
 
@@ -146,6 +159,12 @@ final class ScriptBridge {
     /// The current layout stays valid.
     func changedOutsideDocument() {
         layoutRequired = true
+        retainedStyleMutation = nil
+    }
+
+    func takeRetainedStyleMutation() -> RetainedStyleMutation? {
+        defer { retainedStyleMutation = nil }
+        return retainedStyleMutation
     }
 
     func invalidateLayout(
@@ -155,11 +174,46 @@ final class ScriptBridge {
         inlineStyleTarget: Node? = nil,
         classMutation: (target: Node, changedNames: Set<String>)? = nil
     ) {
+        let invalidationReason = reason ?? (parent != nil ? "child-list" : "dom")
+        if invalidationReason == "style-attribute", parent == nil, previous == nil,
+            inlineStyleTarget != nil || classMutation != nil
+        {
+            if let existing = retainedStyleMutation {
+                let existingTarget = existing.inlineStyleTarget ?? existing.classMutationTarget
+                let mutationTarget =
+                    inlineStyleTarget.map(ObjectIdentifier.init)
+                    ?? classMutation.map { ObjectIdentifier($0.target) }
+                if existingTarget != mutationTarget {
+                    retainedStyleMutation = nil
+                } else {
+                    retainedStyleMutation = RetainedStyleMutation(
+                        inlineStyleTarget: existing.inlineStyleTarget
+                            ?? inlineStyleTarget.map(ObjectIdentifier.init),
+                        classMutationTarget: existing.classMutationTarget
+                            ?? classMutation.map { ObjectIdentifier($0.target) },
+                        classMutationNames: existing.classMutationNames.union(
+                            classMutation?.changedNames ?? []
+                        ),
+                        classMutationUsesQuirksMode: existing.classMutationUsesQuirksMode
+                            || classMutation?.target.nodeDocument?.quirksMode == true
+                    )
+                }
+            } else if !layoutRequired {
+                retainedStyleMutation = RetainedStyleMutation(
+                    inlineStyleTarget: inlineStyleTarget.map(ObjectIdentifier.init),
+                    classMutationTarget: classMutation.map { ObjectIdentifier($0.target) },
+                    classMutationNames: classMutation?.changedNames ?? [],
+                    classMutationUsesQuirksMode: classMutation?.target.nodeDocument?.quirksMode == true
+                )
+            }
+        } else {
+            retainedStyleMutation = nil
+        }
         layoutRequired = true
         clientGeometry?.invalidate(
             changingChildrenOf: parent,
             previous: previous,
-            reason: reason ?? (parent != nil ? "child-list" : "dom"),
+            reason: invalidationReason,
             inlineStyleTarget: inlineStyleTarget,
             classMutation: classMutation
         )

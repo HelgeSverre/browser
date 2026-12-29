@@ -66,7 +66,8 @@ extension Engine {
     /// overflow- and size-invariant out-of-flow boxes moved or a fixed box
     /// needs fresh transformed client rects, or `.rebuild` (restoring the
     /// previous tree cleanly) otherwise.
-    func updateGeometryStyles(_ root: Box, inlineStyleTarget: Node? = nil) -> GeometryStyleResult {
+    func updateGeometryStyles(_ root: Box, inlineStyleTarget: ObjectIdentifier? = nil) -> GeometryStyleResult
+    {
         discardOtherContainerContents()
 
         var rollback: [GeometryRollbackEntry] = []
@@ -198,7 +199,7 @@ extension Engine {
 
         /// Find the box targeted by a direct inline style write. This scan only
         /// compares node identity and avoids recascading unrelated siblings.
-        func box(forInlineStyleTarget target: Node) -> (
+        func box(forInlineStyleTarget target: ObjectIdentifier) -> (
             box: Box,
             parent: Box?,
             hasPotentialHitClipAncestor: Bool
@@ -209,7 +210,7 @@ extension Engine {
             var pending: [(box: Box, parent: Box?, hasPotentialHitClipAncestor: Bool)] = [(root, nil, false)]
             while let current = pending.popLast() {
                 let box = current.box
-                if !box.isGenerated, box.node === target { return current }
+                if !box.isGenerated, ObjectIdentifier(box.node) == target { return current }
                 let childParent =
                     box.isAnonymousBox && box.pseudoElement == nil
                     ? current.parent : box
