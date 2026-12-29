@@ -164,10 +164,10 @@ package struct ViewTimelineMetrics: Sendable, Equatable {
         self.scrollOffset = scrollOffset.isFinite ? scrollOffset : 0
     }
 
-    private var coverStart: Double { subjectStart - scrollportSize + insetStart }
-    private var coverEnd: Double { subjectStart + subjectSize - insetEnd }
-    private var entryEnd: Double { subjectStart + subjectSize - scrollportSize + insetStart }
-    private var exitStart: Double { subjectStart - insetEnd }
+    private var coverStart: Double { subjectStart - scrollportSize + insetEnd }
+    private var coverEnd: Double { subjectStart + subjectSize - insetStart }
+    private var entryEnd: Double { subjectStart + subjectSize - scrollportSize + insetEnd }
+    private var exitStart: Double { subjectStart - insetStart }
 
     package var cover: (start: Double, end: Double) { (coverStart, coverEnd) }
 

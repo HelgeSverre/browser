@@ -1,3 +1,4 @@
+import CSS
 import CoreGraphics
 import DOM
 import Foundation
@@ -93,13 +94,13 @@ class ScrollTimelineState: TimelineState {
 final class ViewTimelineState: ScrollTimelineState {
     weak var subjectNode: Node?
     let subjectObject: JSObject
-    let inset: (start: Double, end: Double)
+    let inset: ViewTimelineInset
 
     init(
         bridge: ScriptBridge,
         subject: (Node, JSObject),
         axis: String,
-        inset: (start: Double, end: Double)
+        inset: ViewTimelineInset
     ) {
         subjectNode = subject.0
         subjectObject = subject.1
@@ -139,11 +140,25 @@ final class ViewTimelineState: ScrollTimelineState {
         } else {
             return nil
         }
-        let adjustedStart = portStart + inset.start
-        let adjustedSize = max(0, portSize - inset.start - inset.end)
-        let denominator = adjustedSize + subjectSize
-        guard denominator > 0 else { return nil }
-        return min(1, max(0, (adjustedStart + adjustedSize - subjectStart) / denominator))
+        func pixels(_ edge: ViewTimelineInsetEdge) -> Double {
+            switch edge {
+            case .auto: return 0
+            case .percentage(let ratio): return portSize * ratio
+            case .length(let value, "px"): return value
+            case .length(let value, let unit):
+                return bridge.computedValues(of: subject).pixels(value, unit) ?? 0
+            }
+        }
+        // Client rectangles already include the current scroll displacement.
+        let metrics = ViewTimelineMetrics(
+            subjectStart: subjectStart - portStart,
+            subjectSize: subjectSize,
+            scrollportSize: portSize,
+            insetStart: pixels(inset.start),
+            insetEnd: pixels(inset.end)
+        )
+        guard metrics.cover.end > metrics.cover.start else { return nil }
+        return AnimationRange.normal.viewProgress(metrics: metrics)
     }
 
     override func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -218,11 +233,14 @@ extension ScriptBridge {
             guard let self, let state = try TimelineState.from(receiver) as? ViewTimelineState else {
                 throw JSError.type("Expected a ViewTimeline")
             }
-            let values: [JSValue] = [
-                .object(typedOM.make(.unit(state.inset.start, "px"))),
-                .object(typedOM.make(.unit(state.inset.end, "px"))),
-            ]
-            return try context.makeArray(values)
+            func typed(_ edge: ViewTimelineInsetEdge) -> JSValue {
+                switch edge {
+                case .auto: return .object(typedOM.make(.keyword("auto"), property: "view-timeline-inset"))
+                case .percentage(let ratio): return .object(typedOM.make(.unit(ratio * 100, "percent")))
+                case .length(let value, let unit): return .object(typedOM.make(.unit(value, unit)))
+                }
+            }
+            return try context.makeArray([typed(state.inset.start), typed(state.inset.end)])
         }
     }
 
@@ -255,18 +273,24 @@ extension ScriptBridge {
         return axis
     }
 
-    private func viewTimelineInset(from options: JSValue) throws -> (start: Double, end: Double) {
-        guard case .object(let object) = options else { return (0, 0) }
+    private func viewTimelineInset(from options: JSValue) throws -> ViewTimelineInset {
+        guard case .object(let object) = options else { return .auto }
         let value = try context.property("inset", of: .object(object))
         switch value {
-        case .undefined, .null: return (0, 0)
-        case .number(let number): return (number, number)
+        case .undefined, .null: return .auto
+        case .string(let text):
+            guard let inset = ScrollTimeline.parseInset(text.text) else {
+                throw JSError.type("Invalid ViewTimeline inset")
+            }
+            return inset
+        case .number(let number):
+            return ViewTimelineInset(start: .length(number, "px"), end: .length(number, "px"))
         case .object(let valueObject) where valueObject.numericState != nil:
             let typed = try valueObject.numericState?.number(context)
             guard let pixels = try typed?.converted(to: "px", checkpoint: context.hostIterationStep) else {
                 throw JSError.type("ViewTimeline inset must be a length")
             }
-            return (pixels, pixels)
+            return ViewTimelineInset(start: .length(pixels, "px"), end: .length(pixels, "px"))
         default: throw JSError.type("ViewTimeline inset must be a length")
         }
     }
