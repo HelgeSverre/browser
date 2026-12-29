@@ -23,6 +23,7 @@ public enum ProfileLocation: Sendable, Equatable {
     public var permissions: Store<SitePermissions> { store("permissions", default: SitePermissions()) }
     let files: ProfileFiles?
     private let scheduler: any WriteScheduler
+    private var components: [ObjectIdentifier: AnyObject] = [:]
     private var stores: [String: any FlushableStore]
 
     public init(
@@ -66,6 +67,15 @@ public enum ProfileLocation: Sendable, Equatable {
         let store = Self.open(name, default: value, migrations: migrations, files, scheduler)
         stores[name] = store
         return store
+    }
+
+    /// A profile-scoped service with its own storage format and lifetime.
+    package func component<T: AnyObject>(_ make: () -> T) -> T {
+        let id = ObjectIdentifier(T.self)
+        if let existing = components[id] as? T { return existing }
+        let component = make()
+        components[id] = component
+        return component
     }
 
     package var storageDirectory: URL? { files?.directory }
