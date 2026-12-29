@@ -35,13 +35,30 @@ enum Tier2Optimizer {
         // Pass 1: Speculative Inlining
         inlineSpeculative(&fn, feedback: feedback, options: options)
 
+        // Scalar-replace non-escaping pure single-scope closure factories whose captured slots
+        // are only accessed inside a pure region (e.g. `counter(step)` -> `() => (n += step)`).
+        _ = scalarReplaceClosureFactories(&fn)
+
         // Pass 2: Type Specialization & Box/Unbox Peephole
         specializeTypesAndPeephole(&fn, feedback: feedback)
 
-        // Early Scalar Replacement so `[a, b] = [b, a]` inside loops exposes unboxed phis and
-        // removes iterator clobbers before GVN/LICM.
-        if scalarReplaceAllocArray2(&fn) {
-            specializeTypesAndPeephole(&fn, feedback: feedback)
+        // Early Scalar Replacement so `[a, b] = [b, a]` and non-escaping object/rest literals
+        // expose unboxed phis and remove iterator/allocation clobbers before GVN/LICM.
+        var srProgress = true
+        while srProgress {
+            srProgress = false
+            if scalarReplaceClosureFactories(&fn) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                srProgress = true
+            }
+            if scalarReplaceAllocObject(&fn, feedback: feedback) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                srProgress = true
+            }
+            if scalarReplaceAllocArray2(&fn) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                srProgress = true
+            }
         }
 
         // Pass 3: Dominator-Based GVN & Redundant Guard/Load Elimination
@@ -54,15 +71,39 @@ enum Tier2Optimizer {
             Tier2IRBuilder.eliminateTrivialPhis(&fn)
         }
 
-        // Pass 4: Loop-Invariant Code Motion (LICM)
-        hoistLoopInvariants(&fn)
+        // Pass 4: Loop-Invariant Code Motion (LICM) + Post-LICM GVN/Peephole
+        if hoistLoopInvariants(&fn) {
+            gvnAndRedundantElim(&fn)
+            if boxUnboxAndConstantPeephole(&fn) {
+                _ = boxUnboxAndConstantPeephole(&fn)
+                Tier2IRBuilder.eliminateTrivialPhis(&fn)
+            }
+            if hoistLoopInvariants(&fn) {
+                gvnAndRedundantElim(&fn)
+                if boxUnboxAndConstantPeephole(&fn) {
+                    _ = boxUnboxAndConstantPeephole(&fn)
+                    Tier2IRBuilder.eliminateTrivialPhis(&fn)
+                }
+            }
+        }
 
-        // Pass 5: Final Scalar Replacement, DCE, Wrapping Int32 Lowering & Snapshot Compaction
-        if scalarReplaceAllocArray2(&fn) {
-            specializeTypesAndPeephole(&fn, feedback: feedback)
+        // Pass 5: Final Scalar Replacement, DCE, Wrapping Int32 Lowering, Borrowed Objects & Snapshot Compaction
+        var lateSR = true
+        while lateSR {
+            lateSR = false
+            if scalarReplaceAllocObject(&fn, feedback: feedback) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                lateSR = true
+            }
+            if scalarReplaceAllocArray2(&fn) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                lateSR = true
+            }
         }
         deadCodeElimination(&fn)
         lowerWrappingInt32Ops(&fn)
+        deadCodeElimination(&fn)
+        promoteBorrowedObjects(&fn)
         deadCodeElimination(&fn)
     }
 
@@ -78,9 +119,23 @@ enum Tier2Optimizer {
         specializeTypesAndPeephole(&fn, feedback: feedback)
         try IRVerifier.verify(fn)
 
-        if scalarReplaceAllocArray2(&fn) {
-            specializeTypesAndPeephole(&fn, feedback: feedback)
-            try IRVerifier.verify(fn)
+        var srProgress = true
+        while srProgress {
+            srProgress = false
+            if scalarReplaceClosureFactories(&fn) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                srProgress = true
+            }
+            if scalarReplaceAllocObject(&fn, feedback: feedback) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                try IRVerifier.verify(fn)
+                srProgress = true
+            }
+            if scalarReplaceAllocArray2(&fn) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                try IRVerifier.verify(fn)
+                srProgress = true
+            }
         }
 
         gvnAndRedundantElim(&fn)
@@ -92,16 +147,48 @@ enum Tier2Optimizer {
             try IRVerifier.verify(fn)
         }
 
-        hoistLoopInvariants(&fn)
-        try IRVerifier.verify(fn)
-
-        if scalarReplaceAllocArray2(&fn) {
-            specializeTypesAndPeephole(&fn, feedback: feedback)
+        if hoistLoopInvariants(&fn) {
             try IRVerifier.verify(fn)
+            gvnAndRedundantElim(&fn)
+            try IRVerifier.verify(fn)
+            if boxUnboxAndConstantPeephole(&fn) {
+                _ = boxUnboxAndConstantPeephole(&fn)
+                Tier2IRBuilder.eliminateTrivialPhis(&fn)
+                try IRVerifier.verify(fn)
+            }
+            if hoistLoopInvariants(&fn) {
+                try IRVerifier.verify(fn)
+                gvnAndRedundantElim(&fn)
+                try IRVerifier.verify(fn)
+                if boxUnboxAndConstantPeephole(&fn) {
+                    _ = boxUnboxAndConstantPeephole(&fn)
+                    Tier2IRBuilder.eliminateTrivialPhis(&fn)
+                    try IRVerifier.verify(fn)
+                }
+            }
+        }
+
+        var lateSR = true
+        while lateSR {
+            lateSR = false
+            if scalarReplaceAllocObject(&fn, feedback: feedback) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                try IRVerifier.verify(fn)
+                lateSR = true
+            }
+            if scalarReplaceAllocArray2(&fn) {
+                specializeTypesAndPeephole(&fn, feedback: feedback)
+                try IRVerifier.verify(fn)
+                lateSR = true
+            }
         }
         deadCodeElimination(&fn)
         try IRVerifier.verify(fn)
         lowerWrappingInt32Ops(&fn)
+        try IRVerifier.verify(fn)
+        deadCodeElimination(&fn)
+        try IRVerifier.verify(fn)
+        promoteBorrowedObjects(&fn)
         try IRVerifier.verify(fn)
         deadCodeElimination(&fn)
         try IRVerifier.verify(fn)
@@ -198,12 +285,105 @@ enum Tier2Optimizer {
                         } else {
                             site = nil
                         }
+                    case .callSpreadDirect(
+                        let callee,
+                        let calleeVal,
+                        let receiver,
+                        let argsArray,
+                        _,
+                        let resultReg,
+                        let resumeWord,
+                        let deoptID
+                    ):
+                        // If `argsArray` was just built by pure `allocArray([]) -> appendSpreadDense -> arrayPush1`
+                        // in the same block, rolling back to `allocArray`'s pre-alloc `deoptID` keeps `argsArray`
+                        // out of all inlined snapshots so Pattern 3 scalar replacement can eliminate it completely.
+                        var rollbackID = deoptID
+                        if let allocIdx = insns[0..<iIdx].lastIndex(where: {
+                            $0.result?.id == argsArray.id
+                        }), case .allocArray(let initElems, let allocDeopt) = insns[allocIdx].op,
+                            initElems.isEmpty
+                        {
+                            var onlyBuildOps = true
+                            for k in (allocIdx + 1)..<iIdx {
+                                let opK = insns[k].op
+                                switch opK {
+                                case .appendSpreadDense(let d, _, _) where d.id == argsArray.id:
+                                    break
+                                case .arrayPush1(let a, _, _) where a.id == argsArray.id:
+                                    break
+                                case .guardDenseArray, .guardPristineArrayIter, .guardFunction,
+                                    .guardObject:
+                                    break
+                                default:
+                                    if opK.hasSideEffects { onlyBuildOps = false }
+                                }
+                                if !onlyBuildOps { break }
+                            }
+                            if onlyBuildOps {
+                                rollbackID = allocDeopt
+                                for k in (allocIdx + 1)..<iIdx {
+                                    if fn.blocks[bIdx].instructions[k].op.deoptID != nil {
+                                        fn.blocks[bIdx].instructions[k].op.setDeoptID(allocDeopt)
+                                    }
+                                }
+                            }
+                        }
+                        site = InlineCallSite(
+                            calleeCode: callee,
+                            calleeValue: calleeVal,
+                            receiver: receiver,
+                            args: [],
+                            resultReg: resultReg,
+                            resumeWord: resumeWord,
+                            deoptID: deoptID,
+                            needsGuardFunction: false,
+                            rollbackDeoptID: rollbackID,
+                            spreadArgsArray: argsArray
+                        )
+                    case .constructSpeculative(
+                        let ctorVal,
+                        let args,
+                        let info,
+                        let resultReg,
+                        let resumeWord,
+                        let deoptID
+                    ):
+                        let callSnap = fn.deoptSnapshots[deoptID]
+                        guard callSnap.inlineDepth < options.maxInlineDepth else { continue }
+                        if expandConstructSpeculative(
+                            &fn,
+                            callBlockID: blockID,
+                            callInstIndex: iIdx,
+                            callResult: callResult,
+                            ctorVal: ctorVal,
+                            args: args,
+                            info: info,
+                            resultReg: resultReg,
+                            resumeWord: resumeWord,
+                            deoptID: deoptID,
+                            feedback: feedback,
+                            options: options,
+                            totalInlinedOps: &totalInlinedOps
+                        ) {
+                            fn.inlinedCallCount += 1
+                            fn.recomputeCFGAndLoops()
+                            madeProgress = true
+                            break outer
+                        }
+                        continue
                     default:
                         site = nil
                     }
 
-                    guard let site else { continue }
-                    guard isInlinableCallee(site.calleeCode) else { continue }
+                    guard var site else { continue }
+                    guard
+                        isInlinableCallee(
+                            site.calleeCode,
+                            allowConstructor: !site.needsGuardFunction,
+                            allowPureArguments: true
+                        )
+                    else { continue }
 
                     let callSnap = fn.deoptSnapshots[site.deoptID]
                     guard callSnap.inlineDepth < options.maxInlineDepth else { continue }
@@ -218,6 +398,8 @@ enum Tier2Optimizer {
                     guard activeOccurrences == 0 || (activeOccurrences == 1 && callSnap.inlineDepth == 0)
                     else { continue }
 
+                    let isPureArgsTarget =
+                        site.calleeCode.entry.takesArguments && !site.calleeCode.entry.mirrorsParameters
                     let calleeKey = ObjectIdentifier(site.calleeCode)
                     let cachedIR: IRFunction?
                     if let existing = calleeIRCache[calleeKey] {
@@ -226,9 +408,17 @@ enum Tier2Optimizer {
                         let calleeFeedback = feedback?.calleeFeedback(for: site.calleeCode)
                         if case .success(let built) = Tier2IRBuilder.build(
                             code: site.calleeCode,
-                            feedback: calleeFeedback
+                            feedback: calleeFeedback,
+                            allowPureArguments: isPureArgsTarget
                         ) {
-                            cachedIR = built
+                            if isPureArgsTarget {
+                                let argReg =
+                                    site.calleeCode.parameterCount
+                                    + (site.calleeCode.entry.takesRest ? 1 : 0)
+                                cachedIR = isPureArgumentsCallee(built, argReg: argReg) ? built : nil
+                            } else {
+                                cachedIR = built
+                            }
                         } else {
                             cachedIR = nil
                         }
@@ -236,6 +426,9 @@ enum Tier2Optimizer {
                     }
                     guard let calleeIR = cachedIR else {
                         continue
+                    }
+                    if isPureArgsTarget && site.rollbackDeoptID == nil {
+                        site.rollbackDeoptID = site.deoptID
                     }
 
                     let calleeOps = calleeIR.blocks.reduce(0) { $0 + $1.instructions.count }
@@ -279,6 +472,377 @@ enum Tier2Optimizer {
                 }
             }
         }
+
+        // Any unexpanded `constructSpeculative` or `callSpreadDirect` reverts safely to `runtimeFallback`.
+        for bIdx in fn.blocks.indices {
+            for iIdx in fn.blocks[bIdx].instructions.indices {
+                let inst = fn.blocks[bIdx].instructions[iIdx]
+                switch inst.op {
+                case .constructSpeculative(let ctor, let args, _, _, _, let deoptID):
+                    var ops = [ctor]
+                    ops.append(contentsOf: args)
+                    fn.blocks[bIdx].instructions[iIdx].op = .runtimeFallback(
+                        bytecodeWord: inst.bytecodeWord,
+                        operands: ops,
+                        deoptID: deoptID
+                    )
+                case .callSpreadDirect(_, let calleeVal, let recv, let argsArr, _, _, _, let deoptID):
+                    var ops: [IRValue] = []
+                    if let calleeVal { ops.append(calleeVal) }
+                    ops.append(recv)
+                    ops.append(argsArr)
+                    fn.blocks[bIdx].instructions[iIdx].op = .runtimeFallback(
+                        bytecodeWord: inst.bytecodeWord,
+                        operands: ops,
+                        deoptID: deoptID
+                    )
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    private static func isPureArgumentsCallee(_ ir: IRFunction, argReg: Int) -> Bool {
+        var argsValID: Int? = nil
+        var storageValIDs = Set<Int>()
+        for block in ir.blocks {
+            for inst in block.instructions {
+                if case .param(let idx) = inst.op, idx == argReg, let r = inst.result {
+                    argsValID = r.id
+                }
+            }
+        }
+        guard let argsID = argsValID else { return true }
+        for block in ir.blocks {
+            for inst in block.instructions {
+                switch inst.op {
+                case .storeOwnSlot, .addOwnSlot, .storeDenseElem, .storeTypedElem, .storeEnvVar,
+                    .arrayPush1, .arrayPop, .appendSpreadDense, .appendSubstitution,
+                    .iterInit, .iterNextValue, .iterRest, .iterClose, .iterCloseFast,
+                    .callDirect, .callSpreadDirect, .callGeneric, .constructSpeculative,
+                    .runtimeFallback, .throwVal,
+                    .genericAdd, .genericSub, .genericMul, .genericDiv, .genericRem, .genericPow,
+                    .genericNeg, .genericBitOp, .genericBitNot, .genericCmp, .toNumber:
+                    return false
+                case .loadArrayStorage(let a) where a.id == argsID:
+                    if let r = inst.result { storageValIDs.insert(r.id) }
+                default:
+                    break
+                }
+                if inst.op.operands.contains(where: { $0.id == argsID }) {
+                    switch inst.op {
+                    case .guardDenseArray, .guardObject, .loadArrayLength, .loadArrayStorage:
+                        break
+                    default:
+                        return false
+                    }
+                }
+                if inst.op.operands.contains(where: { storageValIDs.contains($0.id) }) {
+                    if case .loadDenseElem = inst.op {
+                        // read-only element access
+                    } else {
+                        return false
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private static func isPureConstructorBody(_ ir: IRFunction) -> Bool {
+        // Track SSA values guaranteed to refer strictly to the newly constructed `this` instance.
+        var allowedThisIDs = Set<Int>()
+        for block in ir.blocks {
+            for inst in block.instructions {
+                if case .param(let idx) = inst.op, idx == JSBytecode.thisRegister, let r = inst.result {
+                    allowedThisIDs.insert(r.id)
+                } else if case .selectConstructResult(let instV, let retV) = inst.op,
+                    allowedThisIDs.contains(instV.id), let r = inst.result
+                {
+                    if case .constUndefined = ir.blocks.flatMap(\.instructions).first(where: {
+                        $0.result?.id == retV.id
+                    })?.op {
+                        allowedThisIDs.insert(r.id)
+                    } else {
+                        return false
+                    }
+                }
+            }
+        }
+        for block in ir.blocks {
+            for inst in block.instructions {
+                switch inst.op {
+                case .addOwnSlot(let obj, _, _, _, _, _, _, _, _, _, _, _, _, _):
+                    if !allowedThisIDs.contains(obj.id) { return false }
+                case .storeOwnSlot(let obj, _, _, let newShapeID):
+                    if !allowedThisIDs.contains(obj.id) || newShapeID != nil { return false }
+                case .callDirect, .callGeneric, .constructSpeculative, .runtimeFallback,
+                    .throwVal, .storeEnvVar, .storeDenseElem, .storeTypedElem,
+                    .arrayPush1, .arrayPop, .appendSubstitution,
+                    .iterInit, .iterNextValue, .iterRest, .iterClose, .iterCloseFast,
+                    .genericAdd, .genericSub, .genericMul, .genericDiv, .genericRem, .genericPow,
+                    .genericNeg, .genericBitOp, .genericBitNot, .genericCmp, .toNumber:
+                    return false
+                default:
+                    break
+                }
+            }
+        }
+        return true
+    }
+
+    private static func expandConstructSpeculative(
+        _ fn: inout IRFunction,
+        callBlockID: Int,
+        callInstIndex: Int,
+        callResult: IRValue,
+        ctorVal: IRValue,
+        args: [IRValue],
+        info: IRConstructSiteInfo,
+        resultReg: Int,
+        resumeWord: Int,
+        deoptID: Int,
+        feedback: (any Tier2IRFeedback)?,
+        options: Options,
+        totalInlinedOps: inout Int
+    ) -> Bool {
+        guard let rootShapeID = feedback?.ordinaryObjectRootShapeID() else { return false }
+        let scopedFeedback: (any Tier2IRFeedback)?
+        if let protoID = info.protoShapeID {
+            let baseFB = feedback ?? JSReadOnlyCacheFeedback(code: info.ctorCode)
+            scopedFeedback = JSProtoScopedFeedback(
+                base: baseFB,
+                code: info.ctorCode,
+                targetProtoShapeID: protoID
+            )
+        } else {
+            scopedFeedback = feedback
+        }
+        let targetBodyCode: JSBytecode
+        var ctorIR: IRFunction
+        if info.isDerived && info.isForwardingDerived {
+            guard let superCode = info.superCtorCode else { return false }
+            targetBodyCode = superCode
+            let superFB = scopedFeedback?.calleeFeedback(for: superCode)
+            guard case .success(let built) = Tier2IRBuilder.build(code: superCode, feedback: superFB) else {
+                return false
+            }
+            ctorIR = built
+        } else if info.isDerived {
+            guard let superCode = info.superCtorCode else { return false }
+            targetBodyCode = info.ctorCode
+            let ctorFB = scopedFeedback?.calleeFeedback(for: info.ctorCode)
+            let dctx = IRDerivedConstructBuildContext(
+                superCtorCode: superCode,
+                baseFields: info.baseFields,
+                derivedFields: info.derivedFields
+            )
+            guard
+                case .success(let built) = Tier2IRBuilder.build(
+                    code: info.ctorCode,
+                    feedback: ctorFB,
+                    derivedConstruct: dctx
+                )
+            else { return false }
+            ctorIR = built
+        } else {
+            targetBodyCode = info.ctorCode
+            let ctorFB = scopedFeedback?.calleeFeedback(for: info.ctorCode)
+            guard case .success(let built) = Tier2IRBuilder.build(code: info.ctorCode, feedback: ctorFB)
+            else { return false }
+            ctorIR = built
+        }
+
+        // Inline nested pure calls inside the constructor (e.g. `super(n)` or `Animal.call(this, n)`).
+        let nestedOpts = Options(
+            maxInlineDepth: 2,
+            maxInlinedOps: min(200, max(0, options.maxInlinedOps - totalInlinedOps)),
+            maxSelfInlineOps: 0
+        )
+        inlineSpeculative(&ctorIR, feedback: scopedFeedback, options: nestedOpts)
+
+        // Verify constructor body has zero external side effects so deopting back to the caller's
+        // pre-construct snapshot (`deoptID`) is 100% spec-exact.
+        guard isPureConstructorBody(ctorIR) else { return false }
+        let ctorOps = ctorIR.blocks.reduce(0) { $0 + $1.instructions.count }
+        guard totalInlinedOps + ctorOps <= options.maxInlinedOps else { return false }
+
+        let callBlockIdx = fn.blockIndex(for: callBlockID)!
+        let callWord = fn.blocks[callBlockIdx].instructions[callInstIndex].bytecodeWord
+
+        // Emit pre-constructor setup right before the `constructSpeculative` instruction.
+        var setupInsns: [IRInstruction] = []
+        setupInsns.append(
+            IRInstruction(
+                op: .guardConstructTarget(
+                    ctorVal,
+                    expectedCode: info.ctorCode,
+                    expectedSuperCode: info.superCtorCode,
+                    deoptID: deoptID
+                ),
+                bytecodeWord: callWord
+            )
+        )
+        let protoVal = fn.allocateValue(type: .object)
+        setupInsns.append(
+            IRInstruction(
+                result: protoVal,
+                op: .loadCtorPrototype(ctor: ctorVal, deoptID: deoptID),
+                bytecodeWord: callWord
+            )
+        )
+        let instVal = fn.allocateValue(type: .object)
+        setupInsns.append(
+            IRInstruction(
+                result: instVal,
+                op: .allocConstructed(
+                    ctor: ctorVal,
+                    proto: protoVal,
+                    initialShapeID: rootShapeID,
+                    deoptID: deoptID
+                ),
+                bytecodeWord: callWord
+            )
+        )
+
+        func appendConstField(
+            _ field: IRConstantField,
+            on targetObj: IRValue,
+            isSuper: Bool,
+            into out: inout [IRInstruction]
+        ) {
+            let fv: IRValue
+            switch field.value {
+            case .number(let d):
+                if !(d.isZero && d.sign == .minus), let i = Int32(exactly: d) {
+                    let raw = fn.allocateValue(type: .int32)
+                    out.append(IRInstruction(result: raw, op: .constInt32(i), bytecodeWord: callWord))
+                    let boxed = fn.allocateValue(type: .tagged)
+                    out.append(IRInstruction(result: boxed, op: .boxInt32(raw), bytecodeWord: callWord))
+                    fv = boxed
+                } else {
+                    let raw = fn.allocateValue(type: .float64)
+                    out.append(IRInstruction(result: raw, op: .constFloat64(d), bytecodeWord: callWord))
+                    let boxed = fn.allocateValue(type: .tagged)
+                    out.append(IRInstruction(result: boxed, op: .boxFloat64(raw), bytecodeWord: callWord))
+                    fv = boxed
+                }
+            case .boolean(let flag):
+                let raw = fn.allocateValue(type: .bool)
+                out.append(IRInstruction(result: raw, op: .constBool(flag), bytecodeWord: callWord))
+                let boxed = fn.allocateValue(type: .tagged)
+                out.append(IRInstruction(result: boxed, op: .boxBool(raw), bytecodeWord: callWord))
+                fv = boxed
+            case .string(let s):
+                let str = fn.allocateValue(type: .string)
+                out.append(IRInstruction(result: str, op: .constString(s.text), bytecodeWord: callWord))
+                fv = str
+            case .null:
+                let n = fn.allocateValue(type: .tagged)
+                out.append(IRInstruction(result: n, op: .constNull, bytecodeWord: callWord))
+                fv = n
+            default:
+                let u = fn.allocateValue(type: .tagged)
+                out.append(IRInstruction(result: u, op: .constUndefined, bytecodeWord: callWord))
+                fv = u
+            }
+            out.append(
+                IRInstruction(
+                    op: .addOwnSlot(
+                        object: targetObj,
+                        value: fv,
+                        beforeShapeID: field.beforeShapeID,
+                        afterShapeID: field.afterShapeID,
+                        slot: field.slot,
+                        protoDepth: 0,
+                        hop0: 0,
+                        hop1: 0,
+                        hop2: 0,
+                        hop3: 0,
+                        hop4: 0,
+                        endsChain: false,
+                        source: .classField(
+                            ctorVal: ctorVal,
+                            isSuper: isSuper,
+                            fieldIndex: field.fieldIndex
+                        ),
+                        deoptID: deoptID
+                    ),
+                    bytecodeWord: callWord
+                )
+            )
+        }
+
+        if !info.isDerived || info.isForwardingDerived {
+            for field in info.baseFields {
+                appendConstField(field, on: instVal, isSuper: info.isForwardingDerived, into: &setupInsns)
+            }
+        }
+
+        fn.blocks[callBlockIdx].instructions.insert(contentsOf: setupInsns, at: callInstIndex)
+        let shiftedCallIdx = callInstIndex + setupInsns.count
+
+        let bodyRetVal =
+            (info.isDerived && !info.isForwardingDerived)
+            ? callResult
+            : fn.allocateValue(type: .tagged)
+
+        if !info.isDerived || info.isForwardingDerived {
+            var postInsns: [IRInstruction] = []
+            if info.isForwardingDerived && !info.derivedFields.isEmpty {
+                let baseRes = fn.allocateValue(type: .tagged)
+                postInsns.append(
+                    IRInstruction(
+                        result: baseRes,
+                        op: .selectConstructResult(instance: instVal, returned: bodyRetVal),
+                        bytecodeWord: callWord
+                    )
+                )
+                for field in info.derivedFields {
+                    appendConstField(field, on: baseRes, isSuper: false, into: &postInsns)
+                }
+                // Bind final `callResult` to `baseRes` via a trivial select or direct replacement.
+                postInsns.append(
+                    IRInstruction(
+                        result: callResult,
+                        op: .selectConstructResult(instance: baseRes, returned: bodyRetVal),
+                        bytecodeWord: callWord
+                    )
+                )
+            } else {
+                postInsns.append(
+                    IRInstruction(
+                        result: callResult,
+                        op: .selectConstructResult(instance: instVal, returned: bodyRetVal),
+                        bytecodeWord: callWord
+                    )
+                )
+            }
+            fn.blocks[callBlockIdx].instructions.insert(contentsOf: postInsns, at: shiftedCallIdx + 1)
+        }
+
+        let site = InlineCallSite(
+            calleeCode: targetBodyCode,
+            calleeValue: ctorVal,
+            receiver: instVal,
+            args: args,
+            resultReg: resultReg,
+            resumeWord: resumeWord,
+            deoptID: deoptID,
+            needsGuardFunction: false,
+            rollbackDeoptID: deoptID
+        )
+        performInline(
+            &fn,
+            callBlockID: callBlockID,
+            callInstIndex: shiftedCallIdx,
+            callResult: bodyRetVal,
+            site: site,
+            calleeIR: ctorIR
+        )
+        totalInlinedOps += ctorOps
+        return true
     }
 
     private struct InlineCallSite {
@@ -290,21 +854,37 @@ enum Tier2Optimizer {
         let resumeWord: Int
         let deoptID: Int
         let needsGuardFunction: Bool
+        var rollbackDeoptID: Int? = nil
+        var spreadArgsArray: IRValue? = nil
     }
 
-    static func isInlinableCallee(_ code: JSBytecode) -> Bool {
-        guard code.wordCount <= 120,
-            code.isCalledPlainlyOnObjects && !code.entry.isAsync && !code.entry.isGenerator
-                && !code.entry.isAsyncGenerator && code.environment == nil
+    static func isInlinableCallee(
+        _ code: JSBytecode,
+        allowConstructor: Bool = false,
+        allowPureArguments: Bool = false
+    ) -> Bool {
+        guard code.wordCount <= 220,
+            (code.entry.isCallable || (allowConstructor && code.entry.isConstructor))
+                && (!code.entry.takesArguments || (allowPureArguments && !code.entry.mirrorsParameters))
+                && !code.entry.mirrorsParameters
+                && !code.entry.isAsync && !code.entry.isGenerator
+                && !code.entry.isAsyncGenerator && !code.entry.isDerived
+                && code.environment == nil
         else { return false }
+        for hIdx in 0..<code.handlers.count {
+            if code.handlers.start[hIdx].kind != .close {
+                return false
+            }
+        }
         var w = 0
         while w < code.wordCount {
             guard let insn = code.instruction(at: w) else { return false }
+            if Tier2IRBuilder.isUnsupportedOpcode(insn.opcode) { return false }
             switch insn.opcode {
             case .pushWith, .beginClass, .finishClass, .classKey,
                 .getSuperConstructor, .getSuper, .setSuper,
                 .bindThis, .bindOuterThis,
-                .throw, .newObject, .newObjectFromPlan, .newArray, .construct:
+                .throw, .construct:
                 return false
             default:
                 break
@@ -402,6 +982,9 @@ enum Tier2Optimizer {
         // Create caller continuation snapshot for the nested inline frame chain
         let callSnap = fn.deoptSnapshots[site.deoptID]
         var callerLive = callSnap.liveRegisters
+        if let liveAfter = callSnap.postCallLiveRegs {
+            callerLive = callerLive.filter { liveAfter.contains($0.key) }
+        }
         if site.resultReg >= 0 {
             callerLive.removeValue(forKey: site.resultReg)
         }
@@ -429,6 +1012,44 @@ enum Tier2Optimizer {
                         valueMap[res.id] = boundReceiver
                     } else if pIdx == JSBytecode.functionRegister {
                         valueMap[res.id] = site.calleeValue ?? getUndef()
+                    } else if site.calleeCode.entry.takesRest && pIdx == site.calleeCode.parameterCount {
+                        let restElems =
+                            site.args.count > site.calleeCode.parameterCount
+                            ? Array(site.args[site.calleeCode.parameterCount...]) : []
+                        let restArr = fn.allocateValue(type: .object)
+                        fn.blocks[callBlockIdx].instructions.append(
+                            IRInstruction(
+                                result: restArr,
+                                op: .allocArray(
+                                    elems: restElems,
+                                    deoptID: site.rollbackDeoptID ?? site.deoptID
+                                ),
+                                bytecodeWord: callWord
+                            )
+                        )
+                        valueMap[res.id] = restArr
+                    } else if site.calleeCode.entry.takesArguments
+                        && !site.calleeCode.entry.mirrorsParameters
+                        && pIdx
+                            == site.calleeCode.parameterCount
+                            + (site.calleeCode.entry.takesRest ? 1 : 0)
+                    {
+                        if let spreadArr = site.spreadArgsArray {
+                            valueMap[res.id] = spreadArr
+                        } else {
+                            let argsArr = fn.allocateValue(type: .object)
+                            fn.blocks[callBlockIdx].instructions.append(
+                                IRInstruction(
+                                    result: argsArr,
+                                    op: .allocArray(
+                                        elems: site.args,
+                                        deoptID: site.rollbackDeoptID ?? site.deoptID
+                                    ),
+                                    bytecodeWord: callWord
+                                )
+                            )
+                            valueMap[res.id] = argsArr
+                        }
                     } else if pIdx >= 0 && pIdx < site.args.count {
                         valueMap[res.id] = site.args[pIdx]
                     } else {
@@ -442,40 +1063,46 @@ enum Tier2Optimizer {
 
         // Phase B: Clone callee deopt snapshots and link into nested caller snapshot chain
         var snapMap: [Int: Int] = [:]
-        // Pre-allocate snapshot IDs in order so parent links can be remapped cleanly
-        let snapBase = fn.deoptSnapshots.count
-        for (idx, snap) in calleeIR.deoptSnapshots.enumerated() {
-            snapMap[snap.id] = snapBase + idx
-        }
-        for snap in calleeIR.deoptSnapshots {
-            var remappedLive: [Int: IRValue] = [:]
-            for (reg, val) in snap.liveRegisters {
-                remappedLive[reg] = valueMap[val.id] ?? val
+        if let rollbackID = site.rollbackDeoptID {
+            for snap in calleeIR.deoptSnapshots {
+                snapMap[snap.id] = rollbackID
             }
-            if snap.callerSnapshotID == nil {
-                if let fnVal = site.calleeValue, remappedLive[JSBytecode.functionRegister] == nil {
-                    remappedLive[JSBytecode.functionRegister] = fnVal
-                }
-                if remappedLive[JSBytecode.thisRegister] == nil {
-                    remappedLive[JSBytecode.thisRegister] = boundReceiver
-                }
+        } else {
+            // Pre-allocate snapshot IDs in order so parent links can be remapped cleanly
+            let snapBase = fn.deoptSnapshots.count
+            for (idx, snap) in calleeIR.deoptSnapshots.enumerated() {
+                snapMap[snap.id] = snapBase + idx
             }
-            let parentID: Int? =
-                if let oldParent = snap.callerSnapshotID {
-                    snapMap[oldParent]!
-                } else {
-                    callerSnapID
+            for snap in calleeIR.deoptSnapshots {
+                var remappedLive: [Int: IRValue] = [:]
+                for (reg, val) in snap.liveRegisters {
+                    remappedLive[reg] = valueMap[val.id] ?? val
                 }
-            let resReg = snap.callerSnapshotID == nil ? site.resultReg : snap.resultReg
-            let depth = callSnap.inlineDepth + 1 + snap.inlineDepth
-            _ = fn.addSnapshot(
-                calleeCode: snap.calleeCode,
-                resumeWord: snap.resumeWord,
-                resultReg: resReg,
-                callerSnapshotID: parentID,
-                liveRegisters: remappedLive,
-                inlineDepth: depth
-            )
+                if snap.callerSnapshotID == nil {
+                    if let fnVal = site.calleeValue, remappedLive[JSBytecode.functionRegister] == nil {
+                        remappedLive[JSBytecode.functionRegister] = fnVal
+                    }
+                    if remappedLive[JSBytecode.thisRegister] == nil {
+                        remappedLive[JSBytecode.thisRegister] = boundReceiver
+                    }
+                }
+                let parentID: Int? =
+                    if let oldParent = snap.callerSnapshotID {
+                        snapMap[oldParent]!
+                    } else {
+                        callerSnapID
+                    }
+                let resReg = snap.callerSnapshotID == nil ? site.resultReg : snap.resultReg
+                let depth = callSnap.inlineDepth + 1 + snap.inlineDepth
+                _ = fn.addSnapshot(
+                    calleeCode: snap.calleeCode,
+                    resumeWord: snap.resumeWord,
+                    resultReg: resReg,
+                    callerSnapshotID: parentID,
+                    liveRegisters: remappedLive,
+                    inlineDepth: depth
+                )
+            }
         }
 
         // Phase C: Clone callee instructions into cloned blocks and collect return edges
@@ -525,6 +1152,34 @@ enum Tier2Optimizer {
                         isGlobal: false,
                         globalSlot: gs,
                         value: val,
+                        scopeOwner: site.calleeValue,
+                        deoptID: d
+                    )
+                case .getPrivate(let c, let off, let obj, let owner, let d)
+                where owner == nil && site.calleeCode !== fn.rootCode:
+                    op = .getPrivate(
+                        code: c,
+                        varOffset: off,
+                        object: obj,
+                        scopeOwner: site.calleeValue,
+                        deoptID: d
+                    )
+                case .setPrivate(let c, let off, let obj, let val, let owner, let d)
+                where owner == nil && site.calleeCode !== fn.rootCode:
+                    op = .setPrivate(
+                        code: c,
+                        varOffset: off,
+                        object: obj,
+                        value: val,
+                        scopeOwner: site.calleeValue,
+                        deoptID: d
+                    )
+                case .hasPrivate(let c, let off, let obj, let owner, let d)
+                where owner == nil && site.calleeCode !== fn.rootCode:
+                    op = .hasPrivate(
+                        code: c,
+                        varOffset: off,
+                        object: obj,
                         scopeOwner: site.calleeValue,
                         deoptID: d
                     )
@@ -802,7 +1457,31 @@ enum Tier2Optimizer {
                     let ka = knownScalar(of: a, defs: defs)
                     let kb = knownScalar(of: b, defs: defs)
                     let mask = maskFor(deoptID)
-                    if (ka.isInt32 && kb.isInt32) || mask.isOnlyInt32 {
+                    if case .charFromCode(let ch) = defs[a.id],
+                        case .constString(let s) = defs[b.id],
+                        s.utf16.count == 1, let unit = s.utf16.first
+                    {
+                        let cVal = fn.allocateValue(type: .int32)
+                        newInsns.append(
+                            IRInstruction(result: cVal, op: .constInt32(Int32(unit)), bytecodeWord: w)
+                        )
+                        newInsns.append(
+                            IRInstruction(result: res, op: .cmpI32(cmpOp, ch, cVal), bytecodeWord: w)
+                        )
+                        changed = true
+                    } else if case .constString(let s) = defs[a.id],
+                        case .charFromCode(let ch) = defs[b.id],
+                        s.utf16.count == 1, let unit = s.utf16.first
+                    {
+                        let cVal = fn.allocateValue(type: .int32)
+                        newInsns.append(
+                            IRInstruction(result: cVal, op: .constInt32(Int32(unit)), bytecodeWord: w)
+                        )
+                        newInsns.append(
+                            IRInstruction(result: res, op: .cmpI32(cmpOp, cVal, ch), bytecodeWord: w)
+                        )
+                        changed = true
+                    } else if (ka.isInt32 && kb.isInt32) || mask.isOnlyInt32 {
                         let la = unboxToI32(a, deoptID: deoptID)
                         let lb = unboxToI32(b, deoptID: deoptID)
                         newInsns.append(
@@ -930,6 +1609,13 @@ enum Tier2Optimizer {
                         changed = true
                         continue
                     }
+                    if case .selectTupleElem(_, let elems) = defOp(of: rv),
+                        elems.allSatisfy({ knownScalar(of: resolve($0), defs: defs).isInt32 })
+                    {
+                        fn.blocks[bIdx].instructions.remove(at: i)
+                        changed = true
+                        continue
+                    }
                     if case .boxFloat64(let rawF) = defOp(of: rv) {
                         fn.blocks[bIdx].instructions[i].op = .guardInt32(resolve(rawF), deoptID: deoptID)
                         changed = true
@@ -960,6 +1646,15 @@ enum Tier2Optimizer {
                         changed = true
                         continue
                     }
+                case .guardBounds(let idx, let len, _):
+                    if case .constInt32(let ci) = defOp(of: idx),
+                        case .constInt32(let cl) = defOp(of: len),
+                        ci >= 0 && ci < cl
+                    {
+                        fn.blocks[bIdx].instructions.remove(at: i)
+                        changed = true
+                        continue
+                    }
                 case .branch(let cond, let tTarget, let fTarget):
                     if case .constBool(let flag) = defOp(of: cond) {
                         fn.blocks[bIdx].instructions[i].op = .jump(target: flag ? tTarget : fTarget)
@@ -985,6 +1680,19 @@ enum Tier2Optimizer {
                         replacement = resolve(raw)
                     } else if case .boxFloat64(let rawF) = defOp(of: v) {
                         rewriteOp = .f64ToI32(resolve(rawF), deoptID: deoptID)
+                    } else if case .selectTupleElem(let idx, let elems) = defOp(of: v) {
+                        var rawI32s: [IRValue] = []
+                        rawI32s.reserveCapacity(elems.count)
+                        for e in elems {
+                            if case .int32(let r) = knownScalar(of: resolve(e), defs: defs) {
+                                rawI32s.append(resolve(r))
+                            } else {
+                                break
+                            }
+                        }
+                        if rawI32s.count == elems.count {
+                            rewriteOp = .selectTupleI32(index: resolve(idx), elems: rawI32s)
+                        }
                     }
                 case .unboxFloat64(let v, _):
                     if case .boxFloat64(let raw) = defOp(of: v) {
@@ -1008,23 +1716,51 @@ enum Tier2Optimizer {
                         rewriteOp = .cmpI32(.ne, resolve(raw), zero)
                     }
                 case .isNullish(let v):
-                    switch defOp(of: v) {
-                    case .constUndefined, .constNull:
-                        rewriteOp = .constBool(true)
-                    case .boxInt32, .boxFloat64, .boxBool, .constString, .allocArray, .charFromCode:
+                    let rv = resolve(v)
+                    if rv.type == .object || rv.type == .borrowedObj || rv.type == .string
+                        || !rv.type.isTaggedCompatible
+                    {
                         rewriteOp = .constBool(false)
-                    default:
-                        break
+                    } else {
+                        switch defOp(of: rv) {
+                        case .constUndefined, .constNull:
+                            rewriteOp = .constBool(true)
+                        case .boxInt32, .boxFloat64, .boxBool, .constString, .allocArray, .charFromCode:
+                            rewriteOp = .constBool(false)
+                        default:
+                            break
+                        }
                     }
+                case .selectConstructResult(let instVal, let retVal):
+                    let rRet = resolve(retVal)
+                    if rRet.type == .string || !rRet.type.isTaggedCompatible {
+                        replacement = resolve(instVal)
+                    } else {
+                        switch defOp(of: rRet) {
+                        case .constUndefined, .constNull, .constBool, .constInt32, .constFloat64,
+                            .constString, .boxInt32, .boxFloat64, .boxBool, .charFromCode:
+                            replacement = resolve(instVal)
+                        default:
+                            break
+                        }
+                    }
+
                 case .isUndefined(let v):
-                    switch defOp(of: v) {
-                    case .constUndefined:
-                        rewriteOp = .constBool(true)
-                    case .constNull, .boxInt32, .boxFloat64, .boxBool, .constString, .allocArray,
-                        .charFromCode:
+                    let rv = resolve(v)
+                    if rv.type == .object || rv.type == .borrowedObj || rv.type == .string
+                        || !rv.type.isTaggedCompatible
+                    {
                         rewriteOp = .constBool(false)
-                    default:
-                        break
+                    } else {
+                        switch defOp(of: rv) {
+                        case .constUndefined:
+                            rewriteOp = .constBool(true)
+                        case .constNull, .boxInt32, .boxFloat64, .boxBool, .constString, .allocArray,
+                            .charFromCode:
+                            rewriteOp = .constBool(false)
+                        default:
+                            break
+                        }
                     }
                 case .unboxRawBitsI32(let v, _):
                     if case .boxRawBitsI32(let raw) = defOp(of: v) {
@@ -1108,6 +1844,163 @@ enum Tier2Optimizer {
                 case .cmpF64(let op, let a, let b):
                     if case .constFloat64(let ca) = defOp(of: a), case .constFloat64(let cb) = defOp(of: b) {
                         rewriteOp = .constBool(evalCmp(op, ca, cb))
+                    }
+                case .stringLength(let s):
+                    if case .constString(let text) = defOp(of: s) {
+                        rewriteOp = .constInt32(Int32(text.utf16.count))
+                    } else if case .appendSubInt32(let base, let valI32, let code, let constIdx) = defOp(
+                        of: s
+                    ) {
+                        let suffixLen: Int32 =
+                            if case .string(let suf) = code.constants[constIdx] {
+                                Int32(suf.length)
+                            } else {
+                                0
+                            }
+                        let baseLen = fn.allocateValue(type: .int32)
+                        let digitLen = fn.allocateValue(type: .int32)
+                        fn.blocks[bIdx].instructions.insert(
+                            IRInstruction(
+                                result: baseLen,
+                                op: .stringLength(string: resolve(base)),
+                                bytecodeWord: inst.bytecodeWord
+                            ),
+                            at: i
+                        )
+                        defs[baseLen.id] = .stringLength(string: resolve(base))
+                        i += 1
+                        fn.blocks[bIdx].instructions.insert(
+                            IRInstruction(
+                                result: digitLen,
+                                op: .int32DecimalLength(resolve(valI32)),
+                                bytecodeWord: inst.bytecodeWord
+                            ),
+                            at: i
+                        )
+                        defs[digitLen.id] = .int32DecimalLength(resolve(valI32))
+                        i += 1
+                        if suffixLen == 0 {
+                            rewriteOp = .addI32Wrap(baseLen, digitLen)
+                        } else {
+                            let sumBD = fn.allocateValue(type: .int32)
+                            let sufConst = fn.allocateValue(type: .int32)
+                            fn.blocks[bIdx].instructions.insert(
+                                IRInstruction(
+                                    result: sumBD,
+                                    op: .addI32Wrap(baseLen, digitLen),
+                                    bytecodeWord: inst.bytecodeWord
+                                ),
+                                at: i
+                            )
+                            defs[sumBD.id] = .addI32Wrap(baseLen, digitLen)
+                            i += 1
+                            fn.blocks[bIdx].instructions.insert(
+                                IRInstruction(
+                                    result: sufConst,
+                                    op: .constInt32(suffixLen),
+                                    bytecodeWord: inst.bytecodeWord
+                                ),
+                                at: i
+                            )
+                            defs[sufConst.id] = .constInt32(suffixLen)
+                            i += 1
+                            rewriteOp = .addI32Wrap(sumBD, sufConst)
+                        }
+                    }
+                case .appendSubstitution(let base, let val, let code, let constIdx, _):
+                    if case .boxInt32(let rawI32) = defOp(of: val) {
+                        rewriteOp = .appendSubInt32(
+                            base: resolve(base),
+                            value: resolve(rawI32),
+                            code: code,
+                            constantIndex: constIdx
+                        )
+                    }
+                case .loadOwnSlot(let obj, _):
+                    if case .loadTemplateObject(let tCode, let siteIdx) = defOp(of: obj) {
+                        // A template object's only own non-index named data property is `"raw"`.
+                        rewriteOp = .loadTemplateRaw(code: tCode, siteIndex: siteIdx)
+                    }
+                case .runtimeFallback(let bcWord, let ops, let deoptID):
+                    let snapCode = fn.deoptSnapshots[deoptID].calleeCode
+                    if let bcInsn = snapCode.instruction(at: bcWord) {
+                        switch bcInsn.opcode {
+                        case .getLength where ops.count == 1:
+                            if case .loadTemplateObject(let tCode, let siteIdx) = defOp(of: ops[0]) {
+                                let count = Int32(tCode.templates[Int32(siteIdx)].pointee.cooked.count)
+                                let raw = fn.allocateValue(type: .int32)
+                                fn.blocks[bIdx].instructions.insert(
+                                    IRInstruction(
+                                        result: raw,
+                                        op: .constInt32(count),
+                                        bytecodeWord: inst.bytecodeWord
+                                    ),
+                                    at: i
+                                )
+                                defs[raw.id] = .constInt32(count)
+                                i += 1
+                                rewriteOp = .boxInt32(raw)
+                            } else if case .loadTemplateRaw(let tCode, let siteIdx) = defOp(of: ops[0]) {
+                                let count = Int32(tCode.templates[Int32(siteIdx)].pointee.raw.count)
+                                let raw = fn.allocateValue(type: .int32)
+                                fn.blocks[bIdx].instructions.insert(
+                                    IRInstruction(
+                                        result: raw,
+                                        op: .constInt32(count),
+                                        bytecodeWord: inst.bytecodeWord
+                                    ),
+                                    at: i
+                                )
+                                defs[raw.id] = .constInt32(count)
+                                i += 1
+                                rewriteOp = .boxInt32(raw)
+                            }
+                        case .getElement where ops.count == 2:
+                            let constIdx: Int? = {
+                                if case .boxInt32(let raw) = defOp(of: ops[1]),
+                                    case .constInt32(let c) = defOp(of: raw)
+                                {
+                                    return Int(c)
+                                }
+                                return nil
+                            }()
+                            if let k = constIdx, k >= 0 {
+                                if case .loadTemplateObject(let tCode, let siteIdx) = defOp(of: ops[0]) {
+                                    let cooked = tCode.templates[Int32(siteIdx)].pointee.cooked
+                                    if k < cooked.count {
+                                        if let s = cooked[k] {
+                                            rewriteOp = .constString(s.text)
+                                            fn.values[res.id].type = .string
+                                            fn.blocks[bIdx].instructions[i].result = IRValue(
+                                                id: res.id,
+                                                type: .string
+                                            )
+                                        } else {
+                                            rewriteOp = .constUndefined
+                                        }
+                                    }
+                                } else if case .loadTemplateRaw(let tCode, let siteIdx) = defOp(of: ops[0]) {
+                                    let rawArr = tCode.templates[Int32(siteIdx)].pointee.raw
+                                    if k < rawArr.count {
+                                        rewriteOp = .constString(rawArr[k])
+                                        fn.values[res.id].type = .string
+                                        fn.blocks[bIdx].instructions[i].result = IRValue(
+                                            id: res.id,
+                                            type: .string
+                                        )
+                                    }
+                                }
+                            }
+                        case .getNamed where ops.count == 1:
+                            if case .loadTemplateObject(let tCode, let siteIdx) = defOp(of: ops[0]) {
+                                let nameIdx = bcInsn.operands[2].word
+                                if snapCode.names[nameIdx].pointee.text.text == "raw" {
+                                    rewriteOp = .loadTemplateRaw(code: tCode, siteIndex: siteIdx)
+                                }
+                            }
+                        default:
+                            break
+                        }
                     }
                 default:
                     break
@@ -1819,6 +2712,17 @@ enum Tier2Optimizer {
                     kept.append(inst)
                     continue
 
+                case .isNullish(let v), .isUndefined(let v):
+                    if v.type == .object || v.type == .borrowedObj || v.type == .string
+                        || !v.type.isTaggedCompatible
+                        || imm.contains(.object(v.id)) || imm.contains(.string(v.id))
+                        || imm.contains(.number(v.id)) || imm.contains(.bool(v.id))
+                    {
+                        inst.op = .constBool(false)
+                        kept.append(inst)
+                        continue
+                    }
+
                 // 2. Redundant heap load elimination & store-to-load forwarding
                 case .loadOwnSlot(let obj, let slot):
                     if let res = inst.result {
@@ -2074,9 +2978,11 @@ enum Tier2Optimizer {
 
     // MARK: - Pass 4: LICM (Loop-Invariant Code Motion)
 
-    static func hoistLoopInvariants(_ fn: inout IRFunction) {
+    @discardableResult
+    static func hoistLoopInvariants(_ fn: inout IRFunction) -> Bool {
         fn.recomputeCFGAndLoops()
-        guard !fn.loops.isEmpty else { return }
+        guard !fn.loops.isEmpty else { return false }
+        var hoistedAnythingGlobal = false
 
         // Process loops innermost-first so invariants hoist across nested loops
         let orderedHeaders = fn.loops.sorted { $0.depth > $1.depth }.map(\.headerBlockID)
@@ -2193,10 +3099,25 @@ enum Tier2Optimizer {
                         let needsPreheaderSnap: Bool
 
                         switch inst.op {
-                        case .guardFunction, .guardNativeDirect, .guardInt32, .guardNumber, .guardBool,
-                            .guardObject, .guardString:
+                        case .guardFunction, .guardForwarding, .guardBoundFunction,
+                            .guardNativeDirect, .guardInt32,
+                            .guardNumber, .guardBool, .guardObject, .guardString:
                             canHoist = preheaderSnapID != nil
                             needsPreheaderSnap = true
+                        case .guardConstructTarget, .guardObjectProtoShape:
+                            canHoist =
+                                !loopEffects.clobberAll && !loopEffects.changesShape
+                                && preheaderSnapID != nil
+                            needsPreheaderSnap = true
+                        case .loadCtorPrototype, .protoInstanceOf:
+                            canHoist =
+                                !loopEffects.clobberAll && !loopEffects.changesShape
+                                && loopEffects.writtenSlots.isEmpty && preheaderSnapID != nil
+                            needsPreheaderSnap = true
+                        case .loadBoundTarget, .loadBoundThis, .loadBoundArg,
+                            .loadTemplateObject, .loadTemplateRaw:
+                            canHoist = true
+                            needsPreheaderSnap = false
                         case .loadSuperBase:
                             canHoist = !loopEffects.clobberAll && preheaderSnapID != nil
                             needsPreheaderSnap = true
@@ -2240,6 +3161,12 @@ enum Tier2Optimizer {
                                 !loopEffects.clobberAll && !loopEffects.resizesArray
                                 && guardedArrayOutside.contains(arr.id)
                             needsPreheaderSnap = false
+                        case .mathMinMaxArray(_, let arr, _):
+                            canHoist =
+                                !loopEffects.clobberAll && !loopEffects.writesElement
+                                && !loopEffects.resizesArray
+                                && guardedArrayOutside.contains(arr.id) && preheaderSnapID != nil
+                            needsPreheaderSnap = true
                         case .loadOwnSlot(let obj, let slot):
                             canHoist =
                                 !loopEffects.clobberAll && !loopEffects.changesShape
@@ -2265,7 +3192,7 @@ enum Tier2Optimizer {
                             .logicalNot, .boxInt32, .boxFloat64, .boxBool, .i32ToF64, .f64ToI32Trunc:
                             canHoist = true
                             needsPreheaderSnap = false
-                        case .unboxInt32, .unboxFloat64, .unboxBool:
+                        case .unboxInt32, .unboxFloat64, .unboxBool, .f64ToI32:
                             canHoist = preheaderSnapID != nil
                             needsPreheaderSnap = true
                         default:
@@ -2301,12 +3228,14 @@ enum Tier2Optimizer {
                         default: break
                         }
                         hoistedAny = true
+                        hoistedAnythingGlobal = true
                     }
                 }
             }
         }
 
         fn.recomputeCFGAndLoops()
+        return hoistedAnythingGlobal
     }
 
     private static func ensurePreheader(for loop: IRLoopInfo, in fn: inout IRFunction) -> Int? {
@@ -2429,9 +3358,1177 @@ enum Tier2Optimizer {
         )
     }
 
+    // MARK: - Pass 1b: Pure Single-Scope Closure Factory Scalar Replacement
+
+    private enum FactoryExpr {
+        case param(Int)
+        case int32(Int32)
+        case float64(Double)
+        case bool(Bool)
+        case nullVal
+        case undefinedVal
+        case closure(JSBytecode)
+    }
+
+    private struct PureClosureFactory {
+        let factoryLayout: UnsafeMutableRawPointer
+        let closureCode: JSBytecode
+        let slotInits: [Int: FactoryExpr]
+    }
+
+    private static func analyzePureClosureFactory(_ code: JSBytecode) -> PureClosureFactory? {
+        guard let envPtr = code.environment,
+            code.wordCount > 0 && code.wordCount <= 60,
+            code.handlers.count == 0,
+            code.entry.isCallable,
+            !code.entry.isAsync && !code.entry.isGenerator && !code.entry.isAsyncGenerator,
+            !code.entry.takesEveryArgument && !code.entry.isDerived && !code.entry.mirrorsParameters,
+            !envPtr.pointee.holdsReceiver && !envPtr.pointee.holdsFunction
+        else { return nil }
+
+        let factoryLayout = Unmanaged.passUnretained(envPtr.pointee.block.layout).toOpaque()
+        let envOff = JSJITOffsets.shared.environmentCache
+
+        var regExpr: [Int: FactoryExpr] = [:]
+        for p in 0..<code.parameterCount {
+            regExpr[p] = .param(p)
+        }
+        var slotInits: [Int: FactoryExpr] = [:]
+        var closureCode: JSBytecode? = nil
+
+        var w = 0
+        while w < code.wordCount {
+            guard let insn = code.instruction(at: w) else { return nil }
+            let ops = insn.operands
+            switch insn.opcode {
+            case .loadUndefined:
+                regExpr[Int(ops[0].word)] = .undefinedVal
+            case .loadNull:
+                regExpr[Int(ops[0].word)] = .nullVal
+            case .loadTrue:
+                regExpr[Int(ops[0].word)] = .bool(true)
+            case .loadFalse:
+                regExpr[Int(ops[0].word)] = .bool(false)
+            case .loadConstant:
+                guard let cIdx = JSBytecode.value(ofOperand: ops[1].word) else { return nil }
+                switch code.constants[cIdx] {
+                case .number(let n):
+                    if let i = Int32(exactly: n), n.bitPattern != (-0.0 as Double).bitPattern {
+                        regExpr[Int(ops[0].word)] = .int32(i)
+                    } else {
+                        regExpr[Int(ops[0].word)] = .float64(n)
+                    }
+                case .boolean(let b):
+                    regExpr[Int(ops[0].word)] = .bool(b)
+                case .null:
+                    regExpr[Int(ops[0].word)] = .nullVal
+                case .undefined:
+                    regExpr[Int(ops[0].word)] = .undefinedVal
+                default:
+                    return nil
+                }
+            case .move:
+                guard let src = regExpr[Int(ops[1].word)] else { return nil }
+                regExpr[Int(ops[0].word)] = src
+            case .initializeVariable, .setVariable:
+                let varOffset = Int(ops[0].word)
+                guard let src = regExpr[Int(ops[1].word)] else { return nil }
+                if case .closure = src { return nil }
+                let cachePtr = UnsafeRawPointer(code.variables.start) + varOffset
+                let fixedStart = cachePtr.load(
+                    fromByteOffset: envOff.fixedStart,
+                    as: UnsafeMutableRawPointer?.self
+                )
+                let targetLayout = cachePtr.load(
+                    fromByteOffset: envOff.targetLayout,
+                    as: UnsafeMutableRawPointer?.self
+                )
+                let distance = cachePtr.load(fromByteOffset: envOff.distance, as: Int32.self)
+                let slot = Int(cachePtr.load(fromByteOffset: envOff.slot, as: Int32.self))
+                guard fixedStart == factoryLayout, targetLayout == factoryLayout, distance == 0,
+                    slot >= 0 && slot < 8
+                else { return nil }
+                slotInits[slot] = src
+            case .newFunction:
+                guard closureCode == nil else { return nil }
+                let fnNode = code.functions[ops[1].word].pointee
+                guard let rawChild = fnNode.compiledRaw else { return nil }
+                let childCode = Unmanaged<JSBytecode>.fromOpaque(rawChild).takeUnretainedValue()
+                guard childCode.environment == nil else { return nil }
+                closureCode = childCode
+                regExpr[Int(ops[0].word)] = .closure(childCode)
+            case .return:
+                guard let ret = regExpr[Int(ops[0].word)], case .closure(let retCode) = ret,
+                    let expected = closureCode, retCode === expected
+                else { return nil }
+                return PureClosureFactory(
+                    factoryLayout: factoryLayout,
+                    closureCode: retCode,
+                    slotInits: slotInits
+                )
+            default:
+                return nil
+            }
+            w = insn.end
+        }
+        return nil
+    }
+
+    /// Scalar-replaces calls to non-escaping pure single-scope closure factories (`callDirect` to a
+    /// factory `F` whose returned closure `G` was already inlined at its call sites) when every
+    /// captured slot access and snapshot user lies in a pure region dominated by the factory call.
+    @discardableResult
+    static func scalarReplaceClosureFactories(_ fn: inout IRFunction) -> Bool {
+        var replacedAny = false
+        let envOff = JSJITOffsets.shared.environmentCache
+
+        var searchAgain = true
+        while searchAgain {
+            searchAgain = false
+            fn.recomputeCFGAndLoops()
+
+            // Collect real instruction users and snapshot users per value ID.
+            var realUses: [Int: [(bIdx: Int, iIdx: Int)]] = [:]
+            var snapUsers: [Int: [(bIdx: Int, iIdx: Int)]] = [:]
+            for bIdx in fn.blocks.indices {
+                for (iIdx, inst) in fn.blocks[bIdx].instructions.enumerated() {
+                    for opnd in inst.op.operands {
+                        realUses[opnd.id, default: []].append((bIdx, iIdx))
+                    }
+                    if let dID = inst.op.deoptID {
+                        snapUsers[dID, default: []].append((bIdx, iIdx))
+                    }
+                }
+            }
+
+            candidateSearch: for allocBIdx in fn.blocks.indices {
+                for allocIIdx in fn.blocks[allocBIdx].instructions.indices {
+                    let allocInst = fn.blocks[allocBIdx].instructions[allocIIdx]
+                    guard let closureVal = allocInst.result,
+                        case .callDirect(
+                            let factoryCode,
+                            _,
+                            _,
+                            let callArgs,
+                            _,
+                            _,
+                            let preCallDeopt
+                        ) = allocInst.op,
+                        let factory = analyzePureClosureFactory(factoryCode)
+                    else { continue }
+
+                    let valID = closureVal.id
+                    let allocBID = fn.blocks[allocBIdx].id
+                    let allocDepth = fn.blocks[allocBIdx].loopDepth
+
+                    // `preCallDeopt` itself must not reference `valID`.
+                    do {
+                        var cur: Int? = preCallDeopt
+                        var steps = 0
+                        var refsInPre = false
+                        while let id = cur, steps <= fn.deoptSnapshots.count {
+                            if fn.deoptSnapshots[id].liveRegisters.values.contains(where: { $0.id == valID })
+                            {
+                                refsInPre = true
+                                break
+                            }
+                            cur = fn.deoptSnapshots[id].callerSnapshotID
+                            steps += 1
+                        }
+                        if refsInPre { continue }
+                    }
+
+                    // Every real instruction use of `closureVal` must be a `guardFunction`,
+                    // `loadEnvVar`, or `storeEnvVar` targeting `factory.factoryLayout` at distance 0.
+                    let uses = realUses[valID] ?? []
+                    if uses.isEmpty { continue }
+                    var accessSlots: [Int: Int] = [:]  // encoded(bIdx, iIdx) -> slot
+                    var mutableSlots = Set<Int>()
+                    var guardLocs = Set<Int>()
+                    var validUses = true
+                    for loc in uses {
+                        let inst = fn.blocks[loc.bIdx].instructions[loc.iIdx]
+                        let enc = loc.bIdx * 1_000_000 + loc.iIdx
+                        switch inst.op {
+                        case .guardFunction(let v, let expCode, _)
+                        where v.id == valID && expCode === factory.closureCode:
+                            guardLocs.insert(enc)
+                        case .loadEnvVar(let c, let off, false, _, let owner, _)
+                        where owner?.id == valID:
+                            let cachePtr = UnsafeRawPointer(c.variables.start) + off
+                            let fixedStart = cachePtr.load(
+                                fromByteOffset: envOff.fixedStart,
+                                as: UnsafeMutableRawPointer?.self
+                            )
+                            let targetLayout = cachePtr.load(
+                                fromByteOffset: envOff.targetLayout,
+                                as: UnsafeMutableRawPointer?.self
+                            )
+                            let dist = cachePtr.load(fromByteOffset: envOff.distance, as: Int32.self)
+                            let slot = Int(cachePtr.load(fromByteOffset: envOff.slot, as: Int32.self))
+                            guard fixedStart == factory.factoryLayout,
+                                targetLayout == factory.factoryLayout,
+                                dist == 0, factory.slotInits[slot] != nil
+                            else {
+                                validUses = false
+                                break
+                            }
+                            accessSlots[enc] = slot
+                        case .storeEnvVar(let c, let off, false, _, let v, let owner, _)
+                        where owner?.id == valID && v.id != valID:
+                            let cachePtr = UnsafeRawPointer(c.variables.start) + off
+                            let fixedStart = cachePtr.load(
+                                fromByteOffset: envOff.fixedStart,
+                                as: UnsafeMutableRawPointer?.self
+                            )
+                            let targetLayout = cachePtr.load(
+                                fromByteOffset: envOff.targetLayout,
+                                as: UnsafeMutableRawPointer?.self
+                            )
+                            let dist = cachePtr.load(fromByteOffset: envOff.distance, as: Int32.self)
+                            let slot = Int(cachePtr.load(fromByteOffset: envOff.slot, as: Int32.self))
+                            guard fixedStart == factory.factoryLayout,
+                                targetLayout == factory.factoryLayout,
+                                dist == 0, factory.slotInits[slot] != nil
+                            else {
+                                validUses = false
+                                break
+                            }
+                            accessSlots[enc] = slot
+                            mutableSlots.insert(slot)
+                        default:
+                            validUses = false
+                        }
+                        if !validUses { break }
+                    }
+                    if !validUses { continue }
+
+                    // Collect all snapshot users referencing `valID` (excluding self-uses which will be erased).
+                    var ignoredEncoded = guardLocs
+                    for enc in accessSlots.keys { ignoredEncoded.insert(enc) }
+                    var externalSnapLocs: [(bIdx: Int, iIdx: Int)] = []
+                    var seenSnapLocs = Set<Int>()
+                    for (dID, locs) in snapUsers {
+                        var refsVal = false
+                        var cur: Int? = dID
+                        var steps = 0
+                        while let id = cur, steps <= fn.deoptSnapshots.count {
+                            if fn.deoptSnapshots[id].liveRegisters.values.contains(where: { $0.id == valID })
+                            {
+                                refsVal = true
+                                break
+                            }
+                            cur = fn.deoptSnapshots[id].callerSnapshotID
+                            steps += 1
+                        }
+                        guard refsVal else { continue }
+                        for loc in locs {
+                            let enc = loc.bIdx * 1_000_000 + loc.iIdx
+                            if ignoredEncoded.contains(enc) { continue }
+                            if seenSnapLocs.insert(enc).inserted {
+                                externalSnapLocs.append(loc)
+                            }
+                        }
+                    }
+
+                    // Build the minimal pure region covering all real uses and snapshot uses of `valID`,
+                    // walking backward to `allocBID`. Every block in the region must be dominated by
+                    // `allocBID`, have `loopDepth >= allocDepth`, and no region block may loop back to `allocBID`.
+                    var regionBlocks = Set<Int>([allocBID])
+                    var worklist: [Int] = []
+                    var maxIdxInBlock: [Int: Int] = [:]
+                    let allLocs = uses + externalSnapLocs
+                    var regionValid = true
+                    for loc in allLocs {
+                        let b = fn.blocks[loc.bIdx]
+                        if b.loopDepth < allocDepth || !fn.dominates(allocBID, b.id) {
+                            regionValid = false
+                            break
+                        }
+                        if loc.bIdx == allocBIdx && loc.iIdx <= allocIIdx {
+                            regionValid = false
+                            break
+                        }
+                        maxIdxInBlock[loc.bIdx] = max(maxIdxInBlock[loc.bIdx] ?? -1, loc.iIdx)
+                        if regionBlocks.insert(b.id).inserted {
+                            worklist.append(b.id)
+                        }
+                    }
+                    if !regionValid { continue }
+
+                    while let curID = worklist.popLast() {
+                        guard let cIdx = fn.blockIndex(for: curID) else {
+                            regionValid = false
+                            break
+                        }
+                        if fn.blocks[cIdx].loopDepth < allocDepth || !fn.dominates(allocBID, curID) {
+                            regionValid = false
+                            break
+                        }
+                        for pred in fn.blocks[cIdx].predecessors {
+                            if pred == allocBID { continue }
+                            if regionBlocks.insert(pred).inserted {
+                                worklist.append(pred)
+                            }
+                        }
+                    }
+                    if !regionValid { continue }
+
+                    // Ensure the region does not loop back into `allocBID` (so `closureVal` never lives
+                    // across its own outer loop backedge).
+                    for pred in fn.blocks[allocBIdx].predecessors {
+                        if regionBlocks.contains(pred) {
+                            regionValid = false
+                            break
+                        }
+                    }
+                    if !regionValid { continue }
+
+                    // Verify every instruction along every path inside `regionBlocks` has no external side effects.
+                    let defs = buildDefOpMap(fn)
+                    func isPureInClosureRegion(_ op: IROp, encoded: Int) -> Bool {
+                        if guardLocs.contains(encoded) || accessSlots[encoded] != nil { return true }
+                        switch op {
+                        case .stepCheck:
+                            return true
+                        case .genericAdd(let a, let b, _), .genericSub(let a, let b, _),
+                            .genericMul(let a, let b, _), .genericDiv(let a, let b, _),
+                            .genericRem(let a, let b, _), .genericPow(let a, let b, _),
+                            .genericBitOp(_, let a, let b, _), .genericCmp(_, let a, let b, _):
+                            let sa = knownScalar(of: a, defs: defs)
+                            let sb = knownScalar(of: b, defs: defs)
+                            // Note: operands may come from `loadEnvVar` of this virtual closure (not yet
+                            // specialized), which can still only be numeric/primitive if the op itself is
+                            // pure — only allow `generic*` when both operands are known numeric or when
+                            // we haven't specialized yet? Wait: `genericAdd` on arbitrary objects could call
+                            // `valueOf()`! So ONLY allow `generic*` if it is already specialized OR both
+                            // operands are known numeric or come from numeric virtual slots!
+                            return sa.isNumeric && sb.isNumeric
+                        default:
+                            break
+                        }
+                        switch op.memoryEffect {
+                        case .none, .guardCheck, .readHeap:
+                            return true
+                        default:
+                            return false
+                        }
+                    }
+
+                    // Check region purity; remember we can run `specializeTypesAndPeephole` before this
+                    // pass so numeric `genericAdd`s are already specialized to `addI32`/`addF64`!
+                    for rBID in regionBlocks {
+                        guard let rIdx = fn.blockIndex(for: rBID) else {
+                            regionValid = false
+                            break
+                        }
+                        let startK = (rBID == allocBID) ? (allocIIdx + 1) : 0
+                        let hasRegionSucc = fn.blocks[rIdx].successors.contains {
+                            $0 != allocBID && regionBlocks.contains($0)
+                        }
+                        let endK =
+                            hasRegionSucc
+                            ? fn.blocks[rIdx].instructions.count
+                            : ((maxIdxInBlock[rIdx] ?? -1) + 1)
+                        guard startK <= endK else { continue }
+                        for k in startK..<endK {
+                            let enc = rIdx * 1_000_000 + k
+                            if !isPureInClosureRegion(fn.blocks[rIdx].instructions[k].op, encoded: enc) {
+                                regionValid = false
+                                break
+                            }
+                        }
+                        if !regionValid { break }
+                    }
+                    if !regionValid { continue }
+
+                    // All checks passed! Materialize initial slot values at `allocLoc`.
+                    var initInsns: [IRInstruction] = []
+                    var initValBySlot: [Int: IRValue] = [:]
+                    let allocWord = allocInst.bytecodeWord
+                    for (slot, expr) in factory.slotInits.sorted(by: { $0.key < $1.key }) {
+                        switch expr {
+                        case .param(let p):
+                            if p < callArgs.count {
+                                initValBySlot[slot] = callArgs[p]
+                            } else {
+                                let u = fn.allocateValue(type: .tagged)
+                                initInsns.append(
+                                    IRInstruction(result: u, op: .constUndefined, bytecodeWord: allocWord)
+                                )
+                                initValBySlot[slot] = u
+                            }
+                        case .int32(let i):
+                            let raw = fn.allocateValue(type: .int32)
+                            let boxed = fn.allocateValue(type: .tagged)
+                            initInsns.append(
+                                IRInstruction(result: raw, op: .constInt32(i), bytecodeWord: allocWord)
+                            )
+                            initInsns.append(
+                                IRInstruction(result: boxed, op: .boxInt32(raw), bytecodeWord: allocWord)
+                            )
+                            initValBySlot[slot] = boxed
+                        case .float64(let d):
+                            let raw = fn.allocateValue(type: .float64)
+                            let boxed = fn.allocateValue(type: .tagged)
+                            initInsns.append(
+                                IRInstruction(result: raw, op: .constFloat64(d), bytecodeWord: allocWord)
+                            )
+                            initInsns.append(
+                                IRInstruction(result: boxed, op: .boxFloat64(raw), bytecodeWord: allocWord)
+                            )
+                            initValBySlot[slot] = boxed
+                        case .bool(let b):
+                            let raw = fn.allocateValue(type: .bool)
+                            let boxed = fn.allocateValue(type: .tagged)
+                            initInsns.append(
+                                IRInstruction(result: raw, op: .constBool(b), bytecodeWord: allocWord)
+                            )
+                            initInsns.append(
+                                IRInstruction(result: boxed, op: .boxBool(raw), bytecodeWord: allocWord)
+                            )
+                            initValBySlot[slot] = boxed
+                        case .nullVal:
+                            let v = fn.allocateValue(type: .tagged)
+                            initInsns.append(
+                                IRInstruction(result: v, op: .constNull, bytecodeWord: allocWord)
+                            )
+                            initValBySlot[slot] = v
+                        case .undefinedVal:
+                            let v = fn.allocateValue(type: .tagged)
+                            initInsns.append(
+                                IRInstruction(result: v, op: .constUndefined, bytecodeWord: allocWord)
+                            )
+                            initValBySlot[slot] = v
+                        case .closure:
+                            continue candidateSearch
+                        }
+                    }
+
+                    // Retarget external snapshot users to `preCallDeopt`.
+                    for loc in externalSnapLocs {
+                        fn.blocks[loc.bIdx].instructions[loc.iIdx].op.setDeoptID(preCallDeopt)
+                    }
+
+                    // Compute RPO order of `regionBlocks` starting from `allocBID`.
+                    var rpoRegion: [Int] = []
+                    do {
+                        var visited = Set<Int>()
+                        func dfs(_ bID: Int) {
+                            visited.insert(bID)
+                            guard let idx = fn.blockIndex(for: bID) else { return }
+                            for s in fn.blocks[idx].successors where regionBlocks.contains(s) {
+                                if !visited.contains(s) { dfs(s) }
+                            }
+                            rpoRegion.append(bID)
+                        }
+                        dfs(allocBID)
+                        rpoRegion.reverse()
+                    }
+
+                    // Identify loop headers inside `regionBlocks` (blocks with a region predecessor
+                    // dominated by themselves) and pre-create placeholder phis for mutable slots.
+                    let sortedMutableSlots = mutableSlots.sorted()
+                    var headerPhis: [Int: [Int: IRValue]] = [:]  // bID -> (slot -> phiVal)
+                    for bID in rpoRegion where bID != allocBID {
+                        guard let idx = fn.blockIndex(for: bID) else { continue }
+                        let hasBackedge = fn.blocks[idx].predecessors.contains {
+                            regionBlocks.contains($0) && fn.dominates(bID, $0)
+                        }
+                        if hasBackedge && !sortedMutableSlots.isEmpty {
+                            var map: [Int: IRValue] = [:]
+                            for slot in sortedMutableSlots {
+                                let phiVal = fn.allocateValue(type: .tagged)
+                                map[slot] = phiVal
+                            }
+                            headerPhis[bID] = map
+                        }
+                    }
+
+                    // Walk `rpoRegion` to replace `loadEnvVar`/`storeEnvVar`/`guardFunction` on `closureVal`
+                    // with direct SSA values and track block exit values per mutable slot.
+                    var exitSlotVals: [Int: [Int: IRValue]] = [:]
+                    var replacements: [Int: IRValue] = [:]
+                    var mergePhisToInsert: [Int: [(IRValue, [(fromBlock: Int, value: IRValue)])]] = [:]
+
+                    for bID in rpoRegion {
+                        guard let bIdx = fn.blockIndex(for: bID) else { continue }
+                        var curVals: [Int: IRValue]
+                        if bID == allocBID {
+                            curVals = initValBySlot
+                        } else if let hPhis = headerPhis[bID] {
+                            curVals = initValBySlot
+                            for (slot, phiVal) in hPhis { curVals[slot] = phiVal }
+                        } else {
+                            let regPreds = fn.blocks[bIdx].predecessors.filter { regionBlocks.contains($0) }
+                            curVals = initValBySlot
+                            if regPreds.count == 1, let pVals = exitSlotVals[regPreds[0]] {
+                                curVals = pVals
+                            } else if regPreds.count > 1 {
+                                for slot in sortedMutableSlots {
+                                    var incoming: [(fromBlock: Int, value: IRValue)] = []
+                                    for p in regPreds {
+                                        let v = exitSlotVals[p]?[slot] ?? initValBySlot[slot]!
+                                        incoming.append((fromBlock: p, value: v))
+                                    }
+                                    if let first = incoming.first,
+                                        incoming.allSatisfy({ $0.value.id == first.value.id })
+                                    {
+                                        curVals[slot] = first.value
+                                    } else {
+                                        let phiVal = fn.allocateValue(type: .tagged)
+                                        curVals[slot] = phiVal
+                                        mergePhisToInsert[bID, default: []].append((phiVal, incoming))
+                                    }
+                                }
+                            }
+                        }
+
+                        var newInsns: [IRInstruction] = []
+                        newInsns.reserveCapacity(fn.blocks[bIdx].instructions.count + initInsns.count)
+                        for (iIdx, inst) in fn.blocks[bIdx].instructions.enumerated() {
+                            if bIdx == allocBIdx && iIdx == allocIIdx {
+                                newInsns.append(contentsOf: initInsns)
+                                continue
+                            }
+                            let enc = bIdx * 1_000_000 + iIdx
+                            if guardLocs.contains(enc) {
+                                continue
+                            }
+                            if let slot = accessSlots[enc] {
+                                switch inst.op {
+                                case .loadEnvVar:
+                                    if let res = inst.result {
+                                        var v = curVals[slot]!
+                                        while let next = replacements[v.id] { v = next }
+                                        replacements[res.id] = v
+                                    }
+                                    continue
+                                case .storeEnvVar(_, _, _, _, let v, _, _):
+                                    var mapped = v
+                                    while let next = replacements[mapped.id] { mapped = next }
+                                    curVals[slot] = mapped
+                                    continue
+                                default:
+                                    break
+                                }
+                            }
+                            newInsns.append(inst)
+                        }
+                        fn.blocks[bIdx].instructions = newInsns
+                        exitSlotVals[bID] = curVals
+                    }
+
+                    // Insert loop-header phis (now that backedge exit values are known) and merge phis.
+                    for (bID, hPhis) in headerPhis {
+                        guard let bIdx = fn.blockIndex(for: bID) else { continue }
+                        let preds = fn.blocks[bIdx].predecessors
+                        var inserted: [IRInstruction] = []
+                        for slot in sortedMutableSlots {
+                            let phiVal = hPhis[slot]!
+                            let incoming: [IRPhiIncoming] = preds.map { p in
+                                var v = exitSlotVals[p]?[slot] ?? initValBySlot[slot]!
+                                while let next = replacements[v.id] { v = next }
+                                return IRPhiIncoming(fromBlock: p, value: v)
+                            }
+                            inserted.append(
+                                IRInstruction(result: phiVal, op: .phi(incoming), bytecodeWord: allocWord)
+                            )
+                        }
+                        fn.blocks[bIdx].instructions.insert(contentsOf: inserted, at: 0)
+                    }
+                    for (bID, mPhis) in mergePhisToInsert {
+                        guard let bIdx = fn.blockIndex(for: bID) else { continue }
+                        let inserted = mPhis.map { (phiVal, incoming) in
+                            let resolved = incoming.map { (p, v) -> IRPhiIncoming in
+                                var cur = v
+                                while let next = replacements[cur.id] { cur = next }
+                                return IRPhiIncoming(fromBlock: p, value: cur)
+                            }
+                            return IRInstruction(result: phiVal, op: .phi(resolved), bytecodeWord: allocWord)
+                        }
+                        fn.blocks[bIdx].instructions.insert(contentsOf: inserted, at: 0)
+                    }
+
+                    // Apply all value replacements across instructions and snapshots.
+                    if !replacements.isEmpty {
+                        for (oldID, newVal) in replacements {
+                            var resolved = newVal
+                            while let next = replacements[resolved.id] { resolved = next }
+                            fn.replaceAllUses(of: oldID, with: resolved)
+                        }
+                    }
+
+                    Tier2IRBuilder.eliminateTrivialPhis(&fn)
+                    replacedAny = true
+                    searchAgain = true
+                    break candidateSearch
+                }
+            }
+        }
+        return replacedAny
+    }
+
     // MARK: - Pass 5: Scalar Replacement of 2-Element Destructuring Arrays & DCE
 
-    /// Eliminates non-escaping `allocArray2(e0, e1)` used for `[a, b] = [b, a]` destructuring
+    /// Checks whether all external snapshot users of `valID` (outside `ignoredLocs`) can safely
+    /// have their `deoptID` retargeted to `preAllocDeopt` (meaning zero external side effects occur
+    /// on any path from `allocLoc` to those users, all lie at the same loop depth dominated by
+    /// `allocLoc`, and none are `stepCheck`). Returns `nil` if any user cannot be retargeted.
+    private static func findRetargetableSnapshotUsers(
+        in fn: IRFunction,
+        valID: Int,
+        allocBIdx: Int,
+        allocIIdx: Int,
+        preAllocDeopt: Int,
+        ignoredEncoded: Set<Int>,
+        snapUsers: [Int: [(bIdx: Int, iIdx: Int)]],
+        repMap: [Int: IRValue] = [:],
+        defs: [Int: IROp] = [:]
+    ) -> [(bIdx: Int, iIdx: Int)]? {
+        // First ensure `preAllocDeopt` itself does NOT reference `valID`.
+        do {
+            var cur: Int? = preAllocDeopt
+            var steps = 0
+            while let id = cur, steps <= fn.deoptSnapshots.count {
+                if fn.deoptSnapshots[id].liveRegisters.values.contains(where: { $0.id == valID }) {
+                    return nil
+                }
+                cur = fn.deoptSnapshots[id].callerSnapshotID
+                steps += 1
+            }
+        }
+
+        var externalLocs: [(bIdx: Int, iIdx: Int)] = []
+        var seenEncoded = Set<Int>()
+        for (dID, locs) in snapUsers {
+            var refsVal = false
+            var cur: Int? = dID
+            var steps = 0
+            while let id = cur, steps <= fn.deoptSnapshots.count {
+                if fn.deoptSnapshots[id].liveRegisters.values.contains(where: { $0.id == valID }) {
+                    refsVal = true
+                    break
+                }
+                cur = fn.deoptSnapshots[id].callerSnapshotID
+                steps += 1
+            }
+            guard refsVal else { continue }
+            for loc in locs {
+                let enc = loc.bIdx * 1_000_000 + loc.iIdx
+                if ignoredEncoded.contains(enc) { continue }
+                if seenEncoded.insert(enc).inserted {
+                    externalLocs.append(loc)
+                }
+            }
+        }
+        if externalLocs.isEmpty { return [] }
+
+        let allocBID = fn.blocks[allocBIdx].id
+        let allocDepth = fn.blocks[allocBIdx].loopDepth
+
+        func isKnownNum(_ v: IRValue) -> Bool {
+            let mapped = repMap[v.id] ?? v
+            return knownScalar(of: mapped, defs: defs).isNumeric
+        }
+
+        func isPureOrSelfMutation(_ op: IROp) -> Bool {
+            if case .stepCheck = op { return false }
+            switch op {
+            case .addOwnSlot(let o, _, _, _, _, _, _, _, _, _, _, _, _, _) where o.id == valID:
+                return true
+            case .storeOwnSlot(let o, _, _, _) where o.id == valID:
+                return true
+            case .genericAdd(let a, let b, _), .genericSub(let a, let b, _),
+                .genericMul(let a, let b, _), .genericDiv(let a, let b, _),
+                .genericRem(let a, let b, _), .genericPow(let a, let b, _),
+                .genericBitOp(_, let a, let b, _), .genericCmp(_, let a, let b, _):
+                return isKnownNum(a) && isKnownNum(b)
+            case .genericNeg(let a, _), .genericBitNot(let a, _), .toNumber(let a, _):
+                return isKnownNum(a)
+            default:
+                break
+            }
+            switch op.memoryEffect {
+            case .none, .guardCheck, .readHeap:
+                return true
+            default:
+                return false
+            }
+        }
+
+        // Every external user must be dominated by `allocBID`, at the same loop depth, and pure/read/guard.
+        for loc in externalLocs {
+            let blk = fn.blocks[loc.bIdx]
+            guard blk.loopDepth == allocDepth, fn.dominates(allocBID, blk.id) else { return nil }
+            if loc.bIdx == allocBIdx && loc.iIdx <= allocIIdx { return nil }
+            guard isPureOrSelfMutation(blk.instructions[loc.iIdx].op) else { return nil }
+        }
+
+        // Collect all blocks reachable backward from `externalLocs` stopping at `allocBID`.
+        var regionBlocks = Set<Int>([allocBID])
+        var worklist: [Int] = []
+        var maxIdxInBlock: [Int: Int] = [:]
+        for loc in externalLocs {
+            let uBID = fn.blocks[loc.bIdx].id
+            maxIdxInBlock[loc.bIdx] = max(maxIdxInBlock[loc.bIdx] ?? -1, loc.iIdx)
+            if regionBlocks.insert(uBID).inserted {
+                worklist.append(uBID)
+            }
+        }
+        while let curID = worklist.popLast() {
+            guard let cIdx = fn.blockIndex(for: curID) else { return nil }
+            guard fn.blocks[cIdx].loopDepth == allocDepth, fn.dominates(allocBID, curID) else {
+                return nil
+            }
+            for pred in fn.blocks[cIdx].predecessors {
+                if pred == allocBID { continue }
+                if regionBlocks.insert(pred).inserted {
+                    worklist.append(pred)
+                }
+            }
+        }
+
+        // Verify every instruction along every path in `regionBlocks` from `allocLoc` to `externalLocs`
+        // has no external side effects.
+        for rBID in regionBlocks {
+            guard let rIdx = fn.blockIndex(for: rBID) else { return nil }
+            let startK = (rBID == allocBID) ? (allocIIdx + 1) : 0
+            let hasRegionSucc = fn.blocks[rIdx].successors.contains {
+                $0 != allocBID && regionBlocks.contains($0)
+            }
+            let endK =
+                hasRegionSucc
+                ? fn.blocks[rIdx].instructions.count
+                : ((maxIdxInBlock[rIdx] ?? -1) + 1)
+            guard startK <= endK else { continue }
+            for k in startK..<endK {
+                guard isPureOrSelfMutation(fn.blocks[rIdx].instructions[k].op) else { return nil }
+            }
+        }
+        return externalLocs
+    }
+
+    /// Scalar-replaces non-escaping `allocObject` literals (`{}` or `newObjectFromPlan`) and
+    /// `allocConstructed` instances whose uses are shape/proto guards, slot reads/writes,
+    /// and `instanceof` checks, without escaping into un-retargetable deopt snapshots.
+    @discardableResult
+    static func scalarReplaceAllocObject(
+        _ fn: inout IRFunction,
+        feedback: (any Tier2IRFeedback)?
+    ) -> Bool {
+        var replacedAny = false
+        let rootEmptyShapeID = feedback?.ordinaryObjectRootShapeID()
+
+        // Consecutive pure allocations (`allocObject` / `allocArray` / `allocConstructed`) in the
+        // same block with no intervening side effects can safely share the earliest allocation's
+        // `deoptID` so adjacent literals do not pin each other in pre-allocation snapshots.
+        for bIdx in fn.blocks.indices {
+            var earliestPureAllocDeopt: Int? = nil
+            for iIdx in fn.blocks[bIdx].instructions.indices {
+                let op = fn.blocks[bIdx].instructions[iIdx].op
+                switch op {
+                case .allocObject(_, _, _, let dID), .allocArray(_, let dID),
+                    .allocConstructed(_, _, _, let dID):
+                    if let firstID = earliestPureAllocDeopt {
+                        fn.blocks[bIdx].instructions[iIdx].op.setDeoptID(firstID)
+                    } else {
+                        earliestPureAllocDeopt = dID
+                    }
+                default:
+                    if op.hasSideEffects {
+                        earliestPureAllocDeopt = nil
+                    }
+                }
+            }
+        }
+
+        let rpoRank = Dictionary(uniqueKeysWithValues: fn.rpoOrder.enumerated().map { ($1, $0) })
+
+        while true {
+            var didReplace = false
+            var instUses: [Int: [(bIdx: Int, iIdx: Int)]] = [:]
+            var snapUsers: [Int: [(bIdx: Int, iIdx: Int)]] = [:]
+            for bIdx in fn.blocks.indices {
+                for (iIdx, inst) in fn.blocks[bIdx].instructions.enumerated() {
+                    let loc = (bIdx: bIdx, iIdx: iIdx)
+                    for opnd in inst.op.operands {
+                        instUses[opnd.id, default: []].append(loc)
+                    }
+                    if let dID = inst.op.deoptID {
+                        snapUsers[dID, default: []].append(loc)
+                    }
+                }
+            }
+
+            search: for bIdx in fn.blocks.indices {
+                for iIdx in fn.blocks[bIdx].instructions.indices {
+                    let inst = fn.blocks[bIdx].instructions[iIdx]
+                    guard let objVal = inst.result else { continue }
+
+                    let initialShapeID: UInt32?
+                    var virtualSlots: [Int: IRValue] = [:]
+                    let protoVal: IRValue?
+                    let preAllocDeopt: Int
+                    switch inst.op {
+                    case .allocObject(let code, let planIndex, let values, let dID):
+                        if let planIndex {
+                            let plan = code.plans[Int32(planIndex)].pointee
+                            guard plan.methods.isEmpty else { continue }
+                            initialShapeID = plan.shape.cachedShapeID
+                            for (idx, v) in values.enumerated() { virtualSlots[idx] = v }
+                        } else {
+                            initialShapeID = rootEmptyShapeID
+                        }
+                        protoVal = nil
+                        preAllocDeopt = dID
+                    case .allocConstructed(_, let proto, let initShape, let dID):
+                        initialShapeID = initShape
+                        protoVal = proto
+                        preAllocDeopt = dID
+                    default:
+                        continue
+                    }
+
+                    // Order all instruction uses by (RPO block rank, instruction index) so linear
+                    // mutations (`addOwnSlot` / `storeOwnSlot`) execute in deterministic dominance order.
+                    let rawUses = instUses[objVal.id] ?? []
+                    let uses = rawUses.sorted { a, b in
+                        let ra = rpoRank[fn.blocks[a.bIdx].id] ?? Int.max
+                        let rb = rpoRank[fn.blocks[b.bIdx].id] ?? Int.max
+                        if ra != rb { return ra < rb }
+                        return a.iIdx < b.iIdx
+                    }
+
+                    let allocBID = fn.blocks[bIdx].id
+                    let allocDepth = fn.blocks[bIdx].loopDepth
+                    var virtualShapeID = initialShapeID
+                    var lastMutBlockID: Int? = nil
+                    var valid = true
+                    var removeLocs: [(bIdx: Int, iIdx: Int)] = [(bIdx, iIdx)]
+                    var rewriteLocs: [(bIdx: Int, iIdx: Int, newOp: IROp)] = []
+                    var repMap: [Int: IRValue] = [:]
+                    var absentResultIDs: [Int] = []
+                    var protoShapesNeeded: Set<UInt32> = []
+                    var protoChainGuardsNeeded: [IRReadCacheEntry] = []
+                    var boolFalseResultIDs: [Int] = []
+                    var boolTrueResultIDs: [Int] = []
+
+                    func shiftEntryToProto(_ entry: IRReadCacheEntry) -> IRReadCacheEntry {
+                        IRReadCacheEntry(
+                            receiverShapeID: entry.hop0,
+                            slot: entry.slot,
+                            depth: entry.depth - 1,
+                            hop0: entry.hop1,
+                            hop1: entry.hop2,
+                            hop2: entry.hop3,
+                            hop3: entry.hop4,
+                            hop4: 0,
+                            kind: entry.kind
+                        )
+                    }
+
+                    for u in uses {
+                        let uBID = fn.blocks[u.bIdx].id
+                        let uInst = fn.blocks[u.bIdx].instructions[u.iIdx]
+
+                        // If a mutation previously occurred in block M, every subsequent use MUST
+                        // be dominated by M (prevents conditional/loop-carried mutation aliasing).
+                        if let mBID = lastMutBlockID, !fn.dominates(mBID, uBID) {
+                            valid = false
+                            break
+                        }
+
+                        switch uInst.op {
+                        case .guardObject(let o, _) where o.id == objVal.id:
+                            removeLocs.append(u)
+                        case .isNullish(let o) where o.id == objVal.id,
+                            .isUndefined(let o) where o.id == objVal.id:
+                            if let r = uInst.result { boolFalseResultIDs.append(r.id) }
+                            removeLocs.append(u)
+                        case .addOwnSlot(
+                            let o,
+                            let val,
+                            let beforeShape,
+                            let afterShape,
+                            let slot,
+                            let protoDepth,
+                            let h0,
+                            let h1,
+                            let h2,
+                            let h3,
+                            let h4,
+                            let endsChain,
+                            _,
+                            _
+                        ) where o.id == objVal.id && val.id != objVal.id:
+                            guard fn.blocks[u.bIdx].loopDepth == allocDepth,
+                                fn.dominates(allocBID, uBID),
+                                let curShape = virtualShapeID, curShape == beforeShape
+                            else {
+                                valid = false
+                                break
+                            }
+                            if protoDepth == 0 {
+                                if endsChain {
+                                    valid = false
+                                    break
+                                }
+                            } else if protoVal != nil {
+                                let entry = IRReadCacheEntry(
+                                    receiverShapeID: h0,
+                                    slot: 0,
+                                    depth: protoDepth - 1,
+                                    hop0: h1,
+                                    hop1: h2,
+                                    hop2: h3,
+                                    hop3: h4,
+                                    hop4: 0,
+                                    kind: endsChain ? .absent : .data
+                                )
+                                if !protoChainGuardsNeeded.contains(entry) {
+                                    protoChainGuardsNeeded.append(entry)
+                                }
+                            } else if protoDepth == 1 && endsChain {
+                                protoShapesNeeded.insert(h0)
+                            } else {
+                                valid = false
+                                break
+                            }
+                            virtualShapeID = afterShape
+                            virtualSlots[slot] = val
+                            lastMutBlockID = uBID
+                            removeLocs.append(u)
+                        case .storeOwnSlot(let o, let slot, let val, let newShapeID)
+                        where o.id == objVal.id && val.id != objVal.id && newShapeID == nil:
+                            guard fn.blocks[u.bIdx].loopDepth == allocDepth,
+                                fn.dominates(allocBID, uBID)
+                            else {
+                                valid = false
+                                break
+                            }
+                            virtualSlots[slot] = val
+                            lastMutBlockID = uBID
+                            removeLocs.append(u)
+                        case .guardShape(let o, let sID, _) where o.id == objVal.id:
+                            guard let ks = virtualShapeID, ks == sID else {
+                                valid = false
+                                break
+                            }
+                            removeLocs.append(u)
+                        case .checkShape(let o, let sID, let pSID) where o.id == objVal.id && pSID == nil:
+                            guard let ks = virtualShapeID, let r = uInst.result else {
+                                valid = false
+                                break
+                            }
+                            if ks == sID {
+                                boolTrueResultIDs.append(r.id)
+                            } else {
+                                boolFalseResultIDs.append(r.id)
+                            }
+                            removeLocs.append(u)
+                        case .guardProtoChain(let o, let entry, _) where o.id == objVal.id:
+                            guard let ks = virtualShapeID, ks == entry.receiverShapeID else {
+                                valid = false
+                                break
+                            }
+                            if entry.depth == 0 {
+                                guard entry.kind != .absent else {
+                                    valid = false
+                                    break
+                                }
+                            } else if protoVal != nil {
+                                let shifted = shiftEntryToProto(entry)
+                                if !protoChainGuardsNeeded.contains(shifted) {
+                                    protoChainGuardsNeeded.append(shifted)
+                                }
+                            } else if entry.kind == .absent && entry.depth == 1 {
+                                protoShapesNeeded.insert(entry.hop0)
+                            } else {
+                                valid = false
+                                break
+                            }
+                            removeLocs.append(u)
+                        case .loadOwnSlot(let o, let slot) where o.id == objVal.id:
+                            guard virtualShapeID != nil, let val = virtualSlots[slot],
+                                let r = uInst.result
+                            else {
+                                valid = false
+                                break
+                            }
+                            repMap[r.id] = val
+                            removeLocs.append(u)
+                        case .loadProtoSlot(let o, let depth, let slot) where o.id == objVal.id:
+                            guard let proto = protoVal, depth >= 1 else {
+                                valid = false
+                                break
+                            }
+                            let shiftedOp: IROp =
+                                depth == 1
+                                ? .loadOwnSlot(object: proto, slot: slot)
+                                : .loadProtoSlot(object: proto, depth: depth - 1, slot: slot)
+                            rewriteLocs.append((u.bIdx, u.iIdx, shiftedOp))
+                        case .loadPolySlot(let o, let entries, _) where o.id == objVal.id:
+                            guard let ks = virtualShapeID, let r = uInst.result,
+                                let match = entries.first(where: { $0.receiverShapeID == ks })
+                            else {
+                                valid = false
+                                break
+                            }
+                            switch match.kind {
+                            case .data:
+                                if match.depth == 0 {
+                                    guard let val = virtualSlots[match.slot] else {
+                                        valid = false
+                                        break
+                                    }
+                                    repMap[r.id] = val
+                                    removeLocs.append(u)
+                                } else if let proto = protoVal {
+                                    let shifted = shiftEntryToProto(match)
+                                    if !protoChainGuardsNeeded.contains(shifted) {
+                                        protoChainGuardsNeeded.append(shifted)
+                                    }
+                                    let loadOp: IROp =
+                                        match.depth == 1
+                                        ? .loadOwnSlot(object: proto, slot: match.slot)
+                                        : .loadProtoSlot(
+                                            object: proto,
+                                            depth: match.depth - 1,
+                                            slot: match.slot
+                                        )
+                                    rewriteLocs.append((u.bIdx, u.iIdx, loadOp))
+                                } else {
+                                    valid = false
+                                }
+                            case .absent:
+                                if protoVal != nil && match.depth >= 1 {
+                                    let shifted = shiftEntryToProto(match)
+                                    if !protoChainGuardsNeeded.contains(shifted) {
+                                        protoChainGuardsNeeded.append(shifted)
+                                    }
+                                    absentResultIDs.append(r.id)
+                                    removeLocs.append(u)
+                                } else if match.depth == 1 {
+                                    protoShapesNeeded.insert(match.hop0)
+                                    absentResultIDs.append(r.id)
+                                    removeLocs.append(u)
+                                } else {
+                                    valid = false
+                                }
+                            case .getter:
+                                valid = false
+                            }
+                        case .instanceOf(let l, let r, let dID)
+                        where l.id == objVal.id && r.id != objVal.id:
+                            guard let proto = protoVal else {
+                                valid = false
+                                break
+                            }
+                            rewriteLocs.append(
+                                (u.bIdx, u.iIdx, .protoInstanceOf(proto: proto, rhs: r, deoptID: dID))
+                            )
+                        default:
+                            valid = false
+                        }
+                        if !valid { break }
+                    }
+
+                    guard valid else { continue }
+                    let ignoredEncoded = Set(removeLocs.map { $0.bIdx * 1_000_000 + $0.iIdx })
+                    let defsForPure = buildDefOpMap(fn)
+                    guard
+                        let retargetLocs = findRetargetableSnapshotUsers(
+                            in: fn,
+                            valID: objVal.id,
+                            allocBIdx: bIdx,
+                            allocIIdx: iIdx,
+                            preAllocDeopt: preAllocDeopt,
+                            ignoredEncoded: ignoredEncoded,
+                            snapUsers: snapUsers,
+                            repMap: repMap,
+                            defs: defsForPure
+                        )
+                    else { continue }
+
+                    // Perform scalar replacement!
+                    for rw in rewriteLocs {
+                        fn.blocks[rw.bIdx].instructions[rw.iIdx].op = rw.newOp
+                    }
+                    for rt in retargetLocs {
+                        fn.blocks[rt.bIdx].instructions[rt.iIdx].op.setDeoptID(preAllocDeopt)
+                    }
+
+                    var insertOps: [IRInstruction] = []
+                    for hopShape in protoShapesNeeded.sorted() {
+                        insertOps.append(
+                            IRInstruction(
+                                op: .guardObjectProtoShape(shapeID: hopShape, deoptID: preAllocDeopt),
+                                bytecodeWord: inst.bytecodeWord
+                            )
+                        )
+                    }
+                    if let proto = protoVal {
+                        for entry in protoChainGuardsNeeded {
+                            insertOps.append(
+                                IRInstruction(
+                                    op: .guardProtoChain(proto, entry: entry, deoptID: preAllocDeopt),
+                                    bytecodeWord: inst.bytecodeWord
+                                )
+                            )
+                        }
+                    }
+                    if !absentResultIDs.isEmpty {
+                        let u = fn.allocateValue(type: .tagged)
+                        insertOps.append(
+                            IRInstruction(result: u, op: .constUndefined, bytecodeWord: inst.bytecodeWord)
+                        )
+                        for rID in absentResultIDs { repMap[rID] = u }
+                    }
+                    if !boolFalseResultIDs.isEmpty {
+                        let f = fn.allocateValue(type: .bool)
+                        insertOps.append(
+                            IRInstruction(result: f, op: .constBool(false), bytecodeWord: inst.bytecodeWord)
+                        )
+                        for rID in boolFalseResultIDs { repMap[rID] = f }
+                    }
+                    if !boolTrueResultIDs.isEmpty {
+                        let t = fn.allocateValue(type: .bool)
+                        insertOps.append(
+                            IRInstruction(result: t, op: .constBool(true), bytecodeWord: inst.bytecodeWord)
+                        )
+                        for rID in boolTrueResultIDs { repMap[rID] = t }
+                    }
+
+                    if !repMap.isEmpty {
+                        fn.replaceAllUses(mapping: repMap)
+                    }
+
+                    var byBlock: [Int: [Int]] = [:]
+                    for loc in removeLocs {
+                        byBlock[loc.bIdx, default: []].append(loc.iIdx)
+                    }
+                    for (blkIdx, indices) in byBlock {
+                        for idx in indices.sorted(by: >) {
+                            if blkIdx == bIdx && idx == iIdx {
+                                fn.blocks[blkIdx].instructions.replaceSubrange(idx...idx, with: insertOps)
+                            } else {
+                                fn.blocks[blkIdx].instructions.remove(at: idx)
+                            }
+                        }
+                    }
+
+                    didReplace = true
+                    replacedAny = true
+                    break search
+                }
+            }
+
+            if !didReplace { break }
+        }
+        return replacedAny
+    }
+
     /// or constant-index `[0]/[1]` element reads.
     @discardableResult
     static func scalarReplaceAllocArray2(_ fn: inout IRFunction) -> Bool {
@@ -2494,40 +4591,45 @@ enum Tier2Optimizer {
                     let uses = instUses[arrVal.id] ?? []
 
                     // Pattern 1: `[a, b, ...] = [...]` destructuring via `iterInit` + `iterNextValue`
-                    // + optional non-escaping `iterRest` + `iterClose`.
-                    if uses.count == 1, uses[0].bIdx == bIdx {
+                    // + optional non-escaping `iterRest` + `iterClose` (same-block OR dominated blocks).
+                    if uses.count == 1 {
                         let initLoc = uses[0]
-                        let initInst = fn.blocks[bIdx].instructions[initLoc.iIdx]
+                        let initInst = fn.blocks[initLoc.bIdx].instructions[initLoc.iIdx]
                         if case .iterInit(let src, _) = initInst.op, src.id == arrVal.id,
                             let iterVal = initInst.result
                         {
                             let iterUses = instUses[iterVal.id] ?? []
                             var validChain = !iterUses.isEmpty
+                            var sameBlockChain = (initLoc.bIdx == bIdx)
                             var maxIdx = initLoc.iIdx
-                            var chainIndices: Set<Int> = [iIdx, initLoc.iIdx]
+                            var chainLocs: [(bIdx: Int, iIdx: Int)] = [
+                                (bIdx, iIdx), (initLoc.bIdx, initLoc.iIdx),
+                            ]
+                            var chainIndices: Set<Int> = sameBlockChain ? [iIdx, initLoc.iIdx] : [iIdx]
                             var nextValueReplacements: [(resID: Int, hint: Int)] = []
                             var restValIDs: [Int] = []
                             var restLenReplacements: [(resID: Int, count: Int32)] = []
                             var restElemReplacements: [(resID: Int, elem: IRValue)] = []
 
                             for u in iterUses {
-                                guard u.bIdx == bIdx else {
-                                    validChain = false
-                                    break
-                                }
-                                let uInst = fn.blocks[bIdx].instructions[u.iIdx]
+                                if u.bIdx != bIdx { sameBlockChain = false }
+                                let uInst = fn.blocks[u.bIdx].instructions[u.iIdx]
                                 switch uInst.op {
                                 case .iterNextValue(let it, let hint, _) where it.id == iterVal.id:
                                     if let r = uInst.result {
                                         nextValueReplacements.append((r.id, hint))
                                     }
-                                    chainIndices.insert(u.iIdx)
-                                    maxIdx = max(maxIdx, u.iIdx)
+                                    chainLocs.append((u.bIdx, u.iIdx))
+                                    if u.bIdx == bIdx {
+                                        chainIndices.insert(u.iIdx)
+                                        maxIdx = max(maxIdx, u.iIdx)
+                                    }
                                 case .iterRest(let it, let startIdx, _) where it.id == iterVal.id:
-                                    guard let restVal = uInst.result else {
+                                    guard u.bIdx == bIdx, let restVal = uInst.result else {
                                         validChain = false
                                         break
                                     }
+                                    chainLocs.append((u.bIdx, u.iIdx))
                                     chainIndices.insert(u.iIdx)
                                     maxIdx = max(maxIdx, u.iIdx)
                                     restValIDs.append(restVal.id)
@@ -2542,6 +4644,7 @@ enum Tier2Optimizer {
                                         let rInst = fn.blocks[bIdx].instructions[ru.iIdx]
                                         switch rInst.op {
                                         case .guardDenseArray(let a, _) where a.id == restVal.id:
+                                            chainLocs.append((ru.bIdx, ru.iIdx))
                                             chainIndices.insert(ru.iIdx)
                                             maxIdx = max(maxIdx, ru.iIdx)
                                         case .loadArrayLength(let a) where a.id == restVal.id:
@@ -2550,6 +4653,7 @@ enum Tier2Optimizer {
                                                     (lr.id, Int32(restElems.count))
                                                 )
                                             }
+                                            chainLocs.append((ru.bIdx, ru.iIdx))
                                             chainIndices.insert(ru.iIdx)
                                             maxIdx = max(maxIdx, ru.iIdx)
                                         case .loadArrayStorage(let a) where a.id == restVal.id:
@@ -2557,6 +4661,7 @@ enum Tier2Optimizer {
                                                 validChain = false
                                                 break
                                             }
+                                            chainLocs.append((ru.bIdx, ru.iIdx))
                                             chainIndices.insert(ru.iIdx)
                                             maxIdx = max(maxIdx, ru.iIdx)
                                             for su in (instUses[storVal.id] ?? []) {
@@ -2574,6 +4679,7 @@ enum Tier2Optimizer {
                                                     restElemReplacements.append(
                                                         (er.id, restElems[Int(c)])
                                                     )
+                                                    chainLocs.append((su.bIdx, su.iIdx))
                                                     chainIndices.insert(su.iIdx)
                                                     maxIdx = max(maxIdx, su.iIdx)
                                                 } else {
@@ -2587,18 +4693,60 @@ enum Tier2Optimizer {
                                         if !validChain { break }
                                     }
                                 case .iterClose(let it, _) where it.id == iterVal.id:
-                                    chainIndices.insert(u.iIdx)
-                                    maxIdx = max(maxIdx, u.iIdx)
+                                    chainLocs.append((u.bIdx, u.iIdx))
+                                    if u.bIdx == bIdx {
+                                        chainIndices.insert(u.iIdx)
+                                        maxIdx = max(maxIdx, u.iIdx)
+                                    }
                                 default:
                                     validChain = false
                                 }
                                 if !validChain { break }
                             }
 
-                            // Verify no intervening clobbering instructions between `allocArray` and `maxIdx`,
-                            // and absorb any intervening guards that are already proven before `allocArray`
-                            // (e.g. `[a[p], a[i]] = [a[i], a[p]]` where RHS reads already guarded `a`, `p`, `i`).
-                            if validChain {
+                            // Verify no intervening clobbering instructions between `allocArray` and its
+                            // iterator chain (absorbing proven redundant guards in the same-block case).
+                            if validChain && !sameBlockChain {
+                                let allocBID = fn.blocks[bIdx].id
+                                let chainSet = Set(chainLocs.map { $0.bIdx * 1_000_000 + $0.iIdx })
+                                var regionBlocks = Set<Int>([allocBID])
+                                var worklist: [Int] = []
+                                for loc in chainLocs {
+                                    let uBID = fn.blocks[loc.bIdx].id
+                                    if regionBlocks.insert(uBID).inserted {
+                                        worklist.append(uBID)
+                                    }
+                                }
+                                while let curID = worklist.popLast() {
+                                    guard let cIdx = fn.blockIndex(for: curID) else { continue }
+                                    for pred in fn.blocks[cIdx].predecessors {
+                                        if pred == allocBID { continue }
+                                        if regionBlocks.insert(pred).inserted {
+                                            worklist.append(pred)
+                                        }
+                                    }
+                                }
+                                for rBID in regionBlocks {
+                                    guard let rIdx = fn.blockIndex(for: rBID) else { continue }
+                                    let startK = (rBID == allocBID) ? (iIdx + 1) : 0
+                                    let endK: Int
+                                    if let maxInBlk = chainLocs.filter({ $0.bIdx == rIdx }).map(\.iIdx).max(),
+                                        fn.blocks[rIdx].successors.allSatisfy({ !regionBlocks.contains($0) })
+                                    {
+                                        endK = maxInBlk
+                                    } else {
+                                        endK = fn.blocks[rIdx].instructions.count
+                                    }
+                                    for k in startK..<endK {
+                                        if chainSet.contains(rIdx * 1_000_000 + k) { continue }
+                                        if fn.blocks[rIdx].instructions[k].op.memoryEffect == .clobberAll {
+                                            validChain = false
+                                            break
+                                        }
+                                    }
+                                    if !validChain { break }
+                                }
+                            } else if validChain && sameBlockChain {
                                 var preDenseArrays = Set<Int>()
                                 var preObjects = Set<Int>()
                                 var preBounds = Set<BoundsKey>()
@@ -2677,10 +4825,12 @@ enum Tier2Optimizer {
                                     case .guardDenseArray(let a, _):
                                         if preDenseArrays.contains(a.id) {
                                             chainIndices.insert(k)
+                                            chainLocs.append((bIdx, k))
                                         }
                                     case .guardObject(let o, _):
                                         if preObjects.contains(o.id) {
                                             chainIndices.insert(k)
+                                            chainLocs.append((bIdx, k))
                                         }
                                     case .guardBounds(let idx, let len, _):
                                         let normLen =
@@ -2689,6 +4839,7 @@ enum Tier2Optimizer {
                                             BoundsKey(idxID: normIdx(idx.id), lenID: normLen)
                                         ) {
                                             chainIndices.insert(k)
+                                            chainLocs.append((bIdx, k))
                                         }
                                     default:
                                         break
@@ -2697,7 +4848,7 @@ enum Tier2Optimizer {
                             }
 
                             // Verify neither `arrVal`, `iterVal`, nor any `restVal` escapes into a surviving snapshot
-                            let ignoredEncoded = Set(chainIndices.map { bIdx * 1_000_000 + $0 })
+                            let ignoredEncoded = Set(chainLocs.map { $0.bIdx * 1_000_000 + $0.iIdx })
                             if validChain
                                 && !isValueUsedInExternalSnapshot(arrVal.id, ignoring: ignoredEncoded)
                                 && !isValueUsedInExternalSnapshot(iterVal.id, ignoring: ignoredEncoded)
@@ -2708,6 +4859,7 @@ enum Tier2Optimizer {
                                 // Perform scalar replacement!
                                 var lazyUndef: IRValue?
                                 var repMap: [Int: IRValue] = [:]
+                                var insertedBeforeAlloc = 0
                                 for rep in nextValueReplacements {
                                     let targetVal: IRValue
                                     if rep.hint >= 0 && rep.hint < elems.count {
@@ -2725,8 +4877,7 @@ enum Tier2Optimizer {
                                                 ),
                                                 at: iIdx
                                             )
-                                            // Shift chain indices by +1 due to insertion at `iIdx`
-                                            chainIndices = Set(chainIndices.map { $0 + 1 })
+                                            insertedBeforeAlloc += 1
                                             lazyUndef = u
                                             targetVal = u
                                         }
@@ -2749,7 +4900,7 @@ enum Tier2Optimizer {
                                             ),
                                             at: iIdx
                                         )
-                                        chainIndices = Set(chainIndices.map { $0 + 1 })
+                                        insertedBeforeAlloc += 1
                                         lenConsts[rep.count] = v
                                         cVal = v
                                     }
@@ -2762,13 +4913,24 @@ enum Tier2Optimizer {
 
                                 // Replace `allocArray` with `guardArrayIteratorIntact(preAllocDeopt)`
                                 // and remove `iterInit`, `iterNextValue`, `iterRest`, `iterClose`, and rest uses.
-                                let allocPos = chainIndices.min()!
-                                fn.blocks[bIdx].instructions[allocPos] = IRInstruction(
-                                    op: .guardArrayIteratorIntact(deoptID: preAllocDeopt),
-                                    bytecodeWord: inst.bytecodeWord
-                                )
-                                for removeIdx in chainIndices.sorted(by: >) where removeIdx != allocPos {
-                                    fn.blocks[bIdx].instructions.remove(at: removeIdx)
+                                let allocPos = iIdx + insertedBeforeAlloc
+                                var byBlock: [Int: [Int]] = [:]
+                                for loc in chainLocs {
+                                    let adjustedIdx =
+                                        (loc.bIdx == bIdx) ? (loc.iIdx + insertedBeforeAlloc) : loc.iIdx
+                                    byBlock[loc.bIdx, default: []].append(adjustedIdx)
+                                }
+                                for (blkIdx, indices) in byBlock {
+                                    for removeIdx in Set(indices).sorted(by: >) {
+                                        if blkIdx == bIdx && removeIdx == allocPos {
+                                            fn.blocks[blkIdx].instructions[removeIdx] = IRInstruction(
+                                                op: .guardArrayIteratorIntact(deoptID: preAllocDeopt),
+                                                bytecodeWord: inst.bytecodeWord
+                                            )
+                                        } else {
+                                            fn.blocks[blkIdx].instructions.remove(at: removeIdx)
+                                        }
+                                    }
                                 }
 
                                 didReplace = true
@@ -2779,40 +4941,65 @@ enum Tier2Optimizer {
                     }
 
                     // Pattern 2: Non-escaping direct dense element reads (`t[k]`, `t.length`)
-                    if !uses.isEmpty && uses.allSatisfy({ $0.bIdx == bIdx }) {
+                    // and lowered dense-array destructuring (`guardPristineArrayIter` + `iterCloseFast`).
+                    if !uses.isEmpty {
                         var validDirect = true
-                        var chainIndices: Set<Int> = [iIdx]
+                        var needsIterIntactGuard = false
+                        var chainLocs: [(bIdx: Int, iIdx: Int)] = [(bIdx, iIdx)]
                         var lenResIDs: [Int] = []
                         var elemReplacements: [(resID: Int, idx: Int32)] = []
+                        var dynamicElemRewrites: [(bIdx: Int, iIdx: Int, idxVal: IRValue)] = []
 
                         for u in uses {
-                            let uInst = fn.blocks[bIdx].instructions[u.iIdx]
+                            let uInst = fn.blocks[u.bIdx].instructions[u.iIdx]
                             switch uInst.op {
                             case .guardDenseArray(let a, _) where a.id == arrVal.id:
-                                chainIndices.insert(u.iIdx)
+                                chainLocs.append((u.bIdx, u.iIdx))
+                            case .guardPristineArrayIter(let a, _) where a.id == arrVal.id:
+                                needsIterIntactGuard = true
+                                chainLocs.append((u.bIdx, u.iIdx))
+                            case .iterCloseFast(let a, _, _) where a.id == arrVal.id:
+                                chainLocs.append((u.bIdx, u.iIdx))
                             case .loadArrayLength(let a) where a.id == arrVal.id:
-                                if let r = uInst.result { lenResIDs.append(r.id) }
-                                chainIndices.insert(u.iIdx)
+                                if let r = uInst.result {
+                                    lenResIDs.append(r.id)
+                                    // Absorb proven in-bounds `guardBounds(constC, lenRes)` so its
+                                    // deopt snapshot doesn't artificially keep `arrVal` alive.
+                                    for lu in (instUses[r.id] ?? []) {
+                                        let lInst = fn.blocks[lu.bIdx].instructions[lu.iIdx]
+                                        if case .guardBounds(let idxV, let lenV, _) = lInst.op,
+                                            lenV.id == r.id,
+                                            case .constInt32(let c) = defOp[idxV.id],
+                                            c >= 0 && Int(c) < elems.count
+                                        {
+                                            chainLocs.append((lu.bIdx, lu.iIdx))
+                                        }
+                                    }
+                                }
+                                chainLocs.append((u.bIdx, u.iIdx))
                             case .loadArrayStorage(let a) where a.id == arrVal.id:
                                 guard let storVal = uInst.result else {
                                     validDirect = false
                                     break
                                 }
-                                chainIndices.insert(u.iIdx)
+                                chainLocs.append((u.bIdx, u.iIdx))
                                 for su in (instUses[storVal.id] ?? []) {
-                                    guard su.bIdx == bIdx else {
-                                        validDirect = false
-                                        break
-                                    }
-                                    let sInst = fn.blocks[bIdx].instructions[su.iIdx]
+                                    let sInst = fn.blocks[su.bIdx].instructions[su.iIdx]
                                     if case .loadDenseElem(let st, let idxVal, _) = sInst.op,
                                         st.id == storVal.id,
-                                        case .constInt32(let c) = defOp[idxVal.id],
-                                        c >= 0 && Int(c) < elems.count,
                                         let r = sInst.result
                                     {
-                                        elemReplacements.append((r.id, c))
-                                        chainIndices.insert(su.iIdx)
+                                        if case .constInt32(let c) = defOp[idxVal.id],
+                                            c >= 0 && Int(c) < elems.count
+                                        {
+                                            elemReplacements.append((r.id, c))
+                                            chainLocs.append((su.bIdx, su.iIdx))
+                                        } else if elems.count >= 1 && elems.count <= 4 {
+                                            dynamicElemRewrites.append((su.bIdx, su.iIdx, idxVal))
+                                        } else {
+                                            validDirect = false
+                                            break
+                                        }
                                     } else {
                                         validDirect = false
                                         break
@@ -2824,11 +5011,244 @@ enum Tier2Optimizer {
                             if !validDirect { break }
                         }
 
-                        let ignoredEncoded = Set(chainIndices.map { bIdx * 1_000_000 + $0 })
-                        if validDirect
-                            && !isValueUsedInExternalSnapshot(arrVal.id, ignoring: ignoredEncoded)
+                        // Pattern 3: Virtual spread+push concat elimination for non-escaping
+                        // `arr = []; appendSpread(arr, src); push(arr, extra)` followed by read-only
+                        // `length` / `loadDenseElem` (e.g. `fn(...list, x)`).
+                        if !validDirect && elems.isEmpty {
+                            var spreadLoc: (bIdx: Int, iIdx: Int, src: IRValue)? = nil
+                            var pushLoc: (bIdx: Int, iIdx: Int, extra: IRValue)? = nil
+                            var p3Valid = true
+                            var p3RemoveLocs: [(bIdx: Int, iIdx: Int)] = [(bIdx, iIdx)]
+                            var p3LenIDs: [Int] = []
+                            var p3ElemLocs: [(bIdx: Int, iIdx: Int, idxVal: IRValue, dID: Int)] = []
+
+                            for u in uses {
+                                let uInst = fn.blocks[u.bIdx].instructions[u.iIdx]
+                                switch uInst.op {
+                                case .appendSpreadDense(let d, let s, _)
+                                where d.id == arrVal.id && s.id != arrVal.id && u.bIdx == bIdx:
+                                    if spreadLoc != nil {
+                                        p3Valid = false
+                                    } else {
+                                        spreadLoc = (u.bIdx, u.iIdx, s)
+                                        p3RemoveLocs.append((u.bIdx, u.iIdx))
+                                    }
+                                case .arrayPush1(let a, let v, _)
+                                where a.id == arrVal.id && v.id != arrVal.id && u.bIdx == bIdx:
+                                    let resUnused =
+                                        uInst.result.map { (instUses[$0.id] ?? []).isEmpty } ?? true
+                                    if pushLoc != nil || !resUnused {
+                                        p3Valid = false
+                                    } else {
+                                        pushLoc = (u.bIdx, u.iIdx, v)
+                                        p3RemoveLocs.append((u.bIdx, u.iIdx))
+                                    }
+                                case .guardDenseArray(let a, _) where a.id == arrVal.id:
+                                    p3RemoveLocs.append((u.bIdx, u.iIdx))
+                                case .loadArrayLength(let a) where a.id == arrVal.id:
+                                    if let r = uInst.result { p3LenIDs.append(r.id) }
+                                    p3RemoveLocs.append((u.bIdx, u.iIdx))
+                                case .loadArrayStorage(let a) where a.id == arrVal.id:
+                                    guard let storVal = uInst.result else {
+                                        p3Valid = false
+                                        break
+                                    }
+                                    p3RemoveLocs.append((u.bIdx, u.iIdx))
+                                    for su in (instUses[storVal.id] ?? []) {
+                                        let sInst = fn.blocks[su.bIdx].instructions[su.iIdx]
+                                        if case .loadDenseElem(let st, let idxVal, let dID) = sInst.op,
+                                            st.id == storVal.id
+                                        {
+                                            p3ElemLocs.append((su.bIdx, su.iIdx, idxVal, dID))
+                                        } else {
+                                            p3Valid = false
+                                            break
+                                        }
+                                    }
+                                default:
+                                    p3Valid = false
+                                }
+                                if !p3Valid { break }
+                            }
+                            if p3Valid, let sp = spreadLoc, let pu = pushLoc,
+                                sp.iIdx > iIdx && pu.iIdx > sp.iIdx
+                            {
+                                // Ensure all reads occur strictly after `push` (either later in `bIdx` or in blocks dominated by `bIdx`).
+                                let allocBID = fn.blocks[bIdx].id
+                                let allAfterPush =
+                                    p3RemoveLocs.allSatisfy { loc in
+                                        loc == (bIdx, iIdx) || loc == (sp.bIdx, sp.iIdx)
+                                            || loc == (pu.bIdx, pu.iIdx)
+                                            || (loc.bIdx == bIdx
+                                                ? loc.iIdx > pu.iIdx
+                                                : fn.dominates(allocBID, fn.blocks[loc.bIdx].id))
+                                            || {
+                                                // `guardDenseArray` emitted right before `arrayPush1`
+                                                if case .guardDenseArray =
+                                                    fn.blocks[loc.bIdx].instructions[loc.iIdx].op
+                                                {
+                                                    return true
+                                                }
+                                                return false
+                                            }()
+                                    }
+                                    && p3ElemLocs.allSatisfy { loc in
+                                        loc.bIdx == bIdx
+                                            ? loc.iIdx > pu.iIdx
+                                            : fn.dominates(allocBID, fn.blocks[loc.bIdx].id)
+                                    }
+                                let p3Ignored = Set(p3RemoveLocs.map { $0.bIdx * 1_000_000 + $0.iIdx })
+                                if allAfterPush
+                                    && !isValueUsedInExternalSnapshot(arrVal.id, ignoring: p3Ignored)
+                                {
+                                    let srcArr = sp.src
+                                    let extraVal = pu.extra
+                                    let srcLenVal = fn.allocateValue(type: .int32)
+                                    let oneVal = fn.allocateValue(type: .int32)
+                                    let totalLenVal = fn.allocateValue(type: .int32)
+                                    let srcStorVal = fn.allocateValue(type: .rawPtr)
+                                    let w = fn.blocks[pu.bIdx].instructions[pu.iIdx].bytecodeWord
+                                    let insertSetup: [IRInstruction] = [
+                                        IRInstruction(
+                                            op: .guardPristineArrayIter(srcArr, deoptID: preAllocDeopt),
+                                            bytecodeWord: w
+                                        ),
+                                        IRInstruction(
+                                            op: .guardDenseArray(srcArr, deoptID: preAllocDeopt),
+                                            bytecodeWord: w
+                                        ),
+                                        IRInstruction(
+                                            result: srcLenVal,
+                                            op: .loadArrayLength(array: srcArr),
+                                            bytecodeWord: w
+                                        ),
+                                        IRInstruction(result: oneVal, op: .constInt32(1), bytecodeWord: w),
+                                        IRInstruction(
+                                            result: totalLenVal,
+                                            op: .addI32(srcLenVal, oneVal, deoptID: preAllocDeopt),
+                                            bytecodeWord: w
+                                        ),
+                                        IRInstruction(
+                                            result: srcStorVal,
+                                            op: .loadArrayStorage(array: srcArr),
+                                            bytecodeWord: w
+                                        ),
+                                    ]
+
+                                    for el in p3ElemLocs {
+                                        fn.blocks[el.bIdx].instructions[el.iIdx].op =
+                                            .loadSpreadConcatElem(
+                                                storage: srcStorVal,
+                                                srcLen: srcLenVal,
+                                                extra: extraVal,
+                                                index: el.idxVal,
+                                                deoptID: el.dID
+                                            )
+                                    }
+                                    if !p3LenIDs.isEmpty {
+                                        var repMap: [Int: IRValue] = [:]
+                                        for lid in p3LenIDs { repMap[lid] = totalLenVal }
+                                        fn.replaceAllUses(mapping: repMap)
+                                    }
+                                    var byBlock: [Int: [Int]] = [:]
+                                    for loc in p3RemoveLocs {
+                                        byBlock[loc.bIdx, default: []].append(loc.iIdx)
+                                    }
+                                    for (blkIdx, indices) in byBlock {
+                                        for removeIdx in Set(indices).sorted(by: >) {
+                                            if blkIdx == pu.bIdx && removeIdx == pu.iIdx {
+                                                fn.blocks[blkIdx].instructions.replaceSubrange(
+                                                    removeIdx...removeIdx,
+                                                    with: insertSetup
+                                                )
+                                            } else {
+                                                fn.blocks[blkIdx].instructions.remove(at: removeIdx)
+                                            }
+                                        }
+                                    }
+                                    didReplace = true
+                                    replacedAny = true
+                                    break search
+                                }
+                            }
+                        }
+
+                        // Even if some `loadDenseElem` still has a dynamic/phi index because `cmp(idx, len)`
+                        // hasn't constant-folded yet, fold ALL `loadArrayLength(arrVal)` -> `constInt32(elems.count)`
+                        // whenever `arrVal` is never resized (all uses are read-only array ops).
+                        if !validDirect {
+                            var allLenIDs: [Int] = []
+                            var allLenLocs: [(bIdx: Int, iIdx: Int)] = []
+                            let neverResized = uses.allSatisfy { u in
+                                let uInst = fn.blocks[u.bIdx].instructions[u.iIdx]
+                                switch uInst.op {
+                                case .loadArrayLength(let a) where a.id == arrVal.id:
+                                    if let r = uInst.result { allLenIDs.append(r.id) }
+                                    allLenLocs.append((u.bIdx, u.iIdx))
+                                    return true
+                                case .guardDenseArray, .guardPristineArrayIter, .guardObject,
+                                    .iterCloseFast, .loadArrayStorage,
+                                    .isNullish, .isUndefined:
+                                    return true
+                                default:
+                                    return false
+                                }
+                            }
+                            if neverResized && !allLenIDs.isEmpty {
+                                let lenVal = fn.allocateValue(type: .int32)
+                                fn.blocks[bIdx].instructions.insert(
+                                    IRInstruction(
+                                        result: lenVal,
+                                        op: .constInt32(Int32(elems.count)),
+                                        bytecodeWord: inst.bytecodeWord
+                                    ),
+                                    at: iIdx
+                                )
+                                var repMap: [Int: IRValue] = [:]
+                                for lid in allLenIDs { repMap[lid] = lenVal }
+                                fn.replaceAllUses(mapping: repMap)
+                                var lenByBlock: [Int: [Int]] = [:]
+                                for loc in allLenLocs {
+                                    let adj = loc.iIdx + (loc.bIdx == bIdx && loc.iIdx >= iIdx ? 1 : 0)
+                                    lenByBlock[loc.bIdx, default: []].append(adj)
+                                }
+                                for (blkIdx, indices) in lenByBlock {
+                                    for removeIdx in Set(indices).sorted(by: >) {
+                                        fn.blocks[blkIdx].instructions.remove(at: removeIdx)
+                                    }
+                                }
+                                didReplace = true
+                                replacedAny = true
+                                break search
+                            }
+                        }
+
+                        let ignoredEncoded = Set(chainLocs.map { $0.bIdx * 1_000_000 + $0.iIdx })
+                        let snapUserTuples: [Int: [(bIdx: Int, iIdx: Int)]] = snapUsers.mapValues {
+                            $0.map { ($0.bIdx, $0.iIdx) }
+                        }
+                        if validDirect,
+                            let retargetLocs = findRetargetableSnapshotUsers(
+                                in: fn,
+                                valID: arrVal.id,
+                                allocBIdx: bIdx,
+                                allocIIdx: iIdx,
+                                preAllocDeopt: preAllocDeopt,
+                                ignoredEncoded: ignoredEncoded,
+                                snapUsers: snapUserTuples
+                            )
                         {
+                            for rt in retargetLocs {
+                                fn.blocks[rt.bIdx].instructions[rt.iIdx].op.setDeoptID(preAllocDeopt)
+                            }
+                            for dyn in dynamicElemRewrites {
+                                fn.blocks[dyn.bIdx].instructions[dyn.iIdx].op = .selectTupleElem(
+                                    index: dyn.idxVal,
+                                    elems: elems
+                                )
+                            }
                             var repMap: [Int: IRValue] = [:]
+                            var insertedBeforeAlloc = 0
                             if !lenResIDs.isEmpty {
                                 let lenVal = fn.allocateValue(type: .int32)
                                 fn.blocks[bIdx].instructions.insert(
@@ -2839,15 +5259,31 @@ enum Tier2Optimizer {
                                     ),
                                     at: iIdx
                                 )
-                                chainIndices = Set(chainIndices.map { $0 + 1 })
+                                insertedBeforeAlloc += 1
                                 for lid in lenResIDs { repMap[lid] = lenVal }
                             }
                             for rep in elemReplacements {
                                 repMap[rep.resID] = elems[Int(rep.idx)]
                             }
                             fn.replaceAllUses(mapping: repMap)
-                            for removeIdx in chainIndices.sorted(by: >) {
-                                fn.blocks[bIdx].instructions.remove(at: removeIdx)
+                            let allocPos = iIdx + insertedBeforeAlloc
+                            var byBlock: [Int: [Int]] = [:]
+                            for loc in chainLocs {
+                                let adjustedIdx =
+                                    (loc.bIdx == bIdx) ? (loc.iIdx + insertedBeforeAlloc) : loc.iIdx
+                                byBlock[loc.bIdx, default: []].append(adjustedIdx)
+                            }
+                            for (blkIdx, indices) in byBlock {
+                                for removeIdx in Set(indices).sorted(by: >) {
+                                    if needsIterIntactGuard && blkIdx == bIdx && removeIdx == allocPos {
+                                        fn.blocks[blkIdx].instructions[removeIdx] = IRInstruction(
+                                            op: .guardArrayIteratorIntact(deoptID: preAllocDeopt),
+                                            bytecodeWord: inst.bytecodeWord
+                                        )
+                                    } else {
+                                        fn.blocks[blkIdx].instructions.remove(at: removeIdx)
+                                    }
+                                }
                             }
                             didReplace = true
                             replacedAny = true
@@ -3170,6 +5606,338 @@ enum Tier2Optimizer {
         }
     }
 
+    /// Promotes non-escaping `loadDenseElem`, `loadOwnSlot`, and `loadProtoSlot` object loads into
+    /// zero-ARC `.borrowedObj` GPR values (`loadDenseElemBorrowed`, `loadOwnSlotBorrowed`,
+    /// `loadProtoSlotBorrowed`) when:
+    /// 1. Every instruction use only inspects/receives the object (never stores/returns/calls/phis it),
+    /// 2. An unconditional object guard executes on the value in the same block with no intervening
+    ///    side effects (so checking `tag == objectTag` at load time cannot introduce spurious deopts),
+    /// 3. The owning container is strongly rooted and no instruction anywhere along paths from the
+    ///    definition to any instruction or deopt-snapshot use can overwrite the owner's slot/element
+    ///    or clobber heap state.
+    static func promoteBorrowedObjects(_ fn: inout IRFunction) {
+        // Precompute storage -> ownerArray map and snapshot-to-value membership.
+        var storageOwnerArray: [Int: Int] = [:]
+        var defBlockByVal: [Int: Int] = [:]
+        var defLocByVal: [Int: (bIdx: Int, iIdx: Int)] = [:]
+        var instUses: [Int: [(bIdx: Int, iIdx: Int)]] = [:]
+        var snapUses: [Int: [(bIdx: Int, iIdx: Int)]] = [:]
+
+        var snapValsCache: [Set<Int>] = Array(repeating: [], count: fn.deoptSnapshots.count)
+        for sID in 0..<fn.deoptSnapshots.count {
+            var vals = Set<Int>()
+            var cur: Int? = sID
+            var steps = 0
+            while let id = cur, steps <= fn.deoptSnapshots.count {
+                let snap = fn.deoptSnapshots[id]
+                for (_, v) in snap.liveRegisters { vals.insert(v.id) }
+                cur = snap.callerSnapshotID
+                steps += 1
+            }
+            snapValsCache[sID] = vals
+        }
+
+        for bIdx in fn.blocks.indices {
+            let bID = fn.blocks[bIdx].id
+            for (iIdx, inst) in fn.blocks[bIdx].instructions.enumerated() {
+                if let res = inst.result {
+                    defBlockByVal[res.id] = bID
+                    defLocByVal[res.id] = (bIdx, iIdx)
+                    if case .loadArrayStorage(let arr) = inst.op {
+                        storageOwnerArray[res.id] = arr.id
+                    }
+                }
+                for opnd in inst.op.operands {
+                    instUses[opnd.id, default: []].append((bIdx, iIdx))
+                }
+                if let dID = inst.op.deoptID {
+                    for vID in snapValsCache[dID] {
+                        snapUses[vID, default: []].append((bIdx, iIdx))
+                    }
+                }
+            }
+        }
+
+        func isBorrowSafeUse(_ op: IROp, valID: Int) -> Bool {
+            switch op {
+            case .guardObject, .guardShape, .guardProtoChain, .guardFunction, .guardNativeDirect,
+                .guardDenseArray, .guardTypedArray, .guardPristineArrayIter,
+                .checkShape, .isNullish, .isUndefined,
+                .loadOwnSlot, .loadOwnSlotBorrowed, .loadProtoSlot, .loadProtoSlotBorrowed,
+                .loadPolySlot, .loadArrayLength, .loadArrayStorage, .loadSuperBase:
+                return true
+            case .storeOwnSlot(let obj, _, let val, let newShapeID):
+                return obj.id == valID && val.id != valID && newShapeID == nil
+            case .loadEnvVar(_, _, _, _, let owner, _):
+                return owner?.id == valID
+            case .storeEnvVar(_, _, _, _, let val, let owner, _):
+                return owner?.id == valID && val.id != valID
+            case .getPrivate(_, _, let obj, let owner, _), .hasPrivate(_, _, let obj, let owner, _):
+                return owner?.id == valID && obj.id != valID
+            case .setPrivate(_, _, let obj, let val, let owner, _):
+                return owner?.id == valID && obj.id != valID && val.id != valID
+            default:
+                return false
+            }
+        }
+
+        func isObjectGuardOn(_ op: IROp, valID: Int) -> Bool {
+            switch op {
+            case .guardObject(let v, _), .guardShape(let v, _, _), .guardProtoChain(let v, _, _),
+                .guardFunction(let v, _, _), .guardNativeDirect(let v, _, _),
+                .guardDenseArray(let v, _), .guardTypedArray(let v, _, _),
+                .guardPristineArrayIter(let v, _), .loadPolySlot(let v, _, _),
+                .loadSuperBase(let v, _):
+                return v.id == valID
+            default:
+                return false
+            }
+        }
+
+        func effectHasSideEffect(_ eff: IRMemoryEffect) -> Bool {
+            switch eff {
+            case .none, .readHeap, .guardCheck: return false
+            default: return true
+            }
+        }
+
+        enum BorrowKind {
+            case denseElem
+            case slot(Int)
+            case namedDynamic
+            case privateField
+        }
+
+        func mutatesOwner(_ eff: IRMemoryEffect, kind: BorrowKind) -> Bool {
+            switch kind {
+            case .denseElem:
+                switch eff {
+                case .writeElement, .resizeArray, .clobberAll: return true
+                default: return false
+                }
+            case .slot(let slot):
+                switch eff {
+                case .clobberAll: return true
+                case .writeSlot(let s, let changesShape): return changesShape || s == slot
+                default: return false
+                }
+            case .namedDynamic:
+                switch eff {
+                case .clobberAll: return true
+                case .writeSlot(let s, let changesShape):
+                    // `setPrivate` (`slot == -2, changesShape == false`) never mutates named properties.
+                    return changesShape || s >= 0
+                default: return false
+                }
+            case .privateField:
+                switch eff {
+                case .clobberAll: return true
+                case .writeSlot(let s, let changesShape): return changesShape || s == -2
+                default: return false
+                }
+            }
+        }
+
+        var promotedAny = false
+        for bID in fn.rpoOrder {
+            guard let bIdx = fn.blockIndex(for: bID) else { continue }
+            let insns = fn.blocks[bIdx].instructions
+
+            for iIdx in insns.indices {
+                let inst = insns[iIdx]
+                guard let res = inst.result, res.type.isTaggedCompatible else { continue }
+
+                let borrowKind: BorrowKind
+                let immediateOwnerID: Int
+                let loadDeoptID: Int?
+                switch inst.op {
+                case .loadDenseElem(let storage, _, let dID):
+                    guard let arrID = storageOwnerArray[storage.id] else { continue }
+                    borrowKind = .denseElem
+                    immediateOwnerID = arrID
+                    loadDeoptID = dID
+                case .loadOwnSlot(let obj, let slot):
+                    borrowKind = .slot(slot)
+                    immediateOwnerID = obj.id
+                    loadDeoptID = nil
+                case .loadProtoSlot(let obj, _, let slot):
+                    borrowKind = .slot(slot)
+                    immediateOwnerID = obj.id
+                    loadDeoptID = nil
+                case .loadNamedDynamic(let obj, _, _, _, let dID):
+                    borrowKind = .namedDynamic
+                    immediateOwnerID = obj.id
+                    loadDeoptID = dID
+                case .getPrivate(_, _, let obj, _, let dID):
+                    borrowKind = .privateField
+                    immediateOwnerID = obj.id
+                    loadDeoptID = dID
+                default:
+                    continue
+                }
+
+                // Resolve root strongly-owned container (if immediateOwner is itself borrowed).
+                var rootOwnerID = immediateOwnerID
+                var ownerDepth = 0
+                while let parent = fn.borrowedOwners[rootOwnerID], ownerDepth < 8 {
+                    rootOwnerID = parent
+                    ownerDepth += 1
+                }
+                guard rootOwnerID < fn.values.count, fn.values[rootOwnerID].type.isTaggedCompatible else {
+                    continue
+                }
+                // Check that `res` has at least one instruction use and every use is borrow-safe.
+                let uses = instUses[res.id] ?? []
+                guard !uses.isEmpty else { continue }
+                guard
+                    uses.allSatisfy({ loc in
+                        isBorrowSafeUse(fn.blocks[loc.bIdx].instructions[loc.iIdx].op, valID: res.id)
+                    })
+                else { continue }
+
+                // Require an unconditional object guard on `res` in the same block with no
+                // intervening side-effecting instruction so tag-checking at load cannot introduce
+                // spurious deopts.
+                var foundUnconditionalGuard = false
+                for k in (iIdx + 1)..<insns.count {
+                    let kInst = insns[k]
+                    if isObjectGuardOn(kInst.op, valID: res.id) {
+                        foundUnconditionalGuard = true
+                        break
+                    }
+                    if effectHasSideEffect(kInst.op.memoryEffect) { break }
+                }
+                guard foundUnconditionalGuard else { continue }
+
+                // Find a safe pre-load `deoptID` (must NOT reference `res` in its snapshot chain).
+                let chosenDeoptID: Int
+                if let dID = loadDeoptID, !snapValsCache[dID].contains(res.id) {
+                    chosenDeoptID = dID
+                } else {
+                    // For `loadOwnSlot` / `loadProtoSlot`, look backwards in the same block for a
+                    // guard on the same bytecode word with no intervening side effects.
+                    var found: Int? = nil
+                    var k = iIdx - 1
+                    while k >= 0 {
+                        let kInst = insns[k]
+                        if effectHasSideEffect(kInst.op.memoryEffect) { break }
+                        if kInst.bytecodeWord == inst.bytecodeWord, let dID = kInst.op.deoptID,
+                            !snapValsCache[dID].contains(res.id)
+                        {
+                            found = dID
+                            break
+                        }
+                        k -= 1
+                    }
+                    guard let dID = found else { continue }
+                    chosenDeoptID = dID
+                }
+
+                // Verify owner immutability along ALL paths from `(bIdx, iIdx)` to every
+                // instruction use and deopt-snapshot use of `res`.
+                let allUseLocs = uses + (snapUses[res.id] ?? [])
+                let sameBlockOnly = allUseLocs.allSatisfy { $0.bIdx == bIdx }
+                var safeLifetime = true
+                if sameBlockOnly {
+                    let maxIdx = allUseLocs.map(\.iIdx).max() ?? iIdx
+                    if maxIdx < iIdx {
+                        // A use earlier in the same block implies a self-loop backedge.
+                        for k in insns.indices where mutatesOwner(insns[k].op.memoryEffect, kind: borrowKind)
+                        {
+                            safeLifetime = false
+                            break
+                        }
+                    } else {
+                        for k in (iIdx + 1)..<maxIdx {
+                            if mutatesOwner(insns[k].op.memoryEffect, kind: borrowKind) {
+                                safeLifetime = false
+                                break
+                            }
+                        }
+                    }
+                } else {
+                    // Multi-block: backward reachability from all use blocks stopping at `bID`.
+                    var regionBlocks = Set<Int>([bID])
+                    var defBlockHasLoopUse = false
+                    var worklist: [Int] = []
+                    for loc in allUseLocs {
+                        let uBID = fn.blocks[loc.bIdx].id
+                        if regionBlocks.insert(uBID).inserted {
+                            worklist.append(uBID)
+                        } else if uBID == bID && loc.iIdx <= iIdx {
+                            defBlockHasLoopUse = true
+                            for pred in fn.blocks[bIdx].predecessors {
+                                if regionBlocks.insert(pred).inserted {
+                                    worklist.append(pred)
+                                }
+                            }
+                        }
+                    }
+                    while let curID = worklist.popLast() {
+                        guard let cIdx = fn.blockIndex(for: curID) else { continue }
+                        for pred in fn.blocks[cIdx].predecessors {
+                            if pred == bID { continue }
+                            if regionBlocks.insert(pred).inserted {
+                                worklist.append(pred)
+                            }
+                        }
+                    }
+                    for rBID in regionBlocks {
+                        guard let rIdx = fn.blockIndex(for: rBID) else { continue }
+                        let rInsns = fn.blocks[rIdx].instructions
+                        let startK = (rBID == bID && !defBlockHasLoopUse) ? (iIdx + 1) : 0
+                        for k in startK..<rInsns.count {
+                            if mutatesOwner(rInsns[k].op.memoryEffect, kind: borrowKind) {
+                                safeLifetime = false
+                                break
+                            }
+                        }
+                        if !safeLifetime { break }
+                    }
+                }
+                guard safeLifetime else { continue }
+
+                // Promote!
+                let newOp: IROp
+                switch inst.op {
+                case .loadDenseElem(let s, let idx, _):
+                    newOp = .loadDenseElemBorrowed(storage: s, index: idx, deoptID: chosenDeoptID)
+                case .loadOwnSlot(let o, let slot):
+                    newOp = .loadOwnSlotBorrowed(object: o, slot: slot, deoptID: chosenDeoptID)
+                case .loadProtoSlot(let o, let dep, let slot):
+                    newOp = .loadProtoSlotBorrowed(
+                        object: o,
+                        depth: dep,
+                        slot: slot,
+                        deoptID: chosenDeoptID
+                    )
+                case .loadNamedDynamic, .getPrivate:
+                    newOp = inst.op
+                default:
+                    continue
+                }
+                fn.blocks[bIdx].instructions[iIdx].op = newOp
+                fn.blocks[bIdx].instructions[iIdx].result = IRValue(id: res.id, type: .borrowedObj)
+                fn.values[res.id].type = .borrowedObj
+                fn.borrowedOwners[res.id] = rootOwnerID
+                promotedAny = true
+            }
+        }
+
+        if promotedAny {
+            fn.syncValueTypes()
+            // Remove now-redundant `guardObject` on `.borrowedObj` values.
+            for bIdx in fn.blocks.indices {
+                fn.blocks[bIdx].instructions.removeAll { inst in
+                    if case .guardObject(let v, _) = inst.op, v.type == .borrowedObj {
+                        return true
+                    }
+                    return false
+                }
+            }
+        }
+    }
+
     /// Eliminates dead pure instructions and compacts unreferenced deopt snapshots.
     static func deadCodeElimination(_ fn: inout IRFunction) {
         var changed = true
@@ -3321,6 +6089,7 @@ enum Tier2Optimizer {
                     resultReg: old.resultReg,
                     callerSnapshotID: old.callerSnapshotID.map { remap[$0]! },
                     liveRegisters: liveRegs,
+                    postCallLiveRegs: old.postCallLiveRegs,
                     inlineDepth: old.inlineDepth
                 )
             )

@@ -659,6 +659,9 @@ private func executeJITLoop(
                             {
                                 return .profileAndMaybeCompile(compileAfter: true)
                             }
+                            if let fb = code.tier2Feedback, samples <= fb.lastCompileAttemptSample {
+                                return .none
+                            }
                             return .compileAndRun
                         }
                     } else if code.jitFastTicks >= tickThreshold {
@@ -718,7 +721,7 @@ private func executeJITLoop(
                     } else {
                         fb.profiledBackedgeWords.insert(burstWord)
                     }
-                    let burstSteps = loopCount >= 4 ? 2500 : (isSingleLoop ? 384 : 768)
+                    let burstSteps = loopCount >= 4 ? 2048 : (isSingleLoop ? 384 : 768)
                     let (nextFrame, nextPC, touchedCodes) = profileTier2Burst(
                         s,
                         currentFrame,
@@ -736,7 +739,7 @@ private func executeJITLoop(
                             !isSingleLoop && fb.profiledBackedgeWords.count >= loopCount
                         let disableOnReject =
                             isSingleLoop || allLoopsSampled || fb.profileSamples >= maxSamples
-                            || (atBurstEntry && fb.profileSamples >= 2)
+                            || (atBurstEntry && loopCount <= 1)
                         let interpreter = statePtr.pointee.interpreter.unsafelyUnwrapped
                         _ = interpreter._withUnsafeGuaranteedRef {
                             $0.compileForTier2JIT(profiledCode, disableOnReject: disableOnReject)
@@ -934,7 +937,7 @@ private func profileTier2Burst(
                 backedges &+= 1
                 // Stop right at a loop header once we have sampled enough iterations so Tier-2
                 // can OSR-enter immediately on the very next loop dispatch!
-                if backedges >= 8 && rootSteps >= 64 {
+                if backedges >= 8 && rootSteps >= 48 {
                     return (frame, pc, touchedCodes)
                 }
             }

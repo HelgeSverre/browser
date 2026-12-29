@@ -1066,4 +1066,268 @@ struct Tier2ExecutionTests {
             #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 1)
         #endif
     }
+
+    @Test(
+        "Tier-2 accelerates call/apply/bind, tagged templates, arguments/rest/spread, and destructured defaults with deopt fidelity"
+    )
+    func callApplyBindTemplatesArgumentsAndDefaults() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let script = """
+            "use strict";
+            function compute(a, b) { return this.k + a * b; }
+            const holder = { k: 5 };
+            const bound = compute.bind(holder, 3);
+            function runCallApplyBind(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    s += compute.call(holder, i, 2) + compute.apply(holder, [i, 4]) + bound(i);
+                }
+                return s;
+            }
+
+            function tag(parts, ...vals) { return parts.raw.length + parts[0].length + vals[0]; }
+            function runTemplates(list) {
+                let s = 0;
+                for (let i = 0; i < 400; i++) {
+                    const v = list[i % list.length] | 0;
+                    s += tag`p=${v}:${99}` + `v=${v}:${v - 1}`.length;
+                }
+                return s;
+            }
+
+            function sumArgs() {
+                let s = 0;
+                for (let i = 0; i < arguments.length; i++) s += arguments[i];
+                return s;
+            }
+            const headAndRest = (first, ...rest) => first + rest.length + rest[0];
+            function runSpreadAndArgs(arr, n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    s += sumArgs(i, 2, 3) + headAndRest(i, 7, 8) + sumArgs(...arr, i)
+                        + Math.max(...arr) + Math.min(...arr);
+                }
+                return s;
+            }
+
+            function withDefaults({ a = 1, b: { c = 2 } = {} } = {}, [x, , y = 4] = [3, 5], m = a + x) {
+                return a + c + x + y + m;
+            }
+            function runDefaults(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    s += withDefaults() + withDefaults({ a: i }) + withDefaults({ b: { c: i } }, [i, 0, 2]);
+                }
+                return s;
+            }
+
+            let out = [];
+            for (let r = 0; r < 12; r++) {
+                out = [
+                    runCallApplyBind(200),
+                    runTemplates([0, -1, 42, -9999, 100000]),
+                    runSpreadAndArgs([1, 2, 3, 4], 100),
+                    runDefaults(100),
+                ];
+            }
+
+            // Edge cases & monkey-patch deopts (including Int32.min - 1 overflow in template)
+            const edgeMax = [
+                runTemplates([-2147483648, 0, -1]),
+                Math.max(...[]),
+                Math.min(...[]),
+                runSpreadAndArgs([-0, 0, NaN], 2),
+                runSpreadAndArgs([1, "2", 3], 2),
+            ];
+
+            const origCall = Function.prototype.call;
+            let callIntercepts = 0;
+            Function.prototype.call = function (...args) {
+                callIntercepts++;
+                return origCall.apply(this, args);
+            };
+            let afterCallPatch = 0;
+            try {
+                afterCallPatch = runCallApplyBind(3);
+            } finally {
+                Function.prototype.call = origCall;
+            }
+
+            const origIter = Array.prototype[Symbol.iterator];
+            let iterIntercepts = 0;
+            Array.prototype[Symbol.iterator] = function () {
+                iterIntercepts++;
+                return origIter.call(this);
+            };
+            let afterIterPatch = 0;
+            try {
+                afterIterPatch = runSpreadAndArgs([2, 4], 2);
+            } finally {
+                Array.prototype[Symbol.iterator] = origIter;
+            }
+
+            [...out, ...edgeMax, afterCallPatch, callIntercepts, afterIterPatch, iterIntercepts].join(",");
+            """
+        let result = try context.evaluate(script)
+        let ref = try JSContext(limits: JSExecutionLimits(jitMode: .off)).evaluate(script)
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 4)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 2)
+        #endif
+    }
+
+    @Test(
+        "Tier-2 handles derived constructors, private fields, GC shape retention, and transactional closure-factory overflow deopts"
+    )
+    func derivedConstructorsPrivateFieldsPrototypesAndClosureFactories() throws {
+        let context = makeTier2Context()
+        defer { context.invalidate() }
+
+        let script = """
+            "use strict";
+            class Base {
+                tag = "b";
+                constructor(v) { this.v = v; }
+                get doubled() { return this.v * 2; }
+            }
+            class Derived extends Base {
+                constructor(v) { super(v); this.tag = "d"; }
+            }
+            class Forwarded extends Base {}
+
+            function runDerived(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    const d = new Derived(i);
+                    const f = new Forwarded(i);
+                    s += d.v + f.doubled + (d instanceof Base ? 1 : 0);
+                }
+                return s;
+            }
+
+            function runLocalPrototypeChain(n) {
+                function Parent(x) { this.x = x; }
+                Parent.prototype.read = function () { return this.x; };
+                function Child(x) { Parent.call(this, x); }
+                Child.prototype = Object.create(Parent.prototype, { constructor: { value: Child } });
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    const c = new Child(i);
+                    s += c.read() + (c instanceof Parent ? 1 : 0);
+                }
+                return s;
+            }
+
+            function runPrivateClass(n) {
+                class Counter {
+                    #sum = 0;
+                    static #created = 0;
+                    constructor() { Counter.#created++; }
+                    #accept(x) { return x >= 0; }
+                    add(x) { if (this.#accept(x)) this.#sum += x; return this; }
+                    get value() { return this.#sum; }
+                    static has(o) { return #sum in o; }
+                }
+                const c = new Counter();
+                let seen = 0;
+                for (let i = 0; i < n; i++) {
+                    c.add(i);
+                    if (Counter.has(c)) seen++;
+                }
+                return c.value + seen;
+            }
+
+            function makeStepper(delta) {
+                let cur = 0;
+                return () => (cur += delta);
+            }
+            function runClosureFactory(outerN, stepOverride) {
+                let total = 0;
+                for (let i = 0; i < outerN; i++) {
+                    const step = stepOverride !== 0 ? stepOverride : (i & 3);
+                    const next = makeStepper(step);
+                    for (let j = 0; j < 8; j++) total += next();
+                }
+                return total;
+            }
+
+            let derivedRes = 0, protoRes = 0, privRes = 0, closureRes = 0;
+            for (let r = 0; r < 30; r++) {
+                derivedRes = runDerived(40);
+                protoRes = runLocalPrototypeChain(40);
+                privRes = runPrivateClass(50);
+                closureRes = runClosureFactory(30, 0);
+            }
+
+            // Trigger an Int32 overflow mid-inner-loop inside a scalar-replaced closure factory
+            // to verify exact transactional rollback to pre-call state.
+            const closureOverflow = runClosureFactory(3, 0x30000000);
+
+            // Verify custom Symbol.hasInstance deopts cleanly on `protoInstanceOf`.
+            let customHasInstanceCalls = 0;
+            Object.defineProperty(Base, Symbol.hasInstance, {
+                configurable: true,
+                value() { customHasInstanceCalls++; return false; },
+            });
+            let afterHasInstance = 0;
+            try {
+                afterHasInstance = runDerived(3);
+            } finally {
+                delete Base[Symbol.hasInstance];
+            }
+
+            // 6. Store object/tagged values into a dense array loaded from an object slot
+            //    (promotes the array reference to a borrowed object pointer in Tier-2).
+            function writeBorrowedArray(holder, items) {
+                let sum = 0;
+                for (let i = 0; i < 64; i++) {
+                    const obj = items[i & 3];
+                    holder.buf[i] = obj;
+                    sum += holder.buf[i].v;
+                }
+                return sum;
+            }
+            const holder = { buf: new Array(64).fill(null) };
+            const items = [{ v: 1 }, { v: 2 }, { v: 3 }, { v: 4 }];
+            let borrowedArrRes = 0;
+            for (let k = 0; k < 25; k++) borrowedArrRes = writeBorrowedArray(holder, items);
+
+            [
+                derivedRes,
+                protoRes,
+                privRes,
+                closureRes,
+                closureOverflow,
+                afterHasInstance,
+                customHasInstanceCalls,
+                borrowedArrRes,
+            ].join(",");
+            """
+        let result = try context.evaluate(script)
+        // Exercise GC shape pruning mid-session and re-run `runLocalPrototypeChain` + `runPrivateClass`.
+        _ = context.collectCycles()
+        let postGC = try context.evaluate("runLocalPrototypeChain(40) + ',' + runPrivateClass(50)")
+
+        let refCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
+        defer { refCtx.invalidate() }
+        let ref = try refCtx.evaluate(script)
+        let refPostGC = try refCtx.evaluate("runLocalPrototypeChain(40) + ',' + runPrivateClass(50)")
+        guard case .string(let expected) = ref, case .string(let expectedPostGC) = refPostGC else {
+            Issue.record("expected reference strings")
+            return
+        }
+        expectString(result, expected.text)
+        expectString(postGC, expectedPostGC.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 4)
+            #expect(context.interpreter.jitTelemetry.tier2DeoptimizedFunctions >= 2)
+        #endif
+    }
 }

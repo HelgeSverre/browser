@@ -66,9 +66,9 @@
                 let op = insn.opcode
                 if Tier2IRBuilder.isUnsupportedOpcode(op) { return false }
                 switch op {
-                case .pushWith, .beginClass, .finishClass,
-                    .classKey, .getSuperConstructor, .getSuper,
-                    .setSuper, .bindThis, .bindOuterThis:
+                case .pushWith, .getSuperConstructor, .getSuper,
+                    .setSuper, .bindThis, .bindOuterThis,
+                    .forInStart, .forInNext:
                     return false
                 case .loop:
                     hasLoop = true
@@ -122,8 +122,29 @@
 
                     case .allocArray(_, let deoptID):
                         if fn.deoptSnapshots[deoptID].inlineDepth > 0 { return false }
+                        if rootCode.instruction(at: inst.bytecodeWord)?.opcode != .newArray {
+                            return false
+                        }
                         slowFallbacks += 1
                         rootSlowFallbacks += 1
+
+                    case .appendSubstitution(_, _, _, _, let deoptID):
+                        if fn.deoptSnapshots[deoptID].inlineDepth > 0 { return false }
+                        slowFallbacks += 1
+                        rootSlowFallbacks += 1
+
+                    case .allocObject, .loadTemplateObject, .loadTemplateRaw, .appendSubInt32,
+                        .int32DecimalLength,
+                        .loadBoundTarget, .loadBoundThis, .loadBoundArg,
+                        .loadCtorPrototype, .allocConstructed, .addOwnSlot,
+                        .selectConstructResult, .instanceOf, .protoInstanceOf,
+                        .mathMinMaxArray, .appendSpreadDense, .selectTupleElem,
+                        .selectTupleI32, .loadSpreadConcatElem,
+                        .loadFrameReg, .getPrivate, .setPrivate, .hasPrivate, .loadNamedDynamic:
+                        fastOps += 1
+
+                    case .constructSpeculative, .callSpreadDirect:
+                        return false
 
                     case .iterInit, .iterNextValue, .iterRest, .iterClose:
                         // Un-scalar-replaced iterator/destructuring inside a loop would deopt repeatedly.
@@ -163,8 +184,9 @@
                             return false
                         }
                         switch bcInsn.opcode {
-                        case .pushWith, .beginClass, .finishClass,
-                            .classKey, .getSuperConstructor, .getSuper,
+                        case .beginClass, .finishClass, .classKey:
+                            if block.loopDepth > 0 { return false }
+                        case .pushWith, .getSuperConstructor, .getSuper,
                             .setSuper, .bindThis, .bindOuterThis,
                             .postIncrement, .postDecrement:
                             return false
@@ -172,8 +194,8 @@
                             break
                         }
                         // Reject multi-destination fallback bytecodes, except `.getCallVariable`
-                        // which `Tier2IRBuilder` explicitly splits into `(callee, undefined)`.
-                        if bcInsn.opcode != .getCallVariable {
+                        // and `.beginClass` (which `Tier2IRBuilder` explicitly splits).
+                        if bcInsn.opcode != .getCallVariable && bcInsn.opcode != .beginClass {
                             var defCount = 0
                             for op in bcInsn.operands {
                                 switch op.kind {
@@ -251,8 +273,9 @@
                         .ushrI32, .ushrI32Raw,
                         .cmpI32, .addF64, .subF64, .mulF64, .divF64, .remF64, .negF64, .cmpF64,
                         .mathUnaryF64, .mathBinaryF64, .mathClz32, .mathImul,
-                        .loadOwnSlot, .loadProtoSlot, .loadPolySlot, .checkShape, .loadSuperBase,
-                        .loadDenseElem, .storeDenseElem, .arrayPush1, .arrayPop,
+                        .loadOwnSlot, .loadOwnSlotBorrowed, .loadProtoSlot, .loadProtoSlotBorrowed,
+                        .loadPolySlot, .checkShape, .loadSuperBase,
+                        .loadDenseElem, .loadDenseElemBorrowed, .storeDenseElem, .arrayPush1, .arrayPop,
                         .loadCharCode, .loadCharCodeFast, .charFromCode, .loadEnvVar, .storeEnvVar,
                         .switchI32,
                         .strictEq, .strictNe:
@@ -317,8 +340,16 @@
             }
 
             guard maxCleanLoopDepth > 0 else { return false }
-            if maxDirtyFallbackDepth >= maxCleanLoopDepth {
+            if maxDirtyFallbackDepth > maxCleanLoopDepth {
                 return false
+            }
+            if maxDirtyFallbackDepth == maxCleanLoopDepth {
+                // Allow a sibling clean loop alongside a mildly dirty setup loop (e.g. closure
+                // capture array population followed by a clean inlined iteration loop).
+                let sameDepthDirty = ownDirtyByDepth[maxCleanLoopDepth] ?? 0
+                if sameDepthDirty > 4 || fn.inlinedCallCount == 0 {
+                    return false
+                }
             }
             if maxDirtyCallDepth >= maxCleanLoopDepth {
                 return false
@@ -447,6 +478,58 @@
             let chargeStepsFastOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2ChargeStepsFast)!
             let arrayPush1Offset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2ArrayPush1)!
             let arrayPopOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2ArrayPop)!
+            let checkBoundFunctionOffset = MemoryLayout<JSJITRuntime>.offset(
+                of: \.tier2CheckBoundFunction
+            )!
+            let loadBoundTargetOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2LoadBoundTarget)!
+            let loadBoundThisOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2LoadBoundThis)!
+            let loadBoundArgOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2LoadBoundArg)!
+            let loadTemplateObjectOffset = MemoryLayout<JSJITRuntime>.offset(
+                of: \.tier2LoadTemplateObject
+            )!
+            let loadTemplateRawOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2LoadTemplateRaw)!
+            let checkObjectProtoShapeOffset = MemoryLayout<JSJITRuntime>.offset(
+                of: \.tier2CheckObjectProtoShape
+            )!
+            let allocEmptyObjectOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2AllocEmptyObject)!
+            let allocObjectFromPlanOffset = MemoryLayout<JSJITRuntime>.offset(
+                of: \.tier2AllocObjectFromPlan
+            )!
+            let appendSubInt32Offset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2AppendSubInt32)!
+            let appendSubstitutionOffset = MemoryLayout<JSJITRuntime>.offset(
+                of: \.tier2AppendSubstitution
+            )!
+            let checkConstructTargetOffset = MemoryLayout<JSJITRuntime>.offset(
+                of: \.tier2CheckConstructTarget
+            )!
+            let loadCtorPrototypeOffset = MemoryLayout<JSJITRuntime>.offset(
+                of: \.tier2LoadCtorPrototype
+            )!
+            let allocConstructedOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2AllocConstructed)!
+            let addOwnSlotFromCacheOffset = MemoryLayout<JSJITRuntime>.offset(
+                of: \.tier2AddOwnSlotFromCache
+            )!
+            let initClassFieldOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2InitClassField)!
+            let instanceOfOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2InstanceOf)!
+            let protoInstanceOfOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2ProtoInstanceOf)!
+            let resolveLazyFunctionCodeOffset = MemoryLayout<JSJITRuntime>.offset(
+                of: \.tier2ResolveLazyFunctionCode
+            )!
+            let mathMinMaxArrayOffset = MemoryLayout<JSJITRuntime>.offset(
+                of: \.tier2MathMinMaxArray
+            )!
+            let appendSpreadDenseOffset = MemoryLayout<JSJITRuntime>.offset(
+                of: \.tier2AppendSpreadDense
+            )!
+            let getPrivateOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2GetPrivate)!
+            let setPrivateOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2SetPrivate)!
+            let hasPrivateOffset = MemoryLayout<JSJITRuntime>.offset(of: \.tier2HasPrivate)!
+            let loadNamedDynamicOffset = MemoryLayout<JSJITRuntime>.offset(
+                of: \.tier2LoadNamedDynamic
+            )!
+            let constructFallbackOffset = MemoryLayout<JSJITRuntime>.offset(
+                of: \.tier2ConstructFallback
+            )!
 
             // Pinned registers
             static let rState = ARM64Reg.x19
@@ -1709,7 +1792,9 @@
                     for inst in fn.blocks[dIdx].instructions {
                         switch inst.op {
                         case .guardInt32, .guardNumber, .guardBool, .guardObject, .guardString,
-                            .guardShape, .guardProtoChain, .guardFunction, .guardNativeDirect,
+                            .guardShape, .guardProtoChain, .guardFunction, .guardConstructTarget,
+                            .guardForwarding, .guardBoundFunction, .guardObjectProtoShape,
+                            .guardNativeDirect,
                             .guardDenseArray, .guardTypedArray, .guardArrayIteratorIntact,
                             .guardPristineArrayIter:
                             domGuards.append(inst)
@@ -1729,8 +1814,13 @@
                     switch op {
                     case .constInt32, .constFloat64, .constBool, .constString, .constNull,
                         .constUndefined, .constTagged, .param,
-                        .loadArrayLength, .loadArrayStorage, .loadOwnSlot, .loadProtoSlot,
+                        .loadArrayLength, .loadArrayStorage, .loadOwnSlot, .loadOwnSlotBorrowed,
+                        .loadProtoSlot, .loadProtoSlotBorrowed, .loadDenseElemBorrowed,
                         .loadPolySlot, .checkShape, .loadSuperBase,
+                        .loadBoundTarget, .loadBoundThis, .loadBoundArg,
+                        .loadTemplateObject, .loadTemplateRaw,
+                        .loadCtorPrototype, .protoInstanceOf, .mathMinMaxArray,
+                        .selectTupleElem, .selectTupleI32,
                         .loadStringNarrowBytes, .stringLength, .loadEnvVar,
                         .i32ToF64, .f64ToI32Trunc, .unboxInt32, .unboxFloat64, .unboxBool,
                         .unboxRawBitsI32, .boxInt32, .boxFloat64, .boxBool, .boxRawBitsI32,
@@ -1777,6 +1867,9 @@
 
                     // 3. Any value directly live in `frame->registers[bcReg]` at the loop header.
                     if val.type != .rawPtr, let bcReg = bcRegByValID[valID] {
+                        if let ownerID = fn.borrowedOwners[valID] {
+                            guard resolveValue(ownerID) else { return false }
+                        }
                         plan.append(.loadFromFrameReg(value: val, bcReg: bcReg))
                         resolved.insert(valID)
                         return true
@@ -1789,6 +1882,9 @@
                     else {
                         return false
                     }
+                    if let ownerID = fn.borrowedOwners[valID] {
+                        guard resolveValue(ownerID) else { return false }
+                    }
                     for opnd in def.inst.op.operands {
                         guard resolveValue(opnd.id) else { return false }
                     }
@@ -1797,7 +1893,9 @@
                     // has already been emitted!
                     switch def.inst.op {
                     case .loadArrayStorage(let obj), .loadArrayLength(let obj),
-                        .loadOwnSlot(let obj, _), .loadProtoSlot(let obj, _, _),
+                        .mathMinMaxArray(_, let obj, _),
+                        .loadOwnSlot(let obj, _), .loadOwnSlotBorrowed(let obj, _, _),
+                        .loadProtoSlot(let obj, _, _), .loadProtoSlotBorrowed(let obj, _, _, _),
                         .loadStringNarrowBytes(let obj), .stringLength(let obj):
                         for (gIdx, g) in domGuards.enumerated() where !emittedGuards.contains(gIdx) {
                             if g.op.operands.contains(where: { $0.id == obj.id }) {
@@ -1823,7 +1921,10 @@
                 }
                 for (gIdx, g) in domGuards.enumerated() where !emittedGuards.contains(gIdx) {
                     let isGlobalGuard: Bool =
-                        if case .guardArrayIteratorIntact = g.op { true } else { false }
+                        switch g.op {
+                        case .guardArrayIteratorIntact, .guardObjectProtoShape: true
+                        default: false
+                        }
                     let guardsNeededVal = g.op.operands.contains {
                         neededIDs.contains($0.id) || resolved.contains($0.id)
                     }
@@ -1960,6 +2061,12 @@
                 case .tagged, .object, .string:
                     emitTaggedSlotAddress(into: .x0, value: val)
                     emitTaggedCopy(dstAddr: .x0, srcAddr: .x1)
+                case .borrowedObj:
+                    asm.ldrb(.x2, base: .x1, offset: jitOffsets.valueWords.tag)
+                    asm.cmp(.x2, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                    asm.b(.ne, bailoutLabel)
+                    asm.ldr(.x0, base: .x1, offset: 0)
+                    storeGPR(.x0, to: val, width: .x64)
                 case .rawPtr:
                     preconditionFailure("cannot load rawPtr from frame register")
                 }
@@ -2067,7 +2174,12 @@
                 }
                 switch loc {
                 case .gpr(let reg):
-                    let enc: JSJITDeoptEncoding = value.type == .bool ? .bool : .int32
+                    let enc: JSJITDeoptEncoding =
+                        switch value.type {
+                        case .bool: .bool
+                        case .borrowedObj: .object
+                        default: .int32
+                        }
                     return .gpr(reg.rawValue, encoding: enc)
                 case .fpr(let reg):
                     return .fpr(reg.rawValue, encoding: .float64)
@@ -2076,6 +2188,7 @@
                         switch value.type {
                         case .float64: .float64
                         case .bool: .bool
+                        case .borrowedObj: .object
                         default: .int32
                         }
                     return .stackSpill(spOffset: Int32(offset), encoding: enc)
@@ -2581,8 +2694,8 @@
                 case .tagged, .object, .string:
                     emitTaggedSlotAddress(into: .x1, value: value)
                     emitTaggedCopy(dstAddr: dReg, srcAddr: .x1)
-                case .rawPtr:
-                    preconditionFailure("cannot materialize rawPtr \(value) as JSValue")
+                case .rawPtr, .borrowedObj:
+                    preconditionFailure("cannot materialize \(value.type) \(value) as JSValue")
                 }
             }
 
@@ -2670,6 +2783,28 @@
                 nextBlockID: Int?,
                 constIndexByInst: [Int: Int]
             ) {
+                if emitConstAndGuardInstruction(
+                    inst,
+                    bIdx: bIdx,
+                    iIdx: iIdx,
+                    constIndexByInst: constIndexByInst
+                ) {
+                    return
+                }
+                if emitNumericInstruction(inst) { return }
+                if emitBoxGenericAndLogicInstruction(inst) { return }
+                if emitObjectAndPropertyInstruction(inst) { return }
+                if emitArrayStringAndEnvInstruction(inst) { return }
+                emitCallAndControlInstruction(inst, blockID: blockID, nextBlockID: nextBlockID)
+            }
+
+            @inline(never)
+            private mutating func emitConstAndGuardInstruction(
+                _ inst: IRInstruction,
+                bIdx: Int,
+                iIdx: Int,
+                constIndexByInst: [Int: Int]
+            ) -> Bool {
                 switch inst.op {
                 // MARK: Constants & Parameters
                 case .constInt32(let c):
@@ -2713,7 +2848,7 @@
                     asm.movImmediate(.x1, ptr)
                     emitTaggedCopy(dstAddr: .x0, srcAddr: .x1)
 
-                case .param(let index):
+                case .param(let index), .loadFrameReg(let index):
                     let dst = inst.result!
                     let byteOff = index * MemoryLayout<JSValue>.stride
                     if byteOff >= 0 && byteOff <= 4095 {
@@ -2781,6 +2916,7 @@
                     }
 
                 case .guardObject(let v, let deoptID):
+                    if v.type == .borrowedObj { break }
                     let deopt = deoptLabel(for: deoptID)
                     emitTaggedSlotAddress(into: .x0, value: v)
                     asm.ldrb(.x1, base: .x0, offset: jitOffsets.valueWords.tag)
@@ -2796,11 +2932,7 @@
 
                 case .guardShape(let v, let shapeID, let deoptID):
                     let deopt = deoptLabel(for: deoptID)
-                    emitTaggedSlotAddress(into: .x0, value: v)
-                    asm.ldrb(.x1, base: .x0, offset: jitOffsets.valueWords.tag)
-                    asm.cmp(.x1, imm12: UInt32(JSValueWords.objectTag), width: .w32)
-                    asm.b(.ne, deopt)
-                    asm.ldr(.x0, base: .x0, offset: 0)
+                    emitLoadObjectPtr(into: .x0, value: v, checkTagTo: deopt)
                     asm.ldr(.x1, base: .x0, offset: jitOffsets.object.shapeID, width: .w32)
                     asm.movImmediate(.x2, UInt64(shapeID))
                     asm.cmp(.x1, .x2, width: .w32)
@@ -2808,11 +2940,7 @@
 
                 case .guardProtoChain(let v, let entry, let deoptID):
                     let deopt = deoptLabel(for: deoptID)
-                    emitTaggedSlotAddress(into: .x0, value: v)
-                    asm.ldrb(.x1, base: .x0, offset: jitOffsets.valueWords.tag)
-                    asm.cmp(.x1, imm12: UInt32(JSValueWords.objectTag), width: .w32)
-                    asm.b(.ne, deopt)
-                    asm.ldr(.x0, base: .x0, offset: 0)
+                    emitLoadObjectPtr(into: .x0, value: v, checkTagTo: deopt)
                     asm.ldr(.x1, base: .x0, offset: jitOffsets.object.shapeID, width: .w32)
                     asm.movImmediate(.x2, UInt64(entry.receiverShapeID))
                     asm.cmp(.x1, .x2, width: .w32)
@@ -2832,11 +2960,8 @@
 
                 case .guardFunction(let v, let expectedCode, let deoptID):
                     let deopt = deoptLabel(for: deoptID)
-                    emitTaggedSlotAddress(into: .x0, value: v)
-                    asm.ldrb(.x1, base: .x0, offset: jitOffsets.valueWords.tag)
-                    asm.cmp(.x1, imm12: UInt32(JSValueWords.objectTag), width: .w32)
-                    asm.b(.ne, deopt)
-                    asm.ldr(.x0, base: .x0, offset: 0)
+                    let guardOk = asm.makeLabel()
+                    emitLoadObjectPtr(into: .x0, value: v, checkTagTo: deopt)
                     asm.ldrb(.x1, base: .x0, offset: jitOffsets.object.kind)
                     asm.cmp(.x1, imm12: UInt32(jitOffsets.object.kindFunction), width: .w32)
                     asm.b(.ne, deopt)
@@ -2845,15 +2970,69 @@
                     asm.ldr(.x1, base: .x0, offset: jitOffsets.function.code)
                     asm.movImmediate(.x2, Unmanaged.passUnretained(expectedCode).toOpaque())
                     asm.cmp(.x1, .x2)
+                    asm.b(.eq, guardOk)
+                    asm.cbnz(.x1, deopt)
+                    emitSaveCallerGPRs()
+                    asm.mov(.x1, .x2)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: resolveLazyFunctionCodeOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+                    asm.cbz(.x0, deopt, width: .w32)
+                    asm.bind(guardOk)
+
+                case .guardConstructTarget(let v, let expectedCode, let expectedSuperCode, let deoptID):
+                    let deopt = deoptLabel(for: deoptID)
+                    emitSaveCallerGPRs()
+                    emitTaggedSlotAddress(into: .x0, value: v)
+                    asm.movImmediate(.x1, Unmanaged.passUnretained(expectedCode).toOpaque())
+                    if let expectedSuperCode {
+                        asm.movImmediate(.x2, Unmanaged.passUnretained(expectedSuperCode).toOpaque())
+                    } else {
+                        asm.mov(.x2, .xzr)
+                    }
+                    asm.ldr(.x9, base: Self.rRuntime, offset: checkConstructTargetOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+                    asm.cbz(.x0, deopt, width: .w32)
+
+                case .guardForwarding(let v, let kind, let deoptID):
+                    let deopt = deoptLabel(for: deoptID)
+                    emitLoadObjectPtr(into: .x0, value: v, checkTagTo: deopt)
+                    asm.ldrb(.x1, base: .x0, offset: jitOffsets.object.kind)
+                    asm.cmp(.x1, imm12: UInt32(jitOffsets.object.kindFunction), width: .w32)
                     asm.b(.ne, deopt)
+                    asm.ldrb(.x1, base: .x0, offset: jitOffsets.function.forwarding)
+                    asm.cmp(.x1, imm12: UInt32(kind), width: .w32)
+                    asm.b(.ne, deopt)
+
+                case .guardBoundFunction(let v, let expectedTargetCode, let boundArgCount, let deoptID):
+                    let deopt = deoptLabel(for: deoptID)
+                    emitLoadObjectPtr(into: .x0, value: v, checkTagTo: deopt)
+                    asm.ldrb(.x1, base: .x0, offset: jitOffsets.object.kind)
+                    asm.cmp(.x1, imm12: UInt32(jitOffsets.object.kindFunction), width: .w32)
+                    asm.b(.ne, deopt)
+                    asm.ldrb(.x1, base: .x0, offset: jitOffsets.function.isNative)
+                    asm.cbz(.x1, deopt, width: .w32)
+                    emitSaveCallerGPRs()
+                    asm.movImmediate(.x1, Unmanaged.passUnretained(expectedTargetCode).toOpaque())
+                    asm.movImmediate(.x2, Int64(boundArgCount))
+                    asm.ldr(.x9, base: Self.rRuntime, offset: checkBoundFunctionOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+                    asm.cbz(.x0, deopt, width: .w32)
+
+                case .guardObjectProtoShape(let shapeID, let deoptID):
+                    emitSaveCallerGPRs()
+                    asm.mov(.x0, Self.rState)
+                    asm.movImmediate(.x1, UInt64(shapeID))
+                    asm.ldr(.x9, base: Self.rRuntime, offset: checkObjectProtoShapeOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+                    asm.cbz(.x0, deoptLabel(for: deoptID), width: .w32)
 
                 case .guardNativeDirect(let v, let expectedDirect, let deoptID):
                     let deopt = deoptLabel(for: deoptID)
-                    emitTaggedSlotAddress(into: .x0, value: v)
-                    asm.ldrb(.x1, base: .x0, offset: jitOffsets.valueWords.tag)
-                    asm.cmp(.x1, imm12: UInt32(JSValueWords.objectTag), width: .w32)
-                    asm.b(.ne, deopt)
-                    asm.ldr(.x0, base: .x0, offset: 0)
+                    emitLoadObjectPtr(into: .x0, value: v, checkTagTo: deopt)
                     asm.ldrb(.x1, base: .x0, offset: jitOffsets.object.kind)
                     asm.cmp(.x1, imm12: UInt32(jitOffsets.object.kindFunction), width: .w32)
                     asm.b(.ne, deopt)
@@ -2867,11 +3046,7 @@
                 case .guardDenseArray(let v, let deoptID):
                     let deopt = deoptLabel(for: deoptID)
                     let emptyOk = asm.makeLabel()
-                    emitTaggedSlotAddress(into: .x0, value: v)
-                    asm.ldrb(.x1, base: .x0, offset: jitOffsets.valueWords.tag)
-                    asm.cmp(.x1, imm12: UInt32(JSValueWords.objectTag), width: .w32)
-                    asm.b(.ne, deopt)
-                    asm.ldr(.x0, base: .x0, offset: 0)
+                    emitLoadObjectPtr(into: .x0, value: v, checkTagTo: deopt)
                     asm.ldrb(.x1, base: .x0, offset: jitOffsets.object.kind)
                     asm.cmp(.x1, imm12: UInt32(jitOffsets.object.kindArray), width: .w32)
                     asm.b(.ne, deopt)
@@ -2903,12 +3078,8 @@
                 case .guardTypedArray(let v, let kind, let deoptID):
                     let deopt = deoptLabel(for: deoptID)
                     let kindIndex = UInt8(Tier2Codegen.allTypedKinds.firstIndex(of: kind)!)
-                    emitTaggedSlotAddress(into: .x0, value: v)
-                    asm.ldrb(.x1, base: .x0, offset: jitOffsets.valueWords.tag)
-                    asm.cmp(.x1, imm12: UInt32(JSValueWords.objectTag), width: .w32)
-                    asm.b(.ne, deopt)
+                    emitLoadObjectPtr(into: .x0, value: v, checkTagTo: deopt)
                     emitSaveCallerGPRs()
-                    asm.ldr(.x0, base: .x0, offset: 0)
                     asm.movz(.x1, UInt16(kindIndex), width: .w32)
                     asm.ldr(.x9, base: Self.rRuntime, offset: checkTypedArrayOffset)
                     asm.blr(.x9)
@@ -2933,18 +3104,22 @@
 
                 case .guardPristineArrayIter(let v, let deoptID):
                     let deopt = deoptLabel(for: deoptID)
-                    emitTaggedSlotAddress(into: .x1, value: v)
-                    asm.ldrb(.x2, base: .x1, offset: jitOffsets.valueWords.tag)
-                    asm.cmp(.x2, imm12: UInt32(JSValueWords.objectTag), width: .w32)
-                    asm.b(.ne, deopt)
-                    asm.ldr(.x1, base: .x1, offset: 0)
+                    emitLoadObjectPtr(into: .x1, value: v, checkTagTo: deopt)
                     emitSaveCallerGPRs()
                     asm.mov(.x0, Self.rState)
                     asm.ldr(.x9, base: Self.rRuntime, offset: checkPristineArrayIterOffset)
                     asm.blr(.x9)
                     emitRestoreCallerGPRs()
                     asm.cbz(.x0, deopt, width: .w32)
+                default:
+                    return false
+                }
+                return true
+            }
 
+            @inline(never)
+            private mutating func emitNumericInstruction(_ inst: IRInstruction) -> Bool {
+                switch inst.op {
                 // MARK: Unboxed Int32 Arithmetic, Bitwise & Compare
                 case .addI32(let a, let b, let deoptID):
                     let dst = inst.result!
@@ -3144,17 +3319,35 @@
                 case .shlI32(let a, let b):
                     let dst = inst.result!
                     let rA = loadGPR(a, scratch: .x1, width: .w32)
-                    let rB = loadGPR(b, scratch: .x2, width: .w32)
                     let rD = preferredGPR(for: dst, scratch: .x0)
-                    asm.lsl(rD, rA, rB, width: .w32)
+                    if let cB = constInt32ByID[b.id] {
+                        let shift = Int(UInt32(bitPattern: cB) & 31)
+                        if shift == 0 {
+                            if rD != rA { asm.mov(rD, rA, width: .w32) }
+                        } else {
+                            asm.lsl(rD, rA, shift: shift, width: .w32)
+                        }
+                    } else {
+                        let rB = loadGPR(b, scratch: .x2, width: .w32)
+                        asm.lsl(rD, rA, rB, width: .w32)
+                    }
                     storeGPR(rD, to: dst, width: .w32)
 
                 case .shrI32(let a, let b):
                     let dst = inst.result!
                     let rA = loadGPR(a, scratch: .x1, width: .w32)
-                    let rB = loadGPR(b, scratch: .x2, width: .w32)
                     let rD = preferredGPR(for: dst, scratch: .x0)
-                    asm.asr(rD, rA, rB, width: .w32)
+                    if let cB = constInt32ByID[b.id] {
+                        let shift = Int(UInt32(bitPattern: cB) & 31)
+                        if shift == 0 {
+                            if rD != rA { asm.mov(rD, rA, width: .w32) }
+                        } else {
+                            asm.asr(rD, rA, shift: shift, width: .w32)
+                        }
+                    } else {
+                        let rB = loadGPR(b, scratch: .x2, width: .w32)
+                        asm.asr(rD, rA, rB, width: .w32)
+                    }
                     storeGPR(rD, to: dst, width: .w32)
 
                 case .ushrI32(let a, let b, let deoptID):
@@ -3340,6 +3533,30 @@
                     asm.mul(rD, rA, rB, width: .w32)
                     storeGPR(rD, to: dst, width: .w32)
 
+                case .mathMinMaxArray(let isMax, let array, let deoptID):
+                    let dst = inst.result!
+                    let deopt = deoptLabel(for: deoptID)
+                    emitLoadObjectPtr(into: .x1, value: array)
+                    emitSaveCallerGPRs()
+                    emitSubSP(16)
+                    asm.movImmediate(.x0, UInt64(isMax ? 1 : 0))
+                    asm.mov(.x2, .sp)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: mathMinMaxArrayOffset)
+                    asm.blr(.x9)
+                    asm.ldr(.d0, base: .sp, offset: 0)
+                    emitAddSP(16)
+                    emitRestoreCallerGPRs()
+                    asm.cbz(.x0, deopt, width: .w32)
+                    storeFPR(.d0, to: dst)
+                default:
+                    return false
+                }
+                return true
+            }
+
+            @inline(never)
+            private mutating func emitBoxGenericAndLogicInstruction(_ inst: IRInstruction) -> Bool {
+                switch inst.op {
                 // MARK: Box / Unbox & Numeric Conversions
                 case .boxInt32(let a):
                     let dst = inst.result!
@@ -3603,12 +3820,19 @@
                     asm.cmp(rA, imm12: 0, width: .w32)
                     asm.cset(rD, .eq, width: .w32)
                     storeGPR(rD, to: dst, width: .w32)
+                default:
+                    return false
+                }
+                return true
+            }
 
+            @inline(never)
+            private mutating func emitObjectAndPropertyInstruction(_ inst: IRInstruction) -> Bool {
+                switch inst.op {
                 // MARK: Property, Array & String Ops
                 case .loadOwnSlot(let object, let slot):
                     let dst = inst.result!
-                    emitTaggedSlotAddress(into: .x1, value: object)
-                    asm.ldr(.x1, base: .x1, offset: 0)
+                    emitLoadObjectPtr(into: .x1, value: object)
                     asm.ldr(.x1, base: .x1, offset: jitOffsets.object.slots)
                     let slotByteOff = slot * MemoryLayout<JSValue>.stride
                     if slotByteOff > 0 {
@@ -3622,10 +3846,29 @@
                     emitTaggedSlotAddress(into: .x0, value: dst)
                     emitTaggedCopy(dstAddr: .x0, srcAddr: .x1)
 
+                case .loadOwnSlotBorrowed(let object, let slot, let deoptID):
+                    let dst = inst.result!
+                    emitLoadObjectPtr(into: .x1, value: object)
+                    asm.ldr(.x1, base: .x1, offset: jitOffsets.object.slots)
+                    let slotByteOff = slot * MemoryLayout<JSValue>.stride
+                    if slotByteOff > 0 {
+                        if slotByteOff <= 4095 {
+                            asm.add(.x1, .x1, imm12: UInt32(slotByteOff))
+                        } else {
+                            asm.movImmediate(.x2, Int64(slotByteOff))
+                            asm.add(.x1, .x1, .x2)
+                        }
+                    }
+                    asm.ldrb(.x2, base: .x1, offset: jitOffsets.valueWords.tag)
+                    asm.cmp(.x2, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                    asm.b(.ne, deoptLabel(for: deoptID))
+                    let rD = preferredGPR(for: dst, scratch: .x0)
+                    asm.ldr(rD, base: .x1, offset: 0)
+                    storeGPR(rD, to: dst, width: .x64)
+
                 case .loadProtoSlot(let object, let depth, let slot):
                     let dst = inst.result!
-                    emitTaggedSlotAddress(into: .x1, value: object)
-                    asm.ldr(.x1, base: .x1, offset: 0)
+                    emitLoadObjectPtr(into: .x1, value: object)
                     for _ in 0..<Int(depth) {
                         asm.ldr(.x1, base: .x1, offset: jitOffsets.object.prototypeRef)
                     }
@@ -3641,6 +3884,29 @@
                     }
                     emitTaggedSlotAddress(into: .x0, value: dst)
                     emitTaggedCopy(dstAddr: .x0, srcAddr: .x1)
+
+                case .loadProtoSlotBorrowed(let object, let depth, let slot, let deoptID):
+                    let dst = inst.result!
+                    emitLoadObjectPtr(into: .x1, value: object)
+                    for _ in 0..<Int(depth) {
+                        asm.ldr(.x1, base: .x1, offset: jitOffsets.object.prototypeRef)
+                    }
+                    asm.ldr(.x1, base: .x1, offset: jitOffsets.object.slots)
+                    let slotByteOff = slot * MemoryLayout<JSValue>.stride
+                    if slotByteOff > 0 {
+                        if slotByteOff <= 4095 {
+                            asm.add(.x1, .x1, imm12: UInt32(slotByteOff))
+                        } else {
+                            asm.movImmediate(.x2, Int64(slotByteOff))
+                            asm.add(.x1, .x1, .x2)
+                        }
+                    }
+                    asm.ldrb(.x2, base: .x1, offset: jitOffsets.valueWords.tag)
+                    asm.cmp(.x2, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                    asm.b(.ne, deoptLabel(for: deoptID))
+                    let rD = preferredGPR(for: dst, scratch: .x0)
+                    asm.ldr(rD, base: .x1, offset: 0)
+                    storeGPR(rD, to: dst, width: .x64)
 
                 case .loadPolySlot(let object, let entries, let deoptID):
                     let dst = inst.result!
@@ -3674,8 +3940,7 @@
                     let rD = preferredGPR(for: dst, scratch: .x0)
                     let mismatch = asm.makeLabel()
                     let done = asm.makeLabel()
-                    emitTaggedSlotAddress(into: .x1, value: object)
-                    asm.ldr(.x1, base: .x1, offset: 0)
+                    emitLoadObjectPtr(into: .x1, value: object)
                     asm.ldr(.x2, base: .x1, offset: jitOffsets.object.shapeID, width: .w32)
                     asm.movImmediate(.x3, UInt64(shapeID))
                     asm.cmp(.x2, .x3, width: .w32)
@@ -3699,11 +3964,7 @@
                 case .loadSuperBase(let function, let deoptID):
                     let dst = inst.result!
                     let deopt = deoptLabel(for: deoptID)
-                    emitTaggedSlotAddress(into: .x0, value: function)
-                    asm.ldrb(.x1, base: .x0, offset: jitOffsets.valueWords.tag)
-                    asm.cmp(.x1, imm12: UInt32(JSValueWords.objectTag), width: .w32)
-                    asm.b(.ne, deopt)
-                    asm.ldr(.x0, base: .x0, offset: 0)
+                    emitLoadObjectPtr(into: .x0, value: function, checkTagTo: deopt)
                     emitTaggedSlotAddress(into: .x1, value: dst)
                     emitSaveCallerGPRs()
                     asm.ldr(.x9, base: Self.rRuntime, offset: loadSuperBaseOffset)
@@ -3711,22 +3972,277 @@
                     emitRestoreCallerGPRs()
                     asm.cbz(.x0, deopt, width: .w32)
 
+                case .loadBoundTarget(let callee):
+                    let dst = inst.result!
+                    emitLoadObjectPtr(into: .x0, value: callee)
+                    emitTaggedSlotAddress(into: .x1, value: dst)
+                    emitSaveCallerGPRs()
+                    asm.ldr(.x9, base: Self.rRuntime, offset: loadBoundTargetOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+
+                case .loadBoundThis(let callee):
+                    let dst = inst.result!
+                    emitLoadObjectPtr(into: .x0, value: callee)
+                    emitTaggedSlotAddress(into: .x1, value: dst)
+                    emitSaveCallerGPRs()
+                    asm.ldr(.x9, base: Self.rRuntime, offset: loadBoundThisOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+
+                case .loadBoundArg(let callee, let index):
+                    let dst = inst.result!
+                    emitLoadObjectPtr(into: .x0, value: callee)
+                    asm.movImmediate(.x1, Int64(index))
+                    emitTaggedSlotAddress(into: .x2, value: dst)
+                    emitSaveCallerGPRs()
+                    asm.ldr(.x9, base: Self.rRuntime, offset: loadBoundArgOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+
+                case .loadTemplateObject(let code, let siteIndex):
+                    let dst = inst.result!
+                    let sitePtr = UnsafeRawPointer(code.templates[Int32(siteIndex)])
+                    emitTaggedSlotAddress(into: .x2, value: dst)
+                    emitSaveCallerGPRs()
+                    asm.mov(.x0, Self.rState)
+                    asm.movImmediate(.x1, sitePtr)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: loadTemplateObjectOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+
+                case .loadTemplateRaw(let code, let siteIndex):
+                    let dst = inst.result!
+                    let sitePtr = UnsafeRawPointer(code.templates[Int32(siteIndex)])
+                    emitTaggedSlotAddress(into: .x2, value: dst)
+                    emitSaveCallerGPRs()
+                    asm.mov(.x0, Self.rState)
+                    asm.movImmediate(.x1, sitePtr)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: loadTemplateRawOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+
+                case .allocObject(let code, let planIndex, let values, _):
+                    let dst = inst.result!
+                    if let planIndex {
+                        let planPtr = UnsafeMutableRawPointer(code.plans[Int32(planIndex)])
+                        let count = values.count
+                        let bufBytes = max(16, (count * MemoryLayout<JSValue>.stride + 15) & ~15)
+                        emitSaveCallerGPRs()
+                        emitSubSP(bufBytes)
+                        // Initialize temp buffer slots to `undefined` so `emitMaterializeValueShifted` sees plain dsts.
+                        asm.movz(.x16, 0x00C0, shift: 48)
+                        for k in 0..<count {
+                            let off = k * 16
+                            if off <= 504 {
+                                asm.stp(.xzr, .x16, base: .sp, offset: off)
+                            } else {
+                                asm.movImmediate(.x7, Int64(off))
+                                asm.add(.x7, .sp, .x7)
+                                asm.stp(.xzr, .x16, base: .x7, offset: 0)
+                            }
+                        }
+                        for (k, val) in values.enumerated() {
+                            emitMaterializeValueShifted(val, spDelta: bufBytes, toSPBaseOffset: k * 16)
+                        }
+                        guard case .taggedSpill(let dstSpillOff) = alloc.location(of: dst) else {
+                            preconditionFailure("allocObject dst must be taggedSpill")
+                        }
+                        asm.mov(.x0, Self.rState)
+                        asm.movImmediate(.x1, planPtr)
+                        asm.mov(.x2, .sp)
+                        asm.movImmediate(.x3, Int64(count))
+                        emitSPAddress(
+                            into: .x4,
+                            spOffset: bufBytes + alloc.spOffset(forSpillOffset: dstSpillOff)
+                        )
+                        asm.ldr(.x9, base: Self.rRuntime, offset: allocObjectFromPlanOffset)
+                        asm.blr(.x9)
+                        emitAddSP(bufBytes)
+                        emitRestoreCallerGPRs()
+                    } else {
+                        emitTaggedSlotAddress(into: .x1, value: dst)
+                        emitSaveCallerGPRs()
+                        asm.mov(.x0, Self.rState)
+                        asm.ldr(.x9, base: Self.rRuntime, offset: allocEmptyObjectOffset)
+                        asm.blr(.x9)
+                        emitRestoreCallerGPRs()
+                    }
+
+                case .loadCtorPrototype(let ctor, let deoptID):
+                    let dst = inst.result!
+                    emitSaveCallerGPRs()
+                    emitTaggedSlotAddress(into: .x0, value: ctor)
+                    emitTaggedSlotAddress(into: .x1, value: dst)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: loadCtorPrototypeOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+                    asm.cbz(.x0, deoptLabel(for: deoptID), width: .w32)
+
+                case .allocConstructed(let ctor, let proto, _, _):
+                    let dst = inst.result!
+                    emitSaveCallerGPRs()
+                    asm.mov(.x0, Self.rState)
+                    emitTaggedSlotAddress(into: .x1, value: ctor)
+                    emitTaggedSlotAddress(into: .x2, value: proto)
+                    emitTaggedSlotAddress(into: .x3, value: dst)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: allocConstructedOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+
+                case .selectConstructResult(let instance, let returned):
+                    let dst = inst.result!
+                    let useInst = asm.makeLabel()
+                    let done = asm.makeLabel()
+                    emitTaggedSlotAddress(into: .x0, value: dst)
+                    emitTaggedSlotAddress(into: .x1, value: returned)
+                    asm.ldrb(.x2, base: .x1, offset: jitOffsets.valueWords.tag)
+                    asm.cmp(.x2, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                    asm.b(.ne, useInst)
+                    emitTaggedCopy(dstAddr: .x0, srcAddr: .x1)
+                    asm.b(done)
+                    asm.bind(useInst)
+                    emitTaggedSlotAddress(into: .x0, value: dst)
+                    emitTaggedSlotAddress(into: .x1, value: instance)
+                    emitTaggedCopy(dstAddr: .x0, srcAddr: .x1)
+                    asm.bind(done)
+
+                case .instanceOf(let lhs, let rhs, let deoptID):
+                    let dst = inst.result!
+                    let deopt = deoptLabel(for: deoptID)
+                    emitSaveCallerGPRs()
+                    asm.mov(.x0, Self.rState)
+                    emitTaggedSlotAddress(into: .x1, value: lhs)
+                    emitTaggedSlotAddress(into: .x2, value: rhs)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: instanceOfOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+                    asm.tbnz(.x0, bit: 7, deopt)
+                    storeGPR(.x0, to: dst, width: .w32)
+
+                case .protoInstanceOf(let proto, let rhs, let deoptID):
+                    let dst = inst.result!
+                    let deopt = deoptLabel(for: deoptID)
+                    emitSaveCallerGPRs()
+                    asm.mov(.x0, Self.rState)
+                    emitTaggedSlotAddress(into: .x1, value: proto)
+                    emitTaggedSlotAddress(into: .x2, value: rhs)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: protoInstanceOfOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+                    asm.tbnz(.x0, bit: 7, deopt)
+                    storeGPR(.x0, to: dst, width: .w32)
+
+                case .addOwnSlot(
+                    let obj,
+                    let val,
+                    let beforeShapeID,
+                    let afterShapeID,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    let source,
+                    let deoptID
+                ):
+                    let deopt = deoptLabel(for: deoptID)
+                    switch source {
+                    case .writeCache(let cacheCode, let cacheIndex, let nameIndex):
+                        let cachePtr = UnsafeMutableRawPointer(cacheCode.writeCaches.start + cacheIndex)
+                        let namePtr = UnsafeRawPointer(cacheCode.names.start + Int(nameIndex))
+                        let packedShapes = UInt64(beforeShapeID) | (UInt64(afterShapeID) << 32)
+                        emitSaveCallerGPRs()
+                        asm.mov(.x0, Self.rState)
+                        emitTaggedSlotAddress(into: .x1, value: obj)
+                        emitTaggedSlotAddress(into: .x2, value: val)
+                        asm.movImmediate(.x3, cachePtr)
+                        asm.movImmediate(.x4, namePtr)
+                        asm.movImmediate(.x5, packedShapes)
+                        asm.ldr(.x9, base: Self.rRuntime, offset: addOwnSlotFromCacheOffset)
+                        asm.blr(.x9)
+                        emitRestoreCallerGPRs()
+                        asm.cbz(.x0, deopt, width: .w32)
+                    case .classField(let ctorVal, let isSuper, let fieldIndex):
+                        let packed = ((isSuper ? UInt64(1) : UInt64(0)) << 32) | UInt64(UInt32(fieldIndex))
+                        emitSaveCallerGPRs()
+                        asm.mov(.x0, Self.rState)
+                        emitTaggedSlotAddress(into: .x1, value: obj)
+                        emitTaggedSlotAddress(into: .x2, value: ctorVal)
+                        asm.movImmediate(.x3, packed)
+                        asm.ldr(.x9, base: Self.rRuntime, offset: initClassFieldOffset)
+                        asm.blr(.x9)
+                        emitRestoreCallerGPRs()
+                        asm.cbz(.x0, deopt, width: .w32)
+                    }
+
+                case .constructSpeculative, .callSpreadDirect:
+                    preconditionFailure(
+                        "constructSpeculative/callSpreadDirect must be expanded or lowered before codegen"
+                    )
+
+                case .appendSubInt32(let base, let val, let code, let constantIndex):
+                    let dst = inst.result!
+                    let suffixPtr = UnsafeRawPointer(code.constants + constantIndex)
+                    let rVal = loadGPR(val, scratch: .x1, width: .w32)
+                    if rVal != .x1 { asm.mov(.x1, rVal, width: .w32) }
+                    emitTaggedSlotAddress(into: .x0, value: base)
+                    asm.movImmediate(.x2, suffixPtr)
+                    emitTaggedSlotAddress(into: .x3, value: dst)
+                    emitSaveCallerGPRs()
+                    asm.ldr(.x9, base: Self.rRuntime, offset: appendSubInt32Offset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+
+                case .appendSubstitution(let base, let val, _, let constantIndex, _):
+                    let dst = inst.result!
+                    let packed = (UInt64(UInt32(inst.bytecodeWord)) << 32) | UInt64(UInt32(constantIndex))
+                    emitFlushSteps()
+                    emitSaveCallerGPRs()
+                    emitTaggedSlotAddress(into: .x3, value: base)
+                    emitTaggedSlotAddress(into: .x4, value: val)
+                    emitTaggedSlotAddress(into: .x5, value: dst)
+                    asm.mov(.x0, Self.rState)
+                    asm.mov(.x1, Self.rFrame)
+                    asm.movImmediate(.x2, packed)
+                    asm.mov(.x6, Self.rOutFrame)
+                    asm.mov(.x7, Self.rOutPC)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: appendSubstitutionOffset)
+                    asm.blr(.x9)
+                    let ok = asm.makeLabel()
+                    asm.cbnz(.x0, ok, width: .w32)
+                    asm.ldr(.x9, base: Self.rOutFrame, offset: 0)
+                    asm.cbz(.x9, epilogueFalse)
+                    asm.b(epilogueTrue)
+                    asm.bind(ok)
+                    emitRestoreCallerGPRs()
+                    emitReloadSteps()
+
                 case .storeOwnSlot(let object, let slot, let value, _):
                     emitStoreOwnSlot(object: object, slot: slot, value: value)
+                default:
+                    return false
+                }
+                return true
+            }
 
+            @inline(never)
+            private mutating func emitArrayStringAndEnvInstruction(_ inst: IRInstruction) -> Bool {
+                switch inst.op {
                 case .loadArrayLength(let array):
                     let dst = inst.result!
                     if typedArrayValueIDs.contains(array.id) {
-                        emitTaggedSlotAddress(into: .x0, value: array)
+                        emitLoadObjectPtr(into: .x0, value: array)
                         emitSaveCallerGPRs()
-                        asm.ldr(.x0, base: .x0, offset: 0)
                         asm.ldr(.x9, base: Self.rRuntime, offset: typedArrayLengthOffset)
                         asm.blr(.x9)
                         emitRestoreCallerGPRs()
                         storeGPR(.x0, to: dst, width: .w32)
                     } else {
-                        emitTaggedSlotAddress(into: .x1, value: array)
-                        asm.ldr(.x1, base: .x1, offset: 0)
+                        emitLoadObjectPtr(into: .x1, value: array)
                         let rD = preferredGPR(for: dst, scratch: .x0)
                         asm.ldr(
                             rD,
@@ -3740,17 +4256,15 @@
                 case .loadArrayStorage(let array):
                     let dst = inst.result!
                     if typedArrayValueIDs.contains(array.id) {
-                        emitTaggedSlotAddress(into: .x0, value: array)
+                        emitLoadObjectPtr(into: .x0, value: array)
                         emitSaveCallerGPRs()
-                        asm.ldr(.x0, base: .x0, offset: 0)
                         asm.ldr(.x9, base: Self.rRuntime, offset: typedArrayStorageOffset)
                         asm.blr(.x9)
                         emitRestoreCallerGPRs()
                         storeGPR(.x0, to: dst, width: .x64)
                     } else {
                         let done = asm.makeLabel()
-                        emitTaggedSlotAddress(into: .x1, value: array)
-                        asm.ldr(.x1, base: .x1, offset: 0)
+                        emitLoadObjectPtr(into: .x1, value: array)
                         asm.ldr(
                             .x0,
                             base: .x1,
@@ -3772,6 +4286,84 @@
                     asm.add(.x1, rStor, .x3, shift: .lsl, amount: 4)
                     emitTaggedSlotAddress(into: .x0, value: dst)
                     emitTaggedCopy(dstAddr: .x0, srcAddr: .x1)
+
+                case .loadDenseElemBorrowed(let storage, let index, let deoptID):
+                    let dst = inst.result!
+                    let rStor = loadGPR(storage, scratch: .x1, width: .x64)
+                    let rIdx = loadGPR(index, scratch: .x2, width: .w32)
+                    asm.sxtw(.x3, rIdx)
+                    asm.add(.x1, rStor, .x3, shift: .lsl, amount: 4)
+                    asm.ldrb(.x2, base: .x1, offset: jitOffsets.valueWords.tag)
+                    asm.cmp(.x2, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                    asm.b(.ne, deoptLabel(for: deoptID))
+                    let rD = preferredGPR(for: dst, scratch: .x0)
+                    asm.ldr(rD, base: .x1, offset: 0)
+                    storeGPR(rD, to: dst, width: .x64)
+
+                case .appendSpreadDense(let dstArr, let srcArr, let deoptID):
+                    let deopt = deoptLabel(for: deoptID)
+                    emitSaveCallerGPRs()
+                    asm.mov(.x0, Self.rState)
+                    emitTaggedSlotAddress(into: .x1, value: dstArr)
+                    emitTaggedSlotAddress(into: .x2, value: srcArr)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: appendSpreadDenseOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+                    asm.cbz(.x0, deopt, width: .w32)
+
+                case .selectTupleI32(let index, let elems):
+                    let dst = inst.result!
+                    precondition(!elems.isEmpty)
+                    let rIdx = loadGPR(index, scratch: .x2, width: .w32)
+                    let rFirst = loadGPR(elems[0], scratch: .x0, width: .w32)
+                    if rFirst != .x0 { asm.mov(.x0, rFirst, width: .w32) }
+                    for k in 1..<elems.count {
+                        let rK = loadGPR(elems[k], scratch: .x1, width: .w32)
+                        asm.cmp(rIdx, imm12: UInt32(k), width: .w32)
+                        asm.csel(.x0, rK, .x0, .eq, width: .w32)
+                    }
+                    storeGPR(.x0, to: dst, width: .w32)
+
+                case .selectTupleElem(let index, let elems):
+                    let dst = inst.result!
+                    precondition(!elems.isEmpty)
+                    let rIdx = loadGPR(index, scratch: .x2, width: .w32)
+                    let done = asm.makeLabel()
+                    for (k, elem) in elems.enumerated() {
+                        let next = (k + 1 < elems.count) ? asm.makeLabel() : nil
+                        if let next {
+                            asm.cmp(rIdx, imm12: UInt32(k), width: .w32)
+                            asm.b(.ne, next)
+                        }
+                        emitTaggedSlotAddress(into: .x0, value: dst)
+                        emitTaggedSlotAddress(into: .x1, value: elem)
+                        emitTaggedCopy(dstAddr: .x0, srcAddr: .x1)
+                        if let next {
+                            asm.b(done)
+                            asm.bind(next)
+                        }
+                    }
+                    asm.bind(done)
+
+                case .loadSpreadConcatElem(let storage, let srcLen, let extra, let index, _):
+                    let dst = inst.result!
+                    let rIdx = loadGPR(index, scratch: .x2, width: .w32)
+                    let rLen = loadGPR(srcLen, scratch: .x3, width: .w32)
+                    let useExtra = asm.makeLabel()
+                    let done = asm.makeLabel()
+                    asm.cmp(rIdx, rLen, width: .w32)
+                    asm.b(.eq, useExtra)
+                    let rStor = loadGPR(storage, scratch: .x1, width: .x64)
+                    asm.sxtw(.x4, rIdx)
+                    asm.add(.x1, rStor, .x4, shift: .lsl, amount: 4)
+                    emitTaggedSlotAddress(into: .x0, value: dst)
+                    emitTaggedCopy(dstAddr: .x0, srcAddr: .x1)
+                    asm.b(done)
+                    asm.bind(useExtra)
+                    emitTaggedSlotAddress(into: .x0, value: dst)
+                    emitTaggedSlotAddress(into: .x1, value: extra)
+                    emitTaggedCopy(dstAddr: .x0, srcAddr: .x1)
+                    asm.bind(done)
 
                 case .storeDenseElem(let storage, let index, let value):
                     emitStoreDenseElem(storage: storage, index: index, value: value)
@@ -3816,6 +4408,44 @@
                     asm.blr(.x9)
                     emitRestoreCallerGPRs()
                     storeGPR(.x0, to: dst, width: .w32)
+
+                case .int32DecimalLength(let val):
+                    let dst = inst.result!
+                    let rV = loadGPR(val, scratch: .x1, width: .w32)
+                    let rD = preferredGPR(for: dst, scratch: .x0)
+                    // Exact base-10 string length of signed 32-bit `val` (1...11).
+                    // Put unsigned magnitude in x2 (64-bit so Int32.min -> 2147483648 without overflow)
+                    // and sign flag (0 or 1) in x3.
+                    let nonNeg = asm.makeLabel()
+                    let lenDone = asm.makeLabel()
+                    asm.sxtw(.x2, rV)
+                    asm.movz(.x3, 0, width: .w32)
+                    asm.cmp(.x2, imm12: 0)
+                    asm.b(.ge, nonNeg)
+                    asm.neg(.x2, .x2)
+                    asm.movz(.x3, 1, width: .w32)
+                    asm.bind(nonNeg)
+                    // Fast ladder for common ranges (< 10, < 100, < 1000, < 10000, ...).
+                    let thresholds: [(UInt64, UInt16)] = [
+                        (10, 1), (100, 2), (1000, 3), (10_000, 4), (100_000, 5),
+                        (1_000_000, 6), (10_000_000, 7), (100_000_000, 8), (1_000_000_000, 9),
+                    ]
+                    for (limit, digits) in thresholds {
+                        let nextCheck = asm.makeLabel()
+                        if limit <= 4095 {
+                            asm.cmp(.x2, imm12: UInt32(limit))
+                        } else {
+                            asm.movImmediate(.x4, limit)
+                            asm.cmp(.x2, .x4)
+                        }
+                        asm.b(.hs, nextCheck)
+                        asm.add(rD, .x3, imm12: UInt32(digits), width: .w32)
+                        asm.b(lenDone)
+                        asm.bind(nextCheck)
+                    }
+                    asm.add(rD, .x3, imm12: 10, width: .w32)
+                    asm.bind(lenDone)
+                    storeGPR(rD, to: dst, width: .w32)
 
                 case .loadStringNarrowBytes(let str):
                     let dst = inst.result!
@@ -3909,6 +4539,46 @@
                         miss: deoptLabel(for: deoptID)
                     )
 
+                case .getPrivate(let varCode, let varOffset, let object, let owner, let deoptID):
+                    emitPrivateAccess(
+                        kind: .get(dst: inst.result!),
+                        varCode: varCode,
+                        varOffset: varOffset,
+                        object: object,
+                        scopeOwner: owner,
+                        deoptID: deoptID
+                    )
+
+                case .setPrivate(let varCode, let varOffset, let object, let value, let owner, let deoptID):
+                    emitPrivateAccess(
+                        kind: .set(value: value),
+                        varCode: varCode,
+                        varOffset: varOffset,
+                        object: object,
+                        scopeOwner: owner,
+                        deoptID: deoptID
+                    )
+
+                case .hasPrivate(let varCode, let varOffset, let object, let owner, let deoptID):
+                    emitPrivateAccess(
+                        kind: .has(dst: inst.result!),
+                        varCode: varCode,
+                        varOffset: varOffset,
+                        object: object,
+                        scopeOwner: owner,
+                        deoptID: deoptID
+                    )
+
+                case .loadNamedDynamic(let object, let nameCode, let nameIndex, let cacheSlot, let deoptID):
+                    emitLoadNamedDynamic(
+                        object: object,
+                        nameCode: nameCode,
+                        nameIndex: nameIndex,
+                        cacheSlot: cacheSlot,
+                        dst: inst.result!,
+                        deoptID: deoptID
+                    )
+
                 // MARK: Un-replaced Array Literal & Destructuring / Iterator Fallbacks
                 case .allocArray(let elems, let deoptID):
                     emitRuntimeFallback(
@@ -3945,7 +4615,19 @@
                     emitRestoreCallerGPRs()
                     asm.cbz(.x0, deopt, width: .w32)
                     asm.bind(done)
+                default:
+                    return false
+                }
+                return true
+            }
 
+            @inline(never)
+            private mutating func emitCallAndControlInstruction(
+                _ inst: IRInstruction,
+                blockID: Int,
+                nextBlockID: Int?
+            ) {
+                switch inst.op {
                 // MARK: Calls, Fallbacks & Loop Checks
                 case .callDirect(
                     let callee,
@@ -4098,6 +4780,8 @@
 
                 case .unreachable:
                     asm.brk(1)
+                default:
+                    preconditionFailure("unhandled Tier-2 IR opcode: \(inst.op)")
                 }
             }
 
@@ -4194,8 +4878,7 @@
                     asm.fcmp(dA, dB)
                     cond = arm64FloatCond(op)
                 case .checkShape(let obj, let shapeID, let protoShapeID):
-                    emitTaggedSlotAddress(into: .x0, value: obj)
-                    asm.ldr(.x0, base: .x0, offset: 0)
+                    emitLoadObjectPtr(into: .x0, value: obj)
                     asm.ldr(.x1, base: .x0, offset: jitOffsets.object.shapeID, width: .w32)
                     asm.movImmediate(.x2, UInt64(shapeID))
                     asm.cmp(.x1, .x2, width: .w32)
@@ -4722,6 +5405,25 @@
 
             /// Resolves a polymorphic `loadPolySlot` receiver to its matching heap `JSValue*` in `x1`,
             /// branching to `slotReady` for data entries, `absentLabel` for absent entries, or `deopt`
+            private mutating func emitLoadObjectPtr(
+                into dstReg: ARM64Reg,
+                value: IRValue,
+                checkTagTo deopt: ARM64Assembler.Label? = nil
+            ) {
+                if value.type == .borrowedObj {
+                    let r = loadGPR(value, scratch: dstReg, width: .x64)
+                    if r != dstReg { asm.mov(dstReg, r, width: .x64) }
+                    return
+                }
+                emitTaggedSlotAddress(into: dstReg, value: value)
+                if let deopt {
+                    asm.ldrb(.x16, base: dstReg, offset: jitOffsets.valueWords.tag)
+                    asm.cmp(.x16, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                    asm.b(.ne, deopt)
+                }
+                asm.ldr(dstReg, base: dstReg, offset: 0)
+            }
+
             /// on non-object/shape/prototype mismatch.
             private mutating func emitPolySlotAddress(
                 object: IRValue,
@@ -4730,11 +5432,7 @@
                 slotReady: ARM64Assembler.Label,
                 absentLabel: ARM64Assembler.Label?
             ) {
-                emitTaggedSlotAddress(into: .x0, value: object)
-                asm.ldrb(.x1, base: .x0, offset: jitOffsets.valueWords.tag)
-                asm.cmp(.x1, imm12: UInt32(JSValueWords.objectTag), width: .w32)
-                asm.b(.ne, deopt)
-                asm.ldr(.x0, base: .x0, offset: 0)
+                emitLoadObjectPtr(into: .x0, value: object, checkTagTo: deopt)
                 asm.ldr(.x3, base: .x0, offset: jitOffsets.object.shapeID, width: .w32)
 
                 for (idx, entry) in entries.enumerated() {
@@ -4806,8 +5504,7 @@
             private mutating func emitFusedLoadUnbox(loadOp: IROp, unboxInst: IRInstruction) {
                 switch loadOp {
                 case .loadOwnSlot(let object, let slot):
-                    emitTaggedSlotAddress(into: .x1, value: object)
-                    asm.ldr(.x1, base: .x1, offset: 0)
+                    emitLoadObjectPtr(into: .x1, value: object)
                     asm.ldr(.x1, base: .x1, offset: jitOffsets.object.slots)
                     let slotByteOff = slot * MemoryLayout<JSValue>.stride
                     if slotByteOff > 0 {
@@ -4819,8 +5516,7 @@
                         }
                     }
                 case .loadProtoSlot(let object, let depth, let slot):
-                    emitTaggedSlotAddress(into: .x1, value: object)
-                    asm.ldr(.x1, base: .x1, offset: 0)
+                    emitLoadObjectPtr(into: .x1, value: object)
                     for _ in 0..<Int(depth) {
                         asm.ldr(.x1, base: .x1, offset: jitOffsets.object.prototypeRef)
                     }
@@ -4885,8 +5581,7 @@
                 slot: Int,
                 scalar: IRValue
             ) {
-                emitTaggedSlotAddress(into: .x5, value: object)
-                asm.ldr(.x5, base: .x5, offset: 0)
+                emitLoadObjectPtr(into: .x5, value: object)
                 asm.ldr(.x5, base: .x5, offset: jitOffsets.object.slots)
                 let slotByteOff = slot * MemoryLayout<JSValue>.stride
                 if slotByteOff > 0 {
@@ -4915,8 +5610,7 @@
             }
 
             private mutating func emitStoreOwnSlot(object: IRValue, slot: Int, value: IRValue) {
-                emitTaggedSlotAddress(into: .x0, value: object)
-                asm.ldr(.x0, base: .x0, offset: 0)  // x0 = objPtr
+                emitLoadObjectPtr(into: .x0, value: object)
                 asm.ldr(.x1, base: .x0, offset: jitOffsets.object.slots)
                 let slotByteOff = slot * MemoryLayout<JSValue>.stride
                 if slotByteOff > 0 {
@@ -4937,8 +5631,7 @@
                 asm.sxtw(.x3, rIdx)
                 asm.add(.x1, rStor, .x3, shift: .lsl, amount: 4)  // x1 = &elements[index]
                 let ownerArray = storageOwnerArray[storage.id]!
-                emitTaggedSlotAddress(into: .x0, value: ownerArray)
-                asm.ldr(.x0, base: .x0, offset: 0)  // x0 = arrayObjPtr
+                emitLoadObjectPtr(into: .x0, value: ownerArray)  // x0 = arrayObjPtr
                 emitStoreIntoObjectMemory(objReg: .x0, dstAddrReg: .x1, value: value)
             }
 
@@ -5646,8 +6339,8 @@
                         }
                     }
                     asm.bind(done)
-                case .rawPtr:
-                    preconditionFailure("cannot materialize rawPtr")
+                case .rawPtr, .borrowedObj:
+                    preconditionFailure("cannot materialize \(value.type)")
                 }
             }
 
@@ -5680,8 +6373,7 @@
                     asm.ldr(.x1, base: .x0, offset: env.fixedStart)
                     asm.cbz(.x1, tryGlobal)
                     if let owner = scopeOwner {
-                        emitTaggedSlotAddress(into: .x2, value: owner)
-                        asm.ldr(.x2, base: .x2, offset: 0)
+                        emitLoadObjectPtr(into: .x2, value: owner)
                         asm.ldr(.x2, base: .x2, offset: jitOffsets.function.closureRef)
                     } else {
                         asm.ldr(.x2, base: Self.rFrame, offset: jitOffsets.frame.scope)
@@ -5773,8 +6465,7 @@
                     asm.ldr(.x1, base: .x0, offset: env.fixedStart)
                     asm.cbz(.x1, tryGlobal)
                     if let owner = scopeOwner {
-                        emitTaggedSlotAddress(into: .x2, value: owner)
-                        asm.ldr(.x2, base: .x2, offset: 0)
+                        emitLoadObjectPtr(into: .x2, value: owner)
                         asm.ldr(.x2, base: .x2, offset: jitOffsets.function.closureRef)
                     } else {
                         asm.ldr(.x2, base: Self.rFrame, offset: jitOffsets.frame.scope)
@@ -5847,6 +6538,273 @@
                 asm.mov(.x6, .x4)
                 emitMaterializeValue(value, toDstAddr: .x6)
                 asm.bind(doneStore)
+            }
+
+            private enum PrivateAccessKind {
+                case get(dst: IRValue)
+                case set(value: IRValue)
+                case has(dst: IRValue)
+            }
+
+            private mutating func emitPrivateAccess(
+                kind: PrivateAccessKind,
+                varCode: JSBytecode,
+                varOffset: Int,
+                object: IRValue,
+                scopeOwner: IRValue?,
+                deoptID: Int
+            ) {
+                let env = jitOffsets.environmentCache
+                let scope = jitOffsets.scope
+                let obj = jitOffsets.object
+                let cachePtr = UnsafeRawPointer(varCode.variables.start) + varOffset
+                let deopt = deoptLabel(for: deoptID)
+                let checkTarget = asm.makeLabel()
+                let walkLoop = asm.makeLabel()
+                let slow = asm.makeLabel()
+                let done = asm.makeLabel()
+
+                asm.movImmediate(.x0, cachePtr)
+                asm.ldr(.x1, base: .x0, offset: env.fixedStart)
+                asm.cbz(.x1, slow)
+                if let owner = scopeOwner {
+                    emitLoadObjectPtr(into: .x2, value: owner)
+                    asm.ldr(.x2, base: .x2, offset: jitOffsets.function.closureRef)
+                } else {
+                    asm.ldr(.x2, base: Self.rFrame, offset: jitOffsets.frame.scope)
+                }
+                asm.cbz(.x2, deopt)
+                asm.ldr(.x3, base: .x0, offset: env.distance, width: .w32)
+                asm.cmp(.x3, imm12: 0, width: .w32)
+                asm.b(.le, checkTarget)
+                asm.ldr(.x4, base: .x2, offset: scope.layoutID)
+                asm.cmp(.x4, .x1)
+                asm.b(.ne, slow)
+                asm.bind(walkLoop)
+                asm.ldr(.x2, base: .x2, offset: scope.parentRef)
+                asm.cbz(.x2, slow)
+                asm.subs(.x3, .x3, imm12: 1, width: .w32)
+                asm.b(.gt, walkLoop)
+                asm.bind(checkTarget)
+                asm.ldr(.x4, base: .x2, offset: scope.layoutID)
+                asm.ldr(.x5, base: .x0, offset: env.targetLayout)
+                asm.cmp(.x4, .x5)
+                asm.b(.ne, slow)
+                asm.ldrb(.x4, base: .x2, offset: scope.bindingsIsFixed)
+                asm.cbz(.x4, slow, width: .w32)
+                asm.ldr(.x4, base: .x2, offset: scope.bindingsValues)
+                asm.cbz(.x4, slow)
+                asm.ldr(.x5, base: .x0, offset: env.slot, width: .w32)
+                asm.add(.x4, .x4, .x5, shift: .lsl, amount: 4)
+                // Compare live binding privateName (offset 0) with cached privateName.
+                asm.ldr(.x5, base: .x4, offset: 0)
+                asm.ldr(.x6, base: .x0, offset: env.privateName)
+                asm.cmp(.x5, .x6)
+                asm.b(.ne, slow)
+
+                // Check receiver is a JSObject and matches cached private place shape.
+                emitLoadObjectPtr(into: .x4, value: object, checkTagTo: slow)
+                asm.ldr(.x5, base: .x4, offset: obj.shapeID, width: .w32)
+                switch kind {
+                case .get(let dst):
+                    asm.ldr(.x6, base: .x0, offset: env.globalPlaceShape, width: .w32)
+                    asm.cmp(.x5, .x6, width: .w32)
+                    asm.b(.ne, slow)
+                    asm.ldr(.x3, base: .x0, offset: env.globalPlaceSlot, width: .w32)
+                    asm.ldr(.x4, base: .x4, offset: obj.slots)
+                    asm.add(.x4, .x4, .x3, shift: .lsl, amount: 4)
+                    if dst.type == .borrowedObj {
+                        asm.ldrb(.x6, base: .x4, offset: jitOffsets.valueWords.tag)
+                        asm.cmp(.x6, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                        asm.b(.ne, deopt)
+                        let rD = preferredGPR(for: dst, scratch: .x0)
+                        asm.ldr(rD, base: .x4, offset: 0)
+                        storeGPR(rD, to: dst, width: .x64)
+                    } else {
+                        emitTaggedSlotAddress(into: .x5, value: dst)
+                        emitTaggedCopy(dstAddr: .x5, srcAddr: .x4)
+                    }
+                    asm.b(done)
+                case .set(let value):
+                    asm.ldr(.x6, base: .x0, offset: env.globalWritePlaceShape, width: .w32)
+                    asm.cmp(.x5, .x6, width: .w32)
+                    asm.b(.ne, slow)
+                    asm.ldr(.x3, base: .x0, offset: env.globalWritePlaceSlot, width: .w32)
+                    asm.mov(.x0, .x4)
+                    asm.ldr(.x1, base: .x4, offset: obj.slots)
+                    asm.add(.x1, .x1, .x3, shift: .lsl, amount: 4)
+                    emitStoreIntoObjectMemory(objReg: .x0, dstAddrReg: .x1, value: value)
+                    asm.b(done)
+                case .has(let dst):
+                    asm.ldr(.x6, base: .x0, offset: env.globalPlaceShape, width: .w32)
+                    asm.cmp(.x5, .x6, width: .w32)
+                    asm.b(.ne, slow)
+                    asm.movz(.x0, 1, width: .w32)
+                    storeGPR(.x0, to: dst, width: .w32)
+                    asm.b(done)
+                }
+
+                asm.bind(slow)
+                emitSaveCallerGPRs()
+                if let owner = scopeOwner {
+                    emitLoadObjectPtr(into: .x1, value: owner)
+                    asm.ldr(.x1, base: .x1, offset: jitOffsets.function.closureRef)
+                } else {
+                    asm.ldr(.x1, base: Self.rFrame, offset: jitOffsets.frame.scope)
+                }
+                asm.mov(.x0, Self.rState)
+                asm.movImmediate(.x2, cachePtr)
+                emitTaggedSlotAddress(into: .x3, value: object)
+                switch kind {
+                case .get(let dst):
+                    if dst.type == .borrowedObj {
+                        // Materialize into a 16-byte stack temp, extract borrowed JSObject*, release temp.
+                        let badTemp = asm.makeLabel()
+                        emitSubSP(32)
+                        asm.movz(.x16, 0x00C0, shift: 48)
+                        asm.stp(.xzr, .x16, base: .sp, offset: 0)
+                        asm.mov(.x4, .sp)
+                        asm.ldr(.x9, base: Self.rRuntime, offset: getPrivateOffset)
+                        asm.blr(.x9)
+                        asm.cbz(.x0, badTemp, width: .w32)
+                        asm.ldrb(.x1, base: .sp, offset: jitOffsets.valueWords.tag)
+                        asm.cmp(.x1, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                        asm.b(.ne, badTemp)
+                        asm.ldr(.x2, base: .sp, offset: 0)
+                        asm.str(.x2, base: .sp, offset: 16)
+                        asm.mov(.x0, .sp)
+                        asm.ldr(.x9, base: Self.rRuntime, offset: clearValueOffset)
+                        asm.blr(.x9)
+                        asm.ldr(.x0, base: .sp, offset: 16)
+                        emitAddSP(32)
+                        emitRestoreCallerGPRs()
+                        storeGPR(.x0, to: dst, width: .x64)
+                        asm.b(done)
+
+                        asm.bind(badTemp)
+                        asm.mov(.x0, .sp)
+                        asm.ldr(.x9, base: Self.rRuntime, offset: clearValueOffset)
+                        asm.blr(.x9)
+                        emitAddSP(32)
+                        emitRestoreCallerGPRs()
+                        asm.b(deopt)
+                    } else {
+                        emitTaggedSlotAddress(into: .x4, value: dst)
+                        asm.ldr(.x9, base: Self.rRuntime, offset: getPrivateOffset)
+                        asm.blr(.x9)
+                        emitRestoreCallerGPRs()
+                        asm.cbz(.x0, deopt, width: .w32)
+                    }
+                case .set(let value):
+                    emitTaggedSlotAddress(into: .x4, value: value)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: setPrivateOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+                    asm.cbz(.x0, deopt, width: .w32)
+                case .has(let dst):
+                    asm.ldr(.x9, base: Self.rRuntime, offset: hasPrivateOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+                    asm.sxtb(.x0, .x0, width: .w32)
+                    asm.cmp(.x0, imm12: 0, width: .w32)
+                    asm.b(.lt, deopt)
+                    storeGPR(.x0, to: dst, width: .w32)
+                }
+                asm.bind(done)
+            }
+
+            private mutating func emitLoadNamedDynamic(
+                object: IRValue,
+                nameCode: JSBytecode,
+                nameIndex: Int32,
+                cacheSlot: UnsafeMutablePointer<JSTier2DynamicNamedSlot>,
+                dst: IRValue,
+                deoptID: Int
+            ) {
+                let obj = jitOffsets.object
+                let deopt = deoptLabel(for: deoptID)
+                let ownHit = asm.makeLabel()
+                let slow = asm.makeLabel()
+                let done = asm.makeLabel()
+
+                asm.movImmediate(.x0, UnsafeRawPointer(cacheSlot))
+                emitLoadObjectPtr(into: .x1, value: object, checkTagTo: slow)
+                asm.ldr(.x2, base: .x1, offset: obj.shapeID, width: .w32)
+                asm.ldr(.x3, base: .x0, offset: 0, width: .w32)  // receiverShape
+                asm.cmp(.x2, .x3, width: .w32)
+                asm.b(.ne, slow)
+                asm.ldr(.x4, base: .x0, offset: 12, width: .w32)  // depth
+                asm.cbz(.x4, ownHit, width: .w32)
+                asm.cmp(.x4, imm12: 1, width: .w32)
+                asm.b(.ne, slow)
+                asm.ldr(.x1, base: .x1, offset: obj.prototypeRef)
+                asm.cbz(.x1, slow)
+                asm.ldr(.x2, base: .x1, offset: obj.shapeID, width: .w32)
+                asm.ldr(.x3, base: .x0, offset: 4, width: .w32)  // protoShape
+                asm.cmp(.x2, .x3, width: .w32)
+                asm.b(.ne, slow)
+
+                asm.bind(ownHit)
+                asm.ldr(.x3, base: .x0, offset: 8, width: .w32)  // slot
+                asm.ldr(.x4, base: .x1, offset: obj.slots)
+                asm.add(.x4, .x4, .x3, shift: .lsl, amount: 4)
+                if dst.type == .borrowedObj {
+                    asm.ldrb(.x6, base: .x4, offset: jitOffsets.valueWords.tag)
+                    asm.cmp(.x6, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                    asm.b(.ne, deopt)
+                    let rD = preferredGPR(for: dst, scratch: .x0)
+                    asm.ldr(rD, base: .x4, offset: 0)
+                    storeGPR(rD, to: dst, width: .x64)
+                } else {
+                    emitTaggedSlotAddress(into: .x5, value: dst)
+                    emitTaggedCopy(dstAddr: .x5, srcAddr: .x4)
+                }
+                asm.b(done)
+
+                asm.bind(slow)
+                emitSaveCallerGPRs()
+                asm.mov(.x0, Self.rState)
+                emitTaggedSlotAddress(into: .x1, value: object)
+                asm.movImmediate(.x2, UnsafeRawPointer(cacheSlot))
+                asm.movImmediate(.x3, UnsafeRawPointer(nameCode.names.start + Int(nameIndex)))
+                if dst.type == .borrowedObj {
+                    let badTemp = asm.makeLabel()
+                    emitSubSP(32)
+                    asm.movz(.x16, 0x00C0, shift: 48)
+                    asm.stp(.xzr, .x16, base: .sp, offset: 0)
+                    asm.mov(.x4, .sp)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: loadNamedDynamicOffset)
+                    asm.blr(.x9)
+                    asm.cbz(.x0, badTemp, width: .w32)
+                    asm.ldrb(.x1, base: .sp, offset: jitOffsets.valueWords.tag)
+                    asm.cmp(.x1, imm12: UInt32(JSValueWords.objectTag), width: .w32)
+                    asm.b(.ne, badTemp)
+                    asm.ldr(.x2, base: .sp, offset: 0)
+                    asm.str(.x2, base: .sp, offset: 16)
+                    asm.mov(.x0, .sp)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: clearValueOffset)
+                    asm.blr(.x9)
+                    asm.ldr(.x0, base: .sp, offset: 16)
+                    emitAddSP(32)
+                    emitRestoreCallerGPRs()
+                    storeGPR(.x0, to: dst, width: .x64)
+                    asm.b(done)
+
+                    asm.bind(badTemp)
+                    asm.mov(.x0, .sp)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: clearValueOffset)
+                    asm.blr(.x9)
+                    emitAddSP(32)
+                    emitRestoreCallerGPRs()
+                    asm.b(deopt)
+                } else {
+                    emitTaggedSlotAddress(into: .x4, value: dst)
+                    asm.ldr(.x9, base: Self.rRuntime, offset: loadNamedDynamicOffset)
+                    asm.blr(.x9)
+                    emitRestoreCallerGPRs()
+                    asm.cbz(.x0, deopt, width: .w32)
+                }
+                asm.bind(done)
             }
 
             private mutating func emitRuntimeFallback(
@@ -6056,7 +7014,9 @@
                 }
                 asm.mov(.x3, Self.rOutFrame)
                 asm.mov(.x4, Self.rOutPC)
-                asm.ldr(.x9, base: Self.rRuntime, offset: performOneOffset)
+                let helperOff =
+                    bcInsn.opcode == .construct ? constructFallbackOffset : performOneOffset
+                asm.ldr(.x9, base: Self.rRuntime, offset: helperOff)
                 asm.blr(.x9)
 
                 // Check if `performOne` completed in-frame at `bcInsn.end`.
@@ -6447,7 +7407,7 @@
                         let countWord = Int(ops[i + 1].word)
                         if ops[i + 1].kind == .arguments {
                             switch insn.opcode {
-                            case .call:
+                            case .call, .construct:
                                 uses.append(base)
                                 for k in 0..<countWord { uses.append(base + 2 + k) }
                             case .callNamed:
@@ -6456,6 +7416,10 @@
                             default:
                                 for k in 0..<(2 + countWord) { uses.append(base + k) }
                             }
+                        } else if insn.opcode == .beginClass {
+                            uses.append(base)
+                            defs.append(base)
+                            defs.append(base + 1)
                         } else {
                             for k in 0..<countWord { uses.append(base + k) }
                         }
