@@ -159,6 +159,42 @@
                 snapshotLiveValues[sID] = vals
             }
 
+            // Precompute per-block use/def sets once (excluding phis) so the backward fixed-point
+            // loop runs in O(blocks * edges) instead of re-scanning all instructions and snapshots.
+            var blockUse: [Int: Set<Int>] = [:]
+            var blockDef: [Int: Set<Int>] = [:]
+            blockUse.reserveCapacity(blockOrder.count)
+            blockDef.reserveCapacity(blockOrder.count)
+            for bID in blockOrder {
+                let block = fn.blocks[blockIdxByID[bID]!]
+                var uses = Set<Int>()
+                var defs = Set<Int>()
+                var phiDefs: [Int] = []
+                for inst in block.instructions {
+                    if inst.op.isPhi {
+                        if let res = inst.result { phiDefs.append(res.id) }
+                        continue
+                    }
+                    for opnd in inst.op.operands {
+                        if !defs.contains(opnd.id) { uses.insert(opnd.id) }
+                    }
+                    if let deoptID = inst.op.deoptID {
+                        for vID in snapshotLiveValues[deoptID] {
+                            if !defs.contains(vID) { uses.insert(vID) }
+                        }
+                    }
+                    if let res = inst.result {
+                        defs.insert(res.id)
+                    }
+                }
+                for pID in phiDefs {
+                    uses.remove(pID)
+                    defs.insert(pID)
+                }
+                blockUse[bID] = uses
+                blockDef[bID] = defs
+            }
+
             var changed = true
             while changed {
                 changed = false
@@ -184,25 +220,8 @@
                         changed = true
                     }
 
-                    var curLive = live
-                    for inst in block.instructions.reversed() {
-                        if inst.op.isPhi { continue }
-                        if let res = inst.result {
-                            curLive.remove(res.id)
-                        }
-                        for opnd in inst.op.operands {
-                            curLive.insert(opnd.id)
-                        }
-                        if let deoptID = inst.op.deoptID {
-                            for vID in snapshotLiveValues[deoptID] {
-                                curLive.insert(vID)
-                            }
-                        }
-                    }
-                    for inst in block.instructions {
-                        guard inst.op.isPhi, let res = inst.result else { break }
-                        curLive.remove(res.id)
-                    }
+                    var curLive = live.subtracting(blockDef[bID]!)
+                    curLive.formUnion(blockUse[bID]!)
 
                     if curLive != liveIn[bID]! {
                         liveIn[bID] = curLive
