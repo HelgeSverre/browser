@@ -99,6 +99,175 @@ struct ScriptWebAudioTests {
         destination.removeRawFrameHandler(subscription)
     }
 
+    @Test func liveDestinationUsesTheDocumentOutputAfterActivation() throws {
+        let documentAudio = DocumentAudio()
+        let output = TestWebAudioOutput()
+        documentAudio.makeWebAudioOutput = { _ in output }
+        let context = ScriptWebAudioContext(automaticallyRenders: false, sampleRate: 8_000)
+        let destination = ScriptAudioNode(
+            .destination,
+            in: context,
+            inputs: 1,
+            channels: .init(count: 2, mode: .explicit)
+        )
+        context.setDefaultDestination(destination, documentAudio: documentAudio)
+        let source = ScriptAudioNode(
+            .constant(.init()),
+            in: context,
+            inputs: 0,
+            params: [.init(default: 0.25)]
+        )
+        source.connect(to: destination)
+        context.withGraph { $0.start(source.id, at: 0) }
+
+        // Connecting to a default destination is not enough to make a page
+        // audible. The same source begins to render once activation starts it.
+        context.render()
+        #expect(output.frames.isEmpty)
+        #expect(!output.playing)
+
+        context.start()
+        context.render()
+        let frame = try #require(output.frames.first)
+        #expect(frame.sampleRate == 48_000)
+        #expect(frame.channelCount == 2)
+        #expect(frame.samples.count == ScriptWebAudioContext.framesPerRender * 2)
+        #expect(frame.samples.allSatisfy { abs($0 - 0.25) < 0.001 })
+        #expect(output.playing)
+
+        context.setSuspended(true)
+        #expect(!output.playing)
+        context.setSuspended(false)
+        context.render()
+        #expect(output.playing)
+
+        documentAudio.setTabMuted(true)
+        #expect(output.muted)
+        documentAudio.setTabMuted(false)
+        #expect(!output.muted)
+
+        context.close()
+        #expect(output.stopped)
+        #expect(!output.playing)
+    }
+
+    @Test func liveDestinationFlushesAFiniteLowRateSourceBeforeStopping() throws {
+        let documentAudio = DocumentAudio()
+        let output = TestWebAudioOutput()
+        documentAudio.makeWebAudioOutput = { _ in output }
+        let context = ScriptWebAudioContext(automaticallyRenders: false, sampleRate: 8_000)
+        let destination = ScriptAudioNode(
+            .destination,
+            in: context,
+            inputs: 1,
+            channels: .init(count: 2, mode: .explicit)
+        )
+        context.setDefaultDestination(destination, documentAudio: documentAudio)
+        let source = ScriptAudioNode(
+            .constant(.init()),
+            in: context,
+            inputs: 0,
+            params: [.init(default: 0.25)]
+        )
+        source.connect(to: destination)
+        context.withGraph {
+            $0.start(source.id, at: 0)
+            $0.stop(source.id, at: 100 / 8_000)
+        }
+
+        context.start()
+        context.render()
+        context.render()
+
+        #expect(output.frames.count == 2)
+        let first = try #require(output.frames.first)
+        let second = try #require(output.frames.last)
+        #expect(first.samples.allSatisfy { abs($0 - 0.25) < 0.001 })
+        #expect(second.samples.prefix(230).allSatisfy { abs($0 - 0.25) < 0.001 })
+        let fade: [Float] = [5 / 24, 5 / 24, 1 / 6, 1 / 6, 1 / 8, 1 / 8, 1 / 12, 1 / 12, 1 / 24, 1 / 24]
+        #expect(zip(second.samples[230..<240], fade).allSatisfy { abs($0 - $1) < 0.000_001 })
+        #expect(second.samples.dropFirst(240).allSatisfy { $0 == 0 })
+        #expect(!output.playing)
+        #expect(!context.isBusy)
+        #expect(!context.isRendering)
+    }
+
+    @Test func liveDestinationFlushesAnAudibleSingleFrameTail() throws {
+        let documentAudio = DocumentAudio()
+        let output = TestWebAudioOutput()
+        documentAudio.makeWebAudioOutput = { _ in output }
+        let context = ScriptWebAudioContext(automaticallyRenders: false, sampleRate: 12_700)
+        let destination = ScriptAudioNode(
+            .destination,
+            in: context,
+            inputs: 1,
+            channels: .init(count: 2, mode: .explicit)
+        )
+        context.setDefaultDestination(destination, documentAudio: documentAudio)
+        let source = ScriptAudioNode(
+            .constant(.init()),
+            in: context,
+            inputs: 0,
+            params: [.init(default: 0.25)]
+        )
+        source.connect(to: destination)
+        context.withGraph {
+            $0.start(source.id, at: 0)
+            $0.stop(source.id, at: 128 / 12_700)
+        }
+
+        context.start()
+        context.render()
+        context.render()
+
+        #expect(output.frames.count == 2)
+        let tail = try #require(output.frames.last)
+        #expect(tail.samples[0] == 0.25)
+        #expect(tail.samples[1] == 0.25)
+        #expect(!output.playing)
+        #expect(!context.isBusy)
+    }
+
+    @Test func liveDestinationStopsAfterFiniteTailWhileAStreamStaysOpen() throws {
+        let documentAudio = DocumentAudio()
+        let output = TestWebAudioOutput()
+        documentAudio.makeWebAudioOutput = { _ in output }
+        let context = ScriptWebAudioContext(automaticallyRenders: false, sampleRate: 8_000)
+        let speaker = ScriptAudioNode(
+            .destination,
+            in: context,
+            inputs: 1,
+            channels: .init(count: 2, mode: .explicit)
+        )
+        context.setDefaultDestination(speaker, documentAudio: documentAudio)
+        let stream = context.makeDestination()
+        let frames = FrameStore()
+        let subscription = stream.addRawFrameHandler { frames.append($0) }
+        let source = ScriptAudioNode(
+            .constant(.init()),
+            in: context,
+            inputs: 0,
+            params: [.init(default: 0.25)]
+        )
+        source.connect(to: speaker)
+        source.connect(to: stream)
+        context.withGraph {
+            $0.start(source.id, at: 0)
+            $0.stop(source.id, at: 100 / 8_000)
+        }
+
+        context.start()
+        for _ in 0..<3 { context.render() }
+
+        #expect(output.frames.count == 2)
+        #expect(!output.playing)
+        #expect(frames.frames.count == 3)
+        #expect(context.isBusy)
+        stream.removeRawFrameHandler(subscription)
+        #expect(!context.isBusy)
+        context.close()
+    }
+
     @Test func offlineRenderAppliesGainToEveryFrame() async throws {
         let title = try await run(
             """
@@ -881,6 +1050,7 @@ struct ScriptWebAudioTests {
                 """,
             url: URL(string: url)!
         )
+        page.audio.makeWebAudioOutput = { _ in TestWebAudioOutput() }
         defer { page.close() }
         let session = BrowserSession()
         try await page.prepare(session: session)
@@ -890,7 +1060,7 @@ struct ScriptWebAudioTests {
     }
 
     func livePage(_ script: String) -> Page {
-        Page(
+        let page = Page(
             html: """
                 <button>Start</button>
                 <script>
@@ -902,6 +1072,8 @@ struct ScriptWebAudioTests {
                 """,
             url: URL(string: "https://audio.example.test/")!
         )
+        page.audio.makeWebAudioOutput = { _ in TestWebAudioOutput() }
+        return page
     }
 
     private func liveGraph(of page: Page, from script: String = "context") throws -> ScriptWebAudioContext {
@@ -1655,4 +1827,44 @@ private final class FrameStore: @unchecked Sendable {
 
     var frames: [RTCTrackRawFrame] { lock.withLock { values } }
     func append(_ frame: RTCTrackRawFrame) { lock.withLock { values.append(frame) } }
+}
+
+private final class TestWebAudioOutput: @unchecked Sendable, DocumentWebAudioOutput {
+    struct Frame: Sendable {
+        let samples: [Float]
+        let sampleRate: Double
+        let channelCount: Int
+    }
+
+    private let lock = NSLock()
+    private var values: [Frame] = []
+    private var isMuted = false
+    private var isPlaying = false
+    private(set) var stopped = false
+
+    var frames: [Frame] { lock.withLock { values } }
+    var muted: Bool {
+        get { lock.withLock { isMuted } }
+        set { lock.withLock { isMuted = newValue } }
+    }
+    var playing: Bool { lock.withLock { isPlaying } }
+
+    func setOutputDevice(_: String?) throws {}
+
+    func enqueue(samples: [Float], sampleRate: Double, channelCount: Int) {
+        lock.withLock {
+            guard !stopped else { return }
+            values.append(.init(samples: samples, sampleRate: sampleRate, channelCount: channelCount))
+            isPlaying = true
+        }
+    }
+
+    func finish() { lock.withLock { isPlaying = false } }
+
+    func stop() {
+        lock.withLock {
+            stopped = true
+            isPlaying = false
+        }
+    }
 }

@@ -152,9 +152,9 @@ struct AudioOutputTimestamp: Sendable, Equatable {
     let performanceTime: Double
 }
 
-/// The live graph of an AudioContext. No speaker output exists yet. MediaStream
-/// destinations being read are rendered in step with their stream. Without one,
-/// a started context renders into a silent sink that follows the clock.
+/// The live graph of an AudioContext. Its default destination is mixed into a
+/// document-owned speaker output after user activation. MediaStream destinations
+/// being read are rendered in step with their stream.
 ///
 /// Only a playing source, an effect that rings or a stream needs the timer. Without any,
 /// time passes without any work until script looks at the graph.
@@ -173,6 +173,11 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
 
     private struct WeakDestination { weak var source: ScriptWebAudioDestinationSource? }
 
+    private struct PendingOutput {
+        let channelCount: Int
+        var channels: [[Float]]
+    }
+
     private let lock = NSLock()
     private let automaticallyRenders: Bool
     let latencyHint: AudioLatencyHint
@@ -182,6 +187,9 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
     private let performanceClock: PerformanceClock
     private var observer: (@Sendable (Change) -> Void)?
     private var destinations: [WeakDestination] = []
+    private weak var documentAudio: DocumentAudio?
+    private weak var speakerOutput: (any DocumentWebAudioOutput)?
+    private var defaultDestination: AudioGraph.NodeID?
     private var mediaElements = NSHashTable<Node>.weakObjects()
     private var timer: DispatchSourceTimer?
     private var timestamp: UInt32 = 0
@@ -189,14 +197,17 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
     private var isSuspended = false
     /// The context was allowed to start, with or without a stream consumer.
     private var isStarted = false
+    /// Starting a silent context is permitted without a user gesture, but
+    /// switching that context back to a speaker must not make it audible.
+    private var speakerAuthorized = false
     private var hasStartedOutput = false
     private var lastOutputTimestamp = AudioOutputTimestamp(contextTime: 0, performanceTime: 0)
     private var reported = (isRunning: false, isBusy: false)
-    /// Where the silent sink began to follow the clock. It stands still during
-    /// system sleep, as an audio device does.
+    /// Where a graph without an output consumer began to follow the clock. It
+    /// stands still during system sleep, as an audio device does.
     private var anchor: (time: SuspendingClock.Instant, frame: Int)?
-    /// Rendered mono samples not delivered yet, all `pendingCount` long.
-    private var pending: [AudioGraph.NodeID: [Float]] = [:]
+    /// Rendered samples per target, all `pendingCount` frames long.
+    private var pending: [AudioGraph.NodeID: PendingOutput] = [:]
     private var pendingCount = 0
     /// Where the next stream frame falls within the pending samples.
     private var position = 0.0
@@ -220,8 +231,39 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
 
     var sink: AudioContextSink { lock.withLock { currentSink } }
 
-    func setSink(_ sink: AudioContextSink) {
-        lock.withLock { currentSink = sink }
+    func setSink(_ sink: AudioContextSink) throws {
+        let previous = lock.withLock { currentSink }
+        guard previous != sink else { return }
+        if sink.isNone {
+            let output = lock.withLock { () -> (any DocumentWebAudioOutput)? in
+                currentSink = sink
+                defer { speakerOutput = nil }
+                return speakerOutput
+            }
+            if let output { documentAudio?.detachLiveOutput(output) }
+        } else {
+            let output = try makeSpeaker(for: sink)
+            lock.withLock {
+                currentSink = sink
+                speakerOutput = output
+            }
+        }
+        updateRendering()
+    }
+
+    /// Give the context's default destination its document-owned native
+    /// output. It is attached before activation so tab mute applies from the
+    /// first rendered frame, but cannot start the context by itself.
+    func setDefaultDestination(_ destination: ScriptAudioNode, documentAudio: DocumentAudio) {
+        let sink = lock.withLock { () -> AudioContextSink in
+            self.documentAudio = documentAudio
+            defaultDestination = destination.id
+            return currentSink
+        }
+        guard !sink.isNone else { return }
+        if let output = try? makeSpeaker(for: sink) {
+            lock.withLock { speakerOutput = output }
+        }
     }
 
     var currentState: String {
@@ -240,8 +282,43 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
     /// Requires the lock.
     private var hasConsumer: Bool { destinations.contains { $0.source?.hasHandlers == true } }
 
+    /// A MediaStream consumer can render without user activation. The speaker
+    /// is deliberately stricter, since attaching a stream or changing from a
+    /// silent sink must not make sound without a gesture.
+    private var hasSpeaker: Bool {
+        isStarted && speakerAuthorized && !currentSink.isNone && defaultDestination != nil
+            && speakerOutput != nil
+    }
+
     /// Requires the lock.
-    private var hasWork: Bool { isRunning && (hasConsumer || withGraph { $0.isSounding }) }
+    private var hasWork: Bool {
+        isRunning && (hasConsumer || hasAudibleSpeakerTail || withGraph { $0.isSounding })
+    }
+
+    /// Requires the lock. A lone residual sample still needs a final output
+    /// block when it is audible at a fractional context rate.
+    private var hasAudibleSpeakerTail: Bool {
+        guard hasSpeaker, let destination = defaultDestination, let pending = pending[destination] else {
+            return false
+        }
+        return pending.channels.contains { samples in samples.contains { $0 != 0 } }
+    }
+
+    private func makeSpeaker(for sink: AudioContextSink) throws -> any DocumentWebAudioOutput {
+        let (documentAudio, existing, destination) = lock.withLock {
+            (documentAudio, speakerOutput, defaultDestination)
+        }
+        guard destination != nil else { throw ScriptAudioOutputError.notReadable }
+        let output = existing ?? documentAudio?.makeWebAudioLiveOutput()
+        guard let output else { throw ScriptAudioOutputError.notReadable }
+        do {
+            try output.setOutputDevice(sink.routingID)
+            return output
+        } catch {
+            if existing == nil { documentAudio?.detachLiveOutput(output) }
+            throw error
+        }
+    }
 
     /// Changes arrive on whichever thread caused them.
     func observe(_ observer: @escaping @Sendable (Change) -> Void) {
@@ -270,24 +347,37 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
     }
 
     /// The caller has checked that the context is allowed to start.
-    func start() {
-        lock.withLock { isStarted = true }
+    func start(allowsSpeakerOutput: Bool = true) {
+        lock.withLock {
+            isStarted = true
+            speakerAuthorized = speakerAuthorized || allowsSpeakerOutput
+        }
         updateRendering()
     }
 
     func setSuspended(_ value: Bool) {
-        lock.withLock { isSuspended = value }
+        let output = lock.withLock { () -> (any DocumentWebAudioOutput)? in
+            isSuspended = value
+            return value ? speakerOutput : nil
+        }
+        // Preserve frames already accepted by the device, but stop its native
+        // graph once they drain. A later resume can configure it again.
+        output?.finish()
         updateRendering()
     }
 
     override func close() {
-        let sources = lock.withLock { () -> [ScriptWebAudioDestinationSource] in
-            guard !isClosed else { return [] }
+        let output = lock.withLock {
+            () -> ((any DocumentWebAudioOutput)?, [ScriptWebAudioDestinationSource]) in
+            guard !isClosed else { return (nil, []) }
             isClosed = true
+            let output = speakerOutput
+            speakerOutput = nil
             defer { destinations = [] }
-            return destinations.compactMap(\.source)
+            return (output, destinations.compactMap(\.source))
         }
-        sources.forEach { $0.suspendOutput() }
+        output.1.forEach { $0.suspendOutput() }
+        if let output = output.0 { documentAudio?.detachLiveOutput(output) }
         updateRendering()
     }
 
@@ -300,7 +390,7 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
             } else if reported.isRunning, !isClosed {
                 lastOutputTimestamp = sampledTimestampLocked()
             }
-            if !current.isRunning || hasConsumer {
+            if !current.isRunning || hasConsumer || (hasSpeaker && current.isBusy) {
                 anchor = nil
             } else if anchor == nil {
                 anchor = (.now, withGraph { $0.frame })
@@ -368,7 +458,7 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
 
     /// Requires the lock. Returns the sources that finished.
     private func renderSilently() -> [AudioGraph.NodeID]? {
-        guard let anchor else { return nil }
+        guard !hasConsumer, !hasSpeaker, let anchor else { return nil }
         let now = SuspendingClock.now
         let target = frame(at: now, from: anchor)
         return withGraph { graph in
@@ -400,62 +490,154 @@ final class ScriptWebAudioContext: ScriptAudioGraph, @unchecked Sendable {
             else { continue }
             source.deliver(.audio(pcm, timestamp: work.timestamp))
         }
+        if let speaker = work.speaker {
+            speaker.output.enqueue(
+                samples: speaker.samples,
+                sampleRate: speaker.sampleRate,
+                channelCount: speaker.channelCount
+            )
+        }
+        if let speaker = work.speaker {
+            let finishAfterEnqueue = work.finishesSpeaker || lock.withLock { isSuspended || isClosed }
+            if finishAfterEnqueue { speaker.output.finish() }
+        }
         if !work.ended.isEmpty { lock.withLock { observer }?(.ended(work.ended)) }
+        if work.finishesSpeaker { updateRendering() }
     }
 
     private struct Work {
         var output: [(ScriptWebAudioDestinationSource, [Int16])]
+        var speaker:
+            (
+                output: any DocumentWebAudioOutput, samples: [Float], sampleRate: Double, channelCount: Int
+            )?
         var timestamp: UInt32
         var ended: [AudioGraph.NodeID]
+        var finishesSpeaker: Bool
     }
 
     /// Requires the lock.
     private func renderFrames() -> Work? {
-        guard !isClosed, !isSuspended else { return nil }
+        guard !isClosed, !isSuspended, hasWork else { return nil }
         let sources = destinations.compactMap(\.source).filter(\.hasHandlers)
-        guard !sources.isEmpty else { return nil }
-        let identifiers = sources.map(\.id)
+        let graphSounds = withGraph { $0.isSounding }
+        let activeSpeaker: (any DocumentWebAudioOutput)? = hasSpeaker ? speakerOutput : nil
+        let speaker: (any DocumentWebAudioOutput)? =
+            graphSounds || hasAudibleSpeakerTail ? activeSpeaker : nil
+        let speakerID = speaker.flatMap { _ in defaultDestination }
+        guard !sources.isEmpty || speakerID != nil else { return nil }
+        let targets =
+            sources.map { (id: $0.id, channelCount: 1) }
+            + (speakerID.map { [(id: $0, channelCount: 2)] } ?? [])
+        let identifiers = Set(targets.map(\.id))
         let step = sampleRate / Double(Self.sampleRate)
         let end = position + Double(Self.framesPerRender) * step
         // Interpolating the last frame also reads the sample after it.
         let needed = max(Int((end - step).rounded(.up)) + 1, Int(end))
         pending = pending.filter { identifiers.contains($0.key) }
-        for id in identifiers where pending[id] == nil {
-            pending[id] = [Float](repeating: 0, count: pendingCount)
+        for target in targets where pending[target.id] == nil {
+            pending[target.id] = PendingOutput(
+                channelCount: target.channelCount,
+                channels: Array(
+                    repeating: [Float](repeating: 0, count: pendingCount),
+                    count: target.channelCount
+                )
+            )
         }
         var ended: [AudioGraph.NodeID] = []
         withGraph { graph in
             while pendingCount < needed {
+                guard graph.isSounding || hasConsumer else {
+                    for target in targets {
+                        var output = pending[target.id]!
+                        for channel in output.channels.indices {
+                            output.channels[channel] += [Float](
+                                repeating: 0,
+                                count: needed - pendingCount
+                            )
+                        }
+                        pending[target.id] = output
+                    }
+                    pendingCount = needed
+                    break
+                }
                 ended += graph.render()
-                for id in identifiers {
-                    var mono = AudioBus(channelCount: 1)
-                    mono.add(graph.output(of: id), interpretation: .speakers)
-                    pending[id]! += mono.samples
+                for target in targets {
+                    var bus = AudioBus(channelCount: target.channelCount)
+                    bus.add(graph.output(of: target.id), interpretation: .speakers)
+                    var output = pending[target.id]!
+                    for channel in 0..<target.channelCount {
+                        output.channels[channel] += bus.channel(channel)
+                    }
+                    pending[target.id] = output
                 }
                 pendingCount += AudioGraph.quantum
             }
         }
+        func sample(_ samples: [Float], at frame: Int) -> Float {
+            let place = position + Double(frame) * step
+            let index = Int(place)
+            let fraction = Float(place - Double(index))
+            let first = samples[index]
+            return fraction == 0 ? first : first + (samples[index + 1] - first) * fraction
+        }
+
         let output = sources.map { source in
-            let samples = pending[source.id]!
+            let samples = pending[source.id]!.channels[0]
             return (
                 source,
                 (0..<Self.framesPerRender).map { frame -> Int16 in
-                    let place = position + Double(frame) * step
-                    let index = Int(place)
-                    var sample = Double(samples[index])
-                    let fraction = place - Double(index)
-                    if fraction > 0 { sample += (Double(samples[index + 1]) - sample) * fraction }
-                    guard !sample.isNaN else { return 0 }
-                    return Int16((min(max(sample, -1), 1) * Double(Int16.max)).rounded())
+                    let value = sample(samples, at: frame)
+                    guard !value.isNaN else { return 0 }
+                    return Int16(clamping: Int((min(max(value, -1), 1) * Float(Int16.max)).rounded()))
                 }
             )
         }
+        let speakerWork:
+            (
+                output: any DocumentWebAudioOutput, samples: [Float], sampleRate: Double, channelCount: Int
+            )? = speaker.flatMap { output in
+                guard let speakerID, let pending = pending[speakerID] else { return nil }
+                var samples = [Float]()
+                samples.reserveCapacity(Self.framesPerRender * pending.channelCount)
+                for frame in 0..<Self.framesPerRender {
+                    for channel in 0..<pending.channelCount {
+                        samples.append(min(max(sample(pending.channels[channel], at: frame), -1), 1))
+                    }
+                }
+                return (
+                    output: output,
+                    samples: samples,
+                    sampleRate: Double(Self.sampleRate),
+                    channelCount: pending.channelCount
+                )
+            }
         let consumed = Int(end)
-        for id in identifiers { pending[id]!.removeFirst(consumed) }
+        for id in identifiers {
+            var output = pending[id]!
+            for channel in output.channels.indices { output.channels[channel].removeFirst(consumed) }
+            pending[id] = output
+        }
         pendingCount -= consumed
         position = end - Double(consumed)
+        let endedGraph = withGraph { !$0.isSounding }
+        let hasAudibleSpeakerTail =
+            speakerID.map { id in
+                pending[id]?.channels.contains { samples in samples.contains { $0 != 0 } } == true
+            } ?? false
+        if speakerWork != nil, !hasConsumer, endedGraph, !hasAudibleSpeakerTail {
+            pending = [:]
+            pendingCount = 0
+            position = 0
+        }
         defer { timestamp &+= UInt32(Self.framesPerRender) }
-        return Work(output: output, timestamp: timestamp, ended: ended)
+        return Work(
+            output: output,
+            speaker: speakerWork,
+            timestamp: timestamp,
+            ended: ended,
+            finishesSpeaker: speakerWork != nil && endedGraph && !hasAudibleSpeakerTail
+        )
     }
 }
 
