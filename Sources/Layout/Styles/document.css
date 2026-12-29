@@ -14,6 +14,10 @@ base, head, link, meta, noframes, script, style, template, title {
     display: none;
 }
 
+html {
+    color: CanvasText;
+}
+
 body {
     margin: 8px;
 }

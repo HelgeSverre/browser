@@ -8,7 +8,7 @@ extension Box {
     /// CSS Color Adjustment 1 §2.2: resolves whether native control chrome uses
     /// dark-scheme defaults, matching `PaintPass.canvasBaseColor()`.
     var usesDarkControlScheme: Bool {
-        let schemes = splitWhitespace(self["color-scheme"]).map(ColorSchemeKeyword.init)
+        let schemes = splitWhitespace(style.effectiveColorScheme ?? "").map(ColorSchemeKeyword.init)
         guard schemes.contains(.dark) else { return false }
         if !schemes.contains(.light) { return true }
         return color.relativeLuminance > 0.35

@@ -50,8 +50,8 @@ button, input, select, textarea {
     display: inline-block;
     box-sizing: border-box;
     font: 13.3333px Arial;
-    color: light-dark(black, #f0f0f0);
-    background-color: light-dark(#efefef, #3b3b3b);
+    color: ButtonText;
+    background-color: ButtonFace;
     border: 2px solid #767676;
     border-color: light-dark(#767676, #858585);
     padding: 1px 6px;
@@ -85,7 +85,8 @@ input:not(
 ),
 textarea {
     box-sizing: content-box;
-    background-color: light-dark(white, #2b2b2b);
+    color: FieldText;
+    background-color: Field;
     padding: 1px 2px;
     text-align: start;
     cursor: text;
@@ -95,13 +96,19 @@ textarea {
     color: light-dark(#545454, #a0a0a0);
 }
 
+input[type=number i] {
+    color: FieldText;
+    background-color: Field;
+}
+
 input[type=date i],
 input[type=month i],
 input[type=week i],
 input[type=time i],
 input[type=datetime-local i] {
     box-sizing: content-box;
-    background-color: light-dark(white, #2b2b2b);
+    color: FieldText;
+    background-color: Field;
     padding: 1px 2px;
     text-align: start;
 }
@@ -153,7 +160,8 @@ select {
     padding: 0;
     border: 1px solid #767676;
     border-color: light-dark(#767676, #858585);
-    background-color: light-dark(white, #2b2b2b);
+    color: FieldText;
+    background-color: Field;
     line-height: normal;
     text-align: left;
     white-space: nowrap;

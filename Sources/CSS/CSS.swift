@@ -803,6 +803,7 @@ public struct StyleSheet: Sendable {
         fileprivate var scopedRules: [ScopedRules] = []
         fileprivate let inline: [Declaration]
         fileprivate let presentation: [Declaration]
+        fileprivate let documentPrefersDark: Bool
         fileprivate let isHTMLTable: Bool
         fileprivate let quirksMode: Bool
         fileprivate let treeCount: CSSTreeCount
@@ -811,13 +812,15 @@ public struct StyleSheet: Sendable {
         /// among those of the sheet.
         fileprivate var isHidden = false
         package var isEmpty: Bool {
-            !isHidden && rules.isEmpty && scopedRules.isEmpty && inline.isEmpty && presentation.isEmpty
+            !isHidden && !documentPrefersDark && rules.isEmpty && scopedRules.isEmpty && inline.isEmpty
+                && presentation.isEmpty
         }
 
         /// Source order uniquely identifies a selector within one indexed sheet.
         /// Element-specific declarations and additional scopes need their own cascade.
         package func matchesSameRules(as other: MatchedRules) -> Bool {
             scope == other.scope && isHidden == other.isHidden && isHTMLTable == other.isHTMLTable
+                && documentPrefersDark == other.documentPrefersDark
                 && quirksMode == other.quirksMode
                 && (!hasTreeCounting || treeCount == other.treeCount)
                 && scopedRules.isEmpty
@@ -829,6 +832,29 @@ public struct StyleSheet: Sendable {
                     $0.sourceOrder == $1.sourceOrder && $0.scopeProximity == $1.scopeProximity
                 }
         }
+    }
+
+    /// HTML uses the first applicable color-scheme metadata for the document.
+    private func prefersDarkCanvas(_ root: Node) -> Bool {
+        guard let head = root.children.first(where: { $0.tag == "head" }) else { return false }
+        for meta in head.children where meta.tag == "meta" && meta["name"]?.asciiLowercased == "color-scheme"
+        {
+            guard let content = meta["content"]?.asciiLowercased else { continue }
+            if let media = meta["media"], !media.isEmpty,
+                !MediaQuery(media, preferences: .init(dark: prefersDark)).matches(
+                    viewportWidth,
+                    height: viewportHeight
+                )
+            {
+                continue
+            }
+            let schemes = splitWhitespace(content)
+            guard !schemes.isEmpty else { continue }
+            if schemes == ["normal"] || schemes == ["only", "light"] { return false }
+            guard schemes.allSatisfy({ $0 == "light" || $0 == "dark" }) else { continue }
+            return CSSElementContext.usesDarkScheme(content, prefersDark: prefersDark)
+        }
+        return false
     }
 
     /// Matches ordinary element rules or the generated pseudo-element attached
@@ -1167,6 +1193,8 @@ public struct StyleSheet: Sendable {
             rules: ownRules,
             inline: pseudoElement == nil ? node.attributeList["style"].map(CSSParser.declarations) ?? [] : [],
             presentation: pseudoElement == nil ? presentationDeclarations(node) : [],
+            documentPrefersDark: pseudoElement == nil && node.tag == "html" && node.namespace == .html
+                && prefersDarkCanvas(node),
             isHTMLTable: pseudoElement == nil && node.namespace == .html && node.tag == "table",
             quirksMode: node.nodeDocument?.quirksMode == true,
             treeCount: Self.treeCount(for: node),
@@ -1526,7 +1554,7 @@ public struct StyleSheet: Sendable {
             inheriting: parent,
             registrations: registeredProperties,
             isDark: CSSElementContext.usesDarkScheme(
-                originatingStyle["color-scheme"],
+                originatingStyle.effectiveColorScheme,
                 prefersDark: prefersDark
             ),
             rollBack: rollback.next
@@ -1934,6 +1962,7 @@ public struct StyleSheet: Sendable {
                 }[name] ?? []
             }
         }
+        if matched.documentPrefersDark { result.documentPrefersDark = true }
         let fontSize = winners["font-size"]?.declaration
         if fontSize != nil || winners["font-family"] != nil {
             CSSFontSize.compute(in: &result, inheriting: parent, declaration: fontSize)
@@ -2069,7 +2098,7 @@ public struct StyleSheet: Sendable {
         )
         return CSSElementContext(
             lengths: elementLengths,
-            isDark: CSSElementContext.usesDarkScheme(style["color-scheme"], prefersDark: prefersDark),
+            isDark: CSSElementContext.usesDarkScheme(style.effectiveColorScheme, prefersDark: prefersDark),
             inheritedColor: parent["color"],
             treeCount: treeCount
         )

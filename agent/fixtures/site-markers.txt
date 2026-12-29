@@ -53,3 +53,4 @@ bt.no
 abcnyheter.no
 arstechnica.com
 theguardian.com
+hn.algolia.com

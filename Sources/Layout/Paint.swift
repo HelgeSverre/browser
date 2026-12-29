@@ -274,7 +274,7 @@ final class PaintPass {
     /// CSS Color Adjustment 1 §2.2: the root element's used `color-scheme`
     /// selects the light or dark system `Canvas` background color.
     private func canvasBaseColor() -> Color {
-        let schemes = splitWhitespace(html?["color-scheme"] ?? "").map(ColorSchemeKeyword.init)
+        let schemes = splitWhitespace(html?.style.effectiveColorScheme ?? "").map(ColorSchemeKeyword.init)
         let isDark = schemes.contains(.dark) && (engine.sheet.prefersDark || !schemes.contains(.light))
         return isDark
             ? Color(Float(0x12) / 255, Float(0x12) / 255, Float(0x12) / 255, 1)
