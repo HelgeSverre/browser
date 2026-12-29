@@ -162,5 +162,42 @@ func violations(of strip: TabStrip) -> [String] {
         }
     }
     if drawn != ids { found.append("runs do not reproduce the strip order") }
+
+    var paired = Set<TabID>()
+    var previousSplit = -1
+    for split in strip.splits {
+        let label = "split \(number(split.first))|\(number(split.second))"
+        guard let index = ids.firstIndex(of: split.first), ids.indices.contains(index + 1),
+            ids[index + 1] == split.second
+        else {
+            found.append("\(label) is not two adjacent tabs of the strip")
+            continue
+        }
+        if index < previousSplit { found.append("splits are not ordered by their first member") }
+        previousSplit = index
+        if !paired.isDisjoint(with: split.members) {
+            found.append("\(label) shares a tab with another split")
+        }
+        paired.formUnion(split.members)
+        if strip.tabs[index].isPinned || strip.tabs[index + 1].isPinned { found.append("\(label) is pinned") }
+        if strip.tabs[index].group != strip.tabs[index + 1].group {
+            found.append("\(label) straddles a group")
+        }
+        if !split.contains(split.active) { found.append("\(label) has an active tab that is not a member") }
+        if let selected = strip.selected, split.contains(selected), split.active != selected {
+            found.append("\(label) is selected at a member that is not its active one")
+        }
+        if !TabSplit.fractions.contains(split.fraction) { found.append("\(label) has an unusable share") }
+    }
     return found
+}
+
+/// The splits of `strip` in strip order, such as `2|3 5/6*`: `|` joins pages side by side, `/`
+/// stacked ones, and `*` marks the active member.
+func renderSplits(_ strip: TabStrip) -> String {
+    strip.splits.map { split in
+        split.members.map { "\(number($0))" + ($0 == split.active ? "*" : "") }
+            .joined(separator: split.axis == .sideBySide ? "|" : "/")
+    }
+    .joined(separator: " ")
 }
