@@ -170,26 +170,45 @@ import Testing
               [{ opacity: 0 }, { opacity: 1 }],
               { timeline: new ScrollTimeline({ source }), fill: "both" }
             );
+            const view = new ViewTimeline({ subject, inset: "10px 20%" });
+            const symmetric = new ViewTimeline({ subject, inset: "20%" });
+            let rejected = false;
+            try { new ViewTimeline({ subject, inset: "10px 20% auto" }); }
+            catch (e) { rejected = e instanceof TypeError; }
             const viewAnimation = viewTarget.animate(
               [{ opacity: 0 }, { opacity: 1 }],
-              { timeline: new ViewTimeline({ subject }), fill: "both" }
+              { timeline: view, fill: "both" }
             );
             const near = (actual, expected) => Math.abs(Number(actual) - expected) < 0.00001;
             const first = [
               near(scrollAnimation.effect.getComputedTiming().progress, .5),
               near(getComputedStyle(scrollTarget).opacity, .5),
-              near(viewAnimation.effect.getComputedTiming().progress, .5),
-              near(getComputedStyle(viewTarget).opacity, .5),
+              rejected,
+              near(view.currentTime.value, 100 * 80 / 170),
+              near(viewAnimation.effect.getComputedTiming().progress, 80 / 170),
+              near(getComputedStyle(viewTarget).opacity, 80 / 170),
             ];
             source.scrollTop = 140;
             viewport.scrollTop = 150;
             const second = [
               near(scrollAnimation.effect.getComputedTiming().progress, .7),
               near(getComputedStyle(scrollTarget).opacity, .7),
-              near(viewAnimation.effect.getComputedTiming().progress, .75),
-              near(getComputedStyle(viewTarget).opacity, .75),
+              near(symmetric.currentTime.value, 100 * 130 / 160),
+              near(view.currentTime.value, 100 * 130 / 170),
+              near(viewAnimation.effect.getComputedTiming().progress, 130 / 170),
+              near(getComputedStyle(viewTarget).opacity, 130 / 170),
             ];
-            document.title = first.concat(second).every(Boolean) ? "ok" : [
+            viewport.style.height = "200px";
+            viewport.scrollTop = 100;
+            const resized = [
+              near(view.currentTime.value, 100 * 160 / 250),
+              near(viewAnimation.effect.getComputedTiming().progress, 160 / 250),
+              near(getComputedStyle(viewTarget).opacity, 160 / 250),
+              near(new ViewTimeline({ subject, inset: "auto" }).currentTime.value, 100 * 200 / 300),
+            ];
+            document.title = first.concat(second, resized).every(Boolean) ? "ok" : [
+              first.join(","), second.join(","), resized.join(","),
+              view.currentTime.value,
               scrollAnimation.effect.getComputedTiming().progress,
               getComputedStyle(scrollTarget).opacity,
               viewAnimation.effect.getComputedTiming().progress,
