@@ -12,6 +12,7 @@ enum MenuCommands {
         + BrowserWindow.bookmarkCommands
         + BrowserWindow.favoriteCommands
         + BrowserWindow.tabCommands
+        + BrowserWindow.splitCommands
         + BrowserWindow.historyCommands
         + BrowserWindow.findCommands
         + BrowserWindow.tabGroupCommands + BrowserWindow.tabSearchCommands

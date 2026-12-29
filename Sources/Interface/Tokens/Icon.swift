@@ -9,6 +9,7 @@ public enum Icon: CaseIterable, Sendable {
     case camera, microphone, screen, bell, location, speaker, cameraOff, microphoneOff, clipboard
     case file, fileText, fileImage, fileArchive, fileCode, fileTable, link, server, mac, lock
     case upload, moveFolder, rename, trash, undo, stop, questionMark, chevronUp
+    case splitSide, splitStacked, grip, swap
 
     /// The side of the box the paths are drawn in.
     public static let box: CGFloat = 24
@@ -20,6 +21,7 @@ public enum Icon: CaseIterable, Sendable {
             .infoMark, .questionMark:
             2
         case .check, .more: 3
+        case .grip: 2.5
         default: 1.75
         }
     }
@@ -103,6 +105,10 @@ public enum Icon: CaseIterable, Sendable {
         case .stop: PathData.path("M7 7h10v10H7z")
         case .questionMark: PathData.path("M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2M12 18v.5")
         case .chevronUp: PathData.path("M7 14l5-5 5 5")
+        case .splitSide: PathData.path("M4 5h16v14H4zM12 5v14")
+        case .splitStacked: PathData.path("M4 5h16v14H4zM4 12h16")
+        case .grip: PathData.path("M9 7h.01M15 7h.01M9 12h.01M15 12h.01M9 17h.01M15 17h.01")
+        case .swap: PathData.path("M7 8h12l-3-3M17 16H5l3 3")
         }
     }
 

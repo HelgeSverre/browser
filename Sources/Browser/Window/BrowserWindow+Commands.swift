@@ -133,6 +133,7 @@ extension BrowserWindow: NSMenuItemValidation {
             return fileView.canUndoFileChange
         }
         if let enabled = validateTabCommand(item) { return enabled }
+        if let enabled = validateSplitCommand(item) { return enabled }
         if let enabled = developer.validate(item) { return enabled }
         if item.action == #selector(toggleAdBlocking(_:)) { return validateAdBlocking(item) }
         if item.action == #selector(toggleBookmarksPanel(_:)) {
@@ -226,6 +227,7 @@ extension BrowserWindow: NSMenuItemValidation {
         }
         if let id { addGroupItems(to: menu, for: id) }
         add("Move Tab to New Window", #selector(moveTabFromMenu(_:)))
+        if let id { addSplitItems(to: menu, for: id) }
         menu.addItem(.separator())
         add("Close Tab", #selector(closeTabFromMenu(_:)))
         add(TabCommand.closeOthers.title, TabCommand.closeOthers.action)
