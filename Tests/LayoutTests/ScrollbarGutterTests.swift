@@ -203,7 +203,7 @@ struct ScrollbarGutterTests {
     @Test("mirrors gutters and track placement for RTL and vertical writing modes")
     func rtlAndVerticalWritingModes() throws {
         let html = """
-            <div id="rtl-stable"><div class="wide-tall"></div></div>
+            <div id="rtl-stable"><div id="wide-child" class="wide-tall"></div></div>
             <div id="rtl-both"><div class="short"></div></div>
             <div id="vrl-stable"><div class="short"></div></div>
             <div id="vrl-both"><div class="short"></div></div>
@@ -221,8 +221,15 @@ struct ScrollbarGutterTests {
 
         let rtlStable = try box(id: "rtl-stable", in: layout)
         #expect(rtlStable.scrollbarGutters == Edges(bottom: 15, left: 15))
-        // Child (320px) overflows inner port (200 - 15 = 185px) by 135px; RTL scroll origin starts at 135.
-        #expect(rtlStable.scrolledContent(in: rtlStable.frame).minX == rtlStable.frame.minX + 15 - 135)
+        // RTL aligns the child's right edge with the port. The child frame
+        // already includes the overflow past the left edge.
+        let wide = try box(id: "wide-child", in: layout)
+        let childID = ObjectIdentifier(wide.node)
+        let initial = layout.paint(scroll: 0).frames
+        let port = try #require(initial[ObjectIdentifier(rtlStable.node)])
+        let child = try #require(initial[childID])
+        #expect(child.maxX == port.maxX)
+        #expect(child.minX == port.minX - 120)
 
         let rtlGeom = rtlStable.scrollbarGeometry(
             in: CGRect(x: 0, y: 0, width: 200, height: 100),
@@ -235,7 +242,10 @@ struct ScrollbarGutterTests {
         // At scrollOffset.x == 0 in RTL, horizontal thumb sits at the right end of the track.
         let rtlStartThumb = try #require(rtlGeom.horizontalThumb)
         #expect(abs(rtlStartThumb.maxX - (200 - Scrollbar.visualInset)) < 0.001)
-        rtlStable.setScrollOffset(CGPoint(x: -135, y: 0))
+        let client = try #require(layout.clientBoxes(scroll: 0)[ObjectIdentifier(rtlStable.node)])
+        #expect(layout.scroll(client, to: CGPoint(x: -135, y: 0)))
+        let scrolled = try #require(layout.paint(scroll: 0).frames[childID])
+        #expect(scrolled.minX == port.minX + 15)
         let rtlScrolledThumb = try #require(
             rtlStable.scrollbarGeometry(
                 in: CGRect(x: 0, y: 0, width: 200, height: 100),
