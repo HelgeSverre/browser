@@ -565,9 +565,11 @@ final class RendererTests: XCTestCase {
             viewport: CGSize(width: 130, height: 124)
         )
         let image = try SoftwareRenderer.render(layout.displayList)
-        XCTAssertEqual(pixel(image, x: 83, y: 7), [255, 0, 0, 255])
-        XCTAssertEqual(pixel(image, x: 33, y: 7), [255, 255, 255, 255])
-        XCTAssertEqual(pixel(image, x: 98, y: 12), [255, 0, 0, 255])
+        // Zero-margin block controls align to the right edge of their RTL containing block.
+        let rtlLeft = 130 - 116
+        XCTAssertEqual(pixel(image, x: rtlLeft + 83, y: 7), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: rtlLeft + 33, y: 7), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(image, x: rtlLeft + 98, y: 12), [255, 0, 0, 255])
         XCTAssertNotEqual(pixel(image, x: 33, y: 31), [255, 0, 0, 255])
         XCTAssertNotEqual(pixel(image, x: 33, y: 31), [255, 255, 255, 255])
         XCTAssertEqual(pixel(image, x: 83, y: 31), [255, 255, 255, 255])
@@ -643,9 +645,10 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 50, y: 12), [255, 0, 0, 255])
         XCTAssertEqual(pixel(image, x: 90, y: 12), [0, 255, 0, 255])
 
-        // RTL custom range with value=0 puts the 20px thumb on the right edge (x=80...100).
-        XCTAssertEqual(pixel(image, x: 90, y: 36), [255, 0, 0, 255])
-        XCTAssertEqual(pixel(image, x: 10, y: 36), [0, 255, 0, 255])
+        // The minimum value puts the thumb at the right end of the right-aligned range.
+        let rtlLeft = 280 - 100
+        XCTAssertEqual(pixel(image, x: rtlLeft + 90, y: 36), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, x: rtlLeft + 10, y: 36), [0, 255, 0, 255])
 
         // Custom progress (y=48...68): left half yellow value, right half blue bar.
         XCTAssertEqual(pixel(image, x: 20, y: 58), [255, 255, 0, 255])
