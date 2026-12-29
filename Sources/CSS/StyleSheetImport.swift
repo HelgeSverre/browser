@@ -95,15 +95,30 @@ package struct ImportPrelude: Sendable {
         "property", "scope", "starting-style", "supports", "view-transition",
     ]
 
+    /// Returns whether `css` contains at least one valid `@import` statement in its import prelude.
+    /// Fast-rejects sheets without `@import` and skips `mayRevertLayer` scanning.
+    package static func hasImports(in css: String) -> Bool {
+        let rawBytes = css[...].utf8
+        guard rawBytes.contains(0x40), containsASCIICaseInsensitive(rawBytes, "@import") else {
+            return false
+        }
+        return !ImportPrelude(css: css, checkMayRevertLayer: false).imports.isEmpty
+    }
+
     package init(css: String) {
+        self.init(css: css, checkMayRevertLayer: true)
+    }
+
+    private init(css: String, checkMayRevertLayer: Bool) {
         let source = CSSInput.preprocess(css)[...]
         // A CSS `!important` declaration requires an unescaped `!`.
-        if source.utf8.contains(0x21) {
+        if checkMayRevertLayer, source.utf8.contains(0x21) {
+            let bytes = source.utf8
             mayRevertLayer =
-                source.utf8.contains(0x5C)
-                || source.range(of: "revert-layer", options: .caseInsensitive) != nil
-                || source.range(of: "var(", options: .caseInsensitive) != nil
-                || source.range(of: "env(", options: .caseInsensitive) != nil
+                bytes.contains(0x5C)
+                || containsASCIICaseInsensitive(bytes, "revert-layer")
+                || containsASCIICaseInsensitive(bytes, "var(")
+                || containsASCIICaseInsensitive(bytes, "env(")
         } else {
             mayRevertLayer = false
         }

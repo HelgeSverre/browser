@@ -1636,7 +1636,7 @@ public final class Page {
             case "style" where node.isStyleSheetOwner && DocumentStyleSheets.isCSS(node):
                 let text = node.textContent
                 let css = authorSheets.styleText(text)
-                guard !ImportPrelude(css: css).imports.isEmpty else { break }
+                guard ImportPrelude.hasImports(in: css) else { break }
                 sheetNodes.append((node, text))
                 sheetOwners.append(.style(css: css, base: linkBaseURL, policy: sheetPolicies.count - 1))
             case "link":

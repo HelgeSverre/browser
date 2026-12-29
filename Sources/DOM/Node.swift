@@ -300,26 +300,48 @@ public final class Node: DOMEventTarget {
         default: false
         }
     }
-    private var mayContainNamedElement: Bool {
-        guard flags.contains(.isElement) else { return false }
-        if namespace == .html, !storedAttributes.entries.isEmpty,
-            storedAttributes["id"] != nil
-                || (flags.contains(.isWindowNamedTag) && storedAttributes["name"] != nil)
-        {
-            return true
-        }
-        for child in storedChildren where child.flags.contains(.isElement) {
-            return true
-        }
-        return false
+    private struct SubtreeEffects: OptionSet {
+        let rawValue: UInt8
+        static let ids = Self(rawValue: 1 << 0)
+        static let names = Self(rawValue: 1 << 1)
+        static let controls = Self(rawValue: 1 << 2)
     }
-    private var mayContainID: Bool {
-        guard flags.contains(.isElement) else { return false }
-        if !storedAttributes.entries.isEmpty && storedAttributes["id"] != nil { return true }
-        for child in storedChildren where child.flags.contains(.isElement) {
-            return true
+
+    /// Computes whether this element subtree contains any ID attribute, HTML
+    /// window-named element, or option/input control in a single iterative pass.
+    /// Avoids allocating for leaf and single-level subtrees.
+    private func subtreeEffects() -> SubtreeEffects {
+        guard flags.contains(.isElement) else { return [] }
+        var effects: SubtreeEffects = []
+        @inline(__always)
+        func inspect(_ node: Node) {
+            if node.flags.contains(.isOptionOrInput) { effects.insert(.controls) }
+            guard !node.storedAttributes.entries.isEmpty else { return }
+            if node.storedAttributes["id"] != nil {
+                effects.insert(.ids)
+                if node.namespace == .html { effects.insert(.names) }
+            } else if node.namespace == .html, node.flags.contains(.isWindowNamedTag),
+                node.storedAttributes["name"] != nil
+            {
+                effects.insert(.names)
+            }
         }
-        return false
+        inspect(self)
+        if effects == [.ids, .names, .controls] || storedChildren.isEmpty { return effects }
+        var pending: [Node] = []
+        for child in storedChildren where child.flags.contains(.isElement) {
+            inspect(child)
+            if effects == [.ids, .names, .controls] { return effects }
+            if !child.storedChildren.isEmpty { pending.append(child) }
+        }
+        while let current = pending.popLast() {
+            for child in current.storedChildren where child.flags.contains(.isElement) {
+                inspect(child)
+                if effects == [.ids, .names, .controls] { return effects }
+                if !child.storedChildren.isEmpty { pending.append(child) }
+            }
+        }
+        return effects
     }
 
     private var siblingCache: SiblingCache?
@@ -892,7 +914,8 @@ public final class Node: DOMEventTarget {
     }
 
     public subscript(attribute: String) -> String? {
-        attributeList[attributeKey(attribute)]
+        guard !storedAttributes.entries.isEmpty else { return nil }
+        return storedAttributes[attributeKey(attribute)]
     }
 
     private func attributeKey(_ name: String) -> String {
@@ -1168,9 +1191,8 @@ public final class Node: DOMEventTarget {
         }
         child.cachedChildIndex = index
         siblingCache = nil
-        let affectsIDs = child.mayContainID
-        let affectsNames = child.mayContainNamedElement
-        markChanged(affectingIDs: affectsIDs, affectingNames: affectsNames)
+        let effects = child.subtreeEffects()
+        markChanged(affectingIDs: effects.contains(.ids), affectingNames: effects.contains(.names))
         if let cache = appendCache {
             cache.appendElement(child, at: baseIndex)
             siblingCache = cache
@@ -1179,7 +1201,7 @@ public final class Node: DOMEventTarget {
             notifyRangesDidInsert(at: index, count: 1)
         }
         slotChildrenChanged()
-        if affectsIDs || child.isOptionOrInput {
+        if !effects.intersection([.ids, .controls]).isEmpty {
             let added = [child]
             updateOptions(adding: added, removing: [])
             updateRadioGroups(adding: added, removing: [])
@@ -1217,7 +1239,8 @@ public final class Node: DOMEventTarget {
         child.treeParent = nil
         child.externalParent = nil
         siblingCache = nil
-        markChanged(affectingIDs: child.mayContainID, affectingNames: child.mayContainNamedElement)
+        let effects = child.subtreeEffects()
+        markChanged(affectingIDs: effects.contains(.ids), affectingNames: effects.contains(.names))
     }
 
     func insertMovedChild(_ child: Node, at index: Int) {
@@ -1229,7 +1252,8 @@ public final class Node: DOMEventTarget {
         }
         child.cachedChildIndex = index
         siblingCache = nil
-        markChanged(affectingIDs: child.mayContainID, affectingNames: child.mayContainNamedElement)
+        let effects = child.subtreeEffects()
+        markChanged(affectingIDs: effects.contains(.ids), affectingNames: effects.contains(.names))
     }
 
     @discardableResult
@@ -1343,16 +1367,26 @@ public final class Node: DOMEventTarget {
         previousSibling: Node? = nil
     ) {
         guard !removed.isEmpty || !added.isEmpty else { return }
+        var removedEffects: SubtreeEffects = []
         for child in removed.reversed() {
-            if let index = children.lastIndex(where: { $0 === child }) { detachChild(at: index) }
+            if let index = children.lastIndex(where: { $0 === child }) {
+                removedEffects.formUnion(detachChild(at: index))
+            }
         }
         for child in added { child.parent?.remove(child) }
-        insertDetached(added, removing: removed, before: next, previousSibling: previousSibling)
+        insertDetached(
+            added,
+            removing: removed,
+            removedEffects: removedEffects,
+            before: next,
+            previousSibling: previousSibling
+        )
     }
 
     private func insertDetached(
         _ added: [Node],
         removing removed: [Node] = [],
+        removedEffects: SubtreeEffects = [],
         before next: Node?,
         previousSibling: Node? = nil
     ) {
@@ -1381,9 +1415,15 @@ public final class Node: DOMEventTarget {
             }
         }
         siblingCache = nil
-        let affectsIDs = added.contains { $0.mayContainID }
-        let affectsNames = added.contains { $0.mayContainNamedElement }
-        markChanged(affectingIDs: affectsIDs, affectingNames: affectsNames)
+        var addedEffects: SubtreeEffects = []
+        for node in added {
+            addedEffects.formUnion(node.subtreeEffects())
+            if addedEffects == [.ids, .names, .controls] { break }
+        }
+        markChanged(
+            affectingIDs: addedEffects.contains(.ids),
+            affectingNames: addedEffects.contains(.names)
+        )
         if let cache = appendCache {
             cache.appendElements(added, baseIndex: baseIndex)
             siblingCache = cache
@@ -1392,9 +1432,7 @@ public final class Node: DOMEventTarget {
             notifyRangesDidInsert(at: index, count: added.count)
         }
         slotChildrenChanged()
-        if affectsIDs || added.contains(where: { $0.isOptionOrInput })
-            || removed.contains(where: { $0.mayAffectControls })
-        {
+        if !addedEffects.union(removedEffects).intersection([.ids, .controls]).isEmpty {
             updateOptions(adding: added, removing: removed)
             updateRadioGroups(adding: added, removing: removed)
         }
@@ -1423,9 +1461,9 @@ public final class Node: DOMEventTarget {
     // Options and radio inputs can change selection. An element with an
     // ID can also change which form owns a radio elsewhere in the document.
     private var isOptionOrInput: Bool { flags.contains(.isOptionOrInput) }
-    private var mayAffectControls: Bool { isOptionOrInput || mayContainID }
 
-    private func detachChild(at index: Int) {
+    @discardableResult
+    private func detachChild(at index: Int) -> SubtreeEffects {
         let child = storedChildren[index]
         if DOMMutationRegistration.hasObservers {
             child.installTransientMutationRegistrations(from: self)
@@ -1438,7 +1476,8 @@ public final class Node: DOMEventTarget {
         }
         storedChildren.remove(at: index)
         siblingCache = nil
-        markChanged(affectingIDs: child.mayContainID, affectingNames: child.mayContainNamedElement)
+        let effects = child.subtreeEffects()
+        markChanged(affectingIDs: effects.contains(.ids), affectingNames: effects.contains(.names))
         child.clearTreeParent()
         if let state = activeDocumentState {
             state.didRemoveSubtree?(child)
@@ -1446,6 +1485,7 @@ public final class Node: DOMEventTarget {
         }
         // A replacement first removes its children. Clamp before the new text arrives.
         if tag == "textarea", valueState == nil { clampTextSelection() }
+        return effects
     }
 
     /// Removes an immediate child and clears its parent pointer.
@@ -1454,9 +1494,9 @@ public final class Node: DOMEventTarget {
         guard let index = childIndex(of: child) else { return false }
         let previous = index > 0 ? storedChildren[index - 1] : nil
         let next = index + 1 < storedChildren.count ? storedChildren[index + 1] : nil
-        detachChild(at: index)
+        let effects = detachChild(at: index)
         slotChildrenChanged()
-        if child.mayAffectControls {
+        if !effects.intersection([.ids, .controls]).isEmpty {
             let removed = [child]
             updateOptions(adding: [], removing: removed)
             updateRadioGroups(adding: [], removing: removed)
@@ -1707,7 +1747,28 @@ public final class Node: DOMEventTarget {
 
     /// Every descendant in document order, excluding this node.
     public var descendants: [Node] {
-        descendants(through: \.children)
+        guard !storedChildren.isEmpty else { return [] }
+        var result: [Node] = []
+        result.reserveCapacity(storedChildren.count)
+        var pending: [Node] = []
+        pending.reserveCapacity(storedChildren.count)
+        var i = storedChildren.count
+        while i > 0 {
+            i -= 1
+            pending.append(storedChildren[i])
+        }
+        while let node = pending.popLast() {
+            result.append(node)
+            let children = node.storedChildren
+            if !children.isEmpty {
+                var j = children.count
+                while j > 0 {
+                    j -= 1
+                    pending.append(children[j])
+                }
+            }
+        }
+        return result
     }
 
     /// Returns the first element descendant in document order matching `predicate`,

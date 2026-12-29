@@ -75,6 +75,62 @@ func isASCIIEqualIgnoringCase(_ bytes: Substring.UTF8View, _ lowercaseASCII: Sta
     }
 }
 
+/// Returns whether `haystack` contains `lowercaseNeedle` using ASCII case folding
+/// without bridging to Foundation / `NSString`.
+func containsASCIICaseInsensitive(_ haystack: Substring.UTF8View, _ lowercaseNeedle: StaticString) -> Bool {
+    let needleCount = lowercaseNeedle.utf8CodeUnitCount
+    guard needleCount > 0 else { return true }
+    return lowercaseNeedle.withUTF8Buffer { needle in
+        let first = needle[0]
+        let firstUpper = (first >= 0x61 && first <= 0x7A) ? first &- 32 : first
+        if let result = haystack.withContiguousStorageIfAvailable({ buf in
+            guard buf.count >= needleCount, let base = buf.baseAddress else { return false }
+            let lastStart = buf.count - needleCount
+            var i = 0
+            while i <= lastStart {
+                let b = base[i]
+                if b == first || b == firstUpper {
+                    var j = 1
+                    while j < needleCount {
+                        let cb = base[i &+ j]
+                        let folded = (cb >= 0x41 && cb <= 0x5A) ? cb &+ 32 : cb
+                        if folded != needle[j] { break }
+                        j &+= 1
+                    }
+                    if j == needleCount { return true }
+                }
+                i &+= 1
+            }
+            return false
+        }) {
+            return result
+        }
+        let hayCount = haystack.count
+        guard hayCount >= needleCount else { return false }
+        var index = haystack.startIndex
+        let end = haystack.endIndex
+        var remaining = hayCount
+        while remaining >= needleCount {
+            let b = haystack[index]
+            if b == first || b == firstUpper {
+                var cursor = haystack.index(after: index)
+                var j = 1
+                while j < needleCount, cursor < end {
+                    let cb = haystack[cursor]
+                    let folded = (cb >= 0x41 && cb <= 0x5A) ? cb &+ 32 : cb
+                    if folded != needle[j] { break }
+                    j &+= 1
+                    haystack.formIndex(after: &cursor)
+                }
+                if j == needleCount { return true }
+            }
+            haystack.formIndex(after: &index)
+            remaining -= 1
+        }
+        return false
+    }
+}
+
 extension Substring {
     func trimmingASCIIWhitespaceSlice() -> Substring {
         let bytes = utf8

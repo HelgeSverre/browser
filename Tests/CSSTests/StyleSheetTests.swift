@@ -1287,6 +1287,32 @@ struct StyleSheetTests {
     )
     func importPlacement(css: String, urls: [String]) {
         #expect(ImportPrelude(css: css).imports.map(\.url) == urls)
+        #expect(ImportPrelude.hasImports(in: css) == !urls.isEmpty)
+    }
+
+    @Test(
+        "ImportPrelude fast-reject and mayRevertLayer follow ASCII case-insensitivity",
+        arguments: [
+            ("p { color: red; }", false, false),
+            ("@media screen { p { color: red; } }", false, false),
+            ("@IMPORT 'a.css';", true, false),
+            ("@/*comment*/import 'a.css';", false, false),
+            ("p { color: revert-layer; }", false, false),
+            ("p { color: revert-layer !important; }", false, true),
+            ("p { color: ReVeRt-LaYeR !important; }", false, true),
+            ("p { color: VAR(--x) !important; }", false, true),
+            ("p { padding: Env(safe-area-inset-top) !important; }", false, true),
+            ("p { color: red !important; }", false, false),
+            ("p { color: \\72 evert-layer !important; }", false, true),
+            ("p { content: '\u{212A}var('; color: red !important; }", false, true),
+            ("p { content: '\u{017F}var'; color: red !important; }", false, false),
+        ]
+    )
+    func importPreludeFastPaths(css: String, hasImports: Bool, mayRevertLayer: Bool) {
+        let prelude = ImportPrelude(css: css)
+        #expect(ImportPrelude.hasImports(in: css) == hasImports)
+        #expect(!prelude.imports.isEmpty == hasImports)
+        #expect(prelude.mayRevertLayer == mayRevertLayer)
     }
 
     @Test("Imported rules take the layer, conditions and position of their import")
