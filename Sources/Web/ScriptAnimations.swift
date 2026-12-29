@@ -518,7 +518,7 @@ final class TimelineAnimationDelegate: ScriptAnimationDelegate {
 extension AnimationRangeEdge {
     fileprivate var needsLengthContext: Bool {
         switch self {
-        case .length, .named(_, .length): true
+        case .length, .calculation, .named(_, .length), .named(_, .calculation): true
         default: false
         }
     }
@@ -530,6 +530,7 @@ extension AnimationRangeEdge {
         case .normal: return .string("normal")
         case .percentage(let ratio): (name, offset) = ("none", .percentage(ratio))
         case .length(let number, let unit): (name, offset) = ("none", .length(number, unit))
+        case .calculation(let expression): (name, offset) = ("none", .calculation(expression))
         case .named(let range, let amount): (name, offset) = (range.rawValue, amount)
         }
         let object = try? bridge.context.makeObject()
@@ -537,9 +538,9 @@ extension AnimationRangeEdge {
         switch offset {
         case .percentage(let ratio):
             object?["offset"] = .object(bridge.typedOM.make(.unit(ratio * 100, "percent")))
-        case .length:
-            let px = offset.resolve(span: 0, lengths: bridge.timelineLengths(for: target))
-            object?["offset"] = .object(bridge.typedOM.make(.unit(px, "px")))
+        case .length, .calculation:
+            let computed = offset.computed(lengths: bridge.timelineLengths(for: target))
+            object?["offset"] = .object(bridge.typedOM.make(computed))
         }
         return object.map(JSValue.object) ?? .string("normal")
     }
@@ -3082,10 +3083,7 @@ final class ScriptAnimations {
                 offset = .percentage(try percentage(offsetValue) / 100)
             }
             if let range = ViewTimelineRangeName(rawValue: name) { return .named(range, offset: offset) }
-            switch offset {
-            case .percentage(let ratio): return .percentage(ratio)
-            case .length(let value, let unit): return .length(value, unit)
-            }
+            return AnimationRangeEdge(offset: offset)
         default: throw JSError.type("Invalid animation range")
         }
     }

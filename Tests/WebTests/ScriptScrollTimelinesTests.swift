@@ -367,13 +367,22 @@ import Testing
               a.rangeEnd = {rangeName:"exit", offset:CSS.em(2)};
               item.style.fontSize = "12px";
               sample(a, "12px", "24px", 42, 63 / 112);
+              a.rangeStart = "entry calc(20% + 1em)";
+              a.rangeEnd = {rangeName:"exit", offset:CSS.percent(100).sub(CSS.px(10))};
+              sample(a, "calc(20% + 12px)", "calc(100% - 10px)", 100 * 53 / 150, 53 / 118);
+              item.style.fontSize = "10px";
+              sample(a, "calc(20% + 10px)", "calc(100% - 10px)", 100 * 55 / 150, 55 / 120);
+              item.style.fontSize = "12px";
               a.cancel();
               const b = animate(scroll, "10em", {offset:CSS.px(360)});
               sample(b, "120px", "360px", 10, 55 / 240);
               b.rangeEnd = "30em";
               item.style.fontSize = "10px";
               sample(b, "100px", "300px", 100 * 75 / 550, 75 / 200);
-              for (const bad of ["entry 5deg", {offset:CSS.s(2)}]) {
+              b.rangeStart = {offset:CSS.percent(10).add(CSS.px(20))};
+              b.rangeEnd = "calc(80% - 40px)";
+              sample(b, "calc(10% + 20px)", "calc(80% - 40px)", 100 * 100 / 550, 100 / 325);
+              for (const bad of ["entry 5deg", {offset:CSS.s(2)}, "calc(50% + 2s)", "calc(2 + 4)"]) {
                 try { b.rangeStart = bad; checks.push("accepted invalid unit"); }
                 catch (e) { if (!(e instanceof TypeError)) checks.push(String(e)); }
               }
