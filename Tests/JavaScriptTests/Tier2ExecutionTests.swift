@@ -1672,4 +1672,157 @@ struct Tier2ExecutionTests {
             #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 4)
         #endif
     }
+
+    @Test(
+        "Tier-2 native direct calls, spread/rest scalar replacement & fusion, depth-2 dynamic named caches, and inline-string register ops"
+    )
+    func tier2DirectBuiltinsSpreadRestDynamicNamedAndInlineStrings() throws {
+        let context = JSContext(limits: JSExecutionLimits(jitMode: .tier2))
+        defer { context.invalidate() }
+
+        let script = """
+            // 1. Direct string/array/Map builtins + step-bucket retry + String.prototype mutation deopt.
+            function scanWords(text, limit) {
+                let total = 0;
+                const seen = new Map();
+                for (let i = 0; i < limit; i++) {
+                    const pos = i % (text.length - 3);
+                    const piece = text.slice(pos, pos + 3);
+                    const prev = seen.get(piece) ?? 0;
+                    seen.set(piece, prev + 1);
+                    total += piece.charCodeAt(0) + seen.get(piece);
+                }
+                return total + seen.size;
+            }
+            let r1Warm = 0;
+            for (let k = 0; k < 25; k++) r1Warm = scanWords("abcdefghij012345", 120);
+            const origSlice = String.prototype.slice;
+            String.prototype.slice = function (a, b) { return origSlice.call(this, a, b).toUpperCase(); };
+            const r1Mutated = scanWords("abcdefghij012345", 40);
+            String.prototype.slice = origSlice;
+
+            // 2. Non-escaping spread/rest + Object.keys(rest).length scalar replacement,
+            //    and escaping fused allocSpreadObject with duplicate overrides, fresh array values,
+            //    shape-change deopt, and cyclic object references.
+            function foldRecords(n) {
+                let sum = 0;
+                for (let i = 0; i < n; i++) {
+                    const src = { k1: i, k2: 2, k3: 3 };
+                    const merged = { ...src, k2: i * 2, k4: 7 };
+                    const { k1, ...tail } = merged;
+                    sum += k1 + tail.k2 + tail.k4 + Object.keys(tail).length;
+                }
+                return sum;
+            }
+            let r2Scalar = 0;
+            for (let k = 0; k < 25; k++) r2Scalar = foldRecords(200);
+
+            function advanceState(state, step) {
+                return {
+                    ...state,
+                    count: state.count + step,
+                    recent: [...state.recent.slice(-3), step],
+                };
+            }
+            function driveState(n, extraKey) {
+                let st = extraKey ? { count: 0, recent: [], extra: 9 } : { count: 0, recent: [] };
+                for (let i = 0; i < n; i++) st = advanceState(st, i);
+                return st.count + st.recent.length + (st.extra ?? 0);
+            }
+            let r2Fused = 0;
+            for (let k = 0; k < 30; k++) r2Fused = driveState(80, false);
+            const r2ShapeChange = driveState(20, true);
+            // Duplicate override keys in escaping spread literal must keep the last value.
+            function dupSpread(src, v1, v2) {
+                return { ...src, x: v1, x: v2 };
+            }
+            let r2Dup = 0;
+            for (let k = 0; k < 60; k++) {
+                const o = dupSpread({ x: 1, y: k }, k + 1, k + 10);
+                r2Dup += o.x + o.y;
+            }
+            // Escaping spread storing an object reference that later forms a cycle.
+            function cyclicSpread(n) {
+                let acc = 0;
+                for (let i = 0; i < n; i++) {
+                    const seed = { id: i, link: null };
+                    const copy = { ...seed, link: seed };
+                    seed.link = copy;
+                    acc += copy.link.link.id;
+                }
+                return acc;
+            }
+            let r2Cycle = 0;
+            for (let k = 0; k < 25; k++) r2Cycle = cyclicSpread(50);
+
+            // 3. Local class hierarchy with private field + depth-2 inherited method & dynamic slot writes.
+            function runLocalBus(steps) {
+                class Hub {
+                    #subs = new Map();
+                    sub(topic, fn) {
+                        const list = this.#subs.get(topic) ?? [];
+                        list.push(fn);
+                        this.#subs.set(topic, list);
+                    }
+                    pub(topic, ...args) {
+                        for (const fn of this.#subs.get(topic) ?? []) fn(...args);
+                    }
+                }
+                class Ledger extends Hub {
+                    constructor(init) {
+                        super();
+                        this.val = init;
+                    }
+                    apply(delta) {
+                        this.val = { n: this.val.n + delta, hist: [...this.val.hist.slice(-3), delta] };
+                        this.pub("tick", this.val, delta);
+                    }
+                }
+                const ledger = new Ledger({ n: 0, hist: [] });
+                let observed = 0;
+                ledger.sub("tick", (v, d) => { observed += v.n + d; });
+                for (let i = 0; i < steps; i++) ledger.apply(i % 7);
+                return observed + ledger.val.n + ledger.val.hist.length;
+            }
+            let r3Bus = 0;
+            for (let k = 0; k < 25; k++) r3Bus = runLocalBus(60);
+
+            // 4. Inline ASCII, empty, non-ASCII, and heap strings across register copies,
+            //    property writes, pooled object literals, and recursive returns.
+            function walkStrings(depth, kind, label) {
+                const holder = { kind, label, count: depth };
+                if (depth <= 0) {
+                    holder.kind = "leaf";
+                    return holder.kind.length + holder.label.length;
+                }
+                const nextKind = depth % 4 === 0 ? "" : depth % 4 === 1 ? "short" : depth % 4 === 2 ? "caf\\u00e9" : "heap_string_exceeding_inline_bytes_" + depth;
+                holder.kind = nextKind;
+                holder.label = depth & 1 ? "1234567890123" : holder.kind;
+                const child = walkStrings(depth - 1, holder.kind, holder.label);
+                return child + holder.kind.length + holder.label.length + holder.count;
+            }
+            let r4Strings = 0;
+            for (let k = 0; k < 60; k++) r4Strings = walkStrings(18, "root", "init");
+
+            [
+                r1Warm, r1Mutated,
+                r2Scalar, r2Fused, r2ShapeChange, r2Dup, r2Cycle,
+                r3Bus,
+                r4Strings,
+            ].join("|");
+            """
+
+        let result = try context.evaluate(script)
+        let refCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))
+        defer { refCtx.invalidate() }
+        let ref = try refCtx.evaluate(script)
+        guard case .string(let expected) = ref else {
+            Issue.record("expected reference string")
+            return
+        }
+        expectString(result, expected.text)
+        #if arch(arm64) && os(macOS)
+            #expect(context.interpreter.jitTelemetry.tier2CompiledFunctions >= 4)
+        #endif
+    }
 }

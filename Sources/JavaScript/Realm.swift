@@ -66,14 +66,40 @@ final class JSRealm {
     /// Per-realm pools of reset, uniquely owned objects. Cleared on `finishRegistration`
     /// and `releaseReferences` so no pooled object outlives a top-level call or keeps the realm alive.
     private static let maximumPoolSize = 4096
+    private static let maximumSlotPoolSize = 2048
     private static let maximumFunctionPoolSize = 16_384
     private static let maximumCollectionPoolSize = 512
     private var ordinaryPool = RawObjectPool<JSObject>(maxCount: maximumPoolSize)
+    private var ordinarySlotPool1 = RawObjectPool<JSObject>(maxCount: maximumSlotPoolSize)
+    private var ordinarySlotPool2 = RawObjectPool<JSObject>(maxCount: maximumSlotPoolSize)
+    private var ordinarySlotPool3 = RawObjectPool<JSObject>(maxCount: maximumSlotPoolSize)
+    private var ordinarySlotPool4 = RawObjectPool<JSObject>(maxCount: maximumSlotPoolSize)
+    private var ordinarySlotPool5 = RawObjectPool<JSObject>(maxCount: maximumSlotPoolSize)
+    private var ordinarySlotPool6 = RawObjectPool<JSObject>(maxCount: maximumSlotPoolSize)
     private var arrayPool = RawObjectPool<JSObject>(maxCount: maximumPoolSize)
     private var functionPool = RawObjectPool<JSFunction>(maxCount: maximumFunctionPoolSize)
     private var classElementsPool = RawObjectPool<JSClassElements>(maxCount: maximumPoolSize)
     private var setCollectionPool = RawObjectPool<JSCollection>(maxCount: maximumCollectionPoolSize)
     private var mapCollectionPool = RawObjectPool<JSCollection>(maxCount: maximumCollectionPoolSize)
+
+    /// Direct-mapped cache for single-key `copyStored` shape transitions (`{ a, ...rest }`),
+    /// invalidated whenever `shapes.generation` advances or pools are cleared.
+    struct CopyStoredEntry {
+        var sourceShapeID: UInt32 = 0
+        var generation: UInt32 = 0
+        var excludedWord0: UInt64 = 0
+        var excludedWord1: UInt64 = 0
+        var excludedLength: UInt8 = 0
+        var keptCount: UInt8 = 0
+        var skippedMask: UInt64 = 0
+        var targetShape: Unmanaged<JSShape>? = nil
+    }
+    private static let copyStoredCacheMask = 63
+    private var copyStoredCache: UnsafeMutablePointer<CopyStoredEntry>? = nil
+
+    deinit {
+        copyStoredCache?.deallocate()
+    }
     /// Whether `collectCycles` is currently staging unreachable poolable objects for reuse once
     /// `graph.releaseHolders()` drops the graph's references.
     private(set) var isRecyclingOnCollect = false
@@ -493,14 +519,54 @@ final class JSRealm {
     }
 
     @inline(__always)
+    private func isOrdinaryPoolFull(slotClass: UInt8) -> Bool {
+        switch slotClass {
+        case 1: ordinarySlotPool1.isFull
+        case 2: ordinarySlotPool2.isFull
+        case 3: ordinarySlotPool3.isFull
+        case 4: ordinarySlotPool4.isFull
+        case 5: ordinarySlotPool5.isFull
+        case 6: ordinarySlotPool6.isFull
+        default: ordinaryPool.isFull
+        }
+    }
+
+    @inline(__always)
+    private func pushOrdinaryPool(_ object: Unmanaged<JSObject>, slotClass: UInt8) {
+        switch slotClass {
+        case 1: ordinarySlotPool1.pushUnmanaged(object)
+        case 2: ordinarySlotPool2.pushUnmanaged(object)
+        case 3: ordinarySlotPool3.pushUnmanaged(object)
+        case 4: ordinarySlotPool4.pushUnmanaged(object)
+        case 5: ordinarySlotPool5.pushUnmanaged(object)
+        case 6: ordinarySlotPool6.pushUnmanaged(object)
+        default: ordinaryPool.pushUnmanaged(object)
+        }
+    }
+
+    @inline(__always)
+    private func popOrdinaryPool(slotClass: UInt8) -> Unmanaged<JSObject>? {
+        switch slotClass {
+        case 1: ordinarySlotPool1.popUnmanaged()
+        case 2: ordinarySlotPool2.popUnmanaged()
+        case 3: ordinarySlotPool3.popUnmanaged()
+        case 4: ordinarySlotPool4.popUnmanaged()
+        case 5: ordinarySlotPool5.popUnmanaged()
+        case 6: ordinarySlotPool6.popUnmanaged()
+        default: ordinaryPool.popUnmanaged()
+        }
+    }
+
+    @inline(__always)
     private func recyclePoolableUnmanaged(_ object: Unmanaged<JSObject>, in heap: JSThreadHeap) {
         let kind = object._withUnsafeGuaranteedRef { $0.kind }
         switch kind {
         case .ordinary:
-            guard !ordinaryPool.isFull else { return object.release() }
+            let sc = object._withUnsafeGuaranteedRef { $0.pooledTargetSlotClass }
+            guard !isOrdinaryPoolFull(slotClass: sc) else { return object.release() }
             object._withUnsafeGuaranteedRef { $0.resetForPool(heap, recycleInto: self) }
-            guard allowsObjectPooling, !ordinaryPool.isFull else { return object.release() }
-            ordinaryPool.pushUnmanaged(object)
+            guard allowsObjectPooling, !isOrdinaryPoolFull(slotClass: sc) else { return object.release() }
+            pushOrdinaryPool(object, slotClass: sc)
         case .array:
             guard !arrayPool.isFull else { return object.release() }
             object._withUnsafeGuaranteedRef { $0.resetForPool(heap, recycleInto: self) }
@@ -525,10 +591,11 @@ final class JSRealm {
         let kind = object._withUnsafeGuaranteedRef { $0.kind }
         switch kind {
         case .ordinary:
-            guard !ordinaryPool.isFull else { return object.release() }
+            let sc = object._withUnsafeGuaranteedRef { $0.pooledTargetSlotClass }
+            guard !isOrdinaryPoolFull(slotClass: sc) else { return object.release() }
             object._withUnsafeGuaranteedRef { $0.resetObjectFieldsForPool(heap, recycleInto: self) }
-            guard allowsObjectPooling, !ordinaryPool.isFull else { return object.release() }
-            ordinaryPool.pushUnmanaged(object)
+            guard allowsObjectPooling, !isOrdinaryPoolFull(slotClass: sc) else { return object.release() }
+            pushOrdinaryPool(object, slotClass: sc)
         case .array:
             guard !arrayPool.isFull else { return object.release() }
             object._withUnsafeGuaranteedRef { $0.resetObjectFieldsForPool(heap, recycleInto: self) }
@@ -546,15 +613,105 @@ final class JSRealm {
     }
 
     @inline(__always)
+    private func popAnyOrdinaryPool() -> Unmanaged<JSObject>? {
+        if let ref = ordinaryPool.popUnmanaged() { return ref }
+        if let ref = ordinarySlotPool1.popUnmanaged() { return ref }
+        if let ref = ordinarySlotPool2.popUnmanaged() { return ref }
+        if let ref = ordinarySlotPool3.popUnmanaged() { return ref }
+        if let ref = ordinarySlotPool4.popUnmanaged() { return ref }
+        if let ref = ordinarySlotPool5.popUnmanaged() { return ref }
+        if let ref = ordinarySlotPool6.popUnmanaged() { return ref }
+        return nil
+    }
+
+    @inline(__always)
     func takeOrdinaryObject(
         prototype: JSObject?,
         shape: JSShape,
         slots: UnsafeMutablePointer<JSValue>? = nil,
         slotClass: UInt8 = 0
     ) -> JSObject? {
-        guard let object = ordinaryPool.pop() else { return nil }
+        guard let object = popAnyOrdinaryPool()?.takeRetainedValue() else { return nil }
         object.reinitFromPool(prototype: prototype, shape: shape, slots: slots, slotClass: slotClass)
         return object
+    }
+
+    /// Pops a pooled ordinary object and returns both the owned `Unmanaged<JSObject>` and an
+    /// uninitialized slot buffer of `slotClass`, reusing a retained slot buffer when available.
+    @inline(__always)
+    func takeOrdinaryObjectWithSlotsUnmanaged(
+        prototype: JSObject?,
+        shape: JSShape,
+        slotClass: UInt8
+    ) -> (object: Unmanaged<JSObject>, slots: UnsafeMutablePointer<JSValue>)? {
+        guard let ref = popOrdinaryPool(slotClass: slotClass) ?? popAnyOrdinaryPool() else {
+            return nil
+        }
+        let buffer = ref._withUnsafeGuaranteedRef {
+            $0.reinitFromPoolWithSlots(prototype: prototype, shape: shape, slotClass: slotClass)
+        }
+        return (ref, buffer)
+    }
+
+    /// Fast accounting path for a freshly reinitialized pooled ordinary object already in this realm.
+    @inline(__always)
+    func addPooledOrdinary(_ object: Unmanaged<JSObject>, hasObjects: Bool) {
+        quartersSinceCollection += 1
+        objectsUntilSearch -= 1
+        if objectsUntilSearch < 0 { dropDead() }
+        if hasObjects {
+            object._withUnsafeGuaranteedRef { $0.markHoldsObjectsAndRegister(in: self) }
+        }
+    }
+
+    @inline(__always)
+    func lookupCopyStoredPlan(
+        sourceShapeID: UInt32,
+        excluded: PackedASCII
+    ) -> (targetShape: JSShape, skippedMask: UInt64, keptCount: UInt8)? {
+        guard let cache = copyStoredCache else { return nil }
+        let idx = (Int(sourceShapeID) ^ excluded.hash) & Self.copyStoredCacheMask
+        let entry = (cache + idx).pointee
+        guard entry.sourceShapeID == sourceShapeID,
+            entry.generation == shapes.generation.pointee,
+            entry.excludedWord0 == excluded.word0,
+            entry.excludedWord1 == excluded.word1,
+            entry.excludedLength == excluded.length,
+            let target = entry.targetShape
+        else { return nil }
+        return (target.takeUnretainedValue(), entry.skippedMask, entry.keptCount)
+    }
+
+    @inline(__always)
+    func storeCopyStoredPlan(
+        sourceShapeID: UInt32,
+        excluded: PackedASCII,
+        targetShape: JSShape,
+        skippedMask: UInt64,
+        keptCount: UInt8
+    ) {
+        let cache: UnsafeMutablePointer<CopyStoredEntry>
+        if let existing = copyStoredCache {
+            cache = existing
+        } else {
+            let allocated = UnsafeMutablePointer<CopyStoredEntry>.allocate(
+                capacity: Self.copyStoredCacheMask + 1
+            )
+            allocated.initialize(repeating: CopyStoredEntry(), count: Self.copyStoredCacheMask + 1)
+            copyStoredCache = allocated
+            cache = allocated
+        }
+        let idx = (Int(sourceShapeID) ^ excluded.hash) & Self.copyStoredCacheMask
+        (cache + idx).pointee = CopyStoredEntry(
+            sourceShapeID: sourceShapeID,
+            generation: shapes.generation.pointee,
+            excludedWord0: excluded.word0,
+            excludedWord1: excluded.word1,
+            excludedLength: excluded.length,
+            keptCount: keptCount,
+            skippedMask: skippedMask,
+            targetShape: .passUnretained(targetShape)
+        )
     }
 
     @inline(__always)
@@ -701,11 +858,20 @@ final class JSRealm {
 
     func clearObjectPools() {
         ordinaryPool.clear()
+        ordinarySlotPool1.clear()
+        ordinarySlotPool2.clear()
+        ordinarySlotPool3.clear()
+        ordinarySlotPool4.clear()
+        ordinarySlotPool5.clear()
+        ordinarySlotPool6.clear()
         arrayPool.clear()
         functionPool.clear()
         classElementsPool.clear()
         setCollectionPool.clear()
         mapCollectionPool.clear()
+        if let cache = copyStoredCache {
+            cache.initialize(repeating: CopyStoredEntry(), count: Self.copyStoredCacheMask + 1)
+        }
     }
 
     private func beginCollectRecycling(inScript: Bool, hasHostCache: Bool) {

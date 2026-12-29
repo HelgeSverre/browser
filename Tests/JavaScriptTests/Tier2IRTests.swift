@@ -1466,4 +1466,109 @@ struct Tier2IRTests {
         #expect(strElemOps.contains { if case .getElemString = $0 { true } else { false } })
         #expect(strElemOps.contains { if case .setElemString = $0 { true } else { false } })
     }
+
+    @Test("Spread/rest scalar replacement, fused allocSpreadObject, and Object.keys folding IR")
+    func spreadRestScalarReplacementAndFusionIR() throws {
+        // 1. Non-escaping spread + rest + Object.keys(rest).length folds completely inside the loop.
+        let (ctxSR, _, srCode) = try compileFunction(
+            """
+            function foldSpreadRest() {
+                let sum = 0;
+                for (let i = 0; i < 100; i++) {
+                    const base = { a: i, b: 2, c: 3 };
+                    const next = { ...base, b: i, d: 4 };
+                    const { a, ...others } = next;
+                    sum += a + others.b + others.d + Object.keys(others).length;
+                }
+                return sum;
+            }
+            for (let k = 0; k < 20; k++) foldSpreadRest();
+            """,
+            name: "foldSpreadRest"
+        )
+        defer { ctxSR.invalidate() }
+        let srFB = JSTier2Feedback(for: srCode)
+        var sw = 0
+        while sw < srCode.wordCount, let insn = srCode.instruction(at: sw) {
+            if insn.opcode == .callNamed {
+                if case .data(.object(let objFn))? =
+                    ctxSR.interpreter.globalObject.ownProperty("Object")?.slot,
+                    case .data(.object(let keysFn))? = objFn.ownProperty("keys")?.slot,
+                    let direct = keysFn.directBody
+                {
+                    let ptr = unsafeBitCast(direct, to: UInt64.self)
+                    srFB.objectKeysDirectPtr = ptr
+                    srFB.recordNativeDirect(at: sw, directPtr: ptr)
+                }
+            } else if insn.opcode == .getLength {
+                srFB.recordElementKind(at: sw, kind: .denseArray)
+            }
+            srFB.recordType(at: sw, mask: .int32)
+            sw = insn.end
+        }
+        var srIR = try Tier2IRBuilder.build(code: srCode, feedback: srFB).get()
+        try Tier2Optimizer.optimizeAndVerify(&srIR, feedback: srFB)
+        try IRVerifier.verify(srIR)
+        #expect(Tier2Codegen.isEligible(srIR))
+        for blk in srIR.blocks where blk.loopDepth > 0 {
+            #expect(
+                !blk.instructions.contains {
+                    switch $0.op {
+                    case .allocObject, .spreadObject, .defineOwnData, .restObject, .objectPlainKeyCount:
+                        return true
+                    default:
+                        return false
+                    }
+                }
+            )
+        }
+
+        // 2. Escaping spread + override with intervening read-only slice & local array fuses into
+        //    `.allocSpreadObject`.
+        let (ctxFuse, _, fuseCode) = try compileFunction(
+            """
+            function updateRec(s, n) {
+                let cur = s;
+                for (let i = 0; i < n; i++) {
+                    cur = { ...cur, total: cur.total + i, log: [...cur.log.slice(-4), i] };
+                }
+                return cur;
+            }
+            updateRec({ total: 0, log: [] }, 20);
+            """,
+            name: "updateRec"
+        )
+        defer { ctxFuse.invalidate() }
+        let fuseFB = JSTier2Feedback(for: fuseCode)
+        let slicePtr = unsafeBitCast(JSArrayDirect.slice, to: UInt64.self)
+        var fw = 0
+        while fw < fuseCode.wordCount, let insn = fuseCode.instruction(at: fw) {
+            if insn.opcode == .callNamed {
+                fuseFB.recordNativeDirect(at: fw, directPtr: slicePtr)
+            }
+            fuseFB.recordType(at: fw, mask: .int32)
+            fw = insn.end
+        }
+        var fuseIR = try Tier2IRBuilder.build(code: fuseCode, feedback: fuseFB).get()
+        try Tier2Optimizer.optimizeAndVerify(&fuseIR, feedback: fuseFB)
+        try IRVerifier.verify(fuseIR)
+        #expect(Tier2Codegen.isEligible(fuseIR))
+        let fuseOps = allOps(in: fuseIR)
+        #expect(
+            fuseOps.contains {
+                if case .allocSpreadObject(_, _, let propIndices, _, _, _) = $0 {
+                    return propIndices.count == 2
+                }
+                return false
+            }
+        )
+        #expect(
+            !fuseOps.contains {
+                switch $0 {
+                case .spreadObject, .defineOwnData: return true
+                default: return false
+                }
+            }
+        )
+    }
 }
