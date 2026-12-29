@@ -477,12 +477,15 @@ extension JSInterpreter {
             if let pattern = interpreter.plainPattern(state.matcher),
                 interpreter.regExpIntrinsics.execIsIntact
             {
-                let result = try interpreter.nextMatch(state, pattern)
+                let step = try interpreter.nextMatch(state, pattern)
+                let result: JSValue? =
+                    switch step {
+                    case .done: nil
+                    case .value(let value): value
+                    case .reused: preconditionFailure("unused reuse")
+                    }
                 state.isDone = result == nil || !state.isGlobal
-                return interpreter.iteratorResult(
-                    result.map(JSValue.object) ?? .undefined,
-                    done: result == nil
-                )
+                return interpreter.iteratorResult(result ?? .undefined, done: result == nil)
             }
             guard case .object(let result) = try interpreter.regExpExec(state.matcher, state.text) else {
                 state.isDone = true
@@ -502,6 +505,9 @@ extension JSInterpreter {
             return interpreter.iteratorResult(.object(result), done: false)
         }
         defineTag(iteratorPrototype, "RegExp String Iterator")
+        if case .data(.object(let nextFn)) = iteratorPrototype.ownProperty("next")?.slot {
+            regExpIntrinsics.setIterator(prototype: iteratorPrototype, next: nextFn)
+        }
 
         symbolMethod(symbols.matchAll, "matchAll", 1) { interpreter, this, arguments, _ in
             let object = try regExp(this, "[Symbol.matchAll]")
@@ -825,6 +831,16 @@ extension JSInterpreter {
         }
         stringPrototype.defineOwn("match", .hidden(.object(match)))
         method(stringPrototype, "matchAll", 1) { interpreter, this, arguments, _ in
+            if case .string(let text) = this,
+                let state = interpreter.intactPattern(arguments.at(0), needsSpecies: true),
+                case .object(let object) = arguments.at(0),
+                let iteratorProto = interpreter.regExpIntrinsics.iteratorPrototype
+            {
+                guard state.flags.contains(.global) else {
+                    throw JSError.type("String.prototype.matchAll called with a non-global RegExp argument")
+                }
+                return .object(interpreter.matchAll(object, state, text, iteratorProto))
+            }
             try coercible(this, "matchAll")
             if !JSInterpreter.isNullish(arguments.at(0)) {
                 try requireGlobal(arguments.at(0), "matchAll")

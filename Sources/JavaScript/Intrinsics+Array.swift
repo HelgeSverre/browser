@@ -1060,7 +1060,7 @@ extension JSInterpreter {
         let callback = try requireCallable(arguments.at(1), operation)
         let groups = realm.takeCollection(isSet: false)
         var index = 0.0
-        try withCallback(callback, this: .undefined, maxArguments: 2) { invoke in
+        try withCallbackSession(callback, this: .undefined, maxArguments: 2) { session in
             if let array = pristineArray(items, reading: .max), array.elements.isComplete {
                 var offset = 0
                 while offset < array.arrayLength {
@@ -1069,15 +1069,13 @@ extension JSInterpreter {
                         offset < array.elements.count && array.elements.isComplete && !array.isProxy
                         ? array.elements[offset]
                         : try element(of: array, at: Double(offset))
-                    let group = try key(
-                        try invoke(2) { args, used in
-                            if used > 0 { args.store(value) }
-                            if used > 1 { (args + 1).store(.number(Double(offset))) }
-                        }
-                    )
-                    var keyValue = group
+                    let resultSlot = try session.invoke(2) { args, used in
+                        if used > 0 { args.initialize(to: value) }
+                        if used > 1 { (args + 1).setNumber(Double(offset)) }
+                    }
+                    var group = try key(resultSlot.take())
                     var itemValue = value
-                    withUnsafePointer(to: &keyValue) { keyPtr in
+                    withUnsafePointer(to: &group) { keyPtr in
                         withUnsafePointer(to: &itemValue) { valuePtr in
                             groups.appendToGroup(keyPtr, valuePtr) { makePooledArray() }
                         }
@@ -1087,20 +1085,51 @@ extension JSInterpreter {
                 return
             }
             try forEachValue(of: items) { value in
-                let group = try key(
-                    try invoke(2) { args, used in
-                        if used > 0 { args.store(value) }
-                        if used > 1 { (args + 1).store(.number(index)) }
-                    }
-                )
-                var keyValue = group
+                let resultSlot = try session.invoke(2) { args, used in
+                    if used > 0 { args.initialize(to: value) }
+                    if used > 1 { (args + 1).setNumber(index) }
+                }
+                var group = try key(resultSlot.take())
                 var itemValue = value
-                withUnsafePointer(to: &keyValue) { keyPtr in
+                withUnsafePointer(to: &group) { keyPtr in
                     withUnsafePointer(to: &itemValue) { valuePtr in
                         groups.appendToGroup(keyPtr, valuePtr) { makePooledArray() }
                     }
                 }
                 index += 1
+            }
+        }
+        return groups
+    }
+
+    /// Direct `Map.groupBy` fast path that passes `session.resultSlot` directly to `appendToGroup`
+    /// without key conversion closures or copying `JSValue` by value.
+    private func mapGroups(_ arguments: UnsafeBufferPointer<JSValue>) throws -> JSCollection {
+        let items = arguments.at(0)
+        if JSInterpreter.isNullish(items) { throw JSError.type("Map.groupBy requires an iterable") }
+        let callback = try requireCallable(arguments.at(1), "Map.groupBy")
+        guard let array = pristineArray(items, reading: .max), array.elements.isComplete else {
+            return try groups(arguments, "Map.groupBy") { $0 }
+        }
+        let groups = realm.takeCollection(isSet: false)
+        try withCallbackSession(callback, this: .undefined, maxArguments: 2) { session in
+            var offset = 0
+            while offset < array.arrayLength {
+                try step()
+                let value =
+                    offset < array.elements.count && array.elements.isComplete && !array.isProxy
+                    ? array.elements[offset]
+                    : try element(of: array, at: Double(offset))
+                let resultSlot = try session.invoke(2) { args, used in
+                    if used > 0 { args.initialize(to: value) }
+                    if used > 1 { (args + 1).setNumber(Double(offset)) }
+                }
+                var itemValue = value
+                withUnsafePointer(to: &itemValue) { valuePtr in
+                    groups.appendToGroup(resultSlot, valuePtr) { makePooledArray() }
+                }
+                if !resultSlot.holdsPlainData { resultSlot.end() }
+                offset += 1
             }
         }
         return groups
@@ -1131,7 +1160,11 @@ extension JSInterpreter {
             return result
         }
         let result = makeObject(prototype: nil)
-        try withCallback(callback, this: .undefined, maxArguments: 2) { invoke in
+        try withCallbackSession(callback, this: .undefined, maxArguments: 2) { session in
+            var lastPacked0: PackedASCII?
+            var lastBucket0: Unmanaged<JSObject>?
+            var lastPacked1: PackedASCII?
+            var lastBucket1: Unmanaged<JSObject>?
             var offset = 0
             while offset < array.arrayLength {
                 try step()
@@ -1139,10 +1172,46 @@ extension JSInterpreter {
                     offset < array.elements.count && array.elements.isComplete && !array.isProxy
                     ? array.elements[offset]
                     : try element(of: array, at: Double(offset))
-                let rawKey = try invoke(2) { args, used in
-                    if used > 0 { args.store(value) }
-                    if used > 1 { (args + 1).store(.number(Double(offset))) }
+                let resultSlot = try session.invoke(2) { args, used in
+                    if used > 0 { args.initialize(to: value) }
+                    if used > 1 { (args + 1).setNumber(Double(offset)) }
                 }
+                if let packed = resultSlot.words.pointee.inlinePackedASCII {
+                    if let cached = lastPacked0,
+                        cached.word0 == packed.word0 && cached.word1 == packed.word1
+                            && cached.length == packed.length,
+                        let bucket = lastBucket0
+                    {
+                        bucket._withUnsafeGuaranteedRef { $0.appendElement(value) }
+                        offset += 1
+                        continue
+                    }
+                    if let cached = lastPacked1,
+                        cached.word0 == packed.word0 && cached.word1 == packed.word1
+                            && cached.length == packed.length,
+                        let bucket = lastBucket1
+                    {
+                        bucket._withUnsafeGuaranteedRef { $0.appendElement(value) }
+                        offset += 1
+                        continue
+                    }
+                    if let existingIndex = result.shape.index(packed: packed) {
+                        let slot = result.shape.property(at: existingIndex).slot
+                        if case .object(let bucket) = result.cachedValue(at: slot) {
+                            bucket.appendElement(value)
+                            if lastPacked0 == nil {
+                                lastPacked0 = packed
+                                lastBucket0 = .passUnretained(bucket)
+                            } else if lastPacked1 == nil {
+                                lastPacked1 = packed
+                                lastBucket1 = .passUnretained(bucket)
+                            }
+                            offset += 1
+                            continue
+                        }
+                    }
+                }
+                let rawKey = resultSlot.take()
                 let key: JSPropertyKey
                 let packed: PackedASCII?
                 if case .string(let name) = rawKey {
@@ -1151,6 +1220,26 @@ extension JSInterpreter {
                 } else {
                     key = try toPropertyKey(rawKey)
                     packed = if case .string(let name) = key { name.packedASCII } else { nil }
+                }
+                if let packed {
+                    if let cached = lastPacked0,
+                        cached.word0 == packed.word0 && cached.word1 == packed.word1
+                            && cached.length == packed.length,
+                        let bucket = lastBucket0
+                    {
+                        bucket._withUnsafeGuaranteedRef { $0.appendElement(value) }
+                        offset += 1
+                        continue
+                    }
+                    if let cached = lastPacked1,
+                        cached.word0 == packed.word0 && cached.word1 == packed.word1
+                            && cached.length == packed.length,
+                        let bucket = lastBucket1
+                    {
+                        bucket._withUnsafeGuaranteedRef { $0.appendElement(value) }
+                        offset += 1
+                        continue
+                    }
                 }
                 if let packed, let existingIndex = result.shape.index(packed: packed) {
                     let slot = result.shape.property(at: existingIndex).slot
@@ -1166,6 +1255,15 @@ extension JSInterpreter {
                     let bucket = makePooledArray()
                     bucket.appendElement(value)
                     result.appendData(name, .object(bucket), origin: .data)
+                    if let packed {
+                        if lastPacked0 == nil {
+                            lastPacked0 = packed
+                            lastBucket0 = .passUnretained(bucket)
+                        } else if lastPacked1 == nil {
+                            lastPacked1 = packed
+                            lastBucket1 = .passUnretained(bucket)
+                        }
+                    }
                 } else if case .data(.object(let bucket))? = result.ownProperty(key)?.slot {
                     bucket.appendElement(value)
                 } else {
@@ -1188,7 +1286,7 @@ extension JSInterpreter {
         }
         if case .object(let map) = try? get(globalObject, "Map") {
             method(map, "groupBy", 2) { interpreter, _, arguments, _ in
-                let groups = try interpreter.groups(arguments, "Map.groupBy") { $0 }
+                let groups = try interpreter.mapGroups(arguments)
                 let result = interpreter.makeObject(prototype: interpreter.mapPrototype)
                 result.collection = groups
                 return .object(result)

@@ -139,8 +139,12 @@ final class JSRegExpIntrinsics {
     private var species: JSPropertyGuard?
     /// The shape of an object that `RegExp` has made and that has no other own property than `lastIndex`.
     private(set) var objectShapeID: UInt32 = 0
+    /// The shape of an ordinary match result array (`index`, `input`, `groups`).
+    private(set) var matchResultShapeID: UInt32 = 0
     private(set) var stringMatch: JSObject?
     private(set) var exec: JSObject?
+    private(set) var iteratorPrototype: JSObject?
+    private(set) var iteratorNext: JSObject?
     private var workspace = JSRegExpWorkspace()
     /// The shape of the `groups` object of the pattern that made the last one.
     private var groups: (program: JSRegExpProgram, shape: Unmanaged<JSShape>, generation: UInt32)?
@@ -178,6 +182,12 @@ final class JSRegExpIntrinsics {
         if case .data(.object(let function)) = prototype.ownProperty("exec")?.slot { exec = function }
         self.stringMatch = stringMatch
         objectShapeID = realm.shapes.regExp.id
+        matchResultShapeID = realm.shapes.matchResult.id
+    }
+
+    func setIterator(prototype: JSObject, next: JSObject) {
+        iteratorPrototype = prototype
+        iteratorNext = next
     }
 
     /// Lets go of everything that the realm owns.
@@ -186,10 +196,13 @@ final class JSRegExpIntrinsics {
         species = nil
         exec = nil
         stringMatch = nil
+        iteratorPrototype = nil
+        iteratorNext = nil
         groups = nil
         programCache.release()
         workspace = JSRegExpWorkspace()
         objectShapeID = 0
+        matchResultShapeID = 0
     }
 
     /// Whether `exec` of the prototype is the one of the realm.
@@ -413,7 +426,11 @@ extension JSInterpreter {
             slotClass
         )
         realm.add(result)
-        result.addElements(count) { capture($0, input, captures) }
+        if count == 1 {
+            result.appendElement(capture(0, input, captures))
+        } else {
+            result.addElements(count) { capture($0, input, captures) }
+        }
         if !program.namedGroups.isEmpty {
             result.replaceCachedData(
                 at: 2,
@@ -531,20 +548,62 @@ extension JSInterpreter {
         return iterator
     }
 
-    /// The next match of an iterator whose pattern object is plain.
-    func nextMatch(_ iteration: JSRegExpIteration, _ state: JSRegExpState) throws -> JSObject? {
+    /// The next match of an iterator whose pattern object is plain, optionally reusing a uniquely
+    /// owned single-capture match result array in place.
+    func nextMatch(
+        _ iteration: JSRegExpIteration,
+        _ state: JSRegExpState,
+        reusing reuse: UnsafeMutablePointer<JSValue>? = nil
+    ) throws -> JSIterationStep {
         let object = iteration.matcher
         let index = plainLastIndex(object)
-        return try withRegExpInput(iteration.text) { workspace, input -> JSObject? in
+        return try withRegExpInput(iteration.text) { workspace, input -> JSIterationStep in
             guard try findNext(object, state, iteration.text, input, from: index, workspace) else {
-                return nil
+                return .done
             }
             let captures = workspace.registers
             if iteration.isGlobal, captures[0] == captures[1] {
                 let next = input.index(after: captures[1], isUnicode: iteration.isUnicode)
                 setPlainLastIndex(object, next)
             }
-            return try makeMatch(state.program, iteration.text, input, captures)
+            let program = state.program
+            if let reuse, program.groupCount == 0, program.namedGroups.isEmpty,
+                !program.flags.contains(.hasIndices), let reusable = reusableMatchResult(reuse)
+            {
+                reusable.cachedStorage(at: 0).store(.number(Double(captures[0])))
+                let inputSlot = reusable.cachedStorage(at: 1)
+                var textValue = JSValue.string(iteration.text)
+                let sameText = withUnsafePointer(to: &textValue) { ptr in
+                    let a = inputSlot.words.pointee
+                    let b = ptr.words.pointee
+                    return a.tag == b.tag && a.high == b.high && a.upper == b.upper
+                        && a.payload.bitPattern == b.payload.bitPattern
+                }
+                if !sameText { inputSlot.store(textValue) }
+                reusable.elements.mutableBuffer.baseAddress.unsafelyUnwrapped.store(
+                    capture(0, input, captures)
+                )
+                return .reused
+            }
+            return .value(.object(try makeMatch(program, iteration.text, input, captures)))
+        }
+    }
+
+    @inline(__always)
+    private func reusableMatchResult(_ reuse: UnsafeMutablePointer<JSValue>) -> JSObject? {
+        guard reuse.isObject else { return nil }
+        let ref = reuse.knownObject
+        guard ref.isOnlyReference else { return nil }
+        let expectedShape = regExpIntrinsics.matchResultShapeID
+        guard expectedShape != 0 else { return nil }
+        return ref._withUnsafeGuaranteedRef { object in
+            guard object.kind == .array, !object.isProxy, !object.isWeakKey,
+                object.shapeID == expectedShape,
+                object.prototypeRef?.toOpaque() == Unmanaged.passUnretained(arrayPrototype).toOpaque(),
+                object.elements.isComplete, object.elements.count == 1,
+                object.arrayLength == 1
+            else { return nil }
+            return object
         }
     }
 
