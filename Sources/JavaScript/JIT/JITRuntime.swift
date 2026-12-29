@@ -12,6 +12,8 @@ struct JSJITTelemetry: Sendable, Equatable {
     var tier2CompiledFunctions: Int = 0
     var tier2DeoptimizedFunctions: Int = 0
     var tier2InlinedCalls: Int = 0
+    var tier2RejectedFunctions: Int = 0
+    var tier2RejectedNanoseconds: UInt64 = 0
 
     static var isEnabledInEnvironment: Bool {
         guard
@@ -24,7 +26,7 @@ struct JSJITTelemetry: Sendable, Equatable {
 
     var summaryLine: String {
         let ms = Double(compileTimeNanoseconds) / 1_000_000.0
-        let base = String(
+        var line = String(
             format:
                 "[jit] compiled=%d skipped=%d deopts=%d code=%dB compile=%.2fms fallbacks=%llu",
             compiledFunctions,
@@ -34,11 +36,15 @@ struct JSJITTelemetry: Sendable, Equatable {
             ms,
             fallbackCalls
         )
-        if tier2CompiledFunctions == 0 && tier2DeoptimizedFunctions == 0 && tier2InlinedCalls == 0 {
-            return base
+        if tier2CompiledFunctions != 0 || tier2DeoptimizedFunctions != 0 || tier2InlinedCalls != 0 {
+            line +=
+                " tier2_compiled=\(tier2CompiledFunctions) tier2_deopts=\(tier2DeoptimizedFunctions) tier2_inlined=\(tier2InlinedCalls)"
         }
-        return
-            "\(base) tier2_compiled=\(tier2CompiledFunctions) tier2_deopts=\(tier2DeoptimizedFunctions) tier2_inlined=\(tier2InlinedCalls)"
+        if tier2RejectedFunctions != 0 {
+            let rejectMs = Double(tier2RejectedNanoseconds) / 1_000_000.0
+            line += String(format: " tier2_reject=%d(%.2fms)", tier2RejectedFunctions, rejectMs)
+        }
+        return line
     }
 }
 
@@ -1225,7 +1231,10 @@ private func recordJITSlowCall(
             // those fallback calls; immediately promote them to Tier-2 when eligible.
             if state.pointee.tier2Threshold != .max {
                 frame.pointee.code._withUnsafeGuaranteedRef { code in
-                    if code.jitTier2Entry == nil, Tier2Codegen.loopCount(in: code) <= 1 {
+                    if code.jitTier2Entry == nil,
+                        code.tier2Feedback != nil,
+                        Tier2Codegen.staticProfileInfo(code).loopCount <= 1
+                    {
                         _ = vm.compileForTier2JIT(code)
                     }
                 }
@@ -1264,13 +1273,20 @@ private func jsJITPerformOne(
 
     let registers = UnsafeMutableRawPointer(frame.pointee.registers)
     let opcode = unsafeBitCast(UInt8(truncatingIfNeeded: pc.pointee), to: JSOpcode.self)
-    if state.pointee.tier2Threshold != .max, shouldRecordTier2Feedback(frame.pointee.code) {
+    if state.pointee.tier2Threshold != .max,
+        jsJITOpcodeRecordsTier2Feedback(opcode),
+        shouldRecordTier2Feedback(frame.pointee.code)
+    {
         let eligible = frame.pointee.code._withUnsafeGuaranteedRef { code -> Bool in
             if code.tier2Feedback != nil { return true }
-            if !Tier2Codegen.mayBeEligible(code) {
+            let info = Tier2Codegen.staticProfileInfo(code)
+            if !info.eligible {
                 code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
                 return false
             }
+            let fb = code.ensureTier2Feedback()
+            fb.cachedMayBeEligible = true
+            fb.cachedLoopCount = info.loopCount
             return true
         }
         if eligible {
@@ -1764,9 +1780,10 @@ private func jsJITCompileIfHot(
     guard !code.jitAttempted else { return nil }
     let threshold = state.pointee.jitThreshold
     guard threshold != .max else { return nil }
+    let effectiveThreshold = JSInterpreter.baselineThreshold(base: threshold, wordCount: code.wordCount)
     let next = code.callCount &+ 1
     code.callCount = next
-    guard next >= threshold else { return nil }
+    guard next >= effectiveThreshold else { return nil }
     let interpreter = state.pointee.interpreter.unsafelyUnwrapped
     return interpreter._withUnsafeGuaranteedRef { $0.compileForJIT(code) }
 }
@@ -1842,9 +1859,14 @@ private func jsJITChargeLoop(
         else { return false }
         let profileTick = max(UInt32(1), tier2Threshold >> 6)
         guard next >= profileTick else { return false }
+        let info = Tier2Codegen.staticProfileInfo(code)
+        if !info.eligible {
+            code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
+            return false
+        }
         let samples = code.tier2Feedback?.profileSamples ?? 0
         if samples > 0 {
-            let loopCount = Tier2Codegen.loopCount(in: code)
+            let loopCount = info.loopCount
             let maxSamples = UInt16(min(loopCount + 1, 8))
             guard loopCount > 1 && samples < maxSamples else { return false }
             let targetPC = pc + Int(pc[1])
@@ -1852,10 +1874,6 @@ private func jsJITChargeLoop(
             guard code.tier2Feedback?.profiledBackedgeWords.contains(word) != true else {
                 return false
             }
-        }
-        if !Tier2Codegen.mayBeEligible(code) {
-            code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
-            return false
         }
         return true
     }
@@ -2337,9 +2355,13 @@ private func jsJITGetNamedSlow(
                             if code.jitAttempted { return true }
                             let threshold = state.pointee.jitThreshold
                             guard threshold != .max else { return false }
+                            let effectiveThreshold = JSInterpreter.baselineThreshold(
+                                base: threshold,
+                                wordCount: code.wordCount
+                            )
                             let next = code.callCount &+ 1
                             code.callCount = next
-                            guard next >= threshold else { return false }
+                            guard next >= effectiveThreshold else { return false }
                             return interpreter._withUnsafeGuaranteedRef { $0.compileForJIT(code) == nil }
                         }
                         if shouldRecordSlow {
@@ -2543,10 +2565,14 @@ private func jsJITCallSlow(
             guard nextPC == UnsafePointer(code.words) else { return false }
             let threshold = state.pointee.jitThreshold
             guard threshold != .max else { return false }
+            let effectiveThreshold = JSInterpreter.baselineThreshold(
+                base: threshold,
+                wordCount: code.wordCount
+            )
             let next = code.callCount &+ 1
             code.callCount = next
-            guard next >= threshold else {
-                // Callee is still warming up toward `jitThreshold`; do not punish the caller.
+            guard next >= effectiveThreshold else {
+                // Callee is still warming up toward `effectiveThreshold`; do not punish the caller.
                 return false
             }
             return interpreter._withUnsafeGuaranteedRef { $0.compileForJIT(code) == nil }

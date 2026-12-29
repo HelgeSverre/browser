@@ -2043,6 +2043,9 @@ struct IRFunction {
     var borrowedOwners: [Int: Int] = [:]
     /// Reverse post-order sequence of block IDs from entry block `0`.
     var rpoOrder: [Int] = []
+    /// Whether the CFG (blocks, edges, or terminators) has been modified since the last
+    /// `recomputeCFGAndLoops()` call.
+    var cfgDirty: Bool = true
     /// Next unique block ID to allocate when splitting/inserting blocks.
     private var nextBlockID: Int
     /// O(1) cache mapping block ID -> index in `blocks`.
@@ -2076,6 +2079,7 @@ struct IRFunction {
         nextBlockID += 1
         blockIndexByID[id] = blocks.count
         blocks.append(IRBlock(id: id, bytecodeWord: bytecodeWord))
+        cfgDirty = true
         return id
     }
 
@@ -2213,6 +2217,14 @@ struct IRFunction {
         return false
     }
 
+    /// Recomputes CFG, dominators, and natural loops only when the CFG has changed since the last
+    /// computation.
+    @inline(__always)
+    mutating func ensureCFGAndLoops() {
+        guard cfgDirty else { return }
+        recomputeCFGAndLoops()
+    }
+
     /// Recomputes successors, predecessors, reachability, RPO, Cooper-Harvey-Kennedy dominators,
     /// and natural loop metadata. Removes unreachable blocks cleanly.
     mutating func recomputeCFGAndLoops() {
@@ -2220,6 +2232,7 @@ struct IRFunction {
             rpoOrder = []
             loops = []
             blockIndexByID = [:]
+            cfgDirty = false
             return
         }
         let entryID = blocks[0].id
@@ -2237,29 +2250,39 @@ struct IRFunction {
             blocks[i].loopHeaderID = nil
         }
 
-        // 2. DFS postorder from entry to find reachable blocks & RPO
-        var visited = Set<Int>()
+        // 2. DFS postorder from entry to find reachable blocks & RPO (dense array indexed by block index)
+        var visited = [Bool](repeating: false, count: blocks.count)
+        var visitedCount = 0
         var postOrder: [Int] = []
-        func dfs(_ id: Int) {
-            guard visited.insert(id).inserted, let idx = idxByID[id] else { return }
+        postOrder.reserveCapacity(blocks.count)
+        func dfs(_ idx: Int) {
+            if visited[idx] { return }
+            visited[idx] = true
+            visitedCount += 1
             for succ in blocks[idx].successors {
-                dfs(succ)
+                if let sIdx = idxByID[succ] {
+                    dfs(sIdx)
+                }
             }
-            postOrder.append(id)
+            postOrder.append(blocks[idx].id)
         }
-        dfs(entryID)
+        dfs(0)
         let rpo = Array(postOrder.reversed())
 
         // Remove unreachable blocks and trim dead phi incoming edges
-        if visited.count < blocks.count {
-            blocks.removeAll { !visited.contains($0.id) }
+        if visitedCount < blocks.count {
+            var reachableIDs = Set<Int>(minimumCapacity: visitedCount)
+            for (idx, isVis) in visited.enumerated() where isVis {
+                reachableIDs.insert(blocks[idx].id)
+            }
+            blocks.removeAll { !reachableIDs.contains($0.id) }
             idxByID = Dictionary(uniqueKeysWithValues: blocks.enumerated().map { ($1.id, $0) })
             blockIndexByID = idxByID
             for i in blocks.indices {
                 for j in blocks[i].instructions.indices {
                     if case .phi(let incoming) = blocks[i].instructions[j].op {
                         blocks[i].instructions[j].op = .phi(
-                            incoming.filter { visited.contains($0.fromBlock) }
+                            incoming.filter { reachableIDs.contains($0.fromBlock) }
                         )
                     }
                 }
@@ -2267,11 +2290,15 @@ struct IRFunction {
         }
         rpoOrder = rpo
 
-        // 3. Predecessors
-        for b in blocks {
-            for succ in b.successors {
+        // 3. Predecessors (also record dense index predecessors for fast dominator/loop passes)
+        let blockCount = blocks.count
+        var predIndices = [[Int]](repeating: [], count: blockCount)
+        for i in blocks.indices {
+            let bID = blocks[i].id
+            for succ in blocks[i].successors {
                 if let sIdx = idxByID[succ] {
-                    blocks[sIdx].predecessors.append(b.id)
+                    blocks[sIdx].predecessors.append(bID)
+                    predIndices[sIdx].append(i)
                 }
             }
         }
@@ -2289,19 +2316,27 @@ struct IRFunction {
             }
         }
 
-        // 4. Cooper-Harvey-Kennedy iterative dominators
-        let rpoPos = Dictionary(uniqueKeysWithValues: rpo.enumerated().map { ($1, $0) })
-        var idom: [Int: Int] = [entryID: entryID]
+        // 4. Cooper-Harvey-Kennedy iterative dominators using dense indices `0..<blockCount`
+        var rpoIdxOrder = [Int](repeating: 0, count: rpo.count)
+        var rpoPosByIdx = [Int](repeating: Int.max, count: blockCount)
+        for (pos, bID) in rpo.enumerated() {
+            let bIdx = idxByID[bID]!
+            rpoIdxOrder[pos] = bIdx
+            rpoPosByIdx[bIdx] = pos
+        }
+        let entryIdx = idxByID[entryID]!
+        var idomByIdx = [Int](repeating: -1, count: blockCount)
+        idomByIdx[entryIdx] = entryIdx
 
         func intersect(_ b1: Int, _ b2: Int) -> Int {
             var f1 = b1
             var f2 = b2
             while f1 != f2 {
-                while (rpoPos[f1] ?? Int.max) > (rpoPos[f2] ?? Int.max) {
-                    f1 = idom[f1]!
+                while rpoPosByIdx[f1] > rpoPosByIdx[f2] {
+                    f1 = idomByIdx[f1]
                 }
-                while (rpoPos[f2] ?? Int.max) > (rpoPos[f1] ?? Int.max) {
-                    f2 = idom[f2]!
+                while rpoPosByIdx[f2] > rpoPosByIdx[f1] {
+                    f2 = idomByIdx[f2]
                 }
             }
             return f1
@@ -2310,59 +2345,77 @@ struct IRFunction {
         var changed = true
         while changed {
             changed = false
-            for b in rpo where b != entryID {
-                let preds = blocks[idxByID[b]!].predecessors
-                var newIDom: Int?
-                for p in preds where idom[p] != nil {
-                    if let cur = newIDom {
-                        newIDom = intersect(p, cur)
+            for bIdx in rpoIdxOrder where bIdx != entryIdx {
+                var newIDom = -1
+                for pIdx in predIndices[bIdx] where idomByIdx[pIdx] >= 0 {
+                    if newIDom >= 0 {
+                        newIDom = intersect(pIdx, newIDom)
                     } else {
-                        newIDom = p
+                        newIDom = pIdx
                     }
                 }
-                if let newIDom, idom[b] != newIDom {
-                    idom[b] = newIDom
+                if newIDom >= 0, idomByIdx[bIdx] != newIDom {
+                    idomByIdx[bIdx] = newIDom
                     changed = true
                 }
             }
         }
 
-        for b in rpo {
-            let idx = idxByID[b]!
-            let parent = idom[b]
-            blocks[idx].immediateDominator = parent
-            if let parent, parent != b, let pIdx = idxByID[parent] {
-                blocks[pIdx].dominatorChildren.append(b)
+        for bIdx in rpoIdxOrder {
+            let parentIdx = idomByIdx[bIdx]
+            if parentIdx >= 0 {
+                let parentID = blocks[parentIdx].id
+                blocks[bIdx].immediateDominator = parentID
+                if parentIdx != bIdx {
+                    blocks[parentIdx].dominatorChildren.append(blocks[bIdx].id)
+                }
             }
         }
 
+        @inline(__always)
+        func dominatesIdx(_ aIdx: Int, _ bIdx: Int) -> Bool {
+            var cur = bIdx
+            var steps = 0
+            while cur >= 0 && steps <= blockCount {
+                if cur == aIdx { return true }
+                let parent = idomByIdx[cur]
+                if parent == cur { break }
+                cur = parent
+                steps += 1
+            }
+            return false
+        }
+
         // 5. Natural loops from dominating backedges (u -> h where h dominates u)
-        var loopsByHeader: [Int: (latches: [Int], body: Set<Int>)] = [:]
-        for b in rpo {
-            let bIdx = idxByID[b]!
+        var loopsByHeaderIdx: [Int: (latches: [Int], body: Set<Int>)] = [:]
+        for bIdx in rpoIdxOrder {
+            let bID = blocks[bIdx].id
             for succ in blocks[bIdx].successors {
-                if dominates(succ, b) {
-                    var body = loopsByHeader[succ]?.body ?? [succ]
-                    var latches = loopsByHeader[succ]?.latches ?? []
-                    if !latches.contains(b) { latches.append(b) }
-                    if body.insert(b).inserted {
-                        var worklist = [b]
-                        while let cur = worklist.popLast() {
-                            guard let curIdx = idxByID[cur] else { continue }
-                            for p in blocks[curIdx].predecessors where body.insert(p).inserted {
-                                worklist.append(p)
+                guard let sIdx = idxByID[succ] else { continue }
+                if dominatesIdx(sIdx, bIdx) {
+                    var body = loopsByHeaderIdx[sIdx]?.body ?? [succ]
+                    var latches = loopsByHeaderIdx[sIdx]?.latches ?? []
+                    if !latches.contains(bID) { latches.append(bID) }
+                    if body.insert(bID).inserted {
+                        var worklist = [bIdx]
+                        while let curIdx = worklist.popLast() {
+                            for pIdx in predIndices[curIdx] {
+                                if body.insert(blocks[pIdx].id).inserted {
+                                    worklist.append(pIdx)
+                                }
                             }
                         }
                     }
-                    loopsByHeader[succ] = (latches: latches, body: body)
+                    loopsByHeaderIdx[sIdx] = (latches: latches, body: body)
                 }
             }
         }
 
         // Build IRLoopInfo sorted by header RPO
         var computedLoops: [IRLoopInfo] = []
-        for (header, info) in loopsByHeader {
-            let hIdx = idxByID[header]!
+        computedLoops.reserveCapacity(loopsByHeaderIdx.count)
+        for (hIdx, info) in loopsByHeaderIdx {
+            let header = blocks[hIdx].id
             blocks[hIdx].isLoopHeader = true
             let outsidePreds = blocks[hIdx].predecessors.filter { !info.body.contains($0) }
             let preheader: Int? =
@@ -2397,7 +2450,9 @@ struct IRFunction {
         }
         computedLoops.sort {
             if $0.depth != $1.depth { return $0.depth < $1.depth }
-            return (rpoPos[$0.headerBlockID] ?? 0) < (rpoPos[$1.headerBlockID] ?? 0)
+            let pos0 = idxByID[$0.headerBlockID].map { rpoPosByIdx[$0] } ?? 0
+            let pos1 = idxByID[$1.headerBlockID].map { rpoPosByIdx[$0] } ?? 0
+            return pos0 < pos1
         }
 
         for i in blocks.indices {
@@ -2417,6 +2472,7 @@ struct IRFunction {
         }
 
         loops = computedLoops
+        cfgDirty = false
     }
 
     /// Human-readable debug dump of the SSA IR, CFG, loops, and deopt snapshots.

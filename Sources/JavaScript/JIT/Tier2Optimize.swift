@@ -1120,7 +1120,7 @@ enum Tier2Optimizer {
                             totalInlinedOps: &totalInlinedOps
                         ) {
                             fn.inlinedCallCount += 1
-                            fn.recomputeCFGAndLoops()
+                            fn.ensureCFGAndLoops()
                             madeProgress = true
                             break outer
                         }
@@ -1273,7 +1273,7 @@ enum Tier2Optimizer {
                     )
                     totalInlinedOps += calleeOps
                     fn.inlinedCallCount += 1
-                    fn.recomputeCFGAndLoops()
+                    fn.ensureCFGAndLoops()
                     madeProgress = true
                     break outer
                 }
@@ -2664,6 +2664,7 @@ enum Tier2Optimizer {
                 case .branch(let cond, let tTarget, let fTarget):
                     if case .constBool(let flag) = defOp(of: cond) {
                         fn.blocks[bIdx].instructions[i].op = .jump(target: flag ? tTarget : fTarget)
+                        fn.cfgDirty = true
                         changed = true
                         foldedBranch = true
                     }
@@ -3145,7 +3146,7 @@ enum Tier2Optimizer {
             }
         }
         if foldedBranch {
-            fn.recomputeCFGAndLoops()
+            fn.ensureCFGAndLoops()
         }
         // Unbox tagged phis whose incoming edges are all `boxRawBitsI32(...)` (dense-array `for-of` index).
         if unboxRawBitsPhis(&fn) {
@@ -3681,7 +3682,7 @@ enum Tier2Optimizer {
 
     static func gvnAndRedundantElim(_ fn: inout IRFunction) {
         guard !fn.blocks.isEmpty else { return }
-        fn.recomputeCFGAndLoops()
+        fn.ensureCFGAndLoops()
 
         // Summarize memory effects per block
         var summaries: [Int: BlockMemorySummary] = [:]
@@ -4184,7 +4185,7 @@ enum Tier2Optimizer {
 
     @discardableResult
     static func hoistLoopInvariants(_ fn: inout IRFunction) -> Bool {
-        fn.recomputeCFGAndLoops()
+        fn.ensureCFGAndLoops()
         guard !fn.loops.isEmpty else { return false }
         var hoistedAnythingGlobal = false
 
@@ -4201,7 +4202,7 @@ enum Tier2Optimizer {
             if hadPreheader {
                 updatedLoop = loop
             } else {
-                fn.recomputeCFGAndLoops()
+                fn.ensureCFGAndLoops()
                 guard let refreshed = fn.loops.first(where: { $0.headerBlockID == headerID }) else {
                     continue
                 }
@@ -4610,9 +4611,6 @@ enum Tier2Optimizer {
             }
         }
 
-        if hoistedAnythingGlobal {
-            fn.recomputeCFGAndLoops()
-        }
         return hoistedAnythingGlobal
     }
 
@@ -4758,7 +4756,7 @@ enum Tier2Optimizer {
             }
         }
         guard hasAnyStoreOwnSlot else { return false }
-        fn.recomputeCFGAndLoops()
+        fn.ensureCFGAndLoops()
         guard !fn.loops.isEmpty else { return false }
 
         struct PromotedKey: Hashable {
@@ -4800,7 +4798,7 @@ enum Tier2Optimizer {
         let orderedHeaders = fn.loops.sorted { $0.depth > $1.depth }.map(\.headerBlockID)
 
         for headerID in orderedHeaders {
-            fn.recomputeCFGAndLoops()
+            fn.ensureCFGAndLoops()
             guard let loop = fn.loops.first(where: { $0.headerBlockID == headerID }) else { continue }
             let bodyIDs = loop.bodyBlockIDs
 
@@ -4868,9 +4866,18 @@ enum Tier2Optimizer {
             guard !hasClobberOrShapeOrGlobal, !writtenSlotOrder.isEmpty else { continue }
 
             // Ensure dedicated preheader before checking dominating shape guards.
+            let hadPreheader = loop.preheaderBlockID != nil
             guard let preheaderID = ensurePreheader(for: loop, in: &fn) else { continue }
-            fn.recomputeCFGAndLoops()
-            guard let updatedLoop = fn.loops.first(where: { $0.headerBlockID == headerID }) else { continue }
+            let updatedLoop: IRLoopInfo
+            if hadPreheader {
+                updatedLoop = loop
+            } else {
+                fn.ensureCFGAndLoops()
+                guard let refreshed = fn.loops.first(where: { $0.headerBlockID == headerID }) else {
+                    continue
+                }
+                updatedLoop = refreshed
+            }
             let updatedBodyIDs = updatedLoop.bodyBlockIDs
 
             // Walk dominators of `preheaderID` to find shape-guarded objects.
@@ -5320,7 +5327,7 @@ enum Tier2Optimizer {
         }
 
         if promotedAnythingGlobal {
-            fn.recomputeCFGAndLoops()
+            fn.ensureCFGAndLoops()
         }
         return promotedAnythingGlobal
     }
@@ -5446,13 +5453,21 @@ enum Tier2Optimizer {
     /// captured slot access and snapshot user lies in a pure region dominated by the factory call.
     @discardableResult
     static func scalarReplaceClosureFactories(_ fn: inout IRFunction) -> Bool {
+        let hasCallDirect = fn.blocks.contains { blk in
+            blk.instructions.contains {
+                if case .callDirect = $0.op { return true }
+                return false
+            }
+        }
+        guard hasCallDirect else { return false }
+
         var replacedAny = false
         let envOff = JSJITOffsets.shared.environmentCache
 
         var searchAgain = true
         while searchAgain {
             searchAgain = false
-            fn.recomputeCFGAndLoops()
+            fn.ensureCFGAndLoops()
 
             // Collect real instruction users and snapshot users per value ID.
             var realUses: [Int: [(bIdx: Int, iIdx: Int)]] = [:]
@@ -6084,6 +6099,18 @@ enum Tier2Optimizer {
         _ fn: inout IRFunction,
         feedback: (any Tier2IRFeedback)?
     ) -> Bool {
+        let hasCandidateAlloc = fn.blocks.contains { blk in
+            blk.instructions.contains {
+                switch $0.op {
+                case .allocObject, .allocConstructed, .allocArray:
+                    return true
+                default:
+                    return false
+                }
+            }
+        }
+        guard hasCandidateAlloc else { return false }
+
         var replacedAny = false
         let rootEmptyShapeID = feedback?.ordinaryObjectRootShapeID()
 
@@ -6499,6 +6526,14 @@ enum Tier2Optimizer {
     /// or constant-index `[0]/[1]` element reads.
     @discardableResult
     static func scalarReplaceAllocArray2(_ fn: inout IRFunction) -> Bool {
+        let hasAllocArray = fn.blocks.contains { blk in
+            blk.instructions.contains {
+                if case .allocArray = $0.op { return true }
+                return false
+            }
+        }
+        guard hasAllocArray else { return false }
+
         var replacedAny = false
 
         // Repeat until no more candidates
@@ -8163,7 +8198,7 @@ enum Tier2Optimizer {
             if hasLoopBox { break }
         }
         guard hasLoopBox else { return }
-        fn.recomputeCFGAndLoops()
+        fn.ensureCFGAndLoops()
 
         var snapUsedIDs = Set<Int>()
         for snap in fn.deoptSnapshots {
@@ -8317,7 +8352,7 @@ enum Tier2Optimizer {
         }
 
         compactDeoptSnapshots(&fn)
-        fn.recomputeCFGAndLoops()
+        fn.ensureCFGAndLoops()
     }
 
     /// Compacts `fn.deoptSnapshots` to keep only snapshots referenced by live instructions

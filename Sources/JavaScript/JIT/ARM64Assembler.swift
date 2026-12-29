@@ -201,19 +201,28 @@
         }
 
         private struct Fixup {
-            let instructionIndex: Int
+            let instructionIndex: Int32
+            let next: Int32
             let kind: FixupKind
-            let next: Int
         }
 
         private var words: [UInt32] = []
-        private var labels: [Int?] = []
-        private var fixupHeads: [Int] = []
+        /// Bound instruction index per label, or `-1` while unbound.
+        private var labels: [Int32] = []
+        /// Head index into `fixups` per label, or `-1` when empty.
+        private var fixupHeads: [Int32] = []
         private var fixups: [Fixup] = []
         private var unresolvedFixupCount = 0
 
-        init(capacity: Int = 64) {
+        init(capacity: Int = 64, labelCapacity: Int = 0, fixupCapacity: Int = 0) {
             words.reserveCapacity(capacity)
+            if labelCapacity > 0 {
+                labels.reserveCapacity(labelCapacity)
+                fixupHeads.reserveCapacity(labelCapacity)
+            }
+            if fixupCapacity > 0 {
+                fixups.reserveCapacity(fixupCapacity)
+            }
         }
 
         /// The number of 32-bit instructions emitted so far.
@@ -223,22 +232,27 @@
         var byteOffset: Int { words.count * MemoryLayout<UInt32>.stride }
 
         /// Appends a raw 32-bit instruction word directly.
+        @inline(__always)
         mutating func emitWord(_ word: UInt32) {
             words.append(word)
         }
 
         /// Creates an unbound label for forward or backward branches.
+        @inline(__always)
         mutating func makeLabel() -> Label {
             let index = labels.count
-            labels.append(nil)
+            labels.append(-1)
             fixupHeads.append(-1)
             return Label(index: index)
         }
 
+        @inline(__always)
         private mutating func addFixup(instructionIndex: Int, labelIndex: Int, kind: FixupKind) {
             let head = fixupHeads[labelIndex]
-            fixupHeads[labelIndex] = fixups.count
-            fixups.append(Fixup(instructionIndex: instructionIndex, kind: kind, next: head))
+            fixupHeads[labelIndex] = Int32(fixups.count)
+            fixups.append(
+                Fixup(instructionIndex: Int32(instructionIndex), next: head, kind: kind)
+            )
             unresolvedFixupCount += 1
         }
 
@@ -248,17 +262,17 @@
                 label.index >= 0 && label.index < labels.count,
                 "Label index \(label.index) does not belong to this assembler"
             )
-            precondition(labels[label.index] == nil, "Label \(label.index) is already bound")
+            precondition(labels[label.index] < 0, "Label \(label.index) is already bound")
             let targetIndex = words.count
-            labels[label.index] = targetIndex
+            labels[label.index] = Int32(targetIndex)
 
-            var cursor = fixupHeads[label.index]
+            var cursor = Int(fixupHeads[label.index])
             fixupHeads[label.index] = -1
             while cursor >= 0 {
                 let fixup = fixups[cursor]
                 patch(fixup, targetIndex: targetIndex)
                 unresolvedFixupCount -= 1
-                cursor = fixup.next
+                cursor = Int(fixup.next)
             }
         }
 
@@ -2019,16 +2033,37 @@
             emitBranch19(baseWord: 0x5400_0000 | cond.rawValue, label: label)
         }
 
+        /// `b.cond #wordOffset*4` (conditional PC-relative branch by immediate word offset, ±1 MiB).
+        mutating func b(_ cond: ARM64Cond, wordOffset: Int) {
+            emitWord(patchBranch19(0x5400_0000 | cond.rawValue, wordDelta: wordOffset))
+        }
+
         /// `cbz reg, label` (branch if zero, ±1 MiB).
         mutating func cbz(_ reg: ARM64Reg, _ label: Label, width: ARM64Width = .x64) {
             requireNotSP(reg, "cbz register")
             emitBranch19(baseWord: (width.sfBit << 31) | 0x3400_0000 | reg.encoding, label: label)
         }
 
+        /// `cbz reg, #wordOffset*4` (branch if zero by immediate word offset, ±1 MiB).
+        mutating func cbz(_ reg: ARM64Reg, wordOffset: Int, width: ARM64Width = .x64) {
+            requireNotSP(reg, "cbz register")
+            emitWord(
+                patchBranch19((width.sfBit << 31) | 0x3400_0000 | reg.encoding, wordDelta: wordOffset)
+            )
+        }
+
         /// `cbnz reg, label` (branch if non-zero, ±1 MiB).
         mutating func cbnz(_ reg: ARM64Reg, _ label: Label, width: ARM64Width = .x64) {
             requireNotSP(reg, "cbnz register")
             emitBranch19(baseWord: (width.sfBit << 31) | 0x3500_0000 | reg.encoding, label: label)
+        }
+
+        /// `cbnz reg, #wordOffset*4` (branch if non-zero by immediate word offset, ±1 MiB).
+        mutating func cbnz(_ reg: ARM64Reg, wordOffset: Int, width: ARM64Width = .x64) {
+            requireNotSP(reg, "cbnz register")
+            emitWord(
+                patchBranch19((width.sfBit << 31) | 0x3500_0000 | reg.encoding, wordDelta: wordOffset)
+            )
         }
 
         /// `tbz reg, #bit, label` (branch if bit `0...63` is zero, ±32 KiB).
@@ -2071,12 +2106,14 @@
 
         // MARK: - Label Resolution & Branch Patching
 
+        @inline(__always)
         private func resolveLabel(_ label: Label) -> Int? {
             precondition(
                 label.index >= 0 && label.index < labels.count,
                 "Label index \(label.index) does not belong to this assembler"
             )
-            return labels[label.index]
+            let resolved = labels[label.index]
+            return resolved >= 0 ? Int(resolved) : nil
         }
 
         private mutating func emitBranch26(baseOp: UInt32, label: Label) {
@@ -2119,19 +2156,20 @@
         }
 
         private mutating func patch(_ fixup: Fixup, targetIndex: Int) {
-            let wordDelta = targetIndex - fixup.instructionIndex
-            let existing = words[fixup.instructionIndex]
+            let instIndex = Int(fixup.instructionIndex)
+            let wordDelta = targetIndex - instIndex
+            let existing = words[instIndex]
             switch fixup.kind {
             case .branch26:
-                words[fixup.instructionIndex] = patchBranch26(existing, wordDelta: wordDelta)
+                words[instIndex] = patchBranch26(existing, wordDelta: wordDelta)
             case .branch19:
-                words[fixup.instructionIndex] = patchBranch19(existing, wordDelta: wordDelta)
+                words[instIndex] = patchBranch19(existing, wordDelta: wordDelta)
             case .branch14:
-                words[fixup.instructionIndex] = patchBranch14(existing, wordDelta: wordDelta)
+                words[instIndex] = patchBranch14(existing, wordDelta: wordDelta)
             case .adr21:
                 let byteDelta = wordDelta * MemoryLayout<UInt32>.stride
                 let dst = ARM64Reg(rawValue: UInt8(existing & 0x1F))
-                words[fixup.instructionIndex] = encodeAdr(dst: dst, byteOffset: byteDelta)
+                words[instIndex] = encodeAdr(dst: dst, byteOffset: byteDelta)
             }
         }
 

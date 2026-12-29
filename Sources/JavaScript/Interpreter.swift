@@ -138,6 +138,25 @@ final class JSInterpreter {
     /// Maximum speculative Tier-2 deoptimizations before a function stops re-tiering to Tier-2.
     static let tier2MaxDeoptCount: UInt32 = 2
 
+    /// Returns the effective baseline JIT tier-up threshold for a function of `wordCount` bytecode
+    /// words. Small and medium functions (`wordCount <= 512`) keep `base` (`256` in `.auto`);
+    /// larger functions scale smoothly so cold page-load init routines avoid multi-MB compilation
+    /// while genuinely hot loops still compile promptly.
+    @inline(__always)
+    static func baselineThreshold(base: UInt32, wordCount: Int) -> UInt32 {
+        if base == .max || base <= 1 || wordCount <= 512 {
+            return base
+        }
+        let scaled: UInt64
+        if wordCount <= 2048 {
+            scaled = (UInt64(base) &* UInt64(wordCount)) >> 9
+        } else {
+            let ratio = UInt64(wordCount) >> 9
+            scaled = (UInt64(base) &* ratio &* ratio) >> 2
+        }
+        return UInt32(min(scaled, UInt64(UInt32.max - 1)))
+    }
+
     let limits: JSExecutionLimits
     let jitMode: JSJITMode
     /// Executable memory pool for baseline JIT code, allocated lazily on first compilation.
@@ -872,8 +891,10 @@ final class JSInterpreter {
         switch outcome {
         case .skipped:
             jitTelemetry.skippedFunctions &+= 1
+            jitTelemetry.compileTimeNanoseconds &+= elapsedNs
             return nil
         case .failed:
+            jitTelemetry.compileTimeNanoseconds &+= elapsedNs
             return nil
         case .compiled(let compiled):
             jitTelemetry.compiledFunctions &+= 1
@@ -898,16 +919,19 @@ final class JSInterpreter {
         guard jitMode == .auto || jitMode == .tier2, JSJITCodePool.isSupported else { return nil }
         guard code.tier2DeoptCount < Self.tier2MaxDeoptCount else { return nil }
         #if arch(arm64) && os(macOS)
-            guard Tier2Codegen.mayBeEligible(code) else {
+            let staticInfo = Tier2Codegen.staticProfileInfo(code)
+            guard staticInfo.eligible else {
                 code.tier2DeoptCount = Self.tier2MaxDeoptCount
                 return nil
             }
             let fb = code.ensureTier2Feedback()
+            fb.cachedMayBeEligible = true
+            fb.cachedLoopCount = staticInfo.loopCount
             defer { fb.clearTransientCallees() }
             guard !fb.tier2Disabled else { return nil }
             // Loop-free functions require callee feedback from a profiling burst before compiling;
             // skip premature sample-0 attempts triggered by Tier-1 slow-call deopt.
-            if fb.profileSamples == 0 && Tier2Codegen.loopCount(in: code) == 0 {
+            if fb.profileSamples == 0 && staticInfo.loopCount == 0 {
                 return nil
             }
             fb.lastCompileAttemptSample = fb.profileSamples
@@ -942,6 +966,10 @@ final class JSInterpreter {
             }
             let startNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             guard case .success(var ir) = Tier2IRBuilder.build(code: code, feedback: fb) else {
+                let elapsedNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- startNs
+                jitTelemetry.tier2RejectedFunctions &+= 1
+                jitTelemetry.tier2RejectedNanoseconds &+= elapsedNs
+                jitTelemetry.compileTimeNanoseconds &+= elapsedNs
                 fb.tier2Disabled = true
                 code.tier2DeoptCount = Self.tier2MaxDeoptCount
                 code.tier2Feedback = nil
@@ -954,13 +982,17 @@ final class JSInterpreter {
                 earlyBailout: { !Tier2Codegen.isPotentiallyEligibleAfterInline($0) }
             )
             guard Tier2Codegen.isEligible(ir) else {
+                let elapsedNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- startNs
+                jitTelemetry.tier2RejectedFunctions &+= 1
+                jitTelemetry.tier2RejectedNanoseconds &+= elapsedNs
+                jitTelemetry.compileTimeNanoseconds &+= elapsedNs
                 // Determine whether this rejection is permanent (no additional profiling samples
                 // could turn blocked loops into clean compute loops). Only disable after at least
                 // one profiling burst (`fb.profileSamples > 0`) so sample-0 Tier-1 deopt attempts
                 // never prematurely disable functions that still need callee/constructor/setter
                 // profiling.
                 if fb.profileSamples > 0 {
-                    var allLoopsPermanentlyBlocked = !ir.loops.isEmpty && ir.inlinedCallCount == 0
+                    var allLoopsPermanentlyBlocked = !ir.loops.isEmpty
                     var hasNonNumericLoopOp = false
                     var hasTypedArray = false
                     var maxLoopDepth = 0
@@ -1008,8 +1040,10 @@ final class JSInterpreter {
                                     if let op = code.instruction(at: w)?.opcode {
                                         switch op {
                                         case .iteratorNext, .forInStart, .forInNext,
-                                            .deleteMember, .dispose, .getDisposer,
-                                            .newRegExp, .defineComputedProperty:
+                                            .deleteMember, .deleteVariable, .dispose, .getDisposer,
+                                            .newRegExp, .defineComputedProperty, .typeOf,
+                                            .typeOfVariable, .isIn,
+                                            .beginClass, .finishClass, .classKey:
                                             isPermanentDirty = true
                                         default:
                                             break
@@ -1057,6 +1091,10 @@ final class JSInterpreter {
                 pool = created
             }
             guard let compiled = Tier2Codegen.compile(ir, into: pool) else {
+                let elapsedNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- startNs
+                jitTelemetry.tier2RejectedFunctions &+= 1
+                jitTelemetry.tier2RejectedNanoseconds &+= elapsedNs
+                jitTelemetry.compileTimeNanoseconds &+= elapsedNs
                 fb.tier2Disabled = true
                 code.tier2DeoptCount = Self.tier2MaxDeoptCount
                 code.tier2Feedback = nil

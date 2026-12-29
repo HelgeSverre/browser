@@ -92,9 +92,13 @@ extension JSInterpreter {
                         return !code.jitIsSmallLeaf || threshold == 1
                     }
                     if !code.jitAttempted {
+                        let effectiveThreshold = JSInterpreter.baselineThreshold(
+                            base: threshold,
+                            wordCount: code.wordCount
+                        )
                         let count = code.callCount &+ 1
                         code.callCount = count
-                        if count >= threshold {
+                        if count >= effectiveThreshold {
                             if compileForJIT(code) != nil {
                                 return !code.jitIsSmallLeaf || threshold == 1
                             }
@@ -652,11 +656,12 @@ private func executeJITLoop(
                         code.callCount = nextCount
                         let hot = nextCount >= tier2Threshold || code.jitFastTicks >= tickThreshold
                         if hot {
-                            if !Tier2Codegen.mayBeEligible(code) {
+                            let info = Tier2Codegen.staticProfileInfo(code)
+                            if !info.eligible {
                                 code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
                                 return .none
                             }
-                            let lc = Tier2Codegen.loopCount(in: code)
+                            let lc = info.loopCount
                             let maxSamples = UInt16(min(lc + 1, 8))
                             if samples == 0
                                 || (samples < maxSamples && lc > 1
@@ -676,14 +681,15 @@ private func executeJITLoop(
                         {
                             return .none
                         }
-                        if !Tier2Codegen.mayBeEligible(code) {
+                        let info = Tier2Codegen.staticProfileInfo(code)
+                        if !info.eligible {
                             code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
                             return .none
                         }
                         if samples == 0 {
                             return .profileAndMaybeCompile(compileAfter: true)
                         }
-                        let loopCount = Tier2Codegen.loopCount(in: code)
+                        let loopCount = info.loopCount
                         let maxSamples = UInt16(min(loopCount + 1, 8))
                         if loopCount > 1 && samples < maxSamples {
                             return .profileAndMaybeCompile(compileAfter: true)
@@ -716,11 +722,14 @@ private func executeJITLoop(
 
                 case .profileAndMaybeCompile(let compileAfter):
                     let profiledCode = currentFrame.pointee.code.takeUnretainedValue()
-                    let loopCount = Tier2Codegen.loopCount(in: profiledCode)
+                    let info = Tier2Codegen.staticProfileInfo(profiledCode)
+                    let loopCount = info.loopCount
                     let isSingleLoop = loopCount <= 1
                     let atBurstEntry = currentPC == UnsafePointer(profiledCode.words)
                     let burstWord = currentPC - UnsafePointer(profiledCode.words)
                     let fb = profiledCode.ensureTier2Feedback()
+                    fb.cachedMayBeEligible = info.eligible
+                    fb.cachedLoopCount = loopCount
                     if atBurstEntry {
                         fb.profiledEntry = true
                     } else {
@@ -812,13 +821,17 @@ private func executeJITLoop(
                     if !code.jitAttempted {
                         let threshold = statePtr.pointee.jitThreshold
                         if threshold != .max {
-                            if code.callCount >= threshold {
+                            let effectiveThreshold = JSInterpreter.baselineThreshold(
+                                base: threshold,
+                                wordCount: code.wordCount
+                            )
+                            if code.callCount >= effectiveThreshold {
                                 return (nil, nil, code.words, code.wordCount, true)
                             }
                             if currentPC == UnsafePointer(code.words) {
                                 let count = code.callCount &+ 1
                                 code.callCount = count
-                                if count >= threshold {
+                                if count >= effectiveThreshold {
                                     return (nil, nil, code.words, code.wordCount, true)
                                 }
                             }
@@ -1026,11 +1039,15 @@ private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
             if code.jitEntry != nil || code.jitTier2Entry != nil { return true }
             if !code.jitAttempted {
                 // Each periodic `.loop` poll represents ~64 step charges; bump by 128 so hot
-                // loops OSR-compile after ~2 polls (~128 steps) while cold functions wait for
-                // 256 entries, without adding any instructions to `runLoop`.
+                // loops OSR-compile after ~2 polls (~128 steps) for small/medium functions while
+                // large functions scale up proportionally via `baselineThreshold`.
+                let effectiveThreshold = JSInterpreter.baselineThreshold(
+                    base: jitThreshold,
+                    wordCount: code.wordCount
+                )
                 let bumped = code.callCount > UInt32.max - 128 ? UInt32.max - 1 : code.callCount &+ 128
                 code.callCount = bumped
-                return bumped >= jitThreshold
+                return bumped >= effectiveThreshold
             }
             if tier2Threshold != .max,
                 code.jitTier2Entry == nil,
@@ -1040,19 +1057,20 @@ private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
                 let ticks = code.jitFastTicks &+ 1
                 code.jitFastTicks = ticks
                 if ticks >= max(UInt32(1), tier2Threshold >> 6) {
+                    let info = Tier2Codegen.staticProfileInfo(code)
+                    if !info.eligible {
+                        code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
+                        return false
+                    }
                     let samples = code.tier2Feedback?.profileSamples ?? 0
                     if samples > 0 {
                         let word = targetPC - UnsafePointer(code.words)
                         if code.tier2Feedback?.profiledBackedgeWords.contains(word) == true {
                             return false
                         }
-                        let loopCount = Tier2Codegen.loopCount(in: code)
+                        let loopCount = info.loopCount
                         let maxSamples = UInt16(min(loopCount + 1, 8))
                         guard loopCount > 1 && samples < maxSamples else { return false }
-                    }
-                    if !Tier2Codegen.mayBeEligible(code) {
-                        code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
-                        return false
                     }
                     return true
                 }
@@ -3626,8 +3644,12 @@ private func enter(
                         t
                     )
                 }
-            } else if code.callCount < jitThreshold {
-                if code.bumpCallCount() == jitThreshold {
+            } else {
+                let effectiveThreshold = JSInterpreter.baselineThreshold(
+                    base: jitThreshold,
+                    wordCount: code.wordCount
+                )
+                if code.callCount < effectiveThreshold, code.bumpCallCount() >= effectiveThreshold {
                     return runJITBridge(
                         s,
                         first,
@@ -4439,6 +4461,9 @@ extension Unmanaged<JSBytecode> {
 
     @_transparent
     fileprivate var words: UnsafePointer<Int32> { _withUnsafeGuaranteedRef { UnsafePointer($0.words) } }
+
+    @_transparent
+    fileprivate var wordCount: Int { _withUnsafeGuaranteedRef { $0.wordCount } }
 
     @_transparent
     fileprivate var jitEntry: UnsafeRawPointer? { _withUnsafeGuaranteedRef { $0.jitEntry } }

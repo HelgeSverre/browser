@@ -329,6 +329,10 @@ final class JSTier2Feedback {
     var profiledEntry: Bool = false
     /// Set to `true` when Tier-2 compilation permanently declines this function (e.g. unsupported IR).
     var tier2Disabled: Bool = false
+    /// Cached result of `Tier2Codegen.mayBeEligible(_:)` for `ownerCode` (`nil` = not yet computed).
+    var cachedMayBeEligible: Bool? = nil
+    /// Cached `.loop` backedge count for `ownerCode` (`-1` = not yet computed).
+    var cachedLoopCount: Int = -1
     /// Stashed Tier-1 `jitEntry` while `jitTier2Entry` is active (so Tier-1 callers hand off to Tier-2,
     /// while mid-function resumes and post-deopt fallbacks still use the existing Tier-1 code).
     var savedTier1Entry: UnsafeRawPointer? = nil
@@ -1392,6 +1396,38 @@ func jsJITRecordNonBytecodeCallFeedback(
 
 /// Lightweight warmup/slow-path observer that records operand type masks and element kinds for
 /// the instruction at `(frame, pc)`. Intended to be called only when Tier-2 profiling is active.
+/// Returns whether `opcode` records any Tier-2 feedback when executed outside a profile burst
+/// (i.e. inside `jsJITPerformOne`). Used to avoid running `Tier2Codegen.mayBeEligible` on fallback
+/// opcodes that never attach feedback.
+@inline(__always)
+func jsJITOpcodeRecordsTier2Feedback(_ opcode: JSOpcode) -> Bool {
+    switch opcode {
+    case .add, .subtract, .multiply, .divide, .remainder, .power,
+        .bitwiseAnd, .bitwiseOr, .bitwiseXor, .leftShift, .rightShift, .unsignedRightShift,
+        .less, .greater, .lessOrEqual, .greaterOrEqual,
+        .strictlyEqual, .strictlyNotEqual, .looselyEqual, .looselyNotEqual,
+        .addNumber, .subtractNumber, .multiplyNumber, .divideNumber, .remainderNumber,
+        .bitwiseAndNumber, .bitwiseOrNumber, .bitwiseXorNumber,
+        .leftShiftNumber, .rightShiftNumber, .unsignedRightShiftNumber,
+        .negate, .bitwiseNot, .toNumber, .toNumeric, .not,
+        .increment, .decrement, .postIncrement, .postDecrement,
+        .jumpIfTrue, .jumpIfFalse, .jumpIfNullish, .jumpIfNotNullish, .jumpIfNotUndefined,
+        .jumpIfLess, .jumpIfNotLess, .jumpIfGreater, .jumpIfNotGreater,
+        .jumpIfLessOrEqual, .jumpIfNotLessOrEqual, .jumpIfGreaterOrEqual, .jumpIfNotGreaterOrEqual,
+        .jumpIfStrictlyEqual, .jumpIfStrictlyNotEqual,
+        .jumpIfLessNumber, .jumpIfNotLessNumber, .jumpIfGreaterNumber, .jumpIfNotGreaterNumber,
+        .jumpIfLessOrEqualNumber, .jumpIfNotLessOrEqualNumber,
+        .jumpIfGreaterOrEqualNumber, .jumpIfNotGreaterOrEqualNumber,
+        .jumpIfStrictlyEqualNumber, .jumpIfStrictlyNotEqualNumber,
+        .getElement, .setElement, .getLength,
+        .getIterator, .iteratorNext, .iteratorValue,
+        .callWithSpread, .callMethod, .callNamed:
+        return true
+    default:
+        return false
+    }
+}
+
 @inline(never)
 func jsJITRecordInstructionFeedback(
     frame: JSFramePointer,
