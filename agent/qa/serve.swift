@@ -22,7 +22,7 @@ enum Server {
             }
         }
         listener.newConnectionHandler = { connection in
-            serve(connection, on: .main) { line, _, _ in
+            serve(connection, on: .main, limit: 8192, pause: nil, stalledPath: nil) { line, _, _ in
                 let parts = line.split(separator: " ")
                 guard parts.count == 3 else { return ("400 Bad Request", nil) }
                 guard parts[0] == "GET" || parts[0] == "HEAD" else { return ("501 Not Implemented", nil) }

@@ -636,7 +636,7 @@ struct TextEmphasis {
         }
 
         init(_ raw: String) {
-            let tokens = splitWhitespace(raw.lowercased())
+            let tokens = splitWhitespace(raw)
             guard !tokens.isEmpty else {
                 self = .default
                 return
@@ -668,17 +668,14 @@ struct TextEmphasis {
     let font: CTFont
     let width: Double
 
-    init?(box: Box) {
-        let style = box["text-emphasis-style"]
+    static func resolvedMark(_ style: String) -> String? {
         guard !style.isEmpty, style != "none" else { return nil }
-        let resolvedMark: String
-        if let mapped = Self.marks[style] {
-            resolvedMark = mapped
-        } else if let first = cssStrings(in: style).first?.first {
-            resolvedMark = String(first)
-        } else {
-            return nil
-        }
+        if let mapped = marks[style] { return mapped }
+        return cssStrings(in: style).first?.first.map(String.init)
+    }
+
+    init?(box: Box) {
+        guard let resolvedMark = Self.resolvedMark(box["text-emphasis-style"]) else { return nil }
         mark = resolvedMark
         isUnder = splitWhitespace(box["text-emphasis-position"]).contains("under")
         skip = Skip(box["text-emphasis-skip"])
@@ -730,7 +727,7 @@ struct TextEmphasis {
         }
     }
 
-    private static func shouldSkip(_ scalar: Unicode.Scalar, skip: Skip) -> Bool {
+    static func shouldSkip(_ scalar: Unicode.Scalar, skip: Skip) -> Bool {
         switch scalar.properties.generalCategory {
         case .control, .format, .nonspacingMark, .enclosingMark:
             return true

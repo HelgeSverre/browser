@@ -62,6 +62,138 @@ import Testing
         #expect(page.title == "ok")
     }
 
+    @Test func viewOffsetsUseScrollportEdgesAndRemainRelativeToTheScrollOrigin() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  #port { width: 100px; height: 100px; border: 5px solid; overflow: auto }
+                  #item { margin-left: 140px; margin-top: 120px; width: 20px; height: 40px }
+                  #tail { width: 400px; height: 400px }
+                </style>
+                <div id=port><div id=item></div><div id=tail></div></div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 240, height: 240))
+        _ = try await page.evaluateConsole(
+            """
+            const port = document.getElementById("port");
+            const subject = document.getElementById("item");
+            const x = new ViewTimeline({ subject, axis: "x", inset: "10px 20%" });
+            const y = new ViewTimeline({ subject, inset: "10px 20%" });
+            const detached = new ViewTimeline({ subject: document.createElement("div") });
+            const edges = () => [x.startOffset, x.endOffset, y.startOffset, y.endOffset].map(String).join("/");
+            const before = edges();
+            const early = x.currentTime.value < 0;
+            port.scrollLeft = 90;
+            port.scrollTop = 80;
+            const after = edges();
+            const progress = Math.round(y.currentTime.value);
+            port.style.height = "150px";
+            document.title = [before, after, edges(), early, progress,
+              y.startOffset instanceof CSSUnitValue, detached.startOffset === null,
+              detached.endOffset === null].join("|");
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(
+            page.title
+                == "60px/150px/40px/150px|60px/150px/40px/150px|60px/150px/0px/150px|true|36|true|true|true"
+        )
+    }
+
+    @Test func automaticViewTimelineInsetsUseSourceScrollPadding() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  #port {
+                    width: 200px; height: 100px; overflow: auto;
+                    scroll-padding: 10% 20px 30% 40px;
+                  }
+                  #item { margin-left: 220px; margin-top: 120px; width: 20px; height: 40px }
+                  #tail { width: 500px; height: 500px }
+                </style>
+                <div id=port><div id=item></div><div id=tail></div></div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 260, height: 240))
+        _ = try await page.evaluateConsole(
+            """
+            const port = document.getElementById("port");
+            const subject = document.getElementById("item");
+            const vertical = new ViewTimeline({ subject, axis: "y" });
+            const horizontal = new ViewTimeline({ subject, axis: "x" });
+            const mixed = new ViewTimeline({ subject, axis: "y", inset: "auto 25px" });
+            const offsets = timeline => [timeline.startOffset, timeline.endOffset].map(String).join("/");
+            const before = [offsets(vertical), offsets(horizontal), offsets(mixed)].join("|");
+            port.style.height = "200px";
+            const resized = [offsets(vertical), offsets(mixed)].join("|");
+            document.title = before + "|" + resized;
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "50px/150px|40px/200px|45px/150px|-20px/140px|-55px/140px")
+    }
+
+    @Test func logicalTimelineAxesFollowTheScrollerWritingMode() async throws {
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  .port { position:relative; width:100px; height:100px; overflow:scroll }
+                  #rl { writing-mode:vertical-rl }
+                  #lr { writing-mode:vertical-lr }
+                  .item { position:absolute; left:140px; top:80px; width:20px; height:30px }
+                  .tail { width:300px; height:300px }
+                </style>
+                <div id=horizontal class=port><div class=item></div><div class=tail></div></div>
+                <div id=rl class=port><div class=item></div><div class=tail></div></div>
+                <div id=lr class=port><div class=item></div><div class=tail></div></div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 360, height: 360))
+        _ = try await page.evaluateConsole(
+            """
+            const matching = (actual, expected) => actual.currentTime.value === expected.currentTime.value;
+            const offsetMatching = (actual, expected) =>
+              String(actual.startOffset) === String(expected.startOffset) &&
+              String(actual.endOffset) === String(expected.endOffset);
+            function axes(id, vertical) {
+              const source = document.getElementById(id), subject = source.querySelector(".item");
+              source.scrollLeft = 100;
+              source.scrollTop = 40;
+              const scroll = axis => new ScrollTimeline({ source, axis });
+              const view = axis => new ViewTimeline({ subject, axis });
+              const block = vertical ? "x" : "y", inline = vertical ? "y" : "x";
+              return matching(scroll("block"), scroll(block)) &&
+                matching(scroll("inline"), scroll(inline)) &&
+                offsetMatching(view("block"), view(block)) &&
+                offsetMatching(view("inline"), view(inline));
+            }
+            document.title = [axes("horizontal", false), axes("rl", true), axes("lr", true)].every(Boolean)
+              ? "ok" : "failed";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func animationRangeAcceptsRangeObjectsWithTypedOffsets() async throws {
         let page = Page(
             html: "<div id=target></div><script>window.animation = new Animation()</script>",
@@ -137,6 +269,133 @@ import Testing
         #expect(page.scripts?.animations.nextDeadline == nil)
     }
 
+    @Test func namedRangesTrackSubjectSizeAndScrollPosition() async throws {
+        let page = Page(
+            html: """
+                <div id="port" style="height:100px;overflow:auto">
+                  <div style="height:200px"></div>
+                  <div id="item" style="height:50px"></div>
+                  <div style="height:400px"></div>
+                </div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 240, height: 160))
+        _ = try await page.evaluateConsole(
+            """
+            const port = document.querySelector("#port"), item = document.querySelector("#item");
+            port.scrollTop = 175;
+            const motion = item.animate([{opacity:0}, {opacity:1}], {
+              timeline: new ViewTimeline({subject:item}), fill:"both",
+              rangeStart:"entry 50%", rangeEnd:"exit 50%"
+            });
+            const checks = [];
+            function sample(time, progress) {
+              const actual = [motion.currentTime.value, motion.effect.getComputedTiming().progress,
+                              Number(getComputedStyle(item).opacity)];
+              if (!actual.every((v,i) => Math.abs(v - (i ? progress : time)) < 0.00001))
+                checks.push(actual.join(","));
+            }
+            // The active interval is 125..225 in a cover interval of 100..250.
+            sample(100 / 3, .5);
+            item.style.height = "200px";
+            port.scrollTop = 175;
+            // The oversized subject now covers 100..400, with the active interval 150..350.
+            sample(100 / 12, .125);
+            port.scrollTop = 300;
+            sample(50, .75);
+            motion.rangeStart = "entry-crossing";
+            motion.rangeEnd = {rangeName:"entry-crossing"};
+            if (motion.rangeStart.offset.value !== 0 || motion.rangeEnd.offset.value !== 100)
+              checks.push("offsets");
+            port.scrollTop = 175;
+            sample(25, .375);
+            motion.rangeStart = "contain";
+            motion.rangeEnd = "contain";
+            sample(-100 / 12, 0);
+            document.title = checks.length ? checks.join("|") : "ok";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
+    @Test func lengthRangesResolveAgainstLiveTargetStyles() async throws {
+        let page = Page(
+            html: """
+                <div id="port" style="height:100px;overflow:auto">
+                  <div style="height:200px"></div>
+                  <div id="subject" style="height:50px"></div>
+                  <div style="height:400px"></div>
+                </div>
+                <div id="item" style="font-size:10px"></div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 240, height: 160))
+        _ = try await page.evaluateConsole(
+            """
+            const port = document.querySelector("#port"), item = document.querySelector("#item");
+            const scroll = new ScrollTimeline({source:port}), view = new ViewTimeline({subject:document.querySelector("#subject")});
+            const checks = [];
+            function animate(timeline, rangeStart, rangeEnd) {
+              return item.animate([{opacity:0}, {opacity:1}], {timeline, rangeStart, rangeEnd, fill:"both"});
+            }
+            function sample(anim, start, end, time, progress) {
+              const result = [anim.currentTime.value, anim.effect.getComputedTiming().progress,
+                              Number(getComputedStyle(item).opacity)];
+              if (String(anim.rangeStart.offset) !== start || String(anim.rangeEnd.offset) !== end ||
+                  !result.every((n,i) => Math.abs(n - (i ? progress : time)) < 0.00001))
+                checks.push([anim.rangeStart.offset,anim.rangeEnd.offset,...result].join(","));
+            }
+            try {
+              port.scrollTop = 175;
+              const end = CSS.px(20);
+              const a = animate(view, "entry 10px", {rangeName:"exit",offset:end});
+              end.value = 40;
+              // Cover is 100..250. Entry starts at 100 and exit at 200.
+              sample(a, "10px", "20px", 100 * 65 / 150, 65 / 110);
+              a.rangeStart = "entry 1em";
+              a.rangeEnd = {rangeName:"exit", offset:CSS.em(2)};
+              item.style.fontSize = "12px";
+              sample(a, "12px", "24px", 42, 63 / 112);
+              a.rangeStart = "entry calc(20% + 1em)";
+              a.rangeEnd = {rangeName:"exit", offset:CSS.percent(100).sub(CSS.px(10))};
+              sample(a, "calc(20% + 12px)", "calc(100% - 10px)", 100 * 53 / 150, 53 / 118);
+              item.style.fontSize = "10px";
+              sample(a, "calc(20% + 10px)", "calc(100% - 10px)", 100 * 55 / 150, 55 / 120);
+              item.style.fontSize = "12px";
+              a.cancel();
+              const b = animate(scroll, "10em", {offset:CSS.px(360)});
+              sample(b, "120px", "360px", 10, 55 / 240);
+              b.rangeEnd = "30em";
+              item.style.fontSize = "10px";
+              sample(b, "100px", "300px", 100 * 75 / 550, 75 / 200);
+              b.rangeStart = {offset:CSS.percent(10).add(CSS.px(20))};
+              b.rangeEnd = "calc(80% - 40px)";
+              sample(b, "calc(10% + 20px)", "calc(80% - 40px)", 100 * 100 / 550, 100 / 325);
+              for (const bad of ["entry 5deg", {offset:CSS.s(2)}, "calc(50% + 2s)", "calc(2 + 4)"]) {
+                try { b.rangeStart = bad; checks.push("accepted invalid unit"); }
+                catch (e) { if (!(e instanceof TypeError)) checks.push(String(e)); }
+              }
+            } catch (error) { checks.push(String(error)); }
+            document.title = checks.length ? checks.join("|") : "ok";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func samplesExplicitScrollSourcesAndSeparateViewSubjects() async throws {
         let page = Page(
             html: """
@@ -170,26 +429,61 @@ import Testing
               [{ opacity: 0 }, { opacity: 1 }],
               { timeline: new ScrollTimeline({ source }), fill: "both" }
             );
+            const view = new ViewTimeline({ subject, inset: "10px 20%" });
+            const symmetric = new ViewTimeline({ subject, inset: "20%" });
+            const endInset = CSS.percent(20);
+            const typed = new ViewTimeline({ subject, inset: new Set([CSS.px(10), endInset]) });
+            endInset.value = 70;
+            const single = new ViewTimeline({ subject, inset: [CSS.percent(20)] });
+            const automatic = new ViewTimeline({ subject, inset: [new CSSKeywordValue("auto")] });
+            const invalid = [
+              [], [CSS.deg(1)], [new CSSKeywordValue("none")], [CSS.px(1), CSS.px(2), CSS.px(3)],
+            ];
+            const rejectsInvalid = invalid.every(inset => {
+              try { new ViewTimeline({ subject, inset }); return false; }
+              catch (e) { return e instanceof TypeError; }
+            });
+            let rejected = false;
+            try { new ViewTimeline({ subject, inset: "10px 20% auto" }); }
+            catch (e) { rejected = e instanceof TypeError; }
             const viewAnimation = viewTarget.animate(
               [{ opacity: 0 }, { opacity: 1 }],
-              { timeline: new ViewTimeline({ subject }), fill: "both" }
+              { timeline: view, fill: "both" }
             );
             const near = (actual, expected) => Math.abs(Number(actual) - expected) < 0.00001;
             const first = [
               near(scrollAnimation.effect.getComputedTiming().progress, .5),
               near(getComputedStyle(scrollTarget).opacity, .5),
-              near(viewAnimation.effect.getComputedTiming().progress, .5),
-              near(getComputedStyle(viewTarget).opacity, .5),
+              rejected, rejectsInvalid,
+              near(typed.currentTime.value, 100 * 80 / 170),
+              near(view.currentTime.value, 100 * 80 / 170),
+              near(viewAnimation.effect.getComputedTiming().progress, 80 / 170),
+              near(getComputedStyle(viewTarget).opacity, 80 / 170),
             ];
             source.scrollTop = 140;
             viewport.scrollTop = 150;
             const second = [
               near(scrollAnimation.effect.getComputedTiming().progress, .7),
               near(getComputedStyle(scrollTarget).opacity, .7),
-              near(viewAnimation.effect.getComputedTiming().progress, .75),
-              near(getComputedStyle(viewTarget).opacity, .75),
+              near(single.currentTime.value, symmetric.currentTime.value),
+              near(symmetric.currentTime.value, 100 * 130 / 160),
+              near(view.currentTime.value, 100 * 130 / 170),
+              near(viewAnimation.effect.getComputedTiming().progress, 130 / 170),
+              near(getComputedStyle(viewTarget).opacity, 130 / 170),
             ];
-            document.title = first.concat(second).every(Boolean) ? "ok" : [
+            viewport.style.height = "200px";
+            viewport.scrollTop = 100;
+            const resized = [
+              near(typed.currentTime.value, 64),
+              near(automatic.currentTime.value, 100 * 200 / 300),
+              near(view.currentTime.value, 100 * 160 / 250),
+              near(viewAnimation.effect.getComputedTiming().progress, 160 / 250),
+              near(getComputedStyle(viewTarget).opacity, 160 / 250),
+              near(new ViewTimeline({ subject, inset: "auto" }).currentTime.value, 100 * 200 / 300),
+            ];
+            document.title = first.concat(second, resized).every(Boolean) ? "ok" : [
+              first.join(","), second.join(","), resized.join(","),
+              view.currentTime.value,
               scrollAnimation.effect.getComputedTiming().progress,
               getComputedStyle(scrollTarget).opacity,
               viewAnimation.effect.getComputedTiming().progress,

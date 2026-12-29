@@ -1,3 +1,6 @@
+import Foundation
+import Platform
+
 /// A missing entry tracks the markup default. A clean entry can differ from
 /// that default after a type or range change without setting the dirty flag.
 final class ControlValue {
@@ -215,14 +218,21 @@ extension Node {
         case "date", "time", "datetime-local", "week", "month":
             return .unicode(TemporalInput(value.text, type: type)?.serialized ?? "")
         case "range": return .unicode(rangeValue(current: value.text).serialized)
-        case "color":
-            let value = value.text
-            guard value.utf8.count == 7, value.first == "#",
-                value.dropFirst().allSatisfy({ $0.isASCII && $0.isHexDigit })
-            else { return "#000000" }
-            return .unicode(value.asciiLowercased)
+        case "color": return .unicode(Self.sanitizedColorInput(value.text))
         default: return value
         }
+    }
+
+    private static func sanitizedColorInput(_ source: String) -> String {
+        let value = source.trimmingCharacters(in: CharacterSet(charactersIn: " \t\n\r\u{c}"))
+            .asciiLowercased
+        if value.utf8.count == 7, value.first == "#",
+            value.dropFirst().allSatisfy({ $0.isASCII && $0.isHexDigit })
+        {
+            return value
+        }
+        guard let rgb = CSSNamedColors.rgb[value] else { return "#000000" }
+        return String(format: "#%06x", rgb)
     }
 }
 

@@ -1406,6 +1406,46 @@ import Testing
         #expect(sheet.style(for: standards.mixedASCII)["border-left-color"] == nil)
     }
 
+    @Test func repeatedClassChecksKeepWhitespaceAndQuirksSemantics() {
+        let document = Node(tag: "#document")
+        let node = Node(
+            tag: "div",
+            attributes: ["class": "alpha\tbeta Café K state-a density-tight mode-card tone-blue"]
+        )
+        document.append(node)
+        let sheet = StyleSheet(
+            """
+            .alpha.beta { color: rgb(1, 0, 0) }
+            .beta.alpha { background-color: rgb(2, 0, 0) }
+            .beta.missing { width: 9px }
+            .beta.K { width: 8px }
+            .Café.beta { outline-color: rgb(3, 0, 0) }
+            """,
+            viewportWidth: 800
+        )
+        let standard = sheet.style(for: node)
+        #expect(standard["color"] == "rgb(1, 0, 0)")
+        #expect(standard["background-color"] == "rgb(2, 0, 0)")
+        #expect(standard["width"] == nil)
+        #expect(standard["outline-color"] == "rgb(3, 0, 0)")
+
+        document.quirksMode = true
+        node.setAttribute(
+            "class",
+            value: "ALPHA beta Café state-a density-tight mode-card tone-blue"
+        )
+        let quirks = sheet.style(for: node)
+        #expect(quirks["color"] == "rgb(1, 0, 0)")
+        #expect(quirks["background-color"] == "rgb(2, 0, 0)")
+        #expect(quirks["outline-color"] == "rgb(3, 0, 0)")
+
+        node.setAttribute(
+            "class",
+            value: "ALPHA beta cafÉ state-a density-tight mode-card tone-blue"
+        )
+        #expect(sheet.style(for: node)["outline-color"] == nil)
+    }
+
     @Test func mediaPseudoClassesMatchHTMLMediaElementsAndDefaults() throws {
         let document = Node.htmlDocument(title: nil)
         let body = try #require(document.descendants.first { $0.tag == "body" })

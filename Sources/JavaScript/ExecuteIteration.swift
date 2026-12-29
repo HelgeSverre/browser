@@ -11,7 +11,34 @@ extension JSInterpreter {
     @inline(never)
     func getIterator(_ frame: JSFramePointer, _ pc: UnsafePointer<Int32>) throws {
         _ = begin(frame, pc)
-        try beginIteration(of: register(2, frame, pc).pointee, register(1, frame, pc))
+        let source = register(2, frame, pc)
+        if source.isObject {
+            let state = executionState
+            let isPristine = source.knownObject._withUnsafeGuaranteedRef { array -> Bool in
+                guard array.kind == .array, !array.isProxy, !array.hasStoredSymbols,
+                    array.prototypeRef?.toOpaque() == Unmanaged.passUnretained(arrayPrototype).toOpaque(),
+                    let arrayValues,
+                    let initialArrayIteratorNext,
+                    let methodPtr = arrayPrototype.valuePointer(at: state.pointee.arrayIterator),
+                    methodPtr.isObject,
+                    methodPtr.knownObject.toOpaque() == Unmanaged.passUnretained(arrayValues).toOpaque(),
+                    let nextPtr = arrayIteratorPrototypeObject.valuePointer(
+                        at: state.pointee.arrayIteratorNext
+                    ),
+                    nextPtr.isObject,
+                    nextPtr.knownObject.toOpaque()
+                        == Unmanaged.passUnretained(initialArrayIteratorNext).toOpaque()
+                else { return false }
+                return true
+            }
+            if isPristine {
+                let target = register(1, frame, pc)
+                (target + 1).store(.number(Double(bitPattern: 0)))
+                target.store(source.pointee)
+                return
+            }
+        }
+        try beginIteration(of: source.pointee, register(1, frame, pc))
     }
 
     /// Starts an iteration of any value, with the method that its iterator comes from if that is known.
@@ -47,41 +74,73 @@ extension JSInterpreter {
     }
 
     /// The next value of an iteration, or nil if there is none. Then, and after an error, it has ended.
+    @inline(__always)
     func nextValue(of registers: UnsafeMutablePointer<JSValue>) throws -> JSValue? {
+        switch try nextStep(of: registers, reusing: nil) {
+        case .done: return nil
+        case .value(let value): return value
+        case .reused: preconditionFailure("unused reuse")
+        }
+    }
+
+    /// The next step of an iteration, optionally reusing a uniquely owned 2-element entry tuple.
+    func nextStep(
+        of registers: UnsafeMutablePointer<JSValue>,
+        reusing reuse: UnsafeMutablePointer<JSValue>?
+    ) throws -> JSIterationStep {
         guard registers.isObject else {
             guard case .string(let text) = registers.pointee, case .number(let position) = registers[1] else {
-                return nil
+                return .done
             }
-            return try nextCharacter(of: text, at: position, registers)
+            guard let value = try nextCharacter(of: text, at: position, registers) else { return .done }
+            return .value(value)
         }
         do {
             try step()
-            let yielded: JSValue? = try registers.knownObject._withUnsafeGuaranteedRef {
-                iterator -> JSValue? in
+            let outcome: JSIterationStep = try registers.knownObject._withUnsafeGuaranteedRef {
+                iterator -> JSIterationStep in
                 if case .number(let position) = registers[1] {
                     guard iterator.kind == .array else {
                         var index = Int(truncatingIfNeeded: position.bitPattern)
-                        let value = try nextValue(ofBuiltin: iterator, at: &index)
+                        let step = try nextStep(ofBuiltin: iterator, at: &index, reusing: reuse)
                         (registers + 1).initialize(to: .number(Double(bitPattern: UInt64(index))))
-                        return value
+                        return step
                     }
                     let index = Int(truncatingIfNeeded: position.bitPattern)
-                    guard index < iterator.arrayLength else { return nil }
+                    guard index < iterator.arrayLength else { return .done }
                     (registers + 1).initialize(to: .number(Double(bitPattern: UInt64(index + 1))))
-                    if index < iterator.elements.count { return iterator.elements[index] }
+                    if index < iterator.elements.count { return .value(iterator.elements[index]) }
                     // A hole takes what the prototypes have for it.
-                    return try get(iterator, String(index))
+                    return .value(try get(iterator, String(index)))
                 }
                 if let coroutine = resumable(iterator, registers + 1) {
                     let (value, outcome) = try resume(coroutine, .next, .undefined)
-                    if outcome == .value { return value }
-                    if outcome == .result { return try iteratorStepValue(value) }
-                    return nil
+                    if outcome == .value { return .value(value) }
+                    if outcome == .result {
+                        return try iteratorStepValue(value).map(JSIterationStep.value) ?? .done
+                    }
+                    return .done
                 }
                 if case .iteration(let state) = iterator.builtinSlots,
                     isOriginalNext(registers[1], of: state)
                 {
-                    return try nextValue(of: state)
+                    return try nextStep(of: state, reusing: reuse)
+                }
+                if case .regExpIteration(let state) = iterator.builtinSlots,
+                    let nextFn = regExpIntrinsics.iteratorNext,
+                    (registers + 1).isObject,
+                    (registers + 1).knownObject.toOpaque() == Unmanaged.passUnretained(nextFn).toOpaque(),
+                    let pattern = plainPattern(state.matcher),
+                    regExpIntrinsics.execIsIntact
+                {
+                    if state.isDone { return .done }
+                    let step = try nextMatch(state, pattern, reusing: reuse)
+                    if case .done = step {
+                        state.isDone = true
+                    } else if !state.isGlobal {
+                        state.isDone = true
+                    }
+                    return step
                 }
                 var result = JSValue.undefined
                 if (registers + 1).isObject {
@@ -114,10 +173,10 @@ extension JSInterpreter {
                     ptr.end()
                     return value
                 }
-                return value
+                return value.map(JSIterationStep.value) ?? .done
             }
-            if yielded == nil { registers.store(.undefined) }
-            return yielded
+            if case .done = outcome { registers.store(.undefined) }
+            return outcome
         } catch {
             registers.store(.undefined)
             throw error
@@ -188,9 +247,86 @@ extension JSInterpreter {
                 throw error
             }
         }
-        let value = try nextValue(of: registers)
-        if value != nil || !isLoop { target.store(value ?? .undefined) }
-        frame.pointee.instruction = pc + (isLoop ? value == nil ? Int(pc[3]) : 4 : 3)
+        // Fast path for custom iterators whose `next` is a JS function: avoid `JSIterationStep`
+        // boxing and extra closures by reading `done` and `value` directly from the stack result.
+        if registers.isObject, !(registers + 1).isNumber, (registers + 1).isObject {
+            let nextRef = (registers + 1).knownObject
+            if let code = nextRef._withUnsafeGuaranteedRef({ $0.enteredCode }),
+                registers.knownObject._withUnsafeGuaranteedRef({ $0.builtinSlots == nil })
+            {
+                let isDone: Bool
+                do {
+                    try step()
+                    var result = JSValue.undefined
+                    isDone = try withUnsafeMutablePointer(to: &result) { ptr -> Bool in
+                        ptr.deinitialize(count: 1)
+                        do {
+                            try runNoArgs(
+                                code,
+                                function: nextRef,
+                                this: registers.knownObject,
+                                into: ptr
+                            )
+                        } catch {
+                            ptr.initialize(to: .undefined)
+                            throw error
+                        }
+                        guard ptr.isObject else {
+                            ptr.end()
+                            throw JSError.type("an iterator result must be an object")
+                        }
+                        let state = executionState
+                        let done = try ptr.knownObject._withUnsafeGuaranteedRef { object -> Bool in
+                            if let donePtr = object.valuePointer(at: state.pointee.iteratorDone) {
+                                if case .boolean(let flag) = donePtr.pointee {
+                                    if flag { return true }
+                                } else if JSInterpreter.toBoolean(donePtr.pointee) {
+                                    return true
+                                }
+                            } else {
+                                let value =
+                                    try data(of: object, .string("done"), &state.pointee.iteratorDone)
+                                    ?? get(object, "done")
+                                if JSInterpreter.toBoolean(value) { return true }
+                            }
+                            if let valuePtr = object.valuePointer(at: state.pointee.iteratorValue) {
+                                target.store(valuePtr.pointee)
+                            } else {
+                                let value =
+                                    try data(of: object, .string("value"), &state.pointee.iteratorValue)
+                                    ?? get(object, "value")
+                                target.store(value)
+                            }
+                            return false
+                        }
+                        ptr.end()
+                        return done
+                    }
+                    if isDone {
+                        registers.store(.undefined)
+                        if !isLoop { target.store(.undefined) }
+                    }
+                } catch {
+                    registers.store(.undefined)
+                    throw error
+                }
+                frame.pointee.instruction = pc + (isLoop ? isDone ? Int(pc[3]) : 4 : 3)
+                return frame
+            }
+        }
+        let step = try nextStep(of: registers, reusing: isLoop ? target : nil)
+        let isDone: Bool
+        switch step {
+        case .done:
+            if !isLoop { target.store(.undefined) }
+            isDone = true
+        case .value(let value):
+            target.store(value)
+            isDone = false
+        case .reused:
+            isDone = false
+        }
+        frame.pointee.instruction = pc + (isLoop ? isDone ? Int(pc[3]) : 4 : 3)
         return frame
     }
 
@@ -248,16 +384,16 @@ extension JSInterpreter {
             }
             return
         }
-        let next = registers[1]
-        if case .number(let position) = next {
+        if (registers + 1).isNumber {
             let needsRealIterator = registers.knownObject._withUnsafeGuaranteedRef { object in
-                object.collection != nil || !arrayIteratorsHaveNoReturn
+                object.kind != .array && object.collection != nil || !arrayIteratorsHaveNoReturn
             }
             guard needsRealIterator else {
                 registers.store(.undefined)
                 return
             }
         }
+        let next = registers[1]
         guard case .object(var iterator) = registers.pointee else { return }
         // An error of `return` finds the iteration ended and does not close it again.
         registers.store(.undefined)
@@ -378,14 +514,14 @@ extension JSInterpreter {
     private var arrayIteratorsHaveNoReturn: Bool {
         let first = arrayIteratorPrototypeObject
         let known = executionState.pointee.returnlessIterators
-        if first.shapeID == known.receiver {
-            let last = withUnsafeBytes(of: known.hops) { hops in
-                first.end(
-                    of: hops.baseAddress.unsafelyUnwrapped.assumingMemoryBound(to: UInt32.self),
-                    depth: 2
-                )
-            }
-            if let last, last._withUnsafeGuaranteedRef({ $0.prototypeRef == nil }) { return true }
+        if first.shapeID == known.receiver,
+            let middle = first.prototypeRef,
+            middle._withUnsafeGuaranteedRef({ $0.shapeID }) == known.hops.0,
+            let last = middle._withUnsafeGuaranteedRef({ $0.prototypeRef }),
+            last._withUnsafeGuaranteedRef({ $0.shapeID }) == known.hops.1,
+            last._withUnsafeGuaranteedRef({ $0.prototypeRef == nil })
+        {
+            return true
         }
         func hasNone(_ object: JSObject, before parent: JSObject?) -> Bool {
             !object.isProxy && object.prototype === parent && object.ownProperty(.string("return")) == nil

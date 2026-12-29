@@ -64,13 +64,15 @@ extension Engine {
     /// style/attribute mutations. Returns `.unchanged` or `.paintOnly` when no
     /// layout geometry changed, `.repositionedOutOfFlow` when only provably
     /// overflow- and size-invariant out-of-flow boxes moved or a fixed box
-    /// needs fresh transformed client rects, or `.rebuild` (restoring the
-    /// previous tree cleanly) otherwise.
-    func updateGeometryStyles(_ root: Box, inlineStyleTarget: Node? = nil) -> GeometryStyleResult {
+    /// needs fresh transformed client rects, `.reflow` for isolated block sizing,
+    /// or `.rebuild` when the original tree must be replaced.
+    func updateGeometryStyles(_ root: Box, inlineStyleTarget: ObjectIdentifier? = nil) -> GeometryStyleResult
+    {
         discardOtherContainerContents()
 
         var rollback: [GeometryRollbackEntry] = []
         var changedBoxes: [(box: Box, parent: Box?)] = []
+        var reflow = false
         var paintChanged = false
         var repositioned = false
         var transformedFixedBox = false
@@ -198,7 +200,7 @@ extension Engine {
 
         /// Find the box targeted by a direct inline style write. This scan only
         /// compares node identity and avoids recascading unrelated siblings.
-        func box(forInlineStyleTarget target: Node) -> (
+        func box(forInlineStyleTarget target: ObjectIdentifier) -> (
             box: Box,
             parent: Box?,
             hasPotentialHitClipAncestor: Bool
@@ -209,7 +211,7 @@ extension Engine {
             var pending: [(box: Box, parent: Box?, hasPotentialHitClipAncestor: Bool)] = [(root, nil, false)]
             while let current = pending.popLast() {
                 let box = current.box
-                if !box.isGenerated, box.node === target { return current }
+                if !box.isGenerated, ObjectIdentifier(box.node) == target { return current }
                 let childParent =
                     box.isAnonymousBox && box.pseudoElement == nil
                     ? current.parent : box
@@ -299,7 +301,22 @@ extension Engine {
             if !box.hasViewportTypography, hasViewportTypography(cascaded) { return false }
             let updated = resolvedFontSize(in: cascaded, parent: styleParent)
 
-            if updated != box.cascadedStyle {
+            // A document-wide selector or animation can rule out direct lookup.
+            // Continue checking the whole cascade, including hidden children and
+            // generated content, before accepting an isolated sizing change.
+            let styleChanged = updated != box.cascadedStyle
+            if styleChanged, ObjectIdentifier(box.node) == inlineStyleTarget,
+                canReflowBlock(
+                    box,
+                    parent: styleParent,
+                    updated: updated,
+                    changed: updated.changedNames(from: box.cascadedStyle)
+                )
+            {
+                guard !reflow, rollback.isEmpty else { return false }
+                reflow = true
+            } else if styleChanged {
+                guard !reflow else { return false }
                 if box.node.namespace != .html || box.isTable || box.displayKind.isTablePart
                     || box.select != nil || box.node.tag == "details" || box.node.isHTMLDialog
                     || box.backdrop != nil
@@ -330,7 +347,7 @@ extension Engine {
                         !hasStickyBoxes, !hasAutoContentVisibility,
                         box.bypassedScrollers.isEmpty,
                         box.overflowExtent == .zero, box.startOverflow == 0,
-                        !hasAnchorDependence(box.cascadedStyle), !hasAnchorDependence(updated),
+                        !Self.hasAnchorDependence(box.cascadedStyle), !Self.hasAnchorDependence(updated),
                         !hasViewportFixedOrAnchorDescendant(box)
                     else {
                         return false
@@ -515,6 +532,12 @@ extension Engine {
             return true
         }
 
+        let blockReflow = GeometryStyleResult(
+            update: .reflow,
+            requiresPaintRebuild: false,
+            invalidatesScrollGeometry: true,
+            effectsChanged: false
+        )
         let inlineChange = inlineStyleTarget.flatMap(box(forInlineStyleTarget:))
         let updatedInlineTransform: Bool
         if let inlineChange {
@@ -528,6 +551,9 @@ extension Engine {
                 parent: inlineChange.parent
             )
             let changed = updated.changedNames(from: box.cascadedStyle)
+            if canReflowBlock(box, parent: inlineChange.parent, updated: updated, changed: changed) {
+                return blockReflow
+            }
             let transformProperties: Set<String> = ["transform", "translate", "rotate", "scale"]
             if !changed.isSubset(of: transformProperties) || changed.isEmpty
                 || box.node.namespace != .html || box.isTable || box.displayKind.isTablePart
@@ -578,6 +604,9 @@ extension Engine {
                 updatedOutOfFlowClientBox: nil
             )
         }
+
+        // layoutDocument updates the timeline after rebuilding the subtree.
+        if reflow { return blockReflow }
 
         if let timeline {
             switch timeline.updateChanged(changedBoxes, sheet: sheet, viewport: viewport, fonts: fonts) {
@@ -639,13 +668,69 @@ extension Engine {
         )
     }
 
+    /// Rebuild the changed subtree and rerun flow so later boxes move and
+    /// overflow is recomputed. The caller must exclude style changes elsewhere.
+    private func canReflowBlock(
+        _ box: Box,
+        parent: Box?,
+        updated: ComputedStyle,
+        changed: Set<String>
+    ) -> Bool {
+        guard !changed.isEmpty, box.displayKind == .block || box.displayKind == .flex,
+            parent?.displayKind == .block,
+            box.positioning == .static, !box.floatSideKind.isFloating, !box.isTopLayer,
+            !box.isReplaced, box.node.namespace == .html, box.node.isElement,
+            box.node.tag != "body", box.node.tag != "html", box.node.shadowRoot == nil,
+            !Self.unsupportedDefiniteTags.contains(box.node.tag),
+            !sheet.hasContainerQueries, !hasQueryContainers, !hasAutoContentVisibility,
+            updated["transition-duration"] == nil, updated["transition-delay"] == nil,
+            !generatedAttributes.contains("style"), timeline?.needsBoxSync != true,
+            box.inheritedAnimatedBaseStyle.isEmpty
+        else { return false }
+
+        if let targets = timeline?.animatedTargets, !targets.isEmpty {
+            let animated = Set(targets.map(\.element))
+            guard !animated.contains(ObjectIdentifier(box.node)),
+                !box.node.flatTreeDescendants.contains(where: { animated.contains(ObjectIdentifier($0)) })
+            else { return false }
+        }
+
+        return changed.allSatisfy { property in
+            let dimension: CSSDimension?
+            switch property {
+            case "height", "min-height", "max-height":
+                // The rebuilt subtree resolves the expression against the current containing block.
+                if property == "max-height", updated[property]?.hasPrefix("calc(") == true { return true }
+                dimension = updated.sizingDimension(property)
+            case "margin-top", "margin-right", "margin-bottom", "margin-left":
+                dimension = updated.spacingDimension(property)
+            default: return false
+            }
+            switch dimension {
+            case .zero: return true
+            case .px(let value): return value.isFinite
+            default: return false
+            }
+        }
+    }
+
     /// Computes a provably independent `offsetWidth`/`offsetHeight`/`clientWidth`/`clientHeight`
     /// for `node` without laying out unrelated parts of the document. Returns `nil` whenever
     /// container queries, intrinsic sizing, flex/grid stretch, animations, or ancestor dependence
     /// could influence the result.
-    func definiteDimension(for node: Node, isClient: Bool, isHorizontal: Bool) -> Double? {
+    static func definiteDimension(
+        for node: Node,
+        isClient: Bool,
+        isHorizontal: Bool,
+        sheet: StyleSheet,
+        environment: LayoutViewport,
+        timeline: DocumentTimeline?
+    ) -> Double? {
+        let viewport = environment.size
+        let scale = validScale(environment.scale)
+        let scrollbarStyle = environment.scrollbarStyle
         guard node.namespace == .html, node.isElement, node.shadowRoot == nil,
-            !sheet.hasContainerQueries, !hasQueryContainers, !hasAutoContentVisibility,
+            !sheet.hasContainerQueries,
             !Self.unsupportedDefiniteTags.contains(node.tag),
             !node.isModalDialog, !node.isFullscreenElement, !node.isPopoverOpen,
             let document = node.nodeDocument,
@@ -709,10 +794,17 @@ extension Engine {
             return width > 0 ? max(1, floor(width * scale)) / scale : 0
         }
 
+        // Before layout the timeline may not have seen newly matched declarations.
+        func requiresLayout(_ style: ComputedStyle) -> Bool {
+            if let name = style["animation-name"], name != "none" { return true }
+            return DocumentTimeline.hasActiveTransitionDeclaration(style)
+                || (style["container-type"] ?? "normal") != "normal"
+        }
+
         var parentStyle: ComputedStyle = [:]
         var parentFontSize = 16.0
         var rootFontSize = 16.0
-        var anyNonBlockAncestor = false
+        var hasDependentAncestor = false
         var anyAncestorEstablishesFixedCB = false
 
         for index in 0..<(chain.count - 1) {
@@ -725,6 +817,7 @@ extension Engine {
                 containers: [],
                 rootFontSize: rootFontSize
             )
+            if requiresLayout(style) || el.tag == "details" || el.shadowRoot != nil { return nil }
             let rawFont = style["font-size"] ?? ""
             if usesUnsupportedUnit(rawFont) { return nil }
             let fontSize: Double
@@ -749,14 +842,18 @@ extension Engine {
             if ContentVisibility(style["content-visibility"]) != .visible { return nil }
             if style.writingModeKind != .horizontalTB { return nil }
 
-            let isBlockAncestor =
-                (displayKind == .block || displayKind == .flowRoot || displayKind == .listItem)
+            // Flex sizing applies to the item, not its independently sized descendants.
+            // Require a block parent. Boxless wrappers (display: contents) remain
+            // unsupported because they can expose the target as a direct flex item.
+            let outerFlex = displayKind.isFlex && index < chain.count - 2
+            let independentAncestor =
+                (displayKind == .block || displayKind == .flowRoot || displayKind == .listItem || outerFlex)
                 && !Self.unsupportedDefiniteTags.contains(el.tag)
                 && (style["column-count"] == nil || style["column-count"] == "auto")
                 && (style["column-width"] == nil || style["column-width"] == "auto")
-            if !isBlockAncestor { anyNonBlockAncestor = true }
+            if !independentAncestor { hasDependentAncestor = true }
 
-            if establishesFixedContainingBlock(
+            if Self.establishesFixedContainingBlock(
                 style: style,
                 isInline: displayKind == .inline,
                 isRoot: index == 0
@@ -775,6 +872,7 @@ extension Engine {
             containers: [],
             rootFontSize: rootFontSize
         )
+        if requiresLayout(nodeStyle) { return nil }
         let rawNodeFont = nodeStyle["font-size"] ?? ""
         if usesUnsupportedUnit(rawNodeFont) { return nil }
         let nodeFontSize: Double
@@ -805,7 +903,7 @@ extension Engine {
         if let ratio = nodeStyle["aspect-ratio"], !ratio.isEmpty, ratio.lowercased() != "auto" {
             return nil
         }
-        if hasAnchorDependence(nodeStyle) { return nil }
+        if Self.hasAnchorDependence(nodeStyle) { return nil }
 
         let position = nodeStyle["position"] ?? "static"
         let isFixedViewport = position == "fixed" && !anyAncestorEstablishesFixedCB
@@ -816,7 +914,7 @@ extension Engine {
                 return nil
             }
         } else {
-            if anyNonBlockAncestor { return nil }
+            if hasDependentAncestor { return nil }
             if let floatVal = nodeStyle["float"], !floatVal.isEmpty, floatVal != "none" { return nil }
             guard
                 displayKind == .block || displayKind == .flowRoot || displayKind == .flex
@@ -973,7 +1071,7 @@ extension Engine {
         return isClient ? max(0, borderBoxAxis - borderAxis) : borderBoxAxis
     }
 
-    private func hasAnchorDependence(_ style: ComputedStyle) -> Bool {
+    private static func hasAnchorDependence(_ style: ComputedStyle) -> Bool {
         if let anchor = style["position-anchor"], !anchor.isEmpty, anchor != "auto" { return true }
         if let area = style["position-area"], !area.isEmpty, area != "none" { return true }
         if let name = style["anchor-name"], !name.isEmpty, name != "none" { return true }
@@ -985,7 +1083,7 @@ extension Engine {
         return false
     }
 
-    private func establishesFixedContainingBlock(
+    private static func establishesFixedContainingBlock(
         style: ComputedStyle,
         isInline: Bool,
         isRoot: Bool

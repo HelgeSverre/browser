@@ -531,6 +531,216 @@ struct LibraryCollectionTests {
                 && out2.join() === "1,2,3"
                 && out3.join() === "42" && selfRef.value === 42
             """,
+            // Entry tuple reuse preserves identity when tuples escape or become WeakMap keys.
+            """
+            const items = [10, 20, 30];
+            let sum = 0;
+            for (const [i, x] of items.entries()) sum += i * 100 + x;
+            const saved = [];
+            for (const pair of items.entries()) saved.push(pair);
+            const wm = new WeakMap();
+            const seen = [];
+            for (const pair of items.entries()) { wm.set(pair, pair[0] + 1); seen.push(wm.get(pair)); }
+            const map = new Map([[1, "a"], [2, "b"], [3, "c"]]);
+            const mapSaved = [];
+            for (const entry of map) mapSaved.push(entry);
+            let mapSum = "";
+            for (const [k, v] of map) mapSum += k + v;
+            sum === 360
+                && saved.length === 3 && saved[0] !== saved[1] && saved[1] !== saved[2]
+                && saved[0].join() === "0,10" && saved[2].join() === "2,30"
+                && seen.join() === "1,2,3"
+                && mapSaved.length === 3 && mapSaved[0] !== mapSaved[1]
+                && mapSaved[0].join() === "1,a" && mapSaved[2].join() === "3,c"
+                && mapSum === "1a2b3c"
+            """,
+            // Fused Iterator Helper pipelines match spec for counters, short-circuit take, errors,
+            // re-entrancy, and monkey-patched next/return.
+            """
+            const calls = [];
+            const r1 = [1, 2, 3, 4, 5, 6].values()
+                .map((x, i) => { calls.push("m" + i); return x * 2; })
+                .filter((x, i) => { calls.push("f" + i); return x > 4; })
+                .drop(1)
+                .take(2)
+                .reduce((acc, x, i) => { calls.push("r" + i); return acc + x; }, 0);
+            const r2 = [1, 2, 3, 4].values().map(x => x * 10).reduce((a, b) => a + b);
+            const r3 = [1, 2, 3].values().map(() => { throw "never"; }).take(0).reduce((a, b) => a + b, 7);
+            let emptyErr = false;
+            try { [1, 2].values().take(0).reduce((a, b) => a + b); } catch (e) { emptyErr = e instanceof TypeError; }
+            let reentrantErr = false;
+            const selfPipe = [1, 2, 3].values().map(x => { selfPipe.next(); return x; });
+            try { selfPipe.reduce((a, b) => a + b, 0); } catch (e) { reentrantErr = e instanceof TypeError; }
+            let closed = 0;
+            const arrIter = [1, 2, 3, 4].values();
+            arrIter.return = () => { closed++; return { done: true }; };
+            const r4 = arrIter.take(2).reduce((a, b) => a + b, 0);
+            const customNext = [1, 2].values();
+            let customCalls = 0;
+            const origNext = customNext.next.bind(customNext);
+            customNext.next = () => { customCalls++; return origNext(); };
+            const r5 = customNext.map(x => x + 1).reduce((a, b) => a + b, 0);
+            let midErr = false;
+            const boomPipe = [1, 2, 3].values().map(x => { if (x === 2) throw "boom"; return x; });
+            try { boomPipe.filter(Boolean).reduce((a, b) => a + b, 0); } catch (e) { midErr = e === "boom"; }
+            // Non-outermost take(1) must not read or step past its limit even if downstream drops or maps.
+            let getterHit = false;
+            const arrMap = [1, 2];
+            const r6 = arrMap.values()
+                .take(1)
+                .map(x => {
+                    Object.defineProperty(arrMap, 1, { get() { getterHit = true; return 99; } });
+                    return x * 3;
+                })
+                .reduce((a, b) => a + b, 0);
+            const arrFilter = [1, 2];
+            const r7 = arrFilter.values()
+                .take(1)
+                .filter(() => {
+                    Object.defineProperty(arrFilter, 1, { get() { getterHit = true; return 99; } });
+                    return false;
+                })
+                .reduce((a, b) => a + b, 5);
+            r1 === 18 && calls.join() === "m0,f0,m1,f1,m2,f2,m3,f3,r0,m4,f4,r1"
+                && r2 === 100 && r3 === 7 && emptyErr && reentrantErr
+                && r4 === 3 && closed === 1 && r5 === 5 && customCalls === 3
+                && midErr && boomPipe.next().done === true
+                && r6 === 3 && r7 === 5 && !getterHit
+            """,
+            // Keyed collection number canonicalization, inline string keys, object->plain overwrite,
+            // and small-set algebra boundaries.
+            """
+            const m = new Map();
+            m.set(-0, "zero");
+            m.set(NaN, "nan1");
+            m.set(NaN, "nan2");
+            m.set("k1", "s1");
+            m.set("longer-string-key-value", "s2");
+            const obj = { id: 1 };
+            m.set(obj, { nested: true });
+            m.set(obj, 42);
+            const s1 = new Set([1, 2, 3, 4, 5, 6]);
+            const s2 = new Set([4, 5, 6, 7]);
+            const s3 = new Set([2, 3]);
+            m.get(0) === "zero" && m.get(NaN) === "nan2" && m.get("k1") === "s1"
+                && m.get("longer-string-key-value") === "s2" && m.get(obj) === 42
+                && s1.union(s2).size === 7 && s1.intersection(s2).size === 3
+                && s1.difference(s2).size === 3 && s3.isSubsetOf(s1) && !s2.isSubsetOf(s1)
+                && !s1.isDisjointFrom(s2) && s3.isDisjointFrom(new Set([9, 10]))
+            """,
+        ])
+    }
+
+    @Test(
+        "matchAll reuse, /v Unicode sets, groupBy sessions, weak transitions, and custom iterator fast paths preserve spec semantics"
+    )
+    func outliersFastPaths() throws {
+        try check([
+            // /v Unicode property sets with Latin-1 matches, non-escaping matchAll reuse, escaping retention,
+            // non-global TypeError, and custom Symbol.matchAll override.
+            """
+            const rx = /[\\p{L}--[a-m]]+/gv;
+            const text = "alpha \\u00e9t\\u00e9 omega \\u00f1u";
+            const summary = [];
+            for (const m of text.matchAll(rx)) summary.push(m[0] + "@" + m.index);
+            const kept = [];
+            for (const m of text.matchAll(rx)) kept.push(m);
+            const distinct = kept.length === summary.length && kept[0] !== kept[1]
+                && kept.every((m, i) => m[0] + "@" + m.index === summary[i] && m.input === text);
+            const rx2 = new RegExp("[\\\\p{L}--[a-m]]+", "gv");
+            const compiled = [];
+            for (const m of text.matchAll(rx2)) compiled.push(m[0]);
+            let nonGlobalErr = false;
+            try { "abc".matchAll(/a/v); } catch (e) { nonGlobalErr = e instanceof TypeError; }
+            const custom = /a/g;
+            custom[Symbol.matchAll] = () => ["override"];
+            const overridden = [...("abc".matchAll(custom))].join();
+            let sameVarOk = true;
+            for (const m of "x1 y2".matchAll(/[a-z]+/gv)) {
+                if (m.input !== "x1 y2") sameVarOk = false;
+            }
+            for (const m of "p3 q4".matchAll(/[a-z]+/gv)) {
+                if (m.input !== "p3 q4") sameVarOk = false;
+            }
+            distinct && compiled.join() === kept.map(m => m[0]).join()
+                && nonGlobalErr && overridden === "override" && sameVarOk
+            """,
+            // Object.groupBy and Map.groupBy with alternating ASCII keys, >2 keys, digit keys, symbols,
+            // and callback throws.
+            """
+            const sym = Symbol("g");
+            const g1 = Object.groupBy([1, 2, 3, 4, 5], x => x & 1 ? "odd" : "even");
+            const g2 = Object.groupBy([0, 1, 2, 3], x => x === 3 ? sym : x % 3);
+            const g3 = Map.groupBy([1, 2, 3, 4], x => x & 1 ? "a" : 2);
+            const g4 = Object.groupBy([1, 2, 3], x => x === 1 ? "k1" : x === 2 ? "k2" : "k3");
+            let objErr = false, mapErr = false;
+            try { Object.groupBy([1, 2], x => { if (x === 2) throw "stop"; return "a"; }); } catch (e) { objErr = e === "stop"; }
+            try { Map.groupBy([1, 2], x => { if (x === 2) throw "stop"; return "a"; }); } catch (e) { mapErr = e === "stop"; }
+            g1.odd.join() === "1,3,5" && g1.even.join() === "2,4"
+                && g2["0"].join() === "0" && g2["1"].join() === "1" && g2["2"].join() === "2" && g2[sym].join() === "3"
+                && g3.get("a").join() === "1,3" && g3.get(2).join() === "2,4"
+                && g4.k1.join() === "1" && g4.k2.join() === "2" && g4.k3.join() === "3"
+                && objErr && mapErr
+            """,
+            // WeakMap transitioning from plain-only values to heap references and objects, overwriting existing
+            // keys, and bulk death/reuse across rounds.
+            """
+            let ok = true;
+            for (let round = 0; round < 3; round++) {
+                const wm = new WeakMap(), ws = new WeakSet(), keys = [];
+                for (let i = 0; i < 40; i++) {
+                    const k = { i, round };
+                    keys.push(k);
+                    wm.set(k, i);
+                    if (i & 1) ws.add(k);
+                }
+                wm.set(keys[0], 999);
+                if (wm.get(keys[0]) !== 999) ok = false;
+                const payload = { nested: round };
+                wm.set(keys[1], payload);
+                wm.set(keys[2], "plain-overwrite");
+                if (wm.get(keys[1]) !== payload || wm.get(keys[2]) !== "plain-overwrite") ok = false;
+                if (wm.get(keys[3]) !== 3 || !ws.has(keys[3]) || ws.has(keys[4])) ok = false;
+                wm.set(keys[1], 7);
+                if (wm.get(keys[1]) !== 7) ok = false;
+            }
+            ok
+            """,
+            // Custom JS iterator fast path: normal completion, getter done/value, non-object result, throw, break/return.
+            """
+            let closed = 0;
+            const make = n => ({
+                [Symbol.iterator]() {
+                    let i = 0;
+                    return {
+                        next: () => i < n ? { value: i++, done: false } : { value: undefined, done: true },
+                        return() { closed++; return {}; },
+                    };
+                },
+            });
+            let sum = 0;
+            for (const x of make(10)) sum += x;
+            for (const x of make(10)) { if (x === 3) break; sum += x; }
+            const getterIt = {
+                [Symbol.iterator]() {
+                    let i = 0;
+                    return {
+                        next() {
+                            return {
+                                get done() { return i >= 2; },
+                                get value() { return i++ * 10; },
+                            };
+                        },
+                    };
+                },
+            };
+            const getterVals = [];
+            for (const x of getterIt) getterVals.push(x);
+            let badRes = false, threw = false;
+            try { for (const x of { [Symbol.iterator]: () => ({ next: () => 42 }) }) {} } catch (e) { badRes = e instanceof TypeError; }
+            try { for (const x of { [Symbol.iterator]: () => ({ next: () => { throw "iter-err"; } }) }) {} } catch (e) { threw = e === "iter-err"; }
+            sum === 48 && closed === 1 && getterVals.join() === "0,10" && badRes && threw
+            """,
         ])
     }
 }

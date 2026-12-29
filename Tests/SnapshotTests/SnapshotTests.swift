@@ -305,4 +305,23 @@ struct SnapshotTests {
         try #require(result.status == 0, "\(result.errors)")
         #expect(result.output.hasPrefix("updated · "))
     }
+
+    @Test func clientRectangleTraceIncludesTransforms() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let page = folder.appending(path: "page.html")
+        let output = folder.appending(path: "page.png")
+        try """
+        <style>body{margin:0}div{width:10px;height:20px;transform:rotate(90deg);transform-origin:0 0}</style>
+        <div></div>
+        """.write(to: page, atomically: true, encoding: .utf8)
+
+        let layout = await run([page.path, output.path, "40", "20", "--trace"])
+        let client = await run([page.path, output.path, "40", "20", "--trace", "--trace-client-rects"])
+        try #require(layout.status == 0, "\(layout.errors)")
+        try #require(client.status == 0, "\(client.errors)")
+        #expect(layout.output.contains("div  (0.0, 0.0, 10.0, 20.0)"))
+        #expect(client.output.contains("div  (-20.0, 0.0, 20.0,"))
+    }
 }

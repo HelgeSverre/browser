@@ -44,6 +44,8 @@ package struct ScrollSnapshot: Sendable {
     private let strips: [[IndexedCommand]]
     private let tallCommands: [IndexedCommand]
     private let anchoredCommands: [AnchoredCommand]
+    /// Static backdrop sources admitted by `Recording`.
+    private let retainedBackdropAreas: [CGRect]
     private let isIndexed: Bool
 
     init(_ list: DisplayList, recording: Recording, scale: Double) {
@@ -167,6 +169,7 @@ package struct ScrollSnapshot: Sendable {
             self.anchoredCommands = []
             isIndexed = false
         }
+        retainedBackdropAreas = recording.retainedBackdropAreas
     }
 
     private static func verticalRange(of command: DrawCommand) -> (minY: CGFloat, maxY: CGFloat)? {
@@ -237,6 +240,11 @@ package struct ScrollSnapshot: Sendable {
             return false
         }
         let visible = viewport.offsetBy(dx: 0, dy: scroll)
+        // A backdrop filter samples the current target. Repaint while its source is visible:
+        // a recorded page and a fresh viewport may otherwise provide different input pixels even
+        // when the filter box itself fits the viewport. Once it leaves the viewport, projection is
+        // equivalent again and can resume without rebuilding the document recording.
+        if retainedBackdropAreas.contains(where: { $0.intersects(visible) }) { return false }
         // Viewport paint culls descendants before rotating their surface.
         // At an edge it can therefore choose a different set of descendants.
         return !rotations.contains { visible.intersects($0) && !visible.contains($0) }
@@ -355,6 +363,10 @@ package struct ScrollSnapshot: Sendable {
         var uncachedImages: [CGRect] = []
         var rotations: [CGRect] = []
         var inFixedLayer = false
+        private var hasFixedContent = false
+        private var hasFixedBlur = false
+        private var hasUnsafeBackdropContext = false
+        fileprivate private(set) var retainedBackdropAreas: [CGRect] = []
 
         init(size: CGSize, viewport: CGSize, scroll: Double) {
             canvas = CGRect(origin: .zero, size: size)
@@ -400,6 +412,46 @@ package struct ScrollSnapshot: Sendable {
             }
         }
 
+        /// Document-attached blurs require fresh paint when visible. A single fixed blur
+        /// can stay in paint order as an anchored group. Each projected display list
+        /// samples the scrolling commands behind it on the new viewport surface.
+        func acceptsRetainedBackdrop(
+            _ effects: GroupEffects,
+            for box: Box,
+            hasEffectAncestor: Bool
+        ) -> Bool {
+            guard !hasFixedContent, !hasUnsafeBackdropContext, !hasEffectAncestor,
+                effects.opacity == 1, effects.opacityEffect == nil, effects.filters.isEmpty,
+                effects.mask == nil, effects.clipShape == nil, effects.blendMode == .normal,
+                effects.transform.isIdentity, effects.transformEffect == nil,
+                !effects.preserves3D, !effects.hidesBackface,
+                let backdrop = effects.backdrop, backdrop.filters.count == 1,
+                case .blur(let radius) = backdrop.filters[0], radius > 0
+            else { return false }
+            if box.isViewportFixed {
+                guard retainedBackdropAreas.isEmpty, !box.isTopLayer else { return false }
+                hasFixedBlur = true
+                return true
+            }
+            guard !inFixedLayer, !box.outOfFlow || box.positioning == .absolute else { return false }
+            retainedBackdropAreas.append(backdrop.area)
+            return true
+        }
+
+        /// A sibling with only constant opacity blends in paint order without moving
+        /// the sampled pixels. An ancestor still changes the backdrop root and is
+        /// tracked by the visit context even when a positioned child paints later.
+        func recordBackdropContext(_ effects: GroupEffects?) {
+            guard let effects, effects.backdrop == nil else { return }
+            if effects.opacity < 1, effects.opacityEffect == nil, effects.filters.isEmpty,
+                effects.blendMode == .normal, !effects.needsRasterization
+            {
+                return
+            }
+            hasUnsafeBackdropContext = true
+            if hasFixedBlur || !retainedBackdropAreas.isEmpty { supported = false }
+        }
+
         /// The commands at the end of the list move in front of the one at `start`.
         func moveCommands(from tail: Range<Int>, to start: Int) {
             guard !tail.isEmpty, start < tail.lowerBound, let last = anchored.last, last >= start else {
@@ -415,7 +467,13 @@ package struct ScrollSnapshot: Sendable {
 
         func record(_ box: Box, commands: Range<Int>, isolated: Bool) {
             if box.isViewportFixed || box.isTopLayer {
-                anchored.insert(integersIn: commands)
+                if !commands.isEmpty {
+                    if !retainedBackdropAreas.isEmpty || (hasFixedBlur && hasFixedContent) {
+                        supported = false
+                    }
+                    hasFixedContent = true
+                    anchored.insert(integersIn: commands)
+                }
                 fixed.insert(ObjectIdentifier(box.node))
                 fixed.formUnion(box.node.flatTreeDescendants.map(ObjectIdentifier.init))
             } else if isolated, let last = anchored.last, last >= commands.lowerBound {

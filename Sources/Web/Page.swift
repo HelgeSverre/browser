@@ -887,6 +887,10 @@ public final class Page {
                 scrollbarStyle: viewport.scrollbarStyle
             )
         }
+        geometry.currentStyleContext = { [weak self] in
+            guard let self else { return nil }
+            return (self.styleSheet, self.timeline)
+        }
         geometry.trace = forcedLayoutTrace
         geometry.now = frameClock
         clientGeometry = geometry
@@ -957,7 +961,11 @@ public final class Page {
         {
             return prepared.tree
         }
-        return PreparedLayout(
+        return makeLayoutTree(for: viewport, sheet: sheet)
+    }
+
+    private func makeLayoutTree(for viewport: LayoutViewport, sheet: StyleSheet) -> PreparedLayout {
+        PreparedLayout(
             document,
             sheet: sheet,
             viewport: viewport.size,
@@ -2197,6 +2205,7 @@ public final class Page {
         var needsPaint = false
         var animatedStylesChanged = false
         package var animationTickImpact: DocumentTimeline.StyleTickImpact = .none
+        var retainedStyleMutation: ScriptBridge.RetainedStyleMutation?
         var refreshedLayout: ObjectIdentifier?
         package let styleAttributesChanged: Bool
         package let userActions: UserActionState
@@ -2219,6 +2228,39 @@ public final class Page {
 
         /// Apply document changes to the retained layout and report whether the frame needs painting.
         package func applyLayout(to layout: inout LayoutEngine?) -> Bool {
+            if needsLayout, !needsPaint, !animatedStylesChanged, !styleAttributesChanged,
+                userActions.isEmpty, editedTextControls.isEmpty, refreshedLayout == nil, history == nil,
+                let mutation = retainedStyleMutation, let current = layout
+            {
+                if mutation.inlineStyleTarget == nil, let target = mutation.classMutationTarget,
+                    let isolated = current.updateForIsolatedClassPaint(
+                        target: target,
+                        changedNames: mutation.classMutationNames,
+                        usesQuirksMode: mutation.classMutationUsesQuirksMode
+                    )
+                {
+                    switch isolated {
+                    case .unchanged, .paintOnly: return true
+                    case .repositionedOutOfFlow, .reflow: break
+                    case .rebuild:
+                        layout = nil
+                        return true
+                    }
+                }
+                switch current.updateForGeometry(
+                    inlineStyleTarget: mutation.inlineStyleTarget,
+                    classMutation: mutation.classMutationTarget.map {
+                        ($0, mutation.classMutationNames, mutation.classMutationUsesQuirksMode)
+                    }
+                ) {
+                case .unchanged, .paintOnly, .repositionedOutOfFlow, .reflow:
+                    if current.requiresPaintRebuild { layout = nil }
+                    return true
+                case .rebuild:
+                    layout = nil
+                    return true
+                }
+            }
             if needsLayout || (refreshedLayout != nil && refreshedLayout != layout.map(ObjectIdentifier.init))
             {
                 layout = nil
@@ -2838,11 +2880,16 @@ public final class Page {
         bridge.styleAttributesChanged = false
         let scrolled = bridge.scrollChanged
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
+        let retainedStyleMutation =
+            !formControlsChanged && !measuredScroll && !scrolled
+                && !animatedStylesChanged && !bridge.animatedStylesChanged && plannedSubmissions.isEmpty
+            ? bridge.takeRetainedStyleMutation() : nil
         return TaskUpdate(
             needsLayout: bridge.needsLayout || formControlsChanged || measuredScroll,
             needsPaint: needsPaint || scrolled || bridge.needsPaint || location.pendingScroll != nil,
             animatedStylesChanged: animatedStylesChanged || bridge.animatedStylesChanged,
             animationTickImpact: tickImpact,
+            retainedStyleMutation: retainedStyleMutation,
             styleAttributesChanged: styleAttributesChanged,
             userActions: changes,
             editedTextControls: document.takeEditedTextControls(),
@@ -3013,6 +3060,11 @@ public final class Page {
         // A write measured after a mutation may have updated only a provisional
         // layout. Reflow the retained tree from the shared offsets in that case.
         let measuredScroll = scrolled && clientGeometry?.hasPresentedLayout != true
+        let retainedStyleMutation =
+            wasFullscreen == isFullscreen && arrival == nil && !formControlsChanged
+                && !imagesNeedLayout && !measuredScroll && !scrolled && scripts?.animatedStylesChanged != true
+                && plannedSubmissions.isEmpty && followed?.scrolledFrame != true
+            ? scripts?.takeRetainedStyleMutation() : nil
         if scripts?.observesAnimationLifecycleEvents != true {
             _ = timeline.pollLifecycleEvents()
         }
@@ -3025,6 +3077,7 @@ public final class Page {
             needsPaint: scrolled || scripts?.needsPaint == true || refreshedLayout != nil
                 || location.pendingScroll != nil,
             animatedStylesChanged: scripts?.animatedStylesChanged == true,
+            retainedStyleMutation: retainedStyleMutation,
             refreshedLayout: refreshedLayout,
             styleAttributesChanged: styleAttributesChanged,
             userActions: outcome.changes,
@@ -3152,42 +3205,27 @@ public final class Page {
         let target = viewport ?? LayoutViewport(size: .zero)
         let selectors = document.selectorRevision
         let sheets = authorSheets.revision
-        let tree: PreparedLayout?
-        if sheet.fontFaces.isEmpty {
-            tree = nil
-        } else {
-            tree = PreparedLayout(
-                document,
-                sheet: sheet,
-                viewport: target.size,
-                fontSources: fontSources(for: sheet),
-                scale: target.scale,
-                scrollbarStyle: target.scrollbarStyle,
-                scrollOffsets: scrollOffsets,
-                visitedLink: visitedLink,
-                imageProvider: imageProvider,
-                canvasProvider: canvasProvider,
-                videoControlsProvider: videoControlsProvider
-            )
-        }
-        let initialFontPaths = tree?.requestedFonts() ?? []
-        fonts.retainEarlyDemand(for: initialFontPaths)
+        // A local object image can replace its entire fallback subtree. Font demand
+        // accumulates during discovery, so build that tree only after image decoding.
+        let hasFaces = !sheet.fontFaces.isEmpty
+        let deferTree = hasFaces && nodes.contains { $0.tag == "object" && $0.imageSource != nil }
+        var tree = hasFaces && !deferTree ? makeLayoutTree(for: target, sheet: sheet) : nil
         fonts.policy = policy
         var asynchronousInitialFonts = Set<String>()
         var fontDisplayDeadline: ContinuousClock.Instant?
-        // Defer initial font prefetch when unresolved `<object data>` elements exist so
-        // fonts referenced only by `<object>` fallback content are not fetched before image
-        // resolution determines whether the fallback is replaced.
-        let deferFontsForObjects = nodes.contains { $0.tag == "object" && $0["data"] != nil }
-        if let tree, !deferFontsForObjects {
-            try await prepareFonts(
-                in: tree,
-                fonts: fonts,
-                sheet: sheet,
-                paths: initialFontPaths,
-                asynchronous: &asynchronousInitialFonts,
-                displayDeadline: &fontDisplayDeadline
-            )
+        if !deferTree {
+            let initialFontPaths = tree?.requestedFonts() ?? []
+            fonts.retainEarlyDemand(for: initialFontPaths)
+            if let tree {
+                try await prepareFonts(
+                    in: tree,
+                    fonts: fonts,
+                    sheet: sheet,
+                    paths: initialFontPaths,
+                    asynchronous: &asynchronousInitialFonts,
+                    displayDeadline: &fontDisplayDeadline
+                )
+            }
         }
         var (files, failedImages, blocked) = try await imageFiles
         if !preloadedImageTasks.isEmpty {
@@ -3235,16 +3273,20 @@ public final class Page {
         refreshResponsiveImages(requests)
         requests.finishInitial(nodes, notify: scripts != nil)
         requests.forEachSelection { if blocked.contains($0.source) { _ = collapse($0.node) } }
+        if deferTree { tree = makeLayoutTree(for: target, sheet: sheet) }
         if let tree {
-            if !images.isEmpty || !responsiveImages.isEmpty {
+            let hasImages = !images.isEmpty || !responsiveImages.isEmpty
+            if !deferTree && hasImages {
                 tree.updateImages(images, provider: imageProvider)
             }
-            if deferFontsForObjects || !images.isEmpty || !responsiveImages.isEmpty {
+            if deferTree || hasImages {
+                let paths = tree.requestedFonts()
+                if deferTree { fonts.retainEarlyDemand(for: paths) }
                 try await prepareFonts(
                     in: tree,
                     fonts: fonts,
                     sheet: sheet,
-                    paths: tree.requestedFonts(),
+                    paths: paths,
                     asynchronous: &asynchronousInitialFonts,
                     displayDeadline: &fontDisplayDeadline
                 )

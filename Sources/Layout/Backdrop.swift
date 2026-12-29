@@ -53,7 +53,7 @@ extension Box {
     /// missing or non-`<filter>` targets as no-ops (Filter Effects 1 §5).
     func operations(
         ofFilter property: String,
-        images: [String: DecodedImage] = [:]
+        engine: Engine? = nil
     ) -> [FilterOperation]? {
         let filter = self[property]
         guard !filter.isEmpty, filter.lowercased() != "none" else { return nil }
@@ -80,7 +80,7 @@ extension Box {
                         currentColor: color
                     )
                 else { continue }
-                populateHTMLFilterPayloads(&graph, images: images)
+                populateHTMLFilterPayloads(&graph, engine: engine, size: frame.size)
                 operations.append(.svgFilter(graph))
             default:
                 let single = serializedSingleFilter(function)
@@ -96,11 +96,12 @@ extension Box {
         return operations
     }
 
-    /// Attaches resolved `FillPaint`, `StrokePaint`, and loaded/`data:` `<feImage>` bitmaps to
+    /// Resolves paint inputs, bitmap resources and same-document SVG fragments for
     /// an SVG filter graph targeting this HTML box.
     func populateHTMLFilterPayloads(
         _ graph: inout SVGFilterGraph,
-        images: [String: DecodedImage]
+        engine: Engine?,
+        size: CGSize
     ) {
         if graph.fillPaint == nil {
             graph.fillPaint = resolvedFilterPaintColor(
@@ -116,7 +117,8 @@ extension Box {
                 defaultColor: nil
             )
         }
-        attachFilterImages(images, to: &graph)
+        attachFilterImages(engine?.images ?? [:], to: &graph)
+        engine?.attachFilterFragments(to: &graph, for: self, size: size)
     }
 
     private func resolvedFilterPaintColor(
@@ -160,7 +162,7 @@ extension Box {
 func attachFilterImages(_ images: [String: DecodedImage], to graph: inout SVGFilterGraph) {
     for step in graph.steps {
         guard case .image(let source, _, _, _) = step.primitive,
-            !source.isEmpty,
+            !source.isEmpty, !source.hasPrefix("#"),
             graph.resolvedImages[source] == nil
         else { continue }
         if let decoded = images[source] {

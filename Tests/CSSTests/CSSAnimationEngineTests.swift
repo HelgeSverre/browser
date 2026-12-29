@@ -1510,6 +1510,24 @@ struct CSSAnimationEngineTests {
         )
         #expect(CSSPropertyValue.normalized("bogus 0%", for: "animation-range") == nil)
 
+        let mixed = try #require(
+            ScrollTimeline.expandAnimationRange("entry calc(20% + 1em) exit calc(100% - 10px)")
+        )
+        let range = try AnimationRange(
+            start: #require(ScrollTimeline.parseRangeEdge(mixed.starts)),
+            end: #require(ScrollTimeline.parseRangeEdge(mixed.ends, isEnd: true))
+        )
+        // Entry spans 300..400 and exit spans 500..600, so the active interval is 330..590.
+        let sample = ViewTimelineMetrics(
+            subjectStart: 500,
+            subjectSize: 100,
+            scrollportSize: 200,
+            scrollOffset: 460
+        )
+        #expect(range.viewProgress(metrics: sample, lengths: CSSLength(fontSize: 10, viewport: .zero)) == 0.5)
+        #expect(ScrollTimeline.parseRangeEdge("entry calc(20% + 1deg)") == nil)
+        #expect(ScrollTimeline.parseRangeEdge("calc(2 + 3)") == nil)
+
         // Shorthand expansion + named range math (V=200, S=100, S_0=500, no inset):
         // cover=[300,600], contain=[400,500], entry=[300,400], exit=[500,600].
         let sheet = StyleSheet(
@@ -1630,7 +1648,7 @@ struct CSSAnimationEngineTests {
         )
         #expect(contain.viewProgress(metrics: degenerate) == 1)
 
-        // Asymmetric inset: first value insets entry/start edge (bottom), second insets exit/end edge (top).
+        // The subject enters through the end edge and leaves through the start edge.
         let asymmetric = ViewTimelineMetrics(
             subjectStart: 240,
             subjectSize: 80,
@@ -1638,9 +1656,9 @@ struct CSSAnimationEngineTests {
             insetStart: 40,
             insetEnd: 10
         )
-        #expect(asymmetric.cover == (120, 310))
-        #expect(asymmetric.bounds(for: .entry) == (120, 200))
-        #expect(asymmetric.bounds(for: .exit) == (230, 310))
+        #expect(asymmetric.cover == (90, 280))
+        #expect(asymmetric.bounds(for: .entry) == (90, 170))
+        #expect(asymmetric.bounds(for: .exit) == (200, 280))
 
         // Named range edge resolved against maxScroll does not double-add maxScroll.
         let lengths = CSSLength(fontSize: 16, viewport: .zero)

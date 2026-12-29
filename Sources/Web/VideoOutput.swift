@@ -19,11 +19,38 @@ enum VideoOutputEvent: Sendable {
 }
 
 /// A decoded picture together with the media timestamp selected by the native
-/// output for presentation. The image stays within the retained paint path;
-/// the document coordinator receives only the timestamp.
+/// output for presentation. Native polling can account for a picture before
+/// the retained paint list needs its bitmap, so conversion stays on demand.
 struct VideoPlaybackFrame: @unchecked Sendable {
-    let image: CGImage
     let presentationTime: Double
+    private enum Source {
+        case image(CGImage)
+        case buffer(CVPixelBuffer, CIContext)
+    }
+
+    private let source: Source
+
+    init(image: CGImage, presentationTime: Double) {
+        self.presentationTime = presentationTime
+        source = .image(image)
+    }
+
+    init(buffer: CVPixelBuffer, imageContext: CIContext, presentationTime: Double) {
+        self.presentationTime = presentationTime
+        source = .buffer(buffer, imageContext)
+    }
+
+    func renderedImage() -> CGImage? {
+        switch source {
+        case .image(let image):
+            return image
+        case .buffer(let buffer, let imageContext):
+            let image = CIImage(cvPixelBuffer: buffer)
+            let extent = image.extent.integral
+            guard !extent.isEmpty else { return nil }
+            return imageContext.createCGImage(image, from: extent)
+        }
+    }
 }
 
 /// The subset of native playback consumed by the document media state.
@@ -220,14 +247,13 @@ final class VideoOutput: NSObject, VideoPlayback, @unchecked Sendable {
                 let buffer = frameOutput.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &displayTime),
                 CMTimeCompare(displayTime, state.lastFrameTime) != 0
             else { return nil }
-            let image = CIImage(cvPixelBuffer: buffer)
-            let extent = image.extent.integral
-            guard !extent.isEmpty, let rendered = imageContext.createCGImage(image, from: extent) else {
-                return nil
-            }
             guard let presentationTime = usableSeconds(displayTime) else { return nil }
             state.lastFrameTime = displayTime
-            return VideoPlaybackFrame(image: rendered, presentationTime: presentationTime)
+            return VideoPlaybackFrame(
+                buffer: buffer,
+                imageContext: imageContext,
+                presentationTime: presentationTime
+            )
         }
     }
 

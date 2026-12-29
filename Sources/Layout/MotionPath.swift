@@ -10,32 +10,51 @@ extension Box {
     /// and before `transform`. Returns `nil` for `offset-path: none`.
     func motionPathMatrix(in bounds: CGRect) -> matrix_double4x4? {
         let rawPath = self["offset-path"]
-        guard !rawPath.isEmpty, rawPath.asciiLowercased != "none",
+        guard !rawPath.isEmpty,
             let parsedPath = CSSMotionPath.Path.parse(rawPath)
         else { return nil }
 
         let distanceText = self["offset-distance"].isEmpty ? "0px" : self["offset-distance"]
+
+        func samplePath(_ path: CGPath, closed: Bool, declaredLength: Double? = nil) -> (
+            point: CGPoint, angle: Double
+        )? {
+            let measure = SVGPathMeasure(path)
+            guard measure.length.isFinite, measure.length > 0 else { return measure.point(at: 0) }
+            // Resolve percentages in the author's units before scaling mixed lengths to the measured contour.
+            let basis = declaredLength.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? measure.length
+            var distance = lengths.resolve(distanceText, basis: basis) ?? 0
+            if closed {
+                distance = distance.truncatingRemainder(dividingBy: basis)
+                if distance < 0 { distance += basis }
+            }
+            return measure.point(at: distance * (measure.length / basis))
+        }
+
         let sample: (point: CGPoint, angle: Double)?
         switch parsedPath {
         case .none:
             return nil
         case .path(let segments):
             guard let cgPath = svgPathData(segments.text) else { return nil }
-            let measure = SVGPathMeasure(cgPath)
             let isClosed = segments.segments.last.map { $0.command == "Z" || $0.command == "z" } ?? false
-            let distance = lengths.resolve(distanceText, basis: measure.length) ?? 0
-            let effectiveDistance: Double
-            if measure.length > 0 {
-                if isClosed {
-                    let wrapped = distance.truncatingRemainder(dividingBy: measure.length)
-                    effectiveDistance = wrapped < 0 ? wrapped + measure.length : wrapped
-                } else {
-                    effectiveDistance = min(max(distance, 0), measure.length)
-                }
-            } else {
-                effectiveDistance = 0
-            }
-            sample = measure.point(at: effectiveDistance)
+            sample = samplePath(cgPath, closed: isClosed)
+        case .url(let reference):
+            guard let shape = svgFragmentElement(reference, tag: nil, from: node), shape.namespace == .svg,
+                let path = SVGImage.measurablePath(
+                    for: shape,
+                    lengths: SVGLengthContext(withoutLayout: shape)
+                )
+            else { return nil }
+            var transform = SVGImage.transform(of: shape)
+            guard let contour = path.copy(using: &transform) else { return nil }
+            var closed = false
+            contour.applyWithBlock { closed = $0.pointee.type == .closeSubpath }
+            sample = samplePath(
+                contour,
+                closed: closed,
+                declaredLength: svgAttribute(shape, "pathLength").flatMap(Double.init)
+            )
         case .shape(let clip):
             let (reference, boxRadii) = motionPathReferenceBox(for: clip.reference)
             guard
@@ -48,7 +67,6 @@ extension Box {
             else {
                 return nil
             }
-            let measure = SVGPathMeasure(cgPath)
             let isClosed: Bool
             switch clip.shape {
             case .commands(let commands, _, _):
@@ -60,19 +78,7 @@ extension Box {
             case .url:
                 isClosed = false
             }
-            let distance = lengths.resolve(distanceText, basis: measure.length) ?? 0
-            let effectiveDistance: Double
-            if measure.length > 0, measure.length.isFinite {
-                if isClosed {
-                    let wrapped = distance.truncatingRemainder(dividingBy: measure.length)
-                    effectiveDistance = wrapped < 0 ? wrapped + measure.length : wrapped
-                } else {
-                    effectiveDistance = min(max(distance, 0), measure.length)
-                }
-            } else {
-                effectiveDistance = 0
-            }
-            sample = measure.point(at: effectiveDistance)
+            sample = samplePath(cgPath, closed: isClosed)
         case .ray(let degrees, let size, let contain, let position):
             let boxSize = bounds.size
             let containingSize = CGSize(

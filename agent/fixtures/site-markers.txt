@@ -41,3 +41,16 @@ ytimg.com
 0xr5cqbz-qc
 60-nsnzwmv0
 terminal_videoposter
+e24.no
+dagbladet.no
+tv2.no
+nettavisen.no
+kode24.no
+tu.no
+tek.no
+aftenposten.no
+bt.no
+abcnyheter.no
+arstechnica.com
+theguardian.com
+hn.algolia.com

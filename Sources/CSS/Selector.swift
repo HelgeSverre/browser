@@ -333,12 +333,68 @@ private func addingSpecificity(_ lhs: Int, _ rhs: Int) -> Int {
     return overflow ? Int.max : value
 }
 
-private struct MatchContext {
+/// A stylesheet checks many rules against the same subject. Long class lists make a repeated
+/// byte walk expensive, while short lists are cheaper to scan than to cache. This value stays in
+/// the match context, so ordinary style matching makes no reference or dictionary allocation.
+private struct SubjectClassMembership {
+    private static let cacheThreshold = 48
+
+    let subject: ObjectIdentifier
+    var tokens: [Substring]?
+
+    init(_ subject: Node) {
+        self.subject = ObjectIdentifier(subject)
+    }
+
+    mutating func contains(_ name: String, in node: Node, list: String, quirksMode: Bool) -> Bool {
+        guard ObjectIdentifier(node) == subject, list.utf8.count >= Self.cacheThreshold else {
+            return containsSelectorToken(list, name, asciiCaseInsensitive: quirksMode)
+        }
+        if tokens == nil {
+            var parsed: [Substring] = []
+            forEachSelectorToken(list) { parsed.append($0) }
+            tokens = parsed
+        }
+        if quirksMode {
+            return tokens!.contains { matchesASCII($0, name, caseInsensitive: true) }
+        }
+        // Keep the direct matcher's byte comparison for ASCII names. Swift equality
+        // alone also accepts canonically equivalent non-ASCII characters.
+        if name.utf8.allSatisfy({ $0 < 0x80 }) {
+            return tokens!.contains { $0.utf8.elementsEqual(name.utf8) }
+        }
+        return tokens!.contains { $0 == name }
+    }
+}
+
+struct MatchContext {
     let scope: Node?
     var shadowHost: Node?
     var visitedLink: Node?
     var isQuirksMode = false
     let stack = NativeStackLimit()
+    private var classMembership: SubjectClassMembership?
+
+    init(
+        scope: Node?,
+        shadowHost: Node?,
+        visitedLink: Node? = nil,
+        isQuirksMode: Bool = false,
+        cacheClassesFor subject: Node? = nil
+    ) {
+        self.scope = scope
+        self.shadowHost = shadowHost
+        self.visitedLink = visitedLink
+        self.isQuirksMode = isQuirksMode
+        self.classMembership = subject.map(SubjectClassMembership.init)
+    }
+
+    mutating func containsClass(_ name: String, in node: Node, list: String) -> Bool {
+        if classMembership != nil {
+            return classMembership!.contains(name, in: node, list: list, quirksMode: isQuirksMode)
+        }
+        return containsSelectorToken(list, name, asciiCaseInsensitive: isQuirksMode)
+    }
 
     // The host replaces the shadow root for child and descendant selectors,
     // but traversal from the shadow sheet cannot continue into the outer tree.
@@ -601,6 +657,22 @@ struct Selector: Sendable {
         pseudoElement == nil && slottedCompound == nil && partSelector == nil
     }
 
+    /// A class change can alter another element's matched rules when the class
+    /// participates in a relationship, such as an ancestor, sibling, relative
+    /// selector, or an `of <selector-list>` sibling filter. Direct compound
+    /// selectors only affect the element that owns the changed class.
+    func classMutationCanAffectOtherElements(_ names: Set<String>) -> Bool {
+        guard !names.isEmpty else { return false }
+        if components.dropLast().contains(where: { $0.mentionsAnyClass(in: names) }) {
+            return true
+        }
+        return components.last?.classMutationCanAffectOtherElements(names) ?? false
+    }
+
+    func mentionsAnyClass(in names: Set<String>) -> Bool {
+        components.contains { $0.mentionsAnyClass(in: names) }
+    }
+
     func matches(_ node: Node, scope: Node? = nil) -> Bool {
         guard matchesElementDirectly else { return false }
         return matchesOriginating(node, scope: scope)
@@ -616,6 +688,12 @@ struct Selector: Sendable {
             visitedLink: visited ? node : nil,
             isQuirksMode: node.nodeDocument?.quirksMode == true
         )
+        return matches(node, context: &context)
+    }
+
+    /// Reuses per-node predicate state while a stylesheet checks its candidates for one element.
+    func matchesOriginating(_ node: Node, context: inout MatchContext) -> Bool {
+        guard !components.isEmpty else { return false }
         return matches(node, context: &context)
     }
 
@@ -921,6 +999,17 @@ private struct Compound: Sendable {
     /// Names that ancestors of a matching element have.
     var ancestorKeys: [AncestorFilter.Key] { requiredSelectors.flatMap(\.ancestorKeys) }
 
+    func mentionsAnyClass(in names: Set<String>) -> Bool {
+        classes.contains(where: names.contains)
+            || conditions.contains { $0.mentionsAnyClass(in: names) }
+    }
+
+    /// Conditions on the subject can still let a class change affect another
+    /// element when they inspect a relative descendant or sibling filter.
+    func classMutationCanAffectOtherElements(_ names: Set<String>) -> Bool {
+        conditions.contains { $0.classMutationCanAffectOtherElements(names) }
+    }
+
     func matches(_ node: Node, context: inout MatchContext) -> Bool {
         guard node.isElement else { return false }
         if node === context.shadowHost && !canMatchHost { return false }
@@ -943,7 +1032,7 @@ private struct Compound: Sendable {
         if !classes.isEmpty {
             guard let list = node.attributeList["class"] else { return false }
             for name in classes
-            where !containsSelectorToken(list, name, asciiCaseInsensitive: context.isQuirksMode) {
+            where !context.containsClass(name, in: node, list: list) {
                 return false
             }
         }
@@ -1020,19 +1109,48 @@ private enum Condition: Sendable {
         }
     }
 
+    func mentionsAnyClass(in names: Set<String>) -> Bool {
+        switch self {
+        case .host(let compound): return compound?.mentionsAnyClass(in: names) ?? false
+        case .hostContext(let compound): return compound.mentionsAnyClass(in: names)
+        case .attribute(let name, _, _, _): return name.asciiLowercased == "class"
+        case .alternatives(let selectors, _), .has(let selectors):
+            return selectors.contains { $0.mentionsAnyClass(in: names) }
+        case .nthOf(_, _, let filter):
+            return filter.selectors.contains { $0.mentionsAnyClass(in: names) }
+        case .action, .nth, .heading, .dir, .lang, .pseudo, .state, .never:
+            return false
+        }
+    }
+
+    func classMutationCanAffectOtherElements(_ names: Set<String>) -> Bool {
+        switch self {
+        case .hostContext(let compound): return compound.mentionsAnyClass(in: names)
+        case .has(let selectors): return selectors.contains { $0.mentionsAnyClass(in: names) }
+        case .nthOf(_, _, let filter): return filter.selectors.contains { $0.mentionsAnyClass(in: names) }
+        case .alternatives(let selectors, _):
+            return selectors.contains { $0.classMutationCanAffectOtherElements(names) }
+        case .host(let compound): return compound?.classMutationCanAffectOtherElements(names) ?? false
+        case .action, .attribute, .nth, .heading, .dir, .lang, .pseudo, .state, .never:
+            return false
+        }
+    }
+
     func matches(_ node: Node, context: inout MatchContext) -> Bool {
         switch self {
         case .host(let argument):
             guard node === context.shadowHost else { return false }
             guard let argument else { return true }
             // Evaluate the argument against the host in its own tree.
+            let shadowHost = context.shadowHost
             context.shadowHost = nil
-            defer { context.shadowHost = node }
+            defer { context.shadowHost = shadowHost }
             return argument.matches(node, context: &context)
         case .hostContext(let argument):
             guard node === context.shadowHost else { return false }
+            let shadowHost = context.shadowHost
             context.shadowHost = nil
-            defer { context.shadowHost = node }
+            defer { context.shadowHost = shadowHost }
             var current: Node? = node
             while let candidate = current {
                 if candidate.isElement, argument.matches(candidate, context: &context) {

@@ -78,6 +78,23 @@ struct JSSiteCache<Entry: JSCacheEntry> {
     /// Compile-time byte offset of the inline `first` cache entry for JIT inherited-data lookup.
     static var jitFirstOffset: Int { MemoryLayout<Self>.offset(of: \.first)! }
 
+    /// Snapshots cached entries for Tier-2 polymorphic speculation when the cache has not
+    /// overflowed (`misses == 0`).
+    func snapshotOverflowEntries() -> (entries: [Entry], overflowed: Bool) {
+        if misses != 0 { return ([], true) }
+        var result: [Entry] = []
+        let n = Int(count)
+        guard n > 0 else { return (result, false) }
+        result.reserveCapacity(n)
+        result.append(first)
+        if let more, n > 1 {
+            for idx in 0..<(n - 1) {
+                result.append(more[idx])
+            }
+        }
+        return (result, false)
+    }
+
     /// The result of `body` for the entry that was added first, if it is one of a shape.
     @inline(__always)
     static func whenFirst(

@@ -1190,6 +1190,31 @@ struct ClipAndFilterRenderingTests {
         #expect(pixel(dark, x: 15, y: 15) == darkCanvas)
         #expect(pixel(dark, x: 5, y: 5) == pixel(dark, x: 15, y: 15))
 
+        let metadata = "<meta name='color-scheme' content='dark'><div></div>"
+        let swatch = "body { margin: 0 } div { width: 10px; height: 10px; background: currentColor }"
+        let preferred = try render(metadata, css: swatch, size: size, metal: metal)
+        #expect(pixel(preferred, x: 15, y: 15) == darkCanvas)
+        #expect(pixel(preferred, x: 5, y: 5) == whiteCanvas)
+        let link = try render(
+            "<a href='/item'></a>",
+            css: """
+                html { color-scheme: dark }
+                body { margin: 0 }
+                a { display: block; height: 10px; background: currentColor }
+                """,
+            size: size,
+            metal: metal
+        )
+        #expect(pixel(link, x: 5, y: 5) == [158, 158, 255, 255])
+        let overridden = try render(
+            metadata,
+            css: swatch + ":root { color-scheme: light; color: red }",
+            size: size,
+            metal: metal
+        )
+        #expect(pixel(overridden, x: 15, y: 15) == whiteCanvas)
+        #expect(pixel(overridden, x: 5, y: 5) == [255, 0, 0, 255])
+
         // 2. :root { color-scheme: light } and `light dark` (under light preference) stay white.
         for scheme in ["light", "light dark", "normal"] {
             let light = try render(

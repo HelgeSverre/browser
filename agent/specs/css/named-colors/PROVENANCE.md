@@ -3,7 +3,7 @@
 `css-color-4.bs` is the CSS Color Module Level 4 Editor's Draft source pinned
 to the revision below. `SpecGen` extracts the opaque named-color table,
 validates its 148 distinct entries, and writes gamma-encoded sRGB
-`0xRRGGBB` values to `Sources/CSS/NamedColors.swift`.
+`0xRRGGBB` values to `Sources/Platform/NamedColors.swift`.
 
 | File | Canonical source | Pinned revision | SHA-256 |
 | --- | --- | --- | --- |

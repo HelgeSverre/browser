@@ -1,5 +1,7 @@
 import Foundation
+import Graphics
 import JavaScript
+import Layout
 import Networking
 import Testing
 
@@ -7,6 +9,336 @@ import Testing
 
 @Suite("Geometry rectangles")
 struct DOMRectTests {
+    @Test(arguments: [false, true], [false, true])
+    func blockSpacingWritesReflowTheMeasuredSibling(overflowing: Bool, flex: Bool) async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  \(flex ? """
+                  #panel {display:flex}
+                  #other[style] + div {height:31px}
+                  @keyframes fade {from {opacity:1} to {opacity:.5}}
+                  #other {animation:fade 8s linear infinite}
+                  """ : "")
+                  body {margin:0} #panel {height:100px;overflow:auto;background:green}
+                  #next {display:block;height:14px;background:blue} footer {height:160px}
+                </style>
+                <div id=panel>\(overflowing ? "<div style='height:150px'>content</div>" : "text")</div>
+                <a id=next href="#end"></a><footer></footer><div id=other></div><div></div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.forcedLayoutTrace = trace
+        let size = CGSize(width: 200, height: 120)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let measurements = try context.evaluate(
+            """
+            const panel = document.getElementById('panel'), after = document.getElementById('next');
+            const rows = [after.getBoundingClientRect().top];
+            for (let i = 0; i < 3; ++i) {
+                panel.style.marginRight = (5 + i) + 'px';
+                panel.style.marginBottom = (8 + i) + 'px';
+                panel.style.maxHeight = \(flex ? "'calc(' + (80 - 4*i) + 'px - 10px)'" : "(70 - 4*i) + 'px'");
+                const top = after.getBoundingClientRect().top;
+                rows.push(top, panel.getBoundingClientRect().width, panel.scrollHeight);
+                if (document.elementFromPoint(5, top + 1) !== after) throw Error('miss');
+            }
+            rows.join(',');
+            """
+        )
+        let expected =
+            overflowing
+            ? "100,78,195,150,75,194,150,72,193,150"
+            : "100,78,195,70,75,194,66,72,193,62"
+        #expect(measurements.description == expected)
+        let retained = try #require(page.clientGeometry?.interactionLayout())
+        #expect(trace.entries.filter { $0.kind == .full }.count == 1)
+        #expect(trace.entries.filter { $0.kind == .flow }.count == 3)
+        let fresh = page.makeLayout(viewport: size).paint(scroll: 0)
+        #expect(retained.contentHeight == 246)
+        #expect(retained.contentHeight == fresh.contentHeight)
+        #expect(retained.frames == fresh.frames)
+        #expect(retained.hitRegions.map(\.rect) == fresh.hitRegions.map(\.rect))
+        #expect(retained.hitRegions.map(\.nodeID) == fresh.hitRegions.map(\.nodeID))
+        func backgrounds(_ result: LayoutResult) -> [CGRect] {
+            result.displayList.commands.compactMap {
+                guard case .fill(let rect, _, _) = $0 else { return nil }
+                return rect
+            }
+        }
+        #expect(backgrounds(retained).contains(CGRect(x: 0, y: 72, width: 200, height: 14)))
+        #expect(backgrounds(retained) == backgrounds(fresh))
+    }
+
+    @Test(arguments: ["sibling", "generated", "animation"])
+    func sizingWritesPreserveStyleDependencies(dependency: String) async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let rule: String
+        switch dependency {
+        case "sibling": rule = "#panel[style] + div {height:31px}"
+        case "generated": rule = "#panel[style] + div::before {content:''; display:block; height:20px}"
+        default:
+            rule =
+                "@keyframes fade {from {opacity:1} to {opacity:.5}} #child {animation:fade 8s linear infinite}"
+        }
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body {margin:0} #panel {display:flex;height:100px} #next {min-height:11px}
+                \(rule)
+                </style><div id=panel><span id=child>text</span></div><div id=next></div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.forcedLayoutTrace = trace
+        let size = CGSize(width: 200, height: 120)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let result = try context.evaluate(
+            """
+            const panel=document.getElementById('panel'), next=document.getElementById('next');
+            const before=next.getBoundingClientRect().height;
+            panel.style.marginBottom='8px';
+            panel.style.maxHeight='calc(80px - 10px)';
+            const rect=next.getBoundingClientRect();
+            [before,rect.top,rect.height].join(',')
+            """
+        )
+        let height = dependency == "sibling" ? 31 : dependency == "generated" ? 20 : 11
+        #expect(result.description == "11,78,\(height)")
+        #expect(trace.entries.map(\.kind) == [.full, .full])
+        let retained = try #require(page.clientGeometry?.interactionLayout())
+        #expect(retained.frames == page.makeLayout(viewport: size).paint(scroll: 0).frames)
+    }
+
+    @Test(arguments: [false, true])
+    func dependentBlockHeightWritesRebuildGeometry(selector: Bool) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body { margin:0; height:120px } #pad { height:10px }
+                \(selector ? "#pad[style] + div { margin-top:7px }" : "")
+                </style><div id=pad></div><div id=next>after</div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let trace = ForcedLayoutTrace()
+        page.forcedLayoutTrace = trace
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 200, height: 100)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let offsets = try context.evaluate(
+            """
+            const next = document.getElementById('next');
+            const before = next.offsetTop;
+            document.getElementById('pad').style.height = '\(selector ? "20px" : "50%")';
+            if (\(selector)) {
+                document.getElementById('pad').style.maxHeight = '18px';
+                document.getElementById('pad').style.marginBottom = '2px';
+            }
+            [before, next.offsetTop].join(',');
+            """
+        )
+        #expect(offsets.description == (selector ? "10,25" : "10,60"))
+        #expect(trace.entries.map(\.kind) == [.full, .full])
+    }
+
+    @Test(arguments: [false, true])
+    func blockHeightWritesMoveFollowingHitRegionsWithoutRebuildingStyles(nested: Bool) async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let content = "<div id=pad></div><a id=next href='#end'></a>"
+        let page = Page(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin:0 } #pad { height:24px } #next { display:block; height:12px }
+                  article { padding-top:5px } footer { height:150px }
+                </style>
+                \(nested ? "<article>\(content)</article>" : content)<footer></footer>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.forcedLayoutTrace = trace
+        let size = CGSize(width: 200, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let offsets = try context.evaluate(
+            """
+            const pad = document.getElementById('pad'), next = document.getElementById('next');
+            const positions = [];
+            for (let height = 25; height <= 36; ++height) {
+                pad.style.height = height + 'px';
+                positions.push(next.offsetTop);
+                if (document.elementFromPoint(5, next.offsetTop + 1) !== next) throw Error('miss');
+            }
+            positions.join(',');
+            """
+        )
+        let top = nested ? 5 : 0
+        #expect(offsets.description == (25...36).map { String($0 + top) }.joined(separator: ","))
+        let retained = try #require(page.clientGeometry?.interactionLayout())
+        #expect(trace.entries.filter { $0.kind == .full }.count == 1)
+        #expect(trace.entries.filter { $0.kind == .flow }.count == 11)
+        let fresh = page.makeLayout(viewport: size).paint(scroll: 0)
+        #expect(retained.contentHeight == Double(36 + top + 12 + 150))
+        #expect(retained.contentHeight == fresh.contentHeight)
+        #expect(retained.frames == fresh.frames)
+        #expect(retained.hitRegions.map(\.rect) == fresh.hitRegions.map(\.rect))
+        #expect(retained.hitRegions.map(\.nodeID) == fresh.hitRegions.map(\.nodeID))
+    }
+
+    @Test func paintOnlyClassMutationRetainsThePresentedLayout() async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html>
+                <style>
+                  #card { width: 120px; height: 40px; background-color: rgb(5, 6, 7); }
+                  #card.tone { background-color: rgb(20, 40, 60); }
+                  #card.ink { color: rgb(70, 80, 90); }
+                  #card .label { background-color: currentColor; }
+                  #card.badge::before { content: 'badge'; background-color: rgb(50, 60, 70); }
+                  #card.descendant .label { background-color: rgb(20, 40, 60); }
+                  #card.wide { width: 180px; }
+                  #other { width: 60px; height: 20px; }
+                  #other.tone { background-color: rgb(20, 40, 60); }
+                </style>
+                <div id=card><span class=label>sample</span></div>
+                <div id=other>other</div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let viewport = CGSize(width: 300, height: 200)
+        try await page.prepare(session: session, viewport: .init(size: viewport))
+        var layout: LayoutEngine? = page.makeLayout(viewport: viewport)
+        let initial = try #require(layout)
+        _ = initial.paint(scroll: 0)
+
+        let isolatedPaint = try #require(
+            try await page.evaluateConsole(
+                "document.querySelector('#other').classList.add('tone')",
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(isolatedPaint.needsLayout)
+        #expect(isolatedPaint.retainedStyleMutation != nil)
+        #expect(isolatedPaint.applyLayout(to: &layout))
+        #expect(layout === initial)
+        let isolated = try #require(layout?.paint(scroll: 0))
+        let isolatedFills = isolated.displayList.commands.compactMap { command -> Color? in
+            guard case .fill(_, let color, _) = command else { return nil }
+            return color
+        }
+        #expect(isolatedFills.contains(Color(20.0 / 255, 40.0 / 255, 60.0 / 255, 1)))
+
+        let paintOnly = try #require(
+            try await page.evaluateConsole(
+                "const card = document.querySelector('#card'); card.classList.add('tone'); card.style.backgroundColor = 'rgb(1, 2, 3)'",
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(paintOnly.needsLayout)
+        #expect(paintOnly.retainedStyleMutation != nil)
+        #expect(paintOnly.applyLayout(to: &layout))
+        #expect(layout === initial)
+        let painted = try #require(layout?.paint(scroll: 0))
+        let fills = painted.displayList.commands.compactMap { command -> Color? in
+            guard case .fill(_, let color, _) = command else { return nil }
+            return color
+        }
+        #expect(fills.contains(Color(1.0 / 255, 2.0 / 255, 3.0 / 255, 1)))
+
+        let inheritedPaint = try #require(
+            try await page.evaluateConsole(
+                "card.classList.add('ink')",
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(inheritedPaint.retainedStyleMutation != nil)
+        #expect(inheritedPaint.applyLayout(to: &layout))
+        #expect(layout == nil)
+        layout = page.makeLayout(viewport: viewport)
+
+        let generated = try #require(
+            try await page.evaluateConsole(
+                "card.classList.add('badge')",
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(generated.retainedStyleMutation != nil)
+        #expect(generated.applyLayout(to: &layout))
+        #expect(layout == nil)
+        layout = page.makeLayout(viewport: viewport)
+
+        let descendantSelector = try #require(
+            try await page.evaluateConsole(
+                "card.classList.add('descendant')",
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(descendantSelector.retainedStyleMutation != nil)
+        #expect(descendantSelector.applyLayout(to: &layout))
+        #expect(layout == nil)
+        layout = page.makeLayout(viewport: viewport)
+
+        let retainedInlineLayout = layout
+        let descendantPaint = try #require(
+            try await page.evaluateConsole(
+                "card.style.backgroundColor = 'rgb(4, 5, 6)'",
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(descendantPaint.applyLayout(to: &layout))
+        #expect(layout === retainedInlineLayout)
+        let repainted = try #require(layout?.paint(scroll: 0))
+        let repaintedFills = repainted.displayList.commands.compactMap { command -> Color? in
+            guard case .fill(_, let color, _) = command else { return nil }
+            return color
+        }
+        #expect(repaintedFills.contains(Color(4.0 / 255, 5.0 / 255, 6.0 / 255, 1)))
+        #expect(repaintedFills.contains(Color(20.0 / 255, 40.0 / 255, 60.0 / 255, 1)))
+
+        let geometry = try #require(
+            try await page.evaluateConsole(
+                "document.querySelector('#card').classList.add('wide')",
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(geometry.needsLayout)
+        #expect(geometry.applyLayout(to: &layout))
+        #expect(layout == nil)
+        layout = page.makeLayout(viewport: viewport)
+        _ = layout?.paint(scroll: 0)
+
+        let multipleTargets = try #require(
+            try await page.evaluateConsole(
+                "document.querySelector('#card').classList.remove('tone'); const other = document.querySelector('#other'); other.classList.remove('tone'); other.classList.add('tone')",
+                in: page.console,
+                session: session
+            )
+        )
+        #expect(multipleTargets.retainedStyleMutation == nil)
+        #expect(multipleTargets.applyLayout(to: &layout))
+        #expect(layout == nil)
+    }
+
     @Test func workersConvertInputsAndRecomputeSignedBounds() async {
         let worker = DedicatedWorkerRuntime()
         defer { worker.terminate() }
@@ -163,7 +495,7 @@ struct DOMRectTests {
         )
         #expect(trace.count == 1)
         #expect(trace.entries[0].reader == "box")
-        #expect(!trace.entries[0].inPlaceTextReflow)
+        #expect(trace.entries[0].kind == .full)
 
         // Detached mutations do not invalidate layout or record forced layouts.
         _ = try context.evaluate(
@@ -188,7 +520,7 @@ struct DOMRectTests {
         #expect(trace.count == 6)
         let styleEntries = trace.entries.dropFirst()
         #expect(styleEntries.allSatisfy { $0.triggers == ["style-attribute"] && $0.reader == "box" })
-        #expect(styleEntries.allSatisfy { !$0.inPlaceTextReflow })
+        #expect(styleEntries.allSatisfy { $0.kind == .full })
 
         // In-place text reflow records a text-reflow entry rather than a full rebuild.
         let boxNode = try #require(page.document.descendants.first { $0["id"] == "box" })
@@ -201,7 +533,7 @@ struct DOMRectTests {
         )
         _ = try context.evaluate("box.getBoundingClientRect();")
         #expect(trace.count == 7)
-        #expect(trace.entries[6].inPlaceTextReflow)
+        #expect(trace.entries[6].kind == .text)
         #expect(trace.entries[6].triggers == ["child-list"])
         let summary = trace.summary()
         #expect(summary.contains("Forced layouts: 7 (6 full, 1 text-reflow"))
@@ -275,21 +607,24 @@ struct DOMRectTests {
         #expect(trace.count == 2)
     }
 
-    @Test func classListPaintOnlyChangesReuseGeometryAndLayoutChangesRebuild() async throws {
+    @Test(arguments: [true, false])
+    func classListPaintOnlyChangesReuseGeometryAndLayoutChangesRebuild(quirks: Bool) async throws {
         let session = BrowserSession()
         let trace = ForcedLayoutTrace()
         let page = Page(
             html: """
+                \(quirks ? "" : "<!doctype html>")
                 <style>
                   body { margin: 0; }
                   #card { width: 120px; height: 40px; }
                   #card.tone { color: rgb(10, 20, 30); background-color: rgb(240, 240, 240); }
                   #card.wide { width: 180px; }
                   #card.linked + #sibling { width: 90px; }
+                  #outer.\(quirks ? "MARKED" : "marked") #card { width: 210px; }
+                  #outer:has(#card.flagged) #sibling { width: 70px; }
                   #sibling { width: 30px; height: 20px; }
                 </style>
-                <div id=card>sample text</div>
-                <div id=sibling></div>
+                <section id=outer><div id=card>sample text</div><div id=sibling></div></section>
                 """,
             url: URL(string: "https://example.org/")!
         )
@@ -308,6 +643,15 @@ struct DOMRectTests {
         )
         #expect(trace.count == 1)
 
+        // Multiple direct writes retain matching data for unaffected elements.
+        // Geometry still reflects the final class value.
+        #expect(
+            try context.evaluate(
+                "card.classList.remove('tone'); card.classList.add('tone'); card.getBoundingClientRect().width"
+            ).description == "120"
+        )
+        #expect(trace.count == 1)
+
         #expect(
             try context.evaluate("card.classList.add('wide'); card.getBoundingClientRect().width").description
                 == "180"
@@ -320,6 +664,25 @@ struct DOMRectTests {
             ).description == "90"
         )
         #expect(trace.count == 3)
+
+        // In quirks mode, class selectors are ASCII
+        // case-insensitive. A class on an ancestor can alter the target's
+        // matched selector, so it must clear the regular cache.
+        #expect(
+            try context.evaluate(
+                "document.querySelector('#outer').classList.add('marked'); card.getBoundingClientRect().width"
+            ).description == "210"
+        )
+        #expect(trace.count == 4)
+
+        // Relative selectors also depend on a descendant class, so they must
+        // invalidate the related sibling's cached selector match.
+        #expect(
+            try context.evaluate(
+                "card.classList.add('flagged'); sibling.getBoundingClientRect().width"
+            ).description == "70"
+        )
+        #expect(trace.count == 5)
     }
 
     @Test func fixedTransformChangesRefreshClientRectsWithoutReflow() async throws {
@@ -728,6 +1091,60 @@ struct DOMRectTests {
         #expect(trace.count == 3)
     }
 
+    @Test(arguments: [false, true], [90, 260])
+    func definiteExtentsUseCurrentStylesAfterStructuralChanges(stylesheet: Bool, containerWidth: Int)
+        async throws
+    {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                  body {margin:0} #panel {width:90px;height:50px;padding:4px;border:2px solid}
+                  main {display:flex;width:\(containerWidth)px} article {min-width:0;flex:1}
+                  #before:not(:empty) + #panel {width:130px}
+                </style>
+                <main><article><div id=before></div><div id=panel>text</div></article></main><div id=after></div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.forcedLayoutTrace = trace
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 300, height: 200)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let values = try context.evaluate(
+            """
+            const panel = document.getElementById('panel'), after = document.getElementById('after');
+            const initial = panel.getBoundingClientRect().width;
+            function dimensions() {
+                return [panel.offsetWidth,panel.clientWidth,panel.offsetHeight,panel.clientHeight].join(',');
+            }
+            after.appendChild(document.createElement('span'));
+            panel.style.overflow = 'scroll';
+            const first = dimensions();
+            document.getElementById('before').appendChild(document.createElement('span'));
+            if (\(stylesheet)) {
+                const sheet = document.createElement('style');
+                sheet.textContent = '#panel {height:70px}';
+                document.head.appendChild(sheet);
+            }
+            [initial,first,dimensions()].join(';')
+            """
+        )
+        let expected = stylesheet ? "142,138,82,78" : "142,138,62,58"
+        #expect(values.description == "102;102,98,62,58;\(expected)")
+        #expect(trace.count == 1)
+        #expect(try context.evaluate("panel.getBoundingClientRect(); dimensions()").description == expected)
+        #expect(trace.count == 2)
+        #expect(try context.evaluate("panel.remove(); dimensions()").description == "0,0,0,0")
+        #expect(trace.count == 2)
+        #expect(
+            try context.evaluate("after.appendChild(panel); panel.style.width = '50%'; panel.offsetWidth")
+                .description == "162"
+        )
+        #expect(trace.count == 3)
+    }
+
     @Test func definiteExtentFastPathAvoidsFullLayoutAndMatchesFullLayout() async throws {
         let session = BrowserSession()
         let trace = ForcedLayoutTrace()
@@ -817,6 +1234,20 @@ struct DOMRectTests {
         // 200px flex row with 150px + 120px items shrinks 150px to 200 * 150 / 270 ≈ 111px.
         #expect(flexWidth == "111")
 
+        // A boxless wrapper still exposes its child to the flex container.
+        let wrapped = try context.evaluate(
+            """
+            const wrapper = document.createElement('div');
+            wrapper.style.display = 'contents';
+            fc.before(wrapper);
+            wrapper.appendChild(fc);
+            fc.style.width = '180px';
+            [fc.offsetWidth, fc.offsetHeight].join(',');
+            """
+        ).description
+        #expect(trace.count == 4)
+        #expect(wrapped == "120,30")
+
         let pctWidth = try context.evaluate(
             """
             const pb = document.querySelector('#pctBox');
@@ -824,7 +1255,7 @@ struct DOMRectTests {
             pb.offsetWidth;
             """
         ).description
-        #expect(trace.count == 4)
+        #expect(trace.count == 5)
         #expect(pctWidth == "120")
     }
 }

@@ -47,7 +47,9 @@ final class Test262Runner {
         "error-cause", "Error.isError", "top-level-await", "Promise", "async-functions", "async-iteration",
         "u180e",
         "regexp-named-groups", "regexp-lookbehind", "regexp-dotall", "regexp-match-indices",
-        "regexp-duplicate-named-groups", "regexp-modifiers", "regexp-v-flag", "String.prototype.matchAll",
+        "regexp-duplicate-named-groups", "regexp-modifiers", "regexp-v-flag",
+        "regexp-unicode-property-escapes", "cross-realm",
+        "String.prototype.matchAll",
         "String.prototype.replaceAll",
         "Proxy", "proxy-missing-checks", "Reflect.setPrototypeOf",
         "change-array-by-copy", "Object.hasOwn", "array-find-from-last", "Object.fromEntries",
@@ -126,9 +128,11 @@ final class Test262Runner {
 
         let context = JSContext(limits: Test262Runner.limits)
         let interpreter = context.interpreter
-        defer { interpreter.releaseObjectGraph() }
+        let realms = Test262RealmGroup()
+        let rootRealm = realms.register(context)
+        defer { realms.releaseAll() }
         let completion = metadata.flags.contains("async") ? Test262Completion() : nil
-        interpreter.installTest262Host(completion: completion)
+        interpreter.installTest262Host(completion: completion, realm: rootRealm)
 
         if !metadata.flags.contains("raw") {
             for name in ["assert.js", "sta.js"] + metadata.includes {

@@ -62,14 +62,19 @@ enum Snapshot {
         }
         if options.diagnostics, let summary = page.detailedDiagnosticSummary { write(summary + "\n") }
         let result: LayoutResult
-        if options.fullPage {
+        var tracedClientFrames: [ObjectIdentifier: CGRect]?
+        if options.fullPage || options.traceClientRects {
             let layout = page.makeLayout(
                 viewport: viewport,
                 scale: options.scale,
                 scrollbarStyle: scrollbarStyle
             )
-            let content = max(viewport.height, layout.contentHeight.rounded(.up))
-            result = layout.paint(scroll: 0, canvasHeight: content)
+            let canvasHeight =
+                options.fullPage ? max(viewport.height, layout.contentHeight.rounded(.up)) : nil
+            result = layout.paint(scroll: 0, canvasHeight: canvasHeight)
+            if options.traceClientRects {
+                tracedClientFrames = clientFrameBounds(in: layout.clientBoxes(scroll: 0))
+            }
         } else {
             result = page.layout(viewport: viewport, scale: options.scale, scrollbarStyle: scrollbarStyle)
         }
@@ -79,8 +84,11 @@ enum Snapshot {
             )
         }
         if !options.diagnostics, options.trace {
+            // The Atlas uses this opt-in trace at scroll position zero, matching its
+            // static fixtures. Its client rectangles include nested transforms.
+            let frames = tracedClientFrames ?? result.frames
             for node in page.document.descendants where node.tag != "#text" {
-                if let frame = result.frames[ObjectIdentifier(node)] {
+                if let frame = frames[ObjectIdentifier(node)] {
                     write("\(node.tag) \(node["class"] ?? "") \(frame)\n")
                 }
             }
@@ -95,6 +103,16 @@ enum Snapshot {
         try PNG.write(delta.image, to: comparison.difference)
         write("\(delta.count) of \(image.width * image.height) pixels differ\n")
         return delta.count > 0 ? 3 : 0
+    }
+
+    private static func clientFrameBounds(in boxes: [ObjectIdentifier: ClientBox]) -> [ObjectIdentifier:
+        CGRect]
+    {
+        boxes.reduce(into: [:]) { result, entry in
+            let bounds = entry.value.rects.reduce(CGRect.null) { $0.union($1) }
+            guard !bounds.isNull else { return }
+            result[entry.key] = bounds
+        }
     }
 
 }

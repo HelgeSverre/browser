@@ -31,7 +31,8 @@ private final class TokenList {
     }
 
     func write(_ value: String) {
-        let changesGeometry = node[attribute] != value
+        let previous = node[attribute]
+        let changesGeometry = previous != value
         node.setAttribute(attribute, value: value)
         if changesGeometry {
             if node.affectsStyleSheets(attribute: attribute),
@@ -41,7 +42,13 @@ private final class TokenList {
             }
             bridge?.invalidateLayout(
                 rendering: node,
-                reason: attribute == "class" ? "style-attribute" : "dom"
+                reason: attribute == "class" ? "style-attribute" : "dom",
+                classMutation: attribute == "class"
+                    ? (
+                        node,
+                        Set(classTokens(previous ?? "")).symmetricDifference(Set(classTokens(value)))
+                    )
+                    : nil
             )
         }
     }
@@ -94,13 +101,25 @@ extension ScriptBridge {
             },
             set: { [weak self] receiver, value in
                 guard let self, let node = try node(receiver) else { return }
-                node.setAttribute(attribute, value: try context.string(value))
+                // Conversion can run user code, including a re-entrant class
+                // write. Read the previous value after it has completed.
+                let text = try context.string(value)
+                let previous = node[attribute]
+                node.setAttribute(attribute, value: text)
                 if node.affectsStyleSheets(attribute: attribute), isInRenderedDocument(node) {
                     authorSheets(for: node).invalidate()
                 }
                 invalidateLayout(
                     rendering: node,
-                    reason: attribute == "class" ? "style-attribute" : "dom"
+                    reason: attribute == "class" ? "style-attribute" : "dom",
+                    classMutation: attribute == "class"
+                        ? (
+                            node,
+                            Set(classTokens(previous ?? "")).symmetricDifference(
+                                Set(classTokens(node[attribute] ?? ""))
+                            )
+                        )
+                        : nil
                 )
             }
         )

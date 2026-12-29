@@ -4,6 +4,30 @@ import JavaScript
 import Layout
 
 extension ScriptBridge {
+    func timelineLengths(for node: Node?) -> CSSLength {
+        CSSLength(
+            fontSize: node.map(fontSize(of:)) ?? 16,
+            viewport: clientGeometry?.viewport?.size ?? .zero,
+            rootFontSize: document.firstElementChild.map(fontSize(of:)) ?? 16
+        )
+    }
+
+    /// Resolves physical scroll padding for geometry APIs that use a scrollport.
+    /// Percentages use that scrollport's size, matching layout's scroll-area calculations.
+    func resolvedScrollPadding(
+        of node: Node,
+        horizontal: Bool,
+        scrollportSize: Double
+    ) -> (start: Double, end: Double) {
+        let style = computedStyle(node, nil)
+        let lengths = timelineLengths(for: node)
+        func resolve(_ side: String) -> Double {
+            let padding = style["scroll-padding-\(side)"] ?? "0px"
+            return max(0, lengths.resolve(padding, basis: scrollportSize) ?? 0)
+        }
+        return horizontal ? (resolve("left"), resolve("right")) : (resolve("top"), resolve("bottom"))
+    }
+
     func installComputedStyle() {
         window.defineHostFunction("getComputedStyle", length: 1) { [weak self] arguments in
             guard let self else { return .undefined }

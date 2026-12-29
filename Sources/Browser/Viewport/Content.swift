@@ -44,6 +44,8 @@ struct Frame: Sendable {
     let isFullscreen: Bool
     var hasWheelListeners: Bool
     var hasNonPassiveWheelListeners: Bool
+    /// A document API or navigation requested this offset while preparing the frame.
+    let hasDocumentScrollRequest: Bool
     var taskDeadlineChanged: Bool
     let hasTextSelection: Bool
     var focus: FocusChange?
@@ -52,6 +54,8 @@ struct Frame: Sendable {
     let searchResults: PageSearch.Results
     var listBoxes: [ListBoxSnapshot] = []
     var scrolling: ScrollContent?
+    var preparedScrollWhileIdle = false
+    var awaitingFirstScroll = false
     var scrollPreviewUnavailable = false
     var isScrollPreview = false
     /// Retain the visible commands only while another sample can change the image.
@@ -71,6 +75,7 @@ struct Frame: Sendable {
         isFullscreen: Bool,
         hasWheelListeners: Bool = false,
         hasNonPassiveWheelListeners: Bool = false,
+        hasDocumentScrollRequest: Bool = false,
         taskDeadlineChanged: Bool,
         hasTextSelection: Bool,
         focus: FocusChange?,
@@ -94,6 +99,7 @@ struct Frame: Sendable {
         self.isFullscreen = isFullscreen
         self.hasWheelListeners = hasWheelListeners
         self.hasNonPassiveWheelListeners = hasNonPassiveWheelListeners
+        self.hasDocumentScrollRequest = hasDocumentScrollRequest
         self.taskDeadlineChanged = taskDeadlineChanged
         self.hasTextSelection = hasTextSelection
         self.focus = focus
@@ -577,6 +583,7 @@ actor Content {
     ) throws -> (Frame, DisplayList)? {
         try Task.checkCancellation()
         guard let page else { return nil }
+        let preparationStart = ContinuousClock.now
         let previousDeadline = page.nextTaskDeadline
         // A size that a remote control client chose holds until the client clears it or leaves.
         let override = automationViewport
@@ -598,7 +605,8 @@ actor Content {
         guard let layout else { return nil }
         try Task.checkCancellation()
         let range = ScrollRange(viewportHeight: size.height, contentHeight: layout.contentHeight)
-        let desired = page.takeRequestedScroll(in: layout) ?? scrolling?.latest ?? request.scroll
+        let documentRequestedScroll = page.takeRequestedScroll(in: layout)
+        let desired = documentRequestedScroll ?? scrolling?.latest ?? request.scroll
         var matches = request.search.results(in: layout, scroll: desired)
         var offset =
             request.revealSearch
@@ -639,6 +647,7 @@ actor Content {
             isFullscreen: page.isFullscreen,
             hasWheelListeners: page.hasWheelListeners,
             hasNonPassiveWheelListeners: page.hasNonPassiveWheelListeners,
+            hasDocumentScrollRequest: documentRequestedScroll != nil,
             taskDeadlineChanged: page.nextTaskDeadline != previousDeadline,
             hasTextSelection: textSelection.range != nil,
             focus: page.takeFocusChange(),
@@ -651,25 +660,40 @@ actor Content {
         if let scrolling, !frame.hasTextSelection, request.search.query.isEmpty,
             !request.revealSearch, request.revealTarget == nil, frame.documentViewports.isEmpty
         {
+            frame.awaitingFirstScroll = !scrolling.isMoving
             frame.scrolling = scrolling.retained
             frame.scrollPreviewUnavailable = scrolling.unavailable
-            if !frame.scrollPreviewUnavailable, scrolling.isMoving,
-                frame.scrolling?.snapshot.needsRasterization(at: offset) ?? true
+            if !frame.scrollPreviewUnavailable,
+                scrolling.isMoving
+                    || scrolling.shouldPrepareReplacement(
+                        frame,
+                        preparationTime: preparationStart.duration(to: .now)
+                    ),
+                frame.scrolling?.needsRefresh(at: offset, viewportHeight: size.height) ?? true
             {
-                if let (snapshot, document) = layout.scrollSnapshot(
-                    near: offset,
-                    palette: request.selectionPalette
-                ) {
-                    frame.scrolling = ScrollContent(
-                        snapshot: snapshot,
-                        regions: page.inputRegions(in: document)
-                    )
-                } else {
-                    frame.scrolling = nil
-                    frame.scrollPreviewUnavailable = true
-                }
+                frame.scrolling = scrollContent(
+                    for: frame,
+                    near: scrolling.recordingCenter(for: frame, in: range)
+                )
+                frame.scrollPreviewUnavailable = frame.scrolling == nil
             }
         }
         return (frame, result.displayList)
+    }
+
+    func scrollContent(for frame: Frame, near center: Double? = nil) -> ScrollContent? {
+        let center = center ?? frame.request.scroll
+        guard !Task.isCancelled, let page, ObjectIdentifier(page.document) == frame.documentID,
+            let layout, layout === paintedLayout,
+            let (snapshot, document) = layout.scrollSnapshot(
+                near: center,
+                palette: frame.request.selectionPalette
+            )
+        else { return nil }
+        return ScrollContent(
+            snapshot: snapshot,
+            regions: page.inputRegions(in: document),
+            recordedAt: center
+        )
     }
 }

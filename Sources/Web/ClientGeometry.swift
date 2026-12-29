@@ -13,18 +13,23 @@ package final class ForcedLayoutTrace: Sendable {
         package let duration: Duration
         package let triggers: [String]
         package let reader: String
-        package let inPlaceTextReflow: Bool
+        package enum Kind: String, Sendable {
+            case full
+            case text = "text-reflow"
+            case flow = "block-reflow"
+        }
+        package let kind: Kind
 
         package init(
             duration: Duration,
             triggers: [String],
             reader: String,
-            inPlaceTextReflow: Bool = false
+            kind: Kind = .full
         ) {
             self.duration = duration
             self.triggers = triggers
             self.reader = reader
-            self.inPlaceTextReflow = inPlaceTextReflow
+            self.kind = kind
         }
     }
 
@@ -59,16 +64,18 @@ package final class ForcedLayoutTrace: Sendable {
             return Double(parts.seconds) * 1e3 + Double(parts.attoseconds) / 1e15
         }
         let totalMS = milliseconds(recorded.reduce(.zero) { $0 + $1.duration })
-        let fullCount = recorded.filter { !$0.inPlaceTextReflow }.count
-        let reflowCount = recorded.count - fullCount
+        let counts = Dictionary(grouping: recorded, by: \.kind).mapValues(\.count)
+        let kinds: [Entry.Kind] = [.full, .text, .flow]
+        let breakdown = kinds.compactMap { kind in
+            counts[kind].map { "\($0) \(kind.rawValue)" }
+        }.joined(separator: ", ")
         var lines: [String] = []
-        if reflowCount > 0 {
+        if counts[.full] != recorded.count {
             lines.append(
                 String(
-                    format: "Forced layouts: %d (%d full, %d text-reflow, %.2f ms total)",
+                    format: "Forced layouts: %d (%@, %.2f ms total)",
                     recorded.count,
-                    fullCount,
-                    reflowCount,
+                    breakdown,
                     totalMS
                 )
             )
@@ -80,7 +87,7 @@ package final class ForcedLayoutTrace: Sendable {
         struct Key: Hashable {
             let triggers: String
             let reader: String
-            let inPlaceTextReflow: Bool
+            let kind: Entry.Kind
         }
         var grouped: [Key: (count: Int, duration: Duration)] = [:]
         for entry in recorded {
@@ -88,7 +95,7 @@ package final class ForcedLayoutTrace: Sendable {
             let key = Key(
                 triggers: triggerLabel,
                 reader: entry.reader,
-                inPlaceTextReflow: entry.inPlaceTextReflow
+                kind: entry.kind
             )
             let current = grouped[key] ?? (0, .zero)
             grouped[key] = (current.count + 1, current.duration + entry.duration)
@@ -99,7 +106,7 @@ package final class ForcedLayoutTrace: Sendable {
             return (lhs.key.triggers, lhs.key.reader) < (rhs.key.triggers, rhs.key.reader)
         }
         for (key, stats) in sorted {
-            let kind = key.inPlaceTextReflow ? " [text-reflow]" : ""
+            let kind = key.kind == .full ? "" : " [\(key.kind.rawValue)]"
             lines.append(
                 String(
                     format: "  %dx  %.2f ms  %@ -> %@%@",
@@ -159,6 +166,10 @@ final class ClientGeometry {
     /// A direct inline style mutation since the retained layout. Kept weakly
     /// so a removed element cannot be retained by geometry caching.
     private weak var inlineStyleTarget: Node?
+    /// A class mutation can retain unrelated selector matches only after the
+    /// stylesheet proves that the changed names have no relational selectors.
+    private weak var classMutationTarget: Node?
+    private var classMutationNames = Set<String>()
     var didScroll: ((Node?) -> Void)?
     var now: () -> ContinuousClock.Instant = { ContinuousClock.now }
     private var requestedScroll: Double?
@@ -173,6 +184,9 @@ final class ClientGeometry {
             if hasResizeObservers { isFullyInvalidated = false }
         }
     }
+    // Preserve the first synchronous layout, which initializes the document timeline.
+    private var hasLaidOut = false
+    var currentStyleContext: (() -> (StyleSheet, DocumentTimeline)?)?
     private let rebuild: (LayoutViewport) -> LayoutEngine?
 
     enum ScrollBehavior: String {
@@ -313,6 +327,7 @@ final class ClientGeometry {
 
     func didPresent(_ layout: LayoutEngine, viewport: LayoutViewport) {
         isFullyInvalidated = false
+        hasLaidOut = true
         let previous = self.viewport?.scroll
         measurement = nil
         presentedCandidate = nil
@@ -339,7 +354,8 @@ final class ClientGeometry {
         changingChildrenOf parent: Node? = nil,
         previous: [Node]? = nil,
         reason: String = "dom",
-        inlineStyleTarget target: Node? = nil
+        inlineStyleTarget target: Node? = nil,
+        classMutation: (target: Node, changedNames: Set<String>)? = nil
     ) {
         if isFullyInvalidated, trace == nil, !hasResizeObservers {
             return
@@ -390,6 +406,23 @@ final class ClientGeometry {
             } else {
                 inlineStyleTarget = nil
             }
+            if let classMutation {
+                if classMutationTarget == nil, currentPresented == nil, currentMeasurement == nil,
+                    presentedCandidate != nil || measurementCandidate != nil
+                {
+                    classMutationTarget = nil
+                    classMutationNames.removeAll(keepingCapacity: true)
+                } else if let prior = classMutationTarget, prior !== classMutation.target {
+                    classMutationTarget = nil
+                    classMutationNames.removeAll(keepingCapacity: true)
+                } else {
+                    classMutationTarget = classMutation.target
+                    classMutationNames.formUnion(classMutation.changedNames)
+                }
+            } else {
+                classMutationTarget = nil
+                classMutationNames.removeAll(keepingCapacity: true)
+            }
             isFullyInvalidated = false
             return
         }
@@ -399,6 +432,8 @@ final class ClientGeometry {
         retainedHitRegions = nil
         retainedHitNodes = nil
         inlineStyleTarget = nil
+        classMutationTarget = nil
+        classMutationNames.removeAll(keepingCapacity: true)
         // Only a provisional layout can be reflowed in place. Remember the
         // original children across textContent writes and detached insertions.
         if let parent, measurement != nil {
@@ -548,12 +583,13 @@ final class ClientGeometry {
                             duration: duration,
                             triggers: triggers,
                             reader: reader,
-                            inPlaceTextReflow: true
+                            kind: .text
                         )
                     )
                 } else {
                     measurement.reflowText(in: change.parent)
                 }
+                refreshScrollTimelines(in: measurement)
                 return measurement
             }
             self.measurement = nil
@@ -570,12 +606,44 @@ final class ClientGeometry {
             retainedHitNodes = nil
             let targetedInlineStyle = inlineStyleTarget
             self.inlineStyleTarget = nil
-            switch candidate.updateForGeometry(inlineStyleTarget: targetedInlineStyle) {
+            let targetedClassMutation = classMutationTarget.map { ($0, classMutationNames) }
+            classMutationTarget = nil
+            classMutationNames.removeAll(keepingCapacity: true)
+            let start = trace.map { _ in ContinuousClock.now }
+            switch candidate.updateForGeometry(
+                inlineStyleTarget: targetedInlineStyle.map(ObjectIdentifier.init),
+                classMutation: targetedClassMutation.map {
+                    (
+                        ObjectIdentifier($0.0), $0.1,
+                        $0.0.nodeDocument?.quirksMode == true
+                    )
+                }
+            ) {
             case .unchanged, .paintOnly:
                 if wasPresented { layout = candidate } else { measurement = candidate }
                 isFullyInvalidated = false
                 boxes = savedBoxes
                 if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
+                return candidate
+            case .reflow:
+                if wasPresented { layout = candidate } else { measurement = candidate }
+                isFullyInvalidated = false
+                boxes = nil
+                cachedHitRegions = nil
+                cachedHitNodes = nil
+                if let start, let trace {
+                    trace.record(
+                        .init(
+                            duration: start.duration(to: .now),
+                            triggers: pendingTriggers,
+                            reader: reader,
+                            kind: .flow
+                        )
+                    )
+                }
+                pendingTriggers.removeAll(keepingCapacity: true)
+                // A subject or scrollport can resize without a scroll event.
+                refreshScrollTimelines(in: candidate)
                 return candidate
             case .repositionedOutOfFlow:
                 if wasPresented { layout = candidate } else { measurement = candidate }
@@ -620,13 +688,17 @@ final class ClientGeometry {
                         duration: duration,
                         triggers: triggers,
                         reader: reader,
-                        inPlaceTextReflow: false
+                        kind: .full
                     )
                 )
             }
         } else {
             measurement = rebuild(viewport)
             isFullyInvalidated = false
+        }
+        if let measurement {
+            hasLaidOut = true
+            refreshScrollTimelines(in: measurement)
         }
         boxes = nil
         cachedHitRegions = nil
@@ -651,7 +723,7 @@ final class ClientGeometry {
                         duration: duration,
                         triggers: triggers,
                         reader: "measureText",
-                        inPlaceTextReflow: false
+                        kind: .full
                     )
                 )
             }
@@ -668,15 +740,23 @@ final class ClientGeometry {
 
     /// Fast-path definite-extent reads (`offsetWidth`, `offsetHeight`,
     /// `clientWidth`, `clientHeight`) when layout is invalidated by style or
-    /// text edits and the target's dimensions are provably independent of the
+    /// DOM edits and the target's dimensions are provably independent of the
     /// rest of the document. Returns `nil` when a clean layout already exists
     /// or when full layout is required.
     func definiteDimension(for node: Node, isClient: Bool, isHorizontal: Bool) -> Double? {
         if layout != nil || (measurement != nil && textChange == nil) { return nil }
-        guard let candidate = presentedCandidate ?? measurementCandidate ?? measurement else {
-            return nil
+        if let candidate = presentedCandidate ?? measurementCandidate ?? measurement {
+            return candidate.definiteDimension(for: node, isClient: isClient, isHorizontal: isHorizontal)
         }
-        return candidate.definiteDimension(for: node, isClient: isClient, isHorizontal: isHorizontal)
+        guard hasLaidOut, let viewport, let (sheet, timeline) = currentStyleContext?() else { return nil }
+        return LayoutEngine.definiteDimension(
+            for: node,
+            isClient: isClient,
+            isHorizontal: isHorizontal,
+            sheet: sheet,
+            viewport: viewport,
+            timeline: timeline
+        )
     }
 
     private func box(for node: Node, reader: String) -> ClientBox? {

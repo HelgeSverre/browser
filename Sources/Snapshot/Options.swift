@@ -16,6 +16,7 @@ struct Options {
     var jitMode: WebJITMode?
     var diagnostics: Bool
     var trace: Bool
+    var traceClientRects: Bool
     var scriptsToEvaluate: [String]
     var wait: Duration?
     var comparison: (reference: URL, difference: URL)?
@@ -60,6 +61,10 @@ struct Options {
         help: "Print fixed error categories without titles, font names or traces."
     )
     private static let trace = Flag("trace", help: "Print the frame of every element.")
+    private static let traceClientRects = Flag(
+        "trace-client-rects",
+        help: "Print transformed client rectangles at initial scroll when tracing elements."
+    )
     private static let evaluate = Option<String>(
         "eval",
         valueName: "script",
@@ -83,7 +88,8 @@ struct Options {
         "Snapshot",
         summary: "Render a page to a PNG without opening a window.",
         parameters: [
-            scale, fullPage, classicScrollbars, metal, scripts, noJIT, jit, diagnostics, trace, evaluate,
+            scale, fullPage, classicScrollbars, metal, scripts, noJIT, jit, diagnostics, trace,
+            traceClientRects, evaluate,
             wait, compare,
             input, output, width, height,
         ],
@@ -138,6 +144,7 @@ struct Options {
             jitMode: parsed[noJIT] ? .off : parsed[jit],
             diagnostics: parsed[diagnostics],
             trace: parsed[trace],
+            traceClientRects: parsed[traceClientRects],
             scriptsToEvaluate: parsed.values(for: evaluate),
             wait: parsed[wait].map { .milliseconds($0) },
             comparison: files.map { (reference: $0[0], difference: $0[1]) }

@@ -131,6 +131,55 @@ struct TextSelectionTests {
         )
     }
 
+    @Test(arguments: [
+        ("value='gyp'", "padding:16px 9px; border:2px solid black", 2.0, 9.0),
+        ("placeholder='descender gy'", "padding:15px 11px; border:3px solid black", 3.0, 11.0),
+    ])
+    func singleLineControlsUseTheInnerBorderForVerticalTextClipping(
+        attributes: String,
+        style: String,
+        border: Double,
+        inset: Double
+    ) throws {
+        let document = HTMLParser.parse("<input \(attributes)>")
+        let input = try #require(document.descendants.first { $0.tag == "input" })
+        let result = LayoutEngine.render(
+            document,
+            css: """
+                body { margin: 0 }
+                input {
+                    box-sizing: border-box;
+                    width: 100px;
+                    height: 42px;
+                    font: 16px/18px Menlo;
+                    \(style);
+                }
+                """,
+            viewport: CGSize(width: 150, height: 80)
+        )
+        let frame = try #require(result.frames[ObjectIdentifier(input)])
+        let text = attributes.hasPrefix("value") ? "gyp" : "descender gy"
+        let textIndex = try #require(
+            result.displayList.commands.lastIndex {
+                if case .text(let painted, _, _, _, _) = $0 { return painted == text }
+                return false
+            }
+        )
+        let clip = try #require(
+            result.displayList.commands[..<textIndex].reversed().compactMap { command -> CGRect? in
+                if case .clip(let rect, _) = command { return rect }
+                return nil
+            }.first
+        )
+
+        // Horizontal overflow remains inside the content inset, while a line
+        // taller than the content box can occupy the control's inner border box.
+        #expect(abs(clip.minX - (frame.minX + border + inset)) < 0.01)
+        #expect(abs(clip.width - (frame.width - 2 * (border + inset))) < 0.01)
+        #expect(abs(clip.minY - (frame.minY + border)) < 0.01)
+        #expect(abs(clip.height - (frame.height - 2 * border)) < 0.01)
+    }
+
     @Test(arguments: [false, true])
     func textareaRowsAndColumnsSizeTheControlAndWrapTheValue(off: Bool) throws {
         let document = HTMLParser.parse(

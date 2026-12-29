@@ -310,6 +310,9 @@ extension PropertySyntax.Component {
     }
 
     private func normalizeSingle(_ text: String, computationallyIndependent: Bool) -> String? {
+        if CSSPropertyValue.mathFunction(text) != nil, numericSyntax {
+            return computedNumber(text, independent: computationallyIndependent)
+        }
         switch kind {
         case .length:
             return normalizeLength(text, computationallyIndependent: computationallyIndependent)
@@ -323,15 +326,13 @@ extension PropertySyntax.Component {
                     computationallyIndependent: computationallyIndependent
                 )
         case .number:
-            return normalizeNumber(text)
+            return cssNumber(text).map { CSSPropertyValue.serialize($0) }
         case .integer:
-            if let number = calculated(text, nil) { return String(CSSMathValue.integer(number)) }
             guard text.wholeMatch(of: /[+-]?[0-9]+/) != nil,
                 let number = cssNumber(text)
             else { return nil }
             return CSSPropertyValue.serialize(number)
         case .angle:
-            if let degrees = calculated(text, .angle) { return CSSPropertyValue.serialize(degrees) + "deg" }
             if computationallyIndependent, let degrees = cssRawAngle(text) {
                 return CSSPropertyValue.serialize(degrees) + "deg"
             }
@@ -340,7 +341,6 @@ extension PropertySyntax.Component {
             guard ["deg", "rad", "grad", "turn"].contains(parsed.unit) else { return nil }
             return CSSPropertyValue.serialize(parsed.number) + parsed.unit
         case .time:
-            if let seconds = calculated(text, .time) { return CSSPropertyValue.serialize(seconds) + "s" }
             guard let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite,
                 ["s", "ms"].contains(parsed.unit)
             else { return nil }
@@ -349,9 +349,6 @@ extension PropertySyntax.Component {
             }
             return CSSPropertyValue.serialize(parsed.number) + parsed.unit
         case .resolution:
-            if let ratio = calculated(text, .resolution) {
-                return CSSPropertyValue.serialize(max(0, ratio)) + "dppx"
-            }
             guard let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite, parsed.number >= 0,
                 ["dpi", "dpcm", "dppx", "x"].contains(parsed.unit)
             else { return nil }
@@ -380,24 +377,112 @@ extension PropertySyntax.Component {
             return PropertySyntax.isCustomIdent(text) ? text : nil
         case .literal(let keyword):
             return text == keyword ? text : nil
-        case .transformFunction:
-            var count = 0
-            let valid = CSSPropertyValue.visitTransforms(text) { _, _ in
-                count += 1
-                return count == 1
-            }
-            return valid && count == 1 ? text : nil
-        case .transformList:
-            return CSSPropertyValue.visitTransforms(text) { _, _ in true } ? text : nil
+        case .transformFunction, .transformList:
+            guard let computed = transform(text, independent: computationallyIndependent) else { return nil }
+            return computationallyIndependent ? computed : text
         }
     }
 
-    /// The result of a math function with the given type that does not depend on an element.
-    private func calculated(_ text: String, _ base: CSSNumericType.Base?) -> Double? {
-        guard CSSPropertyValue.mathFunction(text) != nil, let value = CSSMathContext().evaluate(text),
-            !value.isRelative
+    private var numericSyntax: Bool {
+        switch kind {
+        case .number, .integer, .angle, .time, .resolution: true
+        default: false
+        }
+    }
+
+    private func computedNumber(
+        _ text: String,
+        independent: Bool = false,
+        context: CSSMathContext = CSSMathContext()
+    ) -> String? {
+        guard let value = context.evaluate(text) else { return nil }
+        let usesTree = value.isTreeDependent || CSSMathReduction.containsTreeCountingFunction(text)
+        let result: String?
+        switch kind {
+        case .number: result = value.value(as: nil).map { CSSPropertyValue.serialize($0) }
+        case .integer: result = value.value(as: nil).map { String(CSSMathValue.integer($0)) }
+        case .angle: result = value.value(as: .angle).map { CSSPropertyValue.serialize($0) + "deg" }
+        case .time: result = value.value(as: .time).map { CSSPropertyValue.serialize($0) + "s" }
+        case .resolution:
+            result = value.value(as: .resolution).map { CSSPropertyValue.serialize(max(0, $0)) + "dppx" }
+        default: return nil
+        }
+        guard let result else { return nil }
+        if context.treeCount == nil && (value.isRelative || usesTree) {
+            return independent ? nil : text
+        }
+        return result
+    }
+
+    private func transform(
+        _ text: String,
+        independent: Bool = false,
+        context: CSSMathContext = CSSMathContext()
+    ) -> String? {
+        if independent && CSSMathReduction.containsTreeCountingFunction(text) { return nil }
+        var functions: [String] = []
+        let valid = CSSPropertyValue.visitTransforms(text) { name, body in
+            if kind == .transformFunction && !functions.isEmpty { return false }
+            var arguments: [String] = []
+            for part in CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true) {
+                let argument = part.trimmingCSSWhitespace()
+                if name == "perspective" && argument.asciiLowercased == "none" {
+                    arguments.append("none")
+                    continue
+                }
+                if let value = context.evaluate(argument) {
+                    if independent && (value.isRelative || value.isTreeDependent) { return false }
+                    let unit: String
+                    if value.type.matches(.length) {
+                        unit = "px"
+                    } else if value.type.matches(.angle) {
+                        unit = "deg"
+                    } else if value.type.matches(.percent) {
+                        unit = "%"
+                    } else if value.type.matches(nil) {
+                        unit = ""
+                    } else {
+                        return false
+                    }
+                    arguments.append(CSSPropertyValue.serialize(value.number) + unit)
+                } else {
+                    // A translation containing both lengths and percentages still needs its reference box.
+                    guard
+                        normalizeLengthPercentageCalculation(
+                            argument,
+                            computationallyIndependent: independent
+                        ) != nil
+                    else { return false }
+                    let resolved = CSSMathReduction.replacingTreeCounting(
+                        in: argument,
+                        with: context.treeCount ?? .root
+                    )
+                    arguments.append(
+                        CSSMathReduction.simplifySpecified(
+                            absolutizeLengthTokens(in: resolved, lengths: context.lengths)
+                        )
+                    )
+                }
+            }
+            let function =
+                ["x", "y", "z"].contains(String(name.suffix(1))) && name != "matrix"
+                ? String(name.dropLast()) + name.suffix(1).uppercased() : name
+            functions.append(function + "(" + arguments.joined(separator: ", ") + ")")
+            return true
+        }
+        guard valid else { return nil }
+        // Validate arity and argument types with a placeholder basis. Keep the actual percentages.
+        let result = functions.joined(separator: " ")
+        guard
+            AbsoluteTransformList(
+                result,
+                length: { argument, axis in
+                    if axis == .z && argument.contains("%") { return nil }
+                    return context.lengths.resolve(argument, basis: 100)
+                }
+            ) != nil
         else { return nil }
-        return value.value(as: base)
+        return result
     }
 
     private func normalizeLength(_ text: String, computationallyIndependent: Bool) -> String? {
@@ -441,18 +526,6 @@ extension PropertySyntax.Component {
             return value.value(as: .length) == nil ? nil : text
         }
         return CSSLength.acceptsCalculation(text) ? text : nil
-    }
-
-    private func normalizeNumber(_ text: String) -> String? {
-        if let number = cssNumber(text) {
-            return CSSPropertyValue.serialize(number)
-        }
-        if CSSPropertyValue.mathFunction(text) != nil,
-            case .number(let number) = CSSLength.absoluteValue(text)
-        {
-            return CSSPropertyValue.serialize(number)
-        }
-        return nil
     }
 
     private func isURLFunction(_ text: String) -> Bool {
@@ -512,28 +585,12 @@ extension PropertySyntax.Component {
                 return CSSMathReduction.simplifySpecified(absolutized)
             }
             return text
-        case .angle:
-            if let degrees = cssRawAngle(text) {
-                return CSSPropertyValue.serialize(degrees) + "deg"
-            }
-            return text
-        case .time:
-            if let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite {
-                let seconds = parsed.unit == "ms" ? parsed.number / 1000 : parsed.number
-                return CSSPropertyValue.serialize(seconds) + "s"
-            }
-            return text
-        case .resolution:
-            if let parsed = CSSPropertyValue.primitive(text), parsed.number.isFinite {
-                let dppx: Double
-                switch parsed.unit {
-                case "dpi": dppx = parsed.number / 96
-                case "dpcm": dppx = parsed.number * 2.54 / 96
-                default: dppx = parsed.number
-                }
-                return CSSPropertyValue.serialize(max(0, dppx)) + "dppx"
-            }
-            return text
+        case .number, .integer, .angle, .time, .resolution:
+            let context = CSSMathContext(lengths: element.lengths, treeCount: element.treeCount)
+            return computedNumber(text, context: context) ?? text
+        case .transformFunction, .transformList:
+            let context = CSSMathContext(lengths: element.lengths, treeCount: element.treeCount)
+            return transform(text, context: context) ?? text
         case .color:
             let scheme = CSSElementContext.replacingSystemColors(
                 in: CSSElementContext.replacingLightDark(in: text, isDark: element.isDark),

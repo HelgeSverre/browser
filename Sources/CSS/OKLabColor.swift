@@ -1,13 +1,12 @@
 import Foundation
 import simd
 
+/// Parses absolute or relative `oklab()` components into a native `ParsedColor`.
 extension ColorParser {
-    /// Parses absolute or relative `oklab()` components and converts them to the
-    /// engine's gamma-encoded sRGB color representation.
-    func oklab(_ body: String) -> SIMD4<Float>? {
+    func oklabParsed(_ body: String) -> ParsedColor? {
         let arguments = ColorArguments(body, self) { origin in
-            let lab = CSS.oklab(from: origin)
-            return ["l": lab.x, "a": lab.y, "b": lab.z, "alpha": Double(origin.w)]
+            let lab = origin.converted(to: .oklab).components
+            return ["l": lab.x, "a": lab.y, "b": lab.z, "alpha": origin.alpha]
         }
         guard let arguments, !arguments.isLegacy,
             let lightness = arguments.number(0, percentageReference: 1),
@@ -15,18 +14,26 @@ extension ColorParser {
             let b = arguments.number(2, percentageReference: 0.4),
             let alpha = arguments.alpha
         else { return nil }
-        return oklabColor(lightness: min(1, max(0, lightness)), a: a, b: b, alpha: alpha)
+        return ParsedColor(
+            space: .oklab,
+            components: SIMD3(
+                arguments.isNone(0) ? 0 : min(1, max(0, lightness)),
+                arguments.isNone(1) ? 0 : a,
+                arguments.isNone(2) ? 0 : b
+            ),
+            alpha: arguments.isNone(3) ? 0 : alpha,
+            missing: arguments.missingMask
+        )
     }
 
-    /// Parses absolute or relative `oklch()` components and converts polar chroma
-    /// and hue to the rectangular OKLab components used by the conversion matrices.
-    func oklch(_ body: String) -> SIMD4<Float>? {
+    /// Parses absolute or relative `oklch()` components into a native `ParsedColor`.
+    func oklchParsed(_ body: String) -> ParsedColor? {
         let arguments = ColorArguments(body, self) { origin in
-            let lab = CSS.oklab(from: origin)
-            let chroma = hypot(lab.y, lab.z)
-            let hue = chroma < 1e-7 ? 0 : atan2(lab.z, lab.y) * 180 / .pi
+            let converted = origin.converted(to: .oklch)
+            let lch = converted.components
+            let hue = lch.z.isNaN ? 0 : lch.z
             return [
-                "l": lab.x, "c": chroma, "h": hue < 0 ? hue + 360 : hue, "alpha": Double(origin.w),
+                "l": lch.x, "c": lch.y, "h": hue < 0 ? hue + 360 : hue, "alpha": origin.alpha,
             ]
         }
         guard let arguments, !arguments.isLegacy,
@@ -35,27 +42,33 @@ extension ColorParser {
             let hue = arguments.hue(2),
             let alpha = arguments.alpha
         else { return nil }
-        let radians = hue * .pi / 180
-        return oklabColor(
-            lightness: min(1, max(0, lightness)),
-            a: chroma * cos(radians),
-            b: chroma * sin(radians),
-            alpha: alpha
+        return ParsedColor(
+            space: .oklch,
+            components: SIMD3(
+                arguments.isNone(0) ? 0 : min(1, max(0, lightness)),
+                arguments.isNone(1) ? 0 : chroma,
+                arguments.isNone(2) ? 0 : hue
+            ),
+            alpha: arguments.isNone(3) ? 0 : alpha,
+            missing: arguments.missingMask
         )
+    }
+
+    /// Parses absolute or relative `oklab()` components and converts them to the
+    /// engine's gamma-encoded sRGB color representation.
+    func oklab(_ body: String) -> SIMD4<Float>? {
+        oklabParsed(body)?.toEncodedSRGB()
+    }
+
+    /// Parses absolute or relative `oklch()` components and converts polar chroma
+    /// and hue to the rectangular OKLab components used by the conversion matrices.
+    func oklch(_ body: String) -> SIMD4<Float>? {
+        oklchParsed(body)?.toEncodedSRGB()
     }
 }
 
-private func oklab(from color: SIMD4<Float>) -> SIMD3<Double> {
-    oklab(from: SIMD3(Double(color.x), Double(color.y), Double(color.z)))
-}
-
-private func oklabColor(lightness: Double, a: Double, b: Double, alpha: Double) -> SIMD4<Float> {
-    let encodedSRGB = gamutMappedSRGB(for: SIMD3(lightness, a, b))
-    return SIMD4<Float>(Float(encodedSRGB.x), Float(encodedSRGB.y), Float(encodedSRGB.z), Float(alpha))
-}
-
 package func gamutMappedSRGB(for source: SIMD3<Double>) -> SIMD3<Double> {
-    let original = linearSRGB(for: source)
+    let original = linearSRGB(forOKLab: source)
     guard !isInSRGBGamut(original) else { return encodedSRGB(original) }
     guard source.x > 0, source.x < 1 else {
         return SIMD3(repeating: source.x <= 0 ? 0 : 1)
@@ -76,7 +89,7 @@ package func gamutMappedSRGB(for source: SIMD3<Double>) -> SIMD3<Double> {
     while maximum - minimum > 0.0001 {
         let midpoint = (minimum + maximum) / 2
         let candidate = SIMD3(source.x, midpoint * cos(hue), midpoint * sin(hue))
-        let linearCandidate = linearSRGB(for: candidate)
+        let linearCandidate = linearSRGB(forOKLab: candidate)
         if minimumIsInGamut, isInSRGBGamut(linearCandidate) {
             minimum = midpoint
             continue
@@ -95,7 +108,7 @@ package func gamutMappedSRGB(for source: SIMD3<Double>) -> SIMD3<Double> {
     return clipped
 }
 
-private func linearSRGB(for oklab: SIMD3<Double>) -> SIMD3<Double> {
+func linearSRGB(forOKLab oklab: SIMD3<Double>) -> SIMD3<Double> {
     let lms = SIMD3(
         oklab.x + 0.3963377774 * oklab.y + 0.2158037573 * oklab.z,
         oklab.x - 0.1055613458 * oklab.y - 0.0638541728 * oklab.z,
@@ -109,16 +122,7 @@ private func linearSRGB(for oklab: SIMD3<Double>) -> SIMD3<Double> {
     )
 }
 
-func linearSRGB(fromEncoded encodedSRGB: SIMD3<Double>) -> SIMD3<Double> {
-    SIMD3(
-        inverseSRGBTransfer(encodedSRGB.x),
-        inverseSRGBTransfer(encodedSRGB.y),
-        inverseSRGBTransfer(encodedSRGB.z)
-    )
-}
-
-package func oklab(from encodedSRGB: SIMD3<Double>) -> SIMD3<Double> {
-    let linear = linearSRGB(fromEncoded: encodedSRGB)
+func oklab(fromLinearSRGB linear: SIMD3<Double>) -> SIMD3<Double> {
     let lms = SIMD3(
         0.4122214708 * linear.x + 0.5363325363 * linear.y + 0.0514459929 * linear.z,
         0.2119034982 * linear.x + 0.6806995451 * linear.y + 0.1073969566 * linear.z,
@@ -132,6 +136,18 @@ package func oklab(from encodedSRGB: SIMD3<Double>) -> SIMD3<Double> {
     )
 }
 
+func linearSRGB(fromEncoded encodedSRGB: SIMD3<Double>) -> SIMD3<Double> {
+    SIMD3(
+        inverseSRGBTransfer(encodedSRGB.x),
+        inverseSRGBTransfer(encodedSRGB.y),
+        inverseSRGBTransfer(encodedSRGB.z)
+    )
+}
+
+package func oklab(from encodedSRGB: SIMD3<Double>) -> SIMD3<Double> {
+    oklab(fromLinearSRGB: linearSRGB(fromEncoded: encodedSRGB))
+}
+
 private func isInSRGBGamut(_ linear: SIMD3<Double>) -> Bool {
     linear.x >= 0 && linear.x <= 1
         && linear.y >= 0 && linear.y <= 1
@@ -142,7 +158,7 @@ private func deltaEOK(_ lhs: SIMD3<Double>, _ rhs: SIMD3<Double>) -> Double {
     simd_distance(lhs, rhs)
 }
 
-private func encodedSRGB(_ linear: SIMD3<Double>) -> SIMD3<Double> {
+func encodedSRGB(_ linear: SIMD3<Double>) -> SIMD3<Double> {
     SIMD3(srgbTransfer(linear.x), srgbTransfer(linear.y), srgbTransfer(linear.z))
 }
 

@@ -222,12 +222,20 @@ extension JSInterpreter {
         {
             function.homeObject = object
         }
-        if case .computed = property.key, case .function = property.value, case .object(let function) = value,
-            let node = function.asFunction?.node, node.name == nil
-        {
-            // `SetFunctionName` for a key that is only known when the literal is evaluated.
-            let prefix = property.kind == .getter ? "get " : property.kind == .setter ? "set " : ""
-            setFunctionName(function, key: key, prefix: prefix)
+        if case .computed = property.key, case .object(let function) = value {
+            if case .function = property.value, let node = function.asFunction?.node, node.name == nil {
+                // `SetFunctionName` for a key that is only known when the literal is evaluated.
+                let prefix = property.kind == .getter ? "get " : property.kind == .setter ? "set " : ""
+                setFunctionName(function, key: key, prefix: prefix)
+            } else if property.kind == .value, case .class(let classNode) = property.value,
+                classNode.name == nil
+            {
+                if !function.overrideLazyFunctionName(JSString(key.functionName)),
+                    function.ownProperty(.string("name")) == nil
+                {
+                    setFunctionName(function, key: key)
+                }
+            }
         }
         switch property.kind {
         case .value:

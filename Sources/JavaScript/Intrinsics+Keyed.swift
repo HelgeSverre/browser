@@ -132,7 +132,9 @@ private enum JSKeyedDirect {
             let found =
                 key.isObject
                 ? collection.value(forObject: key)
-                : collection.value(for: key)
+                : key.isNumber
+                    ? collection.value(forNumber: key)
+                    : collection.value(for: key)
             if let value = found {
                 result.initializeCopy(of: value)
             } else {
@@ -146,6 +148,8 @@ private enum JSKeyedDirect {
         return withCollection(arguments, count, isSet: false) { collection, key in
             if key.isObject {
                 collection.setObjectKey(key, key + 1)
+            } else if key.isNumber {
+                collection.setNumberKey(key, key + 1)
             } else {
                 collection.set(key, key + 1)
             }
@@ -155,7 +159,11 @@ private enum JSKeyedDirect {
     }
     static let setAdd: JSDirectBody = { arguments, count, result, _ in
         withCollection(arguments, count, isSet: true) { collection, key in
-            collection.add(key)
+            if key.isNumber {
+                collection.addNumber(key)
+            } else {
+                collection.add(key)
+            }
             result.assumingMemoryBound(to: JSValue.self).initializeCopy(of: receiver(arguments))
             return true
         }
@@ -482,16 +490,34 @@ extension JSInterpreter {
     func nextEntry(of collection: JSCollection, _ kind: JSIterationState.Kind, at position: inout Int)
         -> JSValue?
     {
-        guard let slot = collection.next(&position) else { return nil }
+        switch nextEntryStep(of: collection, kind, at: &position, reusing: nil) {
+        case .done: return nil
+        case .value(let value): return value
+        case .reused: preconditionFailure("unused reuse")
+        }
+    }
+
+    /// What an iterator returns for the next entry of a collection, reusing a uniquely owned 2-element
+    /// tuple array when iterating `.entries`.
+    @inline(__always)
+    func nextEntryStep(
+        of collection: JSCollection,
+        _ kind: JSIterationState.Kind,
+        at position: inout Int,
+        reusing reuse: UnsafeMutablePointer<JSValue>?
+    ) -> JSIterationStep {
+        guard let slot = collection.next(&position) else { return .done }
         switch kind {
-        case .keys: return collection.key(at: slot).pointee
-        case .values: return collection.value(at: slot).pointee
+        case .keys: return .value(collection.key(at: slot).pointee)
+        case .values: return .value(collection.value(at: slot).pointee)
         case .entries:
-            return .object(
-                makeArray(count: 2) {
-                    ($0 == 0 ? collection.key(at: slot) : collection.value(at: slot)).pointee
-                }
-            )
+            let key = collection.key(at: slot).pointee
+            let value = collection.value(at: slot).pointee
+            if let tuple = reusableEntryTuple(reuse) {
+                fillEntryTuple(tuple, key, value)
+                return .reused
+            }
+            return .value(.object(makeArray(count: 2) { $0 == 0 ? key : value }))
         }
     }
 
@@ -604,15 +630,23 @@ extension JSInterpreter {
             )
             method(prototype, "forEach", 1) { interpreter, this, arguments, _ in
                 let collection = try interpreter.collection(this, isSet: isSet, "\(name).prototype.forEach")
-                guard JSInterpreter.isCallable(arguments.at(0)) else {
+                let callback = arguments.at(0)
+                guard JSInterpreter.isCallable(callback) else {
                     throw JSError.type("\(name).prototype.forEach requires a function")
                 }
-                var position = 0
-                while let slot = collection.next(&position) {
-                    try interpreter.step()
-                    let (key, value) = (collection.key(at: slot).pointee, collection.value(at: slot).pointee)
-                    _ = try interpreter.callBack(arguments.at(0), this: arguments.at(1), count: 3) {
-                        $0 == 0 ? value : $0 == 1 ? key : this
+                let thisArg = arguments.at(1)
+                try interpreter.withCallbackSession(callback, this: thisArg, maxArguments: 3) { session in
+                    var position = 0
+                    while let slot = collection.next(&position) {
+                        try interpreter.step()
+                        let keyPtr = collection.key(at: slot)
+                        let valuePtr = collection.value(at: slot)
+                        let resultSlot = try session.invoke(3) { args, used in
+                            if used > 0 { args.initializeCopy(of: valuePtr) }
+                            if used > 1 { (args + 1).initializeCopy(of: keyPtr) }
+                            if used > 2 { (args + 2).initialize(to: this) }
+                        }
+                        if !resultSlot.isPlain { resultSlot.end() }
                     }
                 }
                 return .undefined

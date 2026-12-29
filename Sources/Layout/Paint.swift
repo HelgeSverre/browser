@@ -274,7 +274,7 @@ final class PaintPass {
     /// CSS Color Adjustment 1 §2.2: the root element's used `color-scheme`
     /// selects the light or dark system `Canvas` background color.
     private func canvasBaseColor() -> Color {
-        let schemes = splitWhitespace(html?["color-scheme"] ?? "").map(ColorSchemeKeyword.init)
+        let schemes = splitWhitespace(html?.style.effectiveColorScheme ?? "").map(ColorSchemeKeyword.init)
         let isDark = schemes.contains(.dark) && (engine.sheet.prefersDark || !schemes.contains(.light))
         return isDark
             ? Color(Float(0x12) / 255, Float(0x12) / 255, Float(0x12) / 255, 1)
@@ -303,6 +303,7 @@ final class PaintPass {
         let enclosingPort: ScrollPort?
         let inheritedVisibility: Visibility
         let ancestorTextVisible: Bool
+        let hasEffectAncestor: Bool
         let flow: FlowPaint?
         let fixedBackgroundArea: CGRect?
 
@@ -313,6 +314,7 @@ final class PaintPass {
             enclosingPort: ScrollPort?,
             inheritedVisibility: Visibility,
             ancestorTextVisible: Bool,
+            hasEffectAncestor: Bool = false,
             flow: FlowPaint?,
             fixedBackgroundArea: CGRect? = nil
         ) {
@@ -322,6 +324,7 @@ final class PaintPass {
             self.enclosingPort = enclosingPort
             self.inheritedVisibility = inheritedVisibility
             self.ancestorTextVisible = ancestorTextVisible
+            self.hasEffectAncestor = hasEffectAncestor
             self.flow = flow
             self.fixedBackgroundArea = fixedBackgroundArea
         }
@@ -334,6 +337,7 @@ final class PaintPass {
                 enclosingPort: nil,
                 inheritedVisibility: .visible,
                 ancestorTextVisible: true,
+                hasEffectAncestor: false,
                 flow: nil
             )
         }
@@ -687,6 +691,7 @@ final class PaintPass {
             clipPath: pageClip,
             isHidden: isHidden
         )
+        recording?.recordBackdropContext(effects)
         let boxTransform = effects?.currentTransform ?? .identity
         let childPerspective = box.childPerspective(in: rect)
         let step = context.transform3D.entering(
@@ -898,6 +903,7 @@ final class PaintPass {
             port: frame.port,
             visibility: frame.visibility,
             textVisible: frame.textVisible,
+            hasEffectAncestor: frame.context.hasEffectAncestor || frame.effects != nil,
             flow: delayed ? nil : flow,
             fixedBackgroundArea: frame.fixedBackgroundArea
         )
@@ -987,8 +993,16 @@ final class PaintPass {
             result.displayList.commands.removeSubrange(start...)
         } else if let effects {
             if let recording {
-                // Scrolling changes the pixels behind the element.
-                if effects.backdrop != nil { recording.supported = false }
+                // Isolation discards a statically transparent group, but we still record its hit regions.
+                if effects.backdrop != nil, !effects.isAlwaysTransparent,
+                    !recording.acceptsRetainedBackdrop(
+                        effects,
+                        for: box,
+                        hasEffectAncestor: frame.context.hasEffectAncestor
+                    )
+                {
+                    recording.supported = false
+                }
                 if effects.transformEffect != nil {
                     if imageStart < recording.uncachedImages.count {
                         recording.supported = false
@@ -1115,6 +1129,7 @@ final class PaintPass {
         port: ScrollPort?,
         visibility: Visibility,
         textVisible: Bool,
+        hasEffectAncestor: Bool,
         flow: FlowPaint?,
         fixedBackgroundArea: CGRect?
     ) -> VisitContext {
@@ -1128,6 +1143,7 @@ final class PaintPass {
             enclosingPort: port,
             inheritedVisibility: visibility,
             ancestorTextVisible: textVisible,
+            hasEffectAncestor: hasEffectAncestor,
             flow: flow,
             fixedBackgroundArea: fixed ? nil : fixedBackgroundArea
         )

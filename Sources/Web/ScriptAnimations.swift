@@ -515,20 +515,38 @@ final class TimelineAnimationDelegate: ScriptAnimationDelegate {
     }
 }
 
-/// Host state for Web Animations 1 `Animation`, `CSSAnimation`, and `CSSTransition`.
-struct ScriptAnimationRange {
-    var name: String = "normal"
-    var offset: Double = 0
+extension AnimationRangeEdge {
+    fileprivate var needsLengthContext: Bool {
+        switch self {
+        case .length, .calculation, .named(_, .length), .named(_, .calculation): true
+        default: false
+        }
+    }
 
-    func value(in bridge: ScriptBridge) -> JSValue {
-        if name == "normal" { return .string("normal") }
+    fileprivate func value(in bridge: ScriptBridge, target: Node?) -> JSValue {
+        let name: String
+        let offset: AnimationRangeOffset
+        switch self {
+        case .normal: return .string("normal")
+        case .percentage(let ratio): (name, offset) = ("none", .percentage(ratio))
+        case .length(let number, let unit): (name, offset) = ("none", .length(number, unit))
+        case .calculation(let expression): (name, offset) = ("none", .calculation(expression))
+        case .named(let range, let amount): (name, offset) = (range.rawValue, amount)
+        }
         let object = try? bridge.context.makeObject()
         object?["rangeName"] = .string(name)
-        object?["offset"] = .object(bridge.typedOM.make(.unit(offset, "percent")))
+        switch offset {
+        case .percentage(let ratio):
+            object?["offset"] = .object(bridge.typedOM.make(.unit(ratio * 100, "percent")))
+        case .length, .calculation:
+            let computed = offset.computed(lengths: bridge.timelineLengths(for: target))
+            object?["offset"] = .object(bridge.typedOM.make(computed))
+        }
         return object.map(JSValue.object) ?? .string("normal")
     }
 }
 
+/// Host state for Web Animations 1 `Animation`, `CSSAnimation`, and `CSSTransition`.
 final class ScriptAnimation: ScriptEventTarget {
     enum Kind: Equatable {
         case script
@@ -555,8 +573,8 @@ final class ScriptAnimation: ScriptEventTarget {
     var timelineObject: JSObject?
     var hasNullTimeline: Bool = false
     var timelineOriginMs: Double = 0
-    var rangeStart = ScriptAnimationRange()
-    var rangeEnd = ScriptAnimationRange()
+    var rangeStart = AnimationRangeEdge.normal
+    var rangeEnd = AnimationRangeEdge.normal
 
     var effect: ScriptKeyframeEffect? {
         effectObject?.hostState as? ScriptKeyframeEffect
@@ -659,7 +677,7 @@ final class ScriptAnimation: ScriptEventTarget {
     var currentTimeMs: Double? {
         if usesProgressTimeline {
             if let holdTimeMs { return holdTimeMs }
-            return progressTimelineCurrentTime()
+            return progressSample()?.time
         }
         if let delegate { return delegate.currentTimeMs }
         if let holdTimeMs { return holdTimeMs }
@@ -667,12 +685,10 @@ final class ScriptAnimation: ScriptEventTarget {
         return (now - startTimeMs) * playbackRateValue
     }
 
-    /// A progress timeline exposes time relative to its animation range. Its
-    /// effect then samples that bounded percentage over the range's span.
     var effectCurrentTimeMs: Double? {
-        guard let current = currentTimeMs, usesProgressTimeline else { return currentTimeMs }
-        let range = progressTimelineRange()
-        let progress = range.span > 0 ? current / range.span : (current > 0 ? 1 : 0)
+        guard usesProgressTimeline else { return currentTimeMs }
+        guard let sample = progressSample() else { return nil }
+        let progress = sample.span > 0 ? sample.time / sample.span : (sample.time > 0 ? 1.0 : 0.0)
         return progress * resolvedProgressTiming().endTime
     }
 
@@ -687,16 +703,32 @@ final class ScriptAnimation: ScriptEventTarget {
         return timing
     }
 
-    private func progressTimelineRange() -> (start: Double, span: Double) {
-        let start = rangeStart.name == "normal" ? 0 : rangeStart.offset
-        let end = rangeEnd.name == "normal" ? 100 : rangeEnd.offset
-        return (start, max(0, end - start))
-    }
-
-    private func progressTimelineCurrentTime() -> Double? {
-        guard let timelineTime = timelineNowMs() else { return nil }
-        let range = progressTimelineRange()
-        return min(range.span, max(0, timelineTime - range.start))
+    /// Resolve the scroll position and both attachment edges from one snapshot.
+    /// Animation time is relative to the start, in percent of the full timeline.
+    private func progressSample() -> (time: Double, span: Double)? {
+        guard let bridge = owner?.bridge, let timeline = timelineObject?.hostState as? ScrollTimelineState
+        else { return nil }
+        let lengths =
+            rangeStart.needsLengthContext || rangeEnd.needsLengthContext
+            ? bridge.timelineLengths(for: effect?.target) : CSSLength(fontSize: 16, viewport: .zero)
+        let elapsed: Double
+        let span: Double
+        if let view = timeline as? ViewTimelineState {
+            guard let metrics = view.metrics(in: bridge) else { return nil }
+            let cover = metrics.cover.end - metrics.cover.start
+            guard cover > 0 else { return nil }
+            let range = AnimationRange(start: rangeStart, end: rangeEnd)
+            let mapping = range.viewKeyframeMapping(metrics: metrics, lengths: lengths)
+            elapsed = (metrics.scrollOffset - mapping.activeStart) * 100 / cover
+            span = max(0, mapping.activeEnd - mapping.activeStart) * 100 / cover
+        } else {
+            guard let sample = timeline.scrollSample(in: bridge) else { return nil }
+            let start = rangeStart.resolve(maxScroll: sample.extent, lengths: lengths, isEnd: false)
+            let end = rangeEnd.resolve(maxScroll: sample.extent, lengths: lengths, isEnd: true)
+            elapsed = max(0, sample.offset - start) * 100 / sample.extent
+            span = max(0, end - start) * 100 / sample.extent
+        }
+        return (holdTimeMs ?? min(span, elapsed), span)
     }
 
     var startTime: Double? {
@@ -1143,7 +1175,7 @@ final class ScriptAnimation: ScriptEventTarget {
         }
     }
 
-    func setRange(_ range: ScriptAnimationRange, isStart: Bool) throws {
+    func setRange(_ range: AnimationRangeEdge, isStart: Bool) throws {
         if isStart { rangeStart = range } else { rangeEnd = range }
         try syncEffectToTimeline()
         owner?.bridge?.clientGeometry?.refreshScrollTimelines()
@@ -2067,12 +2099,13 @@ final class ScriptAnimations {
                     guard let self else { return .undefined }
                     let state = try requireState(receiver)
                     guard let bridge = state.owner?.bridge else { return .string("normal") }
-                    return state[keyPath: keyPath].value(in: bridge)
+                    return state[keyPath: keyPath].value(in: bridge, target: state.effect?.target)
                 },
                 set: { [weak self] receiver, value in
                     guard let self else { return }
                     let state = try requireState(receiver)
-                    try state.setRange(try parseAnimationRange(value), isStart: name == "rangeStart")
+                    let isStart = name == "rangeStart"
+                    try state.setRange(try parseAnimationRange(value, isStart: isStart), isStart: isStart)
                 }
             )
         }
@@ -2472,20 +2505,17 @@ final class ScriptAnimations {
         _ effect: inout CSSAnimationEffect,
         target: Node?,
         timelineObject: JSObject?,
-        rangeStart: ScriptAnimationRange,
-        rangeEnd: ScriptAnimationRange
+        rangeStart: AnimationRangeEdge,
+        rangeEnd: AnimationRangeEdge
     ) -> (drives: Bool, binding: DocumentTimeline.ScriptProgressTimelineBinding?) {
         guard let target, let state = timelineObject?.hostState as? TimelineState,
             state.isProgressBased
         else { return (false, nil) }
         let axis = ScrollTimelineAxis(rawValue: (state as? ScrollTimelineState)?.axis ?? "block") ?? .block
-        effect.range = AnimationRange(start: cssRangeEdge(rangeStart), end: cssRangeEdge(rangeEnd))
+        effect.range = AnimationRange(start: rangeStart, end: rangeEnd)
         if let view = state as? ViewTimelineState {
             guard let subject = view.subjectNode else { return (false, nil) }
-            let inset = ViewTimelineInset(
-                start: .length(view.inset.start, "px"),
-                end: .length(view.inset.end, "px")
-            )
+            let inset = view.inset
             if subject === target {
                 effect.timeline = .view(axis: axis, inset: inset)
                 return (true, nil)
@@ -2512,20 +2542,6 @@ final class ScriptAnimations {
             return (false, nil)
         }
         return (true, nil)
-    }
-
-    private func cssRangeEdge(_ range: ScriptAnimationRange) -> AnimationRangeEdge {
-        switch range.name {
-        case "normal": return .normal
-        case "none": return .percentage(range.offset / 100)
-        case "cover": return .named(.cover, offset: .percentage(range.offset / 100))
-        case "contain": return .named(.contain, offset: .percentage(range.offset / 100))
-        case "entry": return .named(.entry, offset: .percentage(range.offset / 100))
-        case "exit": return .named(.exit, offset: .percentage(range.offset / 100))
-        case "entry-crossing": return .named(.entryCrossing, offset: .percentage(range.offset / 100))
-        case "exit-crossing": return .named(.exitCrossing, offset: .percentage(range.offset / 100))
-        default: return .normal
-        }
     }
 
     private static let extraShorthandNames: Set<String> = [
@@ -3014,8 +3030,8 @@ final class ScriptAnimations {
         var composite: String?
         var pseudoElement: String?
         var timeline: JSValue = .undefined
-        var rangeStart = ScriptAnimationRange()
-        var rangeEnd = ScriptAnimationRange()
+        var rangeStart = AnimationRangeEdge.normal
+        var rangeEnd = AnimationRangeEdge.normal
     }
 
     private func timelineTime(_ value: JSValue, for animation: ScriptAnimation) throws -> Double {
@@ -3042,34 +3058,32 @@ final class ScriptAnimations {
         throw JSError.type("Expected a percentage")
     }
 
-    private func parseAnimationRange(_ value: JSValue) throws -> ScriptAnimationRange {
+    private func parseAnimationRange(_ value: JSValue, isStart: Bool) throws -> AnimationRangeEdge {
         switch value {
-        case .undefined: return ScriptAnimationRange()
+        case .undefined: return .normal
         case .string(let text):
-            let parts = text.text.split(whereSeparator: \.isWhitespace)
-            guard !parts.isEmpty, parts.count <= 2 else {
+            guard let edge = ScrollTimeline.parseRangeEdge(text.text, isEnd: !isStart) else {
                 throw JSError.type("Invalid animation range")
             }
-            if parts.count == 1 {
-                if parts[0] == "normal" { return ScriptAnimationRange() }
-                return ScriptAnimationRange(name: "none", offset: try percentage(.string(String(parts[0]))))
-            }
-            let name = String(parts[0])
-            guard ["cover", "contain", "entry", "exit", "entry-crossing", "exit-crossing"].contains(name)
-            else { throw JSError.type("Invalid animation range") }
-            return ScriptAnimationRange(name: name, offset: try percentage(.string(String(parts[1]))))
+            return edge
         case .object(let object):
             let nameValue = try context.property("rangeName", of: .object(object))
             let offsetValue = try context.property("offset", of: .object(object))
             let name =
                 if case .undefined = nameValue { "none" } else { try context.string(nameValue) }
-            guard
-                ["none", "cover", "contain", "entry", "exit", "entry-crossing", "exit-crossing"].contains(
-                    name
-                )
-            else { throw JSError.type("Invalid animation range") }
-            let offset = if case .undefined = offsetValue { 0.0 } else { try percentage(offsetValue) }
-            return ScriptAnimationRange(name: name, offset: offset)
+            guard name == "none" || ViewTimelineRangeName(rawValue: name) != nil else {
+                throw JSError.type("Invalid animation range")
+            }
+            let offset: AnimationRangeOffset
+            if case .undefined = offsetValue {
+                offset = .percentage(isStart ? 0 : 1)
+            } else if case .object(let value) = offsetValue {
+                offset = try AnimationRangeOffset(typed: value, context: context)
+            } else {
+                offset = .percentage(try percentage(offsetValue) / 100)
+            }
+            if let range = ViewTimelineRangeName(rawValue: name) { return .named(range, offset: offset) }
+            return AnimationRangeEdge(offset: offset)
         default: throw JSError.type("Invalid animation range")
         }
     }
@@ -3175,12 +3189,12 @@ final class ScriptAnimations {
             let rangeStart = try context.property("rangeStart", of: value)
             if case .undefined = rangeStart {
             } else {
-                parsed.rangeStart = try parseAnimationRange(rangeStart)
+                parsed.rangeStart = try parseAnimationRange(rangeStart, isStart: true)
             }
             let rangeEnd = try context.property("rangeEnd", of: value)
             if case .undefined = rangeEnd {
             } else {
-                parsed.rangeEnd = try parseAnimationRange(rangeEnd)
+                parsed.rangeEnd = try parseAnimationRange(rangeEnd, isStart: false)
             }
             return parsed
         default:

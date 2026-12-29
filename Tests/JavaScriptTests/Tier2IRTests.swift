@@ -730,7 +730,7 @@ struct Tier2IRTests {
         let preOps = allOps(in: ir)
         #expect(
             preOps.contains {
-                if case .allocArray2 = $0 { return true }
+                if case .allocArray = $0 { return true }
                 return false
             }
         )
@@ -760,7 +760,7 @@ struct Tier2IRTests {
         let postOps = allOps(in: ir)
         #expect(
             !postOps.contains {
-                if case .allocArray2 = $0 { return true }
+                if case .allocArray = $0 { return true }
                 return false
             }
         )
@@ -825,7 +825,7 @@ struct Tier2IRTests {
 
         #expect(
             allOps(in: ir).contains {
-                if case .allocArray2 = $0 { return true }
+                if case .allocArray = $0 { return true }
                 return false
             }
         )
@@ -896,7 +896,7 @@ struct Tier2IRTests {
             Issue.record("expected unsupportedFunctionKind for async function")
         }
 
-        // 5. Exception handler inside a loop
+        // 5. Exception handler inside a loop is accepted and preserves handler liveness cleanly
         let (ctxTryLoop, _, tryLoopCode) = try compileFunction(
             """
             function tryInLoop(n) {
@@ -911,11 +911,9 @@ struct Tier2IRTests {
             name: "tryInLoop"
         )
         defer { ctxTryLoop.invalidate() }
-        if case .failure(.unsupportedExceptionHandler) = Tier2IRBuilder.build(code: tryLoopCode) {
-            // expected
-        } else {
-            Issue.record("expected unsupportedExceptionHandler for catch inside loop")
-        }
+        var tryLoopIR = try Tier2IRBuilder.build(code: tryLoopCode).get()
+        try Tier2Optimizer.optimizeAndVerify(&tryLoopIR)
+        try IRVerifier.verify(tryLoopIR)
 
         // 6. Non-throwing try region OUTSIDE loops is accepted and verifies cleanly!
         let (ctxTryOut, _, tryOutCode) = try compileFunction(
@@ -1033,7 +1031,14 @@ struct Tier2IRTests {
         try Tier2Optimizer.optimizeAndVerify(&strIR, feedback: strFB)
         #expect(
             loopOps(in: strIR).contains {
+                if case .loadCharCodeFast = $0 { return true }
                 if case .loadCharCode = $0 { return true }
+                return false
+            }
+        )
+        #expect(
+            !loopOps(in: strIR).contains {
+                if case .loadStringNarrowBytes = $0 { return true }
                 return false
             }
         )
@@ -1140,5 +1145,325 @@ struct Tier2IRTests {
                 return false
             }
         )
+    }
+
+    @Test("Scalar replacement eliminates N-element destructuring and non-escaping rest arrays")
+    func scalarReplacementMultiElemAndRest() throws {
+        let (ctx, _, code) = try compileFunction(
+            """
+            function rotateAndRest(n) {
+                let a = 1, b = 2, c = 3, sum = 0;
+                for (let i = 0; i < n; i++) {
+                    [a, b, c] = [b, c, a + 1];
+                    const [x, , ...rest] = [a, b, c, i];
+                    sum += x + rest.length;
+                }
+                return sum + a + b + c;
+            }
+            for (let k = 0; k < 4; k++) rotateAndRest(10);
+            """,
+            name: "rotateAndRest"
+        )
+        defer { ctx.invalidate() }
+
+        let fb = JSTier2Feedback(for: code)
+        var word = 0
+        while word < code.wordCount, let insn = code.instruction(at: word) {
+            if insn.opcode == .getLength {
+                fb.recordElementKind(at: word, kind: .denseArray)
+            }
+            word = insn.end
+        }
+        var ir = try Tier2IRBuilder.build(code: code, feedback: fb).get()
+        try Tier2Optimizer.optimizeAndVerify(&ir, feedback: fb)
+        try IRVerifier.verify(ir)
+
+        let ops = allOps(in: ir)
+        #expect(!ops.contains { if case .allocArray = $0 { true } else { false } })
+        #expect(!ops.contains { if case .iterInit = $0 { true } else { false } })
+        #expect(!ops.contains { if case .iterRest = $0 { true } else { false } })
+    }
+
+    @Test("Polymorphic property reads lower to loadPolySlot and wrapping i32 lowers addI32Wrap")
+    func polymorphicReadsAndWrappingInt32IR() throws {
+        // 1. 3-shape polymorphic read lowers to `loadPolySlot`
+        let (ctxPoly, _, polyCode) = try compileFunction(
+            """
+            function sumPoly(items) {
+                let s = 0;
+                for (let i = 0; i < items.length; i++) {
+                    s += items[i].v + items[i].a;
+                }
+                return s;
+            }
+            const sample = [{ v: 1, a: 2 }, { a: 3, v: 4 }, { b: 0, a: 5, v: 6 }];
+            for (let k = 0; k < 5; k++) sumPoly(sample);
+            """,
+            name: "sumPoly"
+        )
+        defer { ctxPoly.invalidate() }
+
+        var polyIR = try Tier2IRBuilder.build(
+            code: polyCode,
+            feedback: JSReadOnlyCacheFeedback(code: polyCode)
+        ).get()
+        try Tier2Optimizer.optimizeAndVerify(&polyIR, feedback: JSReadOnlyCacheFeedback(code: polyCode))
+        try IRVerifier.verify(polyIR)
+        #expect(
+            allOps(in: polyIR).contains {
+                if case .loadPolySlot = $0 { return true }
+                return false
+            }
+        )
+
+        // 2. Wrapping 32-bit hash lowers `addI32`/`mulI32` feeding bitwise ops to `addI32Wrap`/`mulI32Wrap`
+        let (ctxWrap, _, wrapCode) = try compileFunction(
+            """
+            function hashLoop(n) {
+                let h = 1;
+                for (let i = 0; i < n; i++) {
+                    h = (h * 31 + i) & 0xffff;
+                }
+                return h;
+            }
+            hashLoop(20);
+            """,
+            name: "hashLoop"
+        )
+        defer { ctxWrap.invalidate() }
+
+        let fb = JSTier2Feedback(for: wrapCode)
+        var w = 0
+        while w < wrapCode.wordCount, let insn = wrapCode.instruction(at: w) {
+            fb.recordType(at: w, mask: .int32)
+            w = insn.end
+        }
+        var wrapIR = try Tier2IRBuilder.build(code: wrapCode, feedback: fb).get()
+        try Tier2Optimizer.optimizeAndVerify(&wrapIR, feedback: fb)
+        try IRVerifier.verify(wrapIR)
+        let wrapOps = allOps(in: wrapIR)
+        #expect(wrapOps.contains { if case .addI32Wrap = $0 { true } else { false } })
+        #expect(wrapOps.contains { if case .mulI32Wrap = $0 { true } else { false } })
+    }
+
+    @Test(
+        "Borrowed object promotion, private field ops, and pure closure factory scalar replacement verify cleanly"
+    )
+    func borrowedObjectsPrivateFieldsAndClosureFactoriesIR() throws {
+        // 1. Borrowed dense-element object load promotion (`loadDenseElemBorrowed`)
+        let (ctxBorrow, _, borrowCode) = try compileFunction(
+            """
+            function sumPoints(pts) {
+                let s = 0;
+                for (let i = 0; i < pts.length; i++) {
+                    const p = pts[i];
+                    s += p.x + p.y;
+                }
+                return s;
+            }
+            const pts = [{ x: 1, y: 2 }, { x: 3, y: 4 }];
+            for (let k = 0; k < 5; k++) sumPoints(pts);
+            """,
+            name: "sumPoints"
+        )
+        defer { ctxBorrow.invalidate() }
+
+        let borrowFB = JSTier2Feedback(for: borrowCode)
+        var bw = 0
+        while bw < borrowCode.wordCount, let insn = borrowCode.instruction(at: bw) {
+            switch insn.opcode {
+            case .getLength, .getElement:
+                borrowFB.recordElementKind(at: bw, kind: .denseArray)
+            case .add, .less:
+                borrowFB.recordType(at: bw, mask: .int32)
+            default:
+                break
+            }
+            bw = insn.end
+        }
+        var borrowIR = try Tier2IRBuilder.build(code: borrowCode, feedback: borrowFB).get()
+        try Tier2Optimizer.optimizeAndVerify(&borrowIR, feedback: borrowFB)
+        try IRVerifier.verify(borrowIR)
+        #expect(
+            allOps(in: borrowIR).contains {
+                if case .loadDenseElemBorrowed = $0 { return true }
+                return false
+            }
+        )
+
+        // 2. Private field & `#field in obj` IR lowering (`getPrivate` / `setPrivate` / `hasPrivate`)
+        let (ctxPriv, _, privCode) = try compileFunction(
+            """
+            class Box {
+                #v = 0;
+                bump(d) {
+                    if (#v in this) this.#v += d;
+                    return this.#v;
+                }
+            }
+            const b = new Box();
+            for (let k = 0; k < 4; k++) b.bump(k);
+            const bumpFn = Box.prototype.bump;
+            """,
+            name: "bumpFn"
+        )
+        defer { ctxPriv.invalidate() }
+
+        var privIR = try Tier2IRBuilder.build(code: privCode).get()
+        try Tier2Optimizer.optimizeAndVerify(&privIR)
+        try IRVerifier.verify(privIR)
+        let privOps = allOps(in: privIR)
+        #expect(privOps.contains { if case .getPrivate = $0 { true } else { false } })
+        #expect(privOps.contains { if case .setPrivate = $0 { true } else { false } })
+        #expect(privOps.contains { if case .hasPrivate = $0 { true } else { false } })
+    }
+
+    @Test("Nested tuple for-of and loop-carried slot promotion IR")
+    func nestedTupleForOfAndSlotPromotionIR() throws {
+        // 1. Nested constant tuple for-of
+        let (ctxDirs, _, dirsCode) = try compileFunction(
+            """
+            function walkDirs() {
+                let s = 0;
+                for (let iter = 0; iter < 100; iter++) {
+                    const x = iter % 14, y = iter / 14 | 0;
+                    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                        const nx = x + dx, ny = y + dy;
+                        if (nx < 0 || ny < 0 || nx >= 14 || ny >= 14) continue;
+                        s += ny * 14 + nx;
+                    }
+                }
+                return s;
+            }
+            for (let k = 0; k < 20; k++) walkDirs();
+            """,
+            name: "walkDirs"
+        )
+        defer { ctxDirs.invalidate() }
+        let dirsFB: any Tier2IRFeedback = dirsCode.tier2Feedback ?? JSReadOnlyCacheFeedback(code: dirsCode)
+        var dirsIR = try Tier2IRBuilder.build(code: dirsCode, feedback: dirsFB).get()
+        try Tier2Optimizer.optimizeAndVerify(&dirsIR, feedback: dirsFB)
+        try IRVerifier.verify(dirsIR)
+        #expect(Tier2Codegen.isEligible(dirsIR))
+        // All 5 constant tuple `allocArray`s hoist out of the loop into entry block 0.
+        for blk in dirsIR.blocks where blk.loopDepth > 0 {
+            #expect(
+                !blk.instructions.contains {
+                    if case .allocArray = $0.op { return true }
+                    return false
+                }
+            )
+        }
+
+        // 2. Loop-carried object slot promotion removes in-loop `storeOwnSlot` and attaches
+        //    cold deopt `slotWritebacks`.
+        let (ctxSlot, _, slotCode) = try compileFunction(
+            """
+            function mutateSlots(n) {
+                const box = { a: 0, b: 0, c: 0 };
+                for (let i = 0; i < n; i++) {
+                    box.a = i;
+                    box.b += box.a;
+                    box.c = box.b & 255;
+                    box.b -= box.c;
+                }
+                return box.a + box.b + box.c;
+            }
+            for (let k = 0; k < 10; k++) mutateSlots(20);
+            """,
+            name: "mutateSlots"
+        )
+        defer { ctxSlot.invalidate() }
+        let slotFB = JSTier2Feedback(for: slotCode)
+        var sw = 0
+        while sw < slotCode.wordCount, let insn = slotCode.instruction(at: sw) {
+            slotFB.recordType(at: sw, mask: .int32)
+            sw = insn.end
+        }
+        var slotIR = try Tier2IRBuilder.build(code: slotCode, feedback: slotFB).get()
+        try Tier2Optimizer.optimizeAndVerify(&slotIR, feedback: slotFB)
+        try IRVerifier.verify(slotIR)
+        for blk in slotIR.blocks where blk.loopDepth > 0 {
+            #expect(
+                !blk.instructions.contains {
+                    switch $0.op {
+                    case .storeOwnSlot, .boxInt32: return true
+                    default: return false
+                    }
+                }
+            )
+        }
+        #expect(slotIR.deoptSnapshots.contains { !$0.slotWritebacks.isEmpty })
+
+        // 3. `allocObject` GVN slot forwarding folds nested property reads & `isNullish` checks.
+        let (ctxOpt, _, optCode) = try compileFunction(
+            """
+            function optChain() {
+                const a = { b: { c: { d: 5 } } }, none = {};
+                let sum = 0;
+                for (let i = 0; i < 200; i++) {
+                    sum += (a?.b?.c?.d ?? 1) + (none?.b?.c?.d ?? 1);
+                }
+                return sum;
+            }
+            for (let k = 0; k < 20; k++) optChain();
+            """,
+            name: "optChain"
+        )
+        defer { ctxOpt.invalidate() }
+        let optFB = JSTier2Feedback(for: optCode)
+        var ow = 0
+        while ow < optCode.wordCount, let insn = optCode.instruction(at: ow) {
+            optFB.recordType(at: ow, mask: .int32)
+            ow = insn.end
+        }
+        var optIR = try Tier2IRBuilder.build(code: optCode, feedback: optFB).get()
+        try Tier2Optimizer.optimizeAndVerify(&optIR, feedback: optFB)
+        try IRVerifier.verify(optIR)
+        // All nested `a?.b?.c?.d` slot loads and `isNullish` checks inside the loop fold away.
+        for blk in optIR.blocks where blk.loopDepth > 0 {
+            #expect(
+                !blk.instructions.contains {
+                    switch $0.op {
+                    case .loadOwnSlot, .isNullish: return true
+                    default: return false
+                    }
+                }
+            )
+        }
+
+        // 4. String-keyed computed property reads & writes lower to `getElemString`/`setElemString`.
+        let (ctxStrElem, _, strElemCode) = try compileFunction(
+            """
+            function tallyKeys(keys) {
+                const map = {};
+                for (let i = 0; i < 50; i++) {
+                    const k = keys[i % 3];
+                    map[k] = (map[k] || 0) + i;
+                }
+                return map.a + map.longPropertyKey;
+            }
+            for (let k = 0; k < 5; k++) tallyKeys(["a", "b", "longPropertyKey"]);
+            """,
+            name: "tallyKeys"
+        )
+        defer { ctxStrElem.invalidate() }
+        let strElemFB = JSTier2Feedback(for: strElemCode)
+        var kw = 0
+        while kw < strElemCode.wordCount, let insn = strElemCode.instruction(at: kw) {
+            switch insn.opcode {
+            case .add, .remainder, .less, .jumpIfNotLess, .increment, .postIncrement:
+                strElemFB.recordType(at: kw, mask: .int32)
+            default:
+                break
+            }
+            kw = insn.end
+        }
+        var strElemIR = try Tier2IRBuilder.build(code: strElemCode, feedback: strElemFB).get()
+        try Tier2Optimizer.optimizeAndVerify(&strElemIR, feedback: strElemFB)
+        try IRVerifier.verify(strElemIR)
+        let strElemOps = allOps(in: strElemIR)
+        #expect(strElemOps.contains { if case .getElemString = $0 { true } else { false } })
+        #expect(strElemOps.contains { if case .setElemString = $0 { true } else { false } })
     }
 }

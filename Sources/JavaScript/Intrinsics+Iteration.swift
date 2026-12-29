@@ -70,15 +70,35 @@ extension JSInterpreter {
 
     /// The next value of a typed array or a collection that stands for its iterator, or nil at the end.
     func nextValue(ofBuiltin object: JSObject, at index: inout Int) throws -> JSValue? {
+        switch try nextStep(ofBuiltin: object, at: &index, reusing: nil) {
+        case .done: return nil
+        case .value(let value): return value
+        case .reused: preconditionFailure("unused reuse")
+        }
+    }
+
+    /// The next step of a typed array or collection standing for its iterator, reusing `reuse` when
+    /// it is a uniquely owned pristine 2-element array for Map entries.
+    @inline(__always)
+    func nextStep(
+        ofBuiltin object: JSObject,
+        at index: inout Int,
+        reusing reuse: UnsafeMutablePointer<JSValue>?
+    ) throws -> JSIterationStep {
         switch object.builtinSlots {
         case .collection(let collection):
-            return nextEntry(of: collection, collection.isSet ? .values : .entries, at: &index)
+            return nextEntryStep(
+                of: collection,
+                collection.isSet ? .values : .entries,
+                at: &index,
+                reusing: reuse
+            )
         case .typedArray(let view):
             try view.requireInBounds()
-            guard index < view.length else { return nil }
+            guard index < view.length else { return .done }
             index += 1
-            return try readElement(of: object, Double(index - 1))
-        default: return nil
+            return .value(try readElement(of: object, Double(index - 1)))
+        default: return .done
         }
     }
 
@@ -93,16 +113,81 @@ extension JSInterpreter {
         return state.text == nil && next === initialArrayIteratorNext
     }
 
-    /// The next value of the iterator of an array or a collection, or nil at the end.
-    func nextValue(of state: JSIterationState) throws -> JSValue? {
-        if state.isCollection {
-            guard let collection = state.collection else { return nil }
-            let value = nextEntry(of: collection, state.kind, at: &state.index)
-            if value == nil { state.collection = nil }
-            return value
+    /// Returns the uniquely owned, pristine 2-element array currently held in `reuse`, if safe to
+    /// overwrite in place for an `.entries` loop step.
+    @inline(__always)
+    func reusableEntryTuple(_ reuse: UnsafeMutablePointer<JSValue>?) -> JSObject? {
+        guard let reuse, reuse.isObject else { return nil }
+        let ref = reuse.knownObject
+        guard ref.isOnlyReference else { return nil }
+        return ref._withUnsafeGuaranteedRef { object in
+            guard object.kind == .array, !object.isProxy, !object.isWeakKey,
+                !object.hasStoredNames, object.lengthWritable, object.extensible,
+                object.prototype === arrayPrototype, object.shape.isEmptyRoot,
+                object.elements.isComplete, object.elements.count == 2,
+                object.arrayLength == 2
+            else { return nil }
+            return object
         }
-        guard let target = state.target else { return nil }
+    }
+
+    /// Overwrites a uniquely owned 2-element tuple array in place.
+    @inline(__always)
+    func fillEntryTuple(_ tuple: JSObject, _ first: JSValue, _ second: JSValue) {
+        let buffer = tuple.elements.mutableBuffer
+        let storage = buffer.baseAddress.unsafelyUnwrapped
+        storage.store(first)
+        (storage + 1).store(second)
+        tuple.noteStored(UnsafeBufferPointer(start: storage, count: 2))
+    }
+
+    /// Outcome of stepping an iterator in a loop where the previous entry tuple may be reused.
+    enum JSIterationStep {
+        case done
+        case value(JSValue)
+        case reused
+    }
+
+    /// The next value of the iterator of an array or a collection, or nil at the end.
+    @inline(__always)
+    func nextValue(of state: JSIterationState) throws -> JSValue? {
+        switch try nextStep(of: state, reusing: nil) {
+        case .done: return nil
+        case .value(let value): return value
+        case .reused: preconditionFailure("unused reuse")
+        }
+    }
+
+    /// The next step of an array or collection iterator, reusing `reuse` when it is an unshared
+    /// pristine 2-element array for `.entries` iteration.
+    @inline(__always)
+    func nextStep(of state: JSIterationState, reusing reuse: UnsafeMutablePointer<JSValue>?) throws
+        -> JSIterationStep
+    {
+        if state.isCollection {
+            guard let collection = state.collection else { return .done }
+            let step = nextEntryStep(of: collection, state.kind, at: &state.index, reusing: reuse)
+            if case .done = step { state.collection = nil }
+            return step
+        }
+        guard let target = state.target else { return .done }
         let index = state.index
+        if target.isPlainArray {
+            let length = target.elements.count
+            guard index < target.arrayLength else {
+                state.target = nil
+                return .done
+            }
+            state.index = index &+ 1
+            if state.kind == .keys { return .value(.number(Double(index))) }
+            let value = index < length ? target.elements[index] : try readElement(of: target, Double(index))
+            if state.kind == .values { return .value(value) }
+            if index < length, let tuple = reusableEntryTuple(reuse) {
+                fillEntryTuple(tuple, .number(Double(index)), value)
+                return .reused
+            }
+            return .value(.object(makeArray(count: 2) { $0 == 0 ? .number(Double(index)) : value }))
+        }
         let length: Double
         if let view = target.typedArray {
             try view.requireInBounds()
@@ -112,14 +197,18 @@ extension JSInterpreter {
         }
         guard Double(index) < length else {
             state.target = nil
-            return nil
+            return .done
         }
         state.index = index + 1
-        if state.kind == .keys { return .number(Double(index)) }
+        if state.kind == .keys { return .value(.number(Double(index))) }
         let isDense = target.hasDenseElements(upTo: Double(index + 1))
         let value = isDense ? target.elements[index] : try readElement(of: target, Double(index))
-        if state.kind == .values { return value }
-        return .object(makeArray(count: 2) { $0 == 0 ? .number(Double(index)) : value })
+        if state.kind == .values { return .value(value) }
+        if isDense, let tuple = reusableEntryTuple(reuse) {
+            fillEntryTuple(tuple, .number(Double(index)), value)
+            return .reused
+        }
+        return .value(.object(makeArray(count: 2) { $0 == 0 ? .number(Double(index)) : value }))
     }
 
     /// Calls `body` with each value of an iterable, and closes the iterator if it throws something that a

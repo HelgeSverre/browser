@@ -11,16 +11,28 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
     private var nonInheritedStorage: NonInheritedStorage = .empty
     package private(set) var customProperties: [String: String] = [:]
 
+    // Document metadata supplies a used scheme for normal, without changing
+    // the computed CSS property exposed by getComputedStyle.
+    var documentPrefersDark = false
+
+    package var effectiveColorScheme: String? {
+        let value = self["color-scheme"]
+        if documentPrefersDark && (value == nil || value == "normal") { return "dark" }
+        return value
+    }
+
     public init() {}
 
     private init(
         inheritedStorage: InheritedStorage,
         nonInheritedStorage: NonInheritedStorage,
-        customProperties: [String: String]
+        customProperties: [String: String],
+        documentPrefersDark: Bool
     ) {
         self.inheritedStorage = inheritedStorage
         self.nonInheritedStorage = nonInheritedStorage
         self.customProperties = customProperties
+        self.documentPrefersDark = documentPrefersDark
     }
 
     public init(dictionaryLiteral elements: (String, String)...) {
@@ -80,7 +92,8 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
         ComputedStyle(
             inheritedStorage: inheritedStorage,
             nonInheritedStorage: .empty,
-            customProperties: customProperties
+            customProperties: customProperties,
+            documentPrefersDark: documentPrefersDark
         )
     }
 
@@ -97,14 +110,16 @@ public struct ComputedStyle: Equatable, Sendable, ExpressibleByDictionaryLiteral
             return ComputedStyle(
                 inheritedStorage: inh,
                 nonInheritedStorage: .empty,
-                customProperties: [:]
+                customProperties: [:],
+                documentPrefersDark: documentPrefersDark
             )
         }
         let filtered = inh.copyForText(includeBlock: includeBlock)
         return ComputedStyle(
             inheritedStorage: filtered.isEmpty ? .empty : filtered,
             nonInheritedStorage: .empty,
-            customProperties: [:]
+            customProperties: [:],
+            documentPrefersDark: documentPrefersDark
         )
     }
 

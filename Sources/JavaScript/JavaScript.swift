@@ -52,14 +52,20 @@ public struct JSCallback: Hashable {
 
 /// Controls ARM64 JIT compilation of hot JavaScript bytecode.
 public enum JSJITMode: String, Sendable, Equatable {
+    /// Adaptive Tier-1 baseline JIT and Tier-2 optimizing JIT for hot functions.
     case auto
+    /// Disable all JIT compilation (bytecode interpreter only).
     case off
+    /// Force Tier-1 baseline JIT compilation on first call without eligibility filtering.
     case force
+    /// Tier-1 baseline JIT only (disables Tier-2 optimizing compilation).
+    case baseline
+    /// Backwards-compatible alias for `.auto` (Tier-1 baseline and Tier-2 optimizing JIT).
     case tier2
 
     private static let configured = Mutex<JSJITMode?>(nil)
 
-    /// Parses a JIT mode string (`auto`, `off`, `force`, or `tier2`), falling back to `.auto`.
+    /// Parses a JIT mode string (`auto`, `off`, `force`, `baseline`, or `tier2`), falling back to `.auto`.
     static func parse(_ raw: String?) -> JSJITMode {
         guard
             let normalized = raw?
@@ -69,7 +75,7 @@ public enum JSJITMode: String, Sendable, Equatable {
         return JSJITMode(rawValue: normalized) ?? .auto
     }
 
-    /// Reads `BROWSER_JS_JIT` (`auto`, `off`, `force`, or `tier2`), falling back to `.auto`.
+    /// Reads `BROWSER_JS_JIT` (`auto`, `off`, `force`, `baseline`, or `tier2`), falling back to `.auto`.
     public static var defaultFromEnvironment: JSJITMode {
         parse(ProcessInfo.processInfo.environment["BROWSER_JS_JIT"])
     }
@@ -97,7 +103,7 @@ public struct JSExecutionLimits: Sendable, Equatable {
     public var maximumQueuedJobs: Int
     /// The largest number of language jobs one host checkpoint may execute.
     public var maximumJobsPerCheckpoint: Int
-    /// Controls baseline JIT compilation for contexts created with these limits.
+    /// Controls ARM64 JIT compilation for contexts created with these limits.
     public var jitMode: JSJITMode
 
     public init(

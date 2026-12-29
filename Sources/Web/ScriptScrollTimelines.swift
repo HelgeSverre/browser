@@ -1,3 +1,4 @@
+import CSS
 import CoreGraphics
 import DOM
 import Foundation
@@ -40,7 +41,13 @@ class ScrollTimelineState: TimelineState {
 
     override var isProgressBased: Bool { true }
 
-    var isHorizontal: Bool { axis == "x" || axis == "inline" }
+    func isHorizontal(in bridge: ScriptBridge, source: Node? = nil) -> Bool {
+        if axis == "x" { return true }
+        if axis == "y" { return false }
+        let node = source ?? sourceNode ?? bridge.document.firstElementChild
+        let writingMode = node.flatMap { bridge.computedStyle($0, nil)["writing-mode"] } ?? ""
+        return ScrollTimelineAxis(rawValue: axis)?.isHorizontal(writingMode: writingMode) ?? false
+    }
 
     func sourceBox(in bridge: ScriptBridge) -> ClientBox? {
         guard !sourceIsNull else { return nil }
@@ -48,24 +55,30 @@ class ScrollTimelineState: TimelineState {
         return node.flatMap { bridge.clientGeometry?.box(for: $0) }
     }
 
-    func progress(in bridge: ScriptBridge) -> Double? {
+    func scrollSample(in bridge: ScriptBridge) -> (offset: Double, extent: Double)? {
         guard let box = sourceBox(in: bridge) else { return nil }
-        let offset = isHorizontal ? Double(box.scrollOffset.x) : Double(box.scrollOffset.y)
+        let horizontal = isHorizontal(in: bridge)
+        let offset = horizontal ? Double(box.scrollOffset.x) : Double(box.scrollOffset.y)
         let extent =
-            isHorizontal
+            horizontal
             ? Double(box.scrollSize.width - box.size.width) : Double(box.scrollSize.height - box.size.height)
         guard extent > 0, extent.isFinite else { return nil }
-        return min(1, max(0, offset / extent))
+        return (min(extent, max(0, offset)), extent)
+    }
+
+    func progress(in bridge: ScriptBridge) -> Double? {
+        scrollSample(in: bridge).map { $0.offset / $0.extent }
     }
 
     /// CSS `scroll(nearest ...)` is equivalent to an explicit source only
     /// when no intervening element scrolls on the selected axis.
     func isNearestSource(for target: Node, in bridge: ScriptBridge) -> Bool {
         guard let source = sourceNode, source.contains(target) else { return false }
+        let horizontal = isHorizontal(in: bridge, source: source)
         for node in target.elementAncestors {
             guard let box = bridge.clientGeometry?.box(for: node) else { return false }
             let scrolls =
-                isHorizontal
+                horizontal
                 ? box.scrollSize.width > box.size.width : box.scrollSize.height > box.size.height
             if node === source { return scrolls }
             if scrolls { return false }
@@ -93,13 +106,13 @@ class ScrollTimelineState: TimelineState {
 final class ViewTimelineState: ScrollTimelineState {
     weak var subjectNode: Node?
     let subjectObject: JSObject
-    let inset: (start: Double, end: Double)
+    let inset: ViewTimelineInset
 
     init(
         bridge: ScriptBridge,
         subject: (Node, JSObject),
         axis: String,
-        inset: (start: Double, end: Double)
+        inset: ViewTimelineInset
     ) {
         subjectNode = subject.0
         subjectObject = subject.1
@@ -110,40 +123,69 @@ final class ViewTimelineState: ScrollTimelineState {
     func nearestSource(in bridge: ScriptBridge) -> Node? {
         subjectNode?.elementAncestors.first { node in
             guard let box = bridge.clientGeometry?.box(for: node) else { return false }
-            return isHorizontal
+            return isHorizontal(in: bridge, source: node)
                 ? box.scrollSize.width > box.size.width : box.scrollSize.height > box.size.height
         } ?? bridge.document.firstElementChild
     }
 
     override func progress(in bridge: ScriptBridge) -> Double? {
+        guard let metrics = metrics(in: bridge) else { return nil }
+        let span = metrics.cover.end - metrics.cover.start
+        guard span > 0 else { return nil }
+        // The timeline can precede or follow its cover interval. Effects handle fill separately.
+        return (metrics.scrollOffset - metrics.cover.start) / span
+    }
+
+    func metrics(in bridge: ScriptBridge) -> ViewTimelineMetrics? {
         guard let subject = subjectNode, let subjectBox = bridge.clientGeometry?.box(for: subject),
             let subjectFrame = subjectBox.rects.first
         else { return nil }
-        let horizontal = isHorizontal
+        guard let node = nearestSource(in: bridge), let source = bridge.clientGeometry?.box(for: node),
+            let frame = source.rects.first
+        else { return nil }
+        let horizontal = isHorizontal(in: bridge, source: node)
         let subjectStart = horizontal ? Double(subjectFrame.minX) : Double(subjectFrame.minY)
         let subjectSize = horizontal ? Double(subjectFrame.width) : Double(subjectFrame.height)
         guard subjectSize >= 0 else { return nil }
-
-        let source = subject.elementAncestors.lazy.compactMap { bridge.clientGeometry?.box(for: $0) }
-            .first { box in
-                horizontal ? box.scrollSize.width > box.size.width : box.scrollSize.height > box.size.height
-            }
+        let portSize = horizontal ? Double(source.size.width) : Double(source.size.height)
+        let extent = horizontal ? Double(source.scrollSize.width) : Double(source.scrollSize.height)
+        guard extent > portSize else { return nil }
+        let offset = horizontal ? Double(source.scrollOffset.x) : Double(source.scrollOffset.y)
         let portStart: Double
-        let portSize: Double
-        if let source, let frame = source.rects.first {
-            portStart = horizontal ? Double(frame.minX) : Double(frame.minY)
-            portSize = horizontal ? Double(frame.width) : Double(frame.height)
-        } else if let viewport = bridge.clientGeometry?.viewport {
+        if source.scrollsViewport {
             portStart = 0
-            portSize = horizontal ? Double(viewport.size.width) : Double(viewport.size.height)
         } else {
-            return nil
+            portStart = horizontal ? frame.minX + source.borderOffset.x : frame.minY + source.borderOffset.y
         }
-        let adjustedStart = portStart + inset.start
-        let adjustedSize = max(0, portSize - inset.start - inset.end)
-        let denominator = adjustedSize + subjectSize
-        guard denominator > 0 else { return nil }
-        return min(1, max(0, (adjustedStart + adjustedSize - subjectStart) / denominator))
+        let padding: (start: Double, end: Double)?
+        switch (inset.start, inset.end) {
+        case (.auto, _), (_, .auto):
+            padding = bridge.resolvedScrollPadding(
+                of: node,
+                horizontal: horizontal,
+                scrollportSize: portSize
+            )
+        default:
+            padding = nil
+        }
+        func pixels(_ edge: ViewTimelineInsetEdge, automaticInset: Double) -> Double {
+            switch edge {
+            case .auto: return automaticInset
+            case .percentage(let ratio): return portSize * ratio
+            case .length(let value, "px"): return value
+            case .length(let value, let unit):
+                return bridge.computedValues(of: subject).pixels(value, unit) ?? 0
+            }
+        }
+        // Client rectangles already include the current scroll displacement.
+        return ViewTimelineMetrics(
+            subjectStart: subjectStart - portStart + offset,
+            subjectSize: subjectSize,
+            scrollportSize: portSize,
+            insetStart: pixels(inset.start, automaticInset: padding?.start ?? 0),
+            insetEnd: pixels(inset.end, automaticInset: padding?.end ?? 0),
+            scrollOffset: offset
+        )
     }
 
     override func visitReferences(_ graph: inout JSReferenceGraph) {
@@ -214,15 +256,28 @@ extension ScriptBridge {
             else { return .null }
             return bridge.wrap(state.nearestSource(in: bridge))
         }
+        for name in ["startOffset", "endOffset"] {
+            view.getter(name) { receiver in
+                guard let state = try TimelineState.from(receiver) as? ViewTimelineState else {
+                    throw JSError.type("Expected a ViewTimeline")
+                }
+                guard let bridge = state.bridge, let metrics = state.metrics(in: bridge) else { return .null }
+                let offset = name == "startOffset" ? metrics.cover.start : metrics.cover.end
+                return .object(bridge.typedOM.make(.unit(offset, "px")))
+            }
+        }
         view.getter("inset") { [weak self] receiver in
             guard let self, let state = try TimelineState.from(receiver) as? ViewTimelineState else {
                 throw JSError.type("Expected a ViewTimeline")
             }
-            let values: [JSValue] = [
-                .object(typedOM.make(.unit(state.inset.start, "px"))),
-                .object(typedOM.make(.unit(state.inset.end, "px"))),
-            ]
-            return try context.makeArray(values)
+            func typed(_ edge: ViewTimelineInsetEdge) -> JSValue {
+                switch edge {
+                case .auto: return .object(typedOM.make(.keyword("auto"), property: "view-timeline-inset"))
+                case .percentage(let ratio): return .object(typedOM.make(.unit(ratio * 100, "percent")))
+                case .length(let value, let unit): return .object(typedOM.make(.unit(value, unit)))
+                }
+            }
+            return try context.makeArray([typed(state.inset.start), typed(state.inset.end)])
         }
     }
 
@@ -255,19 +310,65 @@ extension ScriptBridge {
         return axis
     }
 
-    private func viewTimelineInset(from options: JSValue) throws -> (start: Double, end: Double) {
-        guard case .object(let object) = options else { return (0, 0) }
+    private func viewTimelineInset(from options: JSValue) throws -> ViewTimelineInset {
+        guard case .object(let object) = options else { return .auto }
         let value = try context.property("inset", of: .object(object))
         switch value {
-        case .undefined, .null: return (0, 0)
-        case .number(let number): return (number, number)
-        case .object(let valueObject) where valueObject.numericState != nil:
-            let typed = try valueObject.numericState?.number(context)
-            guard let pixels = try typed?.converted(to: "px", checkpoint: context.hostIterationStep) else {
-                throw JSError.type("ViewTimeline inset must be a length")
+        case .undefined, .null: return .auto
+        case .string(let text):
+            guard let inset = ScrollTimeline.parseInset(text.text) else {
+                throw JSError.type("Invalid ViewTimeline inset")
             }
-            return (pixels, pixels)
-        default: throw JSError.type("ViewTimeline inset must be a length")
+            return inset
+        case .number(let number):
+            return ViewTimelineInset(start: .length(number, "px"), end: .length(number, "px"))
+        case .object(let object):
+            var edges: [ViewTimelineInsetEdge] = []
+            let iterable = try context.forEachIterable(value) { item in
+                guard edges.count < 2, case .object(let edge) = item else {
+                    throw JSError.type("Expected one or two typed ViewTimeline insets")
+                }
+                edges.append(try typedInsetEdge(edge))
+            }
+            if !iterable { edges.append(try typedInsetEdge(object)) }
+            guard let start = edges.first, let end = edges.last else {
+                throw JSError.type("Empty ViewTimeline inset")
+            }
+            return ViewTimelineInset(start: start, end: end)
+        default: throw JSError.type("Invalid ViewTimeline inset")
+        }
+    }
+
+    private func typedInsetEdge(_ object: JSObject) throws -> ViewTimelineInsetEdge {
+        if let keyword = object.hostState as? KeywordStyleValue, keyword.value == "auto" { return .auto }
+        switch try AnimationRangeOffset(typed: object, context: context) {
+        case .calculation: throw JSError.type("Expected a simple ViewTimeline inset")
+        case .percentage(let ratio): return .percentage(ratio)
+        case .length(let value, let unit): return .length(value, unit)
+        }
+    }
+}
+
+extension AnimationRangeOffset {
+    init(typed object: JSObject, context: JSContext) throws {
+        guard let number = try object.numericState?.number(context) else {
+            throw JSError.type("Expected a length or percentage")
+        }
+        if let percent = try number.converted(to: "percent", checkpoint: context.hostIterationStep) {
+            self = .percentage(percent / 100)
+        } else if let px = try number.converted(to: "px", checkpoint: context.hostIterationStep) {
+            self = .length(px, "px")
+        } else if case .unit = number.root,
+            case .length(let value, let unit) = ScrollTimeline.parseRangeEdge(number.cssText)
+        {
+            // Preserve relative lengths until the timeline is sampled.
+            self = .length(value, unit)
+        } else if case .math = number.root,
+            case .calculation(let expression) = ScrollTimeline.parseRangeEdge(number.cssText)
+        {
+            self = .calculation(expression)
+        } else {
+            throw JSError.type("Expected a length or percentage")
         }
     }
 }

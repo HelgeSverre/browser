@@ -242,10 +242,17 @@ struct JSJITDeoptPoint {
 /// Tier-2 compiled `JSBytecode`.
 final class JSJITDeoptTable {
     let points: [JSJITDeoptPoint]
+    /// Maps a root bytecode loop-header word index to its native OSR entry byte offset from `jitTier2Entry`.
+    var osrByteOffsets: [Int: Int]
     private let constantBuffer: UnsafeMutableBufferPointer<JSValue>
 
-    init(points: [JSJITDeoptPoint], retainedConstants: [JSValue] = []) {
+    init(
+        points: [JSJITDeoptPoint],
+        retainedConstants: [JSValue] = [],
+        osrByteOffsets: [Int: Int] = [:]
+    ) {
         self.points = points
+        self.osrByteOffsets = osrByteOffsets
         if retainedConstants.isEmpty {
             self.constantBuffer = UnsafeMutableBufferPointer(start: nil, count: 0)
         } else {
@@ -275,6 +282,14 @@ final class JSJITDeoptTable {
     subscript(index: Int) -> JSJITDeoptPoint? {
         guard index >= 0, index < points.count else { return nil }
         return points[index]
+    }
+
+    /// Returns the native Tier-2 OSR entry pointer for bytecode word `word`, or `nil` if no OSR
+    /// entry was emitted for that loop header.
+    @inline(__always)
+    func osrEntry(forWord word: Int, baseEntry: UnsafeRawPointer) -> UnsafeRawPointer? {
+        guard let offset = osrByteOffsets[word] else { return nil }
+        return baseEntry.advanced(by: offset)
     }
 }
 
@@ -532,10 +547,12 @@ func jsJITDeoptExit(
                 throw JSError.range("call nesting is too deep")
             }
             let resultReg = Int(staged.resultReg)
-            precondition(
-                resultReg >= 0 && resultReg < activeCode.registerCount,
-                "inlined resultReg \(resultReg) out of bounds (\(activeCode.registerCount))"
-            )
+            if resultReg >= 0 {
+                precondition(
+                    resultReg < activeCode.registerCount,
+                    "inlined resultReg \(resultReg) out of bounds (\(activeCode.registerCount))"
+                )
+            }
             let calleeWord = Int(staged.resumeWord)
             precondition(
                 calleeWord >= 0 && calleeWord < staged.code.wordCount,
@@ -579,11 +596,11 @@ func jsJITDeoptExit(
                 at: framePC,
                 registers: calleeRegisters,
                 scope: scope,
-                flags: .isGetter,
+                flags: resultReg >= 0 ? .isGetter : .isSetter,
                 callerIsStrict: state.pointee.strict,
                 callerStep: staged.callerStep,
                 callerTop: callerTop,
-                result: activeFrame.pointee.registers + resultReg,
+                result: resultReg >= 0 ? activeFrame.pointee.registers + resultReg : window,
                 caller: activeFrame,
                 sourceDepth: state.pointee.sourceDepth
             )
