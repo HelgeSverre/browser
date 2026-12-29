@@ -158,18 +158,44 @@ func require(_ query: String) -> AXUIElement {
 
 // MARK: Events
 
-func isFrontmost() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
+func isFrontmost(_ targetPid: pid_t) -> Bool {
+    NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPid
+}
 
-/// Bring the target to the front. A background tool may not activate another application, so this
-/// goes through accessibility, as assistive technology does.
-func activate() {
-    AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-    for _ in 0..<20 where !isFrontmost() { usleep(50_000) }
-    if !isFrontmost() {
-        NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows])
-        for _ in 0..<20 where !isFrontmost() { usleep(50_000) }
+func isFrontmost() -> Bool { isFrontmost(pid) }
+
+/// Bring a process to the front. A background tool may not activate another application directly,
+/// so try accessibility first, then AppKit, and finally System Events (needed on macOS 15+).
+func bringToFront(_ targetPid: pid_t) {
+    let target = AXUIElementCreateApplication(targetPid)
+    AXUIElementSetAttributeValue(target, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    for _ in 0..<10 where !isFrontmost(targetPid) { usleep(25_000) }
+    if !isFrontmost(targetPid) {
+        NSRunningApplication(processIdentifier: targetPid)?.activate(options: [.activateAllWindows])
+        for _ in 0..<10 where !isFrontmost(targetPid) { usleep(25_000) }
+    }
+    if !isFrontmost(targetPid) {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        task.arguments = [
+            "-e",
+            "tell application \"System Events\" to set frontmost of (first process whose unix id is \(targetPid)) to true",
+        ]
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        // A permission prompt can outlive the burst. Bound the fallback itself
+        // so it cannot take focus long after the caller gives up.
+        do { try task.run() } catch { return }
+        for _ in 0..<20 {
+            if isFrontmost(targetPid) { break }
+            usleep(50_000)
+        }
+        if task.isRunning { task.terminate() }
     }
 }
+
+/// Bring the target to the front.
+func activate() { bringToFront(pid) }
 
 func requireFront() {
     if !isFrontmost() { activate() }
@@ -624,19 +650,10 @@ case "burst":
     // It waits for a still pointer first, stops when someone else moves the pointer or takes the
     // front, and afterwards puts the pointer and the application that was in front back.
     let keepFront = flag("--keep-front")
-    let previous = NSWorkspace.shared.frontmostApplication
-    let home = CGEvent(source: nil)!.location
-    afterBurst = {
-        CGWarpMouseCursorPosition(home)
-        if !keepFront, let previous, previous.processIdentifier != pid {
-            let other = AXUIElementCreateApplication(previous.processIdentifier)
-            AXUIElementSetAttributeValue(other, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        }
-    }
     // Someone else at work shows as a moving pointer or a change of the application in front.
     var still = 0
-    var last = home
-    var front = previous?.processIdentifier
+    var last = CGEvent(source: nil)!.location
+    var front = NSWorkspace.shared.frontmostApplication?.processIdentifier
     for _ in 0..<100 where still < 12 {
         usleep(100_000)
         let now = CGEvent(source: nil)!.location
@@ -646,7 +663,16 @@ case "burst":
         front = inFront
     }
     guard still >= 12 else { fail("BUSY: the pointer or the front application kept changing") }
+    let previous = NSWorkspace.shared.frontmostApplication
+    let home = CGEvent(source: nil)!.location
     requireFront()
+    afterBurst = {
+        guard isFrontmost() else { return }
+        CGWarpMouseCursorPosition(home)
+        if !keepFront, let previous, previous.processIdentifier != pid {
+            bringToFront(previous.processIdentifier)
+        }
+    }
     usleep(150_000)
     func capture(_ arguments: [String]) {
         let task = Process()
