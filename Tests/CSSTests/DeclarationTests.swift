@@ -254,6 +254,8 @@ struct DeclarationTests {
             ("hsl(none 100% 50% / .5)", "hsl(none 100% 50% / 0.5)"),
             ("hwb(.25turn none 25% / none)", "hwb(90 none 25% / none)"),
             ("rgb(none 255 0)", "color(srgb none 1 0)"),
+            ("rgb(120% -20% 20% / 150%)", "rgb(255, 0, 51)"),
+            ("rgb(from red 120% -20% 20% / 150%)", "color(srgb 1.2 -0.2 0.2)"),
         ] {
             #expect(resolved(["color": input]) == expected)
         }
@@ -277,6 +279,17 @@ struct DeclarationTests {
         }
         #expect(resolved(sheet.style(for: Node(tag: "i"), inheriting: style)) == expected)
         #expect(resolved(sheet.style(for: Node(tag: "b"), inheriting: style)) == "rgb(0, 0, 0)")
+        for relative in [
+            "rgb(from currentColor r g b)", "hsl(from currentColor h s l)", "hwb(from currentColor h w b)",
+        ] {
+            let roundTrip = "color(from \(relative) display-p3 calc(r * .5) g b)"
+            #expect(
+                resolved(
+                    ["color": "color(display-p3 1 0 0)", "background-color": roundTrip],
+                    "background-color"
+                ) == expected
+            )
+        }
     }
 
     @Test("Color scheme validation is shared by declarations, supports queries and metadata")

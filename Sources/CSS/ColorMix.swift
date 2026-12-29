@@ -874,12 +874,7 @@ enum ColorSpaceMath {
 
     private static func srgbFromHSL(_ value: SIMD3<Double>) -> SIMD3<Double> {
         let h = value.x.isNaN ? 0 : HueInterpolationMethod.normalized(value.x)
-        let rgba = hslToSRGB(
-            hue: h,
-            saturation: min(1, max(0, value.y)),
-            lightness: min(1, max(0, value.z)),
-            alpha: 1
-        )
+        let rgba = hslToSRGB(hue: h, saturation: value.y, lightness: value.z, alpha: 1)
         return SIMD3(Double(rgba.x), Double(rgba.y), Double(rgba.z))
     }
 
@@ -895,8 +890,8 @@ enum ColorSpaceMath {
 
     private static func srgbFromHWB(_ value: SIMD3<Double>) -> SIMD3<Double> {
         let h = value.x.isNaN ? 0 : HueInterpolationMethod.normalized(value.x)
-        let white = min(1, max(0, value.y))
-        let black = min(1, max(0, value.z))
+        let white = value.y
+        let black = value.z
         if white + black >= 1 {
             let gray = white / (white + black)
             return SIMD3(repeating: gray)

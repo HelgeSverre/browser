@@ -499,18 +499,14 @@ extension ColorParser {
     fileprivate func rgbParsed(_ body: String) -> ParsedColor? {
         let arguments = ColorArguments(body, self, channels: rgbChannels)
         guard let arguments, !arguments.isLegacy || arguments.hasSingleType,
-            let red = arguments.number(0, percentageReference: 255),
-            let green = arguments.number(1, percentageReference: 255),
-            let blue = arguments.number(2, percentageReference: 255),
+            let red = arguments.unitChannel(0, scale: 255),
+            let green = arguments.unitChannel(1, scale: 255),
+            let blue = arguments.unitChannel(2, scale: 255),
             let alpha = arguments.alpha
         else { return nil }
         return ParsedColor(
             space: .srgb,
-            components: SIMD3(
-                arguments.isNone(0) ? 0 : clamp(red / 255),
-                arguments.isNone(1) ? 0 : clamp(green / 255),
-                arguments.isNone(2) ? 0 : clamp(blue / 255)
-            ),
+            components: SIMD3(red, green, blue),
             alpha: arguments.isNone(3) ? 0 : alpha,
             missing: arguments.missingMask
         )
@@ -521,17 +517,13 @@ extension ColorParser {
         guard let arguments, let hue = arguments.hue(0),
             // Only the modern syntax has numbers instead of percentages.
             !arguments.isLegacy || arguments.isPercentage(1) && arguments.isPercentage(2),
-            let saturation = arguments.number(1, percentageReference: 100),
-            let lightness = arguments.number(2, percentageReference: 100),
+            let saturation = arguments.unitChannel(1, scale: 100),
+            let lightness = arguments.unitChannel(2, scale: 100),
             let alpha = arguments.alpha
         else { return nil }
         return ParsedColor(
             space: .hsl,
-            components: SIMD3(
-                arguments.isNone(0) ? 0 : hue,
-                arguments.isNone(1) ? 0 : clamp(saturation / 100),
-                arguments.isNone(2) ? 0 : clamp(lightness / 100)
-            ),
+            components: SIMD3(hue, saturation, lightness),
             alpha: arguments.isNone(3) ? 0 : alpha,
             missing: arguments.missingMask
         )
@@ -540,17 +532,13 @@ extension ColorParser {
     fileprivate func hwbParsed(_ body: String) -> ParsedColor? {
         let arguments = ColorArguments(body, self, channels: hwbChannels)
         guard let arguments, !arguments.isLegacy, let hue = arguments.hue(0),
-            let white = arguments.number(1, percentageReference: 100).map { clamp($0 / 100) },
-            let black = arguments.number(2, percentageReference: 100).map { clamp($0 / 100) },
+            let white = arguments.unitChannel(1, scale: 100),
+            let black = arguments.unitChannel(2, scale: 100),
             let alpha = arguments.alpha
         else { return nil }
         return ParsedColor(
             space: .hwb,
-            components: SIMD3(
-                arguments.isNone(0) ? 0 : hue,
-                arguments.isNone(1) ? 0 : white,
-                arguments.isNone(2) ? 0 : black
-            ),
+            components: SIMD3(hue, white, black),
             alpha: arguments.isNone(3) ? 0 : alpha,
             missing: arguments.missingMask
         )
@@ -694,13 +682,13 @@ struct ColorArguments {
     /// Whether commas separate the components.
     let isLegacy: Bool
     private let components: [Component]
-    private let originAlpha: Double
+    private let originAlpha: Double?
 
     /// A color function with `channels` also accepts a relative color.
     init?(_ body: String, _ parser: ColorParser, channels: ((ParsedColor) -> [String: Double])? = nil) {
         var tokens = CSSComponentScanner.splitTopLevel(body, separator: ",", keepEmptyLast: true)
         var keywords: [String: Double] = [:]
-        var originAlpha = 1.0
+        var originAlpha: Double?
         isLegacy = tokens.count > 1
         if !isLegacy {
             tokens = splitTopLevelColorTokens(body)
@@ -776,9 +764,15 @@ struct ColorArguments {
         }
     }
 
+    /// CSS Color 5 §4. Relative RGB, HSL and HWB retain out-of-gamut channels until paint.
+    fileprivate func unitChannel(_ index: Int, scale: Double) -> Double? {
+        guard let value = number(index, percentageReference: scale) else { return nil }
+        return originAlpha == nil ? clamp(value / scale) : value / scale
+    }
+
     /// An omitted alpha value is that of the origin color or opaque.
     var alpha: Double? {
-        components.count == 4 ? number(3, percentageReference: 1).map(clamp) : originAlpha
+        components.count == 4 ? number(3, percentageReference: 1).map(clamp) : originAlpha ?? 1
     }
 
     func isPercentage(_ index: Int) -> Bool {
@@ -822,7 +816,7 @@ func srgbToHSL(r: Double, g: Double, b: Double) -> (h: Double, s: Double, l: Dou
     let lightness = (maxC + minC) / 2
     guard delta > 0 else { return (0, 0, lightness) }
     let denominator = 1 - abs(2 * lightness - 1)
-    let saturation = denominator > 0 ? delta / denominator : 0
+    let saturation = denominator != 0 ? delta / denominator : 0
     var hue: Double
     if maxC == r {
         hue = 60 * (((g - b) / delta).truncatingRemainder(dividingBy: 6))
@@ -831,8 +825,9 @@ func srgbToHSL(r: Double, g: Double, b: Double) -> (h: Double, s: Double, l: Dou
     } else {
         hue = 60 * (((r - g) / delta) + 4)
     }
-    if hue < 0 { hue += 360 }
-    return (hue, clamp(saturation), clamp(lightness))
+    // CSS Color 4 §7.2. Negative saturation reverses the hue for out-of-gamut colors.
+    if saturation < 0 { hue += 180 }
+    return (HueInterpolationMethod.normalized(hue), abs(saturation), lightness)
 }
 
 package func normalizedComponent(_ text: String) -> Double? {
