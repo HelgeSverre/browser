@@ -1289,9 +1289,7 @@ extension JSInterpreter {
         var hasAccumulator = initialAccumulator != nil
         var accumulator = initialAccumulator ?? .undefined
         var reduceCounter = hasAccumulator ? 0.0 : 1.0
-        // Only short-circuit after delivering if the outermost stage is `.take`.
-        let outermostTakeIndex =
-            (!stages.isEmpty && stages[stages.count - 1].op == .take) ? (stages.count - 1) : -1
+        var anyTakeExhausted = false
 
         @inline(__always)
         func invokeStage(
@@ -1341,6 +1339,7 @@ extension JSInterpreter {
             var elementIndex = state.index
             let stageCount = stages.count
             outer: while true {
+                if anyTakeExhausted { break outer }
                 try step()
                 let isPlain = array.isPlainArray
                 let len = isPlain ? array.arrayLength : Int(try lengthOfArrayLike(array))
@@ -1411,6 +1410,7 @@ extension JSInterpreter {
                             break outer
                         }
                         stages[stageIdx].limit -= 1
+                        if stages[stageIdx].limit <= 0 { anyTakeExhausted = true }
                     }
                     stageIdx &+= 1
                 }
@@ -1437,9 +1437,6 @@ extension JSInterpreter {
                         reduceCB.registerCount
                     )
                     accumulator = resultSlot.take()
-                }
-                if outermostTakeIndex >= 0, stages[outermostTakeIndex].limit <= 0 {
-                    break outer
                 }
             }
         } catch {

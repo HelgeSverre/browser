@@ -583,10 +583,29 @@ struct LibraryCollectionTests {
             let midErr = false;
             const boomPipe = [1, 2, 3].values().map(x => { if (x === 2) throw "boom"; return x; });
             try { boomPipe.filter(Boolean).reduce((a, b) => a + b, 0); } catch (e) { midErr = e === "boom"; }
+            // Non-outermost take(1) must not read or step past its limit even if downstream drops or maps.
+            let getterHit = false;
+            const arrMap = [1, 2];
+            const r6 = arrMap.values()
+                .take(1)
+                .map(x => {
+                    Object.defineProperty(arrMap, 1, { get() { getterHit = true; return 99; } });
+                    return x * 3;
+                })
+                .reduce((a, b) => a + b, 0);
+            const arrFilter = [1, 2];
+            const r7 = arrFilter.values()
+                .take(1)
+                .filter(() => {
+                    Object.defineProperty(arrFilter, 1, { get() { getterHit = true; return 99; } });
+                    return false;
+                })
+                .reduce((a, b) => a + b, 5);
             r1 === 18 && calls.join() === "m0,f0,m1,f1,m2,f2,m3,f3,r0,m4,f4,r1"
                 && r2 === 100 && r3 === 7 && emptyErr && reentrantErr
                 && r4 === 3 && closed === 1 && r5 === 5 && customCalls === 3
                 && midErr && boomPipe.next().done === true
+                && r6 === 3 && r7 === 5 && !getterHit
             """,
             // Keyed collection number canonicalization, inline string keys, object->plain overwrite,
             // and small-set algebra boundaries.
