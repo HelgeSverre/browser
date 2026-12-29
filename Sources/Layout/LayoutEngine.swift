@@ -717,6 +717,7 @@ public final class LayoutEngine {
         case unchanged
         case paintOnly
         case repositionedOutOfFlow
+        case reflow
         case rebuild
     }
 
@@ -751,9 +752,22 @@ public final class LayoutEngine {
 
     /// Classifies and applies isolated style/attribute updates for script
     /// geometry reads without forcing a full layout rebuild when changes are
-    /// paint-only or overflow-invariant out-of-flow repositioning.
-    package func updateForGeometry(inlineStyleTarget: Node? = nil) -> GeometryStyleUpdate {
-        engine.clearMatches()
+    /// paint-only, isolated block sizing changes or out-of-flow repositioning.
+    package func updateForGeometry(
+        inlineStyleTarget: ObjectIdentifier? = nil,
+        classMutation: (target: ObjectIdentifier, changedNames: Set<String>, usesQuirksMode: Bool)? = nil
+    ) -> GeometryStyleUpdate {
+        if let classMutation, !classMutation.usesQuirksMode,
+            engine.sheet.classMutationCanRetainOtherMatches(classMutation.changedNames)
+        {
+            engine.evictMatches(for: [classMutation.target])
+            // `clearMatches` also discards scroll mapping derived from the old
+            // styles. Keep that invalidation when only the target match leaves
+            // the selector cache.
+            engine.scrollGeometry = nil
+        } else {
+            engine.clearMatches()
+        }
         userActionMatcher = nil
         geometryUpdatedViewportFixedBox = nil
         geometryUpdatedViewportFixedHitRegionIsUnclipped = false
@@ -770,6 +784,13 @@ public final class LayoutEngine {
             hasUnpaintedStyleUpdates = true
             if result.requiresPaintRebuild { needsRebuildForPaint = true }
             return .paintOnly
+        case .reflow:
+            guard let inlineStyleTarget, classMutation == nil, !needsRebuildForPaint else { return .rebuild }
+            textIndex = nil
+            root = engine.reflow(root, rebuilding: [inlineStyleTarget])
+            engine.layoutDocument(root)
+            hasUnpaintedStyleUpdates = true
+            return .reflow
         case .repositionedOutOfFlow:
             textIndex = nil
             hasUnpaintedStyleUpdates = true
@@ -780,11 +801,95 @@ public final class LayoutEngine {
         }
     }
 
+    /// Updates the affected path for a direct class write whose selectors cannot
+    /// change any other element. This keeps the existing box tree and avoids a
+    /// full document recascade for paint-only changes. A failure deliberately
+    /// falls back to `updateForGeometry`, which can classify broader changes.
+    package func updateForIsolatedClassPaint(
+        target: ObjectIdentifier,
+        changedNames: Set<String>,
+        usesQuirksMode: Bool
+    ) -> GeometryStyleUpdate? {
+        guard !needsRebuildForPaint, !usesQuirksMode,
+            engine.sheet.classMutationCanRetainOtherMatches(changedNames)
+        else { return nil }
+
+        var stack = [root]
+        var styleParents = [ObjectIdentifier: Box]()
+        var ancestorIDs: Set<ObjectIdentifier>?
+        while let box = stack.popLast() {
+            if ObjectIdentifier(box.node) == target {
+                var ancestors = Set<ObjectIdentifier>()
+                var current = box
+                while let parent = styleParents[ObjectIdentifier(current)] {
+                    ancestors.insert(ObjectIdentifier(parent.node))
+                    current = parent
+                }
+                ancestorIDs = ancestors
+                break
+            }
+            for child in box.styleChildren {
+                styleParents[ObjectIdentifier(child)] = box
+                stack.append(child)
+            }
+        }
+        guard let ancestorIDs else { return nil }
+
+        engine.evictMatches(for: [target])
+        engine.scrollGeometry = nil
+        userActionMatcher = nil
+        var update = Engine.PaintStyleUpdate(
+            attributesChanged: true,
+            changedIDs: [target],
+            ancestorIDs: ancestorIDs
+        )
+        guard engine.updatePaintStyles(root, update: &update) else {
+            update.restore()
+            engine.clearMatches()
+            return .rebuild
+        }
+        guard !update.previous.isEmpty || update.effectsChanged else { return .unchanged }
+        textIndex = nil
+        hasUnpaintedStyleUpdates = true
+        return .paintOnly
+    }
+
     /// Fast-path `offsetWidth`/`offsetHeight`/`clientWidth`/`clientHeight` for
     /// elements whose border-box / padding-box extent is provably independent
     /// of the rest of the document.
     package func definiteDimension(for node: Node, isClient: Bool, isHorizontal: Bool) -> Double? {
-        engine.definiteDimension(for: node, isClient: isClient, isHorizontal: isHorizontal)
+        guard !engine.hasQueryContainers, !engine.hasAutoContentVisibility else { return nil }
+        return Engine.definiteDimension(
+            for: node,
+            isClient: isClient,
+            isHorizontal: isHorizontal,
+            sheet: engine.sheet,
+            environment: LayoutViewport(
+                size: engine.viewport,
+                scale: engine.scale,
+                scrollbarStyle: engine.scrollbarStyle
+            ),
+            timeline: engine.timeline
+        )
+    }
+
+    /// Resolve against the current cascade when no valid box tree remains.
+    package static func definiteDimension(
+        for node: Node,
+        isClient: Bool,
+        isHorizontal: Bool,
+        sheet: StyleSheet,
+        viewport: LayoutViewport,
+        timeline: DocumentTimeline
+    ) -> Double? {
+        Engine.definiteDimension(
+            for: node,
+            isClient: isClient,
+            isHorizontal: isHorizontal,
+            sheet: sheet.resized(to: viewport.size),
+            environment: viewport,
+            timeline: timeline
+        )
     }
 
     /// Reuse the shaped text across edits and scrolls, until layout changes.

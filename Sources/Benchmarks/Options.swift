@@ -75,11 +75,11 @@ struct Options {
         "trace-layouts",
         help: "Count and summarize forced layouts triggered during --page runs."
     )
-    private static let noJIT = Flag("no-jit", help: "Disable baseline JavaScript JIT compilation.")
+    private static let noJIT = Flag("no-jit", help: "Disable JavaScript JIT compilation.")
     private static let jit = Option<JSJITMode>(
         "jit",
         valueName: "mode",
-        help: "Baseline JavaScript JIT mode: auto, off, or force."
+        help: "JavaScript JIT mode: auto, baseline, off, force, or tier2."
     ) { JSJITMode(rawValue: $0.lowercased()) }
 
     static let command = Command(

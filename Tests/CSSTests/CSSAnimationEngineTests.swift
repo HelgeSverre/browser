@@ -1630,7 +1630,7 @@ struct CSSAnimationEngineTests {
         )
         #expect(contain.viewProgress(metrics: degenerate) == 1)
 
-        // Asymmetric inset: first value insets entry/start edge (bottom), second insets exit/end edge (top).
+        // The subject enters through the end edge and leaves through the start edge.
         let asymmetric = ViewTimelineMetrics(
             subjectStart: 240,
             subjectSize: 80,
@@ -1638,9 +1638,9 @@ struct CSSAnimationEngineTests {
             insetStart: 40,
             insetEnd: 10
         )
-        #expect(asymmetric.cover == (120, 310))
-        #expect(asymmetric.bounds(for: .entry) == (120, 200))
-        #expect(asymmetric.bounds(for: .exit) == (230, 310))
+        #expect(asymmetric.cover == (90, 280))
+        #expect(asymmetric.bounds(for: .entry) == (90, 170))
+        #expect(asymmetric.bounds(for: .exit) == (200, 280))
 
         // Named range edge resolved against maxScroll does not double-add maxScroll.
         let lengths = CSSLength(fontSize: 16, viewport: .zero)

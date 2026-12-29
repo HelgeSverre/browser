@@ -826,6 +826,7 @@ extension CSSResolvedStyle {
             ("animation-composition", "replace"), ("animation-fill-mode", "none"),
             ("animation-play-state", "running"), ("animation-range-end", "normal"),
             ("animation-range-start", "normal"), ("animation-timeline", "auto"),
+            ("timeline-scope", "none"),
             ("scroll-timeline-axis", "block"), ("scroll-timeline-name", "none"),
             ("view-timeline-axis", "block"), ("view-timeline-inset", "auto"), ("view-timeline-name", "none"),
             ("background-attachment", "scroll"), ("background-origin", "padding-box"),

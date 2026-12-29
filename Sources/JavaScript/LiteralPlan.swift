@@ -9,6 +9,15 @@ struct JSLiteralPlan {
     private var shape: Unmanaged<JSShape>?
     private var generation: UInt32 = 0
 
+    /// Cached shape ID from the most recent instantiation (valid while the shape table generation matches).
+    var cachedShapeID: UInt32? {
+        guard generation != 0, let shape else { return nil }
+        return shape._withUnsafeGuaranteedRef { $0.id }
+    }
+
+    /// Property names of this object literal plan in slot order.
+    var propertyKeys: [JSString] { keys }
+
     /// Nil if the literal needs its properties defined one by one.
     init?(_ properties: [JSPropertyNode]) {
         guard properties.count <= JSShapeTable.maximumSharedProperties else { return nil }

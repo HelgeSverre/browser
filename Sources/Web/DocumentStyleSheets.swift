@@ -105,28 +105,47 @@ extension ScriptBridge {
     func invalidateLayout(
         rendering node: Node,
         reason: String = "dom",
-        inlineStyleTarget: Node? = nil
+        inlineStyleTarget: Node? = nil,
+        classMutation: (target: Node, changedNames: Set<String>)? = nil
     ) {
         guard isInRenderedDocument(node) else {
             changedOutsideDocument()
             return
         }
-        invalidateRenderedLayout(for: node, reason: reason, inlineStyleTarget: inlineStyleTarget)
+        invalidateRenderedLayout(
+            for: node,
+            reason: reason,
+            inlineStyleTarget: inlineStyleTarget,
+            classMutation: classMutation
+        )
     }
 
     func invalidateRenderedLayout(
         for node: Node,
         reason: String = "dom",
-        inlineStyleTarget: Node? = nil
+        inlineStyleTarget: Node? = nil,
+        classMutation: (target: Node, changedNames: Set<String>)? = nil
     ) {
         guard let page = framePage(rendering: node) else {
-            invalidateLayout(reason: reason, inlineStyleTarget: inlineStyleTarget)
+            invalidateLayout(
+                reason: reason,
+                inlineStyleTarget: inlineStyleTarget,
+                classMutation: classMutation
+            )
             return
         }
         if let realm = page.scripts, realm !== self {
-            realm.invalidateLayout(reason: reason, inlineStyleTarget: inlineStyleTarget)
+            realm.invalidateLayout(
+                reason: reason,
+                inlineStyleTarget: inlineStyleTarget,
+                classMutation: classMutation
+            )
         } else {
-            page.clientGeometry?.invalidate(reason: reason, inlineStyleTarget: inlineStyleTarget)
+            page.clientGeometry?.invalidate(
+                reason: reason,
+                inlineStyleTarget: inlineStyleTarget,
+                classMutation: classMutation
+            )
         }
         frameContentChanged(page)
     }

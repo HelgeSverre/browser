@@ -599,6 +599,8 @@ enum CSSPropertyValue {
             return normalizedContainerName(input)
         case "container":
             return normalizedContainerShorthand(input)
+        case "background-clip", "background-origin", "mask-origin", "mask-clip":
+            return normalizedLayerBoxes(input, for: name)
         case "background-image", "mask-image":
             return normalizedBackgroundImages(input)
         case "border-image":

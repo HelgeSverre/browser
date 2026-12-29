@@ -1,4 +1,5 @@
 import CoreGraphics
+import Graphics
 import HTML
 import Layout
 import Metal
@@ -618,6 +619,224 @@ struct CompositingRenderingTests {
             let image = try metal ? MetalRenderer().render(list) : SoftwareRenderer.render(list)
             let offset = (5 * image.width + 5) * 4
             #expect(rgbaBytes(image)[offset..<offset + 3].map(Int.init) == color)
+        }
+    }
+
+    @Test(
+        "A fixed blur samples the projected stripes and keeps its link anchored",
+        arguments: renderers,
+        [false, true]
+    )
+    func retainedFixedBlur(metal: Bool, transparent: Bool) throws {
+        let document = HTMLParser.parse(
+            String(repeating: "<section></section>", count: 100) + "<div><a href='#more'></a></div>"
+        )
+        let engine = LayoutEngine(
+            document,
+            css: """
+                body { margin:0 }
+                section { height:24px; background:red }
+                section:nth-child(even) { background:blue }
+                \(transparent ? "section:first-child {opacity:.5} div {opacity:0}" : "")
+                div { position:fixed; left:4px; top:6px; width:48px; height:36px;
+                      background:rgba(255,255,255,.1); backdrop-filter:blur(3px) }
+                a { display:block; width:12px; height:12px; background:black }
+                """,
+            viewport: CGSize(width: 64, height: 52),
+            images: [:],
+            fonts: [:],
+            scale: 2
+        )
+        let (snapshot, recorded) = try #require(engine.scrollSnapshot(near: 0, palette: .fallback))
+        let point = CGPoint(x: 8, y: 10)
+        let link = try #require(recorded.hitRegions.last { $0.contains(point) && $0.linkHref != nil })
+        #expect(snapshot.fixed.contains(link.nodeID))
+        func pixels(_ list: DisplayList) throws -> [UInt8] {
+            let image =
+                try metal ? MetalRenderer().render(list, scale: 2) : SoftwareRenderer.render(list, scale: 2)
+            return rgbaBytes(image)
+        }
+        var samples = Set<UInt8>()
+        for offset in [0.0, 12.5, 264] {
+            let projected = try #require(snapshot.displayList(at: offset))
+            let fresh = engine.paint(scroll: offset)
+            let hit = fresh.hitRegions.last { $0.contains(point) }
+            #expect(hit?.nodeID == link.nodeID)
+            #expect(hit?.rect == link.rect)
+            let retained = try pixels(projected)
+            let expected = try pixels(fresh.displayList)
+            #expect(retained.elementsEqual(expected), "offset \(offset)")
+            samples.insert(retained[(24 * 128 + 64) * 4])
+        }
+        if !transparent { #expect(samples.count == 3) }
+    }
+
+    @Test("A retained page blur re-rasterizes while visible", arguments: renderers)
+    func scrollingPageBackdrop(metal: Bool) throws {
+        let engine = LayoutEngine(
+            HTMLParser.parse("<section><div></div></section><section></section>"),
+            css: """
+                body { margin:0 } section { box-sizing:border-box; height:240px; padding-top:80px;
+                background:repeating-linear-gradient(red 0 8px, blue 8px 16px) }
+                div { width:30px; height:30px; margin-left:5px;
+                backdrop-filter:blur(4px); border-radius:8px }
+                """,
+            viewport: CGSize(width: 40, height: 40),
+            images: [:],
+            fonts: [:],
+            scale: 2
+        )
+        let (snapshot, _) = try #require(engine.scrollSnapshot(near: 80, palette: .fallback))
+        for offset in [48.0, 79.5, 80, 88.5, 112] {
+            let retainedList = snapshot.displayList(at: offset)
+            let freshList = engine.paint(scroll: offset).displayList
+            if retainedList == nil {
+                // A visible backdrop is freshly painted rather than projected from the page.
+                #expect(offset == 48 || offset == 79.5 || offset == 80 || offset == 88.5)
+                continue
+            }
+            let retained = try #require(retainedList)
+            #expect(offset == 112)
+            let recorded =
+                try metal
+                ? MetalRenderer().render(retained, scale: 2)
+                : SoftwareRenderer.render(retained, scale: 2)
+            let scrolled =
+                try metal
+                ? MetalRenderer().render(freshList, scale: 2)
+                : SoftwareRenderer.render(freshList, scale: 2)
+            #expect(
+                rgbaBytes(recorded) == rgbaBytes(scrolled),
+                "scroll \(offset), commands \(retained.commands.count)/\(freshList.commands.count)"
+            )
+        }
+    }
+
+    @Test("Static absolute backdrops re-rasterize while either control is visible", arguments: renderers)
+    func scrollingAbsoluteBackdrops(metal: Bool) throws {
+        let engine = LayoutEngine(
+            HTMLParser.parse(
+                "<section><div></div></section><section><div></div></section><section></section>"
+            ),
+            css: """
+                body { margin:0 } section { position:relative; box-sizing:border-box; height:180px;
+                overflow:hidden; background:repeating-linear-gradient(red 0 8px, blue 8px 16px) }
+                div { position:absolute; right:5px; top:50%; width:30px; height:30px;
+                transform:translateY(-50%); backdrop-filter:blur(4px); border-radius:8px }
+                """,
+            viewport: CGSize(width: 40, height: 40),
+            images: [:],
+            fonts: [:],
+            scale: 2
+        )
+        let (snapshot, _) = try #require(engine.scrollSnapshot(near: 80, palette: .fallback))
+        for offset in [0.0, 70, 120, 250, 300] {
+            let retainedList = snapshot.displayList(at: offset)
+            let freshList = engine.paint(scroll: offset).displayList
+            if offset == 70 || offset == 250 {
+                #expect(retainedList == nil, "scroll \(offset)")
+                continue
+            }
+            let retained = try #require(retainedList)
+            let recorded =
+                try metal
+                ? MetalRenderer().render(retained, scale: 2)
+                : SoftwareRenderer.render(retained, scale: 2)
+            let scrolled =
+                try metal
+                ? MetalRenderer().render(freshList, scale: 2)
+                : SoftwareRenderer.render(freshList, scale: 2)
+            #expect(rgbaBytes(recorded) == rgbaBytes(scrolled), "scroll \(offset)")
+        }
+    }
+
+    @Test("Separate in-flow and absolute backdrops retain when both are offscreen", arguments: renderers)
+    func mixedScrollingBackdrops(metal: Bool) throws {
+        let engine = LayoutEngine(
+            HTMLParser.parse(
+                "<section><div class=flow></div></section><section><div class=absolute></div></section>"
+            ),
+            css: """
+                body { margin:0 } section { position:relative; box-sizing:border-box; height:180px;
+                overflow:hidden; background:repeating-linear-gradient(red 0 8px, blue 8px 16px) }
+                div { width:30px; height:30px; backdrop-filter:blur(4px); border-radius:8px }
+                .flow { margin:80px 5px 0 } .absolute { position:absolute; right:5px; top:50%;
+                transform:translateY(-50%) }
+                """,
+            viewport: CGSize(width: 40, height: 40),
+            images: [:],
+            fonts: [:],
+            scale: 2
+        )
+        let (snapshot, _) = try #require(engine.scrollSnapshot(near: 80, palette: .fallback))
+        for offset in [0.0, 120] {
+            let retained = try #require(snapshot.displayList(at: offset))
+            let recorded =
+                try metal
+                ? MetalRenderer().render(retained, scale: 2)
+                : SoftwareRenderer.render(retained, scale: 2)
+            let fresh =
+                try metal
+                ? MetalRenderer().render(engine.paint(scroll: offset).displayList, scale: 2)
+                : SoftwareRenderer.render(engine.paint(scroll: offset).displayList, scale: 2)
+            #expect(rgbaBytes(recorded) == rgbaBytes(fresh), "scroll \(offset)")
+        }
+        #expect(snapshot.displayList(at: 70) == nil)
+        #expect(snapshot.displayList(at: 250) == nil)
+    }
+
+    @Test("Independent opacity groups do not change an offscreen backdrop", arguments: renderers)
+    func scrollingPastOpacitySiblings(metal: Bool) throws {
+        let engine = LayoutEngine(
+            HTMLParser.parse("<section></section><div></div><section></section>"),
+            css: """
+                body { margin:0; background:white }
+                section { height:100px; background:red; opacity:.5 }
+                div { height:24px; backdrop-filter:blur(4px) }
+                """,
+            viewport: CGSize(width: 40, height: 40),
+            images: [:],
+            fonts: [:]
+        )
+        let (snapshot, _) = try #require(engine.scrollSnapshot(near: 0, palette: .fallback))
+        #expect(snapshot.displayList(at: 90) == nil)
+        for offset in [0.0, 140] {
+            let projected = try #require(snapshot.displayList(at: offset))
+            let fresh = engine.paint(scroll: offset).displayList
+            let actual = try metal ? MetalRenderer().render(projected) : SoftwareRenderer.render(projected)
+            let expected = try metal ? MetalRenderer().render(fresh) : SoftwareRenderer.render(fresh)
+            #expect(rgbaBytes(actual).elementsEqual(rgbaBytes(expected)))
+        }
+    }
+
+    @Test("Retained backdrops reject mixed, nested, transformed and fixed-background contexts")
+    func unsupportedRetainedBackdropsFallBack() {
+        let cases = [
+            "<section></section><i></i><i style='left:40px'></i>",
+            "<section></section><i><div></div></i>",
+            "<section></section><div></div><i></i>",
+            "<section><div><i></i></div></section>",
+            "<section style='opacity:.5'><div></div></section>",
+            "<section style='opacity:.5'><div style='position:absolute'></div></section>",
+            "<section></section><i style='opacity:.5'></i>",
+            "<section></section><i style='opacity:0;animation:fade 10s linear infinite'></i>",
+            "<section style='transform:rotate(1deg)'><div></div></section>",
+            "<section style='background-attachment:fixed'><div></div></section>",
+        ]
+        let css = """
+            @keyframes fade { from { opacity:0 } to { opacity:1 } }
+            body { margin:0 } section { height:200px } div, i { display:block; width:30px; height:30px;
+            backdrop-filter:blur(4px) } i { position:fixed; top:0 }
+            """
+        for html in cases {
+            let engine = LayoutEngine(
+                HTMLParser.parse(html),
+                css: css,
+                viewport: CGSize(width: 40, height: 40),
+                images: [:],
+                fonts: [:]
+            )
+            #expect(engine.scrollSnapshot(near: 0, palette: .fallback) == nil)
         }
     }
 

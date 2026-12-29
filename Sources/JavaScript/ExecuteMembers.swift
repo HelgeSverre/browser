@@ -228,8 +228,22 @@ extension JSInterpreter {
         return try privateName(variable.pointee.identifier, in: frame.pointee.environment)
     }
 
+    /// Resolves a private name site from `scope` (either the active frame or an inlined closure's
+    /// captured environment) using `variable`'s cache, falling back to lexical lookup on miss.
+    func resolvePrivateName(
+        _ variable: UnsafeMutablePointer<JSEnvironmentSite>,
+        from scope: JSScope
+    ) throws -> JSPrivateName {
+        if let binding = variable.cache.binding(from: scope.reference, self),
+            case .symbol(let symbol) = binding.pointee.value
+        {
+            return JSPrivateName(of: symbol)
+        }
+        return try privateName(variable.pointee.identifier, in: scope)
+    }
+
     /// Finds data that belongs to a private name, for the next use of the name in this function too.
-    private func privateData(
+    func privateData(
         _ name: JSPrivateName,
         of object: JSObject,
         _ variable: UnsafeMutablePointer<JSEnvironmentSite>

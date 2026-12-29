@@ -218,7 +218,32 @@ struct BaselineJITTests {
         #expect(code.jitOffsets != nil)
         #expect(autoCtx.interpreter.jitCodePool != nil)
 
-        // 2. Single-call OSR loop tier-up under .auto
+        // 2. Single-call OSR loop tier-up under .baseline (Tier-1) and .auto (promotes to Tier-2)
+        let baselineOsrCtx = JSContext(limits: JSExecutionLimits(jitMode: .baseline))
+        defer { baselineOsrCtx.invalidate() }
+        guard
+            case .object(let baselineLoopFn) = try baselineOsrCtx.evaluate(
+                """
+                function hotLoopBaseline(n) {
+                    let s = 0;
+                    for (let i = 0; i < n; i++) s += i;
+                    return s;
+                }
+                hotLoopBaseline;
+                """
+            )
+        else {
+            Issue.record("expected function")
+            return
+        }
+        let baselineOsrResult = try baselineOsrCtx.evaluate("hotLoopBaseline(2000);")
+        #expect(sameJSValue(baselineOsrResult, .number(1_999_000)))
+        let baselineLoopCode = try #require(
+            baselineLoopFn.scriptFunction?.node.takeUnretainedValue().compiled
+        )
+        #expect(baselineLoopCode.jitEntry != nil, "single call with hot loop must OSR-compile in .baseline")
+        #expect(baselineLoopCode.jitTier2Entry == nil, ".baseline must not promote to Tier-2")
+
         let osrCtx = JSContext(limits: JSExecutionLimits(jitMode: .auto))
         defer { osrCtx.invalidate() }
         guard
@@ -239,7 +264,11 @@ struct BaselineJITTests {
         let osrResult = try osrCtx.evaluate("hotLoop(2000);")
         #expect(sameJSValue(osrResult, .number(1_999_000)))
         let loopCode = try #require(loopFn.scriptFunction?.node.takeUnretainedValue().compiled)
-        #expect(loopCode.jitEntry != nil, "single call with hot loop must OSR-compile")
+        #expect(
+            loopCode.jitEntry != nil || loopCode.jitTier2Entry != nil,
+            "single call with hot loop must OSR-compile in .auto"
+        )
+        #expect(loopCode.jitTier2Entry != nil, "hot loop in .auto must promote to Tier-2")
 
         // 3. .off must never compile or allocate MAP_JIT slabs.
         let offCtx = JSContext(limits: JSExecutionLimits(jitMode: .off))

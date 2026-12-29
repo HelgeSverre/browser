@@ -9,6 +9,7 @@ struct MotionPathTests {
         for (input, expected) in [
             ("circle(50px at 50% 50%)", "circle(50px at 50% 50%)"),
             ("circle()", "circle()"),
+            ("url(#Route)", ##"url("#Route")"##),
             ("ellipse(40px 20px at 50% 50%)", "ellipse(40px 20px at 50% 50%)"),
             ("inset(10px 20px)", "inset(10px 20px)"),
             ("inset(10px round 8px)", "inset(10px round 8px)"),
@@ -29,7 +30,7 @@ struct MotionPathTests {
             "rect(10px 20px)",
             "xywh(10px 20px -5px 10px)",
             "half-border-box",
-            "url(#motion)",
+            "url(#two words)",
             "circle(50px) bogus",
             "ray(90deg contain contain)",
         ] {

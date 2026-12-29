@@ -118,6 +118,30 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
     private struct Frame: @unchecked Sendable {
         let time: Double
         let buffer: CVPixelBuffer
+        /// Seeking begins decoding from a preceding sync picture. Pictures
+        /// before the requested time are decoder preroll, not lost display
+        /// opportunities.
+        let countsAsDrop: Bool
+    }
+
+    /// Pictures that have completed decoding but are superseded before the
+    /// document asks to present them. This lives beside the decoded queue so
+    /// producer, compositor and document executor observe one consistent
+    /// count without treating decoder preroll as a drop.
+    private struct DecodedFrames: @unchecked Sendable {
+        var pending: [Frame] = []
+        var dropped: UInt64 = 0
+        var generation: UInt64 = 0
+
+        mutating func latestDue(at time: Double, consume: Bool) -> Frame? {
+            guard let index = pending.lastIndex(where: { $0.time <= time }) else { return nil }
+            let latest = pending[index]
+            for frame in pending.prefix(index) where frame.countsAsDrop && dropped < .max {
+                dropped += 1
+            }
+            pending.removeFirst(consume ? index + 1 : index)
+            return latest
+        }
     }
 
     private let notify: @Sendable (VideoOutputEvent) -> Void
@@ -125,7 +149,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
     private var audioRenderer = AVSampleBufferAudioRenderer()
     private let feed = DispatchQueue(label: "browser.media-source.feed")
     private let feedKey = DispatchSpecificKey<Bool>()
-    private let frames = Mutex<[Frame]>([])
+    private let frames = Mutex(DecodedFrames())
     private let imageContext = CIContext(options: [.cacheIntermediates: false])
     private var observer: Any?
     private var decoder: VTDecompressionSession?
@@ -143,6 +167,10 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
     /// while waiting for more samples. Only the feed queue consults it.
     private var bufferBoundary: Double?
     private var rate = 1.0
+    /// The requested seek position. Decoder output before this point is
+    /// required preroll from the preceding sync sample and has never been
+    /// eligible for display.
+    private var dropCountingStart: Double?
 
     init(notify: @escaping @Sendable (VideoOutputEvent) -> Void) {
         self.notify = notify
@@ -194,9 +222,13 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
     var playbackStateSource: @Sendable () -> Bool { { [weak self] in self?.playing ?? false } }
     var frameSource: @Sendable () -> VideoPlaybackFrame? { { [weak self] in self?.copyFrame() } }
 
-    // Sample-buffer playback owns its decoder. It has no AVPlayer access log
-    // from which to obtain the native dropped-frame count.
-    var droppedFrameSource: @Sendable () -> UInt64? { { nil } }
+    /// Unlike AVPlayer, the sample-buffer path owns every decoded picture. A
+    /// picture becomes dropped when a later decoded picture supersedes it
+    /// before it can be presented. Seeking and source-buffer mutation clear
+    /// stale decoder output without inflating playback quality counters.
+    var droppedFrameSource: @Sendable () -> UInt64? {
+        { [weak self] in self?.frames.withLock { $0.dropped } }
+    }
 
     var buffered: [ClosedRange<Double>] { serialized { playableRanges() } }
 
@@ -333,6 +365,10 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
                 audioRenderer.flush()
                 audio.remove(range, at: currentTime, video: false)
             case .video:
+                // Rebuild from the preceding keyframe when the remaining
+                // SourceBuffer data starts before the current position.
+                // Those decoded prerequisite pictures are preroll, not drops.
+                dropCountingStart = currentTime
                 resetDecoder()
                 video.remove(range, at: currentTime, video: true)
             }
@@ -365,6 +401,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         serialized {
             guard !stopped, seconds.isFinite else { return }
             let target = max(0, seconds)
+            dropCountingStart = target
             running = false
             // Test the requested sample time before the native clock rounds it.
             bufferBoundary = target
@@ -437,11 +474,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
         // Keep only the newest due picture while occluded, plus pictures
         // waiting for their presentation time. A hidden tab cannot accumulate
         // an entire movie's worth of decoded buffers.
-        frames.withLock { frames in
-            if let index = frames.lastIndex(where: { $0.time <= time }), index > 0 {
-                frames.removeFirst(index)
-            }
-        }
+        frames.withLock { _ = $0.latestDue(at: time, consume: false) }
         guard wantsPlay else { return }
         if ended, let end, time >= end {
             running = false
@@ -467,12 +500,7 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
 
     func copyFrame() -> VideoPlaybackFrame? {
         let time = currentTime
-        let frame = frames.withLock { frames -> Frame? in
-            guard let index = frames.lastIndex(where: { $0.time <= time }) else { return nil }
-            let frame = frames[index]
-            frames.removeFirst(index + 1)
-            return frame
-        }
+        let frame = frames.withLock { $0.latestDue(at: time, consume: true) }
         guard let frame else { return nil }
         let image = CIImage(cvPixelBuffer: frame.buffer)
         guard let rendered = imageContext.createCGImage(image, from: image.extent.integral) else {
@@ -484,7 +512,10 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
     private func resetDecoder() {
         if let decoder { VTDecompressionSessionInvalidate(decoder) }
         decoder = nil
-        frames.withLock { $0.removeAll() }
+        frames.withLock { frames in
+            frames.pending.removeAll()
+            frames.generation &+= 1
+        }
     }
 
     private static func isSync(_ sample: CMSampleBuffer) -> Bool {
@@ -523,6 +554,8 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
             }
         }
         guard let decoder else { return }
+        let dropCountingStart = dropCountingStart
+        let generation = frames.withLock { $0.generation }
         let status = VTDecompressionSessionDecodeFrame(
             decoder,
             sampleBuffer: sample,
@@ -535,9 +568,14 @@ final class SegmentPlayback: VideoPlayback, @unchecked Sendable {
                 return
             }
             frames.withLock { frames in
+                guard frames.generation == generation else { return }
                 let time = presentation.seconds
-                let index = frames.firstIndex { $0.time > time } ?? frames.endIndex
-                frames.insert(Frame(time: time, buffer: image), at: index)
+                let index = frames.pending.firstIndex { $0.time > time } ?? frames.pending.endIndex
+                let countsAsDrop = dropCountingStart.map { time >= $0 } ?? true
+                frames.pending.insert(
+                    Frame(time: time, buffer: image, countsAsDrop: countsAsDrop),
+                    at: index
+                )
             }
         }
         if status != noErr { notify(.failed) }

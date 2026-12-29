@@ -164,10 +164,10 @@ package struct ViewTimelineMetrics: Sendable, Equatable {
         self.scrollOffset = scrollOffset.isFinite ? scrollOffset : 0
     }
 
-    private var coverStart: Double { subjectStart - scrollportSize + insetStart }
-    private var coverEnd: Double { subjectStart + subjectSize - insetEnd }
-    private var entryEnd: Double { subjectStart + subjectSize - scrollportSize + insetStart }
-    private var exitStart: Double { subjectStart - insetEnd }
+    private var coverStart: Double { subjectStart - scrollportSize + insetEnd }
+    private var coverEnd: Double { subjectStart + subjectSize - insetStart }
+    private var entryEnd: Double { subjectStart + subjectSize - scrollportSize + insetEnd }
+    private var exitStart: Double { subjectStart - insetStart }
 
     package var cover: (start: Double, end: Double) { (coverStart, coverEnd) }
 
@@ -316,6 +316,23 @@ package enum ScrollTimeline {
     static let scrollTimelineLonghands = ["scroll-timeline-name", "scroll-timeline-axis"]
     static let viewTimelineLonghands = ["view-timeline-name", "view-timeline-axis", "view-timeline-inset"]
     static let animationRangeLonghands = ["animation-range-start", "animation-range-end"]
+
+    static func normalizedScope(_ input: String) -> String? {
+        let value = input.trimmingCSSWhitespace()
+        switch value.asciiLowercased {
+        case "all": return "all"
+        case "none": return "none"
+        default: break
+        }
+        let names = CSSComponentScanner.splitTopLevel(value, separator: ",", keepEmptyLast: true)
+        var seen = Set<String>()
+        for name in names {
+            guard name.hasPrefix("--"), name != "--", let identifier = cssIdentifier(name),
+                seen.insert(identifier).inserted
+            else { return nil }
+        }
+        return names.joined(separator: ", ")
+    }
 
     package static func parseTimelineName(_ token: String) -> String? {
         let trimmed = token.trimmingCSSWhitespace()

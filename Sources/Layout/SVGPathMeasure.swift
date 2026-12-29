@@ -82,6 +82,8 @@ package struct SVGPathMeasure {
     private var origin: SIMD2<Double>?
     package private(set) var length = 0.0
 
+    let isClosed: Bool
+
     package init(_ path: CGPath) {
         var current = SIMD2<Double>.zero
         var start = SIMD2<Double>.zero
@@ -98,10 +100,14 @@ package struct SVGPathMeasure {
             total += segment.length
             measured.append(segment)
         }
+        var moves = 0
+        var endsClosed = false
         path.applyWithBlock { pointer in
             let element = pointer.pointee
+            endsClosed = element.type == .closeSubpath
             switch element.type {
             case .moveToPoint:
+                moves += 1
                 current = vector(element.points[0])
                 start = current
                 if first == nil { first = current }
@@ -129,6 +135,7 @@ package struct SVGPathMeasure {
             @unknown default: break
             }
         }
+        isClosed = moves == 1 && endsClosed
         segments = measured
         origin = first
         length = total

@@ -776,6 +776,21 @@
             emitWord(0x9B20_7C00 | (rhs.encoding << 16) | (lhs.encoding << 5) | dst.encoding)
         }
 
+        /// `umull dst, lhs, rhs` (`Xd = ZeroExtend(Wn) * ZeroExtend(Wm)`, encoded as `umaddl Xd, Wn, Wm, Xzr`).
+        mutating func umull(_ dst: ARM64Reg, _ lhs: ARM64Reg, _ rhs: ARM64Reg) {
+            requireNotSP(dst, "umull destination")
+            requireNotSP(lhs, "umull lhs")
+            requireNotSP(rhs, "umull rhs")
+            emitWord(0x9BA0_7C00 | (rhs.encoding << 16) | (lhs.encoding << 5) | dst.encoding)
+        }
+
+        /// `clz dst, src` (count leading zero bits).
+        mutating func clz(_ dst: ARM64Reg, _ src: ARM64Reg, width: ARM64Width = .x64) {
+            requireNotSP(dst, "clz destination")
+            requireNotSP(src, "clz source")
+            emitWord((width.sfBit << 31) | 0x5AC0_1000 | (src.encoding << 5) | dst.encoding)
+        }
+
         /// `udiv dst, lhs, rhs` (unsigned integer division, truncating toward zero).
         mutating func udiv(
             _ dst: ARM64Reg,
@@ -1364,6 +1379,11 @@
         /// `frintz dst, src` (double round to integral toward zero).
         mutating func frintz(_ dst: ARM64FPReg, _ src: ARM64FPReg) {
             emitWord(0x1E65_C000 | (src.encoding << 5) | dst.encoding)
+        }
+
+        /// `frintp dst, src` (double round to integral toward +infinity / ceil).
+        mutating func frintp(_ dst: ARM64FPReg, _ src: ARM64FPReg) {
+            emitWord(0x1E64_C000 | (src.encoding << 5) | dst.encoding)
         }
 
         /// `frintm dst, src` (double round to integral toward -infinity / floor).

@@ -73,14 +73,15 @@ extension JSInterpreter {
                     if tier2Threshold != .max {
                         if code.jitTier2Entry != nil { return true }
                         if code.jitEntry != nil {
-                            if code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
+                            if !code.jitIsSmallLeaf,
+                                code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
                                 code.tier2Feedback?.tier2Disabled != true
                             {
                                 let nextCount =
                                     code.callCount < tier2Threshold ? code.callCount &+ 1 : code.callCount
                                 code.callCount = nextCount
                                 if nextCount >= tier2Threshold
-                                    || (code.jitFastTicks >= max(UInt32(1), tier2Threshold >> 7))
+                                    || (code.jitFastTicks >= max(UInt32(1), tier2Threshold >> 6))
                                 {
                                     return true
                                 }
@@ -99,9 +100,14 @@ extension JSInterpreter {
                             }
                         }
                     } else if tier2Threshold != .max,
-                        code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
-                        code.tier2Feedback?.tier2Disabled != true
+                        code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount
                     {
+                        if let fb = code.tier2Feedback {
+                            if fb.tier2Disabled { return false }
+                            if fb.profileSamples > 0 && fb.profileSamples <= fb.lastCompileAttemptSample {
+                                return false
+                            }
+                        }
                         let count = code.callCount < tier2Threshold ? code.callCount &+ 1 : code.callCount
                         code.callCount = count
                         if count >= tier2Threshold { return true }
@@ -624,8 +630,14 @@ private func executeJITLoop(
                 }
                 let action: Tier2Action = currentFrame.pointee.code._withUnsafeGuaranteedRef { code in
                     let atEntry = currentPC == UnsafePointer(code.words)
-                    if atEntry, let t2 = code.jitTier2Entry {
-                        return .runTier2(t2)
+                    if let t2 = code.jitTier2Entry {
+                        if atEntry {
+                            return .runTier2(t2)
+                        }
+                        let word = currentPC - UnsafePointer(code.words)
+                        if let osr = code.jitTier2DeoptTable?.osrEntry(forWord: word, baseEntry: t2) {
+                            return .runTier2(osr)
+                        }
                     }
                     guard code.jitTier2Entry == nil,
                         code.tier2DeoptCount < JSInterpreter.tier2MaxDeoptCount,
@@ -633,21 +645,50 @@ private func executeJITLoop(
                     else {
                         return .none
                     }
-                    let tickThreshold = max(UInt32(1), tier2Threshold >> 7)
+                    let tickThreshold = max(UInt32(1), tier2Threshold >> 6)
                     let samples = code.tier2Feedback?.profileSamples ?? 0
                     if atEntry {
                         let nextCount = code.callCount < tier2Threshold ? code.callCount &+ 1 : code.callCount
                         code.callCount = nextCount
                         let hot = nextCount >= tier2Threshold || code.jitFastTicks >= tickThreshold
                         if hot {
-                            return samples == 0 ? .profileAndMaybeCompile(compileAfter: true) : .compileAndRun
+                            if !Tier2Codegen.mayBeEligible(code) {
+                                code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
+                                return .none
+                            }
+                            let lc = Tier2Codegen.loopCount(in: code)
+                            let maxSamples = UInt16(min(lc + 1, 8))
+                            if samples == 0
+                                || (samples < maxSamples && lc > 1
+                                    && code.tier2Feedback?.profiledEntry != true)
+                            {
+                                return .profileAndMaybeCompile(compileAfter: true)
+                            }
+                            if let fb = code.tier2Feedback, samples <= fb.lastCompileAttemptSample {
+                                return .none
+                            }
+                            return .compileAndRun
                         }
-                        let profileCount = max(UInt32(1), tier2Threshold >> 3)
-                        if nextCount >= profileCount && samples == 0 {
-                            return .profileAndMaybeCompile(compileAfter: false)
+                    } else if code.jitFastTicks >= tickThreshold {
+                        let word = currentPC - UnsafePointer(code.words)
+                        if samples > 0,
+                            code.tier2Feedback?.profiledBackedgeWords.contains(word) == true
+                        {
+                            return .none
                         }
-                    } else if code.jitFastTicks >= tickThreshold && samples == 0 {
-                        return .profileAndMaybeCompile(compileAfter: true)
+                        if !Tier2Codegen.mayBeEligible(code) {
+                            code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
+                            return .none
+                        }
+                        if samples == 0 {
+                            return .profileAndMaybeCompile(compileAfter: true)
+                        }
+                        let loopCount = Tier2Codegen.loopCount(in: code)
+                        let maxSamples = UInt16(min(loopCount + 1, 8))
+                        if loopCount > 1 && samples < maxSamples {
+                            return .profileAndMaybeCompile(compileAfter: true)
+                        }
+                        return .none
                     }
                     return .none
                 }
@@ -675,11 +716,42 @@ private func executeJITLoop(
 
                 case .profileAndMaybeCompile(let compileAfter):
                     let profiledCode = currentFrame.pointee.code.takeUnretainedValue()
-                    let (nextFrame, nextPC) = profileTier2Burst(s, currentFrame, currentPC, maxSteps: 4096)
-                    profiledCode.ensureTier2Feedback().profileSamples &+= 1
-                    if compileAfter {
+                    let loopCount = Tier2Codegen.loopCount(in: profiledCode)
+                    let isSingleLoop = loopCount <= 1
+                    let atBurstEntry = currentPC == UnsafePointer(profiledCode.words)
+                    let burstWord = currentPC - UnsafePointer(profiledCode.words)
+                    let fb = profiledCode.ensureTier2Feedback()
+                    if atBurstEntry {
+                        fb.profiledEntry = true
+                    } else {
+                        fb.profiledBackedgeWords.insert(burstWord)
+                    }
+                    let burstSteps = loopCount >= 4 ? 2048 : (isSingleLoop ? 384 : 768)
+                    let (nextFrame, nextPC, touchedCodes) = profileTier2Burst(
+                        s,
+                        currentFrame,
+                        currentPC,
+                        maxSteps: burstSteps,
+                        stopAtBackedge: isSingleLoop || (!atBurstEntry && loopCount <= 3)
+                    )
+                    fb.profileSamples &+= 1
+                    let shouldCompileNow =
+                        compileAfter
+                        && (isSingleLoop || loopCount <= 3 || atBurstEntry || fb.profileSamples >= 2)
+                    if shouldCompileNow {
+                        let maxSamples = UInt16(min(loopCount + 1, 8))
+                        let allLoopsSampled =
+                            !isSingleLoop && fb.profiledBackedgeWords.count >= loopCount
+                        let disableOnReject =
+                            isSingleLoop || allLoopsSampled || fb.profileSamples >= maxSamples
+                            || (atBurstEntry && loopCount <= 1)
                         let interpreter = statePtr.pointee.interpreter.unsafelyUnwrapped
-                        _ = interpreter._withUnsafeGuaranteedRef { $0.compileForTier2JIT(profiledCode) }
+                        _ = interpreter._withUnsafeGuaranteedRef {
+                            $0.compileForTier2JIT(profiledCode, disableOnReject: disableOnReject)
+                        }
+                    }
+                    for touched in touchedCodes {
+                        touched.tier2Feedback?.clearTransientCallees()
                     }
                     guard let nextFrame, let nextPC else {
                         return (nil, nil)
@@ -691,15 +763,27 @@ private func executeJITLoop(
 
                 case .compileAndRun:
                     let interpreter = statePtr.pointee.interpreter.unsafelyUnwrapped
-                    let t2Entry = currentFrame.pointee.code._withUnsafeGuaranteedRef { code in
-                        interpreter._withUnsafeGuaranteedRef { $0.compileForTier2JIT(code) }
+                    let targetEntry: UnsafeRawPointer? = currentFrame.pointee.code._withUnsafeGuaranteedRef {
+                        code in
+                        guard
+                            let t2Entry = interpreter._withUnsafeGuaranteedRef({
+                                $0.compileForTier2JIT(code)
+                            })
+                        else {
+                            return nil
+                        }
+                        if currentPC == UnsafePointer(code.words) {
+                            return t2Entry
+                        }
+                        let word = currentPC - UnsafePointer(code.words)
+                        return code.jitTier2DeoptTable?.osrEntry(forWord: word, baseEntry: t2Entry)
                     }
-                    if let t2Entry {
-                        let trampoline = unsafeBitCast(t2Entry, to: JSJITTrampoline.self)
+                    if let targetEntry {
+                        let trampoline = unsafeBitCast(targetEntry, to: JSJITTrampoline.self)
                         let keepGoing = trampoline(
                             s,
                             UnsafeMutableRawPointer(currentFrame),
-                            t2Entry,
+                            targetEntry,
                             &outFrame,
                             &outPC,
                             runtimePtr
@@ -719,7 +803,8 @@ private func executeJITLoop(
                 (
                     UnsafeRawPointer?, UnsafeMutablePointer<UInt32>?, UnsafeMutablePointer<Int32>, Int, Bool
                 ) = currentFrame.pointee.code._withUnsafeGuaranteedRef { code in
-                    if let jitEntry = code.jitEntry ?? code.tier2Feedback?.savedTier1Entry,
+                    if let jitEntry = code.jitEntry
+                        ?? (code.jitTier2Entry != nil ? code.tier2Feedback?.savedTier1Entry : nil),
                         let jitOffsets = code.jitOffsets
                     {
                         return (jitEntry, jitOffsets, code.words, code.wordCount, false)
@@ -816,40 +901,67 @@ private func profileTier2Burst(
     _ s: S,
     _ startFrame: JSFramePointer,
     _ startPC: PC,
-    maxSteps: Int
-) -> (JSFramePointer?, PC?) {
+    maxSteps: Int,
+    stopAtBackedge: Bool
+) -> (JSFramePointer?, PC?, [JSBytecode]) {
     let statePtr = state(s)
     let interpreter = statePtr.pointee.interpreter.unsafelyUnwrapped
     let stopCaller = startFrame.pointee.caller
     var frame = startFrame
     var pc = startPC
-    for _ in 0..<maxSteps {
-        jsJITRecordInstructionFeedback(frame: frame, pc: pc)
+    var backedges = 0
+    var rootSteps = 0
+    let maxTotalSteps = maxSteps * 2
+    var touchedCodes: [JSBytecode] = []
+    var touchedIDs = Set<ObjectIdentifier>()
+    for _ in 0..<maxTotalSteps {
+        let curCode = frame.pointee.code.takeUnretainedValue()
+        if touchedIDs.insert(ObjectIdentifier(curCode)).inserted {
+            touchedCodes.append(curCode)
+        }
+        let inStartFrame = frame == startFrame
+        if inStartFrame {
+            rootSteps &+= 1
+        }
+        let isLoopBackedge =
+            inStartFrame && UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.loop.rawValue
+        jsJITRecordInstructionFeedback(frame: frame, pc: pc, isProfileBurst: true)
         do {
             let (nextFrame, nextPC) = try interpreter._withUnsafeGuaranteedRef {
                 try $0.perform(pc, frame)
             }
             guard let nextFrame else {
-                return (nil, nil)
+                return (nil, nil, touchedCodes)
             }
             frame = nextFrame
             pc = nextPC
             if let stopCaller, frame == stopCaller {
-                return (frame, pc)
+                return (frame, pc, touchedCodes)
+            }
+            if stopAtBackedge && isLoopBackedge {
+                backedges &+= 1
+                // Stop right at a loop header once we have sampled enough iterations so Tier-2
+                // can OSR-enter immediately on the very next loop dispatch!
+                if backedges >= 8 && rootSteps >= 48 {
+                    return (frame, pc, touchedCodes)
+                }
+            }
+            if rootSteps >= maxSteps && frame == startFrame {
+                return (frame, pc, touchedCodes)
             }
         } catch {
             let target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame, pc) }
             guard let target, let targetPC = target.pointee.instruction else {
-                return (nil, nil)
+                return (nil, nil, touchedCodes)
             }
             frame = target
             pc = targetPC
             if let stopCaller, frame == stopCaller {
-                return (frame, pc)
+                return (frame, pc, touchedCodes)
             }
         }
     }
-    return (frame, pc)
+    return (frame, pc, touchedCodes)
 }
 
 /// Bridges from the interpreter's tail-call dispatch chain into `executeJITLoop` and resumes
@@ -877,16 +989,26 @@ private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
     guard let target else { return }
     #if arch(arm64) && os(macOS)
         let jitThreshold = state(s).pointee.jitThreshold
-        if jitThreshold != .max,
-            target == frame(f),
-            UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.loop.rawValue,
-            shouldLoopEnterJIT(
-                target.pointee.code,
-                jitThreshold: jitThreshold,
-                tier2Threshold: state(s).pointee.tier2Threshold
-            )
-        {
-            return runJITBridge(s, next, r, UnsafeMutableRawPointer(target), k, c, v, t)
+        if jitThreshold != .max {
+            if target != frame(f),
+                state(s).pointee.tier2Threshold != .max,
+                target.pointee.code._withUnsafeGuaranteedRef({
+                    $0.jitTier2Entry != nil && next == UnsafePointer($0.words)
+                })
+            {
+                return runJITBridge(s, next, r, UnsafeMutableRawPointer(target), k, c, v, t)
+            }
+            if target == frame(f),
+                UInt8(truncatingIfNeeded: pc.pointee) == JSOpcode.loop.rawValue,
+                shouldLoopEnterJIT(
+                    target.pointee.code,
+                    targetPC: next,
+                    jitThreshold: jitThreshold,
+                    tier2Threshold: state(s).pointee.tier2Threshold
+                )
+            {
+                return runJITBridge(s, next, r, UnsafeMutableRawPointer(target), k, c, v, t)
+            }
         }
     #endif
     resume(s, next, target)
@@ -896,11 +1018,12 @@ private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
     @inline(never)
     private func shouldLoopEnterJIT(
         _ codeRef: Unmanaged<JSBytecode>,
+        targetPC: PC,
         jitThreshold: UInt32,
         tier2Threshold: UInt32
     ) -> Bool {
         codeRef._withUnsafeGuaranteedRef { code in
-            if code.jitEntry != nil { return true }
+            if code.jitEntry != nil || code.jitTier2Entry != nil { return true }
             if !code.jitAttempted {
                 // Each periodic `.loop` poll represents ~64 step charges; bump by 128 so hot
                 // loops OSR-compile after ~2 polls (~128 steps) while cold functions wait for
@@ -916,7 +1039,23 @@ private func runSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v: V,
             {
                 let ticks = code.jitFastTicks &+ 1
                 code.jitFastTicks = ticks
-                return ticks >= max(UInt32(1), tier2Threshold >> 7)
+                if ticks >= max(UInt32(1), tier2Threshold >> 6) {
+                    let samples = code.tier2Feedback?.profileSamples ?? 0
+                    if samples > 0 {
+                        let word = targetPC - UnsafePointer(code.words)
+                        if code.tier2Feedback?.profiledBackedgeWords.contains(word) == true {
+                            return false
+                        }
+                        let loopCount = Tier2Codegen.loopCount(in: code)
+                        let maxSamples = UInt16(min(loopCount + 1, 8))
+                        guard loopCount > 1 && samples < maxSamples else { return false }
+                    }
+                    if !Tier2Codegen.mayBeEligible(code) {
+                        code.tier2DeoptCount = JSInterpreter.tier2MaxDeoptCount
+                        return false
+                    }
+                    return true
+                }
             }
             return false
         }
@@ -1136,7 +1275,18 @@ private func runCallSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C, _ v
     // The frame says where it goes on: in the function that the call has entered, behind a call that
     // is complete, or at a handler.
     guard let target else { return }
-    resume(s, target.pointee.instruction.unsafelyUnwrapped, target)
+    let nextPC = target.pointee.instruction.unsafelyUnwrapped
+    #if arch(arm64) && os(macOS)
+        if state(s).pointee.tier2Threshold != .max,
+            target != frame(f),
+            target.pointee.code._withUnsafeGuaranteedRef({
+                $0.jitTier2Entry != nil && nextPC == UnsafePointer($0.words)
+            })
+        {
+            return runJITBridge(s, nextPC, r, UnsafeMutableRawPointer(target), k, c, v, t)
+        }
+    #endif
+    resume(s, nextPC, target)
 }
 
 /// The general case of `callNamed`, when the property lookup missed the inline cache or the receiver is
@@ -1151,7 +1301,18 @@ private func runCallNamedSlowly(_ s: S, _ pc: PC, _ r: R, _ f: F, _ k: K, _ c: C
         target = interpreter._withUnsafeGuaranteedRef { $0.recover(from: error, frame(f), pc) }
     }
     guard let target else { return }
-    resume(s, target.pointee.instruction.unsafelyUnwrapped, target)
+    let nextPC = target.pointee.instruction.unsafelyUnwrapped
+    #if arch(arm64) && os(macOS)
+        if state(s).pointee.tier2Threshold != .max,
+            target != frame(f),
+            target.pointee.code._withUnsafeGuaranteedRef({
+                $0.jitTier2Entry != nil && nextPC == UnsafePointer($0.words)
+            })
+        {
+            return runJITBridge(s, nextPC, r, UnsafeMutableRawPointer(target), k, c, v, t)
+        }
+    #endif
+    resume(s, nextPC, target)
 }
 
 /// Ends the value in the register that the instruction at `pc` writes, and carries the instruction out

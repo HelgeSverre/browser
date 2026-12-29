@@ -91,10 +91,50 @@ import VideoToolbox
         let deadline = Date().addingTimeInterval(1)
         var frame: CGImage?
         while Date() < deadline, frame == nil {
-            frame = playback.copyFrame()?.image
+            frame = playback.copyFrame()?.renderedImage()
             Thread.sleep(forTimeInterval: 0.01)
         }
         #expect(frame != nil)
+    }
+
+    @Test func countsDecodedPicturesSupersededBeforePresentation() throws {
+        let samples = try compressedVideoSamples()
+        let playback = SegmentPlayback { _ in }
+        defer { playback.stop() }
+        playback.playbackRate = 30
+        try playback.append([
+            retimed(samples[0], start: 0, duration: 1),
+            retimed(samples[1], start: 1, duration: 1),
+            retimed(samples[0], start: 2, duration: 1),
+        ])
+        playback.endOfStream()
+        #expect(playback.play())
+
+        let deadline = Date().addingTimeInterval(1)
+        while playback.droppedFrameSource() != 2, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        #expect(playback.droppedFrameSource() == 2)
+    }
+
+    @Test func seekingDoesNotCountDecoderPrerollAsDropped() throws {
+        let samples = try compressedVideoSamples()
+        let playback = SegmentPlayback { _ in }
+        defer { playback.stop() }
+        try playback.append([
+            retimed(samples[0], start: 0, duration: 1),
+            retimed(samples[1], start: 1, duration: 1, nonSync: true),
+        ])
+        playback.seek(to: 1.0 / 60)
+
+        let deadline = Date().addingTimeInterval(1)
+        var frame: VideoPlaybackFrame?
+        while frame == nil, Date() < deadline {
+            frame = playback.copyFrame()
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        #expect(abs((frame?.presentationTime ?? 0) - 1.0 / 60) < 0.000_001)
+        #expect(playback.droppedFrameSource() == 0)
     }
 
     @Test(arguments: [1, 2])
@@ -128,6 +168,37 @@ import VideoToolbox
         #expect(playback.playing == (gapTicks < 2))
         #expect(playback.buffered.count == (gapTicks < 2 ? 1 : 2))
     }
+}
+
+private func retimed(
+    _ sample: CMSampleBuffer,
+    start: Int,
+    duration: Int,
+    nonSync: Bool = false
+) throws -> CMSampleBuffer {
+    var timing = CMSampleTimingInfo(
+        duration: CMTime(value: Int64(duration), timescale: 60),
+        presentationTimeStamp: CMTime(value: Int64(start), timescale: 60),
+        decodeTimeStamp: .invalid
+    )
+    var copy: CMSampleBuffer?
+    let status = CMSampleBufferCreateCopyWithNewTiming(
+        allocator: kCFAllocatorDefault,
+        sampleBuffer: sample,
+        sampleTimingEntryCount: 1,
+        sampleTimingArray: &timing,
+        sampleBufferOut: &copy
+    )
+    try #require(status == noErr)
+    let result = try #require(copy)
+    if nonSync,
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(result, createIfNecessary: true)
+            as? [NSMutableDictionary],
+        let attachment = attachments.first
+    {
+        attachment[kCMSampleAttachmentKey_NotSync] = true
+    }
+    return result
 }
 
 private func silentSamples(rate: Int, start: Int, count: Int) throws -> CMSampleBuffer {

@@ -129,14 +129,14 @@ final class JSInterpreter {
         /// `UInt32.max` disables JIT tier-up (`.off` or unsupported host).
         var jitThreshold: UInt32 = .max
         /// Call-count threshold for Tier-2 profiling and optimizing compilation.
-        /// `UInt32.max` disables Tier-2 (`.off`, `.auto`, `.force`, or unsupported host).
+        /// `UInt32.max` disables Tier-2 (`.off`, `.baseline`, `.force`, or unsupported host).
         var tier2Threshold: UInt32 = .max
     }
 
-    /// Default call-count threshold for Tier-2 optimizing tier-up when `jitMode == .tier2`.
-    static let defaultTier2Threshold: UInt32 = 2048
+    /// Default call-count threshold for Tier-2 optimizing tier-up when `jitMode` is `.auto` or `.tier2`.
+    static let defaultTier2Threshold: UInt32 = 512
     /// Maximum speculative Tier-2 deoptimizations before a function stops re-tiering to Tier-2.
-    static let tier2MaxDeoptCount: UInt32 = 8
+    static let tier2MaxDeoptCount: UInt32 = 2
 
     let limits: JSExecutionLimits
     let jitMode: JSJITMode
@@ -239,6 +239,9 @@ final class JSInterpreter {
     var generatorPrototypeObject = JSObject(prototype: nil)
     var generatorFunctionPrototype = JSObject(prototype: nil)
     var promiseConstructor: JSObject?
+    var promiseConstructorGuard: JSPropertyGuard?
+    var promiseSpeciesGuard: JSPropertyGuard?
+    var promiseThenGuard: JSPropertyGuard?
     /// `%ArrayIteratorPrototype%`. Its prototype is `%IteratorPrototype%`.
     var arrayIteratorPrototypeObject = JSObject(prototype: nil)
     /// `%Iterator.prototype%`, and the prototypes of iterator helpers and of `Iterator.from` wrappers.
@@ -302,6 +305,9 @@ final class JSInterpreter {
                 jitThreshold = .max
                 tier2Threshold = .max
             case .auto:
+                jitThreshold = 256
+                tier2Threshold = Self.defaultTier2Threshold
+            case .baseline:
                 jitThreshold = 256
                 tier2Threshold = .max
             case .force:
@@ -567,6 +573,9 @@ final class JSInterpreter {
         arrayPush = nil
         argumentsShapes = []
         promiseConstructor = nil
+        promiseConstructorGuard = nil
+        promiseSpeciesGuard = nil
+        promiseThenGuard = nil
         iteratorIdentity = nil
         iteratorConstructor = nil
         regExpConstructor = nil
@@ -833,7 +842,7 @@ final class JSInterpreter {
         let startNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let outcome = JSBaselineCompiler.compile(
             code,
-            checkEligibility: jitMode == .auto || jitMode == .tier2
+            checkEligibility: jitMode == .auto || jitMode == .baseline || jitMode == .tier2
         ) {
             if let existing = jitCodePool { return existing }
             let created = JSJITCodePool()
@@ -858,28 +867,148 @@ final class JSInterpreter {
         }
     }
 
-    /// Attempts Tier-2 optimizing compilation for `code` when `jitMode == .tier2` and `code` has
-    /// not exceeded its speculative deoptimization limit.
+    /// Attempts Tier-2 optimizing compilation for `code` when `jitMode` enables Tier-2 (`.auto` or
+    /// `.tier2`) and `code` has not exceeded its speculative deoptimization limit.
     ///
     /// Builds pruned SSA IR from `code` and `code.tier2Feedback`, runs the Tier-2 optimizer pipeline
     /// (speculative inlining, type specialization, GVN, LICM, scalar replacement, DCE), allocates
     /// registers, and emits native ARM64 machine code + `JSJITDeoptTable` into `jitCodePool`.
     @inline(never)
-    func compileForTier2JIT(_ code: JSBytecode) -> UnsafeRawPointer? {
+    func compileForTier2JIT(_ code: JSBytecode, disableOnReject: Bool = true) -> UnsafeRawPointer? {
         if let entry = code.jitTier2Entry { return entry }
-        guard jitMode == .tier2, JSJITCodePool.isSupported else { return nil }
+        guard jitMode == .auto || jitMode == .tier2, JSJITCodePool.isSupported else { return nil }
         guard code.tier2DeoptCount < Self.tier2MaxDeoptCount else { return nil }
         #if arch(arm64) && os(macOS)
+            guard Tier2Codegen.mayBeEligible(code) else {
+                code.tier2DeoptCount = Self.tier2MaxDeoptCount
+                return nil
+            }
             let fb = code.ensureTier2Feedback()
+            defer { fb.clearTransientCallees() }
             guard !fb.tier2Disabled else { return nil }
+            // Loop-free functions require callee feedback from a profiling burst before compiling;
+            // skip premature sample-0 attempts triggered by Tier-1 slow-call deopt.
+            if fb.profileSamples == 0 && Tier2Codegen.loopCount(in: code) == 0 {
+                return nil
+            }
+            fb.lastCompileAttemptSample = fb.profileSamples
+            fb.ordinaryRootShapeID = realm.shapes.root(.ordinary).id
+            fb.arrayPrototypeShapeID = arrayPrototype.shapeID
+            if case .data(.object(let pushFn))? = arrayPrototype.ownProperty("push")?.slot,
+                let pushDirect = pushFn.directBody,
+                unsafeBitCast(pushDirect, to: UInt64.self)
+                    == unsafeBitCast(JSArrayDirect.push, to: UInt64.self)
+            {
+                fb.arrayPushDirectPtr = unsafeBitCast(pushDirect, to: UInt64.self)
+            } else {
+                fb.arrayPushDirectPtr = 0
+            }
+            if case .data(.object(let popFn))? = arrayPrototype.ownProperty("pop")?.slot,
+                let popDirect = popFn.directBody,
+                unsafeBitCast(popDirect, to: UInt64.self) == unsafeBitCast(JSArrayDirect.pop, to: UInt64.self)
+            {
+                fb.arrayPopDirectPtr = unsafeBitCast(popDirect, to: UInt64.self)
+            } else {
+                fb.arrayPopDirectPtr = 0
+            }
             let startNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             guard case .success(var ir) = Tier2IRBuilder.build(code: code, feedback: fb) else {
                 fb.tier2Disabled = true
+                code.tier2DeoptCount = Self.tier2MaxDeoptCount
+                code.tier2Feedback = nil
                 return nil
             }
-            Tier2Optimizer.optimize(&ir, feedback: fb)
+            Tier2Optimizer.optimize(
+                &ir,
+                feedback: fb,
+                preInlineBailout: { !Tier2Codegen.isPotentiallyEligibleBeforeInline($0) },
+                earlyBailout: { !Tier2Codegen.isPotentiallyEligibleAfterInline($0) }
+            )
             guard Tier2Codegen.isEligible(ir) else {
-                fb.tier2Disabled = true
+                // Determine whether this rejection is permanent (no additional profiling samples
+                // could turn blocked loops into clean compute loops). Only disable after at least
+                // one profiling burst (`fb.profileSamples > 0`) so sample-0 Tier-1 deopt attempts
+                // never prematurely disable functions that still need callee/constructor/setter
+                // profiling.
+                if fb.profileSamples > 0 {
+                    var allLoopsPermanentlyBlocked = !ir.loops.isEmpty && ir.inlinedCallCount == 0
+                    var hasNonNumericLoopOp = false
+                    var hasTypedArray = false
+                    var maxLoopDepth = 0
+                    var permanentDirtyByDepth: [Int: Int] = [:]
+
+                    for loop in ir.loops {
+                        maxLoopDepth = max(maxLoopDepth, loop.depth)
+                        var loopBlocked = false
+                        for bID in loop.bodyBlockIDs {
+                            guard let bIdx = ir.blockIndex(for: bID) else { continue }
+                            let isOwnDepth = ir.blocks[bIdx].loopDepth == loop.depth
+                            for inst in ir.blocks[bIdx].instructions {
+                                var isPermanentDirty = false
+                                switch inst.op {
+                                case .callGeneric:
+                                    if fb.hasAnyCalleeObservation(at: inst.bytecodeWord),
+                                        fb.monomorphicCallee(at: inst.bytecodeWord) == nil
+                                    {
+                                        isPermanentDirty = true
+                                    }
+                                case .callDirect:
+                                    isPermanentDirty = true
+                                case .genericAdd(_, _, let dID), .genericSub(_, _, let dID),
+                                    .genericMul(_, _, let dID), .genericDiv(_, _, let dID),
+                                    .genericRem(_, _, let dID), .genericPow(_, _, let dID),
+                                    .genericNeg(_, let dID), .genericBitOp(_, _, _, let dID),
+                                    .genericBitNot(_, let dID), .genericCmp(_, _, _, let dID),
+                                    .toNumber(_, let dID):
+                                    if let opFB = ir.deoptSnapshots[dID].calleeCode.tier2Feedback {
+                                        let mask: IRTypeMask = opFB.observedTypes(at: inst.bytecodeWord)
+                                        if !mask.isEmpty && !mask.isOnlyNumber {
+                                            hasNonNumericLoopOp = true
+                                            isPermanentDirty = true
+                                        }
+                                    }
+                                case .runtimeFallback(let w, _, _):
+                                    if let op = code.instruction(at: w)?.opcode {
+                                        switch op {
+                                        case .iteratorNext, .forInStart, .forInNext,
+                                            .deleteMember, .restObject, .dispose, .getDisposer,
+                                            .newRegExp, .defineProperty, .defineComputedProperty:
+                                            isPermanentDirty = true
+                                        default:
+                                            break
+                                        }
+                                    }
+                                case .loadTypedElem, .storeTypedElem:
+                                    hasTypedArray = true
+                                default:
+                                    break
+                                }
+                                if isPermanentDirty {
+                                    loopBlocked = true
+                                    if isOwnDepth {
+                                        permanentDirtyByDepth[loop.depth, default: 0] += 1
+                                    }
+                                }
+                            }
+                        }
+                        if !loopBlocked {
+                            allLoopsPermanentlyBlocked = false
+                        }
+                    }
+                    var outerPermanentDirty = 0
+                    for (d, count) in permanentDirtyByDepth where d < maxLoopDepth {
+                        outerPermanentDirty += count
+                    }
+                    let outerBlockedTooDirty =
+                        !ir.loops.isEmpty && outerPermanentDirty > 4 && !hasTypedArray
+                    if disableOnReject || allLoopsPermanentlyBlocked || hasNonNumericLoopOp
+                        || outerBlockedTooDirty
+                    {
+                        fb.tier2Disabled = true
+                        code.tier2DeoptCount = Self.tier2MaxDeoptCount
+                        code.tier2Feedback = nil
+                    }
+                }
                 return nil
             }
             let pool: JSJITCodePool
@@ -892,7 +1021,58 @@ final class JSInterpreter {
             }
             guard let compiled = Tier2Codegen.compile(ir, into: pool) else {
                 fb.tier2Disabled = true
+                code.tier2DeoptCount = Self.tier2MaxDeoptCount
+                code.tier2Feedback = nil
                 return nil
+            }
+            var guardedShapeIDs = Set<UInt32>()
+            for blk in ir.blocks {
+                for inst in blk.instructions {
+                    switch inst.op {
+                    case .guardShape(_, let sID, _):
+                        guardedShapeIDs.insert(sID)
+                    case .guardObjectProtoShape(let sID, _):
+                        guardedShapeIDs.insert(sID)
+                    case .checkShape(_, let sID, let pSID):
+                        guardedShapeIDs.insert(sID)
+                        if let pSID { guardedShapeIDs.insert(pSID) }
+                    case .guardProtoChain(_, let entry, _):
+                        guardedShapeIDs.insert(entry.receiverShapeID)
+                        for h in 0..<Int(entry.depth) { guardedShapeIDs.insert(entry.hop(at: h)) }
+                    case .addOwnSlot(
+                        _,
+                        _,
+                        let beforeID,
+                        let afterID,
+                        _,
+                        let depth,
+                        let h0,
+                        let h1,
+                        let h2,
+                        let h3,
+                        let h4,
+                        _,
+                        _,
+                        _
+                    ):
+                        guardedShapeIDs.insert(beforeID)
+                        guardedShapeIDs.insert(afterID)
+                        let hops = [h0, h1, h2, h3, h4]
+                        for h in 0..<min(Int(depth), 5) { guardedShapeIDs.insert(hops[h]) }
+                    case .allocConstructed(_, _, let initialShapeID, _):
+                        guardedShapeIDs.insert(initialShapeID)
+                    case .loadPolySlot(_, let entries, _):
+                        for entry in entries {
+                            guardedShapeIDs.insert(entry.receiverShapeID)
+                            for h in 0..<Int(entry.depth) { guardedShapeIDs.insert(entry.hop(at: h)) }
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+            if !guardedShapeIDs.isEmpty {
+                fb.retainedShapes = realm.shapes.lookupShapes(ids: guardedShapeIDs)
             }
             let elapsedNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- startNs
             jitTelemetry.tier2CompiledFunctions &+= 1
