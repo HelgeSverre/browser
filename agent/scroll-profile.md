@@ -159,3 +159,82 @@ The four rebuilds together took 1,206.56, 1,205.68 and 1,228.88 ms. First changi
 For a neutral control, use a 180 × 100 px block containing text, a following sibling and 100 trailing sections. In a custom element callback, read the block's offsetWidth, set overflow to scroll, read the four dimensions above, set right and bottom margins to 4 and 6 px and max-height to 70 px, then read the following sibling's bounding rectangle. Repeat with an empty span inserted into the block immediately after the first read.
 
 Without insertion the initial width and final rectangle caused two rebuilds totaling 19.40 ms. A definite-size calculation handled all four intermediate dimensions. Insertion cleared the candidate and the next offsetWidth caused a third rebuild, bringing the total to 28.28 ms. Both controls rejected the final style update. Issue #2574 targets the single-block reflow while preserving fallback for structural or selector-dependent changes.
+
+## Why the fourth module read rebuilds layout (#2577)
+
+The change in 451e6bf0c (#2574) reduced 13 full rebuilds to one rebuild and 12 reflows in the
+isolated block control. Three release trials per variant put the median time
+for 13 synchronous reads at 92.92 → 57.95 ms with text and 93.67 → 57.00 ms
+with an overflowing child. Live NRK still did four rebuilds per module in all
+six runs, taking a median 1,204.91 → 1,205.08 ms combined.
+
+For the fourth read, instrument the failure path of `updateGeometryStyles`
+before discarding the candidate. Save the pre-invalidation match table, restore
+any tentative changes, then walk the original style children with their style
+parents. Compare outside elements by matched rule order and scope proximity,
+recascade their styles, check for newly displayed children and compare generated
+content. Count animation targets by membership in the changed subtree. This
+extra traversal measures dependencies and adds latency, so exclude these runs
+from speed comparisons.
+
+Three foreground runs of the live page at 1100 × 720 and 1,200 px/s reached
+12,000 px with all 600 input ticks visible each time. The shared build locks
+and process monitor showed no build overlap. Chrome reached the same offset
+with 1,202 visible callbacks and a maximum callback entry gap of 11.9 ms.
+Callback timing does not measure frame presentation.
+
+All three runs found the same fourth read.
+
+- The changed element was a static, non-floating, non-replaced flex container
+  under a block parent. Its right and bottom margins changed in pixels. The third
+  run with sizing diagnostics identified a `calc()` maximum height, no
+  transition duration or delay, no shadow root and no top-layer placement.
+- Across 3,429 visited boxes, all 1,155 outside element comparisons had prior
+  matches, none required scoped-rule handling and none changed matched rules.
+  No outside cascaded style, generated content or hidden child visibility changed.
+- All 73 animation targets were outside the changed subtree and no timeline
+  synchronization was pending. Rebuilding only this subtree would discard no
+  active target there. This does not establish that every animation elsewhere
+  is independent of geometry.
+- The direct lookup rejected the document-wide style attribute selector and
+  animation flags. The ordinary traversal stopped on the target itself at the
+  first changed property outside the paint-only and inset sets. All three
+  changed properties meet that condition. The third run stopped
+  at maximum height. Iteration order is unspecified.
+
+### Neutral controls
+
+In a 200 × 120 viewport use a zero-margin body, a 100 px tall overflow-auto
+block containing text, an 11 px tall sibling, a 12 px tall control and an empty
+block. Read the sibling's top, set right and bottom margins to 5 and 8 px and
+maximum height to 70 px on the first block, then read the sibling rectangle and
+first block width. The top changed from 100 to 78 px and the width became
+195 px. Each row includes the initial full layout.
+
+| Variation | Full rebuilds | Reflows | Sibling height |
+| --- | ---: | ---: | ---: |
+| No extra rule | 1 | 1 | 11 px |
+| Style attribute selector on the control affecting its sibling | 2 | 0 | 11 px |
+| Infinite opacity animation on the control | 2 | 0 | 11 px |
+| Both unrelated rules | 2 | 0 | 11 px |
+| Style attribute selector on the changed block affecting its sibling | 2 | 0 | 31 px |
+
+All five cases matched fresh frames, content height and hit rectangles.
+
+Repeat with a flex container, or use `max-height: calc(80px - 10px)`, or do
+both. Each change alone forced two full layouts. With both changes, adding
+the unrelated rules or the dependent sibling rule also required two full
+layouts. All five variations preserved the geometry above and matched a
+fresh layout.
+
+### Next change
+
+Keep the direct path conservative. In the ordinary traversal, defer rejection
+for one static block or flex container whose only changes are physical margins
+and maximum height. Rebuild the entire target subtree and rerun normal layout
+so the length expression resolves against current geometry. First prove that
+the rest of the cascade is unchanged, including hidden and generated content,
+and reject transitions, query dependencies and animation updates that require
+new boxes. Preserve the fallback if any proof fails. Measure the traversal
+cost against a full rebuild before adopting this path. The other three reads
+lack a candidate and need separate work.
