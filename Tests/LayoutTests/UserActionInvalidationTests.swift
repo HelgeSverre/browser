@@ -480,6 +480,63 @@ struct UserActionInvalidationTests {
         #expect(engine.updateForGeometry() == .rebuild)
         let unchangedCopy = try #require(engine.clientBoxes(scroll: 0)[ObjectIdentifier(copy)])
         #expect(unchangedCopy.rects.first?.width == 120)
+
+        // Border width changes are no-ops while border-style stays none/hidden,
+        // and use the stored width once border-style becomes visible.
+        let borderDoc = HTMLParser.parse(
+            """
+            <main style="width:200px">
+              <div id="box" style="margin-bottom:0px"><div id="inner" style="height:10px"></div></div>
+            </main>
+            """
+        )
+        let borderEngine = LayoutEngine(
+            borderDoc,
+            css: "body { margin: 0; }",
+            viewport: viewport,
+            images: [:],
+            fonts: [:]
+        )
+        let boxNode = try #require(borderDoc.descendants.first { $0["id"] == "box" })
+        let innerNode = try #require(borderDoc.descendants.first { $0["id"] == "inner" })
+        boxNode.setAttribute("style", value: "margin-bottom:0px;border-right-width:40px")
+        #expect(borderEngine.updateForGeometry(inlineStyleTarget: ObjectIdentifier(boxNode)) == .unchanged)
+        #expect(borderEngine.clientBoxes(scroll: 0)[ObjectIdentifier(innerNode)]?.rects.first?.width == 200)
+
+        boxNode.setAttribute(
+            "style",
+            value: "margin-bottom:0px;border-right-width:40px;border-right-style:solid"
+        )
+        #expect(borderEngine.updateForGeometry(inlineStyleTarget: ObjectIdentifier(boxNode)) == .rebuild)
+        let freshAfterStyle = LayoutEngine(
+            borderDoc,
+            css: "body { margin: 0; }",
+            viewport: viewport,
+            images: [:],
+            fonts: [:]
+        )
+        #expect(
+            freshAfterStyle.clientBoxes(scroll: 0)[ObjectIdentifier(innerNode)]?.rects.first?.width == 160
+        )
+
+        // Finite border-width changes on a static block with visible border style reflow in place.
+        boxNode.setAttribute(
+            "style",
+            value: "margin-bottom:0px;border-right-width:40px;border-right-style:solid"
+        )
+        let visibleEngine = LayoutEngine(
+            borderDoc,
+            css: "body { margin: 0; }",
+            viewport: viewport,
+            images: [:],
+            fonts: [:]
+        )
+        boxNode.setAttribute(
+            "style",
+            value: "margin-bottom:0px;border-right-width:25px;border-right-style:solid"
+        )
+        #expect(visibleEngine.updateForGeometry(inlineStyleTarget: ObjectIdentifier(boxNode)) == .reflow)
+        #expect(visibleEngine.clientBoxes(scroll: 0)[ObjectIdentifier(innerNode)]?.rects.first?.width == 175)
     }
 
     private func fillColor(_ expected: Color, in commands: [DrawCommand]) -> Bool {

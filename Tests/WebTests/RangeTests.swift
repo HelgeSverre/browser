@@ -404,4 +404,98 @@ import Testing
             viewport: CGSize(width: 400, height: 300)
         )
     }
+
+    @Test func measureTextReusesCachedLayoutAndInvalidatesOnMutation() async throws {
+        var rebuildCalls = 0
+        let nilViewport = ClientGeometry(viewport: nil) { _ in
+            rebuildCalls += 1
+            return nil
+        }
+        var measuredInitialViewport = false
+        nilViewport.measureInitialViewport = { measuredInitialViewport = true }
+        let nilResult: Int? = nilViewport.measureText { _, _ in 1 }
+        #expect(nilResult == nil)
+        #expect(rebuildCalls == 0)
+        #expect(!measuredInitialViewport)
+
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let page = Page(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin: 0; font: 16px/20px Helvetica; }
+                  p { margin: 0; }
+                </style>
+                <p id=p>Sample text for range measurement</p>
+                """,
+            url: URL(string: "https://example.org/")!
+        )
+        defer { page.close() }
+        page.forcedLayoutTrace = trace
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 400, height: 200)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+
+        let initial = try context.evaluate(
+            """
+            (function() {
+              const p = document.getElementById('p');
+              window.__p = p;
+              const range = document.createRange();
+              window.__range = range;
+              range.setStart(p.firstChild, 0);
+              range.setEnd(p.firstChild, 11);
+              const first = range.getClientRects()[0];
+              const second = range.getClientRects()[0];
+              const firstBounds = range.getBoundingClientRect();
+              const secondBounds = range.getBoundingClientRect();
+              const width = p.offsetWidth;
+              if (!first || first.width <= 0 || first.width !== second.width || firstBounds.width !== secondBounds.width) {
+                  throw new Error('inconsistent repeated range rects');
+              }
+              if (width !== 400) throw new Error('unexpected width ' + width);
+              return [firstBounds.width, firstBounds.height].join(',');
+            })()
+            """
+        ).description
+        let initialParts = initial.split(separator: ",").compactMap { Double($0) }
+        try #require(initialParts.count == 2, Comment(rawValue: initial))
+        #expect(trace.entries.map(\.kind) == [.full])
+        #expect(trace.entries.map(\.reader) == ["measureText"])
+
+        // Style mutation invalidates the cached measurement and updates measured geometry.
+        let resized = try context.evaluate(
+            """
+            (function() {
+              const p = window.__p, range = window.__range;
+              p.style.fontSize = '32px';
+              p.style.lineHeight = '40px';
+              const bigger = range.getBoundingClientRect();
+              return [bigger.width, bigger.height].join(',');
+            })()
+            """
+        ).description
+        let resizedParts = resized.split(separator: ",").compactMap { Double($0) }
+        try #require(resizedParts.count == 2, Comment(rawValue: resized))
+        #expect(resizedParts[0] > initialParts[0])
+        #expect(resizedParts[1] > initialParts[1])
+        #expect(trace.entries.count == 2)
+
+        // DOM text mutation invalidates the cached measurement and reflects the new text.
+        let updated = try context.evaluate(
+            """
+            (function() {
+              const p = window.__p, range = window.__range;
+              p.textContent = 'Hi';
+              range.setStart(p.firstChild, 0);
+              range.setEnd(p.firstChild, 2);
+              return String(range.getBoundingClientRect().width);
+            })()
+            """
+        ).description
+        let updatedWidth = try #require(Double(updated), Comment(rawValue: updated))
+        #expect(updatedWidth > 0)
+        #expect(updatedWidth < resizedParts[0])
+        #expect(trace.entries.count == 3)
+    }
 }
