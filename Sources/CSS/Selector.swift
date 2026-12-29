@@ -333,12 +333,61 @@ private func addingSpecificity(_ lhs: Int, _ rhs: Int) -> Int {
     return overflow ? Int.max : value
 }
 
-private struct MatchContext {
+/// Caches class membership only for one stylesheet candidate scan. The first query remains the
+/// existing allocation-free token walk. A second query for the same element tokenizes the list.
+final class SelectorClassMembershipCache {
+    private var firstID: ObjectIdentifier?
+    private var firstSource: String?
+    private var tokens: [ObjectIdentifier: [String]]?
+
+    func contains(_ name: String, in node: Node, quirksMode: Bool) -> Bool {
+        guard let source = node.attributeList["class"] else { return false }
+        let id = ObjectIdentifier(node)
+        if let tokens = tokens?[id] {
+            return quirksMode
+                ? tokens.contains { matchesASCII($0, name, caseInsensitive: true) }
+                : tokens.contains(name)
+        }
+        if firstID == id, firstSource == source {
+            var parsed: [String] = []
+            forEachSelectorToken(source) { parsed.append(String($0)) }
+            if tokens == nil { tokens = [:] }
+            tokens?[id] = parsed
+            return quirksMode
+                ? parsed.contains { matchesASCII($0, name, caseInsensitive: true) }
+                : parsed.contains(name)
+        }
+        firstID = id
+        firstSource = source
+        return containsSelectorToken(source, name, asciiCaseInsensitive: quirksMode)
+    }
+}
+
+struct MatchContext {
     let scope: Node?
     var shadowHost: Node?
     var visitedLink: Node?
     var isQuirksMode = false
     let stack = NativeStackLimit()
+    private let classMembership: SelectorClassMembershipCache
+
+    init(
+        scope: Node?,
+        shadowHost: Node?,
+        visitedLink: Node? = nil,
+        isQuirksMode: Bool = false,
+        classMembership: SelectorClassMembershipCache = .init()
+    ) {
+        self.scope = scope
+        self.shadowHost = shadowHost
+        self.visitedLink = visitedLink
+        self.isQuirksMode = isQuirksMode
+        self.classMembership = classMembership
+    }
+
+    func containsClass(_ name: String, in node: Node) -> Bool {
+        classMembership.contains(name, in: node, quirksMode: isQuirksMode)
+    }
 
     // The host replaces the shadow root for child and descendant selectors,
     // but traversal from the shadow sheet cannot continue into the outer tree.
@@ -632,6 +681,12 @@ struct Selector: Sendable {
             visitedLink: visited ? node : nil,
             isQuirksMode: node.nodeDocument?.quirksMode == true
         )
+        return matches(node, context: &context)
+    }
+
+    /// Reuses per-node predicate state while a stylesheet checks its candidates for one element.
+    func matchesOriginating(_ node: Node, context: inout MatchContext) -> Bool {
+        guard !components.isEmpty else { return false }
         return matches(node, context: &context)
     }
 
@@ -968,9 +1023,8 @@ private struct Compound: Sendable {
             else { return false }
         }
         if !classes.isEmpty {
-            guard let list = node.attributeList["class"] else { return false }
             for name in classes
-            where !containsSelectorToken(list, name, asciiCaseInsensitive: context.isQuirksMode) {
+            where !context.containsClass(name, in: node) {
                 return false
             }
         }
