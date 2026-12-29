@@ -505,13 +505,14 @@ private final class FTPServerSession: @unchecked Sendable {
     }
 
     func cancelPendingUpload(for path: String) {
-        queue.async { [self] in
-            guard incomingUpload?.path == path else { return }
-            incomingUpload = nil
-            dataConnection?.cancel()
-            dataConnection = nil
-            listener?.cancel()
-        }
+        // All sessions on this listener share the serial loopback queue. Invalidate a held
+        // upload before DELE removes its path, so a queued EOF cannot recreate the file.
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard incomingUpload?.path == path else { return }
+        incomingUpload = nil
+        dataConnection?.cancel()
+        dataConnection = nil
+        listener?.cancel()
     }
 
     func forceClose() {
@@ -709,12 +710,6 @@ private final class FTPServerSession: @unchecked Sendable {
             controller.withStorage { $0.onDeleteCommand?(path) }
             if let refusal = controller.withStorage({ $0.refusal(for: "DELE", path: path) }) {
                 return reply(refusal)
-            }
-            if incomingUpload?.path == path {
-                incomingUpload = nil
-                dataConnection?.cancel()
-                dataConnection = nil
-                listener?.cancel()
             }
             controller.cancelPendingUploads(for: path)
             let removed = controller.withStorage { s -> Bool in
