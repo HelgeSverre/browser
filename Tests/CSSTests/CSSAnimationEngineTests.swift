@@ -1510,6 +1510,24 @@ struct CSSAnimationEngineTests {
         )
         #expect(CSSPropertyValue.normalized("bogus 0%", for: "animation-range") == nil)
 
+        let mixed = try #require(
+            ScrollTimeline.expandAnimationRange("entry calc(20% + 1em) exit calc(100% - 10px)")
+        )
+        let range = try AnimationRange(
+            start: #require(ScrollTimeline.parseRangeEdge(mixed.starts)),
+            end: #require(ScrollTimeline.parseRangeEdge(mixed.ends, isEnd: true))
+        )
+        // Entry spans 300..400 and exit spans 500..600, so the active interval is 330..590.
+        let sample = ViewTimelineMetrics(
+            subjectStart: 500,
+            subjectSize: 100,
+            scrollportSize: 200,
+            scrollOffset: 460
+        )
+        #expect(range.viewProgress(metrics: sample, lengths: CSSLength(fontSize: 10, viewport: .zero)) == 0.5)
+        #expect(ScrollTimeline.parseRangeEdge("entry calc(20% + 1deg)") == nil)
+        #expect(ScrollTimeline.parseRangeEdge("calc(2 + 3)") == nil)
+
         // Shorthand expansion + named range math (V=200, S=100, S_0=500, no inset):
         // cover=[300,600], contain=[400,500], entry=[300,400], exit=[500,600].
         let sheet = StyleSheet(

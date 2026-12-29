@@ -342,6 +342,7 @@ extension ScriptBridge {
     private func typedInsetEdge(_ object: JSObject) throws -> ViewTimelineInsetEdge {
         if let keyword = object.hostState as? KeywordStyleValue, keyword.value == "auto" { return .auto }
         switch try AnimationRangeOffset(typed: object, context: context) {
+        case .calculation: throw JSError.type("Expected a simple ViewTimeline inset")
         case .percentage(let ratio): return .percentage(ratio)
         case .length(let value, let unit): return .length(value, unit)
         }
@@ -362,6 +363,10 @@ extension AnimationRangeOffset {
         {
             // Preserve relative lengths until the timeline is sampled.
             self = .length(value, unit)
+        } else if case .math = number.root,
+            case .calculation(let expression) = ScrollTimeline.parseRangeEdge(number.cssText)
+        {
+            self = .calculation(expression)
         } else {
             throw JSError.type("Expected a length or percentage")
         }
