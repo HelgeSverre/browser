@@ -1091,17 +1091,20 @@ struct DOMRectTests {
         #expect(trace.count == 3)
     }
 
-    @Test(arguments: [false, true])
-    func definiteExtentsUseCurrentStylesAfterStructuralChanges(stylesheet: Bool) async throws {
+    @Test(arguments: [false, true], [90, 260])
+    func definiteExtentsUseCurrentStylesAfterStructuralChanges(stylesheet: Bool, containerWidth: Int)
+        async throws
+    {
         let session = BrowserSession()
         let trace = ForcedLayoutTrace()
         let page = Page(
             html: """
                 <!doctype html><style>
                   body {margin:0} #panel {width:90px;height:50px;padding:4px;border:2px solid}
+                  main {display:flex;width:\(containerWidth)px} article {min-width:0;flex:1}
                   #before:not(:empty) + #panel {width:130px}
                 </style>
-                <div id=before></div><div id=panel>text</div><div id=after></div>
+                <main><article><div id=before></div><div id=panel>text</div></article></main><div id=after></div>
                 """,
             url: URL(string: "https://example.test/")!
         )
@@ -1231,6 +1234,20 @@ struct DOMRectTests {
         // 200px flex row with 150px + 120px items shrinks 150px to 200 * 150 / 270 ≈ 111px.
         #expect(flexWidth == "111")
 
+        // A boxless wrapper still exposes its child to the flex container.
+        let wrapped = try context.evaluate(
+            """
+            const wrapper = document.createElement('div');
+            wrapper.style.display = 'contents';
+            fc.before(wrapper);
+            wrapper.appendChild(fc);
+            fc.style.width = '180px';
+            [fc.offsetWidth, fc.offsetHeight].join(',');
+            """
+        ).description
+        #expect(trace.count == 4)
+        #expect(wrapped == "120,30")
+
         let pctWidth = try context.evaluate(
             """
             const pb = document.querySelector('#pctBox');
@@ -1238,7 +1255,7 @@ struct DOMRectTests {
             pb.offsetWidth;
             """
         ).description
-        #expect(trace.count == 4)
+        #expect(trace.count == 5)
         #expect(pctWidth == "120")
     }
 }

@@ -804,7 +804,7 @@ extension Engine {
         var parentStyle: ComputedStyle = [:]
         var parentFontSize = 16.0
         var rootFontSize = 16.0
-        var anyNonBlockAncestor = false
+        var hasDependentAncestor = false
         var anyAncestorEstablishesFixedCB = false
 
         for index in 0..<(chain.count - 1) {
@@ -842,12 +842,16 @@ extension Engine {
             if ContentVisibility(style["content-visibility"]) != .visible { return nil }
             if style.writingModeKind != .horizontalTB { return nil }
 
-            let isBlockAncestor =
-                (displayKind == .block || displayKind == .flowRoot || displayKind == .listItem)
+            // Flex sizing applies to the item, not its independently sized descendants.
+            // Require a block parent. Boxless wrappers (display: contents) remain
+            // unsupported because they can expose the target as a direct flex item.
+            let outerFlex = displayKind.isFlex && index < chain.count - 2
+            let independentAncestor =
+                (displayKind == .block || displayKind == .flowRoot || displayKind == .listItem || outerFlex)
                 && !Self.unsupportedDefiniteTags.contains(el.tag)
                 && (style["column-count"] == nil || style["column-count"] == "auto")
                 && (style["column-width"] == nil || style["column-width"] == "auto")
-            if !isBlockAncestor { anyNonBlockAncestor = true }
+            if !independentAncestor { hasDependentAncestor = true }
 
             if Self.establishesFixedContainingBlock(
                 style: style,
@@ -910,7 +914,7 @@ extension Engine {
                 return nil
             }
         } else {
-            if anyNonBlockAncestor { return nil }
+            if hasDependentAncestor { return nil }
             if let floatVal = nodeStyle["float"], !floatVal.isEmpty, floatVal != "none" { return nil }
             guard
                 displayKind == .block || displayKind == .flowRoot || displayKind == .flex
