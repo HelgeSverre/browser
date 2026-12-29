@@ -140,3 +140,22 @@ An inserted module ran in every trace. Its timing determined whether the first s
 Between input and first change, geometry reads occupied 1102.57, 0 and 1094.30 ms respectively. The short run was executing a different script task with no geometry reads. Custom element callbacks accounted for 912–955 ms per module, overlapping geometry work. Windowed Chrome reached the same offset with 1,201 visible callbacks and a maximum callback entry interval of 12.6 ms. This measures scheduling only.
 
 For a control, put a 24 px block before a block-level custom element and follow it with 100 sections of height 160 px. Define the element after 1.2 seconds. In its connected callback, read its offsetTop 12 times. Repeat with the preceding block set to 25 through 36 px, one change before each read. Without writes, the 12 reads cost 12.45 ms including one rebuild. With writes, they cost 75.80 ms including 12 rebuilds. Both controls had a ready preview within the two-second settling window. Issue #2570 targets reuse across these simple height changes. The live modules also had other invalidations, so the control alone cannot predict the live gain.
+
+### Which reads still rebuild the document?
+
+Repeat on release `9acd35caf` with the same window, idle checks and scroll schedule. Use temporary probes at the DOM dimension and rectangle getters, inline declaration writes, client geometry invalidation, candidate lookup and rebuild. Group changes by anonymous node identity since the preceding box read, starting at module entry for the first group. Record changed property names without values. An invalidation counts even when geometry was already dirty. All three foreground NRK runs had the same sequence.
+
+| Rebuild | Trigger | Inline targets | Changes since previous read | Reuse decision |
+| --- | --- | ---: | --- | --- |
+| 1 | offsetWidth | 1 | One selector-state and one DOM invalidation, then overflow on the measured element | No candidate |
+| 2 | offsetWidth | 2 | Right and bottom margins and maximum height on the previous element, one selector-state invalidation and overflow on the measured element | No candidate |
+| 3 | offsetWidth | 2 | Same inline properties as row 2 plus 12 DOM, 48 selector-state, four other style-attribute and three child-list invalidations | No candidate |
+| 4 | getBoundingClientRect | 1 | Right and bottom margins and maximum height on a different element | Provisional layout available, geometry update rejected |
+
+The overflow writes changed both axes. Each width read was followed by clientWidth, offsetHeight and clientHeight on the same element without another rebuild. The fourth group has no intervening structural invalidation. It is the most direct opportunity for reflow with retained styles. Generalizing that path alone cannot address the first three reads.
+
+The four rebuilds together took 1,206.56, 1,205.68 and 1,228.88 ms. First changing submissions took 1,241.13, 1,232.32 and 1,240.72 ms after input. Each run had 600 visible ticks and reached 12,000 px. Windowed Chrome reached the same offset in 1,202 visible callbacks with a maximum entry gap of 14.4 ms. These measurements include diagnostic overhead. No sampled jobs overlapped the accepted runs.
+
+For a neutral control, use a 180 × 100 px block containing text, a following sibling and 100 trailing sections. In a custom element callback, read the block's offsetWidth, set overflow to scroll, read the four dimensions above, set right and bottom margins to 4 and 6 px and max-height to 70 px, then read the following sibling's bounding rectangle. Repeat with an empty span inserted into the block immediately after the first read.
+
+Without insertion the initial width and final rectangle caused two rebuilds totaling 19.40 ms. A definite-size calculation handled all four intermediate dimensions. Insertion cleared the candidate and the next offsetWidth caused a third rebuild, bringing the total to 28.28 ms. Both controls rejected the final style update. Issue #2574 targets the single-block reflow while preserving fallback for structural or selector-dependent changes.
