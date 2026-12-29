@@ -95,6 +95,9 @@ final class JSRegExpCharacterTable: @unchecked Sendable {
     private let negated: Bool
     private let flags: JSRegExpFlags
     private let root = Atomic<UInt>(0)
+    private let latin1Ready = Atomic<Bool>(false)
+    private let latin1Low = Atomic<UInt64>(0)
+    private let latin1High = Atomic<UInt64>(0)
 
     init(_ source: Source, negated: Bool, flags: JSRegExpFlags) {
         self.source = source
@@ -123,7 +126,16 @@ final class JSRegExpCharacterTable: @unchecked Sendable {
         }
     }
 
+    @inline(__always)
     func contains(_ value: UInt32) -> Bool {
+        if value < 256 {
+            if latin1Ready.load(ordering: .acquiring) {
+                let word =
+                    value < 192 ? latin1Low.load(ordering: .relaxed) : latin1High.load(ordering: .relaxed)
+                return word &>> UInt64(value &- 128) & 1 != 0
+            }
+            return fillLatin1(value)
+        }
         let block = Int(value >> 6) & 63
         if let root = Root(bitPattern: root.load(ordering: .acquiring)),
             let leaf = Leaf(bitPattern: root[Int(value >> 12)].load(ordering: .acquiring)),
@@ -132,6 +144,20 @@ final class JSRegExpCharacterTable: @unchecked Sendable {
             return leaf[block].load(ordering: .relaxed) &>> UInt64(value) & 1 != 0
         }
         return fill(block, of: value) &>> UInt64(value) & 1 != 0
+    }
+
+    @inline(never)
+    private func fillLatin1(_ value: UInt32) -> Bool {
+        var low: UInt64 = 0
+        var high: UInt64 = 0
+        for offset in 0..<UInt32(64) {
+            if evaluate(128 + offset) { low |= 1 << UInt64(offset) }
+            if evaluate(192 + offset) { high |= 1 << UInt64(offset) }
+        }
+        latin1Low.store(low, ordering: .relaxed)
+        latin1High.store(high, ordering: .relaxed)
+        latin1Ready.store(true, ordering: .releasing)
+        return (value < 192 ? low : high) &>> UInt64(value &- 128) & 1 != 0
     }
 
     @inline(never)
@@ -215,16 +241,61 @@ extension JSRegExpClass {
             return left == true && right == false ? true : nil
         }
     }
+    /// The exact ASCII bitmap `(low, high)` for this class when case is sensitive.
+    var asciiBitmap: (low: UInt64, high: UInt64) {
+        switch self {
+        case .ranges(let ranges):
+            var low: UInt64 = 0
+            var high: UInt64 = 0
+            for range in ranges where range.lowerBound < 128 {
+                let end = min(range.upperBound, 127)
+                if range.lowerBound < 64 {
+                    let top = min(end, 63)
+                    let width = top - range.lowerBound + 1
+                    let mask: UInt64 = width == 64 ? .max : ((1 << UInt64(width)) - 1)
+                    low |= mask << UInt64(range.lowerBound)
+                }
+                if end >= 64 {
+                    let start = max(range.lowerBound, 64) - 64
+                    let width = end - max(range.lowerBound, 64) + 1
+                    let mask: UInt64 = width == 64 ? .max : ((1 << UInt64(width)) - 1)
+                    high |= mask << UInt64(start)
+                }
+            }
+            return (low, high)
+        case .property(let property):
+            return (property.asciiLow, property.asciiHigh)
+        case .negated(let inner):
+            let bits = inner.asciiBitmap
+            return (~bits.low, ~bits.high)
+        case .union(let members):
+            var low: UInt64 = 0
+            var high: UInt64 = 0
+            for member in members {
+                let bits = member.asciiBitmap
+                low |= bits.low
+                high |= bits.high
+            }
+            return (low, high)
+        case .intersection(let left, let right):
+            let a = left.asciiBitmap
+            let b = right.asciiBitmap
+            return (a.low & b.low, a.high & b.high)
+        case .subtraction(let left, let right):
+            let a = left.asciiBitmap
+            let b = right.asciiBitmap
+            return (a.low & ~b.low, a.high & ~b.high)
+        }
+    }
 }
 
 extension JSRegExpSet {
     /// The members of a class. A set that needs a table gets it with a reference that the caller owns.
     init(_ members: JSRegExpClass, negated: Bool, ignoreCase: Bool, flags: JSRegExpFlags) {
-        if !ignoreCase, case .ranges(let ranges) = members {
-            for range in ranges where range.lowerBound < 128 {
-                for value in range.lowerBound...min(range.upperBound, 127) { insert(value) }
-            }
-            if negated { (low, high) = (~low, ~high) }
+        if !ignoreCase {
+            let bits = members.asciiBitmap
+            low = negated ? ~bits.low : bits.low
+            high = negated ? ~bits.high : bits.high
         } else {
             for value in 0..<UInt32(128)
             where JSRegExpProgram.isMember(value, of: members, ignoreCase: ignoreCase, flags: flags)

@@ -1,13 +1,52 @@
+import Darwin
+
 /// A Unicode property resolved once when the regular expression is compiled.
 /// All General_Category, binary, Script, Script_Extensions, and sequence tables come from
 /// SpecGen-generated Unicode 17.0.0 data (zero dependency on host OS Unicode tables).
 struct JSRegExpProperty: Sendable {
     private let test: @Sendable (UInt32) -> Bool
+    let asciiLow: UInt64
+    let asciiHigh: UInt64
+    let latin1Low: UInt64
+    let latin1High: UInt64
+
+    private init(test: @escaping @Sendable (UInt32) -> Bool) {
+        self.test = test
+        var aLow: UInt64 = 0
+        var aHigh: UInt64 = 0
+        var lLow: UInt64 = 0
+        var lHigh: UInt64 = 0
+        for value in 0..<UInt32(64) {
+            if test(value) { aLow |= 1 << UInt64(value) }
+            if test(value + 64) { aHigh |= 1 << UInt64(value) }
+            if test(value + 128) { lLow |= 1 << UInt64(value) }
+            if test(value + 192) { lHigh |= 1 << UInt64(value) }
+        }
+        self.asciiLow = aLow
+        self.asciiHigh = aHigh
+        self.latin1Low = lLow
+        self.latin1High = lHigh
+    }
+
+    @inline(__always)
+    func containsASCII(_ value: UInt32) -> Bool {
+        (value < 64 ? asciiLow : asciiHigh) &>> UInt64(value) & 1 != 0
+    }
+
+    @inline(__always)
+    func containsLatin1(_ value: UInt32) -> Bool {
+        (value < 192 ? latin1Low : latin1High) &>> UInt64(value &- 128) & 1 != 0
+    }
 
     func contains(_ value: UInt32) -> Bool {
+        if value < 128 { return containsASCII(value) }
+        if value < 256 { return containsLatin1(value) }
         guard value <= 0x10FFFF else { return false }
         return test(value)
     }
+
+    nonisolated(unsafe) private static var cache: [String: JSRegExpProperty] = [:]
+    nonisolated(unsafe) private static var cacheLock = os_unfair_lock()
 
     private static let categories: [String: [String]] = {
         let single: [(String, String, String)] = [
@@ -168,6 +207,20 @@ struct JSRegExpProperty: Sendable {
 
     /// Resolves the text between the braces of `\p{...}`.
     static func named(_ text: String) throws -> JSRegExpProperty {
+        os_unfair_lock_lock(&cacheLock)
+        if let cached = cache[text] {
+            os_unfair_lock_unlock(&cacheLock)
+            return cached
+        }
+        os_unfair_lock_unlock(&cacheLock)
+        let resolved = try resolveNamed(text)
+        os_unfair_lock_lock(&cacheLock)
+        cache[text] = resolved
+        os_unfair_lock_unlock(&cacheLock)
+        return resolved
+    }
+
+    private static func resolveNamed(_ text: String) throws -> JSRegExpProperty {
         let parts = text.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(
             String.init
         )

@@ -585,9 +585,14 @@ extension JSRegExpProgram {
                 index += 1
             }
         } else {
+            let wide = input.wide.unsafelyUnwrapped
+            let count = input.count
             var index = index
-            while index < input.count {
-                if startSet.contains(input[index]) { return index }
+            while index < count {
+                let unit = UInt32(wide[index])
+                if unit < 128 ? startSet.containsASCII(unit) : startSet.containsOther(unit) {
+                    return index
+                }
                 index += 1
             }
         }
