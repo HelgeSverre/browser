@@ -74,7 +74,9 @@ final class Browser: NSObject, NSApplicationDelegate {
         Task { [weak self, stream = auxiliaryCommands.stream] in
             for await command in stream { await self?.perform(command) }
         }
-        profile.onWriteFailure = { [weak self] in self?.reportProfileProblem(.write) }
+        profile.onWriteFailure = { [weak self] in
+            self?.reportProfileProblem(self?.profile.credentials.failure ?? .write)
+        }
         themeObservation = ThemeBridge.follow(profile.settings, override: appearance) { [weak self] in
             self?.windows.compactMap(\.window) ?? []
         }
@@ -572,9 +574,9 @@ final class Browser: NSObject, NSApplicationDelegate {
         let failures = [
             profile.settings.failure, profile.bookmarks.failure, profile.favorites.failure,
             windowSession.failure,
-            profile.history.failure, profile.permissions.failure,
+            profile.history.failure, profile.permissions.failure, profile.credentials.failure,
         ]
-        let order: [StoreFailure] = [.locked, .newerVersion, .write, .corrupt]
+        let order: [StoreFailure] = [.locked, .newerVersion, .credentials, .write, .corrupt]
         return order.first { failures.contains($0) }
     }
 
@@ -593,6 +595,11 @@ final class Browser: NSObject, NSApplicationDelegate {
             (
                 "Some profile data is read-only",
                 "Browser couldn’t get exclusive access. Changes to the affected data will be lost when you quit."
+            )
+        case .credentials:
+            (
+                "Saved credentials are unavailable",
+                "Check Keychain access and the profile folder, then restart Browser. Changes to passwords and identities may be lost when you quit."
             )
         case .newerVersion:
             (

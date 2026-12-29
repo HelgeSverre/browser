@@ -172,7 +172,7 @@ final class LoginForm: NSStackView {
         password.placeholderString = "Password"
         password.setAccessibilityLabel("Password")
         user.nextKeyView = password
-        let note = NSTextField(labelWithString: "It is stored in this profile without encryption.")
+        let note = NSTextField(labelWithString: "Saved passwords use Keychain encryption.")
         note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         note.textColor = .secondaryLabelColor
         orientation = .vertical

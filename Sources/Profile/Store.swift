@@ -10,6 +10,8 @@ public enum StoreFailure: Sendable, Equatable {
     case corrupt
     /// A newer build wrote the file. The store is read-only and the file is never written.
     case newerVersion
+    /// The encrypted credentials or their Keychain item were inaccessible.
+    case credentials
     /// The last write failed. Memory keeps the change, and the next change or flush writes again.
     case write
     /// Exclusive access to the file or profile is unavailable. The store is read-only.
@@ -36,6 +38,10 @@ public enum StoreFailure: Sendable, Equatable {
     private struct Observer {
         weak var observation: Observation?
         let handler: @MainActor (Value, Value) -> Void
+    }
+
+    package convenience init(memory value: Value) {
+        self.init(value: value, file: nil, version: 1, scheduler: .delayed(milliseconds: 0), loadFailure: nil)
     }
 
     init(
