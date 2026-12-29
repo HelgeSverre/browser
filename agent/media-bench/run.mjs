@@ -166,12 +166,18 @@ for line in sys.stdin:
 
 // MARK: Synthetic media generation
 
+function ffmpegFailure(step, result) {
+    if (result.error?.code === "ENOENT") return "ffmpeg not found in PATH";
+    const detail = result.error?.message || result.stderr?.trim() || result.stdout?.trim();
+    const status = result.signal ?? `exit ${result.status}`;
+    return `ffmpeg ${step} failed (${status})${detail ? ": " + detail : ""}`;
+}
+
 function generateSyntheticVideo() {
     const outPath = join(workDir, "synthetic-640x360.mp4");
-    mkdirSync(workDir, { recursive: true });
-    const probe = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" });
+    const probe = spawnSync("ffmpeg", ["-version"], { encoding: "utf8" });
     if (probe.status !== 0) {
-        return { path: null, reason: "ffmpeg not found in PATH" };
+        return { path: null, reason: ffmpegFailure("version probe", probe) };
     }
     const args = [
         "-y",
@@ -184,9 +190,10 @@ function generateSyntheticVideo() {
         "-shortest",
         outPath,
     ];
-    const res = spawnSync("ffmpeg", args, { stdio: "pipe" });
+    mkdirSync(workDir, { recursive: true });
+    const res = spawnSync("ffmpeg", args, { encoding: "utf8" });
     if (res.status !== 0) {
-        return { path: null, reason: `ffmpeg failed: ${res.stderr.toString().slice(-200)}` };
+        return { path: null, reason: ffmpegFailure("encoding", res) };
     }
     return { path: outPath, bytes: readFileSync(outPath) };
 }
@@ -370,10 +377,17 @@ async function launchBrowser(name) {
             ws.close();
             if (child.exitCode === null && child.signalCode === null) {
                 const exited = new Promise((r) => child.once("exit", r));
-                child.kill("SIGKILL");
+                // Let Chrome shut down its profile writers before removing their files.
+                child.kill(name === "chrome" ? "SIGTERM" : "SIGKILL");
+                const fallback = setTimeout(() => child.kill("SIGKILL"), 5000);
                 await exited;
+                clearTimeout(fallback);
             }
-            rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+            try {
+                rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+            } catch (error) {
+                console.error(`WARNING: could not remove ${profileDir}: ${error.message}`);
+            }
         },
     };
 }
@@ -823,15 +837,16 @@ const rtcVideoCallExpr = `(async () => {
 // MARK: Suite runner
 
 async function runSuite() {
-    const sampler = startCpuSampler();
     let videoInfo = { path: null, reason: "section skipped" };
     if (wantedSections.has("video")) {
         console.error("Generating synthetic 640x360@30fps H.264/AAC MP4 with ffmpeg...");
         videoInfo = generateSyntheticVideo();
+        if (!videoInfo.path && opts.section !== "all") throw new Error(videoInfo.reason);
         if (!videoInfo.path) console.error(`SKIP video: ${videoInfo.reason}`);
         else console.error(`Generated ${videoInfo.path} (${(videoInfo.bytes.length / 1024).toFixed(1)} KiB)`);
     }
     const { server, origin } = await startServer(videoInfo.bytes ?? null);
+    const sampler = startCpuSampler();
     const results = {
         meta: {
             timestamp: new Date().toISOString(),

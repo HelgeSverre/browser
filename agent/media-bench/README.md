@@ -21,5 +21,6 @@ Useful options:
 
 - **Zero committed media files or site fixtures.**
 - Video workloads generate a 6 s, 640×360 @ 30 fps H.264 baseline + 440 Hz AAC 48 kHz MP4 (GOP=30, `faststart`) using `ffmpeg` into `agent/output/media-bench/` (gitignored), removed automatically when the run finishes.
+- Explicit video selections fail on ffmpeg errors. The default all-section run skips unavailable video and records the reason in JSON. A temporary profile cleanup warning includes the path and preserves completed measurements.
 - Audio impulse responses and WebRTC payloads are generated in-page with deterministic seeded PRNGs.
 - CPU time (user + system ms) and RSS are sampled across the full process tree via macOS `libproc` (`proc_pidinfo` `PROC_PIDTASKINFO`) so Chrome's multi-process renderer/GPU/audio architecture is measured apples-to-apples against this browser's in-process runtime.
