@@ -19,6 +19,7 @@ enum ServerSetting {
     }
 
     private static func apply(_ credentials: Credentials, to session: BrowserSession) {
+        session.fileServerPool.setTrustedServers(credentials.trustedServers)
         session.credentials.withLock { $0 = credentials }
     }
 

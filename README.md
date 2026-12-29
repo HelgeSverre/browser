@@ -38,7 +38,7 @@ Choose **Browser → Set as Default Browser…** in the installed app to open li
 
 The browser also opens `gopher://` and `gemini://` addresses.
 
-It also shows files and directories at `ftp://`, `ftpes://` (explicit TLS), `ftps://` (implicit TLS) and `sftp://` addresses, and asks for a login when the server needs one. Browser encrypts saved passwords and Gemini private keys in `credentials.enc` with a per-profile key in the macOS Keychain. Copying the profile alone cannot restore them. Pre-release plaintext files are ignored and left untouched. **The browser does not yet check the identity of FTPS and SFTP servers.** [#1597](https://github.com/HelgeSverre/browser/issues/1597) tracks both.
+It also shows files and directories at `ftp://`, `ftpes://` (explicit TLS), `ftps://` (implicit TLS) and `sftp://` addresses, and asks for a login when the server needs one. Browser encrypts saved passwords and Gemini private keys in `credentials.enc` with a per-profile key in the macOS Keychain. Copying the profile alone cannot restore them. Pre-release plaintext files are ignored and left untouched. FTPS checks the certificate against the system trust store and asks for approval on first use and after a certificate change. **SFTP server identities are still unchecked** ([#1597](https://github.com/HelgeSverre/browser/issues/1597)).
 
 To open Gopher, Gemini, FTP and SFTP links from other applications here, choose **Set as Default…** under **Settings → Advanced**.
 

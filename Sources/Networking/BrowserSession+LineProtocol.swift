@@ -423,7 +423,13 @@ extension BrowserSession {
         )
         let task = session.dataTask(with: request)
         let fetchStart = ContinuousClock.now
-        let result = try await collector.load(task)
+        let result: ResponseCollector.Received
+        do {
+            result = try await collector.load(task)
+        } catch {
+            if let poolKey, let challenge = FileServerProtocol.removePool(poolKey) { throw challenge }
+            throw error
+        }
         var handedOff = false
         defer { if result.pending != nil && !handedOff { collector.cancel(task) } }
         try Task.checkCancellation()

@@ -11,10 +11,10 @@ protocol ByteStream: Sendable {
 
 enum StreamSecurity: Sendable {
     case none
-    case tls
+    case tls(FileServerTrust)
     /// TLS that starts once the client asked for it with `AUTH TLS` (RFC 4217 §4). The stream has then read
     /// the server's greeting.
-    case explicitTLS
+    case explicitTLS(FileServerTrust)
 }
 
 /// Opens a stream without waiting for the server.

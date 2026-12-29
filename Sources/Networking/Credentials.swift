@@ -28,14 +28,15 @@ package struct Credentials: Codable, Equatable, Sendable {
     /// The certificates that Gemini servers know the user by.
     package var identities = ClientIdentities()
 
+    /// Approved SHA-256 fingerprints by canonical scheme, host and port.
+    package private(set) var trustedServers: [String: String] = [:]
+
     package init() {}
 
-    /// A file saved before a kind of credential existed lacks its key.
-    package init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        logins = try container.decodeIfPresent([Login].self, forKey: .logins) ?? []
-        identities =
-            try container.decodeIfPresent(ClientIdentities.self, forKey: .identities) ?? ClientIdentities()
+    /// Ignore a stale sheet if another tab has already changed the answer.
+    package mutating func trust(_ request: FileServerTrustRequired) {
+        guard trustedServers[request.server] == request.expected else { return }
+        trustedServers[request.server] = request.presented
     }
 
     /// The login saved last for the server, or for one user on it.

@@ -739,6 +739,8 @@ final class BrowserTab: Hashable {
                 switch error {
                 case let change as ServerCertificateChanged: ask(.changedCertificate(change))
                 case let exposure as IdentityWouldBeExposed: ask(.exposedIdentity(exposure))
+                case let request as FileServerTrustRequired:
+                    ask(.verifyServer(request, retry: url, download: false))
                 case let request as LoginRequired: ask(.login(request))
                 case let blocked as ContentBlocked: ask(.blocked(blocked))
                 default: break
@@ -909,6 +911,8 @@ final class BrowserTab: Hashable {
                     if let download = try await session.downloadFileServerFile(at: url, to: targetFolder) {
                         downloads.add(download, from: id)
                     }
+                } catch let request as FileServerTrustRequired {
+                    self?.ask(.verifyServer(request, retry: url, download: true))
                 } catch let request as LoginRequired {
                     self?.ask(.login(request))
                 } catch {

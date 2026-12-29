@@ -6,7 +6,12 @@ import Synchronization
 final class FileServerProtocol: URLProtocol, @unchecked Sendable {
     private static let poolHeader = "File-Server-Pool"
     static let forceDownloadHeader = "File-Server-Force-Download"
-    private static let pools = Mutex<[String: FileServerPool]>([:])
+    // URLSession turns Swift errors into NSError. Keep the typed question with just this request.
+    private struct Attachment: Sendable {
+        let pool: FileServerPool
+        var challenge: FileServerTrustRequired?
+    }
+    private static let pools = Mutex<[String: Attachment]>([:])
 
     private let loading = Mutex<Task<Void, Never>?>(nil)
 
@@ -14,19 +19,19 @@ final class FileServerProtocol: URLProtocol, @unchecked Sendable {
     /// Remove the key with `removePool(_:)` once the load completes.
     static func attach(_ pool: FileServerPool, to request: inout URLRequest) -> String {
         let name = UUID().uuidString
-        pools.withLock { $0[name] = pool }
+        pools.withLock { $0[name] = Attachment(pool: pool) }
         request.setValue(name, forHTTPHeaderField: poolHeader)
         return name
     }
 
     @discardableResult
-    static func removePool(_ name: String) -> FileServerPool? {
-        pools.withLock { $0.removeValue(forKey: name) }
+    static func removePool(_ name: String) -> FileServerTrustRequired? {
+        pools.withLock { $0.removeValue(forKey: name)?.challenge }
     }
 
     private static func attachedPool(to request: URLRequest) -> FileServerPool? {
         guard let name = request.value(forHTTPHeaderField: poolHeader) else { return nil }
-        return pools.withLock { $0[name] }
+        return pools.withLock { $0[name]?.pool }
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
@@ -41,6 +46,11 @@ final class FileServerProtocol: URLProtocol, @unchecked Sendable {
                     try await self.load()
                     if !Task.isCancelled { self.client?.urlProtocolDidFinishLoading(self) }
                 } catch {
+                    if let challenge = error as? FileServerTrustRequired,
+                        let name = self.request.value(forHTTPHeaderField: Self.poolHeader)
+                    {
+                        Self.pools.withLock { $0[name]?.challenge = challenge }
+                    }
                     if !Task.isCancelled { self.client?.urlProtocol(self, didFailWithError: error) }
                 }
             }
@@ -86,7 +96,7 @@ final class FileServerProtocol: URLProtocol, @unchecked Sendable {
         let client: any FileServerClient =
             address.service == .sftp
             ? try await SFTPClient.logIn(to: address, as: login, over: connect)
-            : try await FTPClient.logIn(to: address, as: login, over: connect)
+            : try await FTPClient.logIn(to: address, as: login, expected: nil, over: connect)
         defer { client.close() }
         try await serve(address: address, login: login, using: client, markDelivered: {})
     }

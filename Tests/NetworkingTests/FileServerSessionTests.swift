@@ -1,9 +1,23 @@
 import ConformanceSupport
 import Foundation
+import Security
 import Synchronization
 import Testing
 
 @testable import Networking
+
+/// The loopback server creates a self-signed certificate. Trust only these test identities.
+func loopbackPool(trusting identities: [ClientIdentity]) -> FileServerPool {
+    let fingerprints = identities.map(\.fingerprint)
+    return FileServerPool { host, port, security in
+        try NetworkStream(host: host, port: port, security: security) { trust, name in
+            guard name == "127.0.0.1",
+                let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first
+            else { return false }
+            return fingerprints.contains(ServerCertificate(leaf).fingerprint)
+        }
+    }
+}
 
 @Suite(.timeLimit(.minutes(1)))
 struct FileServerSessionTests {
@@ -68,11 +82,69 @@ struct FileServerSessionTests {
     }
 
     @Test(arguments: ["ftps", "ftpes"])
+    func anUntrustedCertificateGetsNoLogin(scheme: String) async throws {
+        let controller = FTPServerController()
+        let login = ServerLogin(user: "reader", password: "fixture")
+        try await withFTPServer(scheme, files: Self.files, login: login, controller: controller) { server in
+            let address = try #require(FileServerAddress(server))
+            let session = BrowserSession()
+            session.credentials.withLock { $0.save(login, for: address.server) }
+            await #expect(throws: URLError.self) { try await session.navigate(to: server) }
+            #expect(controller.commands.isEmpty)
+        }
+    }
+
+    @Test(arguments: ["ftps", "ftpes"])
     func aFileArrivesOverTLS(scheme: String) async throws {
-        try await withFTPServer(scheme, files: Self.files) { server in
-            let response = try await BrowserSession().navigate(to: url(server, "docs/notes.txt"))
+        let identity = try ClientIdentity(named: "loopback.test")
+        let controller = FTPServerController()
+        let login = ServerLogin(user: "reader", password: "fixture")
+        try await withFTPServer(
+            scheme,
+            files: Self.files,
+            login: login,
+            controller: controller,
+            certificate: identity
+        ) { server in
+            let address = try #require(FileServerAddress(server))
+            let file = try url(server, "docs/notes.txt")
+            let pool = loopbackPool(trusting: [identity])
+            let session = BrowserSession(savedCookies: [], writeCookies: nil, fileServerPool: pool)
+            session.credentials.withLock { $0.save(login, for: address.server) }
+            let first = await #expect(throws: FileServerTrustRequired.self) {
+                try await session.navigate(to: file)
+            }
+            #expect(first?.expected == nil && first?.presented == identity.fingerprint)
+            let old = try ClientIdentity(named: "loopback.test").fingerprint
+            pool.setTrustedServers([address.server: old])
+            let changed = await #expect(throws: FileServerTrustRequired.self) {
+                try await session.navigate(to: file)
+            }
+            let challenge = try #require(changed)
+            #expect(challenge.expected == old && challenge.presented == identity.fingerprint)
+            #expect(challenge.url == file)
+            #expect(controller.commands.isEmpty)
+            pool.setTrustedServers([challenge.server: challenge.presented])
+            let response = try await session.navigate(to: file)
+            #expect(controller.loginCount == 1)
             #expect(response.mimeType == "text/plain")
             #expect(response.data == Data("Hello".utf8))
+        }
+    }
+
+    @Test func aDifferentCertificateOnTheDataConnectionStopsTheTransfer() async throws {
+        let control = try ClientIdentity(named: "loopback.test")
+        let data = try ClientIdentity(named: "loopback.test")
+        try await withFTPServer("ftps", files: Self.files, certificate: control, dataCertificate: data) {
+            server in
+            let address = try #require(FileServerAddress(server))
+            let pool = loopbackPool(trusting: [control, data])
+            pool.setTrustedServers([address.server: control.fingerprint])
+            let session = BrowserSession(savedCookies: [], writeCookies: nil, fileServerPool: pool)
+            let error = await #expect(throws: URLError.self) {
+                try await session.navigate(to: url(server, "docs/notes.txt"))
+            }
+            #expect(error?.code == .serverCertificateUntrusted)
         }
     }
 

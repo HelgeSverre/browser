@@ -65,6 +65,12 @@ package actor FileServerPool {
 
     /// How long an idle primary connection remains open before it is closed.
     package let idleTimeout: Duration
+    private nonisolated let identities = Mutex<[String: String]>([:])
+
+    package nonisolated func setTrustedServers(_ fingerprints: [String: String]) {
+        identities.withLock { $0 = fingerprints }
+    }
+
     private let connect: StreamConnector
     private var slots: [AccountKey: Slot] = [:]
     /// Persists server refusals per `(account, folderPath, action)` until the login is forgotten,
@@ -160,7 +166,9 @@ package actor FileServerPool {
         }
     }
 
-    /// Runs a transfer on a dedicated second connection so it does not block browsing.
+    /// Establish the first authenticated connection through the primary queue. A concurrent
+    /// browse and transfer must not race to consume a server's only login. Once connected,
+    /// transfers use a dedicated second connection so they do not block browsing.
     ///
     /// If the server rejects the second connection due to a connection limit, the transfer waits for
     /// the primary connection and runs there instead. If no primary connection exists when a clean
@@ -173,20 +181,19 @@ package actor FileServerPool {
         _ operation: @Sendable (any FileServerClient) async throws -> T
     ) async throws -> T {
         let key = AccountKey(address: address, login: login)
-        let hadPrimary = slots[key]?.primary != nil || slots[key]?.isBusy == true
+        func onPrimary() async throws -> T {
+            switch kind {
+            case .read: try await withRead(for: address, login: login, canRetry: canRetry, operation)
+            case .write: try await withWrite(for: address, login: login, operation)
+            }
+        }
+        guard slots[key]?.primary != nil else { return try await onPrimary() }
         let dedicated: any FileServerClient
         do {
             dedicated = try await openClient(for: address, login: login)
         } catch {
-            let hasPrimaryNow =
-                hadPrimary || slots[key]?.primary != nil || slots[key]?.isBusy == true
-            guard hasPrimaryNow, !Task.isCancelled, Self.isConnectionLimitError(error) else {
-                throw error
-            }
-            return switch kind {
-            case .read: try await withRead(for: address, login: login, canRetry: canRetry, operation)
-            case .write: try await withWrite(for: address, login: login, operation)
-            }
+            guard !Task.isCancelled, Self.isConnectionLimitError(error) else { throw error }
+            return try await onPrimary()
         }
         if let slot = slots[key] {
             slot.capabilities = dedicated.capabilities
@@ -569,7 +576,12 @@ package actor FileServerPool {
         let client: any FileServerClient =
             address.service == .sftp
             ? try await SFTPClient.logIn(to: address, as: login, over: connect)
-            : try await FTPClient.logIn(to: address, as: login, over: connect)
+            : try await FTPClient.logIn(
+                to: address,
+                as: login,
+                expected: identities.withLock { $0[address.server] },
+                over: connect
+            )
         return client
     }
 

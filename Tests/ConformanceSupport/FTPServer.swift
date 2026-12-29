@@ -411,14 +411,17 @@ package func withFTPServer(
     login: ServerLogin? = nil,
     isModern: Bool = true,
     controller: FTPServerController? = nil,
+    certificate: ClientIdentity? = nil,
+    dataCertificate: ClientIdentity? = nil,
     isolation: isolated (any Actor)? = #isolation,
     run: (URL) async throws -> Void
 ) async throws {
     // The identity never changes, but its type predates Sendable.
     nonisolated(unsafe) let identity =
-        scheme == "ftp" ? nil : try ClientIdentity(named: "loopback.test").securityIdentity
-    @Sendable func parameters() -> NWParameters {
-        guard let identity else { return .tcp }
+        scheme == "ftp" ? nil : try (certificate ?? ClientIdentity(named: "loopback.test")).securityIdentity
+    nonisolated(unsafe) let dataIdentity = dataCertificate?.securityIdentity ?? identity
+    @Sendable func parameters(data: Bool = false) -> NWParameters {
+        guard let identity = data ? dataIdentity : identity else { return .tcp }
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
         return NWParameters(tls: tls)
@@ -439,7 +442,7 @@ package func withFTPServer(
             login: login,
             isModern: isModern,
             controller: controller,
-            dataParameters: parameters
+            dataParameters: { parameters(data: true) }
         )
         .start(greets: !isExplicit)
     }
@@ -502,13 +505,14 @@ private final class FTPServerSession: @unchecked Sendable {
     }
 
     func cancelPendingUpload(for path: String) {
-        queue.async { [self] in
-            guard incomingUpload?.path == path else { return }
-            incomingUpload = nil
-            dataConnection?.cancel()
-            dataConnection = nil
-            listener?.cancel()
-        }
+        // All sessions on this listener share the serial loopback queue. Invalidate a held
+        // upload before DELE removes its path, so a queued EOF cannot recreate the file.
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard incomingUpload?.path == path else { return }
+        incomingUpload = nil
+        dataConnection?.cancel()
+        dataConnection = nil
+        listener?.cancel()
     }
 
     func forceClose() {
@@ -706,12 +710,6 @@ private final class FTPServerSession: @unchecked Sendable {
             controller.withStorage { $0.onDeleteCommand?(path) }
             if let refusal = controller.withStorage({ $0.refusal(for: "DELE", path: path) }) {
                 return reply(refusal)
-            }
-            if incomingUpload?.path == path {
-                incomingUpload = nil
-                dataConnection?.cancel()
-                dataConnection = nil
-                listener?.cancel()
             }
             controller.cancelPendingUploads(for: path)
             let removed = controller.withStorage { s -> Bool in

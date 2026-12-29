@@ -12,6 +12,7 @@ final class FTPClient: FileServerClient, @unchecked Sendable {
 
     private let address: FileServerAddress
     private let connect: StreamConnector
+    private let trust: FileServerTrust
     private let control: any ByteStream
     private let streams: Mutex<Streams>
     private let usable = Mutex(true)
@@ -26,13 +27,15 @@ final class FTPClient: FileServerClient, @unchecked Sendable {
     var isUsable: Bool { usable.withLock { $0 } && !streams.withLock { $0.closed } }
     var hasOpenTransfer: Bool { openTransfer.withLock { $0 } }
 
-    private init(_ address: FileServerAddress, _ connect: @escaping StreamConnector) throws {
+    private init(_ address: FileServerAddress, expected: String?, _ connect: @escaping StreamConnector) throws
+    {
         self.address = address
         self.connect = connect
+        trust = try FileServerTrust(address, expected: expected)
         let security: StreamSecurity =
             switch address.service {
-            case .ftps: .tls
-            case .ftpes: .explicitTLS
+            case .ftps: .tls(trust)
+            case .ftpes: .explicitTLS(trust)
             default: .none
             }
         let stream = try connect(address.host, address.port, security)
@@ -47,9 +50,10 @@ final class FTPClient: FileServerClient, @unchecked Sendable {
     static func logIn(
         to address: FileServerAddress,
         as login: ServerLogin,
+        expected: String?,
         over connect: @escaping StreamConnector
     ) async throws -> FTPClient {
-        let client = try FTPClient(address, connect)
+        let client = try FTPClient(address, expected: expected, connect)
         do {
             try await client.logIn(login)
             return client
@@ -269,7 +273,7 @@ final class FTPClient: FileServerClient, @unchecked Sendable {
                 try Task.checkCancellation()
                 try deliver(part)
             }
-        } catch is URLError {
+        } catch let error as URLError where error.code != .serverCertificateUntrusted {
             // Many servers drop a data connection without ending TLS. Their reply says whether all was sent.
             try Task.checkCancellation()
         }
@@ -471,7 +475,11 @@ final class FTPClient: FileServerClient, @unchecked Sendable {
         var reply = try await send("EPSV")
         if reply.code != 229 { reply = try await send("PASV") }
         guard let port = reply.dataPort else { throw reply.error }
-        let stream = try connect(address.host, port, address.service == .ftp ? .none : .tls)
+        let stream = try connect(
+            address.host,
+            port,
+            address.service == .ftp ? .none : .tls(trust.dataConnection)
+        )
         let shouldClose = streams.withLock { state -> Bool in
             if state.closed { return true }
             state.data = stream

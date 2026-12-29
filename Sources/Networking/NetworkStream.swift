@@ -15,16 +15,27 @@ final class NetworkStream: ByteStream {
 
     private let connection: NWConnection
     private let state = Mutex(State())
+    private final class Validation: Sendable {
+        let error = Mutex<(any Error)?>(nil)
+    }
+    private let validation = Validation()
 
-    init(host: String, port: Int, security: StreamSecurity) throws {
+    typealias CertificateCheck = @Sendable (SecTrust, String) -> Bool
+
+    init(
+        host: String,
+        port: Int,
+        security: StreamSecurity,
+        check: @escaping CertificateCheck = NetworkStream.checkServer
+    ) throws {
         guard let port = UInt16(exactly: port).flatMap(NWEndpoint.Port.init(rawValue:))
         else { throw URLError(.badURL) }
         let parameters: NWParameters
         switch security {
         case .none: parameters = .tcp
-        case .tls: parameters = NWParameters(tls: Self.tls())
-        case .explicitTLS:
-            parameters = NWParameters(tls: Self.tls())
+        case .tls(let trust), .explicitTLS(let trust):
+            parameters = NWParameters(tls: Self.tls(host, trust, check, failure: validation))
+            guard case .explicitTLS = security else { break }
             // The last protocol is the lowest, so this one speaks before TLS starts.
             parameters.defaultProtocolStack.applicationProtocols.append(
                 NWProtocolFramer.Options(definition: ExplicitTLS.definition)
@@ -43,12 +54,35 @@ final class NetworkStream: ByteStream {
 
     deinit { connection.cancel() }
 
-    private static func tls() -> NWProtocolTLS.Options {
+    private static func checkServer(_ trust: SecTrust, host: String) -> Bool {
+        SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, host as CFString)) == errSecSuccess
+            && SecTrustEvaluateWithError(trust, nil)
+    }
+
+    private static func tls(
+        _ host: String,
+        _ expected: FileServerTrust,
+        _ check: @escaping CertificateCheck,
+        failure: Validation
+    ) -> NWProtocolTLS.Options {
         let options = NWProtocolTLS.Options()
-        // TODO: Check the certificate. Every one is accepted for now, on purpose (#1597).
+        // Every connection must present a certificate, including passive data transfers.
+        sec_protocol_options_set_tls_resumption_enabled(options.securityProtocolOptions, false)
         sec_protocol_options_set_verify_block(
             options.securityProtocolOptions,
-            { _, _, decide in decide(true) },
+            { _, reference, decide in
+                let trust = sec_trust_copy_ref(reference).takeRetainedValue()
+                do {
+                    guard check(trust, host),
+                        let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first
+                    else { throw URLError(.serverCertificateUntrusted) }
+                    try expected.verify(ServerCertificate(leaf).fingerprint)
+                    decide(true)
+                } catch {
+                    failure.error.withLock { $0 = error }
+                    decide(false)
+                }
+            },
             DispatchQueue(label: "network-stream-trust")
         )
         return options
@@ -60,7 +94,7 @@ final class NetworkStream: ByteStream {
     }
 
     private func error(_ error: NWError) -> any Error {
-        URLError(state.withLock { $0.failure } ?? error)
+        validation.error.withLock { $0 } ?? URLError(state.withLock { $0.failure } ?? error)
     }
 
     func read() async throws -> Data? {
