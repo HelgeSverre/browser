@@ -1640,6 +1640,47 @@ struct ViewportTests {
         }
     }
 
+    @Test func consecutiveRevisionsPrepareVectorsBeyondOneViewportOfTravel() async throws {
+        try await withSelectionPage(
+            """
+            <style>
+              body { margin:0; height:1400px }
+              svg { position:absolute; left:0 }
+            </style>
+            <svg style="top:165px" width="16" height="16"><circle cx="8" cy="8" r="7"/></svg>
+            <svg style="top:425px" width="16" height="16"><rect width="16" height="16"/></svg>
+            <svg style="top:620px" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>
+            <svg style="top:765px" width="16" height="16"><circle cx="8" cy="8" r="5"/></svg>
+            <svg style="top:1020px" width="16" height="16"><rect width="12" height="12"/></svg>
+            """
+        ) { viewport, _, _ in
+            await viewport.drawing?.value
+            let frame = try #require(viewport.frameData)
+            for (origin, step) in [(0.0, 100.0), (1100.0, -100.0)] {
+                var previous = frame
+                previous.request.scroll = origin
+                previous.scrolling = await viewport.content.scrollContent(for: previous)
+                for _ in 0..<2 {
+                    var request = previous.request
+                    request.scroll += step
+                    request.revision += 1
+                    let old = try #require(previous.scrolling)
+                    #expect(old.position(&previous, at: request.scroll) != nil)
+                    let result = try await viewport.content.prepareFrame(
+                        for: request,
+                        scrolling: ScrollUpdate(from: previous, to: request)
+                    )
+                    previous = try #require(result?.0)
+                }
+                let snapshot = try #require(previous.scrolling).snapshot
+                let offset = previous.request.scroll
+                #expect(snapshot.displayList(at: offset + 1.4 * step) != nil)
+                #expect(snapshot.displayList(at: offset - 0.4 * step) != nil)
+                #expect(snapshot.displayList(at: 600) == nil)
+            }
+        }
+    }
+
     @Test func scrollPreparationRejectsReplacedDocumentsAndUnsupportedPaint() async throws {
         try await withSelectionPage("<body style='height:500px'>") { viewport, _, _ in
             let previous = try #require(viewport.frameData)

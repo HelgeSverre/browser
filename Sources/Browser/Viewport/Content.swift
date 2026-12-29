@@ -671,25 +671,29 @@ actor Content {
                     ),
                 frame.scrolling?.needsRefresh(at: offset, viewportHeight: size.height) ?? true
             {
-                frame.scrolling = scrollContent(for: frame)
+                frame.scrolling = scrollContent(
+                    for: frame,
+                    near: scrolling.recordingCenter(for: frame, in: range)
+                )
                 frame.scrollPreviewUnavailable = frame.scrolling == nil
             }
         }
         return (frame, result.displayList)
     }
 
-    func scrollContent(for frame: Frame) -> ScrollContent? {
+    func scrollContent(for frame: Frame, near center: Double? = nil) -> ScrollContent? {
+        let center = center ?? frame.request.scroll
         guard !Task.isCancelled, let page, ObjectIdentifier(page.document) == frame.documentID,
             let layout, layout === paintedLayout,
             let (snapshot, document) = layout.scrollSnapshot(
-                near: frame.request.scroll,
+                near: center,
                 palette: frame.request.selectionPalette
             )
         else { return nil }
         return ScrollContent(
             snapshot: snapshot,
             regions: page.inputRegions(in: document),
-            recordedAt: frame.request.scroll
+            recordedAt: center
         )
     }
 }
