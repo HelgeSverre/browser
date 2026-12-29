@@ -11,6 +11,14 @@ extension BrowserWindow: NSMenuItemValidation {
             MenuCommand(menu: .file, title: "Close Tab", action: #selector(closeTab(_:)), key: "w"),
             MenuCommand(
                 menu: .file,
+                title: "Reopen Closed Tab",
+                action: #selector(reopenClosedTab(_:)),
+                key: "t",
+                modifiers: [.command, .shift],
+                isEnabled: { $0.browser?.closedTabs.isEmpty == false }
+            ),
+            MenuCommand(
+                menu: .file,
                 title: "Close Window",
                 action: #selector(closeWindow(_:)),
                 key: "w",
@@ -171,6 +179,16 @@ extension BrowserWindow: NSMenuItemValidation {
     }
     @objc func closeTab(_ sender: Any?) {
         if let shown { close(shown) }
+    }
+    /// Brings back the tab closed last, in the window it was closed in, or in this one when that
+    /// window is gone.
+    @objc func reopenClosedTab(_ sender: Any?) {
+        guard let closed = browser?.closedTabs.takeLast() else { return }
+        let open = browser?.windows ?? []
+        let target =
+            closed.window.flatMap { window in open.contains { $0 === window } ? window : nil } ?? self
+        target.reopen(closed)
+        target.window?.makeKeyAndOrderFront(nil)
     }
     @objc func closeWindow(_ sender: Any?) { window?.performClose(sender) }
     @objc func showNextTab(_ sender: Any?) { update { $0.selectAdjacent(1) } }

@@ -266,7 +266,40 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, TabHost {
     /// Remove the tab and end its loading and page. Closing the last tab closes the window.
     func close(_ tab: BrowserTab) {
         guard tabs[tab.id] === tab else { return }
+        browser?.closedTabs.record(tab, in: self)
         detach(tab).close()
+    }
+
+    /// Bring a closed tab back and select it: at the place it had in the strip, in its group when
+    /// that still exists, pinned when it was, and on its side of its split when the other page is
+    /// still open and single. It shows its address and title and loads as a restored tab does.
+    @discardableResult
+    func reopen(_ closed: ClosedTab) -> BrowserTab {
+        let tab = BrowserTab(
+            id: closed.page.id,
+            session: session,
+            profile: profile,
+            downloads: downloads,
+            automationPermissions: browser?.automationPermissions ?? AutomationPermissions()
+        )
+        if let url = closed.page.url, url.isNavigable {
+            tab.restore(url, title: closed.page.title)
+        } else {
+            tab.show(closed.page.url.flatMap(InternalPage.init(url:)) ?? .start)
+        }
+        install(tab)
+        update { strip in
+            strip.insert(tab.id, after: nil, select: false, placement: .endOfStrip)
+            if closed.isPinned { strip.pin(tab.id) }
+            strip.move(tab.id, to: closed.index, joining: closed.group)
+            if let split = closed.split,
+                strip.split(split.partner, with: tab.id, axis: split.axis, leading: split.isLeading)
+            {
+                strip.setSplitFraction(split.fraction, containing: tab.id)
+            }
+            strip.select(tab.id)
+        }
+        return tab
     }
 
     /// Take a tab out of this window with its viewport, page, history and page focus intact,
