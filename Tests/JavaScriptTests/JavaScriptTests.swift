@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import Platform
 import Synchronization
 import Testing
 
@@ -713,6 +714,29 @@ struct JavaScriptTests {
             [error, add(1000, 1), add(16, \(nested)), total(values)].join();
             """
         #expect(try evaluate(source, stackSize: 512 * 1024) == "RangeError,1000,16,10")
+    }
+
+    @Test("host construction uses the stack of the calling thread")
+    func hostConstructionAcrossThreads() throws {
+        let context = JSContext()
+        guard case .object(let date) = try context.evaluate("Date") else {
+            Issue.record("Expected a Date constructor")
+            return
+        }
+
+        // Round-trip so one call always moves to a lower stack address.
+        let result = withNativeStack(of: 1024 * 1024) {
+            Result {
+                let value = try context.construct(date, arguments: [.number(123)])
+                context.setGlobal("first", value: value)
+                return try context.evaluate("first.getTime()").description
+            }
+        }
+        let first = try #require(result).get()
+        #expect(first == "123")
+        let second = try context.construct(date, arguments: [.number(456)])
+        context.setGlobal("second", value: second)
+        #expect(try context.evaluate("second.getTime()").description == "456")
     }
 
     @Test("calls and constructors have independent statement nesting")

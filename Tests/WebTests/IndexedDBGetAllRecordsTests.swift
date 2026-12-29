@@ -18,6 +18,18 @@ struct IndexedDBGetAllRecordsTests {
                 <title>pending</title>
                 <script>
                   (async () => {
+                    function req(r) {
+                      return new Promise((resolve, reject) => {
+                        r.onsuccess = () => resolve(r.result);
+                        r.onerror = () => reject(r.error);
+                      });
+                    }
+                    function complete(tx) {
+                      return new Promise((resolve, reject) => {
+                        tx.oncomplete = resolve;
+                        tx.onabort = () => reject(tx.error || new Error("Transaction aborted"));
+                      });
+                    }
                     const out = await (async () => {
                       \(script)
                     })();
@@ -35,11 +47,12 @@ struct IndexedDBGetAllRecordsTests {
         )
         defer { page.close() }
         try await page.prepare(session: session)
-        try await waitForResult(on: page, session: session) { $0.title != "pending" }
+        try await waitForResult(on: page, session: session)
         #expect(page.diagnostics.isEmpty, Comment(rawValue: "diagnostics: \(page.diagnostics)"))
+        try #require(page.title != "pending", "Timed out waiting for the IndexedDB script")
         let data = try #require(page.title.data(using: .utf8))
         let envelope = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        #expect(envelope["ok"] as? Bool == true, Comment(rawValue: "script error: \(envelope)"))
+        try #require(envelope["ok"] as? Bool == true, Comment(rawValue: "script error: \(envelope)"))
         return try #require(envelope["data"] as? [String: Any])
     }
 
@@ -156,13 +169,6 @@ struct IndexedDBGetAllRecordsTests {
     func storeAndIndexGetAllRecordsAndDirections() async throws {
         let data = try await runPage(
             """
-            function req(r) {
-              return new Promise((resolve, reject) => {
-                r.onsuccess = () => resolve(r.result);
-                r.onerror = () => reject(r.error);
-              });
-            }
-
             const openReq = indexedDB.open("records-db", 1);
             openReq.onupgradeneeded = () => {
               const db = openReq.result;
@@ -183,10 +189,7 @@ struct IndexedDBGetAllRecordsTests {
             ]) {
               writeStore.put(item);
             }
-            await new Promise((resolve, reject) => {
-              writeTx.oncomplete = resolve;
-              writeTx.onerror = () => reject(writeTx.error);
-            });
+            await complete(writeTx);
 
             const tx = db.transaction("items", "readonly");
             const store = tx.objectStore("items");
@@ -268,12 +271,6 @@ struct IndexedDBGetAllRecordsTests {
     func validationAndBrandChecks() async throws {
         let data = try await runPage(
             """
-            function req(r) {
-              return new Promise((resolve, reject) => {
-                r.onsuccess = () => resolve(r.result);
-                r.onerror = () => reject(r.error);
-              });
-            }
             function catchName(fn) {
               try { fn(); return "none"; } catch (e) { return e.name; }
             }
@@ -290,9 +287,9 @@ struct IndexedDBGetAllRecordsTests {
             const wtx = db.transaction("s", "readwrite");
             const ws = wtx.objectStore("s");
             const d1 = new Date(1000);
-            ws.put({ k: "d" }, d1);
+            const dateWrite = ws.put({ k: "d" }, d1);
             ws.put({ k: "a" }, [1, 2]);
-            await new Promise(r => { wtx.oncomplete = r; });
+            await complete(wtx);
 
             const tx = db.transaction("s", "readonly");
             const store = tx.objectStore("s");
@@ -316,12 +313,13 @@ struct IndexedDBGetAllRecordsTests {
             };
 
             // Wait for transaction completion then verify TransactionInactiveError
-            await new Promise(r => { tx.oncomplete = r; });
+            await complete(tx);
             const inactiveErr = catchName(() => store.getAllRecords());
             const inactiveIdxErr = catchName(() => idx.getAllRecords());
 
             db.close();
             return {
+              dateReturned: dateWrite.result !== d1 && dateWrite.result.getTime() === 1000,
               dateMatched: dateRes.length === 1 && dateRes[0].k === "d",
               arrMatched: arrRes.length === 1 && arrRes[0].k === "a",
               errors,
@@ -331,6 +329,7 @@ struct IndexedDBGetAllRecordsTests {
             """
         )
 
+        #expect(data["dateReturned"] as? Bool == true)
         #expect(data["dateMatched"] as? Bool == true)
         #expect(data["arrMatched"] as? Bool == true)
         let errors = try #require(data["errors"] as? [String: String])

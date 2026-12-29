@@ -162,7 +162,7 @@ let testTargets: [Target] = [
     .testTarget(name: "CSSTests", dependencies: ["CSS", "DOM"]),
     .testTarget(
         name: "JavaScriptTests",
-        dependencies: ["JavaScript", "JavaScriptTesting"],
+        dependencies: ["JavaScript", "JavaScriptTesting", "Platform"],
         exclude: ["Runtime"]
     ),
     .testTarget(name: "WebAssemblyTests", dependencies: ["WebAssembly"]),
