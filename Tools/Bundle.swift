@@ -39,10 +39,12 @@ func build(_ configuration: String) throws {
     let staged = output.appending(path: "\(UUID()).app")
     defer { try? files.removeItem(at: staged) }
     try files.createDirectory(at: staged.appending(path: "Contents/MacOS"), withIntermediateDirectories: true)
-    try files.copyItem(
-        at: root.appending(path: ".build/\(configuration)/Browser"),
-        to: staged.appending(path: "Contents/MacOS/Browser")
-    )
+    let executable = root.appending(path: ".build/\(configuration)/Browser")
+    try files.copyItem(at: executable, to: staged.appending(path: "Contents/MacOS/Browser"))
+
+    // Launch Services can choose the URL schemes of an older copy with the same identifier and
+    // build number. Use the executable's timestamp so repackaging the same build keeps its number.
+    let built = try executable.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
 
     let plist: [String: Any] = [
         "CFBundleIdentifier": identifier,
@@ -51,7 +53,7 @@ func build(_ configuration: String) throws {
         "CFBundleDisplayName": "Browser",
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundlePackageType": "APPL",
-        "CFBundleVersion": version,
+        "CFBundleVersion": String(Int((built ?? Date()).timeIntervalSince1970)),
         "CFBundleShortVersionString": version,
         "LSMinimumSystemVersion": "15.0",
         "NSPrincipalClass": "NSApplication",
