@@ -41,6 +41,7 @@ package struct ClientBox {
     /// Maps the content box of an outermost `svg` element to viewport coordinates.
     package var svgTransform: CGAffineTransform?
     weak var scrollContainer: Box?
+    package var scrollRangeOrigin: CGPoint { scrollContainer?.scrollRangeOrigin ?? .zero }
     /// Nil for a box without a size of its own, such as an inline element.
     package var used: CSSUsedBox?
     package var isAbsolutelyPositioned = false

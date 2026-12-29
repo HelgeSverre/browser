@@ -196,6 +196,51 @@ import Testing
         #expect(page.title == "ok")
     }
 
+    @Test func reversedTimelinesMeasureProgressFromTheScrollOrigin() async throws {
+        let page = Page(
+            html: """
+                <!doctype html>
+                <div id=port style="width:100px;height:100px;overflow:auto;direction:rtl">
+                  <div style="position:relative;width:400px;height:400px">
+                    <div id=target style="position:absolute;left:150px;top:150px;width:50px;height:50px"></div>
+                  </div>
+                </div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 360, height: 360))
+        _ = try await page.evaluateConsole(
+            """
+            const source = document.getElementById("port"), subject = document.getElementById("target");
+            const check = (axis, property) => {
+              const scroll = new ScrollTimeline({source, axis});
+              const view = new ViewTimeline({subject, axis});
+              const motion = subject.animate([{opacity:0}, {opacity:1}], {timeline:view, fill:"both"});
+              const samples = [0, 125, 175].map(distance => {
+                source[property] = -distance;
+                return [view.startOffset.value, view.endOffset.value,
+                  Math.round(scroll.currentTime.value), Math.round(view.currentTime.value),
+                  Math.round(Number(getComputedStyle(subject).opacity) * 100)].join(",");
+              });
+              motion.cancel();
+              return samples.join("|");
+            };
+            const horizontal = check("inline", "scrollLeft");
+            source.scrollLeft = 0;
+            source.style.writingMode = "vertical-lr";
+            document.title = horizontal + ";" + check("y", "scrollTop");
+            """,
+            in: page.console,
+            session: session
+        )
+        let expected = "50,200,0,-33,0|50,200,42,50,50|50,200,58,83,83"
+        #expect(page.title == "\(expected);\(expected)")
+        #expect(page.diagnostics.isEmpty)
+    }
+
     @Test func logicalTimelineAxesFollowTheScrollerWritingMode() async throws {
         let page = Page(
             html: """

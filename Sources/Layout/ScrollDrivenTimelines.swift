@@ -35,9 +35,11 @@ extension DocumentTimeline {
             lengths: CSSLength
         ) -> ViewTimelineMetrics {
             let horizontal = axis.isHorizontal(writingMode: writingMode)
+            // Frames already exclude scrolling, but RTL content can extend
+            // to the left of the padding origin.
             let subjectStart =
                 horizontal
-                ? Double(subjectFrame.minX - contentOrigin.x)
+                ? Double(subjectFrame.minX - contentOrigin.x + (scroller?.reachableStartOverflow ?? 0))
                 : Double(subjectFrame.minY - contentOrigin.y)
             let subjectSize = horizontal ? Double(subjectFrame.width) : Double(subjectFrame.height)
             let portSize = horizontal ? Double(scrollportSize.width) : Double(scrollportSize.height)
