@@ -2345,7 +2345,11 @@ struct ViewportTests {
         }
     }
 
-    private func makeWheelEvent(deltaY: Int32) throws -> NSEvent {
+    private func makeWheelEvent(
+        deltaY: Int32,
+        phase: NSEvent.Phase = [],
+        momentumPhase: NSEvent.Phase = []
+    ) throws -> NSEvent {
         let cg = try #require(
             CGEvent(
                 scrollWheelEvent2Source: nil,
@@ -2356,7 +2360,142 @@ struct ViewportTests {
                 wheel3: 0
             )
         )
+        if !phase.isEmpty || !momentumPhase.isEmpty {
+            cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        }
+        let cgPhase: Int64 =
+            switch phase {
+            case .began: 1
+            case .changed: 2
+            case .ended: 4
+            case .cancelled: 8
+            case .mayBegin: 128
+            default: 0
+            }
+        if cgPhase != 0 {
+            cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: cgPhase)
+        }
+        let cgMomentumPhase: Int64 =
+            switch momentumPhase {
+            case .began: 1
+            case .changed: 2
+            case .ended: 3
+            default: 0
+            }
+        if cgMomentumPhase != 0 {
+            cg.setIntegerValueField(.scrollWheelEventMomentumPhase, value: cgMomentumPhase)
+        }
         return try #require(NSEvent(cgEvent: cg))
+    }
+
+    @Test func staleGestureEndSnapDoesNotRevertContinuedScrolling() async throws {
+        try await withSelectionPage(
+            """
+            <style>
+              body { margin:0; height:2000px }
+            </style>
+            <script>
+              function busy(ms) {
+                const end = performance.now() + ms;
+                while (performance.now() < end) {}
+              }
+            </script>
+            """
+        ) { viewport, _, _ in
+            let console = try #require(await viewport.content.console)
+            #expect(viewport.frameData?.hasViewportScrollSnap == false)
+            let endedEvent = try makeWheelEvent(deltaY: -40, phase: .ended)
+            let changedEvent = try makeWheelEvent(deltaY: -40, phase: .changed)
+            #expect(endedEvent.phase == .ended)
+            #expect(changedEvent.phase == .changed)
+
+            // Occupy the Content actor so the gesture-end snap check waits behind script work.
+            let busyTask = Task { await viewport.evaluate("busy(180)", in: console) }
+            try await Task.sleep(for: .milliseconds(25))
+
+            viewport.scroll(at: CGPoint(x: 20, y: 20), by: CGVector(dx: 0, dy: 40), event: endedEvent)
+            for _ in 0..<3 {
+                viewport.scroll(
+                    at: CGPoint(x: 20, y: 20),
+                    by: CGVector(dx: 0, dy: 40),
+                    event: changedEvent
+                )
+            }
+            #expect(viewport.currentScrollOffset == 160)
+
+            await busyTask.value
+            await viewport.drawing?.value
+            for _ in 0..<10 { await Task.yield() }
+            try await Task.sleep(for: .milliseconds(30))
+            await viewport.drawing?.value
+
+            #expect(viewport.currentScrollOffset == 160)
+            #expect(viewport.frameData?.request.scroll == 160)
+        }
+    }
+
+    @Test func activeViewportScrollSnapCancelsStaleTaskWhenScrollingResumes() async throws {
+        try await withSelectionPage(
+            """
+            <style>
+              html { scroll-snap-type: y mandatory; }
+              body { margin: 0; }
+              section { height: 100px; scroll-snap-align: start; }
+            </style>
+            <section></section><section></section><section></section>
+            <section></section><section></section><section></section>
+            <script>
+              function busy(ms) {
+                const end = performance.now() + ms;
+                while (performance.now() < end) {}
+              }
+            </script>
+            """
+        ) { viewport, _, _ in
+            let console = try #require(await viewport.content.console)
+            #expect(viewport.frameData?.hasViewportScrollSnap == true)
+            let endedEvent = try makeWheelEvent(deltaY: -30, phase: .ended)
+            let changedEvent = try makeWheelEvent(deltaY: -110, phase: .changed)
+            let momentumEnded = try makeWheelEvent(deltaY: -30, momentumPhase: .ended)
+            #expect(endedEvent.phase == .ended)
+            #expect(changedEvent.phase == .changed)
+            #expect(momentumEnded.momentumPhase == .ended)
+
+            // Settled gesture-end snapping still snaps backwards and forwards.
+            viewport.scroll(at: CGPoint(x: 20, y: 20), by: CGVector(dx: 0, dy: 30), event: endedEvent)
+            try await waitFor { viewport.currentScrollOffset == 0 }
+            await viewport.drawing?.value
+            #expect(viewport.currentScrollOffset == 0)
+
+            let snapForwardEvent = try makeWheelEvent(deltaY: -70, phase: .ended)
+            viewport.scroll(
+                at: CGPoint(x: 20, y: 20),
+                by: CGVector(dx: 0, dy: 70),
+                event: snapForwardEvent
+            )
+            try await waitFor { viewport.currentScrollOffset == 100 }
+            await viewport.drawing?.value
+            #expect(viewport.currentScrollOffset == 100)
+
+            // While Content is busy, an earlier .ended at 130 (would snap back to 100)
+            // is superseded by continued scrolling to 240 and momentum end at 270 (snaps to 300).
+            let busyTask = Task { await viewport.evaluate("busy(180)", in: console) }
+            try await Task.sleep(for: .milliseconds(25))
+
+            viewport.scroll(at: CGPoint(x: 20, y: 20), by: CGVector(dx: 0, dy: 30), event: endedEvent)
+            viewport.scroll(at: CGPoint(x: 20, y: 20), by: CGVector(dx: 0, dy: 110), event: changedEvent)
+            viewport.scroll(at: CGPoint(x: 20, y: 20), by: CGVector(dx: 0, dy: 30), event: momentumEnded)
+
+            await busyTask.value
+            try await waitFor { viewport.currentScrollOffset == 300 }
+            await viewport.drawing?.value
+            for _ in 0..<10 { await Task.yield() }
+            try await Task.sleep(for: .milliseconds(30))
+            await viewport.drawing?.value
+
+            #expect(viewport.currentScrollOffset == 300)
+            #expect(viewport.frameData?.request.scroll == 300)
+        }
     }
 
     @Test(arguments: [("auto", 30.0), ("contain", 0), ("none", 0)])

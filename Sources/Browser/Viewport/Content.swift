@@ -45,6 +45,7 @@ struct Frame: Sendable {
     let isFullscreen: Bool
     var hasWheelListeners: Bool
     var hasNonPassiveWheelListeners: Bool
+    let hasViewportScrollSnap: Bool
     /// A document API or navigation requested this offset while preparing the frame.
     let hasDocumentScrollRequest: Bool
     var taskDeadlineChanged: Bool
@@ -76,6 +77,7 @@ struct Frame: Sendable {
         isFullscreen: Bool,
         hasWheelListeners: Bool = false,
         hasNonPassiveWheelListeners: Bool = false,
+        hasViewportScrollSnap: Bool = false,
         hasDocumentScrollRequest: Bool = false,
         taskDeadlineChanged: Bool,
         hasTextSelection: Bool,
@@ -100,6 +102,7 @@ struct Frame: Sendable {
         self.isFullscreen = isFullscreen
         self.hasWheelListeners = hasWheelListeners
         self.hasNonPassiveWheelListeners = hasNonPassiveWheelListeners
+        self.hasViewportScrollSnap = hasViewportScrollSnap
         self.hasDocumentScrollRequest = hasDocumentScrollRequest
         self.taskDeadlineChanged = taskDeadlineChanged
         self.hasTextSelection = hasTextSelection
@@ -648,6 +651,7 @@ actor Content {
             isFullscreen: page.isFullscreen,
             hasWheelListeners: page.hasWheelListeners,
             hasNonPassiveWheelListeners: page.hasNonPassiveWheelListeners,
+            hasViewportScrollSnap: layout.viewportScrollSnapType.isActive,
             hasDocumentScrollRequest: documentRequestedScroll != nil,
             taskDeadlineChanged: page.nextTaskDeadline != previousDeadline,
             hasTextSelection: textSelection.range != nil,

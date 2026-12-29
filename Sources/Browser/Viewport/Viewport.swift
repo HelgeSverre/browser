@@ -192,6 +192,8 @@ final class Viewport: NSView, NSMenuItemValidation {
     private var animating: Task<Void, Never>?
     private var selectionPalette: SelectionPalette?
     private var scroll = 0.0
+    private var scrollSnap: Task<Void, Never>?
+    private var scrollGeneration: UInt64 = 0
 
     /// A retained scroll has newer user input than a sampled visual animation.
     /// Wait for cancellation so both paths never encode into a drawable together.
@@ -297,6 +299,8 @@ final class Viewport: NSView, NSMenuItemValidation {
         scrolling = nil
         pending = nil
         scroll = 0
+        scrollGeneration &+= 1
+        cancelViewportSnap()
         preparingScroll?.cancel()
         preparingScroll = nil
         frameData = nil
@@ -718,18 +722,29 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     var currentScrollOffset: Double { scroll }
 
+    private func cancelViewportSnap() {
+        scrollSnap?.cancel()
+        scrollSnap = nil
+    }
+
     private func settleViewportSnap(for documentID: ObjectIdentifier, from previous: Double) {
+        guard frameData?.hasViewportScrollSnap == true else { return }
+        cancelViewportSnap()
         let proposed = scroll
         let size = cssSize
-        Task { [weak self, content] in
+        let generation = scrollGeneration
+        scrollSnap = Task { [weak self, content] in
             let snapped = await content.snappedViewportScroll(
                 from: previous,
                 proposed: proposed,
                 viewportSize: size
             )
-            guard let self, frameData?.documentID == documentID, abs(snapped - self.scroll) > 0.5 else {
-                return
-            }
+            guard !Task.isCancelled, let self, scrollGeneration == generation else { return }
+            scrollSnap = nil
+            guard frameData?.documentID == documentID,
+                abs(snapped - proposed) > 0.5,
+                abs(snapped - self.scroll) > 0.5
+            else { return }
             scroll(to: snapped)
         }
     }
@@ -740,7 +755,12 @@ final class Viewport: NSView, NSMenuItemValidation {
 
     func refreshAfterAutomationMutation(scrollOffset: Double? = nil) {
         if let scrollOffset {
-            scroll = scrollRange.clamped(scrollOffset)
+            let clamped = scrollRange.clamped(scrollOffset)
+            if clamped != scroll {
+                scroll = clamped
+                scrollGeneration &+= 1
+                cancelViewportSnap()
+            }
         }
         revision &+= 1
         requestFrame()
@@ -785,6 +805,9 @@ final class Viewport: NSView, NSMenuItemValidation {
         guard let frame = frameData else {
             scroll(by: delta.dy)
             return
+        }
+        if let event, event.phase == .began || event.momentumPhase == .began {
+            cancelViewportSnap()
         }
         let hit = frame.hit(at: point)
         let gestureEnded =
@@ -1895,7 +1918,11 @@ final class Viewport: NSView, NSMenuItemValidation {
         // A later request without a scroll of its own follows the element that this one revealed.
         if reveals, pending?.scroll == active?.scroll { pending?.scroll = frame.request.scroll }
         let isScrolled = reveals && scroll != frame.request.scroll
-        if pending == nil || pending?.scroll == frame.request.scroll { scroll = frame.request.scroll }
+        if pending == nil || pending?.scroll == frame.request.scroll, scroll != frame.request.scroll {
+            scroll = frame.request.scroll
+            scrollGeneration &+= 1
+            cancelViewportSnap()
+        }
         presentSurface(frame.image, for: frame.request, on: drawable, focus: frame)
         scroller.knobStyle = frame.usesDarkColorScheme ? .light : .dark
         scroller.synchronize(in: bounds, range: scrollRange, offset: scroll)
@@ -1932,6 +1959,8 @@ final class Viewport: NSView, NSMenuItemValidation {
         let offset = scrollRange.clamped(offset)
         guard offset != scroll else { return }
         scroll = offset
+        scrollGeneration &+= 1
+        cancelViewportSnap()
         scroller.synchronize(in: bounds, range: scrollRange, offset: offset)
         scroller.reveal()
         requestFrame()
