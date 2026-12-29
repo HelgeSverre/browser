@@ -12,6 +12,19 @@ Work from a [GitHub issue](https://github.com/HelgeSverre/browser/issues) with a
 * [Remote browser automation](automation.md) documents `--remote-debugging-port`, `--headless`, CDP (`agent-browser`), and WebDriver BiDi (`browse`).
 * `swift run -c release Benchmarks --page <url> [--trace-layouts]` measures a scripted navigation's milestones (`response-end`, `dom-content-loaded`, `load`, Metal readback); `--trace-layouts` counts and summarizes forced synchronous layouts and their triggers even if the page fails before `load`.
 
+## Coordinating a benchmark on a shared Mac
+
+Ask each participating build and benchmark to run its foreground command through the same wrapper. For example, in separate worktrees run
+
+```sh
+agent/with-benchmark-lock swift build -c release --product js
+agent/with-benchmark-lock node agent/media-bench/run.mjs --section audio --rounds 3
+```
+
+The wrapper holds the lock until the command exits and returns its status. A separate lock probe followed by a build leaves the build unprotected. Keep background jobs inside a command that waits for them. For a sequence, wrap the entire shell script once.
+
+The default lock is `/tmp/helge-2493.lock` for compatibility with existing sessions. Set `BROWSER_BENCHMARK_LOCK` to the same absolute file path in each participating shell to isolate a different group. Ordinary builds retain their normal parallel slots. Check for unwrapped jobs and an idle machine before accepting timings.
+
 ## Regression protocol
 
 1. Isolate the failing standard or interoperable behavior in minimal, unrelated input. Reproduce it before the fix. Follow the [test policy](../AGENTS.md#keep-regression-tests-small-and-behavioral).
