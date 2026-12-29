@@ -129,11 +129,11 @@ final class JSInterpreter {
         /// `UInt32.max` disables JIT tier-up (`.off` or unsupported host).
         var jitThreshold: UInt32 = .max
         /// Call-count threshold for Tier-2 profiling and optimizing compilation.
-        /// `UInt32.max` disables Tier-2 (`.off`, `.auto`, `.force`, or unsupported host).
+        /// `UInt32.max` disables Tier-2 (`.off`, `.baseline`, `.force`, or unsupported host).
         var tier2Threshold: UInt32 = .max
     }
 
-    /// Default call-count threshold for Tier-2 optimizing tier-up when `jitMode == .tier2`.
+    /// Default call-count threshold for Tier-2 optimizing tier-up when `jitMode` is `.auto` or `.tier2`.
     static let defaultTier2Threshold: UInt32 = 512
     /// Maximum speculative Tier-2 deoptimizations before a function stops re-tiering to Tier-2.
     static let tier2MaxDeoptCount: UInt32 = 2
@@ -302,6 +302,9 @@ final class JSInterpreter {
                 jitThreshold = .max
                 tier2Threshold = .max
             case .auto:
+                jitThreshold = 256
+                tier2Threshold = Self.defaultTier2Threshold
+            case .baseline:
                 jitThreshold = 256
                 tier2Threshold = .max
             case .force:
@@ -833,7 +836,7 @@ final class JSInterpreter {
         let startNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let outcome = JSBaselineCompiler.compile(
             code,
-            checkEligibility: jitMode == .auto || jitMode == .tier2
+            checkEligibility: jitMode == .auto || jitMode == .baseline || jitMode == .tier2
         ) {
             if let existing = jitCodePool { return existing }
             let created = JSJITCodePool()
@@ -858,8 +861,8 @@ final class JSInterpreter {
         }
     }
 
-    /// Attempts Tier-2 optimizing compilation for `code` when `jitMode == .tier2` and `code` has
-    /// not exceeded its speculative deoptimization limit.
+    /// Attempts Tier-2 optimizing compilation for `code` when `jitMode` enables Tier-2 (`.auto` or
+    /// `.tier2`) and `code` has not exceeded its speculative deoptimization limit.
     ///
     /// Builds pruned SSA IR from `code` and `code.tier2Feedback`, runs the Tier-2 optimizer pipeline
     /// (speculative inlining, type specialization, GVN, LICM, scalar replacement, DCE), allocates
@@ -867,7 +870,7 @@ final class JSInterpreter {
     @inline(never)
     func compileForTier2JIT(_ code: JSBytecode) -> UnsafeRawPointer? {
         if let entry = code.jitTier2Entry { return entry }
-        guard jitMode == .tier2, JSJITCodePool.isSupported else { return nil }
+        guard jitMode == .auto || jitMode == .tier2, JSJITCodePool.isSupported else { return nil }
         guard code.tier2DeoptCount < Self.tier2MaxDeoptCount else { return nil }
         #if arch(arm64) && os(macOS)
             guard Tier2Codegen.mayBeEligible(code) else {

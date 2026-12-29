@@ -1458,17 +1458,22 @@ enum Tier2Optimizer {
             return combined
         }
 
-        // Scoped dominator-tree preorder walk
-        func visit(
-            blockID: Int,
-            pureGVN inPure: [PureGVNKey: IRValue],
-            immGuards inImm: Set<ImmutableGuardKey>,
-            heap inHeap: HeapGVNState
-        ) {
-            guard let bIdx = fn.blockIndex(for: blockID) else { return }
-            var pure = inPure
-            var imm = inImm
-            var heap = inHeap
+        // Scoped dominator-tree preorder walk using an explicit heap stack so deeply nested
+        // dominator trees (and ASan-instrumented builds on 512 KB worker threads) use O(1) native stack.
+        var stack:
+            [(
+                blockID: Int,
+                pure: [PureGVNKey: IRValue],
+                imm: Set<ImmutableGuardKey>,
+                heap: HeapGVNState
+            )] = [(fn.blocks[0].id, [:], [], HeapGVNState())]
+
+        while let entry = stack.popLast() {
+            let blockID = entry.blockID
+            guard let bIdx = fn.blockIndex(for: blockID) else { continue }
+            var pure = entry.pure
+            var imm = entry.imm
+            var heap = entry.heap
 
             var i = 0
             while i < fn.blocks[bIdx].instructions.count {
@@ -1714,20 +1719,18 @@ enum Tier2Optimizer {
                 i += 1
             }
 
-            // Recurse into dominator-tree children
+            // Push dominator-tree children in reverse order so the stack visits them in preorder.
             let children = fn.blocks[bIdx].dominatorChildren
-            for childID in children {
+            for childID in children.reversed() {
                 let cIdx = fn.blockIndex(for: childID)!
                 var childHeap = heap
                 if fn.blocks[cIdx].predecessors.count > 1 {
                     let intervening = interveningEffects(from: blockID, to: childID)
                     childHeap.apply(intervening)
                 }
-                visit(blockID: childID, pureGVN: pure, immGuards: imm, heap: childHeap)
+                stack.append((childID, pure, imm, childHeap))
             }
         }
-
-        visit(blockID: fn.blocks[0].id, pureGVN: [:], immGuards: [], heap: HeapGVNState())
     }
 
     private static func pureGVNKey(for op: IROp) -> PureGVNKey? {

@@ -44,11 +44,11 @@ enum Invocation {
         help: "Write the zsh completion script."
     ) { $0 == "zsh" ? $0 : nil }
     private static let versionFlag = Flag("version", short: "v", help: "Show the Browser engine version.")
-    private static let noJIT = Flag("no-jit", help: "Disable baseline JIT compilation.")
+    private static let noJIT = Flag("no-jit", help: "Disable JavaScript JIT compilation.")
     private static let jit = Option<JSJITMode>(
         "jit",
         valueName: "mode",
-        help: "JIT mode: auto, off, force, or tier2."
+        help: "JIT mode: auto, baseline, off, force, or tier2."
     ) { JSJITMode(rawValue: $0.lowercased()) }
     private static let file = Argument<String>(
         "file|-",
