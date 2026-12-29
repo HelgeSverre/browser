@@ -303,7 +303,7 @@ products=$(cut -f1 <<<"$plan" | sort -u)
 # Phase 1: Compile requested test bundles under a memory-aware build slot, then release it
 # before running tests so a slow or hung test never blocks compilation in other worktrees.
 if [[ -z $skip_build ]]; then
-    BROWSER_SLOT_LABEL="agent/test (build) $(tr '\n' ' ' <<<"$products")" browser_run_with_build_lock bash -euo pipefail -c '
+    BROWSER_SLOT_LABEL="agent/test (build) $(xargs <<<"$products")" browser_run_with_build_lock bash -euo pipefail -c '
         logs=$1
         verbose=$2
         products=$3

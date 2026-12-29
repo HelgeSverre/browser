@@ -17,7 +17,9 @@ fail() { echo "agent/build-env-test: $*" >&2; exit 1; }
 
 unset BROWSER_BUILD_LOCK_HELD BROWSER_SLOT_LABEL
 export BROWSER_BUILD_LOCK=$fixture/slots BROWSER_BUILD_SLOTS=1 BROWSER_SLOT_REPORT_AFTER=1
-export BROWSER_MEMORY_STATE_CMD='echo 1 100'
+export BROWSER_MEMORY_STATE_CMD='echo 1 100' BROWSER_SLOT_SAMPLE_SECONDS=0.2
+unset BROWSER_BUILD_RECORDS
+records=$fixture/slots.records.jsonl
 # shellcheck source=agent/build-env.sh
 source "$source_dir/build-env.sh"
 record=$fixture/slots.build-1.lock.holder
@@ -51,4 +53,27 @@ IFS=$'\t' read -r _ _ _ label <"$record"
 # With the slot free, a command runs at once and reports no holder.
 (cd "$fixture" && browser_run_with_build_lock true) 2>"$fixture/free.err"
 [[ ! -s $fixture/free.err ]] || fail "a free slot printed: $(cat "$fixture/free.err")"
+
+# Each command leaves one record: the killed holder (lockf reports a signal as 70), the command
+# that waited and the one that did not.
+[[ $(wc -l <"$records") -eq 3 ]] || fail "expected 3 records: $(cat "$records")"
+grep -qE '"kind":"build","slot":1,"checkout":"[^"]*","label":"long build","waited":0,"ran":[0-9]+,"peak_mb":[0-9]+,"exit":70,' "$records" \
+    || fail "no record for the killed holder: $(cat "$records")"
+grep -qE '"label":"touch [^"]*","waited":[1-9][0-9]*,"ran":[0-9]+,"peak_mb":[0-9]+,"exit":0,' "$records" \
+    || fail "no record with the time waited: $(cat "$records")"
+
+# Peak memory covers the command's children, and a label is escaped.
+(cd "$fixture" && BROWSER_SLOT_LABEL='say "hi" \ there' browser_run_with_build_lock \
+    bash -c 'perl -e "\$x = q(x) x 60_000_000; sleep 2" & wait')
+peak=$(sed -n '$s/.*"peak_mb":\([0-9]*\).*/\1/p' "$records")
+((peak >= 50)) || fail "peak memory $peak MB misses the child's 60 MB"
+tail -n 1 "$records" | grep -qF '"label":"say \"hi\" \\ there"' || fail "label not escaped: $(tail -n 1 "$records")"
+
+# The summary groups the records by kind and command.
+summary=$(BROWSER_BUILD_RECORDS=$records "$source_dir/build-records")
+grep -qE '^ +[0-9]+ +1 +1 .* build +long build$' <<<"$summary" || fail "summary misses the failed run: $summary"
+
+# No record is written when records are off.
+(cd "$fixture" && BROWSER_BUILD_RECORDS= browser_run_with_build_lock true)
+[[ $(wc -l <"$records") -eq 4 ]] || fail "a record was written with records off"
 echo "agent/build-env-test: passed"

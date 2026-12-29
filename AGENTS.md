@@ -19,7 +19,7 @@ Several agents share one Mac, so each unneeded build slows the others.
 - **Group declaration changes in low modules.** An edit inside a function body recompiles one file. A new `public` or `package` member in `DOM` or `CSS` recompiles most of the package, so finish those edits before you build.
 - **Build debug.** Use `-c release` only to measure speed or memory, to run a full conformance suite or to prepare a release. Every release build recompiles the changed modules whole. Screenshots (`swift run Snapshot`), layout comparisons and `SpecGen --check` work in debug.
 - **Read the log instead of running again.** `agent/test` and `agent/build` print failures and name their full log. Send other Swift output to a file under `agent/output/`, check the exit status, then search the file. A pipe into `grep` or `tail` hides a failed build and drops the lines you need next.
-- **Run one Swift command per checkout.** A second one waits for the first. Wait for a slot instead of writing a queue or polling `pgrep` and `memory_pressure`: the slots already do both. Agents working in parallel each take their own slot.
+- **Run one Swift command per checkout.** A second one waits for the first. Wait for a slot instead of writing a queue or polling `pgrep` and `memory_pressure`: the slots already do both. `agent/build-records` shows what each kind of build and test cost today in waiting, running and memory; quote it when reporting a slow build. Agents working in parallel each take their own slot.
 
 [README.md](README.md) lists the conformance harnesses and their environment variables.
 

@@ -1,0 +1,26 @@
+#!/bin/bash
+# Records the peak resident memory, in MB, of a process and its descendants while it runs.
+#
+#   agent/slot-sampler <pid> <file>
+#
+# A build is many compiler processes, so the peak of one process says little. The slot runner in
+# agent/build-env.sh starts this beside each command and reads <file> when the command ends.
+set -u
+pid=$1 out=$2 peak=0
+while kill -0 "$pid" 2>/dev/null; do
+    rss=$(ps -axo pid=,ppid=,rss= | awk -v root="$pid" -v self="$$" '
+        { parent[$1] = $2; kb[$1] = $3 }
+        END {
+            for (p in parent) {
+                q = p
+                while (q != root && q != self && q in parent && q > 1) q = parent[q]
+                if (q == root) sum += kb[p]
+            }
+            print int(sum / 1024)
+        }')
+    if [[ $rss =~ ^[0-9]+$ ]] && ((rss > peak)); then
+        peak=$rss
+        printf '%s\n' "$peak" >"$out"
+    fi
+    sleep "${BROWSER_SLOT_SAMPLE_SECONDS:-2}"
+done
