@@ -191,8 +191,12 @@ package struct SVGTextLayout {
         content = SVGTextContent(text, style: style) { fragment.style(of: $0, inheriting: $1) }
         characters = Array(repeating: Character(), count: content.units.count)
         guard !characters.isEmpty else { return }
-        shape(text: text, style: style, in: fragment)
-        position(in: fragment)
+        var runOfCharacter = [Int](repeating: 0, count: characters.count)
+        for (runIndex, run) in content.runs.enumerated() {
+            for index in run.range { runOfCharacter[index] = runIndex }
+        }
+        shape(text: text, style: style, in: fragment, runOfCharacter: runOfCharacter)
+        position(in: fragment, styles: runOfCharacter)
         // The other code units of a cluster report the same cell.
         for index in characters.indices.dropFirst() where !characters[index].startsCluster {
             characters[index] = characters[index - 1]
@@ -306,7 +310,12 @@ package struct SVGTextLayout {
     }
 
     /// Lay out the whole text on one line, as CSS does, before SVG moves any character.
-    private mutating func shape(text root: Node, style rootStyle: ComputedStyle, in fragment: SVGBounds) {
+    private mutating func shape(
+        text root: Node,
+        style rootStyle: ComputedStyle,
+        in fragment: SVGBounds,
+        runOfCharacter: [Int]
+    ) {
         rootUnicodeBidi = Self.effectiveUnicodeBidi(of: root, style: rootStyle)
         if rootUnicodeBidi == .plaintext {
             baseIsRightToLeft = firstStrongIsRTL(in: 0..<content.units.count, excludingIsolatesOf: root)
@@ -451,10 +460,6 @@ package struct SVGTextLayout {
 
         guard writingMode.isVertical else { return }
 
-        var runOfCharacter = [Int](repeating: 0, count: characters.count)
-        for (runIndex, run) in content.runs.enumerated() {
-            for index in run.range { runOfCharacter[index] = runIndex }
-        }
         var firstGlyphOfCharacter: [Int: Glyph] = [:]
         for glyph in glyphs where firstGlyphOfCharacter[glyph.character] == nil {
             firstGlyphOfCharacter[glyph.character] = glyph
@@ -573,7 +578,7 @@ package struct SVGTextLayout {
     }
 
     /// SVG 2 §11.5.1. Apply the positioning attributes in the order the standard defines.
-    private mutating func position(in fragment: SVGBounds) {
+    private mutating func position(in fragment: SVGBounds, styles: [Int]) {
         let count = characters.count
         var x = [Double?](repeating: nil, count: count)
         var y = x
@@ -583,7 +588,8 @@ package struct SVGTextLayout {
         var userRotations = [Double](repeating: 0, count: count)
         // Ancestors come first, so a descendant overrides their values.
         for (element, style, range) in content.elements.reversed() where !range.isEmpty {
-            if ["textPath", "textpath"].contains(element.tag) {
+            let onPath = ["textPath", "textpath"].contains(element.tag)
+            if onPath {
                 for index in range {
                     x[index] = nil
                     y[index] = nil
@@ -591,7 +597,6 @@ package struct SVGTextLayout {
                 x[range.lowerBound] = 0
                 y[range.lowerBound] = 0
                 paths.append((range, element, style))
-                continue
             }
             guard element.tag != "a" else { continue }
             lazy var lengths = fragment.lengths(of: element, style: style)
@@ -600,8 +605,10 @@ package struct SVGTextLayout {
                     values[index] = lengths.value(token, axis)
                 }
             }
-            assign("x", .horizontal, to: &x)
-            assign("y", .vertical, to: &y)
+            if !onPath {
+                assign("x", .horizontal, to: &x)
+                assign("y", .vertical, to: &y)
+            }
             assign("dx", .horizontal, to: &dx)
             assign("dy", .vertical, to: &dy)
             let angles = svgListTokens(element["rotate"]).map { Double($0) ?? 0 }
@@ -615,8 +622,12 @@ package struct SVGTextLayout {
         for index in 0..<count {
             characters[index].rotation += userRotations[index]
         }
-        // Inside a path the vertical coordinate is a distance from the path.
-        for path in paths { for index in path.range.dropFirst() { y[index] = nil } }
+        // Only the inline axis can restart a chunk along the path.
+        for path in paths {
+            for index in path.range.dropFirst() {
+                if writingMode.isVertical { x[index] = nil } else { y[index] = nil }
+            }
+        }
 
         var shift = CGPoint.zero
         for index in 0..<count {
@@ -637,10 +648,10 @@ package struct SVGTextLayout {
             if x[next] == nil { x[next] = end.x }
             if y[next] == nil { y[next] = end.y }
         }
-        moveChunks(x: x, y: y, dx: dx, dy: dy)
+        moveChunks(x: x, y: y, dx: dx, dy: dy, styles: styles)
         shiftBaselines(in: fragment)
         for path in paths {
-            place(path.range, on: path.element.svgTextPath(in: fragment, style: path.style))
+            place(path.range, styles: styles, on: path.element.svgTextPath(in: fragment, style: path.style))
         }
     }
 
@@ -737,11 +748,8 @@ package struct SVGTextLayout {
     }
 
     /// Each absolute position starts a chunk, which `text-anchor` aligns with that position.
-    private mutating func moveChunks(x: [Double?], y: [Double?], dx: [Double?], dy: [Double?]) {
-        var styles = [Int](repeating: 0, count: characters.count)
-        for (position, run) in content.runs.enumerated() {
-            for index in run.range { styles[index] = position }
-        }
+    private mutating func moveChunks(x: [Double?], y: [Double?], dx: [Double?], dy: [Double?], styles: [Int])
+    {
         let starts = characters.indices.filter {
             characters[$0].startsCluster && (x[$0] != nil || y[$0] != nil)
         }
@@ -794,52 +802,55 @@ package struct SVGTextLayout {
         }
     }
 
-    private mutating func place(_ range: Range<Int>, on path: ResolvedTextPath?) {
+    private mutating func place(_ range: Range<Int>, styles: [Int], on path: ResolvedTextPath?) {
         for index in range where characters[index].startsCluster {
             let character = characters[index]
-            let middle = (path?.offset ?? 0) + character.origin.x + character.advance / 2
-            guard let path, let (point, angle) = path.point(at: middle) else {
+            let inline = character.isVertical ? character.origin.y : character.origin.x
+            let baseline = character.isVertical ? -character.origin.x : character.origin.y
+            let center = inline + character.advance / 2
+            guard let path, let sample = path.point(at: path.offset + center) else {
                 characters[index].isRendered = false
                 continue
             }
+            if path.measure.isClosed {
+                // SVG 2 permits a single circuit relative to the anchor, even when startOffset wraps.
+                let style = content.runs[styles[index]].style
+                let length = path.measure.length
+                let lower: Double
+                switch SVGTextAnchor(style["text-anchor"]) {
+                case .middle: lower = -length / 2
+                case .start: lower = style.directionKind.isRTL ? -length : 0
+                case .end: lower = style.directionKind.isRTL ? 0 : -length
+                }
+                guard (lower...(lower + length)).contains(center) else {
+                    characters[index].isRendered = false
+                    continue
+                }
+            }
+            var (point, angle) = sample
             if path.method == .stretch, character.advance > 0, character.advance.isFinite {
-                let half = character.advance / 2
-                let d0 = max(0, middle - half)
-                let d1 = min(path.measure.length, middle + half)
-                if d1 > d0,
-                    let p0 = path.point(at: d0)?.point,
-                    let p1 = path.point(at: d1)?.point
-                {
+                let start = path.offset + inline
+                let end = start + character.advance
+                let d0 = path.measure.isClosed ? start : max(0, start)
+                let d1 = path.measure.isClosed ? end : min(path.measure.length, end)
+                if d1 > d0, let p0 = path.point(at: d0)?.point, let p1 = path.point(at: d1)?.point {
                     let dx = p1.x - p0.x
                     let dy = p1.y - p0.y
-                    let chord = hypot(dx, dy)
-                    let fullSpan = d1 - d0
-                    let targetChord =
-                        fullSpan > 0 && fullSpan < character.advance
-                        ? chord * (character.advance / fullSpan) : chord
-                    if chord > 0, chord.isFinite, targetChord > 0, targetChord.isFinite {
-                        let chordAngle = atan2(dy, dx)
-                        let mid = CGPoint(x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2)
-                        let factor = targetChord / character.advance
-                        characters[index].origin = CGPoint(
-                            x: mid.x - cos(chordAngle) * targetChord / 2
-                                - sin(chordAngle) * character.origin.y,
-                            y: mid.y - sin(chordAngle) * targetChord / 2
-                                + cos(chordAngle) * character.origin.y
-                        )
-                        characters[index].advance = targetChord
+                    let factor = hypot(dx, dy) / (d1 - d0)
+                    if factor > 0, (factor * character.advance).isFinite {
+                        point = CGPoint(x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2)
+                        angle = atan2(dy, dx)
+                        characters[index].advance *= factor
                         characters[index].stretch *= factor
-                        characters[index].rotation += chordAngle * 180 / .pi
-                        continue
                     }
                 }
             }
-            // Center the glyph on the point, then move it away from the path by its baseline offset.
+            let half = characters[index].advance / 2
             characters[index].origin = CGPoint(
-                x: point.x - cos(angle) * character.advance / 2 - sin(angle) * character.origin.y,
-                y: point.y - sin(angle) * character.advance / 2 + cos(angle) * character.origin.y
+                x: point.x - cos(angle) * half - sin(angle) * baseline,
+                y: point.y - sin(angle) * half + cos(angle) * baseline
             )
-            characters[index].rotation += angle * 180 / .pi
+            characters[index].rotation += angle * 180 / .pi - (character.isVertical ? 90 : 0)
         }
     }
 }
@@ -1006,7 +1017,14 @@ private struct ResolvedTextPath {
     /// Evaluates position and tangent angle at `distance` along the textPath direction.
     /// For `side="right"`, traversal runs from `measure.length` backwards with tangent rotated by π.
     func point(at distance: Double) -> (point: CGPoint, angle: Double)? {
-        guard distance.isFinite, distance >= 0, distance <= measure.length else { return nil }
+        guard distance.isFinite else { return nil }
+        var distance = distance
+        if measure.isClosed {
+            distance = distance.truncatingRemainder(dividingBy: measure.length)
+            if distance < 0 { distance += measure.length }
+        } else if distance < 0 || distance > measure.length {
+            return nil
+        }
         let sampleDistance = side == .right ? measure.length - distance : distance
         guard let (pt, angle) = measure.point(at: sampleDistance) else { return nil }
         return (pt, side == .right ? angle + .pi : angle)
