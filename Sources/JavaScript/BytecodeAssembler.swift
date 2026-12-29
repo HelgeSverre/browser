@@ -227,13 +227,27 @@ struct JSBytecodeAssembler {
             words.append(Int32(count))
         case (.name, .name(let text, let packed)):
             words.append(Int32(self.index(of: text, packed)))
-        case (.property, .property(let property)): append(property, to: \.properties)
-        case (.plan, .plan(let plan)): append(plan, to: \.plans)
-        case (.function, .function(let node)): append(node, to: \.functions)
-        case (.pattern, .pattern(let pattern)): append(pattern, to: \.patterns)
-        case (.expression, .expression(let expression)): append(expression, to: \.expressions)
-        case (.template, .template(let site)): append(site, to: \.templates)
-        case (.block, .block(let block)): append(block, to: \.blocks)
+        case (.property, .property(let property)):
+            words.append(Int32(tables.properties.count))
+            tables.properties.append(property)
+        case (.plan, .plan(let plan)):
+            words.append(Int32(tables.plans.count))
+            tables.plans.append(plan)
+        case (.function, .function(let node)):
+            words.append(Int32(tables.functions.count))
+            tables.functions.append(node)
+        case (.pattern, .pattern(let pattern)):
+            words.append(Int32(tables.patterns.count))
+            tables.patterns.append(pattern)
+        case (.expression, .expression(let expression)):
+            words.append(Int32(tables.expressions.count))
+            tables.expressions.append(expression)
+        case (.template, .template(let site)):
+            words.append(Int32(tables.templates.count))
+            tables.templates.append(site)
+        case (.block, .block(let block)):
+            words.append(Int32(tables.blocks.count))
+            tables.blocks.append(block)
         case (.variable, .variable(let variable)):
             words.append(Int32(variable.index * MemoryLayout<JSEnvironmentSite>.stride))
         case (.table, .integerTable(let low, let clauses, let otherwise)):
@@ -266,21 +280,16 @@ struct JSBytecodeAssembler {
         }
     }
 
-    private mutating func append<Element>(
-        _ element: Element,
-        to table: WritableKeyPath<JSCodeTables, [Element]>
-    ) {
-        words.append(Int32(tables[keyPath: table].count))
-        tables[keyPath: table].append(element)
-    }
-
     /// Equal numbers and strings share a constant. The two zeros are different numbers.
     private mutating func index(of value: JSValue) -> Int {
         let next = constants.count
         if next < Self.searchLimit {
             for index in 0..<next where Self.areSame(constants[index], value) { return index }
         } else {
-            if next == Self.searchLimit { for index in 0..<next { remember(constants[index], at: index) } }
+            if next == Self.searchLimit {
+                numbers.reserveCapacity(Self.searchLimit)
+                for index in 0..<next { remember(constants[index], at: index) }
+            }
             switch value {
             case .number(let number): if let index = numbers[number.bitPattern] { return index }
             case .string(let text): if let index = strings[text] { return index - 1 }
@@ -288,7 +297,7 @@ struct JSBytecodeAssembler {
             }
             remember(value, at: next)
         }
-        if next == 0 { constants.reserveCapacity(8) }
+        if next == 0 { constants.reserveCapacity(12) }
         constants.append(value)
         return next
     }
