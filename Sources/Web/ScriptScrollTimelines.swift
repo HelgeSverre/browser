@@ -41,7 +41,13 @@ class ScrollTimelineState: TimelineState {
 
     override var isProgressBased: Bool { true }
 
-    var isHorizontal: Bool { axis == "x" || axis == "inline" }
+    func isHorizontal(in bridge: ScriptBridge, source: Node? = nil) -> Bool {
+        if axis == "x" { return true }
+        if axis == "y" { return false }
+        let node = source ?? sourceNode ?? bridge.document.firstElementChild
+        let writingMode = node.flatMap { bridge.computedStyle($0, nil)["writing-mode"] } ?? ""
+        return ScrollTimelineAxis(rawValue: axis)?.isHorizontal(writingMode: writingMode) ?? false
+    }
 
     func sourceBox(in bridge: ScriptBridge) -> ClientBox? {
         guard !sourceIsNull else { return nil }
@@ -51,9 +57,10 @@ class ScrollTimelineState: TimelineState {
 
     func progress(in bridge: ScriptBridge) -> Double? {
         guard let box = sourceBox(in: bridge) else { return nil }
-        let offset = isHorizontal ? Double(box.scrollOffset.x) : Double(box.scrollOffset.y)
+        let horizontal = isHorizontal(in: bridge)
+        let offset = horizontal ? Double(box.scrollOffset.x) : Double(box.scrollOffset.y)
         let extent =
-            isHorizontal
+            horizontal
             ? Double(box.scrollSize.width - box.size.width) : Double(box.scrollSize.height - box.size.height)
         guard extent > 0, extent.isFinite else { return nil }
         return min(1, max(0, offset / extent))
@@ -63,10 +70,11 @@ class ScrollTimelineState: TimelineState {
     /// when no intervening element scrolls on the selected axis.
     func isNearestSource(for target: Node, in bridge: ScriptBridge) -> Bool {
         guard let source = sourceNode, source.contains(target) else { return false }
+        let horizontal = isHorizontal(in: bridge, source: source)
         for node in target.elementAncestors {
             guard let box = bridge.clientGeometry?.box(for: node) else { return false }
             let scrolls =
-                isHorizontal
+                horizontal
                 ? box.scrollSize.width > box.size.width : box.scrollSize.height > box.size.height
             if node === source { return scrolls }
             if scrolls { return false }
@@ -111,7 +119,7 @@ final class ViewTimelineState: ScrollTimelineState {
     func nearestSource(in bridge: ScriptBridge) -> Node? {
         subjectNode?.elementAncestors.first { node in
             guard let box = bridge.clientGeometry?.box(for: node) else { return false }
-            return isHorizontal
+            return isHorizontal(in: bridge, source: node)
                 ? box.scrollSize.width > box.size.width : box.scrollSize.height > box.size.height
         } ?? bridge.document.firstElementChild
     }
@@ -128,14 +136,13 @@ final class ViewTimelineState: ScrollTimelineState {
         guard let subject = subjectNode, let subjectBox = bridge.clientGeometry?.box(for: subject),
             let subjectFrame = subjectBox.rects.first
         else { return nil }
-        let horizontal = isHorizontal
-        let subjectStart = horizontal ? Double(subjectFrame.minX) : Double(subjectFrame.minY)
-        let subjectSize = horizontal ? Double(subjectFrame.width) : Double(subjectFrame.height)
-        guard subjectSize >= 0 else { return nil }
-
         guard let node = nearestSource(in: bridge), let source = bridge.clientGeometry?.box(for: node),
             let frame = source.rects.first
         else { return nil }
+        let horizontal = isHorizontal(in: bridge, source: node)
+        let subjectStart = horizontal ? Double(subjectFrame.minX) : Double(subjectFrame.minY)
+        let subjectSize = horizontal ? Double(subjectFrame.width) : Double(subjectFrame.height)
+        guard subjectSize >= 0 else { return nil }
         let portSize = horizontal ? Double(source.size.width) : Double(source.size.height)
         let extent = horizontal ? Double(source.scrollSize.width) : Double(source.scrollSize.height)
         guard extent > portSize else { return nil }
