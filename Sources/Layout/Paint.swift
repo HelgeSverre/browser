@@ -303,7 +303,7 @@ final class PaintPass {
         let enclosingPort: ScrollPort?
         let inheritedVisibility: Visibility
         let ancestorTextVisible: Bool
-        let hasBackdropAncestor: Bool
+        let hasEffectAncestor: Bool
         let flow: FlowPaint?
         let fixedBackgroundArea: CGRect?
 
@@ -314,7 +314,7 @@ final class PaintPass {
             enclosingPort: ScrollPort?,
             inheritedVisibility: Visibility,
             ancestorTextVisible: Bool,
-            hasBackdropAncestor: Bool = false,
+            hasEffectAncestor: Bool = false,
             flow: FlowPaint?,
             fixedBackgroundArea: CGRect? = nil
         ) {
@@ -324,7 +324,7 @@ final class PaintPass {
             self.enclosingPort = enclosingPort
             self.inheritedVisibility = inheritedVisibility
             self.ancestorTextVisible = ancestorTextVisible
-            self.hasBackdropAncestor = hasBackdropAncestor
+            self.hasEffectAncestor = hasEffectAncestor
             self.flow = flow
             self.fixedBackgroundArea = fixedBackgroundArea
         }
@@ -337,7 +337,7 @@ final class PaintPass {
                 enclosingPort: nil,
                 inheritedVisibility: .visible,
                 ancestorTextVisible: true,
-                hasBackdropAncestor: false,
+                hasEffectAncestor: false,
                 flow: nil
             )
         }
@@ -903,7 +903,7 @@ final class PaintPass {
             port: frame.port,
             visibility: frame.visibility,
             textVisible: frame.textVisible,
-            hasBackdropAncestor: frame.context.hasBackdropAncestor || frame.effects?.backdrop != nil,
+            hasEffectAncestor: frame.context.hasEffectAncestor || frame.effects != nil,
             flow: delayed ? nil : flow,
             fixedBackgroundArea: frame.fixedBackgroundArea
         )
@@ -993,11 +993,12 @@ final class PaintPass {
             result.displayList.commands.removeSubrange(start...)
         } else if let effects {
             if let recording {
-                if effects.backdrop != nil,
+                // Isolation discards a statically transparent group, but we still record its hit regions.
+                if effects.backdrop != nil, !effects.isAlwaysTransparent,
                     !recording.acceptsRetainedBackdrop(
                         effects,
                         for: box,
-                        hasBackdropAncestor: frame.context.hasBackdropAncestor
+                        hasEffectAncestor: frame.context.hasEffectAncestor
                     )
                 {
                     recording.supported = false
@@ -1128,7 +1129,7 @@ final class PaintPass {
         port: ScrollPort?,
         visibility: Visibility,
         textVisible: Bool,
-        hasBackdropAncestor: Bool,
+        hasEffectAncestor: Bool,
         flow: FlowPaint?,
         fixedBackgroundArea: CGRect?
     ) -> VisitContext {
@@ -1142,7 +1143,7 @@ final class PaintPass {
             enclosingPort: port,
             inheritedVisibility: visibility,
             ancestorTextVisible: textVisible,
-            hasBackdropAncestor: hasBackdropAncestor,
+            hasEffectAncestor: hasEffectAncestor,
             flow: flow,
             fixedBackgroundArea: fixed ? nil : fixedBackgroundArea
         )
