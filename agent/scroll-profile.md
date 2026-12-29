@@ -114,3 +114,29 @@ All times are milliseconds. The columns partition the wait. Dispatch runs from i
 The injected interval measured 102.79 ms within preparation. The two control totals differed by 99.92 ms. Unaccounted time after rounding was at most 0.03 ms. Ordinary viewport paint alone took 15.84–16.34 ms within preparation on the live page. Waiting to enter preparation accounted for 95–96% of the total. The first changing submissions were already at 1,480, 1,380 and 1,240 px. All three runs reached 12,000 px. Visible Chrome reached the same offset in 1,200 callbacks with maximum timestamp and entry gaps of 17.1 and 16.4 ms. Neither submission nor callback timing measures physical display.
 
 A separate one-second sample during startup caught the document actor executing an inserted module. Both stack samples showed a custom element upgrade callback reading geometry and triggering document layout through `ClientGeometry.currentLayout`. Three other document workers were waiting. Two samples cannot establish the share of time spent in that callback. Sampling increased the observed wait to 3.00 s, so exclude this run from the table. Issue #2566 tests whether the first preview can use committed content while the actor is busy.
+
+### Document work before the first changing submission
+
+On release `f0c6f6443` repeat the foreground protocol with temporary probes around synchronous script tasks, inserted modules, custom element callbacks, client box reads, layout reconstruction and scroll recording. Use the same monotonic clock for all events and the thread CPU clock within synchronous spans. Merge overlapping intervals before summing elapsed time. Count a box read and its nested layout lookup once. Never subtract CPU readings across an actor hop. The three live runs had 600 visible ticks each, no sampled build overlap and reached 12,000 px.
+
+Times below are milliseconds relative to first input. The queue starts when the view requests document preparation at +0.39 ms in each run. The script interval is the synchronous task already running at input.
+
+| Run | Last stationary submission | Script interval | Script CPU | Queue duration | Preparation | First change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | −116.10 | −122.08 to 1138.06 | 1259.97 | 1138.53 | 36.62 | 1187.73 |
+| 2 | −114.27 | −115.92 to 34.68 | 150.58 | 34.32 | 36.71 | 82.23 |
+| 3 | −117.31 | −123.20 to 1129.02 | 1251.99 | 1129.47 | 36.01 | 1177.69 |
+
+Each final idle recording request queued at −9.12, −7.24 or −10.34 ms. Input canceled it before admission. Each returned at the end of the queue interval with no snapshot and under 0.01 ms of thread CPU. Two earlier requests per run were also canceled, one after doing 20–22 ms of recording. The on-demand snapshot within preparation cost 17.92–18.94 ms of CPU. Rendering and handoff took the remaining 12.19, 10.81 and 11.82 ms. The next revision arrived at +1238.84, +71.57 or +1236.66 ms respectively. Only run 2 changed revision before its first moving submission.
+
+An inserted module ran in every trace. Its timing determined whether the first scroll had to wait. Each module performed 14 client box reads and four full layout rebuilds. These figures cover the whole module including work before input. The last two columns are nested within module time.
+
+| Run | Module start | Module elapsed | Module CPU | Box reads elapsed | Rebuilds elapsed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | −122.07 | 1260.10 | 1259.94 | 1221.13 | 1193.02 |
+| 2 | 865.88 | 1314.51 | 1313.44 | 1272.77 | 1242.81 |
+| 3 | −123.19 | 1252.18 | 1251.95 | 1214.41 | 1187.46 |
+
+Between input and first change, geometry reads occupied 1102.57, 0 and 1094.30 ms respectively. The short run was executing a different script task with no geometry reads. Custom element callbacks accounted for 912–955 ms per module, overlapping geometry work. Windowed Chrome reached the same offset with 1,201 visible callbacks and a maximum callback entry interval of 12.6 ms. This measures scheduling only.
+
+For a control, put a 24 px block before a block-level custom element and follow it with 100 sections of height 160 px. Define the element after 1.2 seconds. In its connected callback, read its offsetTop 12 times. Repeat with the preceding block set to 25 through 36 px, one change before each read. Without writes, the 12 reads cost 12.45 ms including one rebuild. With writes, they cost 75.80 ms including 12 rebuilds. Both controls had a ready preview within the two-second settling window. Issue #2570 targets reuse across these simple height changes. The live modules also had other invalidations, so the control alone cannot predict the live gain.
