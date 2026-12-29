@@ -1670,12 +1670,13 @@ final class Viewport: NSView, NSMenuItemValidation {
         else { return }
         preparingScroll = Task { [weak self, content] in
             defer { if !Task.isCancelled { self?.preparingScroll = nil } }
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            do { try await Task.sleep(for: ScrollUpdate.preparationDelay) } catch { return }
             let retained = await content.scrollContent(for: frame)
             guard !Task.isCancelled, let self, frameData?.documentID == frame.documentID,
                 frameData?.request == frame.request, revision == frame.request.revision
             else { return }
             frameData?.scrolling = retained
+            frameData?.preparedScrollWhileIdle = retained != nil
         }
     }
 
