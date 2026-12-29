@@ -94,6 +94,19 @@ extension ViewportTests {
         )
     }
 
+    /// A window or session can keep the profile lock after the browser quits.
+    /// Yield until the next launch can open the same directory for writing.
+    func released(_ directory: URL) async {
+        for _ in 0..<1000 {
+            let isFree = autoreleasepool {
+                !UserProfile(location: .directory(directory)).isReadOnly
+            }
+            if isFree { return }
+            await Task.yield()
+        }
+        Issue.record("The ended launch still holds its profile.")
+    }
+
     /// Waits until a tab has loaded, run its page's tasks and drawn. A page's script may start
     /// another load, so the load and the tasks are awaited twice.
     func settle(_ tab: BrowserTab) async {

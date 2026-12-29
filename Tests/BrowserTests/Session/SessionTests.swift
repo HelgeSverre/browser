@@ -35,19 +35,6 @@ extension ViewportTests {
         #expect(browser.windows.isEmpty)
     }
 
-    /// Wait until an ended launch has let go of its profile, so the next one may save to it. A
-    /// window that closed is released only when the main thread finishes the work it was doing.
-    private func released(_ directory: URL) async {
-        for _ in 0..<1000 {
-            let isFree = autoreleasepool {
-                UserProfile(location: .directory(directory)).settings.failure != .locked
-            }
-            if isFree { return }
-            await Task.yield()
-        }
-        Issue.record("The ended launch still holds its profile.")
-    }
-
     private func sessionFile(in directory: URL) -> URL {
         directory.appending(path: "session.json")
     }
