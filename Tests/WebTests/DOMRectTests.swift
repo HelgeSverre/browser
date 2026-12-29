@@ -9,18 +9,24 @@ import Testing
 
 @Suite("Geometry rectangles")
 struct DOMRectTests {
-    @Test(arguments: [false, true])
-    func blockSpacingWritesReflowTheMeasuredSibling(overflowing: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func blockSpacingWritesReflowTheMeasuredSibling(overflowing: Bool, flex: Bool) async throws {
         let session = BrowserSession()
         let trace = ForcedLayoutTrace()
         let page = Page(
             html: """
                 <!doctype html><style>
+                  \(flex ? """
+                  #panel {display:flex}
+                  #other[style] + div {height:31px}
+                  @keyframes fade {from {opacity:1} to {opacity:.5}}
+                  #other {animation:fade 8s linear infinite}
+                  """ : "")
                   body {margin:0} #panel {height:100px;overflow:auto;background:green}
                   #next {display:block;height:14px;background:blue} footer {height:160px}
                 </style>
                 <div id=panel>\(overflowing ? "<div style='height:150px'>content</div>" : "text")</div>
-                <a id=next href="#end"></a><footer></footer>
+                <a id=next href="#end"></a><footer></footer><div id=other></div><div></div>
                 """,
             url: URL(string: "https://example.test/")!
         )
@@ -36,7 +42,7 @@ struct DOMRectTests {
             for (let i = 0; i < 3; ++i) {
                 panel.style.marginRight = (5 + i) + 'px';
                 panel.style.marginBottom = (8 + i) + 'px';
-                panel.style.maxHeight = (70 - 4*i) + 'px';
+                panel.style.maxHeight = \(flex ? "'calc(' + (80 - 4*i) + 'px - 10px)'" : "(70 - 4*i) + 'px'");
                 const top = after.getBoundingClientRect().top;
                 rows.push(top, panel.getBoundingClientRect().width, panel.scrollHeight);
                 if (document.elementFromPoint(5, top + 1) !== after) throw Error('miss');
@@ -66,6 +72,49 @@ struct DOMRectTests {
         }
         #expect(backgrounds(retained).contains(CGRect(x: 0, y: 72, width: 200, height: 14)))
         #expect(backgrounds(retained) == backgrounds(fresh))
+    }
+
+    @Test(arguments: ["sibling", "generated", "animation"])
+    func sizingWritesPreserveStyleDependencies(dependency: String) async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let rule: String
+        switch dependency {
+        case "sibling": rule = "#panel[style] + div {height:31px}"
+        case "generated": rule = "#panel[style] + div::before {content:''; display:block; height:20px}"
+        default:
+            rule =
+                "@keyframes fade {from {opacity:1} to {opacity:.5}} #child {animation:fade 8s linear infinite}"
+        }
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body {margin:0} #panel {display:flex;height:100px} #next {min-height:11px}
+                \(rule)
+                </style><div id=panel><span id=child>text</span></div><div id=next></div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.forcedLayoutTrace = trace
+        let size = CGSize(width: 200, height: 120)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let result = try context.evaluate(
+            """
+            const panel=document.getElementById('panel'), next=document.getElementById('next');
+            const before=next.getBoundingClientRect().height;
+            panel.style.marginBottom='8px';
+            panel.style.maxHeight='calc(80px - 10px)';
+            const rect=next.getBoundingClientRect();
+            [before,rect.top,rect.height].join(',')
+            """
+        )
+        let height = dependency == "sibling" ? 31 : dependency == "generated" ? 20 : 11
+        #expect(result.description == "11,78,\(height)")
+        #expect(trace.entries.map(\.kind) == [.full, .full])
+        let retained = try #require(page.clientGeometry?.interactionLayout())
+        #expect(retained.frames == page.makeLayout(viewport: size).paint(scroll: 0).frames)
     }
 
     @Test(arguments: [false, true])
