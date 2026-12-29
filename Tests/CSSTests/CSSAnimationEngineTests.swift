@@ -1528,6 +1528,19 @@ struct CSSAnimationEngineTests {
         #expect(ScrollTimeline.parseRangeEdge("entry calc(20% + 1deg)") == nil)
         #expect(ScrollTimeline.parseRangeEdge("calc(2 + 3)") == nil)
 
+        let calculated = try #require(
+            ScrollTimeline.parseAnimationTimeline("view(y calc(10% + 1em) calc(20% - 5px))")
+        )
+        guard case .view(_, let inset) = calculated else {
+            Issue.record("Expected a view timeline")
+            return
+        }
+        let insetLengths = CSSLength(fontSize: 12, viewport: .zero)
+        #expect(inset.start.resolve(scrollportSize: 200, lengths: insetLengths) == 32)
+        #expect(inset.end.resolve(scrollportSize: 200, lengths: insetLengths) == 35)
+        #expect(ScrollTimeline.parseAnimationTimeline(ScrollTimeline.serialize(calculated)) == calculated)
+        #expect(ScrollTimeline.parseInset("calc(5% + 1s)") == nil)
+
         // Shorthand expansion + named range math (V=200, S=100, S_0=500, no inset):
         // cover=[300,600], contain=[400,500], entry=[300,400], exit=[500,600].
         let sheet = StyleSheet(

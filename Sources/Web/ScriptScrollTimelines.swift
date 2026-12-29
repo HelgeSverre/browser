@@ -173,8 +173,8 @@ final class ViewTimelineState: ScrollTimelineState {
             case .auto: return automaticInset
             case .percentage(let ratio): return portSize * ratio
             case .length(let value, "px"): return value
-            case .length(let value, let unit):
-                return bridge.computedValues(of: subject).pixels(value, unit) ?? 0
+            case .length, .calculation:
+                return edge.resolve(scrollportSize: portSize, lengths: bridge.timelineLengths(for: subject))
             }
         }
         // Client rectangles already include the current scroll displacement.
@@ -275,6 +275,7 @@ extension ScriptBridge {
                 case .auto: return .object(typedOM.make(.keyword("auto"), property: "view-timeline-inset"))
                 case .percentage(let ratio): return .object(typedOM.make(.unit(ratio * 100, "percent")))
                 case .length(let value, let unit): return .object(typedOM.make(.unit(value, unit)))
+                case .calculation(let expression): return .object(typedOM.make(expression))
                 }
             }
             return try context.makeArray([typed(state.inset.start), typed(state.inset.end)])
@@ -341,11 +342,7 @@ extension ScriptBridge {
 
     private func typedInsetEdge(_ object: JSObject) throws -> ViewTimelineInsetEdge {
         if let keyword = object.hostState as? KeywordStyleValue, keyword.value == "auto" { return .auto }
-        switch try AnimationRangeOffset(typed: object, context: context) {
-        case .calculation: throw JSError.type("Expected a simple ViewTimeline inset")
-        case .percentage(let ratio): return .percentage(ratio)
-        case .length(let value, let unit): return .length(value, unit)
-        }
+        return ViewTimelineInsetEdge(offset: try AnimationRangeOffset(typed: object, context: context))
     }
 }
 

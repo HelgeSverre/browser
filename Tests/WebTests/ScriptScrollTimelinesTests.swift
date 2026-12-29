@@ -146,6 +146,56 @@ import Testing
         #expect(page.title == "50px/150px|40px/200px|45px/150px|-20px/140px|-55px/140px")
     }
 
+    @Test func viewInsetGeometryAndAnimatedOpacityStayInSync() async throws {
+        let page = Page(
+            html: """
+                <div id="port" style="overflow:auto;width:200px;height:100px;scroll-padding:10% 0 20%">
+                  <div style="height:200px"></div>
+                  <div id="item" style="height:50px"></div>
+                  <div style="height:400px"></div>
+                </div>
+                """,
+            url: url
+        )
+        defer { page.close() }
+        let session = BrowserSession()
+        try await page.prepare(session: session)
+        _ = page.makeLayout(viewport: CGSize(width: 240, height: 160))
+        _ = try await page.evaluateConsole(
+            """
+            const port = document.querySelector("#port"), item = document.querySelector("#item");
+            const errors = [];
+            function check(inset, first, second) {
+              try {
+                const timeline = new ViewTimeline({subject:item, inset});
+                const motion = item.animate([{opacity:0}, {opacity:1}], {timeline,fill:"both"});
+                for (const [size, font, [start, end]] of [[100,10,first], [200,12,second]]) {
+                  port.style.height = size + "px";
+                  item.style.fontSize = font + "px";
+                  port.scrollTop = 175;
+                  const progress = (175 - start) / (end - start);
+                  const actual = [timeline.currentTime.value / 100, motion.effect.getComputedTiming().progress,
+                                  Number(getComputedStyle(item).opacity)];
+                  if (timeline.startOffset.value !== start || timeline.endOffset.value !== end ||
+                      !actual.every(v => Math.abs(v - progress) < .00001))
+                    errors.push([timeline.startOffset, timeline.endOffset, ...actual].join(","));
+                }
+                motion.cancel();
+              } catch (error) { errors.push(String(error)); }
+            }
+            check("auto", [120,240], [40,230]);
+            check("auto calc(20% - 5px)", [115,240], [35,230]);
+            check("calc(10% + 1em) calc(20% - 5px)", [115,230], [35,218]);
+            check([CSS.percent(10).add(CSS.em(1)), CSS.percent(20).sub(CSS.px(5))], [115,230], [35,218]);
+            document.title = errors.length ? errors.join("|") : "ok";
+            """,
+            in: page.console,
+            session: session
+        )
+        #expect(page.diagnostics.isEmpty)
+        #expect(page.title == "ok")
+    }
+
     @Test func logicalTimelineAxesFollowTheScrollerWritingMode() async throws {
         let page = Page(
             html: """
