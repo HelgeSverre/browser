@@ -129,7 +129,13 @@ enum NavigatedDocument {
         )
         document.quirksMode = false
         if let pre = document.descendants.first(where: { $0.tag == "pre" }), !text.isEmpty {
-            pre.append(Node(tag: "#text", data: text))
+            // HTML §7.5.4 uses the parser's input stream even for plain text. Inserting a text
+            // node directly skips its newline normalization.
+            let normalized =
+                text.utf8.contains(13)
+                ? text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                : text
+            pre.append(Node(tag: "#text", data: normalized))
         }
         return document
     }

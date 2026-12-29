@@ -214,10 +214,11 @@ extension FileListing {
         guard let space = line.firstIndex(of: UInt8(ascii: " ")) else { return nil }
         var facts: [String: Data] = [:]
         for fact in line[..<space].split(separator: UInt8(ascii: ";")) {
-            let parts = fact.split(separator: UInt8(ascii: "="), maxSplits: 1)
-            if parts.count == 2 {
-                facts[String(decoding: parts[0], as: UTF8.self).lowercased()] = Data(parts[1])
-            }
+            guard let equals = fact.firstIndex(of: UInt8(ascii: "=")) else { continue }
+            let name = String(decoding: fact[..<equals], as: UTF8.self).lowercased()
+            let value = fact[fact.index(after: equals)...]
+            // An empty Perm fact reports no rights. An absent one leaves them unknown.
+            if !value.isEmpty || name == "perm" { facts[name] = Data(value) }
         }
         func text(_ names: String...) -> String? {
             names.lazy.compactMap { facts[$0] }.first.map { String(decoding: $0, as: UTF8.self) }

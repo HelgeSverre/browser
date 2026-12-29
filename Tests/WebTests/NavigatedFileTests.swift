@@ -9,14 +9,14 @@ struct NavigatedFileTests {
     @Test func fileServerTextAndImagesRenderSafelyWithoutHTMLInjection() throws {
         let textURL = try #require(URL(string: "ftp://example.test/docs/notes.txt"))
         let textResponse = Response(
-            data: Data("<b>hello</b> ".utf8) + Data([0xE9]),
+            data: Data("<b>hello</b>\r\n\r\nnext\r".utf8) + Data([0xE9]),
             url: textURL,
             status: 200,
             mimeType: "text/plain"
         )
         let textDoc = try #require(NavigatedDocument.nonHTML(for: textResponse))
         #expect(!textDoc.descendants.contains { $0.tag == "b" })
-        #expect(textDoc.descendants.first { $0.tag == "pre" }?.textContent == "<b>hello</b> \u{E9}")
+        #expect(textDoc.descendants.first { $0.tag == "pre" }?.textContent == "<b>hello</b>\n\nnext\n\u{E9}")
 
         let imageResponse = Response(
             data: Data("GIF89a".utf8),
@@ -35,7 +35,7 @@ struct NavigatedFileTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let specialFile = root.appending(path: "a#b?c%d e.txt")
-        try Data("<b>not html</b>".utf8).write(to: specialFile)
+        try Data("first\r\n<b>not html</b>\n".utf8).write(to: specialFile)
 
         let png = try #require(
             Data(
@@ -70,7 +70,9 @@ struct NavigatedFileTests {
         // Plain text opens in <pre> without creating HTML elements.
         let textPage = try await Page.load(resolvedSpecial)
         #expect(!textPage.document.descendants.contains { $0.tag == "b" })
-        #expect(textPage.document.descendants.first { $0.tag == "pre" }?.textContent == "<b>not html</b>")
+        #expect(
+            textPage.document.descendants.first { $0.tag == "pre" }?.textContent == "first\n<b>not html</b>\n"
+        )
 
         // Image opens from data: URI of the bytes read.
         let imagePage = try await Page.load(imageURL)
