@@ -7,7 +7,7 @@ struct Manifest: Decodable, Sendable {
         if let directory = ProcessInfo.processInfo.environment["BROWSER_WPT_ROOT"] {
             return URL(fileURLWithPath: directory, isDirectory: true)
         }
-        return URL(fileURLWithPath: #filePath)
+        return sourceFileURL()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "agent/specs/wpt")
     }()

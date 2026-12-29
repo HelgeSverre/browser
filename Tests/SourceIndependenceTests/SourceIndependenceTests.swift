@@ -7,7 +7,7 @@ import Testing
 struct SourceIndependenceTests {
     @Test(arguments: ["Sources", "Tests"])
     func noSiteIdentifiersOrFixturePaths(in directory: String) async throws {
-        let root = URL(fileURLWithPath: #filePath)
+        let root = sourceFileURL()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let sourceRoot = root.appending(path: directory)
         let list = try String(
@@ -103,7 +103,7 @@ struct SourceIndependenceTests {
     }
 
     @Test func shellModulesStayOutOfTheEngine() async throws {
-        let root = URL(fileURLWithPath: #filePath)
+        let root = sourceFileURL()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let sources = root.appending(path: "Sources")
         let targets = try FileManager.default.contentsOfDirectory(atPath: sources.path)

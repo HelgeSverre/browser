@@ -11,7 +11,7 @@ struct ScriptingDefinitionTests {
     private let definition: XMLDocument
 
     init() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let root = sourceFileURL().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         definition = try XMLDocument(contentsOf: root.appending(path: "Tools/Browser.sdef"))
     }

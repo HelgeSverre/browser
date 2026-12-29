@@ -4,7 +4,7 @@ import Testing
 
 @Suite("JavaScript runtime")
 struct JavaScriptRuntimeTests {
-    private static let root = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Runtime")
+    private static let root = sourceFileURL().deletingLastPathComponent().appending(path: "Runtime")
 
     @Test("Language behavior", arguments: try JavaScriptTestRunner.files(in: [root]))
     func script(_ file: URL) throws {

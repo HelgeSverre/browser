@@ -6,7 +6,7 @@ import Testing
 
 @Suite("Pinned WebAssembly Core cases")
 struct WebAssemblySpecTests {
-    private static let root = URL(filePath: #filePath)
+    private static let root = sourceFileURL()
         .deletingLastPathComponent()
         .deletingLastPathComponent()
         .deletingLastPathComponent()

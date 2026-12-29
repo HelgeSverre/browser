@@ -272,7 +272,7 @@ struct FileBrowserModelTests {
     }
 
     @Test func fileViewSourcesContainZeroProtocolChecks() throws {
-        let root = URL(fileURLWithPath: #filePath)
+        let root = sourceFileURL()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()

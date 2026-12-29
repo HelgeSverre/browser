@@ -164,8 +164,10 @@ warm_build() (
     cd "$1"
     # shellcheck source=agent/build-env.sh
     source "$tools/build-env.sh"
-    BROWSER_SLOT_LABEL='agent/worktree warm' \
-        browser_run_with_build_lock swift build -j "$(browser_build_jobs)" --build-tests
+    cache=()
+    while IFS= read -r arg; do [[ -z $arg ]] || cache+=("$arg"); done < <(browser_build_cache_args)
+    BROWSER_SLOT_LABEL='agent/worktree warm' browser_run_with_build_lock \
+        swift build -j "$(browser_build_jobs)" ${cache[@]+"${cache[@]}"} --build-tests
 )
 
 warm() {

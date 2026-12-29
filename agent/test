@@ -287,6 +287,7 @@ while ((i < ${#args[@]})); do
     i=$((i + 1))
 done
 [[ -n $has_jobs ]] || build_args=(-j "$jobs" ${build_args[@]+"${build_args[@]}"})
+while IFS= read -r arg; do [[ -z $arg ]] || build_args+=("$arg"); done < <(browser_build_cache_args)
 
 logs=.build/agent-test
 mkdir -p "$logs"
