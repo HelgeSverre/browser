@@ -158,18 +158,39 @@ func require(_ query: String) -> AXUIElement {
 
 // MARK: Events
 
-func isFrontmost() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
+func isFrontmost(_ targetPid: pid_t) -> Bool {
+    NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPid
+}
 
-/// Bring the target to the front. A background tool may not activate another application, so this
-/// goes through accessibility, as assistive technology does.
-func activate() {
-    AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-    for _ in 0..<20 where !isFrontmost() { usleep(50_000) }
-    if !isFrontmost() {
-        NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows])
-        for _ in 0..<20 where !isFrontmost() { usleep(50_000) }
+func isFrontmost() -> Bool { isFrontmost(pid) }
+
+/// Bring a process to the front. A background tool may not activate another application directly,
+/// so try accessibility first, then AppKit, and finally System Events (needed on macOS 15+).
+func bringToFront(_ targetPid: pid_t) {
+    let target = AXUIElementCreateApplication(targetPid)
+    AXUIElementSetAttributeValue(target, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    for _ in 0..<10 where !isFrontmost(targetPid) { usleep(25_000) }
+    if !isFrontmost(targetPid) {
+        NSRunningApplication(processIdentifier: targetPid)?.activate(options: [.activateAllWindows])
+        for _ in 0..<10 where !isFrontmost(targetPid) { usleep(25_000) }
+    }
+    if !isFrontmost(targetPid) {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        task.arguments = [
+            "-e",
+            "tell application \"System Events\" to set frontmost of (first process whose unix id is \(targetPid)) to true",
+        ]
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        try? task.run()
+        task.waitUntilExit()
+        for _ in 0..<20 where !isFrontmost(targetPid) { usleep(50_000) }
     }
 }
+
+/// Bring the target to the front.
+func activate() { bringToFront(pid) }
 
 func requireFront() {
     if !isFrontmost() { activate() }
@@ -629,8 +650,7 @@ case "burst":
     afterBurst = {
         CGWarpMouseCursorPosition(home)
         if !keepFront, let previous, previous.processIdentifier != pid {
-            let other = AXUIElementCreateApplication(previous.processIdentifier)
-            AXUIElementSetAttributeValue(other, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            bringToFront(previous.processIdentifier)
         }
     }
     // Someone else at work shows as a moving pointer or a change of the application in front.
