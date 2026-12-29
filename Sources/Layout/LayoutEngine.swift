@@ -717,6 +717,7 @@ public final class LayoutEngine {
         case unchanged
         case paintOnly
         case repositionedOutOfFlow
+        case reflow
         case rebuild
     }
 
@@ -751,7 +752,7 @@ public final class LayoutEngine {
 
     /// Classifies and applies isolated style/attribute updates for script
     /// geometry reads without forcing a full layout rebuild when changes are
-    /// paint-only or overflow-invariant out-of-flow repositioning.
+    /// paint-only, isolated height changes or out-of-flow repositioning.
     package func updateForGeometry(
         inlineStyleTarget: ObjectIdentifier? = nil,
         classMutation: (target: ObjectIdentifier, changedNames: Set<String>, usesQuirksMode: Bool)? = nil
@@ -783,6 +784,13 @@ public final class LayoutEngine {
             hasUnpaintedStyleUpdates = true
             if result.requiresPaintRebuild { needsRebuildForPaint = true }
             return .paintOnly
+        case .reflow:
+            guard let inlineStyleTarget, classMutation == nil, !needsRebuildForPaint else { return .rebuild }
+            textIndex = nil
+            root = engine.reflow(root, rebuilding: [inlineStyleTarget])
+            engine.layoutDocument(root)
+            hasUnpaintedStyleUpdates = true
+            return .reflow
         case .repositionedOutOfFlow:
             textIndex = nil
             hasUnpaintedStyleUpdates = true

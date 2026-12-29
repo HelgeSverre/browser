@@ -2237,7 +2237,7 @@ public final class Page {
                 {
                     switch isolated {
                     case .unchanged, .paintOnly: return true
-                    case .repositionedOutOfFlow: break
+                    case .repositionedOutOfFlow, .reflow: break
                     case .rebuild:
                         layout = nil
                         return true
@@ -2249,7 +2249,7 @@ public final class Page {
                         ($0, mutation.classMutationNames, mutation.classMutationUsesQuirksMode)
                     }
                 ) {
-                case .unchanged, .paintOnly, .repositionedOutOfFlow:
+                case .unchanged, .paintOnly, .repositionedOutOfFlow, .reflow:
                     if current.requiresPaintRebuild { layout = nil }
                     return true
                 case .rebuild:
