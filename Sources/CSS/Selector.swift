@@ -333,12 +333,68 @@ private func addingSpecificity(_ lhs: Int, _ rhs: Int) -> Int {
     return overflow ? Int.max : value
 }
 
-private struct MatchContext {
+/// A stylesheet checks many rules against the same subject. Long class lists make a repeated
+/// byte walk expensive, while short lists are cheaper to scan than to cache. This value stays in
+/// the match context, so ordinary style matching makes no reference or dictionary allocation.
+private struct SubjectClassMembership {
+    private static let cacheThreshold = 48
+
+    let subject: ObjectIdentifier
+    var tokens: [Substring]?
+
+    init(_ subject: Node) {
+        self.subject = ObjectIdentifier(subject)
+    }
+
+    mutating func contains(_ name: String, in node: Node, list: String, quirksMode: Bool) -> Bool {
+        guard ObjectIdentifier(node) == subject, list.utf8.count >= Self.cacheThreshold else {
+            return containsSelectorToken(list, name, asciiCaseInsensitive: quirksMode)
+        }
+        if tokens == nil {
+            var parsed: [Substring] = []
+            forEachSelectorToken(list) { parsed.append($0) }
+            tokens = parsed
+        }
+        if quirksMode {
+            return tokens!.contains { matchesASCII($0, name, caseInsensitive: true) }
+        }
+        // Keep the direct matcher's byte comparison for ASCII names. Swift equality
+        // alone also accepts canonically equivalent non-ASCII characters.
+        if name.utf8.allSatisfy({ $0 < 0x80 }) {
+            return tokens!.contains { $0.utf8.elementsEqual(name.utf8) }
+        }
+        return tokens!.contains { $0 == name }
+    }
+}
+
+struct MatchContext {
     let scope: Node?
     var shadowHost: Node?
     var visitedLink: Node?
     var isQuirksMode = false
     let stack = NativeStackLimit()
+    private var classMembership: SubjectClassMembership?
+
+    init(
+        scope: Node?,
+        shadowHost: Node?,
+        visitedLink: Node? = nil,
+        isQuirksMode: Bool = false,
+        cacheClassesFor subject: Node? = nil
+    ) {
+        self.scope = scope
+        self.shadowHost = shadowHost
+        self.visitedLink = visitedLink
+        self.isQuirksMode = isQuirksMode
+        self.classMembership = subject.map(SubjectClassMembership.init)
+    }
+
+    mutating func containsClass(_ name: String, in node: Node, list: String) -> Bool {
+        if classMembership != nil {
+            return classMembership!.contains(name, in: node, list: list, quirksMode: isQuirksMode)
+        }
+        return containsSelectorToken(list, name, asciiCaseInsensitive: isQuirksMode)
+    }
 
     // The host replaces the shadow root for child and descendant selectors,
     // but traversal from the shadow sheet cannot continue into the outer tree.
@@ -632,6 +688,12 @@ struct Selector: Sendable {
             visitedLink: visited ? node : nil,
             isQuirksMode: node.nodeDocument?.quirksMode == true
         )
+        return matches(node, context: &context)
+    }
+
+    /// Reuses per-node predicate state while a stylesheet checks its candidates for one element.
+    func matchesOriginating(_ node: Node, context: inout MatchContext) -> Bool {
+        guard !components.isEmpty else { return false }
         return matches(node, context: &context)
     }
 
@@ -970,7 +1032,7 @@ private struct Compound: Sendable {
         if !classes.isEmpty {
             guard let list = node.attributeList["class"] else { return false }
             for name in classes
-            where !containsSelectorToken(list, name, asciiCaseInsensitive: context.isQuirksMode) {
+            where !context.containsClass(name, in: node, list: list) {
                 return false
             }
         }
@@ -1080,13 +1142,15 @@ private enum Condition: Sendable {
             guard node === context.shadowHost else { return false }
             guard let argument else { return true }
             // Evaluate the argument against the host in its own tree.
+            let shadowHost = context.shadowHost
             context.shadowHost = nil
-            defer { context.shadowHost = node }
+            defer { context.shadowHost = shadowHost }
             return argument.matches(node, context: &context)
         case .hostContext(let argument):
             guard node === context.shadowHost else { return false }
+            let shadowHost = context.shadowHost
             context.shadowHost = nil
-            defer { context.shadowHost = node }
+            defer { context.shadowHost = shadowHost }
             var current: Node? = node
             while let candidate = current {
                 if candidate.isElement, argument.matches(candidate, context: &context) {

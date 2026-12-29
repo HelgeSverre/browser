@@ -1271,12 +1271,19 @@ public struct StyleSheet: Sendable {
         guard !buckets.isEmpty else { return [] }
         var matches: [SelectorRule] = []
         var ancestors = AncestorCheck(node, shadowHost: host)
+        var context = MatchContext(
+            scope: nil,
+            shadowHost: host,
+            visitedLink: visited ? node : nil,
+            isQuirksMode: node.nodeDocument?.quirksMode == true,
+            cacheClassesFor: node
+        )
         buckets.forEachCandidate(for: node) { rule in
             if rule.isStartingStyle, !includeStartingStyle { return }
             if userAgentOnly, rule.origin != .userAgent, rule.origin != .user { return }
             guard ancestors.mayMatch(rule.selector) else { return }
             if rule.scopes.isEmpty {
-                if rule.selector.matchesOriginating(node, shadowHost: host, visited: visited) {
+                if rule.selector.matchesOriginating(node, context: &context) {
                     matches.append(rule)
                 }
             } else if let proximity = Self.matchScopes(
