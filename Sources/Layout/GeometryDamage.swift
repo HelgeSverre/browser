@@ -64,8 +64,7 @@ extension Engine {
     /// style/attribute mutations. Returns `.unchanged` or `.paintOnly` when no
     /// layout geometry changed, `.repositionedOutOfFlow` when only provably
     /// overflow- and size-invariant out-of-flow boxes moved or a fixed box
-    /// needs fresh transformed client rects, or `.rebuild` (restoring the
-    /// previous tree cleanly) otherwise.
+    /// needs fresh transformed client rects, `.reflow` for a single block height,
     func updateGeometryStyles(_ root: Box, inlineStyleTarget: ObjectIdentifier? = nil) -> GeometryStyleResult
     {
         discardOtherContainerContents()
@@ -529,6 +528,26 @@ extension Engine {
                 parent: inlineChange.parent
             )
             let changed = updated.changedNames(from: box.cascadedStyle)
+            // A height change can move every later sibling. Keep their cascade,
+            // but let ordinary flow recompute positions, overflow and hit regions.
+            if changed == ["height"], box.displayKind == .block, box.positioning == .static,
+                !box.floatSideKind.isFloating, box.node.namespace == .html,
+                !box.isReplaced, box.node.isElement, box.node.tag != "body", box.node.tag != "html",
+                !Self.unsupportedDefiniteTags.contains(box.node.tag),
+                box.children.isEmpty, box.styleChildren.isEmpty, box.node.shadowRoot == nil,
+                inlineChange.parent?.displayKind == .block, !box.isTopLayer,
+                !sheet.hasContainerQueries, !hasQueryContainers, !hasAutoContentVisibility,
+                updated["transition-duration"] == nil, updated["transition-delay"] == nil,
+                let height = updated["height"], height.hasSuffix("px"),
+                let pixels = Double(height.dropLast(2)), pixels.isFinite, pixels >= 0
+            {
+                return GeometryStyleResult(
+                    update: .reflow,
+                    requiresPaintRebuild: false,
+                    invalidatesScrollGeometry: true,
+                    effectsChanged: false
+                )
+            }
             let transformProperties: Set<String> = ["transform", "translate", "rotate", "scale"]
             if !changed.isSubset(of: transformProperties) || changed.isEmpty
                 || box.node.namespace != .html || box.isTable || box.displayKind.isTablePart

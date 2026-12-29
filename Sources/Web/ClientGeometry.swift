@@ -13,18 +13,23 @@ package final class ForcedLayoutTrace: Sendable {
         package let duration: Duration
         package let triggers: [String]
         package let reader: String
-        package let inPlaceTextReflow: Bool
+        package enum Kind: String, Sendable {
+            case full
+            case text = "text-reflow"
+            case height = "height-reflow"
+        }
+        package let kind: Kind
 
         package init(
             duration: Duration,
             triggers: [String],
             reader: String,
-            inPlaceTextReflow: Bool = false
+            kind: Kind = .full
         ) {
             self.duration = duration
             self.triggers = triggers
             self.reader = reader
-            self.inPlaceTextReflow = inPlaceTextReflow
+            self.kind = kind
         }
     }
 
@@ -59,16 +64,18 @@ package final class ForcedLayoutTrace: Sendable {
             return Double(parts.seconds) * 1e3 + Double(parts.attoseconds) / 1e15
         }
         let totalMS = milliseconds(recorded.reduce(.zero) { $0 + $1.duration })
-        let fullCount = recorded.filter { !$0.inPlaceTextReflow }.count
-        let reflowCount = recorded.count - fullCount
+        let counts = Dictionary(grouping: recorded, by: \.kind).mapValues(\.count)
+        let kinds: [Entry.Kind] = [.full, .text, .height]
+        let breakdown = kinds.compactMap { kind in
+            counts[kind].map { "\($0) \(kind.rawValue)" }
+        }.joined(separator: ", ")
         var lines: [String] = []
-        if reflowCount > 0 {
+        if counts[.full] != recorded.count {
             lines.append(
                 String(
-                    format: "Forced layouts: %d (%d full, %d text-reflow, %.2f ms total)",
+                    format: "Forced layouts: %d (%@, %.2f ms total)",
                     recorded.count,
-                    fullCount,
-                    reflowCount,
+                    breakdown,
                     totalMS
                 )
             )
@@ -80,7 +87,7 @@ package final class ForcedLayoutTrace: Sendable {
         struct Key: Hashable {
             let triggers: String
             let reader: String
-            let inPlaceTextReflow: Bool
+            let kind: Entry.Kind
         }
         var grouped: [Key: (count: Int, duration: Duration)] = [:]
         for entry in recorded {
@@ -88,7 +95,7 @@ package final class ForcedLayoutTrace: Sendable {
             let key = Key(
                 triggers: triggerLabel,
                 reader: entry.reader,
-                inPlaceTextReflow: entry.inPlaceTextReflow
+                kind: entry.kind
             )
             let current = grouped[key] ?? (0, .zero)
             grouped[key] = (current.count + 1, current.duration + entry.duration)
@@ -99,7 +106,7 @@ package final class ForcedLayoutTrace: Sendable {
             return (lhs.key.triggers, lhs.key.reader) < (rhs.key.triggers, rhs.key.reader)
         }
         for (key, stats) in sorted {
-            let kind = key.inPlaceTextReflow ? " [text-reflow]" : ""
+            let kind = key.kind == .full ? "" : " [\(key.kind.rawValue)]"
             lines.append(
                 String(
                     format: "  %dx  %.2f ms  %@ -> %@%@",
@@ -572,7 +579,7 @@ final class ClientGeometry {
                             duration: duration,
                             triggers: triggers,
                             reader: reader,
-                            inPlaceTextReflow: true
+                            kind: .text
                         )
                     )
                 } else {
@@ -597,6 +604,7 @@ final class ClientGeometry {
             let targetedClassMutation = classMutationTarget.map { ($0, classMutationNames) }
             classMutationTarget = nil
             classMutationNames.removeAll(keepingCapacity: true)
+            let start = trace.map { _ in ContinuousClock.now }
             switch candidate.updateForGeometry(
                 inlineStyleTarget: targetedInlineStyle.map(ObjectIdentifier.init),
                 classMutation: targetedClassMutation.map {
@@ -611,6 +619,24 @@ final class ClientGeometry {
                 isFullyInvalidated = false
                 boxes = savedBoxes
                 if !pendingTriggers.isEmpty { pendingTriggers.removeAll(keepingCapacity: true) }
+                return candidate
+            case .reflow:
+                if wasPresented { layout = candidate } else { measurement = candidate }
+                isFullyInvalidated = false
+                boxes = nil
+                cachedHitRegions = nil
+                cachedHitNodes = nil
+                if let start, let trace {
+                    trace.record(
+                        .init(
+                            duration: start.duration(to: .now),
+                            triggers: pendingTriggers,
+                            reader: reader,
+                            kind: .height
+                        )
+                    )
+                }
+                pendingTriggers.removeAll(keepingCapacity: true)
                 return candidate
             case .repositionedOutOfFlow:
                 if wasPresented { layout = candidate } else { measurement = candidate }
@@ -655,7 +681,7 @@ final class ClientGeometry {
                         duration: duration,
                         triggers: triggers,
                         reader: reader,
-                        inPlaceTextReflow: false
+                        kind: .full
                     )
                 )
             }
@@ -686,7 +712,7 @@ final class ClientGeometry {
                         duration: duration,
                         triggers: triggers,
                         reader: "measureText",
-                        inPlaceTextReflow: false
+                        kind: .full
                     )
                 )
             }

@@ -9,6 +9,81 @@ import Testing
 
 @Suite("Geometry rectangles")
 struct DOMRectTests {
+    @Test(arguments: [false, true])
+    func dependentBlockHeightWritesRebuildGeometry(selector: Bool) async throws {
+        let session = BrowserSession()
+        let page = Page(
+            html: """
+                <!doctype html><style>
+                body { margin:0; height:120px } #pad { height:10px }
+                \(selector ? "#pad[style] + div { margin-top:7px }" : "")
+                </style><div id=pad></div><div id=next>after</div>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        let trace = ForcedLayoutTrace()
+        page.forcedLayoutTrace = trace
+        try await page.prepare(session: session, viewport: .init(size: CGSize(width: 200, height: 100)))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let offsets = try context.evaluate(
+            """
+            const next = document.getElementById('next');
+            const before = next.offsetTop;
+            document.getElementById('pad').style.height = '\(selector ? "20px" : "50%")';
+            [before, next.offsetTop].join(',');
+            """
+        )
+        #expect(offsets.description == (selector ? "10,27" : "10,60"))
+        #expect(trace.entries.map(\.kind) == [.full, .full])
+    }
+
+    @Test(arguments: [false, true])
+    func blockHeightWritesMoveFollowingHitRegionsWithoutRebuildingStyles(nested: Bool) async throws {
+        let session = BrowserSession()
+        let trace = ForcedLayoutTrace()
+        let content = "<div id=pad></div><a id=next href='#end'></a>"
+        let page = Page(
+            html: """
+                <!doctype html>
+                <style>
+                  body { margin:0 } #pad { height:24px } #next { display:block; height:12px }
+                  article { padding-top:5px } footer { height:150px }
+                </style>
+                \(nested ? "<article>\(content)</article>" : content)<footer></footer>
+                """,
+            url: URL(string: "https://example.test/")!
+        )
+        defer { page.close() }
+        page.forcedLayoutTrace = trace
+        let size = CGSize(width: 200, height: 100)
+        try await page.prepare(session: session, viewport: .init(size: size))
+        let context = try #require(try page.scriptRealm(using: session)).context
+        let offsets = try context.evaluate(
+            """
+            const pad = document.getElementById('pad'), next = document.getElementById('next');
+            const positions = [];
+            for (let height = 25; height <= 36; ++height) {
+                pad.style.height = height + 'px';
+                positions.push(next.offsetTop);
+                if (document.elementFromPoint(5, next.offsetTop + 1) !== next) throw Error('miss');
+            }
+            positions.join(',');
+            """
+        )
+        let top = nested ? 5 : 0
+        #expect(offsets.description == (25...36).map { String($0 + top) }.joined(separator: ","))
+        let retained = try #require(page.clientGeometry?.interactionLayout())
+        #expect(trace.entries.filter { $0.kind == .full }.count == 1)
+        #expect(trace.entries.filter { $0.kind == .height }.count == 11)
+        let fresh = page.makeLayout(viewport: size).paint(scroll: 0)
+        #expect(retained.contentHeight == Double(36 + top + 12 + 150))
+        #expect(retained.contentHeight == fresh.contentHeight)
+        #expect(retained.frames == fresh.frames)
+        #expect(retained.hitRegions.map(\.rect) == fresh.hitRegions.map(\.rect))
+        #expect(retained.hitRegions.map(\.nodeID) == fresh.hitRegions.map(\.nodeID))
+    }
+
     @Test func paintOnlyClassMutationRetainsThePresentedLayout() async throws {
         let session = BrowserSession()
         let page = Page(
@@ -308,7 +383,7 @@ struct DOMRectTests {
         )
         #expect(trace.count == 1)
         #expect(trace.entries[0].reader == "box")
-        #expect(!trace.entries[0].inPlaceTextReflow)
+        #expect(trace.entries[0].kind == .full)
 
         // Detached mutations do not invalidate layout or record forced layouts.
         _ = try context.evaluate(
@@ -333,7 +408,7 @@ struct DOMRectTests {
         #expect(trace.count == 6)
         let styleEntries = trace.entries.dropFirst()
         #expect(styleEntries.allSatisfy { $0.triggers == ["style-attribute"] && $0.reader == "box" })
-        #expect(styleEntries.allSatisfy { !$0.inPlaceTextReflow })
+        #expect(styleEntries.allSatisfy { $0.kind == .full })
 
         // In-place text reflow records a text-reflow entry rather than a full rebuild.
         let boxNode = try #require(page.document.descendants.first { $0["id"] == "box" })
@@ -346,7 +421,7 @@ struct DOMRectTests {
         )
         _ = try context.evaluate("box.getBoundingClientRect();")
         #expect(trace.count == 7)
-        #expect(trace.entries[6].inPlaceTextReflow)
+        #expect(trace.entries[6].kind == .text)
         #expect(trace.entries[6].triggers == ["child-list"])
         let summary = trace.summary()
         #expect(summary.contains("Forced layouts: 7 (6 full, 1 text-reflow"))
