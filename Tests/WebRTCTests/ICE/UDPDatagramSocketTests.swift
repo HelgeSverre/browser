@@ -257,14 +257,16 @@ import Testing
             password: "initial-remote-password"
         )
         try await agent.setRemoteCredentials(initialRemoteCredentials)
-        let initialSelection = Task { await selectedPair(from: agent.events) }
         let initialRequest = try nominationRequest(
             localCredentials: .init(usernameFragment: "initial", password: "initial-password"),
             remoteCredentials: initialRemoteCredentials
         )
         try await remoteSocket.send(initialRequest, to: candidates[1].endpoint)
         let initialPair = try #require(
-            try await withinOneSecond { await initialSelection.value }
+            try await withinOneSecond(
+                { await selectedPair(from: agent.events) },
+                onTimeout: { await agent.close() }
+            )
         )
         #expect(initialPair.local == candidates[1])
         #expect(initialPair.remote.endpoint == remoteEndpoint)
@@ -279,12 +281,19 @@ import Testing
         )
         try await agent.setRemoteCredentials(remoteCredentials)
 
-        let selections = Task { await selectedPairs(count: 2, from: agent.events) }
         let lowerFirst = try nominationRequest(
             localCredentials: .init(usernameFragment: "restart", password: "restart-password"),
             remoteCredentials: remoteCredentials
         )
         try await remoteSocket.send(lowerFirst, to: candidates[1].endpoint)
+        let lowerPair = try #require(
+            try await withinOneSecond(
+                { await selectedPair(from: agent.events) },
+                onTimeout: { await agent.close() }
+            )
+        )
+        #expect(lowerPair.local == candidates[1])
+        #expect(lowerPair.remote.endpoint == remoteEndpoint)
 
         let higherSecond = try nominationRequest(
             localCredentials: .init(usernameFragment: "restart", password: "restart-password"),
@@ -292,14 +301,23 @@ import Testing
         )
         try await remoteSocket.send(higherSecond, to: candidates[0].endpoint)
 
-        let nominated = try await withinOneSecond { await selections.value }
-        #expect(nominated.map(\.local) == [candidates[1], candidates[0]])
-        #expect(nominated.allSatisfy { $0.remote.endpoint == remoteEndpoint })
+        let higherPair = try #require(
+            try await withinOneSecond(
+                { await selectedPair(from: agent.events) },
+                onTimeout: { await agent.close() }
+            )
+        )
+        #expect(higherPair.local == candidates[0])
+        #expect(higherPair.remote.endpoint == remoteEndpoint)
 
         let payload = Data([0x52, 0x53, 0x54])
-        let delivered = Task { await selectedDatagram(from: agent.events) }
         try await remoteSocket.send(payload, to: candidates[0].endpoint)
-        #expect(try await withinOneSecond { await delivered.value } == payload)
+        #expect(
+            try await withinOneSecond(
+                { await selectedDatagram(from: agent.events) },
+                onTimeout: { await agent.close() }
+            ) == payload
+        )
     }
 
     private func candidates(for sockets: [UDPDatagramSocket], prefix: String) async throws -> [ICECandidate] {
@@ -322,17 +340,6 @@ import Testing
             if case .selectedPair(let pair) = event { return pair }
         }
         return nil
-    }
-
-    private func selectedPairs(count: Int, from events: AsyncStream<ICEEvent>) async -> [ICECandidatePair] {
-        var pairs: [ICECandidatePair] = []
-        for await event in events {
-            if case .selectedPair(let pair) = event {
-                pairs.append(pair)
-                if pairs.count == count { return pairs }
-            }
-        }
-        return pairs
     }
 
     private func selectedDatagram(from events: AsyncStream<ICEEvent>) async -> Data? {
@@ -362,12 +369,14 @@ import Testing
     }
 
     private func withinOneSecond<Value: Sendable>(
-        _ operation: @escaping @Sendable () async -> Value
+        _ operation: @escaping @Sendable () async -> Value,
+        onTimeout: @escaping @Sendable () async -> Void
     ) async throws -> Value {
         try await withThrowingTaskGroup(of: Value.self) { group in
             group.addTask { await operation() }
             group.addTask {
                 try await Task.sleep(for: .seconds(1))
+                await onTimeout()
                 throw UDPTestError.timeout
             }
             let value = try await group.next()!

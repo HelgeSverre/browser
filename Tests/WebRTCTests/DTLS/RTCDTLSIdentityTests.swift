@@ -8,6 +8,13 @@ import Testing
 
 @Suite("WebRTC DTLS identity")
 struct RTCDTLSIdentityTests {
+    @Test func certificateSerialNumbersUseMinimalPositiveDERIntegers() {
+        #expect(X509DER.canonicalSerialNumber(from: Data([0, 0, 0x41])) == Data([0x41]))
+        #expect(X509DER.canonicalSerialNumber(from: Data([0, 0, 0x80])) == Data([0, 0x80]))
+        #expect(X509DER.canonicalSerialNumber(from: Data([0x80, 0x41])) == Data([0, 0x80, 0x41]))
+        #expect(X509DER.canonicalSerialNumber(from: Data([0, 0, 0])) == Data([1]))
+    }
+
     @Test func ephemeralIdentityUsesValidNonPersistentP256Certificate() throws {
         let before = Date()
         let identity = try RTCDTLSIdentity.makeEphemeral(validFor: 60 * 60)

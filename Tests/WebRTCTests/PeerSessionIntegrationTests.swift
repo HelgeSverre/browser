@@ -78,7 +78,7 @@ struct PeerSessionIntegrationTests {
                     where observed.side == .offerer && identifier == channel:
                         drainedBytes += bytes
                     case .connectionState(.failed), .error, .channelError:
-                        throw LoopbackFailure.transportFailure
+                        throw LoopbackFailure.transportFailure(observed)
                     default:
                         break
                     }
@@ -582,7 +582,7 @@ struct PeerSessionIntegrationTests {
                 for await observed in events where observed.side == .offerer {
                     switch observed.event {
                     case .connectionState(.failed), .error:
-                        throw LoopbackFailure.transportFailure
+                        throw LoopbackFailure.transportFailure(observed)
                     default:
                         continue
                     }
@@ -688,7 +688,7 @@ struct PeerSessionIntegrationTests {
                         }
 
                     case .connectionState(.failed), .error, .channelError:
-                        throw LoopbackFailure.transportFailure
+                        throw LoopbackFailure.transportFailure(observed)
 
                     default:
                         break
@@ -733,7 +733,9 @@ struct PeerSessionIntegrationTests {
 
                     case .channelClosed(let identifier)
                     where observed.side == .offerer && identifier == channel:
-                        guard opened, !closedChannel else { throw LoopbackFailure.transportFailure }
+                        guard opened, !closedChannel else {
+                            throw LoopbackFailure.unexpectedEvent(observed)
+                        }
                         closedChannel = true
                         // The queued rollback is an ordering marker: events
                         // emitted by the remote terminal notification must
@@ -741,16 +743,18 @@ struct PeerSessionIntegrationTests {
                         offerer.submit(.rollback(local: true))
 
                     case .connectionState(.new) where observed.side == .offerer:
-                        guard closedChannel else { throw LoopbackFailure.transportFailure }
+                        guard closedChannel else {
+                            throw LoopbackFailure.unexpectedEvent(observed)
+                        }
                         return
 
                     case .connectionState(.failed),
                         .connectionState(.closed)
                     where observed.side == .offerer:
-                        throw LoopbackFailure.transportFailure
+                        throw LoopbackFailure.transportFailure(observed)
 
                     case .error, .channelError:
-                        throw LoopbackFailure.transportFailure
+                        throw LoopbackFailure.transportFailure(observed)
 
                     default:
                         break
@@ -843,7 +847,7 @@ struct PeerSessionIntegrationTests {
                         return
 
                     case .connectionState(.failed), .error, .channelError:
-                        throw LoopbackFailure.transportFailure
+                        throw LoopbackFailure.transportFailure(observed)
 
                     default:
                         break
@@ -970,7 +974,7 @@ struct PeerSessionIntegrationTests {
                         }
 
                     case .connectionState(.failed), .error, .channelError, .mediaError:
-                        throw LoopbackFailure.transportFailure
+                        throw LoopbackFailure.transportFailure(observed)
 
                     default:
                         break
@@ -1021,14 +1025,23 @@ private struct LoopbackPeers {
     }
 }
 
-private enum PeerSide: Sendable, Hashable {
+private enum PeerSide: Sendable, Hashable, CustomStringConvertible {
     case offerer
     case answerer
+
+    var description: String {
+        switch self {
+        case .offerer: "offerer"
+        case .answerer: "answerer"
+        }
+    }
 }
 
-private struct ObservedEvent: Sendable {
+private struct ObservedEvent: Sendable, CustomStringConvertible {
     let side: PeerSide
     let event: PeerTransport.Event
+
+    var description: String { "\(side): \(event)" }
 }
 
 private actor PeerSessionGate {
@@ -1077,9 +1090,20 @@ private actor CandidateRelay {
     }
 }
 
-private enum LoopbackFailure: Error {
+private enum LoopbackFailure: Error, CustomStringConvertible {
     case unexpectedMessage
-    case transportFailure
+    case transportFailure(ObservedEvent)
+    case unexpectedEvent(ObservedEvent)
     case eventStreamEnded
     case timedOut
+
+    var description: String {
+        switch self {
+        case .unexpectedMessage: "unexpected message"
+        case .transportFailure(let observed): "transport failure from \(observed)"
+        case .unexpectedEvent(let observed): "unexpected event from \(observed)"
+        case .eventStreamEnded: "event stream ended"
+        case .timedOut: "timed out"
+        }
+    }
 }
