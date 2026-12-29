@@ -1579,6 +1579,11 @@ struct ViewportTests {
             var fresh = try #require(replacement?.0)
             let prepared = try #require(fresh.scrolling)
             #expect(fresh.awaitingFirstScroll)
+            var next = changed
+            next.revision += 1
+            let burst = ScrollUpdate(from: fresh, to: next)
+            #expect(!burst.shouldPrepareReplacement(fresh, preparationTime: .zero))
+            #expect(burst.shouldPrepareReplacement(fresh, preparationTime: ScrollUpdate.preparationDelay))
             _ = try #require(prepared.position(&fresh, at: 140.1))
             #expect(fresh.hit(at: CGPoint(x: 14, y: 10))?.linkDestination?.fragment == "a")
             #expect(fresh.hit(at: CGPoint(x: 24, y: 50))?.linkDestination?.fragment == "b")

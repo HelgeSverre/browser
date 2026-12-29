@@ -54,7 +54,7 @@ struct Frame: Sendable {
     let searchResults: PageSearch.Results
     var listBoxes: [ListBoxSnapshot] = []
     var scrolling: ScrollContent?
-    let preparedAt = ContinuousClock.now
+    var preparedScrollWhileIdle = false
     var awaitingFirstScroll = false
     var scrollPreviewUnavailable = false
     var isScrollPreview = false
@@ -583,6 +583,7 @@ actor Content {
     ) throws -> (Frame, DisplayList)? {
         try Task.checkCancellation()
         guard let page else { return nil }
+        let preparationStart = ContinuousClock.now
         let previousDeadline = page.nextTaskDeadline
         // A size that a remote control client chose holds until the client clears it or leaves.
         let override = automationViewport
@@ -663,7 +664,11 @@ actor Content {
             frame.scrolling = scrolling.retained
             frame.scrollPreviewUnavailable = scrolling.unavailable
             if !frame.scrollPreviewUnavailable,
-                scrolling.isMoving || scrolling.shouldPrepareReplacement(frame),
+                scrolling.isMoving
+                    || scrolling.shouldPrepareReplacement(
+                        frame,
+                        preparationTime: preparationStart.duration(to: .now)
+                    ),
                 frame.scrolling?.snapshot.needsRasterization(at: offset) ?? true
             {
                 frame.scrolling = scrollContent(for: frame)

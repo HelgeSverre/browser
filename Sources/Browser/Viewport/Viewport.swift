@@ -1676,6 +1676,7 @@ final class Viewport: NSView, NSMenuItemValidation {
                 frameData?.request == frame.request, revision == frame.request.revision
             else { return }
             frameData?.scrolling = retained
+            frameData?.preparedScrollWhileIdle = retained != nil
         }
     }
 

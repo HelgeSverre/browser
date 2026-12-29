@@ -9,7 +9,7 @@ import Web
 /// Sample the newest offset again just before rendering the committed frame.
 final class ScrollUpdate: Sendable {
     static let preparationDelay = Duration.milliseconds(100)
-    private let replacement: (document: ObjectIdentifier, ready: ContinuousClock.Instant)?
+    private let replacement: (document: ObjectIdentifier, settled: Bool)?
     let retained: ScrollContent?
     let unavailable: Bool
     private let moved: Bool
@@ -28,24 +28,24 @@ final class ScrollUpdate: Sendable {
         unavailable = old == request && previous?.scrollPreviewUnavailable == true
 
         // A revision invalidates the old recording. Carry only the identity and
-        // deadline across otherwise identical stationary requests.
+        // idle state across otherwise identical stationary requests.
         old?.revision = request.revision
         if let previous, previous.awaitingFirstScroll, !moved,
             previous.request.revision != request.revision, old == request
         {
-            replacement = (previous.documentID, previous.preparedAt + Self.preparationDelay)
+            replacement = (previous.documentID, previous.preparedScrollWhileIdle)
         } else {
             replacement = nil
         }
     }
 
-    /// Count time spent preparing the replacement toward the idle delay.
-    /// Record before yielding the document actor to a potentially long task.
-    func shouldPrepareReplacement(_ frame: Frame) -> Bool {
+    /// Protect a settled page or an expensive replacement before the next task.
+    /// A speculative recording must not trigger more recordings during a burst.
+    func shouldPrepareReplacement(_ frame: Frame, preparationTime: Duration) -> Bool {
         guard let replacement, frame.documentID == replacement.document,
             frame.height > frame.request.cssSize.height, !frame.hasDocumentScrollRequest
         else { return false }
-        return frame.preparedAt >= replacement.ready
+        return replacement.settled || preparationTime >= Self.preparationDelay
     }
 
     var latest: Double? { state.withLock { $0.offset } }
