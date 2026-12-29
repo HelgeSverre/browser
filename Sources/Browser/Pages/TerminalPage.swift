@@ -22,6 +22,19 @@ final class TerminalPage: NSView {
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .aqua ? .light : .standard
     }
 
+    static func loginShell(inheriting environment: [String: String] = ProcessInfo.processInfo.environment)
+        -> LaunchSpec
+    {
+        var launch = LaunchSpec.loginShell(cwd: NSHomeDirectory())
+        launch.environment["TERM_PROGRAM"] = "Browser"
+        // A noninteractive launcher may suppress color for its own output. Start the
+        // new PTY with color enabled, leaving the login shell free to opt out.
+        if environment["TERM"] == "dumb", environment["NO_COLOR"]?.isEmpty == false {
+            launch.environment["NO_COLOR"] = ""
+        }
+        return launch
+    }
+
     init(
         runtime: TerminalRuntime,
         onTitle: @escaping @MainActor (String) -> Void,
@@ -33,9 +46,7 @@ final class TerminalPage: NSView {
         self.onOpenLink = onOpenLink
         self.onHoverLink = onHoverLink
         self.onClose = onClose
-        var launch = LaunchSpec.loginShell(cwd: NSHomeDirectory())
-        launch.environment["TERM_PROGRAM"] = "Browser"
-        session = TerminalSession(launch: launch, startsAtFirstGrid: true)
+        session = TerminalSession(launch: Self.loginShell(), startsAtFirstGrid: true)
         let rendering = runtime.rendering()
         let initialScheme = Self.colorScheme(for: NSAppearance.currentDrawing())
         let configuration = TerminalViewConfiguration(

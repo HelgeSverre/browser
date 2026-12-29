@@ -31,6 +31,15 @@ struct TerminalPageTests {
         return predicate()
     }
 
+    @Test func interactiveShellDoesNotInheritColorSuppressionFromADumbTerminal() {
+        let launcher = TerminalPage.loginShell(inheriting: ["TERM": "dumb", "NO_COLOR": "1"])
+        #expect(launcher.environment["NO_COLOR"] == "")
+
+        let interactive = TerminalPage.loginShell(inheriting: ["TERM": "xterm-256color", "NO_COLOR": "1"])
+        #expect(interactive.environment["NO_COLOR"] == nil)
+        #expect(TerminalPage.loginShell(inheriting: ["TERM": "dumb"]).environment["NO_COLOR"] == nil)
+    }
+
     @Test func terminalStartupFindZoomAndExit() async throws {
         let browser = Browser()
         let terminalTab = browser.openTab(showing: .terminal)
@@ -44,6 +53,9 @@ struct TerminalPageTests {
 
         #expect(page.canvas.layer is CAMetalLayer)
         #expect(nsWindow.firstResponder === page.canvas)
+        #expect(TerminalFonts.defaultFamily == "Obel Mono")
+        // The Nerd Font folder icon used by directory listings.
+        #expect(NSFont(name: "SymbolsNFM", size: 13)?.coveredCharacterSet.contains("\u{F07B}") == true)
 
         let started = await waitUntil {
             page.session.processIdentifier != nil

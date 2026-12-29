@@ -105,6 +105,11 @@ func build(_ configuration: String) throws {
         at: root.appending(path: ".build/webrtc-openssl/openssl-4.1.1/LICENSE.txt"),
         to: staged.appending(path: "Contents/Resources/OpenSSL-LICENSE.txt")
     )
+    let terminalFonts = "Terminal_TerminalFonts.bundle"
+    try files.copyItem(
+        at: root.appending(path: ".build/\(configuration)/\(terminalFonts)"),
+        to: staged.appending(path: "Contents/Resources/\(terminalFonts)")
+    )
     let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     try data.write(to: staged.appending(path: "Contents/Info.plist"))
     let sign = Process()

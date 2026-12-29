@@ -22,6 +22,7 @@ let browserDependencies: [Target.Dependency] = [
     "Automation", "Interface", "Workspace", "Profile",
     .product(name: "TerminalUI", package: "terminal"),
     .product(name: "TerminalHost", package: "terminal"),
+    .product(name: "TerminalFonts", package: "terminal"),
 ]
 
 let coreTargets: [Target] = [

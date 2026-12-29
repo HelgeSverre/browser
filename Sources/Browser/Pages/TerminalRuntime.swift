@@ -1,4 +1,5 @@
 import AppKit
+import TerminalFonts
 import TerminalUI
 
 /// Holds the shared Metal renderer and clipboard bridge for embedded `about:terminal` tabs.
@@ -12,6 +13,7 @@ final class TerminalRuntime {
     func rendering() -> TerminalRendering? {
         if !rendererAttempted {
             rendererAttempted = true
+            TerminalResources.registerFontBundle(TerminalFontPack.bundle)
             do {
                 cachedRendering = try TerminalRendering()
             } catch {
