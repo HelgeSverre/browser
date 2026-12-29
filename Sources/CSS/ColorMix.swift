@@ -17,15 +17,15 @@ enum AnalogousColorCategory: Hashable {
 /// A parsed CSS color retaining its native color space, unclamped wide-gamut components,
 /// alpha, and missing-component bitmask (bits 0..2 = color channels, bit 3 = alpha).
 struct ParsedColor: Equatable {
-    enum Space: Equatable {
+    enum Space: String {
         case srgb
-        case srgbLinear
-        case displayP3
-        case a98RGB
-        case prophotoRGB
+        case srgbLinear = "srgb-linear"
+        case displayP3 = "display-p3"
+        case a98RGB = "a98-rgb"
+        case prophotoRGB = "prophoto-rgb"
         case rec2020
-        case xyzD50
-        case xyzD65
+        case xyzD50 = "xyz-d50"
+        case xyzD65 = "xyz-d65"
         case lab
         case oklab
         case hsl
@@ -376,23 +376,7 @@ package enum ColorMixSpace: Equatable {
 
     /// Canonical serialization per CSS Color 4 §15.5 (`xyz` → `xyz-d65`, omits default `shorter hue`).
     var serialized: String {
-        let name: String
-        switch self {
-        case .srgb: name = "srgb"
-        case .srgbLinear: name = "srgb-linear"
-        case .displayP3: name = "display-p3"
-        case .a98RGB: name = "a98-rgb"
-        case .prophotoRGB: name = "prophoto-rgb"
-        case .rec2020: name = "rec2020"
-        case .xyzD50: name = "xyz-d50"
-        case .xyzD65: name = "xyz-d65"
-        case .lab: name = "lab"
-        case .oklab: name = "oklab"
-        case .hsl: name = "hsl"
-        case .hwb: name = "hwb"
-        case .lch: name = "lch"
-        case .oklch: name = "oklch"
-        }
+        let name = nativeSpace.rawValue
         if let method = hueMethod, method != .shorter {
             return "in \(name) \(method.rawValue) hue"
         }
@@ -890,12 +874,7 @@ enum ColorSpaceMath {
 
     private static func srgbFromHSL(_ value: SIMD3<Double>) -> SIMD3<Double> {
         let h = value.x.isNaN ? 0 : HueInterpolationMethod.normalized(value.x)
-        let rgba = hslToSRGB(
-            hue: h,
-            saturation: min(1, max(0, value.y)),
-            lightness: min(1, max(0, value.z)),
-            alpha: 1
-        )
+        let rgba = hslToSRGB(hue: h, saturation: value.y, lightness: value.z, alpha: 1)
         return SIMD3(Double(rgba.x), Double(rgba.y), Double(rgba.z))
     }
 
@@ -911,8 +890,8 @@ enum ColorSpaceMath {
 
     private static func srgbFromHWB(_ value: SIMD3<Double>) -> SIMD3<Double> {
         let h = value.x.isNaN ? 0 : HueInterpolationMethod.normalized(value.x)
-        let white = min(1, max(0, value.y))
-        let black = min(1, max(0, value.z))
+        let white = value.y
+        let black = value.z
         if white + black >= 1 {
             let gray = white / (white + black)
             return SIMD3(repeating: gray)

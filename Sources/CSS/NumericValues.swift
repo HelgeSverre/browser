@@ -274,6 +274,7 @@ enum CSSPropertyValue {
         }
 
         switch name {
+        case "color-scheme": return normalizedColorScheme(input)
         case "animation-duration", "animation-delay", "animation-iteration-count", "animation-name",
             "animation-direction", "animation-fill-mode", "animation-play-state", "animation-timing-function",
             "animation-composition",

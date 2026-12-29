@@ -357,12 +357,12 @@ extension PropertySyntax.Component {
             if text.lowercased() == "currentcolor" { return "currentcolor" }
             guard isCSSColor(text) else { return nil }
             if computationallyIndependent,
-                !CSSSystemColors.containsKeyword(in: text),
+                !CSSSystemColor.containsKeyword(in: text),
                 !text.containsFunction({ $0 == "light-dark" }),
                 !text.asciiLowercased.contains("currentcolor"),
-                let rgba = parseColor(text)
+                let color = computedCSSColor(text)
             {
-                return serializedCSSColor(rgba)
+                return color
             }
             return text
         case .string:
@@ -596,11 +596,7 @@ extension PropertySyntax.Component {
                 in: CSSElementContext.replacingLightDark(in: text, isDark: element.isDark),
                 isDark: element.isDark
             )
-            let base = elementColor.flatMap(parseColor) ?? SIMD4<Float>(0, 0, 0, 1)
-            let parser = ColorParser(currentColor: base, isDark: element.isDark)
-            let input = scheme.trimmingCharacters(in: .cssWhitespace).lowercased()
-            guard let rgba = parser.color(input) else { return scheme }
-            return serializedCSSColor(rgba)
+            return computedCSSColor(scheme, elementColor: elementColor) ?? scheme
         default:
             return text
         }

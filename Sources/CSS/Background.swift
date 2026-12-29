@@ -132,7 +132,7 @@ private struct BackgroundLayer {
                     guard !sawImage else { return nil }
                     image = token
                     sawImage = true
-                case _ where isColorToken(lower):
+                case _ where isCSSColor(token):
                     guard permitsColor, color == nil else { return nil }
                     color = token
                 case _ where section == 0:
@@ -516,8 +516,7 @@ private func isValidConicGradient(_ body: String) -> Bool {
     for part in parts {
         let tokens = splitWhitespace(part)
         guard let first = tokens.first else { return false }
-        let lowerFirst = first.lowercased()
-        if isColorToken(lowerFirst) {
+        if isCSSColor(first) {
             guard tokens.count <= 3,
                 tokens.dropFirst().allSatisfy({ conicStopOffset($0) != nil })
             else { return false }
@@ -534,20 +533,4 @@ private func isValidConicGradient(_ body: String) -> Bool {
 
 private func isBackgroundSizeToken(_ token: String) -> Bool {
     ["auto", "cover", "contain"].contains(token) || (!token.hasPrefix("-") && isLengthOrPercentage(token))
-}
-
-private func isColorToken(_ token: String) -> Bool {
-    if token.hasPrefix("#") {
-        return [4, 5, 7, 9].contains(token.count) && token.dropFirst().allSatisfy(\.isHexDigit)
-    }
-    if let start = token.firstIndex(of: "("), token.last == ")" {
-        switch token[..<start] {
-        case "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix",
-            "contrast-color", "light-dark":
-            return isCSSColor(token)
-        default:
-            return false
-        }
-    }
-    return token == "transparent" || token == "currentcolor" || CSSNamedColors.rgb[token] != nil
 }

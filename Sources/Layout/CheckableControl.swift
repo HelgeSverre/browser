@@ -5,14 +5,7 @@ import Foundation
 import Graphics
 
 extension Box {
-    /// CSS Color Adjustment 1 §2.2: resolves whether native control chrome uses
-    /// dark-scheme defaults, matching `PaintPass.canvasBaseColor()`.
-    var usesDarkControlScheme: Bool {
-        let schemes = splitWhitespace(style.effectiveColorScheme ?? "").map(ColorSchemeKeyword.init)
-        guard schemes.contains(.dark) else { return false }
-        if !schemes.contains(.light) { return true }
-        return color.relativeLuminance > 0.35
-    }
+    var usesDarkControlScheme: Bool { style.usesDarkColorScheme }
 
     // Author sizing on one axis does not establish an aspect ratio for the other.
     var nativeCheckable: Node.CheckableType? {
@@ -35,11 +28,8 @@ extension Box {
             ? (isDark ? Color(0.45, 0.45, 0.45, 1) : Color(0.75, 0.75, 0.75, 1))
             : marked
                 ? controlAccent
-                : (isDark ? Color(0.62, 0.62, 0.62, 1) : Color(0.46, 0.46, 0.46, 1))
-        let paper =
-            isDark
-            ? Color(Float(0x2B) / 255, Float(0x2B) / 255, Float(0x2B) / 255, 1)
-            : Color(repeating: 1)
+                : CSSSystemColor.buttonBorder.rgba(isDark: isDark)
+        let paper = CSSSystemColor.field.rgba(isDark: isDark)
         let corner = type == .radio ? radius : side / 5
         if type == .checkbox, marked {
             commands.append(.fill(rect, ink, radius: corner))

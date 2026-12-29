@@ -11,3 +11,13 @@ i { font-style:normal; background:linear-gradient(90deg,#2f5fd0,#b4530a); backgr
 <section title="Decorations through descendants"><div style="font:24px/40px Menlo;color:#2f5fd0;text-decoration:underline">ab <span style="color:#b4530a;font-size:16px">cd</span> <span style="text-decoration:overline 4px #1f7a46">ef</span> <span style="display:inline-block">gh</span></div></section>
 <section title="Decoration styles"><div style="font:24px/40px Menlo"><span style="text-decoration:underline double #2f5fd0">ab</span> <span style="text-decoration:underline dotted 3px #2f5fd0">cd</span> <span style="text-decoration:underline dashed 3px #2f5fd0">ef</span> <span style="text-decoration:underline wavy 2px #2f5fd0">gh</span> <span style="text-decoration:line-through 2px #b4530a">ij</span></div></section>
 <section title="Background in a transparent border"><div style="display:flex;gap:16px"><b style="width:64px;height:32px;border:8px solid transparent;border-radius:16px;background:#2f5fd0 border-area"></b><b style="width:64px;height:32px;border:8px solid #2f5fd0;border-radius:16px"></b></div></section>
+<section title="System colors in background shorthand and longhand"><div style="display:flex;gap:8px;background:#777">
+<span style="color-scheme:light;color:CanvasText;background:Canvas">AB</span><span style="color-scheme:light;color:CanvasText;background-color:Canvas">AB</span>
+<span style="color-scheme:dark;color:CanvasText;background:Canvas">AB</span><span style="color-scheme:dark;color:CanvasText;background-color:Canvas">AB</span>
+</div></section>
+<section title="Display P3 from currentColor and a literal"><div style="display:flex;gap:8px;color:color(display-p3 1 0 0)">
+<span style="width:48px;height:32px;background:color-mix(in display-p3,currentColor,black)"></span>
+<span style="width:48px;height:32px;background:color-mix(in display-p3,color(display-p3 1 0 0),black)"></span>
+<span style="width:48px;height:32px;background:color(from currentColor display-p3 calc(r * .5) g b)"></span>
+<span style="width:48px;height:32px;background:color(display-p3 .5 0 0)"></span>
+</div></section>

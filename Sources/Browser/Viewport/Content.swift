@@ -30,6 +30,7 @@ struct FrameRequest: Sendable, Equatable {
 
 struct Frame: Sendable {
     var image: CGImage?
+    var usesDarkColorScheme = false
     private let storedLinks: [LinkRegion]
     private let storedFocusTargets: [FocusTarget]
     private let storedProgrammaticFocusTargets: [FocusTarget]
@@ -657,6 +658,7 @@ actor Content {
             listBoxes: page.compositedListBoxes(in: result),
             resizeHandles: layout.resizeHandles(in: size, scroll: offset)
         )
+        frame.usesDarkColorScheme = result.usesDarkColorScheme
         if let scrolling, !frame.hasTextSelection, request.search.query.isEmpty,
             !request.revealSearch, request.revealTarget == nil, frame.documentViewports.isEmpty
         {

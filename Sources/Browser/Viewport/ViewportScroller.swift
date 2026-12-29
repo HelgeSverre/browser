@@ -41,9 +41,11 @@ final class ViewportScroller: NSScroller {
         let width: CGFloat = expanded ? 9 : 6
         let rect = CGRect(x: bounds.maxX - width - 3, y: knob.minY, width: width, height: knob.height)
         let thumb = NSBezierPath(roundedRect: rect, xRadius: width / 2, yRadius: width / 2)
-        NSColor(srgbRed: 0.09, green: 0.1, blue: 0.12, alpha: expanded ? 0.78 : 0.60).setFill()
+        let ink =
+            knobStyle == .light ? NSColor.white : NSColor(srgbRed: 0.09, green: 0.1, blue: 0.12, alpha: 1)
+        ink.withAlphaComponent(expanded ? 0.78 : 0.60).setFill()
         thumb.fill()
-        NSColor.white.withAlphaComponent(0.26).setStroke()
+        (knobStyle == .light ? NSColor.black : NSColor.white).withAlphaComponent(0.26).setStroke()
         thumb.lineWidth = 1
         thumb.stroke()
     }

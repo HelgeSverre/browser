@@ -18,3 +18,13 @@ input:not([type]):last-child { padding-block:10px; border-color:#0f7480 }
 <div style="display:block;background:black"><input type="radio"><input type="checkbox"><input type="radio" style="width:24px;height:24px"><input type="checkbox" style="width:24px;height:24px"></div>
 <div style="display:block"><input type="radio"><input type="checkbox"><input type="radio" style="width:24px;height:24px"><input type="checkbox" style="width:24px;height:24px"></div>
 </section>
+<section title="Checkable schemes independent of text color">
+<div style="display:flex;align-items:center;color-scheme:light dark">
+<input type="checkbox" style="color:black"><input type="checkbox" style="color:white"><input type="checkbox">
+<input type="radio" style="color:black"><input type="radio" style="color:white"><input type="radio">
+</div>
+<div style="display:flex;align-items:center">
+<input type="checkbox" style="color-scheme:light;color:white"><input type="checkbox" style="color-scheme:dark;color:black">
+<input type="radio" style="color-scheme:light;color:white"><input type="radio" style="color-scheme:dark;color:black">
+</div>
+</section>

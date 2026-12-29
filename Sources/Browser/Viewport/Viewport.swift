@@ -1897,6 +1897,7 @@ final class Viewport: NSView, NSMenuItemValidation {
         let isScrolled = reveals && scroll != frame.request.scroll
         if pending == nil || pending?.scroll == frame.request.scroll { scroll = frame.request.scroll }
         presentSurface(frame.image, for: frame.request, on: drawable, focus: frame)
+        scroller.knobStyle = frame.usesDarkColorScheme ? .light : .dark
         scroller.synchronize(in: bounds, range: scrollRange, offset: scroll)
         if isScrolled { scroller.reveal() }
         updatePointer(in: frame, previous: previous)

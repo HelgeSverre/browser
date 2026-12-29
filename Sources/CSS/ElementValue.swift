@@ -22,7 +22,7 @@ struct CSSCascadedValue {
                     || text.containsFunction { $0 == "light-dark" }
                     || property == "color" && text.utf8.count >= 12
                         && text.asciiLowercased.contains("currentcolor")
-                    || (Self.mayContainSystemColor(property) && CSSSystemColors.containsKeyword(in: text))
+                    || (Self.mayContainSystemColor(property) && CSSSystemColor.containsKeyword(in: text))
             }
         }
         self.text = text
@@ -92,10 +92,8 @@ struct CSSElementContext {
     /// CSS Color 4 §9.2. In the `color` property `currentcolor` refers to the inherited color.
     static func color(_ value: String, inheriting parent: String?) -> String? {
         if value.asciiLowercased == "currentcolor" { return parent }
-        let inherited = parent.flatMap(parseColor) ?? SIMD4(0, 0, 0, 1)
-        guard let color = parseColor(value, currentColor: inherited) else { return parent }
-        // Descendants inherit the resulting color. This form keeps its precision.
-        return "color(srgb \(color.x) \(color.y) \(color.z) / \(color.w))"
+        // Inheritance precedes CSSOM rounding, including when the child mixes this color again.
+        return computedCSSColor(value, elementColor: parent, number: CSSPropertyValue.serialize) ?? parent
     }
 
     /// CSS Color 5 §6. Each function computes to the side for the used color scheme.
@@ -129,7 +127,7 @@ struct CSSElementContext {
 
     /// CSS Color 4 §6.2. Resolves standalone system color keywords for the element's used color scheme.
     static func replacingSystemColors(in value: String, isDark: Bool) -> String {
-        guard CSSSystemColors.containsKeyword(in: value) else { return value }
+        guard CSSSystemColor.containsKeyword(in: value) else { return value }
         var result = ""
         result.reserveCapacity(value.count)
         var index = value.startIndex
@@ -141,9 +139,9 @@ struct CSSElementContext {
                 index = end
                 continue
             }
-            if CSSSystemColors.isIdentByte(value.utf8[index]) {
+            if CSSSystemColor.isIdentByte(value.utf8[index]) {
                 let start = index
-                while index < value.endIndex, CSSSystemColors.isIdentByte(value.utf8[index]) {
+                while index < value.endIndex, CSSSystemColor.isIdentByte(value.utf8[index]) {
                     index = value.index(after: index)
                 }
                 let token = value[start..<index]
@@ -158,8 +156,8 @@ struct CSSElementContext {
                     }
                     continue
                 }
-                if let rgba = CSSSystemColors.rgba(lower, isDark: isDark) {
-                    result += "color(srgb \(rgba.x) \(rgba.y) \(rgba.z) / \(rgba.w))"
+                if let system = CSSSystemColor(rawValue: lower) {
+                    result += serializedCSSColor(system.rgba(isDark: isDark))
                 } else {
                     result += token
                 }
@@ -193,6 +191,31 @@ struct CSSElementContext {
 }
 
 extension CSSPropertyValue {
+    /// CSS Color Adjustment §2.2. The optional only keyword surrounds the list as a whole.
+    static func normalizedColorScheme(_ input: String) -> String? {
+        let tokens = CSSComponentScanner.splitTopLevelWhitespace(input)
+        var schemes: [String] = []
+        var only = false
+        for (index, token) in tokens.enumerated() {
+            guard let name = cssIdentifier(token)?.asciiLowercased else { return nil }
+            switch name {
+            case "normal":
+                return tokens.count == 1 ? name : nil
+            case "only":
+                guard !only, index == 0 || index == tokens.count - 1 else { return nil }
+                only = true
+            case "dark", "light":
+                schemes.append(name)
+            default:
+                guard name != "default", !cssWideKeywords.contains(name) else { return nil }
+                schemes.append(token)
+            }
+        }
+        guard !schemes.isEmpty else { return nil }
+        if only { schemes.append("only") }
+        return schemes.joined(separator: " ")
+    }
+
     /// Whether one of the colors in a value is malformed. Other grammars than that of a single color
     /// are not checked.
     static func containsInvalidColor(_ value: String) -> Bool {

@@ -44,7 +44,7 @@ extension CSSParser {
             declaration.needsElement =
                 needsElement
                 || (CSSCascadedValue.mayContainSystemColor(name)
-                    && CSSSystemColors.containsKeyword(in: value))
+                    && CSSSystemColor.containsKeyword(in: value))
             return declaration
         }
         func quad(_ prefix: String, values: [String]) -> [Declaration] {
@@ -543,7 +543,7 @@ extension CSSParser {
                 let isInitial = value == CSSFontProperties.initialValue(of: longhand.name)
                 output.append(isInitial ? longhand.resettingToInitial : longhand)
             }
-        case "tab-size":
+        case "tab-size", "color-scheme":
             if expandPendingOrWide(longhands: [name]) { return }
             guard let normalized = CSSPropertyValue.normalized(value, for: name) else { return }
             output.append(declaration(name, normalized))

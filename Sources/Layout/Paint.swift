@@ -210,6 +210,7 @@ final class PaintPass {
             retained?.interactions
             ?? InteractionGeometry(inlineOutlines: engine.inlineOutlines, candidates: candidates)
         html = root.children.first { $0.node.tag == "html" }
+        result.usesDarkColorScheme = html?.style.usesDarkColorScheme ?? false
         let body = html?.children.first { $0.node.tag == "body" }
         canvasSource = html?.hasBackground != true ? body : html
         canvasGroup = html.flatMap { $0.isCanvasGroup ? $0 : nil }
@@ -274,11 +275,7 @@ final class PaintPass {
     /// CSS Color Adjustment 1 §2.2: the root element's used `color-scheme`
     /// selects the light or dark system `Canvas` background color.
     private func canvasBaseColor() -> Color {
-        let schemes = splitWhitespace(html?.style.effectiveColorScheme ?? "").map(ColorSchemeKeyword.init)
-        let isDark = schemes.contains(.dark) && (engine.sheet.prefersDark || !schemes.contains(.light))
-        return isDark
-            ? Color(Float(0x12) / 255, Float(0x12) / 255, Float(0x12) / 255, 1)
-            : Color(repeating: 1)
+        CSSSystemColor.canvas.rgba(isDark: result.usesDarkColorScheme)
     }
 
     private func paintCanvasBackground() {

@@ -154,6 +154,14 @@ struct DeclarationTests {
     }
 
     @Test func colorMixRespectsFallbacksAndCustomProperties() {
+        #expect(StyleSheet.supports("color: color-mix(red)"))
+        #expect(
+            StyleSheet.propertyValue("color-mix(red 40%)", for: "color") == "color-mix(in oklab, red 40%)"
+        )
+        #expect(parseColor("color-mix(40% blue)") == parseColor("color-mix(in oklab, blue 40%)"))
+        #expect(!StyleSheet.supports("color: color-mix()"))
+        #expect(!StyleSheet.supports("color: color-mix(in hsl)"))
+        #expect(!StyleSheet.supports("color: color-mix(red,)"))
         let sheet = StyleSheet(
             """
             p { --ink: #00f; color: color-mix(in srgb, red, lime);
@@ -227,6 +235,92 @@ struct DeclarationTests {
         let background = try #require(style["background-color"])
         #expect(parseColor(background) == nil)
         #expect(parseColor(background, currentColor: SIMD4(1, 0, 0, 1)) == SIMD4(1, 0, 0, 0.5))
+    }
+
+    @Test("Computed colors retain native components when read or used as currentColor")
+    func computedColorSpaces() throws {
+        func resolved(_ style: ComputedStyle, _ property: String = "color") -> String {
+            CSSResolvedStyle(style: style, viewport: .zero, rootFontSize: { 16 }, box: nil)
+                .value(for: property)
+        }
+        for (input, expected) in [
+            ("lab(50% 40 20)", "lab(50 40 20)"),
+            ("lch(40% none 0.5turn / 75%)", "lch(40 none 180 / 0.75)"),
+            ("color(display-p3 1.1 0 0 / none)", "color(display-p3 1.1 0 0 / none)"),
+            ("color(xyz 0.4 0.5 0.6)", "color(xyz-d65 0.4 0.5 0.6)"),
+            ("color-mix(in hsl, red, blue)", "color(srgb 1 0 1)"),
+            ("color-mix(oklab(0.5 0.1 0))", "oklab(0.5 0.1 0)"),
+            ("hsl(120 100% 50%)", "rgb(0, 255, 0)"),
+            ("hsl(none 100% 50% / .5)", "hsl(none 100% 50% / 0.5)"),
+            ("hwb(.25turn none 25% / none)", "hwb(90 none 25% / none)"),
+            ("rgb(none 255 0)", "color(srgb none 1 0)"),
+            ("rgb(120% -20% 20% / 150%)", "rgb(255, 0, 51)"),
+            ("rgb(from red 120% -20% 20% / 150%)", "color(srgb 1.2 -0.2 0.2)"),
+        ] {
+            #expect(resolved(["color": input]) == expected)
+        }
+        let sheet = StyleSheet(
+            """
+            @property --tone { syntax: "<color>"; inherits: false; initial-value: color(display-p3 1 0 0) }
+            p { color: var(--tone);
+                background: color-mix(in display-p3, currentColor, black);
+                border-color: color(from currentColor display-p3 calc(r * .5) g b) }
+            i { color: color-mix(in display-p3, currentColor, black) }
+            b { color: contrast-color(currentColor) }
+            """,
+            viewportWidth: 320
+        )
+        let style = sheet.style(for: Node(tag: "p"))
+        let ink = try #require(style.colorRGBA)
+        let expected = "color(display-p3 0.5 0 0)"
+        for property in ["background-color", "border-top-color"] {
+            #expect(resolved(style, property) == expected)
+            #expect(style.resolvedColorProperty(property, currentColor: ink) == parseColor(expected))
+        }
+        #expect(resolved(sheet.style(for: Node(tag: "i"), inheriting: style)) == expected)
+        #expect(resolved(sheet.style(for: Node(tag: "b"), inheriting: style)) == "rgb(0, 0, 0)")
+        for relative in [
+            "rgb(from currentColor r g b)", "hsl(from currentColor h s l)", "hwb(from currentColor h w b)",
+        ] {
+            let roundTrip = "color(from \(relative) display-p3 calc(r * .5) g b)"
+            #expect(
+                resolved(
+                    ["color": "color(display-p3 1 0 0)", "background-color": roundTrip],
+                    "background-color"
+                ) == expected
+            )
+        }
+    }
+
+    @Test("Color scheme validation is shared by declarations, supports queries and metadata")
+    func colorSchemeGrammar() {
+        for invalid in [
+            "only", "normal dark", "dark only light", "only only dark", "light, dark",
+            "123", "dark 123", "light()", "dark / light", "inherit dark", "default",
+        ] {
+            #expect(!StyleSheet.supports("color-scheme: \(invalid)"))
+            let sheet = StyleSheet(
+                """
+                p { color-scheme: light; color-scheme: \(invalid) }
+                @supports (color-scheme: \(invalid)) { p { color: red } }
+                """,
+                viewportWidth: 320
+            )
+            let style = sheet.style(for: Node(tag: "p"))
+            #expect(style["color-scheme"] == "light")
+            #expect(style["color"] == nil)
+        }
+        #expect(StyleSheet.propertyValue("Only DARK extraMode", for: "color-scheme") == "dark extraMode only")
+        #expect(StyleSheet.supports("color-scheme: light dark only"))
+        #expect(StyleSheet.supports("color-scheme: extraMode"))
+        let sheet = StyleSheet("html { color: CanvasText }", viewportWidth: 320)
+        for content in ["only dark", "dark only", "dark custom", "dark /* comment */"] {
+            let root = Node(tag: "html")
+            let body = Node(tag: "body")
+            root.append(body)
+            body.append(Node(tag: "meta", attributes: ["name": "color-scheme", "content": content]))
+            #expect(sheet.style(for: root).colorRGBA == SIMD4<Float>(repeating: 1))
+        }
     }
 
     @Test(
@@ -382,12 +476,17 @@ struct DeclarationTests {
         #expect(keywords.count == 19)
         for keyword in keywords {
             #expect(StyleSheet.supports("color: \(keyword)"))
+            #expect(StyleSheet.supports("background: \(keyword)"))
             #expect(StyleSheet.supports("color: \(keyword.uppercased())"))
             #expect(StyleSheet.supports("color: \(keyword.lowercased())"))
             #expect(parseColor(keyword) != nil)
             #expect(serializedSpecifiedCSSColor(keyword) == keyword.lowercased())
             #expect(GradientColor(keyword) != nil)
         }
+
+        #expect(StyleSheet.supports("background-image: conic-gradient(Canvas, CanvasText)"))
+        #expect(!StyleSheet.supports("background: NoSuchColor"))
+        #expect(!StyleSheet.supports("background-image: conic-gradient(Canvas, NoSuchColor)"))
 
         // Composition inside color-mix(), light-dark(), and relative color syntax.
         #expect(StyleSheet.supports("background: color-mix(in srgb, Highlight 50%, Canvas)"))
@@ -402,8 +501,8 @@ struct DeclarationTests {
         // Light vs dark scheme resolution via color-scheme and prefersDark.
         let sheet = StyleSheet(
             """
-            .light { color-scheme: light; color: CanvasText; background-color: Canvas; }
-            .dark { color-scheme: dark; color: CanvasText; background-color: Canvas; border: 1px solid AccentColor; }
+            .light { color-scheme: light; color: CanvasText; background: Canvas; }
+            .dark { color-scheme: dark; color: CanvasText; background: no-repeat Canvas; border: 1px solid AccentColor; }
             .auto { color-scheme: light dark; color: BUTTONFACE; background-color: light-dark(white, Field); }
             .safe { content: "CanvasText"; color: color-mix(in srgb, Canvas 50%, CanvasText); }
             .mixed { color-scheme: dark; background-color: rgb(from CanvasText r g b / 0.5); }
@@ -417,11 +516,17 @@ struct DeclarationTests {
             Node(
                 tag: "meta",
                 attributes: [
-                    "name": "color-scheme", "media": "print", "content": "light",
+                    "name": "color-scheme", "content": "normal dark",
                 ]
             )
         )
-        head.append(Node(tag: "meta", attributes: ["name": "COLOR-SCHEME", "content": "light dark"]))
+        head.append(
+            Node(
+                tag: "meta",
+                attributes: ["name": "COLOR-SCHEME", "media": "print", "content": "light dark"]
+            )
+        )
+        head.append(Node(tag: "meta", attributes: ["name": "color-scheme", "content": "light"]))
         let child = Node(tag: "div", attributes: ["style": "background-color: Canvas"])
         for dark in [false, true] {
             let themed = sheet.preferring(dark: dark)
