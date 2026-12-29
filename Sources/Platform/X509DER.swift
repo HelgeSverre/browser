@@ -29,8 +29,9 @@ package enum X509DER {
         guard publicKey.count == 65, publicKey.first == 0x04 else {
             throw X509Error.publicKeyExportFailure("P-256 public key is not X9.63 uncompressed")
         }
-        var serial = Data(SecureRandomNumberGenerator().bytes(count: 16))
-        if serial.first! & 0x80 != 0 { serial.insert(0, at: 0) }
+        let serial = canonicalSerialNumber(
+            from: Data(SecureRandomNumberGenerator().bytes(count: 16))
+        )
 
         let signatureAlgorithm = sequence(objectIdentifier(ecdsaWithSHA256))
         let name = sequence(set(sequence(objectIdentifier(commonNameType), utf8String(commonName))))
@@ -74,6 +75,17 @@ package enum X509DER {
         let signature = try fields.readBitString()
         guard fields.isAtEnd else { throw X509Error.malformedCertificate }
         return (tbsCertificate, signature)
+    }
+
+    /// Returns a positive, minimally encoded ASN.1 INTEGER content value for
+    /// an X.509 serial number. Random bytes can begin with an unnecessary
+    /// zero octet, which DER rejects as illegal padding. A high bit needs one
+    /// leading zero to keep the INTEGER positive instead.
+    package static func canonicalSerialNumber(from entropy: Data) -> Data {
+        var serial = Data(entropy.drop { $0 == 0 })
+        if serial.isEmpty { return Data([1]) }
+        if serial[serial.startIndex] & 0x80 != 0 { serial.insert(0, at: 0) }
+        return serial
     }
 
     private static func sequence(_ values: Data...) -> Data { tagged(0x30, values.reduce(into: Data(), +=)) }

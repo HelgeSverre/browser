@@ -394,6 +394,13 @@ actor PeerSession {
                 return
             }
             try await addRemoteCandidate(candidate, to: ice)
+        } catch is CancellationError {
+            // Closing a peer cancels its command task. A local mDNS lookup can
+            // still be suspended while that happens, but its cancellation is
+            // an expected part of closing and must not surface as a transport
+            // failure before the terminal state.
+            guard !isClosing(), !closed else { return }
+            output.yield(.error("Remote ICE candidate resolution was cancelled"))
         } catch {
             // This is not a STUN/TURN gathering failure, so it must not be
             // reported as `icecandidateerror` 701. Keep unexpected parsing,
@@ -823,14 +830,15 @@ actor PeerSession {
     private func receiveSelectedDatagram(_ datagram: Data) async {
         switch DatagramKind(datagram) {
         case .dtls:
-            guard let dtls else {
+            guard let association = dtls else {
                 pendingDTLSDatagrams.append(datagram)
                 return
             }
+            let generation = transportGeneration
             do {
-                try await dtls.receiveDatagram(datagram)
+                try await association.receiveDatagram(datagram)
             } catch {
-                reportDTLSFailure(error)
+                await reportDTLSFailureIfCurrent(error, generation: generation, association: association)
             }
         case .rtp:
             await receiveProtectedRTP(datagram)
@@ -959,11 +967,16 @@ actor PeerSession {
         for output in outputs {
             switch output {
             case .datagram(let datagram):
-                guard let dtls else {
+                guard let association = dtls else {
                     reportUnavailableDTLS()
                     return
                 }
-                do { try await dtls.sendApplicationData(datagram) } catch { reportDTLSFailure(error) }
+                let generation = transportGeneration
+                do {
+                    try await association.sendApplicationData(datagram)
+                } catch {
+                    await reportDTLSFailureIfCurrent(error, generation: generation, association: association)
+                }
             case .event(let event):
                 await process(event)
             }
@@ -1316,6 +1329,20 @@ actor PeerSession {
         guard !closed, !isClosing() else { return }
         output.yield(.error("DTLS failed: \(error)"))
         output.yield(.connectionState(.failed))
+    }
+
+    /// A receive or send can suspend while renegotiation retires its DTLS
+    /// association. Ignore only errors from that retired association, or from
+    /// an association that has already emitted a clean close notification.
+    /// Failures from the active association remain observable.
+    private func reportDTLSFailureIfCurrent(
+        _ error: Error,
+        generation: UInt64,
+        association: OpenSSLDTLSAssociation
+    ) async {
+        guard await association.state != .closed else { return }
+        guard isCurrentTransportGeneration(generation, association: association) else { return }
+        reportDTLSFailure(error)
     }
 
     private func reportUnavailableDTLS(for channel: UUID? = nil) {
