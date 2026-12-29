@@ -6,12 +6,13 @@ extension JSInterpreter {
         calendar: String = "iso8601",
         prototype: JSObject? = nil
     ) throws -> JSObject {
-        let ref = calendar == "iso8601" ? TemporalISODate(year: 1972, month: date.month, day: date.day) : date
-        guard TemporalMath.isValidISODate(year: ref.year, month: ref.month, day: ref.day) else {
+        guard TemporalMath.isoDateWithinLimits(date),
+            TemporalMath.isValidISODate(year: date.year, month: date.month, day: date.day)
+        else {
             throw JSError.range("invalid Temporal.PlainMonthDay")
         }
         let object = makeObject(prototype: prototype ?? temporalPlainMonthDayPrototype)
-        object.temporal = JSTemporalRecord(.plainMonthDay(ref, calendar: calendar))
+        object.temporal = JSTemporalRecord(.plainMonthDay(date, calendar: calendar))
         return object
     }
 
@@ -26,41 +27,20 @@ extension JSInterpreter {
         return (date, calendar)
     }
 
-    func toTemporalPlainMonthDay(_ value: JSValue, options optionsArg: JSValue? = .undefined) throws -> (
+    func toTemporalPlainMonthDay(_ value: JSValue, options optionsArg: JSValue = .undefined) throws -> (
         date: TemporalISODate, calendar: String
     ) {
-        let options = try optionsArg.flatMap { try temporalOptionsObject($0) }
-        let overflow = try temporalOverflowOption(options)
+        func overflow() throws -> TemporalOverflow {
+            try temporalOverflowOption(temporalOptionsObject(optionsArg))
+        }
         if case .object(let object) = value {
             if let record = object.temporal, case .plainMonthDay(let date, let cal) = record.payload {
+                _ = try overflow()
                 return (date, cal)
             }
-            let rawCal = try get(object, "calendar")
-            let cal =
-                if case .undefined = rawCal {
-                    "iso8601"
-                } else {
-                    try toTemporalCalendarIdentifier(rawCal)
-                }
-            let year = try temporalOptionalIntegerWithTruncation(object, "year") ?? 1972
-            let month = try temporalOptionalIntegerWithTruncation(object, "month")
-            let rawMC = try get(object, "monthCode")
-            let mc: String? =
-                if case .undefined = rawMC {
-                    nil
-                } else {
-                    try temporalStringArg(rawMC, "monthCode")
-                }
-            let day = try temporalOptionalIntegerWithTruncation(object, "day")
-            let date = try TemporalCalendar.dateFromFields(
-                calendar: cal,
-                year: year,
-                month: month,
-                monthCode: mc,
-                day: day,
-                overflow: overflow
-            )
-            return (date, cal)
+            let fields = try temporalFields(object, .monthDay)
+            let policy = try overflow()
+            return (try fields.date(policy, kind: .monthDay), fields.calendar)
         }
         let text = try temporalStringArg(value, "Temporal.PlainMonthDay.from")
         let parsed = try TemporalParser.parseDateTimeString(text)
@@ -68,7 +48,15 @@ extension JSInterpreter {
             throw JSError.range("invalid Temporal.PlainMonthDay string '\(text)'")
         }
         let cal = try parsed.calendar.map { try TemporalCalendar.canonicalize($0) } ?? "iso8601"
-        return (date, cal)
+        _ = try overflow()
+        if parsed.isMonthDayOnly && cal != "iso8601" {
+            throw JSError.range("short date requires the ISO calendar")
+        }
+        guard cal == "iso8601" || TemporalMath.isoDateWithinLimits(date) else {
+            throw JSError.range("month-day outside range")
+        }
+        let reference = try TemporalCalendar.monthDayReference(date, calendar: cal)
+        return (reference, cal)
     }
 
     func installTemporalPlainMonthDay(on namespace: JSObject) {
@@ -82,8 +70,8 @@ extension JSInterpreter {
             guard let newTarget else {
                 throw JSError.type("Temporal.PlainMonthDay must be called with new")
             }
-            let month = Int(try interpreter.temporalIntegerWithTruncation(arguments.at(0), "month"))
-            let day = Int(try interpreter.temporalIntegerWithTruncation(arguments.at(1), "day"))
+            let month = try interpreter.temporalIntegerWithTruncation(arguments.at(0), "month")
+            let day = try interpreter.temporalIntegerWithTruncation(arguments.at(1), "day")
             let calArg = arguments.at(2)
             let cal =
                 if case .undefined = calArg {
@@ -95,9 +83,7 @@ extension JSInterpreter {
             if case .undefined = arguments.at(3) {
                 refYear = 1972
             } else {
-                refYear = Int(
-                    try interpreter.temporalIntegerWithTruncation(arguments.at(3), "referenceISOYear")
-                )
+                refYear = try interpreter.temporalIntegerWithTruncation(arguments.at(3), "referenceISOYear")
             }
             let date = try TemporalMath.regulateISODate(
                 year: refYear,
@@ -124,11 +110,11 @@ extension JSInterpreter {
         }
         defineTemporalGetter(prototype, "monthCode") { interpreter, this in
             let (date, cal) = try interpreter.requireTemporalPlainMonthDay(this, "monthCode")
-            return .string(TemporalCalendar.isoToCalendarDate(date, calendar: cal).monthCode)
+            return .string(try TemporalCalendar.isoToCalendarDate(date, calendar: cal).monthCode)
         }
         defineTemporalGetter(prototype, "day") { interpreter, this in
             let (date, cal) = try interpreter.requireTemporalPlainMonthDay(this, "day")
-            return .number(Double(TemporalCalendar.isoToCalendarDate(date, calendar: cal).day))
+            return .number(Double(try TemporalCalendar.isoToCalendarDate(date, calendar: cal).day))
         }
 
         method(prototype, "with", 1) { interpreter, this, arguments, _ in
@@ -137,27 +123,11 @@ extension JSInterpreter {
                 "Temporal.PlainMonthDay.prototype.with"
             )
             let like = try interpreter.requireObject(arguments.at(0), "Temporal.PlainMonthDay.prototype.with")
+            let fields = try interpreter.temporalFields(like, .monthDay, replacing: cal)
             let overflow = try interpreter.temporalOverflowOption(
-                try interpreter.temporalOptionsObject(arguments.at(1))
+                interpreter.temporalOptionsObject(arguments.at(1))
             )
-            let cur = TemporalCalendar.isoToCalendarDate(date, calendar: cal)
-            let month = try interpreter.temporalOptionalIntegerWithTruncation(like, "month")
-            let rawMC = try interpreter.get(like, "monthCode")
-            let mc: String? =
-                if case .undefined = rawMC {
-                    nil
-                } else {
-                    try interpreter.temporalStringArg(rawMC, "monthCode")
-                }
-            let day = try interpreter.temporalOptionalIntegerWithTruncation(like, "day") ?? cur.day
-            let result = try TemporalCalendar.dateFromFields(
-                calendar: cal,
-                year: 1972,
-                month: month ?? (mc == nil ? cur.month : nil),
-                monthCode: mc,
-                day: day,
-                overflow: overflow
-            )
+            let result = try fields.date(overflow, base: date, kind: .monthDay)
             return .object(try interpreter.makeTemporalPlainMonthDay(result, calendar: cal))
         }
         method(prototype, "equals", 1) { interpreter, this, arguments, _ in
@@ -166,7 +136,7 @@ extension JSInterpreter {
                 "Temporal.PlainMonthDay.prototype.equals"
             )
             let (d2, cal2) = try interpreter.toTemporalPlainMonthDay(arguments.at(0))
-            return .boolean(d1.month == d2.month && d1.day == d2.day && cal1 == cal2)
+            return .boolean(d1 == d2 && cal1 == cal2)
         }
         method(prototype, "toPlainDate", 1) { interpreter, this, arguments, _ in
             let (date, cal) = try interpreter.requireTemporalPlainMonthDay(
@@ -177,18 +147,13 @@ extension JSInterpreter {
                 arguments.at(0),
                 "Temporal.PlainMonthDay.prototype.toPlainDate"
             )
-            guard let year = try interpreter.temporalOptionalIntegerWithTruncation(fields, "year") else {
-                throw JSError.type("toPlainDate requires a year field")
-            }
-            let cur = TemporalCalendar.isoToCalendarDate(date, calendar: cal)
-            let resolved = try TemporalCalendar.dateFromFields(
-                calendar: cal,
-                year: year,
-                month: cur.month,
-                monthCode: nil,
-                day: cur.day,
-                overflow: .constrain
-            )
+            var input = JSInterpreter.TemporalFields(calendar: cal)
+            try interpreter.temporalEraFields(fields, into: &input)
+            input.year = try interpreter.temporalOptionalIntegerWithTruncation(fields, "year")
+            let current = try TemporalCalendar.isoToCalendarDate(date, calendar: cal)
+            input.monthCode = current.monthCode
+            input.day = current.day
+            let resolved = try input.date(.constrain)
             return .object(try interpreter.makeTemporalPlainDate(resolved, calendar: cal))
         }
         method(prototype, "toString", 0) { interpreter, this, arguments, _ in
@@ -200,7 +165,7 @@ extension JSInterpreter {
                 try interpreter.temporalOptionsObject(arguments.at(0))
             )
             let md = "\(TemporalMath.pad(date.month, width: 2))-\(TemporalMath.pad(date.day, width: 2))"
-            if cal == "iso8601" && showCal == .auto || showCal == .never {
+            if cal == "iso8601" && (showCal == .auto || showCal == .never) {
                 return .string(md)
             }
             return .string(
@@ -216,14 +181,12 @@ extension JSInterpreter {
             let md = "\(TemporalMath.pad(date.month, width: 2))-\(TemporalMath.pad(date.day, width: 2))"
             return .string(cal == "iso8601" ? md : "\(TemporalMath.formatYear(date.year))-\(md)[u-ca=\(cal)]")
         }
-        method(prototype, "toLocaleString", 0) { interpreter, this, _, _ in
-            let (date, _) = try interpreter.requireTemporalPlainMonthDay(
+        method(prototype, "toLocaleString", 0) { interpreter, this, arguments, _ in
+            let _ = try interpreter.requireTemporalPlainMonthDay(
                 this,
                 "Temporal.PlainMonthDay.prototype.toLocaleString"
             )
-            return .string(
-                "\(TemporalMath.pad(date.month, width: 2))-\(TemporalMath.pad(date.day, width: 2))"
-            )
+            return try interpreter.localizedTemporalDate(this, arguments, defaults: .monthDay)
         }
         method(prototype, "valueOf", 0) { _, _, _, _ in
             throw JSError.type("cannot convert Temporal.PlainMonthDay to a primitive value")

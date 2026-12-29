@@ -30,7 +30,7 @@ extension JSInterpreter {
                 break
             }
         }
-        let text = try temporalStringArg(value, "Temporal.Instant.from")
+        let text = try temporalStringArg(toPrimitive(value, hint: .string), "Temporal.Instant.from")
         let parsed = try TemporalParser.parseDateTimeString(text)
         guard let date = parsed.date,
             parsed.hasTimeZoneUTCDesignator || parsed.offsetNanoseconds != nil
@@ -66,8 +66,8 @@ extension JSInterpreter {
             .object(try interpreter.makeTemporalInstant(try interpreter.toTemporalInstant(arguments.at(0))))
         }
         method(ctor, "fromEpochMilliseconds", 1) { interpreter, _, arguments, _ in
-            let ms = try interpreter.temporalIntegerWithTruncation(arguments.at(0), "epochMilliseconds")
-            guard abs(ms) <= 8.64e15 else {
+            let ms = try interpreter.toNumber(arguments.at(0))
+            guard abs(ms) <= 8.64e15, ms.rounded(.towardZero) == ms else {
                 throw JSError.range("epochMilliseconds out of range")
             }
             let ns = Int128(Int64(ms)) * TemporalMath.nsPerMillisecond
@@ -93,104 +93,36 @@ extension JSInterpreter {
         }
         defineTemporalGetter(prototype, "epochNanoseconds") { interpreter, this in
             let ns = try interpreter.requireTemporalInstant(this, "epochNanoseconds")
-            return .bigInt(JSBigInt.from(int128: ns))
+            return .bigInt(JSBigInt.fromInt128(ns))
         }
 
-        method(prototype, "add", 1) { interpreter, this, arguments, _ in
-            let ns = try interpreter.requireTemporalInstant(this, "Temporal.Instant.prototype.add")
-            let d = try interpreter.toTemporalDuration(arguments.at(0))
-            guard d.years == 0 && d.months == 0 && d.weeks == 0 && d.days == 0 else {
-                throw JSError.range("Temporal.Instant.add does not accept years, months, weeks, or days")
-            }
-            let result = ns + d.timeDurationNanoseconds
-            return .object(try interpreter.makeTemporalInstant(result))
-        }
-        method(prototype, "subtract", 1) { interpreter, this, arguments, _ in
-            let ns = try interpreter.requireTemporalInstant(this, "Temporal.Instant.prototype.subtract")
-            let d = try interpreter.toTemporalDuration(arguments.at(0))
-            guard d.years == 0 && d.months == 0 && d.weeks == 0 && d.days == 0 else {
-                throw JSError.range("Temporal.Instant.subtract does not accept years, months, weeks, or days")
-            }
-            let result = ns - d.timeDurationNanoseconds
-            return .object(try interpreter.makeTemporalInstant(result))
-        }
-
-        func difference(_ isSince: Bool, _ this: JSValue, _ otherArg: JSValue, _ optionsArg: JSValue) throws
-            -> JSValue
-        {
-            let name = "Temporal.Instant.prototype.\(isSince ? "since" : "until")"
-            let ns1 = try requireTemporalInstant(this, name)
-            let ns2 = try toTemporalInstant(otherArg)
-            let options = try temporalOptionsObject(optionsArg)
-            let largest =
-                try temporalUnitOption(options, "largestUnit", allowAuto: true, default: .auto) ?? .auto
-            let increment = try temporalRoundingIncrementOption(options)
-            let mode = try temporalRoundingModeOption(options, default: .trunc)
-            let smallest =
-                try temporalUnitOption(options, "smallestUnit", allowAuto: false, default: .nanosecond)
-                ?? .nanosecond
-
-            guard smallest.isTimeUnit else {
-                throw JSError.range("smallestUnit must be a time unit for Instant difference")
-            }
-            let resolvedLargest: TemporalUnit
-            if largest == .auto {
-                resolvedLargest = max(.second, smallest)
-            } else {
-                guard largest.isTimeUnit else {
-                    throw JSError.range("largestUnit must be a time unit for Instant difference")
+        for operation in ["add", "subtract"] {
+            method(prototype, operation, 1) { interpreter, this, arguments, _ in
+                let ns = try interpreter.requireTemporalInstant(
+                    this,
+                    "Temporal.Instant.prototype.\(operation)"
+                )
+                let duration = try interpreter.toTemporalDuration(arguments.at(0))
+                let d = operation == "add" ? duration : duration.negated()
+                guard d.years == 0 && d.months == 0 && d.weeks == 0 && d.days == 0 else {
+                    throw JSError.range(
+                        "Temporal.Instant.\(operation) does not accept years, months, weeks, or days"
+                    )
                 }
-                guard largest >= smallest else {
-                    throw JSError.range("largestUnit must not be smaller than smallestUnit")
-                }
-                resolvedLargest = largest
+                let result = ns + d.timeDurationNanoseconds
+                return .object(try interpreter.makeTemporalInstant(result))
             }
-            try temporalValidateTimeRoundingIncrement(increment, for: smallest, isInstant: true)
-            let rawDiff = isSince ? ns1 - ns2 : ns2 - ns1
-            let unitNS = smallest.nanoseconds!
-            let effectiveMode = isSince ? mode.negated : mode
-            let rounded = TemporalMath.roundInt128(
-                rawDiff,
-                increment: unitNS * Int128(increment),
-                mode: effectiveMode
-            )
-            let dur = temporalDurationFromNanoseconds(rounded, largestUnit: resolvedLargest)
-            return .object(try makeTemporalDuration(dur))
         }
 
         method(prototype, "until", 1) { interpreter, this, arguments, _ in
-            try difference(false, this, arguments.at(0), arguments.at(1))
+            try interpreter.differenceTemporalInstant(false, this, arguments.at(0), arguments.at(1))
         }
         method(prototype, "since", 1) { interpreter, this, arguments, _ in
-            try difference(true, this, arguments.at(0), arguments.at(1))
+            try interpreter.differenceTemporalInstant(true, this, arguments.at(0), arguments.at(1))
         }
         method(prototype, "round", 1) { interpreter, this, arguments, _ in
             let ns = try interpreter.requireTemporalInstant(this, "Temporal.Instant.prototype.round")
-            let options: JSObject?
-            let unit: TemporalUnit
-            if case .string = arguments.at(0) {
-                options = nil
-                guard let parsed = TemporalUnit.parse(try interpreter.toJSString(arguments.at(0)).text) else {
-                    throw JSError.range("invalid unit for Temporal.Instant.prototype.round")
-                }
-                unit = parsed
-            } else {
-                options = try interpreter.temporalOptionsObject(arguments.at(0))
-                guard let parsed = try interpreter.temporalUnitOption(options, "smallestUnit") else {
-                    throw JSError.range("smallestUnit is required for Temporal.Instant.prototype.round")
-                }
-                unit = parsed
-            }
-            guard unit.isTimeUnit else {
-                throw JSError.range("Temporal.Instant.round only supports time units")
-            }
-            let mode = try interpreter.temporalRoundingModeOption(options, default: .halfExpand)
-            let increment = try interpreter.temporalRoundingIncrementOption(options)
-            let maxPerDay = TemporalMath.nsPerDay / unit.nanoseconds!
-            let step = unit.nanoseconds! * Int128(increment)
-            guard Int128(increment) <= maxPerDay, TemporalMath.nsPerDay % step == 0 else {
-                throw JSError.range("roundingIncrement must divide 24 hours evenly")
-            }
+            let (_, step, mode) = try interpreter.temporalRoundOptions(arguments.at(0), instant: true)
             let rounded = TemporalMath.roundInt128AsIfPositive(ns, increment: step, mode: mode)
             return .object(try interpreter.makeTemporalInstant(rounded))
         }
@@ -202,8 +134,9 @@ extension JSInterpreter {
         method(prototype, "toString", 0) { interpreter, this, arguments, _ in
             let ns = try interpreter.requireTemporalInstant(this, "Temporal.Instant.prototype.toString")
             let options = try interpreter.temporalOptionsObject(arguments.at(0))
-            let (digits, omitSeconds, unit) = try interpreter.temporalStringPrecisionOptions(options)
+            let fraction = try interpreter.temporalFractionalSecondDigitsOption(options).digits
             let mode = try interpreter.temporalRoundingModeOption(options, default: .trunc)
+            let unit = try interpreter.temporalUnitOption(options, "smallestUnit")
             let tzRaw: JSValue =
                 if let options {
                     try interpreter.get(options, "timeZone")
@@ -216,13 +149,17 @@ extension JSInterpreter {
                 } else {
                     try interpreter.toTemporalTimeZoneIdentifier(tzRaw)
                 }
-            let rounded = TemporalMath.roundInt128AsIfPositive(ns, increment: unit.nanoseconds!, mode: mode)
+            let (digits, omitSeconds, step) = try interpreter.temporalStringPrecision(fraction, unit)
+            let rounded = TemporalMath.roundInt128AsIfPositive(ns, increment: step, mode: mode)
+            guard TemporalMath.isValidEpochNanoseconds(rounded) else {
+                throw JSError.range("rounded instant out of range")
+            }
             let effectiveTZ = tzId ?? "UTC"
             let dt = TemporalTimeZone.isoDateTime(for: effectiveTZ, at: rounded)
             let suffix: String
             if let tzId {
                 let offset = TemporalTimeZone.offsetNanoseconds(for: tzId, at: rounded)
-                suffix = TemporalMath.formatOffset(nanoseconds: offset)
+                suffix = TemporalMath.formatOffset(nanoseconds: TemporalTimeZone.roundedOffset(offset))
             } else {
                 suffix = "Z"
             }
@@ -244,13 +181,8 @@ extension JSInterpreter {
             return .string("\(dateStr)T\(timeStr)Z")
         }
         method(prototype, "toLocaleString", 0) { interpreter, this, arguments, _ in
-            let ns = try interpreter.requireTemporalInstant(this, "Temporal.Instant.prototype.toLocaleString")
-            let fmt = try interpreter.makeTemporalDateTimeFormat(
-                locales: arguments.at(0),
-                options: arguments.at(1)
-            )
-            let date = Date(timeIntervalSince1970: Double(ns / TemporalMath.nsPerSecond))
-            return .string(fmt.formatter().string(from: date))
+            let _ = try interpreter.requireTemporalInstant(this, "Temporal.Instant.prototype.toLocaleString")
+            return try interpreter.localizedTemporalDate(this, arguments, defaults: .all)
         }
         method(prototype, "valueOf", 0) { _, _, _, _ in
             throw JSError.type("cannot convert Temporal.Instant to a primitive value")
@@ -269,5 +201,52 @@ extension JSInterpreter {
                 )
             )
         }
+    }
+
+    private func differenceTemporalInstant(
+        _ isSince: Bool,
+        _ this: JSValue,
+        _ otherArg: JSValue,
+        _ optionsArg: JSValue
+    ) throws
+        -> JSValue
+    {
+        let name = "Temporal.Instant.prototype.\(isSince ? "since" : "until")"
+        let ns1 = try requireTemporalInstant(this, name)
+        let ns2 = try toTemporalInstant(otherArg)
+        let options = try temporalOptionsObject(optionsArg)
+        let largest =
+            try temporalUnitOption(options, "largestUnit", allowAuto: true, default: .auto) ?? .auto
+        let increment = try temporalRoundingIncrementOption(options)
+        let mode = try temporalRoundingModeOption(options, default: .trunc)
+        let smallest =
+            try temporalUnitOption(options, "smallestUnit", allowAuto: false, default: .nanosecond)
+            ?? .nanosecond
+
+        guard smallest.isTimeUnit else {
+            throw JSError.range("smallestUnit must be a time unit for Instant difference")
+        }
+        let resolvedLargest: TemporalUnit
+        if largest == .auto {
+            resolvedLargest = max(.second, smallest)
+        } else {
+            guard largest.isTimeUnit else {
+                throw JSError.range("largestUnit must be a time unit for Instant difference")
+            }
+            guard largest >= smallest else {
+                throw JSError.range("largestUnit must not be smaller than smallestUnit")
+            }
+            resolvedLargest = largest
+        }
+        try temporalValidateTimeRoundingIncrement(increment, for: smallest)
+        let rawDiff = isSince ? ns1 - ns2 : ns2 - ns1
+        let unitNS = smallest.nanoseconds!
+        let rounded = TemporalMath.roundInt128(
+            rawDiff,
+            increment: unitNS * Int128(increment),
+            mode: mode
+        )
+        let dur = temporalDurationFromNanoseconds(rounded, largestUnit: resolvedLargest)
+        return .object(try makeTemporalDuration(dur))
     }
 }

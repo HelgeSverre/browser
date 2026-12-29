@@ -25,27 +25,35 @@ extension JSInterpreter {
         return (dt, calendar)
     }
 
-    func toTemporalPlainDateTime(_ value: JSValue, options optionsArg: JSValue? = .undefined) throws -> (
+    func toTemporalPlainDateTime(_ value: JSValue, options optionsArg: JSValue = .undefined) throws -> (
         dateTime: TemporalISODateTime, calendar: String
     ) {
-        let options = try optionsArg.flatMap { try temporalOptionsObject($0) }
-        let overflow = try temporalOverflowOption(options)
+        func overflow() throws -> TemporalOverflow {
+            try temporalOverflowOption(temporalOptionsObject(optionsArg))
+        }
         if case .object(let object) = value {
             if let record = object.temporal {
                 switch record.payload {
                 case .plainDateTime(let dt, let cal):
+                    _ = try overflow()
                     return (dt, cal)
                 case .plainDate(let date, let cal):
+                    _ = try overflow()
                     return (TemporalISODateTime(date: date, time: .midnight), cal)
                 case .zonedDateTime(let ns, let tz, let cal):
+                    _ = try overflow()
                     return (TemporalTimeZone.isoDateTime(for: tz, at: ns), cal)
                 default:
                     break
                 }
             }
-            let (date, cal) = try temporalDateFields(from: object, overflow: overflow)
-            let time = try temporalTimeFields(from: object, overflow: overflow, defaultZero: true)
-            return (TemporalISODateTime(date: date, time: time), cal)
+            let fields = try temporalFields(object, .dateTime)
+            let policy = try overflow()
+            let dt = try TemporalISODateTime(date: fields.date(policy), time: fields.time(policy))
+            guard TemporalMath.isoDateTimeWithinLimits(dt) else {
+                throw JSError.range("date-time out of range")
+            }
+            return (dt, fields.calendar)
         }
         let text = try temporalStringArg(value, "Temporal.PlainDateTime.from")
         let parsed = try TemporalParser.parseDateTimeString(text)
@@ -59,6 +67,7 @@ extension JSInterpreter {
         guard TemporalMath.isoDateTimeWithinLimits(dt) else {
             throw JSError.range("Temporal.PlainDateTime out of valid range")
         }
+        _ = try overflow()
         return (dt, calendar)
     }
 
@@ -76,11 +85,11 @@ extension JSInterpreter {
             func field(_ index: Int, _ name: String) throws -> Int {
                 let raw = arguments.at(index)
                 if case .undefined = raw { return 0 }
-                return Int(try interpreter.temporalIntegerWithTruncation(raw, name))
+                return try interpreter.temporalIntegerWithTruncation(raw, name)
             }
-            let year = Int(try interpreter.temporalIntegerWithTruncation(arguments.at(0), "year"))
-            let month = Int(try interpreter.temporalIntegerWithTruncation(arguments.at(1), "month"))
-            let day = Int(try interpreter.temporalIntegerWithTruncation(arguments.at(2), "day"))
+            let year = try interpreter.temporalIntegerWithTruncation(arguments.at(0), "year")
+            let month = try interpreter.temporalIntegerWithTruncation(arguments.at(1), "month")
+            let day = try interpreter.temporalIntegerWithTruncation(arguments.at(2), "day")
             let date = try TemporalMath.regulateISODate(year: year, month: month, day: day, overflow: .reject)
             let time = try TemporalMath.regulateISOTime(
                 hour: try field(3, "hour"),
@@ -140,41 +149,12 @@ extension JSInterpreter {
                 "Temporal.PlainDateTime.prototype.with"
             )
             let like = try interpreter.requireObject(arguments.at(0), "Temporal.PlainDateTime.prototype.with")
-            let options = try interpreter.temporalOptionsObject(arguments.at(1))
-            let overflow = try interpreter.temporalOverflowOption(options)
-            let cur = TemporalCalendar.isoToCalendarDate(dt.date, calendar: cal)
-            let year = try interpreter.temporalOptionalIntegerWithTruncation(like, "year") ?? cur.year
-            let month = try interpreter.temporalOptionalIntegerWithTruncation(like, "month")
-            let rawMC = try interpreter.get(like, "monthCode")
-            let monthCode: String? =
-                if case .undefined = rawMC {
-                    nil
-                } else {
-                    try interpreter.temporalStringArg(rawMC, "monthCode")
-                }
-            let day = try interpreter.temporalOptionalIntegerWithTruncation(like, "day") ?? cur.day
-            let date = try TemporalCalendar.dateFromFields(
-                calendar: cal,
-                year: year,
-                month: month ?? (monthCode == nil ? cur.month : nil),
-                monthCode: monthCode,
-                day: day,
-                overflow: overflow
+            let fields = try interpreter.temporalFields(like, .dateTime, replacing: cal)
+            let overflow = try interpreter.temporalOverflowOption(
+                interpreter.temporalOptionsObject(arguments.at(1))
             )
-            let time = try TemporalMath.regulateISOTime(
-                hour: try interpreter.temporalOptionalIntegerWithTruncation(like, "hour") ?? dt.time.hour,
-                minute: try interpreter.temporalOptionalIntegerWithTruncation(like, "minute")
-                    ?? dt.time.minute,
-                second: try interpreter.temporalOptionalIntegerWithTruncation(like, "second")
-                    ?? dt.time.second,
-                millisecond: try interpreter.temporalOptionalIntegerWithTruncation(like, "millisecond")
-                    ?? dt.time.millisecond,
-                microsecond: try interpreter.temporalOptionalIntegerWithTruncation(like, "microsecond")
-                    ?? dt.time.microsecond,
-                nanosecond: try interpreter.temporalOptionalIntegerWithTruncation(like, "nanosecond")
-                    ?? dt.time.nanosecond,
-                overflow: overflow
-            )
+            let date = try fields.date(overflow, base: dt.date)
+            let time = try fields.time(overflow, base: dt.time)
             return .object(
                 try interpreter.makeTemporalPlainDateTime(
                     TemporalISODateTime(date: date, time: time),
@@ -208,154 +188,53 @@ extension JSInterpreter {
             let cal = try interpreter.toTemporalCalendarIdentifier(arguments.at(0))
             return .object(try interpreter.makeTemporalPlainDateTime(dt, calendar: cal))
         }
-        method(prototype, "add", 1) { interpreter, this, arguments, _ in
-            let (dt, cal) = try interpreter.requireTemporalPlainDateTime(
-                this,
-                "Temporal.PlainDateTime.prototype.add"
-            )
-            let d = try interpreter.toTemporalDuration(arguments.at(0))
-            let options = try interpreter.temporalOptionsObject(arguments.at(1))
-            let overflow = try interpreter.temporalOverflowOption(options)
-            let (extraDays, newTime) = TemporalMath.balanceISOTime(
-                hour: Int128(dt.time.hour) + Int128(d.hours),
-                minute: Int128(dt.time.minute) + Int128(d.minutes),
-                second: Int128(dt.time.second) + Int128(d.seconds),
-                millisecond: Int128(dt.time.millisecond) + Int128(d.milliseconds),
-                microsecond: Int128(dt.time.microsecond) + Int128(d.microseconds),
-                nanosecond: Int128(dt.time.nanosecond) + Int128(d.nanoseconds)
-            )
-            let newDate = try TemporalCalendar.addDate(
-                dt.date,
-                calendar: cal,
-                years: Int64(d.years),
-                months: Int64(d.months),
-                weeks: Int64(d.weeks),
-                days: Int64(d.days) + extraDays,
-                overflow: overflow
-            )
-            return .object(
-                try interpreter.makeTemporalPlainDateTime(
-                    TemporalISODateTime(date: newDate, time: newTime),
-                    calendar: cal
+        for operation in ["add", "subtract"] {
+            method(prototype, operation, 1) { interpreter, this, arguments, _ in
+                let (dt, cal) = try interpreter.requireTemporalPlainDateTime(
+                    this,
+                    "Temporal.PlainDateTime.prototype.\(operation)"
                 )
-            )
-        }
-        method(prototype, "subtract", 1) { interpreter, this, arguments, _ in
-            let (dt, cal) = try interpreter.requireTemporalPlainDateTime(
-                this,
-                "Temporal.PlainDateTime.prototype.subtract"
-            )
-            let d = try interpreter.toTemporalDuration(arguments.at(0)).negated()
-            let options = try interpreter.temporalOptionsObject(arguments.at(1))
-            let overflow = try interpreter.temporalOverflowOption(options)
-            let (extraDays, newTime) = TemporalMath.balanceISOTime(
-                hour: Int128(dt.time.hour) + Int128(d.hours),
-                minute: Int128(dt.time.minute) + Int128(d.minutes),
-                second: Int128(dt.time.second) + Int128(d.seconds),
-                millisecond: Int128(dt.time.millisecond) + Int128(d.milliseconds),
-                microsecond: Int128(dt.time.microsecond) + Int128(d.microseconds),
-                nanosecond: Int128(dt.time.nanosecond) + Int128(d.nanoseconds)
-            )
-            let newDate = try TemporalCalendar.addDate(
-                dt.date,
-                calendar: cal,
-                years: Int64(d.years),
-                months: Int64(d.months),
-                weeks: Int64(d.weeks),
-                days: Int64(d.days) + extraDays,
-                overflow: overflow
-            )
-            return .object(
-                try interpreter.makeTemporalPlainDateTime(
-                    TemporalISODateTime(date: newDate, time: newTime),
-                    calendar: cal
+                let duration = try interpreter.toTemporalDuration(arguments.at(0))
+                let d = operation == "add" ? duration : duration.negated()
+                let options = try interpreter.temporalOptionsObject(arguments.at(1))
+                let overflow = try interpreter.temporalOverflowOption(options)
+                let (extraDays, newTime) = TemporalMath.balanceISOTime(
+                    hour: Int128(dt.time.hour) + Int128(d.hours),
+                    minute: Int128(dt.time.minute) + Int128(d.minutes),
+                    second: Int128(dt.time.second) + Int128(d.seconds),
+                    millisecond: Int128(dt.time.millisecond) + Int128(d.milliseconds),
+                    microsecond: Int128(dt.time.microsecond) + Int128(d.microseconds),
+                    nanosecond: Int128(dt.time.nanosecond) + Int128(d.nanoseconds)
                 )
-            )
-        }
-        func difference(
-            _ isSince: Bool,
-            _ this: JSValue,
-            _ otherArg: JSValue,
-            _ optionsArg: JSValue
-        ) throws -> JSValue {
-            let name = "Temporal.PlainDateTime.prototype.\(isSince ? "since" : "until")"
-            let (dt1, cal1) = try requireTemporalPlainDateTime(this, name)
-            let (dt2, cal2) = try toTemporalPlainDateTime(otherArg)
-            guard cal1 == cal2 else {
-                throw JSError.range("cannot compute difference between date-times with different calendars")
-            }
-            let options = try temporalOptionsObject(optionsArg)
-            let largest =
-                try temporalUnitOption(options, "largestUnit", allowAuto: true, default: .auto) ?? .auto
-            let increment = try temporalRoundingIncrementOption(options)
-            let mode = try temporalRoundingModeOption(options, default: .trunc)
-            let smallest =
-                try temporalUnitOption(options, "smallestUnit", allowAuto: false, default: .nanosecond)
-                ?? .nanosecond
-            let resolvedLargest = largest == .auto ? max(.day, smallest) : largest
-            guard resolvedLargest >= smallest else {
-                throw JSError.range("largestUnit must not be smaller than smallestUnit")
-            }
-            if smallest.isTimeUnit {
-                try temporalValidateTimeRoundingIncrement(increment, for: smallest, isInstant: true)
-            }
-            let raw =
-                isSince
-                ? TemporalMath.isoDateToEpochNanoseconds(dt1) - TemporalMath.isoDateToEpochNanoseconds(dt2)
-                : TemporalMath.isoDateToEpochNanoseconds(dt2) - TemporalMath.isoDateToEpochNanoseconds(dt1)
-            let effectiveMode = isSince ? mode.negated : mode
-            if resolvedLargest <= .day, let stepUnit = smallest.nanoseconds {
-                let rounded = TemporalMath.roundInt128(
-                    raw,
-                    increment: stepUnit * Int128(increment),
-                    mode: effectiveMode
+                let newDate = try TemporalCalendar.addDate(
+                    dt.date,
+                    calendar: cal,
+                    years: Int64(d.years),
+                    months: Int64(d.months),
+                    weeks: Int64(d.weeks),
+                    days: Int64(d.days) + extraDays,
+                    overflow: overflow
                 )
                 return .object(
-                    try makeTemporalDuration(
-                        temporalDurationFromNanoseconds(rounded, largestUnit: resolvedLargest)
+                    try interpreter.makeTemporalPlainDateTime(
+                        TemporalISODateTime(date: newDate, time: newTime),
+                        calendar: cal
                     )
                 )
             }
-            let dateDiff = try TemporalCalendar.differenceDate(
-                from: isSince ? dt2.date : dt1.date,
-                to: isSince ? dt1.date : dt2.date,
-                calendar: cal1,
-                largestUnit: resolvedLargest
-            )
-            return .object(try makeTemporalDuration(dateDiff))
         }
         method(prototype, "until", 1) { interpreter, this, arguments, _ in
-            try difference(false, this, arguments.at(0), arguments.at(1))
+            try interpreter.differenceTemporalPlainDateTime(false, this, arguments.at(0), arguments.at(1))
         }
         method(prototype, "since", 1) { interpreter, this, arguments, _ in
-            try difference(true, this, arguments.at(0), arguments.at(1))
+            try interpreter.differenceTemporalPlainDateTime(true, this, arguments.at(0), arguments.at(1))
         }
         method(prototype, "round", 1) { interpreter, this, arguments, _ in
             let (dt, cal) = try interpreter.requireTemporalPlainDateTime(
                 this,
                 "Temporal.PlainDateTime.prototype.round"
             )
-            let options: JSObject?
-            let unit: TemporalUnit
-            if case .string = arguments.at(0) {
-                options = nil
-                guard let parsed = TemporalUnit.parse(try interpreter.toJSString(arguments.at(0)).text) else {
-                    throw JSError.range("invalid unit for Temporal.PlainDateTime.prototype.round")
-                }
-                unit = parsed
-            } else {
-                options = try interpreter.temporalOptionsObject(arguments.at(0))
-                guard let parsed = try interpreter.temporalUnitOption(options, "smallestUnit") else {
-                    throw JSError.range("smallestUnit is required for Temporal.PlainDateTime.prototype.round")
-                }
-                unit = parsed
-            }
-            guard unit <= .day else {
-                throw JSError.range("Temporal.PlainDateTime.round only supports day or smaller units")
-            }
-            let mode = try interpreter.temporalRoundingModeOption(options, default: .halfExpand)
-            let increment = try interpreter.temporalRoundingIncrementOption(options)
-            let step = unit.nanoseconds! * Int128(increment)
+            let (_, step, mode) = try interpreter.temporalRoundOptions(arguments.at(0), allowDay: true)
             let ns = TemporalMath.isoDateToEpochNanoseconds(dt)
             let rounded = TemporalMath.roundInt128AsIfPositive(ns, increment: step, mode: mode)
             return .object(
@@ -406,12 +285,17 @@ extension JSInterpreter {
                 "Temporal.PlainDateTime.prototype.toString"
             )
             let options = try interpreter.temporalOptionsObject(arguments.at(0))
-            let (digits, omitSeconds, unit) = try interpreter.temporalStringPrecisionOptions(options)
-            let mode = try interpreter.temporalRoundingModeOption(options, default: .trunc)
             let showCal = try interpreter.temporalShowCalendarOption(options)
+            let fraction = try interpreter.temporalFractionalSecondDigitsOption(options).digits
+            let mode = try interpreter.temporalRoundingModeOption(options, default: .trunc)
+            let unit = try interpreter.temporalUnitOption(options, "smallestUnit")
+            let (digits, omitSeconds, step) = try interpreter.temporalStringPrecision(fraction, unit)
             let ns = TemporalMath.isoDateToEpochNanoseconds(dt)
-            let rounded = TemporalMath.roundInt128AsIfPositive(ns, increment: unit.nanoseconds!, mode: mode)
+            let rounded = TemporalMath.roundInt128AsIfPositive(ns, increment: step, mode: mode)
             let balanced = TemporalMath.epochNanosecondsToISODateTime(rounded)
+            guard TemporalMath.isoDateTimeWithinLimits(balanced) else {
+                throw JSError.range("rounded date out of range")
+            }
             let dateStr =
                 "\(TemporalMath.formatYear(balanced.date.year))-\(TemporalMath.pad(balanced.date.month, width: 2))-\(TemporalMath.pad(balanced.date.day, width: 2))"
             let timeStr = TemporalMath.formatTime(
@@ -435,20 +319,53 @@ extension JSInterpreter {
                     + TemporalCalendar.formatCalendarAnnotation(cal, show: .auto)
             )
         }
-        method(prototype, "toLocaleString", 0) { interpreter, this, _, _ in
-            let (dt, cal) = try interpreter.requireTemporalPlainDateTime(
+        method(prototype, "toLocaleString", 0) { interpreter, this, arguments, _ in
+            let _ = try interpreter.requireTemporalPlainDateTime(
                 this,
                 "Temporal.PlainDateTime.prototype.toLocaleString"
             )
-            let dateStr =
-                "\(TemporalMath.formatYear(dt.date.year))-\(TemporalMath.pad(dt.date.month, width: 2))-\(TemporalMath.pad(dt.date.day, width: 2))"
-            return .string(
-                "\(dateStr)T\(TemporalMath.formatTime(dt.time))"
-                    + TemporalCalendar.formatCalendarAnnotation(cal, show: .auto)
-            )
+            return try interpreter.localizedTemporalDate(this, arguments, defaults: .all)
         }
         method(prototype, "valueOf", 0) { _, _, _, _ in
             throw JSError.type("cannot convert Temporal.PlainDateTime to a primitive value")
         }
+    }
+
+    private func differenceTemporalPlainDateTime(
+        _ isSince: Bool,
+        _ this: JSValue,
+        _ otherArg: JSValue,
+        _ optionsArg: JSValue
+    ) throws -> JSValue {
+        let name = "Temporal.PlainDateTime.prototype.\(isSince ? "since" : "until")"
+        let (dt1, cal1) = try requireTemporalPlainDateTime(this, name)
+        let (dt2, cal2) = try toTemporalPlainDateTime(otherArg)
+        guard cal1 == cal2 else {
+            throw JSError.range("cannot compute difference between date-times with different calendars")
+        }
+        let options = try temporalOptionsObject(optionsArg)
+        let largest =
+            try temporalUnitOption(options, "largestUnit", allowAuto: true, default: .auto) ?? .auto
+        let increment = try temporalRoundingIncrementOption(options)
+        let mode = try temporalRoundingModeOption(options, default: .trunc)
+        let smallest =
+            try temporalUnitOption(options, "smallestUnit", allowAuto: false, default: .nanosecond)
+            ?? .nanosecond
+        let resolvedLargest = largest == .auto ? max(.day, smallest) : largest
+        guard resolvedLargest >= smallest else {
+            throw JSError.range("largestUnit must not be smaller than smallestUnit")
+        }
+        if smallest.isTimeUnit { try temporalValidateTimeRoundingIncrement(increment, for: smallest) }
+        let relative = TemporalRelativeTo.plain(dt1, calendar: cal1)
+        let destination = TemporalMath.isoDateToEpochNanoseconds(dt2)
+        let result = try temporalDifference(
+            from: relative,
+            to: destination,
+            largest: resolvedLargest,
+            smallest: smallest,
+            increment: increment,
+            mode: isSince ? mode.negated : mode
+        )
+        return .object(try makeTemporalDuration(isSince ? result.negated() : result))
     }
 }

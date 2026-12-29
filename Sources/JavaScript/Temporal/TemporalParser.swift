@@ -47,10 +47,13 @@ enum TemporalParser {
             return value
         }
 
-        // Try MonthDay-only prefix: `--MM-DD` or `--MMDD`
+        // A short month-day can omit its leading double hyphen.
         var result = ParsedTemporalString()
-        if input.hasPrefix("--") {
-            cursor = input.index(cursor, offsetBy: 2)
+        let prefix = input.prefix { $0 != "[" }
+        if input.hasPrefix("--")
+            || (prefix.count == 4 || (prefix.count == 5 && prefix.dropFirst(2).first == "-"))
+        {
+            if input.hasPrefix("--") { cursor = input.index(cursor, offsetBy: 2) }
             let month = try readDigits(2)
             if peek() == "-" { _ = advance() }
             let day = try readDigits(2)
@@ -68,7 +71,7 @@ enum TemporalParser {
 
         // Year: `YYYY` or `±YYYYYY` (reject `-000000`)
         let year: Int
-        if let first = peek(), first == "+" || first == "-" || first == "\u{2212}" {
+        if let first = peek(), first == "+" || first == "-" {
             let negative = first != "+"
             _ = advance()
             let digits = try readDigits(6)
@@ -114,24 +117,21 @@ enum TemporalParser {
         }
 
         // Optional time separator: `T`, `t`, or ASCII space ` `
-        if let sep = peek(), sep == "T" || sep == "t" || sep == " " {
+        if sawDay, let sep = peek(), sep == "T" || sep == "t" || sep == " " {
             _ = advance()
             result.time = try parseTimeComponent(input: input, cursor: &cursor)
         }
 
         // Optional UTC designator `Z`/`z` or numeric offset `±HH[:MM[:SS[.fffffffff]]]`
-        if let tz = peek() {
+        if result.time != nil, let tz = peek() {
             if tz == "Z" || tz == "z" {
                 _ = advance()
                 result.hasTimeZoneUTCDesignator = true
-            } else if tz == "+" || tz == "-" || tz == "\u{2212}" {
+            } else if tz == "+" || tz == "-" {
                 let offsetStart = cursor
                 let offsetNS = try parseOffset(input: input, cursor: &cursor, allowSubMinute: true)
                 result.offsetNanoseconds = offsetNS
-                result.offsetText = String(input[offsetStart..<cursor]).replacingOccurrences(
-                    of: "\u{2212}",
-                    with: "-"
-                )
+                result.offsetText = String(input[offsetStart..<cursor])
             }
         }
 
@@ -145,7 +145,7 @@ enum TemporalParser {
     static func parseTimeString(_ input: String) throws -> ParsedTemporalString {
         guard !input.isEmpty else { throw JSError.range("empty Temporal time string") }
         // If it starts with a date (e.g. `2020-01-01T12:30` or `+002020-...`), parse as full date-time.
-        if let first = input.first, first == "+" || first == "-" || first == "\u{2212}" {
+        if let first = input.first, first == "+" || first == "-" {
             let parsed = try parseDateTimeString(input)
             guard parsed.time != nil, !parsed.hasTimeZoneUTCDesignator else {
                 throw JSError.range("invalid PlainTime string: '\(input)'")
@@ -159,6 +159,10 @@ enum TemporalParser {
             result.time = try parseTimeComponent(input: input, cursor: &cursor)
             try parseTrailingOffsetAndAnnotations(&result, input: input, cursor: &cursor)
             return result
+        }
+        // Without a designator, a valid MonthDay or YearMonth takes precedence.
+        if let parsed = try? parseDateTimeString(input), parsed.isMonthDayOnly || parsed.isYearMonthOnly {
+            throw JSError.range("ambiguous time requires a T prefix")
         }
         // Try parsing time first; fall back to full date-time if invalid.
         do {
@@ -185,7 +189,7 @@ enum TemporalParser {
             if ch == "Z" || ch == "z" {
                 throw JSError.range("UTC designator 'Z' is not allowed in PlainTime string: '\(input)'")
             }
-            if ch == "+" || ch == "-" || ch == "\u{2212}" {
+            if ch == "+" || ch == "-" {
                 let start = cursor
                 result.offsetNanoseconds = try parseOffset(
                     input: input,
@@ -306,7 +310,7 @@ enum TemporalParser {
         let end = input.endIndex
         guard cursor < end else { throw JSError.range("expected UTC offset in '\(input)'") }
         let signChar = input[cursor]
-        guard signChar == "+" || signChar == "-" || signChar == "\u{2212}" else {
+        guard signChar == "+" || signChar == "-" else {
             throw JSError.range("invalid UTC offset sign in '\(input)'")
         }
         let negative = signChar != "+"
@@ -380,7 +384,8 @@ enum TemporalParser {
         cursor: inout String.Index
     ) throws {
         var sawTimeZone = false
-        var sawCalendar = false
+        var sawKey = false
+        var criticalCalendar = false
         while cursor < input.endIndex, input[cursor] == "[" {
             cursor = input.index(after: cursor)
             var critical = false
@@ -399,23 +404,47 @@ enum TemporalParser {
             if let eq = body.firstIndex(of: "=") {
                 let key = String(body[..<eq])
                 let value = String(body[body.index(after: eq)...])
-                guard !key.isEmpty, !value.isEmpty, key.first?.isLowercase == true else {
+                sawKey = true
+                let parts = value.split(separator: "-", omittingEmptySubsequences: false)
+                guard let first = key.utf8.first, first == 95 || (97...122).contains(first),
+                    key.utf8.allSatisfy({
+                        $0 == 95 || $0 == 45 || (97...122).contains($0) || (48...57).contains($0)
+                    }),
+                    !parts.isEmpty,
+                    parts.allSatisfy({
+                        !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+                    })
+                else {
                     throw JSError.range("invalid annotation '\(body)' in '\(input)'")
                 }
                 if key == "u-ca" {
-                    if sawCalendar && critical {
+                    if result.calendar != nil && (critical || criticalCalendar) {
                         throw JSError.range("duplicate critical calendar annotation in '\(input)'")
                     }
-                    if !sawCalendar {
+                    if result.calendar == nil {
                         result.calendar = value
                     }
-                    sawCalendar = true
+                    criticalCalendar = critical
                 } else if critical {
                     throw JSError.range("unsupported critical annotation '\(key)' in '\(input)'")
                 }
             } else {
-                guard !sawTimeZone else {
+                guard !sawTimeZone, !sawKey else {
                     throw JSError.range("duplicate time zone annotation in '\(input)'")
+                }
+                if body.first == "+" || body.first == "-" {
+                    var index = body.startIndex
+                    _ = try parseOffset(input: body, cursor: &index, allowSubMinute: false)
+                    guard index == body.endIndex else { throw JSError.range("invalid offset annotation") }
+                } else {
+                    for part in body.split(separator: "/", omittingEmptySubsequences: false) {
+                        guard let first = part.first, !first.isNumber, first != "-", first != "+",
+                            part != ".", part != "..",
+                            part.allSatisfy({
+                                $0.isASCII && ($0.isLetter || $0.isNumber || "._+-".contains($0))
+                            })
+                        else { throw JSError.range("invalid time zone annotation") }
+                    }
                 }
                 result.timeZoneAnnotation = body
                 sawTimeZone = true
@@ -431,7 +460,7 @@ enum TemporalParser {
         var cursor = input.startIndex
         let end = input.endIndex
         var sign: Double = 1
-        if let first = input.first, first == "+" || first == "-" || first == "\u{2212}" {
+        if let first = input.first, first == "+" || first == "-" {
             sign = first == "+" ? 1 : -1
             cursor = input.index(after: cursor)
         }
@@ -564,6 +593,7 @@ enum TemporalParser {
         guard sawAny, TemporalMath.isValidDuration(duration) else {
             throw JSError.range("invalid duration string: '\(input)'")
         }
+        for unit in TemporalUnit.allCases where duration.value(for: unit) == 0 { duration.set(0, for: unit) }
         return duration
     }
 
@@ -585,7 +615,7 @@ enum TemporalParser {
         let totalSeconds = (Int128(exactly: a.seconds) ?? 0) + extraSeconds
 
         let hasTime = a.hours != 0 || a.minutes != 0 || totalSeconds != 0 || remNS != 0
-        if hasTime || d.isBlank {
+        if hasTime || d.isBlank || fractionalSecondDigits != nil {
             out += "T"
             if a.hours != 0 { out += "\(formatInteger(a.hours))H" }
             if a.minutes != 0 { out += "\(formatInteger(a.minutes))M" }

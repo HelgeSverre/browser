@@ -28,68 +28,53 @@ extension JSInterpreter {
         return (ns, tz, cal)
     }
 
-    func toTemporalZonedDateTime(_ value: JSValue, options optionsArg: JSValue? = .undefined) throws -> (
+    func toTemporalZonedDateTime(_ value: JSValue, options optionsArg: JSValue = .undefined) throws -> (
         epochNanoseconds: Int128, timeZone: String, calendar: String
     ) {
-        let options = try optionsArg.flatMap { try temporalOptionsObject($0) }
-        let overflow = try temporalOverflowOption(options)
-        let disamb = try temporalDisambiguationOption(options)
-        let offsetOption = try temporalOffsetOption(options, default: .reject)
+        func settings() throws -> (TemporalDisambiguation, TemporalOffsetOption, TemporalOverflow) {
+            let options = try temporalOptionsObject(optionsArg)
+            return try (
+                temporalDisambiguationOption(options), temporalOffsetOption(options),
+                temporalOverflowOption(options)
+            )
+        }
         if case .object(let object) = value {
             if let record = object.temporal, case .zonedDateTime(let ns, let tz, let cal) = record.payload {
+                _ = try settings()
                 return (ns, tz, cal)
             }
-            let rawTZ = try get(object, "timeZone")
-            if case .undefined = rawTZ {
-                throw JSError.type("Temporal.ZonedDateTime.from object requires timeZone")
-            }
-            let tzId = try toTemporalTimeZoneIdentifier(rawTZ)
-            let (date, cal) = try temporalDateFields(from: object, overflow: overflow)
-            let time = try temporalTimeFields(from: object, overflow: overflow, defaultZero: true)
-            let rawOffset = try get(object, "offset")
-            let offsetNS: Int64?
-            if case .undefined = rawOffset {
-                offsetNS = nil
-            } else {
-                let text = try temporalStringArg(rawOffset, "offset")
-                var cursor = text.startIndex
-                offsetNS = try TemporalParser.parseOffset(input: text, cursor: &cursor, allowSubMinute: true)
-                guard cursor == text.endIndex else {
-                    throw JSError.range("invalid offset '\(text)'")
-                }
-            }
+            let fields = try temporalFields(object, .zoned)
+            guard let tzId = fields.timeZone else { throw JSError.type("timeZone required") }
+            let (disamb, offsetOption, overflow) = try settings()
+            let date = try fields.date(overflow)
+            let time = try fields.time(overflow)
             let ns = try TemporalTimeZone.interpretOffset(
                 dateTime: TemporalISODateTime(date: date, time: time),
                 timeZoneId: tzId,
-                offsetNanoseconds: offsetNS,
+                offsetNanoseconds: fields.offset,
                 offsetOption: offsetOption,
                 disambiguation: disamb
             )
-            return (ns, tzId, cal)
+            guard TemporalMath.isValidEpochNanoseconds(ns) else { throw JSError.range("epoch out of range") }
+            return (ns, tzId, fields.calendar)
         }
         let text = try temporalStringArg(value, "Temporal.ZonedDateTime.from")
         let parsed = try TemporalParser.parseDateTimeString(text)
-        guard let date = parsed.date, let tzAnnotation = parsed.timeZoneAnnotation else {
+        guard let date = parsed.date, !parsed.isMonthDayOnly, !parsed.isYearMonthOnly,
+            let tzAnnotation = parsed.timeZoneAnnotation
+        else {
             throw JSError.range("Temporal.ZonedDateTime string requires a bracketed time zone: '\(text)'")
         }
         let tzId = try TemporalTimeZone.canonicalize(tzAnnotation)
         let cal = try parsed.calendar.map { try TemporalCalendar.canonicalize($0) } ?? "iso8601"
-        let dt = TemporalISODateTime(date: date, time: parsed.time ?? .midnight)
-        let ns: Int128
-        if parsed.hasTimeZoneUTCDesignator {
-            ns = TemporalMath.isoDateToEpochNanoseconds(dt)
-        } else {
-            ns = try TemporalTimeZone.interpretOffset(
-                dateTime: dt,
-                timeZoneId: tzId,
-                offsetNanoseconds: parsed.offsetNanoseconds,
-                offsetOption: offsetOption,
-                disambiguation: disamb
-            )
-        }
-        guard TemporalMath.isValidEpochNanoseconds(ns) else {
-            throw JSError.range("Temporal.ZonedDateTime epochNanoseconds out of range")
-        }
+        let (disamb, offsetOption, _) = try settings()
+        let ns = try TemporalTimeZone.interpretString(
+            parsed,
+            date: date,
+            zone: tzId,
+            option: offsetOption,
+            disambiguation: disamb
+        )
         return (ns, tzId, cal)
     }
 
@@ -152,7 +137,7 @@ extension JSInterpreter {
         }
         defineTemporalGetter(prototype, "epochNanoseconds") { interpreter, this in
             let ns = try interpreter.requireTemporalZonedDateTime(this, "epochNanoseconds").epochNanoseconds
-            return .bigInt(JSBigInt.from(int128: ns))
+            return .bigInt(JSBigInt.fromInt128(ns))
         }
         defineTemporalGetter(prototype, "offsetNanoseconds") { interpreter, this in
             let (ns, tz, _) = try interpreter.requireTemporalZonedDateTime(this, "offsetNanoseconds")
@@ -167,8 +152,8 @@ extension JSInterpreter {
         defineTemporalGetter(prototype, "hoursInDay") { interpreter, this in
             let (ns, tz, _) = try interpreter.requireTemporalZonedDateTime(this, "hoursInDay")
             let date = TemporalTimeZone.isoDateTime(for: tz, at: ns).date
-            let start = TemporalTimeZone.startOfDay(date: date, timeZoneId: tz)
-            let next = TemporalTimeZone.startOfDay(date: TemporalMath.addDays(date, 1), timeZoneId: tz)
+            let start = try TemporalTimeZone.startOfDay(date: date, timeZoneId: tz)
+            let next = try TemporalTimeZone.startOfDay(date: TemporalMath.addDays(date, 1), timeZoneId: tz)
             return .number(Double(next - start) / Double(TemporalMath.nsPerHour))
         }
 
@@ -192,56 +177,15 @@ extension JSInterpreter {
                 "Temporal.ZonedDateTime.prototype.with"
             )
             let like = try interpreter.requireObject(arguments.at(0), "Temporal.ZonedDateTime.prototype.with")
+            let fields = try interpreter.temporalFields(like, .zoned, replacing: cal)
             let options = try interpreter.temporalOptionsObject(arguments.at(1))
-            let overflow = try interpreter.temporalOverflowOption(options)
             let disamb = try interpreter.temporalDisambiguationOption(options)
             let offsetOpt = try interpreter.temporalOffsetOption(options, default: .prefer)
+            let overflow = try interpreter.temporalOverflowOption(options)
             let dt = TemporalTimeZone.isoDateTime(for: tz, at: ns)
-            let cur = TemporalCalendar.isoToCalendarDate(dt.date, calendar: cal)
-            let year = try interpreter.temporalOptionalIntegerWithTruncation(like, "year") ?? cur.year
-            let month = try interpreter.temporalOptionalIntegerWithTruncation(like, "month")
-            let rawMC = try interpreter.get(like, "monthCode")
-            let mc: String? =
-                if case .undefined = rawMC {
-                    nil
-                } else {
-                    try interpreter.temporalStringArg(rawMC, "monthCode")
-                }
-            let day = try interpreter.temporalOptionalIntegerWithTruncation(like, "day") ?? cur.day
-            let date = try TemporalCalendar.dateFromFields(
-                calendar: cal,
-                year: year,
-                month: month ?? (mc == nil ? cur.month : nil),
-                monthCode: mc,
-                day: day,
-                overflow: overflow
-            )
-            let time = try TemporalMath.regulateISOTime(
-                hour: try interpreter.temporalOptionalIntegerWithTruncation(like, "hour") ?? dt.time.hour,
-                minute: try interpreter.temporalOptionalIntegerWithTruncation(like, "minute")
-                    ?? dt.time.minute,
-                second: try interpreter.temporalOptionalIntegerWithTruncation(like, "second")
-                    ?? dt.time.second,
-                millisecond: try interpreter.temporalOptionalIntegerWithTruncation(like, "millisecond")
-                    ?? dt.time.millisecond,
-                microsecond: try interpreter.temporalOptionalIntegerWithTruncation(like, "microsecond")
-                    ?? dt.time.microsecond,
-                nanosecond: try interpreter.temporalOptionalIntegerWithTruncation(like, "nanosecond")
-                    ?? dt.time.nanosecond,
-                overflow: overflow
-            )
-            let rawOffset = try interpreter.get(like, "offset")
-            let offsetNS: Int64?
-            if case .undefined = rawOffset {
-                offsetNS = TemporalTimeZone.offsetNanoseconds(for: tz, at: ns)
-            } else {
-                let text = try interpreter.temporalStringArg(rawOffset, "offset")
-                var cursor = text.startIndex
-                offsetNS = try TemporalParser.parseOffset(input: text, cursor: &cursor, allowSubMinute: true)
-                guard cursor == text.endIndex else {
-                    throw JSError.range("invalid offset '\(text)'")
-                }
-            }
+            let date = try fields.date(overflow, base: dt.date)
+            let time = try fields.time(overflow, base: dt.time)
+            let offsetNS = fields.offset ?? TemporalTimeZone.offsetNanoseconds(for: tz, at: ns)
             let resultNS = try TemporalTimeZone.interpretOffset(
                 dateTime: TemporalISODateTime(date: date, time: time),
                 timeZoneId: tz,
@@ -265,7 +209,7 @@ extension JSInterpreter {
             let date = TemporalTimeZone.isoDateTime(for: tz, at: ns).date
             let resultNS: Int128
             if case .undefined = arguments.at(0) {
-                resultNS = TemporalTimeZone.startOfDay(date: date, timeZoneId: tz)
+                resultNS = try TemporalTimeZone.startOfDay(date: date, timeZoneId: tz)
             } else {
                 let time = try interpreter.toTemporalPlainTime(arguments.at(0))
                 resultNS = try TemporalTimeZone.disambiguate(
@@ -302,173 +246,65 @@ extension JSInterpreter {
                 try interpreter.makeTemporalZonedDateTime(epochNanoseconds: ns, timeZone: tz, calendar: cal)
             )
         }
-        method(prototype, "add", 1) { interpreter, this, arguments, _ in
-            let (ns, tz, cal) = try interpreter.requireTemporalZonedDateTime(
-                this,
-                "Temporal.ZonedDateTime.prototype.add"
-            )
-            let d = try interpreter.toTemporalDuration(arguments.at(0))
-            let overflow = try interpreter.temporalOverflowOption(
-                try interpreter.temporalOptionsObject(arguments.at(1))
-            )
-            let resultNS: Int128
-            if d.years == 0 && d.months == 0 && d.weeks == 0 && d.days == 0 {
-                resultNS = ns + d.timeDurationNanoseconds
-            } else {
-                let dt = TemporalTimeZone.isoDateTime(for: tz, at: ns)
-                let newDate = try TemporalCalendar.addDate(
-                    dt.date,
-                    calendar: cal,
-                    years: Int64(d.years),
-                    months: Int64(d.months),
-                    weeks: Int64(d.weeks),
-                    days: Int64(d.days),
+        for operation in ["add", "subtract"] {
+            method(prototype, operation, 1) { interpreter, this, arguments, _ in
+                let (ns, tz, cal) = try interpreter.requireTemporalZonedDateTime(
+                    this,
+                    "Temporal.ZonedDateTime.prototype.\(operation)"
+                )
+                let duration = try interpreter.toTemporalDuration(arguments.at(0))
+                let d = operation == "add" ? duration : duration.negated()
+                let overflow = try interpreter.temporalOverflowOption(
+                    try interpreter.temporalOptionsObject(arguments.at(1))
+                )
+                let resultNS = try interpreter.temporalAddDurationToRelative(
+                    .zoned(epochNanoseconds: ns, timeZone: tz, calendar: cal),
+                    d,
                     overflow: overflow
-                )
-                let intermediate = try TemporalTimeZone.disambiguate(
-                    dateTime: TemporalISODateTime(date: newDate, time: dt.time),
-                    timeZoneId: tz,
-                    disambiguation: .compatible
-                )
-                resultNS = intermediate + d.timeDurationNanoseconds
-            }
-            return .object(
-                try interpreter.makeTemporalZonedDateTime(
-                    epochNanoseconds: resultNS,
-                    timeZone: tz,
-                    calendar: cal
-                )
-            )
-        }
-        method(prototype, "subtract", 1) { interpreter, this, arguments, _ in
-            let (ns, tz, cal) = try interpreter.requireTemporalZonedDateTime(
-                this,
-                "Temporal.ZonedDateTime.prototype.subtract"
-            )
-            let d = try interpreter.toTemporalDuration(arguments.at(0)).negated()
-            let overflow = try interpreter.temporalOverflowOption(
-                try interpreter.temporalOptionsObject(arguments.at(1))
-            )
-            let resultNS: Int128
-            if d.years == 0 && d.months == 0 && d.weeks == 0 && d.days == 0 {
-                resultNS = ns + d.timeDurationNanoseconds
-            } else {
-                let dt = TemporalTimeZone.isoDateTime(for: tz, at: ns)
-                let newDate = try TemporalCalendar.addDate(
-                    dt.date,
-                    calendar: cal,
-                    years: Int64(d.years),
-                    months: Int64(d.months),
-                    weeks: Int64(d.weeks),
-                    days: Int64(d.days),
-                    overflow: overflow
-                )
-                let intermediate = try TemporalTimeZone.disambiguate(
-                    dateTime: TemporalISODateTime(date: newDate, time: dt.time),
-                    timeZoneId: tz,
-                    disambiguation: .compatible
-                )
-                resultNS = intermediate + d.timeDurationNanoseconds
-            }
-            return .object(
-                try interpreter.makeTemporalZonedDateTime(
-                    epochNanoseconds: resultNS,
-                    timeZone: tz,
-                    calendar: cal
-                )
-            )
-        }
-        func difference(
-            _ isSince: Bool,
-            _ this: JSValue,
-            _ otherArg: JSValue,
-            _ optionsArg: JSValue
-        ) throws -> JSValue {
-            let name = "Temporal.ZonedDateTime.prototype.\(isSince ? "since" : "until")"
-            let (ns1, tz1, cal1) = try requireTemporalZonedDateTime(this, name)
-            let (ns2, tz2, cal2) = try toTemporalZonedDateTime(otherArg)
-            guard cal1 == cal2 else {
-                throw JSError.range(
-                    "cannot compute difference between zoned date-times with different calendars"
-                )
-            }
-            _ = tz1
-            _ = tz2
-            let options = try temporalOptionsObject(optionsArg)
-            let largest =
-                try temporalUnitOption(options, "largestUnit", allowAuto: true, default: .auto) ?? .auto
-            let increment = try temporalRoundingIncrementOption(options)
-            let mode = try temporalRoundingModeOption(options, default: .trunc)
-            let smallest =
-                try temporalUnitOption(options, "smallestUnit", allowAuto: false, default: .nanosecond)
-                ?? .nanosecond
-            let resolvedLargest = largest == .auto ? max(.hour, smallest) : largest
-            guard resolvedLargest >= smallest else {
-                throw JSError.range("largestUnit must not be smaller than smallestUnit")
-            }
-            if smallest.isTimeUnit {
-                try temporalValidateTimeRoundingIncrement(increment, for: smallest, isInstant: true)
-            }
-            let raw = isSince ? ns1 - ns2 : ns2 - ns1
-            let effectiveMode = isSince ? mode.negated : mode
-            if resolvedLargest <= .day, let stepUnit = smallest.nanoseconds {
-                let rounded = TemporalMath.roundInt128(
-                    raw,
-                    increment: stepUnit * Int128(increment),
-                    mode: effectiveMode
                 )
                 return .object(
-                    try makeTemporalDuration(
-                        temporalDurationFromNanoseconds(rounded, largestUnit: resolvedLargest)
+                    try interpreter.makeTemporalZonedDateTime(
+                        epochNanoseconds: resultNS,
+                        timeZone: tz,
+                        calendar: cal
                     )
                 )
             }
-            let d1 = TemporalTimeZone.isoDateTime(for: tz1, at: ns1).date
-            let d2 = TemporalTimeZone.isoDateTime(for: tz1, at: ns2).date
-            let dateDiff = try TemporalCalendar.differenceDate(
-                from: isSince ? d2 : d1,
-                to: isSince ? d1 : d2,
-                calendar: cal1,
-                largestUnit: resolvedLargest
-            )
-            return .object(try makeTemporalDuration(dateDiff))
         }
         method(prototype, "until", 1) { interpreter, this, arguments, _ in
-            try difference(false, this, arguments.at(0), arguments.at(1))
+            try interpreter.differenceTemporalZonedDateTime(false, this, arguments.at(0), arguments.at(1))
         }
         method(prototype, "since", 1) { interpreter, this, arguments, _ in
-            try difference(true, this, arguments.at(0), arguments.at(1))
+            try interpreter.differenceTemporalZonedDateTime(true, this, arguments.at(0), arguments.at(1))
         }
         method(prototype, "round", 1) { interpreter, this, arguments, _ in
             let (ns, tz, cal) = try interpreter.requireTemporalZonedDateTime(
                 this,
                 "Temporal.ZonedDateTime.prototype.round"
             )
-            let options: JSObject?
-            let unit: TemporalUnit
-            if case .string = arguments.at(0) {
-                options = nil
-                guard let parsed = TemporalUnit.parse(try interpreter.toJSString(arguments.at(0)).text) else {
-                    throw JSError.range("invalid unit for Temporal.ZonedDateTime.prototype.round")
-                }
-                unit = parsed
+            let (unit, step, mode) = try interpreter.temporalRoundOptions(arguments.at(0), allowDay: true)
+            let local = TemporalTimeZone.isoDateTime(for: tz, at: ns)
+            let rounded: Int128
+            if unit == .day {
+                let start = try TemporalTimeZone.startOfDay(date: local.date, timeZoneId: tz)
+                let end = try TemporalTimeZone.startOfDay(
+                    date: TemporalMath.addDays(local.date, 1),
+                    timeZoneId: tz
+                )
+                rounded = start + TemporalMath.roundInt128(ns - start, increment: end - start, mode: mode)
             } else {
-                options = try interpreter.temporalOptionsObject(arguments.at(0))
-                guard let parsed = try interpreter.temporalUnitOption(options, "smallestUnit") else {
-                    throw JSError.range("smallestUnit is required for Temporal.ZonedDateTime.prototype.round")
-                }
-                unit = parsed
+                let wallTime = TemporalMath.isoDateToEpochNanoseconds(local)
+                let roundedLocal = TemporalMath.epochNanosecondsToISODateTime(
+                    TemporalMath.roundInt128AsIfPositive(wallTime, increment: step, mode: mode)
+                )
+                rounded = try TemporalTimeZone.interpretOffset(
+                    dateTime: roundedLocal,
+                    timeZoneId: tz,
+                    offsetNanoseconds: TemporalTimeZone.offsetNanoseconds(for: tz, at: ns),
+                    offsetOption: .prefer,
+                    disambiguation: .compatible
+                )
             }
-            guard unit <= .day else {
-                throw JSError.range("Temporal.ZonedDateTime.round only supports day or smaller units")
-            }
-            let mode = try interpreter.temporalRoundingModeOption(options, default: .halfExpand)
-            let increment = try interpreter.temporalRoundingIncrementOption(options)
-            let rounded = TemporalMath.roundInt128AsIfPositive(
-                ns,
-                increment: unit.nanoseconds! * Int128(increment),
-                mode: mode
-            )
             return .object(
                 try interpreter.makeTemporalZonedDateTime(
                     epochNanoseconds: rounded,
@@ -483,7 +319,7 @@ extension JSInterpreter {
                 "Temporal.ZonedDateTime.prototype.equals"
             )
             let (ns2, tz2, cal2) = try interpreter.toTemporalZonedDateTime(arguments.at(0))
-            return .boolean(ns1 == ns2 && tz1 == tz2 && cal1 == cal2)
+            return .boolean(ns1 == ns2 && TemporalTimeZone.equals(tz1, tz2) && cal1 == cal2)
         }
         method(prototype, "startOfDay", 0) { interpreter, this, _, _ in
             let (ns, tz, cal) = try interpreter.requireTemporalZonedDateTime(
@@ -508,7 +344,7 @@ extension JSInterpreter {
             if case .string = arguments.at(0) {
                 direction = try interpreter.toJSString(arguments.at(0)).text
             } else {
-                let options = try interpreter.temporalOptionsObject(arguments.at(0))
+                let options = try interpreter.requireObject(arguments.at(0), "getTimeZoneTransition")
                 direction = try interpreter.temporalStringOption(
                     options,
                     "direction",
@@ -519,7 +355,11 @@ extension JSInterpreter {
             guard direction == "next" || direction == "previous" else {
                 throw JSError.range("direction must be 'next' or 'previous'")
             }
-            if direction == "next", let next = TemporalTimeZone.nextTransition(for: tz, after: ns) {
+            let next =
+                direction == "next"
+                ? TemporalTimeZone.nextTransition(for: tz, after: ns)
+                : TemporalTimeZone.previousTransition(for: tz, before: ns)
+            if let next {
                 return .object(
                     try interpreter.makeTemporalZonedDateTime(
                         epochNanoseconds: next,
@@ -576,18 +416,25 @@ extension JSInterpreter {
                 "Temporal.ZonedDateTime.prototype.toString"
             )
             let options = try interpreter.temporalOptionsObject(arguments.at(0))
-            let (digits, omitSeconds, unit) = try interpreter.temporalStringPrecisionOptions(options)
-            let mode = try interpreter.temporalRoundingModeOption(options, default: .trunc)
             let showCal = try interpreter.temporalShowCalendarOption(options)
-            let showTZ = try interpreter.temporalShowTimeZoneOption(options)
+            let fraction = try interpreter.temporalFractionalSecondDigitsOption(options).digits
             let showOffset = try interpreter.temporalShowOffsetOption(options)
-            let rounded = TemporalMath.roundInt128AsIfPositive(ns, increment: unit.nanoseconds!, mode: mode)
+            let mode = try interpreter.temporalRoundingModeOption(options, default: .trunc)
+            let unit = try interpreter.temporalUnitOption(options, "smallestUnit")
+            let showTZ = try interpreter.temporalShowTimeZoneOption(options)
+            let (digits, omitSeconds, step) = try interpreter.temporalStringPrecision(fraction, unit)
+            let rounded = TemporalMath.roundInt128AsIfPositive(ns, increment: step, mode: mode)
+            guard TemporalMath.isValidEpochNanoseconds(rounded) else {
+                throw JSError.range("rounded instant out of range")
+            }
             let dt = TemporalTimeZone.isoDateTime(for: tz, at: rounded)
             let offsetStr =
                 showOffset == .never
                 ? ""
                 : TemporalMath.formatOffset(
-                    nanoseconds: TemporalTimeZone.offsetNanoseconds(for: tz, at: rounded)
+                    nanoseconds: TemporalTimeZone.roundedOffset(
+                        TemporalTimeZone.offsetNanoseconds(for: tz, at: rounded)
+                    )
                 )
             let tzStr =
                 switch showTZ {
@@ -614,7 +461,9 @@ extension JSInterpreter {
             )
             let dt = TemporalTimeZone.isoDateTime(for: tz, at: ns)
             let offsetStr = TemporalMath.formatOffset(
-                nanoseconds: TemporalTimeZone.offsetNanoseconds(for: tz, at: ns)
+                nanoseconds: TemporalTimeZone.roundedOffset(
+                    TemporalTimeZone.offsetNanoseconds(for: tz, at: ns)
+                )
             )
             let dateStr =
                 "\(TemporalMath.formatYear(dt.date.year))-\(TemporalMath.pad(dt.date.month, width: 2))-\(TemporalMath.pad(dt.date.day, width: 2))"
@@ -624,20 +473,57 @@ extension JSInterpreter {
             )
         }
         method(prototype, "toLocaleString", 0) { interpreter, this, arguments, _ in
-            let (ns, tz, _) = try interpreter.requireTemporalZonedDateTime(
+            let (_, zone, _) = try interpreter.requireTemporalZonedDateTime(
                 this,
                 "Temporal.ZonedDateTime.prototype.toLocaleString"
             )
-            let fmt = try interpreter.makeTemporalDateTimeFormat(
-                locales: arguments.at(0),
-                options: arguments.at(1),
-                timeZoneOverride: tz
-            )
-            let date = Date(timeIntervalSince1970: Double(ns / TemporalMath.nsPerSecond))
-            return .string(fmt.formatter().string(from: date))
+            return try interpreter.localizedTemporalDate(this, arguments, defaults: .all, zone: zone)
         }
         method(prototype, "valueOf", 0) { _, _, _, _ in
             throw JSError.type("cannot convert Temporal.ZonedDateTime to a primitive value")
         }
+    }
+
+    private func differenceTemporalZonedDateTime(
+        _ isSince: Bool,
+        _ this: JSValue,
+        _ otherArg: JSValue,
+        _ optionsArg: JSValue
+    ) throws -> JSValue {
+        let name = "Temporal.ZonedDateTime.prototype.\(isSince ? "since" : "until")"
+        let (ns1, tz1, cal1) = try requireTemporalZonedDateTime(this, name)
+        let (ns2, tz2, cal2) = try toTemporalZonedDateTime(otherArg)
+        guard cal1 == cal2 else {
+            throw JSError.range(
+                "cannot compute difference between zoned date-times with different calendars"
+            )
+        }
+        let options = try temporalOptionsObject(optionsArg)
+        let largest =
+            try temporalUnitOption(options, "largestUnit", allowAuto: true, default: .auto) ?? .auto
+        let increment = try temporalRoundingIncrementOption(options)
+        let mode = try temporalRoundingModeOption(options, default: .trunc)
+        let smallest =
+            try temporalUnitOption(options, "smallestUnit", allowAuto: false, default: .nanosecond)
+            ?? .nanosecond
+        let resolvedLargest = largest == .auto ? max(.hour, smallest) : largest
+        guard resolvedLargest >= smallest else {
+            throw JSError.range("largestUnit must not be smaller than smallestUnit")
+        }
+        if smallest.isTimeUnit { try temporalValidateTimeRoundingIncrement(increment, for: smallest) }
+        if resolvedLargest.isDateUnit && !TemporalTimeZone.equals(tz1, tz2) {
+            throw JSError.range("date units require the same time zone")
+        }
+        let relative = TemporalRelativeTo.zoned(epochNanoseconds: ns1, timeZone: tz1, calendar: cal1)
+        let destination = ns2
+        let result = try temporalDifference(
+            from: relative,
+            to: destination,
+            largest: resolvedLargest,
+            smallest: smallest,
+            increment: increment,
+            mode: isSince ? mode.negated : mode
+        )
+        return .object(try makeTemporalDuration(isSince ? result.negated() : result))
     }
 }

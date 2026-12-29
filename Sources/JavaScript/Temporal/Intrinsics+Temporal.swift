@@ -15,39 +15,6 @@ extension JSInterpreter {
         )
     }
 
-    func makeTemporalDateTimeFormat(
-        locales: JSValue,
-        options: JSValue,
-        timeZoneOverride: String? = nil
-    ) throws -> JSDateTimeFormatState {
-        let localeId =
-            if case .undefined = locales {
-                Locale.current.identifier.replacingOccurrences(of: "_", with: "-")
-            } else {
-                try toJSString(locales).text
-            }
-        let locale = Locale(identifier: localeId)
-        let opts = try temporalOptionsObject(options)
-        let tz: TimeZone
-        if let tzId = timeZoneOverride {
-            tz = TemporalTimeZone.timeZone(for: tzId) ?? .current
-        } else if let opts, case .string(let s) = try get(opts, "timeZone") {
-            tz = TemporalTimeZone.timeZone(for: s.text) ?? .current
-        } else {
-            tz = .current
-        }
-        return JSDateTimeFormatState(
-            locale: locale,
-            localeIdentifier: localeId,
-            timeZone: tz,
-            timeZoneIdentifier: tz.identifier,
-            components: [:],
-            dateStyle: .short,
-            timeStyle: .medium,
-            template: ""
-        )
-    }
-
     func installTemporal() {
         let temporal = makeObject()
         defineTag(temporal, "Temporal")

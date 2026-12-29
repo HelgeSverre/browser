@@ -2,7 +2,7 @@ import Foundation
 
 extension JSInterpreter {
     /// The locale a service uses, with the values of the Unicode extension keys it knows.
-    private struct ResolvedLocale {
+    struct ResolvedLocale {
         let base: String
         private(set) var values: [String: String] = [:]
         private var used: [String: String] = [:]
@@ -48,7 +48,7 @@ extension JSInterpreter {
     }
 
     /// An option whose value has the form of a Unicode extension type.
-    private func intlTypeOption(_ options: JSObject?, _ name: String) throws -> String? {
+    func intlTypeOption(_ options: JSObject?, _ name: String) throws -> String? {
         guard let text = try intlOption(options, name) else { return nil }
         guard Self.isExtensionType(text) else { throw JSError.range("invalid \(name) option '\(text)'") }
         return text.lowercased()

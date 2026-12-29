@@ -20,24 +20,32 @@ extension JSInterpreter {
         return duration
     }
 
+    private func temporalDurationInteger(_ value: JSValue, _ name: String) throws -> Double {
+        let number = try toNumber(value)
+        guard number.isFinite, number.rounded(.towardZero) == number else {
+            throw JSError.range("\(name) must be an integer")
+        }
+        return number == 0 ? 0 : number
+    }
+
+    private static let temporalDurationFields: [(String, TemporalUnit)] = [
+        ("days", .day), ("hours", .hour), ("microseconds", .microsecond),
+        ("milliseconds", .millisecond), ("minutes", .minute), ("months", .month),
+        ("nanoseconds", .nanosecond), ("seconds", .second), ("weeks", .week), ("years", .year),
+    ]
+
     func toTemporalDuration(_ value: JSValue) throws -> TemporalDurationRecord {
         if case .object(let object) = value {
             if let record = object.temporal, case .duration(let duration) = record.payload {
                 return duration
             }
             var d = TemporalDurationRecord()
-            let names: [(String, TemporalUnit)] = [
-                ("years", .year), ("months", .month), ("weeks", .week), ("days", .day),
-                ("hours", .hour), ("minutes", .minute), ("seconds", .second),
-                ("milliseconds", .millisecond), ("microseconds", .microsecond),
-                ("nanoseconds", .nanosecond),
-            ]
             var anyDefined = false
-            for (key, unit) in names {
+            for (key, unit) in Self.temporalDurationFields {
                 let raw = try get(object, key)
                 if case .undefined = raw { continue }
                 anyDefined = true
-                d.set(try temporalIntegerWithTruncation(raw, key), for: unit)
+                d.set(try temporalDurationInteger(raw, key), for: unit)
             }
             guard anyDefined else {
                 throw JSError.type("Temporal.Duration-like object must define at least one unit property")
@@ -65,7 +73,7 @@ extension JSInterpreter {
             func field(_ index: Int, _ name: String) throws -> Double {
                 let raw = arguments.at(index)
                 if case .undefined = raw { return 0 }
-                return try interpreter.temporalIntegerWithTruncation(raw, name)
+                return try interpreter.temporalDurationInteger(raw, name)
             }
             let record = TemporalDurationRecord(
                 years: try field(0, "years"),
@@ -90,14 +98,10 @@ extension JSInterpreter {
             let a = try interpreter.toTemporalDuration(arguments.at(0))
             let b = try interpreter.toTemporalDuration(arguments.at(1))
             let options = try interpreter.temporalOptionsObject(arguments.at(2))
+            let relativeTo = try interpreter.temporalRelativeToOption(options)
             if a == b { return .number(0) }
-            let relativeTo: JSValue =
-                if let options {
-                    try interpreter.get(options, "relativeTo")
-                } else {
-                    .undefined
-                }
-            if case .undefined = relativeTo {
+            let useDays = relativeTo?.isZoned == true && (a.days != 0 || b.days != 0)
+            guard let relativeTo, useDays || a.largestUnit > .day || b.largestUnit > .day else {
                 guard
                     a.years == 0 && a.months == 0 && a.weeks == 0 && b.years == 0 && b.months == 0
                         && b.weeks == 0
@@ -110,32 +114,8 @@ extension JSInterpreter {
                 let nsB = b.totalDayAndTimeNanoseconds
                 return .number(nsA < nsB ? -1 : nsA > nsB ? 1 : 0)
             }
-            let rel = relativeTo
-            let baseDate = try interpreter.toTemporalPlainDate(rel, options: nil)
-            let endA = try TemporalCalendar.addDate(
-                baseDate.date,
-                calendar: baseDate.calendar,
-                years: Int64(a.years),
-                months: Int64(a.months),
-                weeks: Int64(a.weeks),
-                days: Int64(a.days),
-                overflow: .constrain
-            )
-            let endB = try TemporalCalendar.addDate(
-                baseDate.date,
-                calendar: baseDate.calendar,
-                years: Int64(b.years),
-                months: Int64(b.months),
-                weeks: Int64(b.weeks),
-                days: Int64(b.days),
-                overflow: .constrain
-            )
-            let totalA =
-                Int128(TemporalMath.isoDateToEpochDays(endA)) * TemporalMath.nsPerDay
-                + a.timeDurationNanoseconds
-            let totalB =
-                Int128(TemporalMath.isoDateToEpochDays(endB)) * TemporalMath.nsPerDay
-                + b.timeDurationNanoseconds
+            let totalA = try interpreter.temporalAddDurationToRelative(relativeTo, a)
+            let totalB = try interpreter.temporalAddDurationToRelative(relativeTo, b)
             return .number(totalA < totalB ? -1 : totalA > totalB ? 1 : 0)
         }
 
@@ -162,18 +142,12 @@ extension JSInterpreter {
         method(prototype, "with", 1) { interpreter, this, arguments, _ in
             var d = try interpreter.requireTemporalDuration(this, "Temporal.Duration.prototype.with")
             let like = try interpreter.requireObject(arguments.at(0), "Temporal.Duration.prototype.with")
-            let names: [(String, TemporalUnit)] = [
-                ("years", .year), ("months", .month), ("weeks", .week), ("days", .day),
-                ("hours", .hour), ("minutes", .minute), ("seconds", .second),
-                ("milliseconds", .millisecond), ("microseconds", .microsecond),
-                ("nanoseconds", .nanosecond),
-            ]
             var anyDefined = false
-            for (key, unit) in names {
+            for (key, unit) in Self.temporalDurationFields {
                 let raw = try interpreter.get(like, key)
                 if case .undefined = raw { continue }
                 anyDefined = true
-                d.set(try interpreter.temporalIntegerWithTruncation(raw, key), for: unit)
+                d.set(try interpreter.temporalDurationInteger(raw, key), for: unit)
             }
             guard anyDefined else {
                 throw JSError.type("Temporal.Duration.with requires at least one unit property")
@@ -188,37 +162,30 @@ extension JSInterpreter {
             let d = try interpreter.requireTemporalDuration(this, "Temporal.Duration.prototype.abs")
             return .object(try interpreter.makeTemporalDuration(d.abs()))
         }
-        method(prototype, "add", 1) { interpreter, this, arguments, _ in
-            let a = try interpreter.requireTemporalDuration(this, "Temporal.Duration.prototype.add")
-            let b = try interpreter.toTemporalDuration(arguments.at(0))
-            guard
-                a.years == 0 && a.months == 0 && a.weeks == 0 && b.years == 0 && b.months == 0 && b.weeks == 0
-            else {
-                throw JSError.range("Temporal.Duration.add does not support years, months, or weeks")
-            }
-            let largest = max(a.largestUnit, b.largestUnit)
-            let totalNS = a.totalDayAndTimeNanoseconds + b.totalDayAndTimeNanoseconds
-            return .object(
-                try interpreter.makeTemporalDuration(
-                    interpreter.temporalDurationFromNanoseconds(totalNS, largestUnit: largest)
+        for operation in ["add", "subtract"] {
+            method(prototype, operation, 1) { interpreter, this, arguments, _ in
+                let a = try interpreter.requireTemporalDuration(
+                    this,
+                    "Temporal.Duration.prototype.\(operation)"
                 )
-            )
-        }
-        method(prototype, "subtract", 1) { interpreter, this, arguments, _ in
-            let a = try interpreter.requireTemporalDuration(this, "Temporal.Duration.prototype.subtract")
-            let b = try interpreter.toTemporalDuration(arguments.at(0))
-            guard
-                a.years == 0 && a.months == 0 && a.weeks == 0 && b.years == 0 && b.months == 0 && b.weeks == 0
-            else {
-                throw JSError.range("Temporal.Duration.subtract does not support years, months, or weeks")
-            }
-            let largest = max(a.largestUnit, b.largestUnit)
-            let totalNS = a.totalDayAndTimeNanoseconds - b.totalDayAndTimeNanoseconds
-            return .object(
-                try interpreter.makeTemporalDuration(
-                    interpreter.temporalDurationFromNanoseconds(totalNS, largestUnit: largest)
+                let duration = try interpreter.toTemporalDuration(arguments.at(0))
+                let b = operation == "add" ? duration : duration.negated()
+                guard
+                    a.years == 0 && a.months == 0 && a.weeks == 0 && b.years == 0 && b.months == 0
+                        && b.weeks == 0
+                else {
+                    throw JSError.range(
+                        "Temporal.Duration.\(operation) does not support years, months, or weeks"
+                    )
+                }
+                let largest = max(a.largestUnit, b.largestUnit)
+                let totalNS = a.totalDayAndTimeNanoseconds + b.totalDayAndTimeNanoseconds
+                return .object(
+                    try interpreter.makeTemporalDuration(
+                        interpreter.temporalDurationFromNanoseconds(totalNS, largestUnit: largest)
+                    )
                 )
-            )
+            }
         }
         method(prototype, "round", 1) { interpreter, this, arguments, _ in
             let d = try interpreter.requireTemporalDuration(this, "Temporal.Duration.prototype.round")
@@ -239,7 +206,7 @@ extension JSInterpreter {
                 mode = .halfExpand
                 smallestOpt = u
             } else {
-                options = try interpreter.temporalOptionsObject(arguments.at(0))
+                options = try interpreter.requireObject(arguments.at(0), "Temporal.Duration.round")
                 // Spec alphabetical read order: largestUnit, relativeTo, roundingIncrement, roundingMode, smallestUnit.
                 largestOpt = try interpreter.temporalUnitOption(options, "largestUnit", allowAuto: true)
                 relativeTo = try interpreter.temporalRelativeToOption(options)
@@ -256,101 +223,24 @@ extension JSInterpreter {
             guard largest >= smallest else {
                 throw JSError.range("largestUnit must not be smaller than smallestUnit")
             }
+            if smallest.isTimeUnit {
+                try interpreter.temporalValidateTimeRoundingIncrement(increment, for: smallest)
+            } else if increment > 1 && largest != smallest {
+                throw JSError.range("calendar rounding increments require matching units")
+            }
             let hasCalendarUnits =
                 d.years != 0 || d.months != 0 || d.weeks != 0 || largest > .day || smallest > .day
             if let relativeTo {
-                let startNS = interpreter.temporalRelativeStartNanoseconds(relativeTo)
-                let endNS = try interpreter.temporalAddDurationToRelative(relativeTo, d)
-                if smallest <= .day {
-                    let roundedNS: Int128
-                    if smallest == .day {
-                        let (k, num, den) = try interpreter.temporalCalendarProgress(
-                            from: relativeTo,
-                            to: endNS,
-                            unit: .day
-                        )
-                        let totalNum = Int128(k) * den + num
-                        let roundedDays = Int64(
-                            TemporalMath.roundInt128(
-                                totalNum,
-                                increment: Int128(increment) * den,
-                                mode: mode
-                            ) / den
-                        )
-                        roundedNS = try interpreter.temporalCalendarUnitBoundary(
-                            relativeTo,
-                            unit: .day,
-                            count: roundedDays
-                        )
-                    } else {
-                        let step = smallest.nanoseconds! * Int128(increment)
-                        roundedNS =
-                            startNS + TemporalMath.roundInt128(endNS - startNS, increment: step, mode: mode)
-                    }
-                    if largest <= .day {
-                        return .object(
-                            try interpreter.makeTemporalDuration(
-                                interpreter.temporalDurationFromNanoseconds(
-                                    roundedNS - startNS,
-                                    largestUnit: largest
-                                )
-                            )
-                        )
-                    }
-                    let endDate =
-                        switch relativeTo {
-                        case .plain(_, _): TemporalMath.epochNanosecondsToISODateTime(roundedNS).date
-                        case .zoned(_, let tz, _): TemporalTimeZone.isoDateTime(for: tz, at: roundedNS).date
-                        }
-                    var dateDiff = try TemporalCalendar.differenceDate(
-                        from: relativeTo.date,
-                        to: endDate,
-                        calendar: relativeTo.calendar,
-                        largestUnit: largest
-                    )
-                    let dateEndNS = try interpreter.temporalAddDurationToRelative(relativeTo, dateDiff)
-                    let remNS = roundedNS - dateEndNS
-                    let timeSub = interpreter.temporalDurationFromNanoseconds(remNS, largestUnit: .hour)
-                    dateDiff.hours = timeSub.hours
-                    dateDiff.minutes = timeSub.minutes
-                    dateDiff.seconds = timeSub.seconds
-                    dateDiff.milliseconds = timeSub.milliseconds
-                    dateDiff.microseconds = timeSub.microseconds
-                    dateDiff.nanoseconds = timeSub.nanoseconds
-                    return .object(try interpreter.makeTemporalDuration(dateDiff))
-                }
-                let (k, num, den) = try interpreter.temporalCalendarProgress(
+                let end = try interpreter.temporalDurationEnd(relativeTo, d)
+                let rounded = try interpreter.temporalDifference(
                     from: relativeTo,
-                    to: endNS,
-                    unit: smallest
+                    to: end,
+                    largest: largest,
+                    smallest: smallest,
+                    increment: increment,
+                    mode: mode
                 )
-                let totalNum = Int128(k) * den + num
-                let roundedCount = Int64(
-                    TemporalMath.roundInt128(
-                        totalNum,
-                        increment: Int128(increment) * den,
-                        mode: mode
-                    ) / den
-                )
-                if roundedCount == 0 {
-                    return .object(try interpreter.makeTemporalDuration(.zero))
-                }
-                let roundedEndDate = try TemporalCalendar.addDate(
-                    relativeTo.date,
-                    calendar: relativeTo.calendar,
-                    years: smallest == .year ? roundedCount : 0,
-                    months: smallest == .month ? roundedCount : 0,
-                    weeks: smallest == .week ? roundedCount : 0,
-                    days: 0,
-                    overflow: .constrain
-                )
-                let result = try TemporalCalendar.differenceDate(
-                    from: relativeTo.date,
-                    to: roundedEndDate,
-                    calendar: relativeTo.calendar,
-                    largestUnit: largest
-                )
-                return .object(try interpreter.makeTemporalDuration(result))
+                return .object(try interpreter.makeTemporalDuration(rounded))
             }
             guard !hasCalendarUnits else {
                 throw JSError.range("relativeTo is required to round calendar durations")
@@ -374,7 +264,7 @@ extension JSInterpreter {
                 }
                 unit = parsed
             } else {
-                let options = try interpreter.temporalOptionsObject(arguments.at(0))
+                let options = try interpreter.requireObject(arguments.at(0), "Temporal.Duration.total")
                 // Spec alphabetical read order: relativeTo, unit.
                 relativeTo = try interpreter.temporalRelativeToOption(options)
                 guard let parsed = try interpreter.temporalUnitOption(options, "unit") else {
@@ -383,60 +273,42 @@ extension JSInterpreter {
                 unit = parsed
             }
             if let relativeTo {
-                let startNS = interpreter.temporalRelativeStartNanoseconds(relativeTo)
-                let endNS = try interpreter.temporalAddDurationToRelative(relativeTo, d)
-                if unit.isTimeUnit {
-                    let result = Double(endNS - startNS) / Double(unit.nanoseconds!)
-                    return .number(result == 0 ? 0 : result)
-                }
-                let (k, num, den) = try interpreter.temporalCalendarProgress(
-                    from: relativeTo,
-                    to: endNS,
-                    unit: unit
-                )
-                let result = Double(k) + Double(num) / Double(den)
-                return .number(result == 0 ? 0 : result)
+                let end = try interpreter.temporalDurationEnd(relativeTo, d)
+                return .number(try interpreter.temporalTotal(from: relativeTo, to: end, unit: unit))
             }
             guard d.years == 0 && d.months == 0 && d.weeks == 0, let unitNS = unit.nanoseconds else {
                 throw JSError.range("relativeTo is required to compute total for calendar units")
             }
-            let result = Double(d.totalDayAndTimeNanoseconds) / Double(unitNS)
+            let result = TemporalMath.divide(d.totalDayAndTimeNanoseconds, by: unitNS)
             return .number(result == 0 ? 0 : result)
         }
         method(prototype, "toString", 0) { interpreter, this, arguments, _ in
             let d = try interpreter.requireTemporalDuration(this, "Temporal.Duration.prototype.toString")
             let options = try interpreter.temporalOptionsObject(arguments.at(0))
-            let (digits, _, unit) = try interpreter.temporalStringPrecisionOptions(options)
+            let fraction = try interpreter.temporalFractionalSecondDigitsOption(options).digits
             let mode = try interpreter.temporalRoundingModeOption(options, default: .trunc)
+            let unit = try interpreter.temporalUnitOption(options, "smallestUnit")
+            let (digits, _, step) = try interpreter.temporalStringPrecision(fraction, unit)
             guard unit != .minute else {
                 throw JSError.range("smallestUnit 'minute' is not valid for Temporal.Duration.toString")
             }
-            if unit < .nanosecond || unit != .nanosecond {
-                let timeNS = d.timeDurationNanoseconds
-                let roundedTime = TemporalMath.roundInt128(
-                    timeNS,
-                    increment: unit.nanoseconds!,
-                    mode: mode
+            if step != 1 {
+                let rounded = TemporalMath.roundInt128(d.timeDurationNanoseconds, increment: step, mode: mode)
+                guard abs(rounded) <= TemporalMath.maxTimeDurationNanoseconds else {
+                    throw JSError.range("rounded duration out of range")
+                }
+                var combined = interpreter.temporalDurationFromNanoseconds(
+                    rounded,
+                    largestUnit: max(d.largestUnit, .second)
                 )
-                let roundedSub = interpreter.temporalDurationFromNanoseconds(
-                    roundedTime,
-                    largestUnit: .hour
-                )
-                let combined = TemporalDurationRecord(
-                    years: d.years,
-                    months: d.months,
-                    weeks: d.weeks,
-                    days: d.days,
-                    hours: roundedSub.hours,
-                    minutes: roundedSub.minutes,
-                    seconds: roundedSub.seconds,
-                    milliseconds: roundedSub.milliseconds,
-                    microseconds: roundedSub.microseconds,
-                    nanoseconds: roundedSub.nanoseconds
-                )
-                return .string(
-                    TemporalParser.formatDuration(combined, fractionalSecondDigits: digits)
-                )
+                combined.years = d.years
+                combined.months = d.months
+                combined.weeks = d.weeks
+                combined.days += d.days
+                guard TemporalMath.isValidDuration(combined) else {
+                    throw JSError.range("rounded duration out of range")
+                }
+                return .string(TemporalParser.formatDuration(combined, fractionalSecondDigits: digits))
             }
             return .string(TemporalParser.formatDuration(d, fractionalSecondDigits: digits))
         }
@@ -444,12 +316,12 @@ extension JSInterpreter {
             let d = try interpreter.requireTemporalDuration(this, "Temporal.Duration.prototype.toJSON")
             return .string(TemporalParser.formatDuration(d))
         }
-        method(prototype, "toLocaleString", 0) { interpreter, this, _, _ in
+        method(prototype, "toLocaleString", 0) { interpreter, this, arguments, _ in
             let d = try interpreter.requireTemporalDuration(
                 this,
                 "Temporal.Duration.prototype.toLocaleString"
             )
-            return .string(TemporalParser.formatDuration(d))
+            return try interpreter.localizedDuration(d, arguments)
         }
         method(prototype, "valueOf", 0) { _, _, _, _ in
             throw JSError.type("cannot convert Temporal.Duration to a primitive value")

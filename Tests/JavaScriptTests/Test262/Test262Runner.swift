@@ -63,6 +63,7 @@ final class Test262Runner {
         "Uint32Array", "Uint8ClampedArray", "Float16Array", "Float32Array", "Float64Array",
         "arraybuffer-transfer", "resizable-arraybuffer", "iterator-helpers", "iterator-sequencing",
         "joint-iteration", "promise-try", "uint8array-base64", "legacy-regexp", "for-of", "Temporal",
+        "Intl.Era-monthcode",
     ]
 
     /// Flags that require host behaviour the engine does not have: shared-memory agents.

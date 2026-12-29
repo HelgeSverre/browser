@@ -58,7 +58,7 @@ public struct JSBigInt: Sendable, Hashable, Comparable, CustomStringConvertible 
 
     /// The integer, if it is stored in the value.
     @inline(__always)
-    private var small: Int128? {
+    var small: Int128? {
         guard case .small(let low, let mid, let high) = value else { return nil }
         return Int128(high) << 96 | Int128(mid) << 64 | Int128(low)
     }

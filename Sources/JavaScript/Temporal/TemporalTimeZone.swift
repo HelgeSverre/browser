@@ -3,14 +3,12 @@ import Foundation
 enum TemporalTimeZone {
     private static let knownByLower: [String: String] = {
         var map: [String: String] = [:]
-        for id in TimeZone.knownTimeZoneIdentifiers {
+        let open: @convention(c) (UnicodeLibrary.StatusPointer) -> UnicodeLibrary.Handle? =
+            UnicodeLibrary.function("ucal_openTimeZones")
+        for id in UnicodeLibrary.identifiers(open) where id != "Etc/Unknown" {
             map[id.lowercased()] = id
         }
         map["utc"] = "UTC"
-        map["etc/utc"] = "UTC"
-        map["etc/gmt"] = "UTC"
-        map["gmt"] = "UTC"
-        map["z"] = "UTC"
         return map
     }()
 
@@ -19,7 +17,7 @@ enum TemporalTimeZone {
         guard !input.isEmpty else {
             throw JSError.range("empty time zone identifier")
         }
-        if let first = input.first, first == "+" || first == "-" || first == "\u{2212}" {
+        if let first = input.first, first == "+" || first == "-" {
             var cursor = input.startIndex
             let offset = try TemporalParser.parseOffset(
                 input: input,
@@ -35,10 +33,29 @@ enum TemporalTimeZone {
         if let canonical = knownByLower[lower] {
             return canonical
         }
-        if let tz = TimeZone(identifier: input) {
-            return tz.identifier
-        }
         throw JSError.range("unknown time zone '\(input)'")
+    }
+
+    /// Preserve the identifier on the object, but compare IANA links by
+    /// their primary zone. A numeric offset is never a named zone.
+    static func equals(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        guard fixedOffsetNanoseconds(for: a) == nil, fixedOffsetNanoseconds(for: b) == nil else {
+            return false
+        }
+        func primary(_ id: String) -> String {
+            let canonical:
+                @convention(c) (
+                    UnicodeLibrary.ConstantUnits, Int32, UnicodeLibrary.Units,
+                    Int32, UnsafeMutablePointer<Int8>, UnicodeLibrary.StatusPointer
+                ) -> Int32 =
+                    UnicodeLibrary.function("ucal_getCanonicalTimeZoneID")
+            let units = Array(id.utf16)
+            var system: Int8 = 0
+            return UnicodeLibrary.text { canonical(units, Int32(units.count), $0, $1, &system, $2) }?.text
+                ?? id
+        }
+        return primary(a) == primary(b)
     }
 
     static func fixedOffsetNanoseconds(for id: String) -> Int64? {
@@ -65,12 +82,25 @@ enum TemporalTimeZone {
         return (try? canonicalize(id)) ?? "UTC"
     }
 
+    // IANA transitions occur at integral seconds. Floor before converting to
+    // Double so the nanosecond before a change stays on the earlier side.
+    private static func secondsFloor(_ ns: Int128) -> Double {
+        let second = TemporalMath.nsPerSecond
+        return Double(ns / second - (ns % second < 0 ? 1 : 0))
+    }
+
+    static func foundationDate(_ ns: Int128) -> Date {
+        let milliseconds = TemporalMath.nsPerMillisecond
+        let whole = ns / milliseconds - (ns % milliseconds < 0 ? 1 : 0)
+        return Date(timeIntervalSince1970: Double(whole) / 1_000)
+    }
+
     static func offsetNanoseconds(for timeZoneId: String, at epochNanoseconds: Int128) -> Int64 {
         if let fixed = fixedOffsetNanoseconds(for: timeZoneId) {
             return fixed
         }
         guard let tz = timeZone(for: timeZoneId) else { return 0 }
-        let seconds = Double(epochNanoseconds / TemporalMath.nsPerSecond)
+        let seconds = secondsFloor(epochNanoseconds)
         return Int64(tz.secondsFromGMT(for: Date(timeIntervalSince1970: seconds))) * 1_000_000_000
     }
 
@@ -153,15 +183,58 @@ enum TemporalTimeZone {
         }
     }
 
+    static func checkedEpoch(_ ns: Int128) throws -> Int128 {
+        guard TemporalMath.isValidEpochNanoseconds(ns) else { throw JSError.range("instant out of range") }
+        return ns
+    }
+
+    static func roundedOffset(_ offset: Int64) -> Int64 {
+        Int64(
+            TemporalMath.roundInt128(Int128(offset), increment: TemporalMath.nsPerMinute, mode: .halfExpand)
+        )
+    }
+
+    static func interpretString(
+        _ parsed: ParsedTemporalString,
+        date: TemporalISODate,
+        zone: String,
+        option: TemporalOffsetOption,
+        disambiguation: TemporalDisambiguation
+    ) throws -> Int128 {
+        guard let time = parsed.time else { return try startOfDay(date: date, timeZoneId: zone) }
+        let dt = TemporalISODateTime(date: date, time: time)
+        if parsed.hasTimeZoneUTCDesignator {
+            return try checkedEpoch(TemporalMath.isoDateToEpochNanoseconds(dt))
+        }
+        // Offset seconds, including an explicit :00, request an exact match.
+        let matchMinutes = parsed.offsetText.map { $0.filter { $0.isNumber }.count <= 4 } ?? false
+        return try checkedEpoch(
+            interpretOffset(
+                dateTime: dt,
+                timeZoneId: zone,
+                offsetNanoseconds: parsed.offsetNanoseconds,
+                offsetOption: option,
+                disambiguation: disambiguation,
+                matchMinutes: matchMinutes
+            )
+        )
+    }
+
     static func interpretOffset(
         dateTime: TemporalISODateTime,
         timeZoneId: String,
         offsetNanoseconds: Int64?,
         offsetOption: TemporalOffsetOption,
-        disambiguation: TemporalDisambiguation
+        disambiguation: TemporalDisambiguation,
+        matchMinutes: Bool = false
     ) throws -> Int128 {
         let localNS = TemporalMath.isoDateToEpochNanoseconds(dateTime)
         if let offsetNanoseconds {
+            if offsetOption == .prefer || offsetOption == .reject {
+                guard abs(TemporalMath.isoDateToEpochDays(dateTime.date)) <= TemporalMath.maxEpochDays else {
+                    throw JSError.range("wall-clock day outside the epoch range")
+                }
+            }
             switch offsetOption {
             case .use:
                 return localNS - Int128(offsetNanoseconds)
@@ -171,28 +244,16 @@ enum TemporalTimeZone {
                     timeZoneId: timeZoneId,
                     disambiguation: disambiguation
                 )
-            case .prefer:
-                let possible = possibleEpochNanoseconds(for: dateTime, in: timeZoneId)
-                for candidate in possible {
-                    if Self.offsetNanoseconds(for: timeZoneId, at: candidate) == offsetNanoseconds {
-                        return candidate
-                    }
-                }
-                return try disambiguate(
-                    dateTime: dateTime,
-                    timeZoneId: timeZoneId,
-                    disambiguation: disambiguation
-                )
-            case .reject:
-                let possible = possibleEpochNanoseconds(for: dateTime, in: timeZoneId)
-                for candidate in possible {
+            case .prefer, .reject:
+                for candidate in possibleEpochNanoseconds(for: dateTime, in: timeZoneId) {
                     let actual = Self.offsetNanoseconds(for: timeZoneId, at: candidate)
-                    // Match sub-minute offsets rounded to nearest minute when equal, or exact ns.
-                    if actual == offsetNanoseconds {
+                    if actual == offsetNanoseconds
+                        || (matchMinutes && roundedOffset(actual) == offsetNanoseconds)
+                    {
                         return candidate
                     }
                 }
-                throw JSError.range("UTC offset does not match time zone '\(timeZoneId)'")
+                if offsetOption == .reject { throw JSError.range("UTC offset does not match time zone") }
             }
         }
         return try disambiguate(
@@ -202,25 +263,49 @@ enum TemporalTimeZone {
         )
     }
 
-    static func startOfDay(date: TemporalISODate, timeZoneId: String) -> Int128 {
+    static func startOfDay(date: TemporalISODate, timeZoneId: String) throws -> Int128 {
         let midnight = TemporalISODateTime(date: date, time: .midnight)
-        if let result = try? disambiguate(
-            dateTime: midnight,
-            timeZoneId: timeZoneId,
-            disambiguation: .compatible
-        ) {
-            return result
+        let result: Int128
+        if let first = possibleEpochNanoseconds(for: midnight, in: timeZoneId).first {
+            result = first
+        } else {
+            // A gap may start before midnight. The transition is the first
+            // instant of the day, even if shifting by the gap would be later.
+            let before = TemporalMath.isoDateToEpochNanoseconds(midnight) - TemporalMath.nsPerDay
+            guard let first = nextTransition(for: timeZoneId, after: before) else {
+                throw JSError.range("cannot find start of day")
+            }
+            result = first
         }
-        return TemporalMath.isoDateToEpochNanoseconds(midnight)
+        guard TemporalMath.isValidEpochNanoseconds(result) else {
+            throw JSError.range("start of day out of range")
+        }
+        return result
     }
 
     static func nextTransition(for timeZoneId: String, after epochNanoseconds: Int128) -> Int128? {
         if fixedOffsetNanoseconds(for: timeZoneId) != nil { return nil }
         guard let tz = timeZone(for: timeZoneId) else { return nil }
-        let seconds = Double(epochNanoseconds / TemporalMath.nsPerSecond)
+        let seconds = secondsFloor(epochNanoseconds)
         let probe = Date(timeIntervalSince1970: seconds)
         guard let transition = tz.nextDaylightSavingTimeTransition(after: probe) else { return nil }
         let ns = Int128(Int64((transition.timeIntervalSince1970).rounded())) * TemporalMath.nsPerSecond
-        return ns > epochNanoseconds ? ns : nil
+        return ns > epochNanoseconds && TemporalMath.isValidEpochNanoseconds(ns) ? ns : nil
+    }
+
+    /// Foundation exposes forward transitions. Expand the search backwards
+    /// until a change is bracketed, then walk to the last one before the input.
+    static func previousTransition(for id: String, before ns: Int128) -> Int128? {
+        guard fixedOffsetNanoseconds(for: id) == nil, id != "UTC" else { return nil }
+        var width = TemporalMath.nsPerDay * 366
+        while true {
+            let lower = max(TemporalMath.minEpochNanoseconds - TemporalMath.nsPerSecond, ns - width)
+            if var previous = nextTransition(for: id, after: lower), previous < ns {
+                while let next = nextTransition(for: id, after: previous), next < ns { previous = next }
+                return previous
+            }
+            if lower <= TemporalMath.minEpochNanoseconds { return nil }
+            width *= 2
+        }
     }
 }

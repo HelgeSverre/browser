@@ -124,16 +124,19 @@ enum TemporalMath {
     }
 
     static func isoDateWithinLimits(_ date: TemporalISODate) -> Bool {
+        guard (-271821...275760).contains(date.year) else { return false }
         let days = isoDateToEpochDays(date)
-        return days >= minEpochDays && days <= maxEpochDays
+        return days >= minEpochDays - 1 && days <= maxEpochDays
     }
 
     static func isoDateTimeWithinLimits(_ dt: TemporalISODateTime) -> Bool {
+        guard isoDateWithinLimits(dt.date) else { return false }
         let ns = isoDateToEpochNanoseconds(dt)
         return ns > minEpochNanoseconds - nsPerDay && ns < maxEpochNanoseconds + nsPerDay
     }
 
     static func isoYearMonthWithinLimits(year: Int, month: Int) -> Bool {
+        guard (-271821...275760).contains(year) else { return false }
         let total = Int64(year) * 12 + Int64(month - 1)
         let minYM: Int64 = -271_821 * 12 + 3
         let maxYM: Int64 = 275_760 * 12 + 8
@@ -335,6 +338,21 @@ enum TemporalMath {
         }
     }
 
+    /// Round the rational value once, to nearest binary64 with ties to even.
+    /// Each operand fits in the Temporal duration range. The scaled quotient
+    /// needs 53 bits and the divisor is at most a calendar year in nanoseconds.
+    static func divide(_ numerator: Int128, by denominator: Int128) -> Double {
+        if numerator == 0 { return 0 }
+        var n = numerator.magnitude
+        var d = denominator.magnitude
+        var exponent = d.leadingZeroBitCount - n.leadingZeroBitCount
+        if exponent >= 0 ? n < (d << exponent) : (n << -exponent) < d { exponent -= 1 }
+        if exponent < 52 { n <<= 52 - exponent } else { d <<= exponent - 52 }
+        var (q, r) = n.quotientAndRemainder(dividingBy: d)
+        if r * 2 > d || (r * 2 == d && q % 2 == 1) { q += 1 }
+        return Double(sign: numerator < 0 ? .minus : .plus, exponent: exponent - 52, significand: Double(q))
+    }
+
     /// Checks whether a `Duration` record satisfies Temporal `IsValidDuration`.
     static func isValidDuration(_ d: TemporalDurationRecord) -> Bool {
         let fields = [
@@ -358,12 +376,15 @@ enum TemporalMath {
             abs(d.weeks) <= maxDateDurationValue
         else { return false }
 
-        // Normalized seconds + subseconds must fit within 2^53 seconds.
-        let normalizedSeconds =
-            abs(d.days) * 86_400 + abs(d.hours) * 3_600 + abs(d.minutes) * 60 + abs(d.seconds)
-            + floor(abs(d.milliseconds) / 1_000) + floor(abs(d.microseconds) / 1_000_000)
-            + floor(abs(d.nanoseconds) / 1_000_000_000)
-        return normalizedSeconds <= Double(maxTimeDurationSeconds)
+        // Bound individual components before converting to Int128. A valid duration
+        // has one sign, so no component can exceed the total in its own unit.
+        let limit = Double(maxTimeDurationNanoseconds)
+        guard abs(d.days) <= limit / Double(nsPerDay), abs(d.hours) <= limit / Double(nsPerHour),
+            abs(d.minutes) <= limit / Double(nsPerMinute), abs(d.seconds) <= limit / Double(nsPerSecond),
+            abs(d.milliseconds) <= limit / 1_000_000, abs(d.microseconds) <= limit / 1_000,
+            abs(d.nanoseconds) <= limit
+        else { return false }
+        return abs(d.totalDayAndTimeNanoseconds) <= maxTimeDurationNanoseconds
     }
 
     /// Formats a signed year in ISO 8601 / Temporal format (`YYYY` for 0...9999, `±YYYYYY` otherwise).
@@ -421,15 +442,5 @@ enum TemporalMath {
             }
         }
         return out
-    }
-}
-
-extension JSBigInt {
-    static func from(int128 value: Int128) -> JSBigInt {
-        JSBigInt.fromInt128(value)
-    }
-
-    func toInt128() -> Int128? {
-        Int128(self.description)
     }
 }

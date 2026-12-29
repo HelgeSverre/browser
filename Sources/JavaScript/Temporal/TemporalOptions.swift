@@ -36,42 +36,30 @@ extension JSInterpreter {
                 case .plainDate(let date, let cal):
                     return .plain(TemporalISODateTime(date: date, time: .midnight), calendar: cal)
                 case .plainDateTime(let dt, let cal):
-                    return .plain(dt, calendar: cal)
+                    return .plain(TemporalISODateTime(date: dt.date, time: .midnight), calendar: cal)
                 case .zonedDateTime(let ns, let tz, let cal):
                     return .zoned(epochNanoseconds: ns, timeZone: tz, calendar: cal)
                 default:
                     throw JSError.type("invalid Temporal object for relativeTo")
                 }
             }
-            let rawTZ = try get(object, "timeZone")
-            if case .undefined = rawTZ {
-                let (date, cal) = try temporalDateFields(from: object, overflow: .constrain)
-                let time = try temporalTimeFields(from: object, overflow: .constrain, defaultZero: true)
-                return .plain(TemporalISODateTime(date: date, time: time), calendar: cal)
-            }
-            let tzId = try toTemporalTimeZoneIdentifier(rawTZ)
-            let (date, cal) = try temporalDateFields(from: object, overflow: .constrain)
-            let time = try temporalTimeFields(from: object, overflow: .constrain, defaultZero: true)
-            let rawOffset = try get(object, "offset")
-            let offsetNS: Int64?
-            if case .undefined = rawOffset {
-                offsetNS = nil
-            } else {
-                let text = try temporalStringArg(rawOffset, "offset")
-                var cursor = text.startIndex
-                offsetNS = try TemporalParser.parseOffset(input: text, cursor: &cursor, allowSubMinute: true)
-                guard cursor == text.endIndex else {
-                    throw JSError.range("invalid offset '\(text)'")
-                }
+            let fields = try temporalFields(object, .zoned)
+            let date = try fields.date(.constrain)
+            let time = try fields.time(.constrain)
+            guard let zone = fields.timeZone else {
+                return .plain(TemporalISODateTime(date: date, time: .midnight), calendar: fields.calendar)
             }
             let ns = try TemporalTimeZone.interpretOffset(
                 dateTime: TemporalISODateTime(date: date, time: time),
-                timeZoneId: tzId,
-                offsetNanoseconds: offsetNS,
+                timeZoneId: zone,
+                offsetNanoseconds: fields.offset,
                 offsetOption: .reject,
                 disambiguation: .compatible
             )
-            return .zoned(epochNanoseconds: ns, timeZone: tzId, calendar: cal)
+            guard TemporalMath.isValidEpochNanoseconds(ns) else {
+                throw JSError.range("relativeTo out of range")
+            }
+            return .zoned(epochNanoseconds: ns, timeZone: zone, calendar: fields.calendar)
         }
         let text = try temporalStringArg(raw, "relativeTo")
         let parsed = try TemporalParser.parseDateTimeString(text)
@@ -79,32 +67,28 @@ extension JSInterpreter {
             throw JSError.range("invalid relativeTo string '\(text)'")
         }
         let cal = try parsed.calendar.map { try TemporalCalendar.canonicalize($0) } ?? "iso8601"
-        let dt = TemporalISODateTime(date: date, time: parsed.time ?? .midnight)
         if let tzAnnotation = parsed.timeZoneAnnotation {
             let tzId = try TemporalTimeZone.canonicalize(tzAnnotation)
-            let ns: Int128
-            if parsed.hasTimeZoneUTCDesignator {
-                ns = TemporalMath.isoDateToEpochNanoseconds(dt)
-            } else {
-                ns = try TemporalTimeZone.interpretOffset(
-                    dateTime: dt,
-                    timeZoneId: tzId,
-                    offsetNanoseconds: parsed.offsetNanoseconds,
-                    offsetOption: .reject,
-                    disambiguation: .compatible
-                )
-            }
+            let ns = try TemporalTimeZone.interpretString(
+                parsed,
+                date: date,
+                zone: tzId,
+                option: .reject,
+                disambiguation: .compatible
+            )
             return .zoned(epochNanoseconds: ns, timeZone: tzId, calendar: cal)
         }
         if parsed.hasTimeZoneUTCDesignator {
             throw JSError.range("relativeTo string with 'Z' requires a bracketed time zone: '\(text)'")
         }
-        return .plain(dt, calendar: cal)
+        guard TemporalMath.isoDateWithinLimits(date) else { throw JSError.range("relativeTo out of range") }
+        return .plain(TemporalISODateTime(date: date, time: .midnight), calendar: cal)
     }
 
     func temporalAddDurationToRelative(
         _ relative: TemporalRelativeTo,
-        _ duration: TemporalDurationRecord
+        _ duration: TemporalDurationRecord,
+        overflow: TemporalOverflow = .constrain
     ) throws -> Int128 {
         switch relative {
         case .plain(let dt, let cal):
@@ -115,13 +99,21 @@ extension JSInterpreter {
                 months: Int64(duration.months),
                 weeks: Int64(duration.weeks),
                 days: Int64(duration.days),
-                overflow: .constrain
+                overflow: overflow
             )
-            return TemporalMath.isoDateToEpochNanoseconds(TemporalISODateTime(date: newDate, time: dt.time))
+            let result =
+                TemporalMath.isoDateToEpochNanoseconds(TemporalISODateTime(date: newDate, time: dt.time))
                 + duration.timeDurationNanoseconds
+            guard
+                abs(result - TemporalMath.isoDateToEpochNanoseconds(dt))
+                    <= TemporalMath.maxTimeDurationNanoseconds
+            else {
+                throw JSError.range("duration with calendar days exceeds the time duration range")
+            }
+            return result
         case .zoned(let ns, let tz, let cal):
             if duration.years == 0 && duration.months == 0 && duration.weeks == 0 && duration.days == 0 {
-                return ns + duration.timeDurationNanoseconds
+                return try TemporalTimeZone.checkedEpoch(ns + duration.timeDurationNanoseconds)
             }
             let dt = TemporalTimeZone.isoDateTime(for: tz, at: ns)
             let newDate = try TemporalCalendar.addDate(
@@ -131,15 +123,28 @@ extension JSInterpreter {
                 months: Int64(duration.months),
                 weeks: Int64(duration.weeks),
                 days: Int64(duration.days),
-                overflow: .constrain
+                overflow: overflow
             )
             let intermediate = try TemporalTimeZone.disambiguate(
                 dateTime: TemporalISODateTime(date: newDate, time: dt.time),
                 timeZoneId: tz,
                 disambiguation: .compatible
             )
-            return intermediate + duration.timeDurationNanoseconds
+            return try TemporalTimeZone.checkedEpoch(
+                TemporalTimeZone.checkedEpoch(intermediate) + duration.timeDurationNanoseconds
+            )
         }
+    }
+
+    func temporalDurationEnd(_ start: TemporalRelativeTo, _ duration: TemporalDurationRecord) throws -> Int128
+    {
+        let end = try temporalAddDurationToRelative(start, duration)
+        if case .plain(let dt, _) = start, !duration.isBlank {
+            guard TemporalMath.isoDateTimeWithinLimits(dt),
+                TemporalMath.isoDateTimeWithinLimits(TemporalMath.epochNanosecondsToISODateTime(end))
+            else { throw JSError.range("relative date-time out of range") }
+        }
+        return end
     }
 
     func temporalRelativeStartNanoseconds(_ relative: TemporalRelativeTo) -> Int128 {
@@ -147,137 +152,6 @@ extension JSInterpreter {
         case .plain(let dt, _): TemporalMath.isoDateToEpochNanoseconds(dt)
         case .zoned(let ns, _, _): ns
         }
-    }
-
-    func temporalCalendarUnitBoundary(
-        _ relative: TemporalRelativeTo,
-        unit: TemporalUnit,
-        count: Int64
-    ) throws -> Int128 {
-        var d = TemporalDurationRecord()
-        switch unit {
-        case .year: d.years = Double(count)
-        case .month: d.months = Double(count)
-        case .week: d.weeks = Double(count)
-        case .day: d.days = Double(count)
-        default: return temporalRelativeStartNanoseconds(relative) + Int128(count) * (unit.nanoseconds ?? 1)
-        }
-        return try temporalAddDurationToRelative(relative, d)
-    }
-
-    /// Computes exact `(integer, numerator, denominator)` progress of `endNS` in `unit` from `relative`.
-    func temporalCalendarProgress(
-        from relative: TemporalRelativeTo,
-        to endNS: Int128,
-        unit: TemporalUnit
-    ) throws -> (count: Int64, numerator: Int128, denominator: Int128) {
-        let startNS = temporalRelativeStartNanoseconds(relative)
-        if endNS == startNS { return (0, 0, 1) }
-        let sign: Int64 = endNS > startNS ? 1 : -1
-
-        let roughDays = Int64((endNS - startNS) / TemporalMath.nsPerDay)
-        var k: Int64
-        switch unit {
-        case .year: k = roughDays / 365
-        case .month: k = roughDays / 30
-        case .week: k = roughDays / 7
-        case .day: k = roughDays
-        default:
-            let step = unit.nanoseconds!
-            let diff = endNS - startNS
-            return (Int64(diff / step), diff % step, step)
-        }
-
-        var lower = try temporalCalendarUnitBoundary(relative, unit: unit, count: k)
-        var upper = try temporalCalendarUnitBoundary(relative, unit: unit, count: k + sign)
-        if sign > 0 {
-            while lower > endNS {
-                k -= 1
-                upper = lower
-                lower = try temporalCalendarUnitBoundary(relative, unit: unit, count: k)
-            }
-            while upper <= endNS {
-                k += 1
-                lower = upper
-                upper = try temporalCalendarUnitBoundary(relative, unit: unit, count: k + 1)
-            }
-            let denom = max(1, upper - lower)
-            return (k, endNS - lower, denom)
-        } else {
-            while lower < endNS {
-                k += 1
-                upper = lower
-                lower = try temporalCalendarUnitBoundary(relative, unit: unit, count: k)
-            }
-            while upper >= endNS {
-                k -= 1
-                lower = upper
-                upper = try temporalCalendarUnitBoundary(relative, unit: unit, count: k - 1)
-            }
-            let denom = max(1, lower - upper)
-            return (k, endNS - lower, denom)
-        }
-    }
-
-    func temporalRoundDateDuration(
-        from start: TemporalISODate,
-        to end: TemporalISODate,
-        calendar: String,
-        largestUnit: TemporalUnit,
-        smallestUnit: TemporalUnit,
-        increment: Int,
-        mode: TemporalRoundingMode
-    ) throws -> TemporalDurationRecord {
-        if smallestUnit == .day && increment == 1 {
-            return try TemporalCalendar.differenceDate(
-                from: start,
-                to: end,
-                calendar: calendar,
-                largestUnit: largestUnit
-            )
-        }
-        let rel = TemporalRelativeTo.plain(
-            TemporalISODateTime(date: start, time: .midnight),
-            calendar: calendar
-        )
-        let endNS = TemporalMath.isoDateToEpochNanoseconds(TemporalISODateTime(date: end, time: .midnight))
-        let base = try TemporalCalendar.differenceDate(
-            from: start,
-            to: end,
-            calendar: calendar,
-            largestUnit: largestUnit
-        )
-        if smallestUnit == .day {
-            let days = Int128(Int64(base.days))
-            let roundedDays = TemporalMath.roundInt128(
-                days,
-                increment: Int128(increment),
-                mode: mode
-            )
-            var out = base
-            out.days = roundedDays == 0 ? 0 : Double(roundedDays)
-            return out
-        }
-        let (k, num, den) = try temporalCalendarProgress(from: rel, to: endNS, unit: smallestUnit)
-        let totalNum = Int128(k) * den + num
-        let step = Int128(increment) * den
-        let roundedCount = Int64(TemporalMath.roundInt128(totalNum, increment: step, mode: mode) / den)
-        if roundedCount == 0 { return .zero }
-        let roundedEndDate = try TemporalCalendar.addDate(
-            start,
-            calendar: calendar,
-            years: smallestUnit == .year ? roundedCount : 0,
-            months: smallestUnit == .month ? roundedCount : 0,
-            weeks: smallestUnit == .week ? roundedCount : 0,
-            days: 0,
-            overflow: .constrain
-        )
-        return try TemporalCalendar.differenceDate(
-            from: start,
-            to: roundedEndDate,
-            calendar: calendar,
-            largestUnit: largestUnit
-        )
     }
 
     func temporalOptionsObject(_ value: JSValue) throws -> JSObject? {
@@ -439,7 +313,7 @@ extension JSInterpreter {
         throw JSError.range("invalid fractionalSecondDigits '\(text)'")
     }
 
-    func temporalIntegerWithTruncation(_ value: JSValue, _ name: String) throws -> Double {
+    func temporalIntegerWithTruncation(_ value: JSValue, _ name: String) throws -> Int {
         if case .symbol = value {
             throw JSError.type("cannot convert Symbol to number for \(name)")
         }
@@ -448,53 +322,27 @@ extension JSInterpreter {
             throw JSError.range("\(name) must be a finite number")
         }
         let truncated = number.rounded(.towardZero)
-        return truncated == 0 ? 0 : truncated
-    }
-
-    func temporalPositiveIntegerWithTruncation(_ value: JSValue, _ name: String) throws -> Int {
-        let truncated = try temporalIntegerWithTruncation(value, name)
-        guard truncated >= 1, truncated <= Double(Int.max) else {
-            throw JSError.range("\(name) must be a positive integer")
-        }
-        return Int(truncated)
+        // Constrain accepts arbitrarily large finite numbers. Use the endpoints
+        // for values outside Int, which are outside every supported field range.
+        return Int(exactly: truncated) ?? (truncated < 0 ? Int.min : Int.max)
     }
 
     func temporalOptionalIntegerWithTruncation(_ object: JSObject, _ name: String) throws -> Int? {
         let raw = try get(object, name)
         if case .undefined = raw { return nil }
-        let truncated = try temporalIntegerWithTruncation(raw, name)
-        guard truncated >= Double(Int.min), truncated <= Double(Int.max) else {
-            throw JSError.range("\(name) out of range")
+        let result = try temporalIntegerWithTruncation(raw, name)
+        if (name == "month" || name == "day") && result <= 0 {
+            throw JSError.range("\(name) must be positive")
         }
-        return Int(truncated)
+        return result
     }
 
     func temporalBigIntFromValue(_ value: JSValue, _ name: String) throws -> Int128 {
-        if case .bigInt(let bi) = value {
-            guard let int = bi.toInt128() else {
-                throw JSError.range("\(name) out of range")
-            }
-            return int
+        // Every Temporal epoch fits in the engine's inline BigInt representation.
+        guard let epoch = try toBigInt(value).small, TemporalMath.isValidEpochNanoseconds(epoch) else {
+            throw JSError.range("\(name) out of range")
         }
-        let prim = try toPrimitive(value, hint: .number)
-        switch prim {
-        case .bigInt(let bi):
-            guard let int = bi.toInt128() else {
-                throw JSError.range("\(name) out of range")
-            }
-            return int
-        case .string(let s):
-            let trimmed = s.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { return 0 }
-            guard let int = Int128(trimmed) else {
-                throw JSError.syntax("cannot convert '\(s.text)' to BigInt")
-            }
-            return int
-        case .boolean(let b):
-            return b ? 1 : 0
-        default:
-            throw JSError.type("cannot convert \(prim.description) to BigInt")
-        }
+        return epoch
     }
 
     func temporalStringArg(_ value: JSValue, _ name: String) throws -> String {
@@ -504,83 +352,175 @@ extension JSInterpreter {
         return s.text
     }
 
-    func temporalTimeFields(
-        from object: JSObject,
-        overflow: TemporalOverflow,
-        defaultZero: Bool = true
-    ) throws -> TemporalISOTime {
-        let h = try temporalOptionalIntegerWithTruncation(object, "hour")
-        let m = try temporalOptionalIntegerWithTruncation(object, "minute")
-        let s = try temporalOptionalIntegerWithTruncation(object, "second")
-        let ms = try temporalOptionalIntegerWithTruncation(object, "millisecond")
-        let us = try temporalOptionalIntegerWithTruncation(object, "microsecond")
-        let ns = try temporalOptionalIntegerWithTruncation(object, "nanosecond")
-        if !defaultZero && h == nil && m == nil && s == nil && ms == nil && us == nil && ns == nil {
-            throw JSError.type("Temporal time object must specify at least one time field")
+    enum TemporalFieldSet { case date, yearMonth, monthDay, time, dateTime, zoned }
+
+    struct TemporalFields {
+        var calendar: String
+        var year, month, day: Int?
+        var monthCode: String?
+        var era: String?
+        var eraYear: Int?
+        var hour, minute, second, millisecond, microsecond, nanosecond: Int?
+        var offset: Int64?
+        var timeZone: String?
+
+        func date(_ overflow: TemporalOverflow, base: TemporalISODate? = nil, kind: TemporalFieldSet = .date)
+            throws -> TemporalISODate
+        {
+            let current = try base.map { try TemporalCalendar.isoToCalendarDate($0, calendar: calendar) }
+            let resolvedYear = try TemporalCalendar.resolveYear(
+                calendar: calendar,
+                year: year,
+                era: era,
+                eraYear: eraYear
+            )
+            let code = monthCode ?? (month == nil ? current?.monthCode : nil)
+            if kind == .monthDay && calendar != "iso8601" && resolvedYear == nil {
+                guard let code, let day = day ?? current?.day else {
+                    throw JSError.type("month-day requires day and a month code or year")
+                }
+                let ref = try TemporalCalendar.monthDayReference(
+                    calendar: calendar,
+                    code: code,
+                    day: day,
+                    overflow: overflow
+                )
+                if let month, try TemporalCalendar.isoToCalendarDate(ref, calendar: calendar).month != month {
+                    throw JSError.range("inconsistent month and month code")
+                }
+                return ref
+            }
+            let value = try TemporalCalendar.dateFromFields(
+                calendar: calendar,
+                year: resolvedYear ?? (kind == .monthDay ? 1972 : current?.year),
+                month: month,
+                monthCode: code,
+                day: kind == .yearMonth ? 1 : day ?? current?.day,
+                overflow: overflow
+            )
+            if kind == .monthDay { return try TemporalCalendar.monthDayReference(value, calendar: calendar) }
+            let valid =
+                kind == .yearMonth
+                ? TemporalMath.isoYearMonthWithinLimits(year: value.year, month: value.month)
+                : TemporalMath.isoDateWithinLimits(value)
+            guard valid else { throw JSError.range("date outside Temporal range") }
+            return value
         }
-        return try TemporalMath.regulateISOTime(
-            hour: h ?? 0,
-            minute: m ?? 0,
-            second: s ?? 0,
-            millisecond: ms ?? 0,
-            microsecond: us ?? 0,
-            nanosecond: ns ?? 0,
-            overflow: overflow
-        )
+
+        func time(_ overflow: TemporalOverflow, base: TemporalISOTime = .midnight) throws -> TemporalISOTime {
+            try TemporalMath.regulateISOTime(
+                hour: hour ?? base.hour,
+                minute: minute ?? base.minute,
+                second: second ?? base.second,
+                millisecond: millisecond ?? base.millisecond,
+                microsecond: microsecond ?? base.microsecond,
+                nanosecond: nanosecond ?? base.nanosecond,
+                overflow: overflow
+            )
+        }
     }
 
-    func temporalDateFields(
-        from object: JSObject,
-        calendarOverride: String? = nil,
-        overflow: TemporalOverflow
-    ) throws -> (date: TemporalISODate, calendar: String) {
-        let calendar: String
-        if let calendarOverride {
-            calendar = calendarOverride
-        } else {
-            let rawCal = try get(object, "calendar")
-            if case .undefined = rawCal {
-                calendar = "iso8601"
+    // PrepareCalendarFields and ToTemporalTimeRecord convert each property immediately,
+    // in observable order. Overflow is applied only after reading the options.
+    func temporalFields(_ object: JSObject, _ kind: TemporalFieldSet, replacing calendar: String? = nil)
+        throws -> TemporalFields
+    {
+        var fields = TemporalFields(calendar: calendar ?? "iso8601")
+        if calendar != nil {
+            guard object.temporal == nil, case .undefined = try get(object, "calendar"),
+                case .undefined = try get(object, "timeZone")
+            else {
+                throw JSError.type("with requires a partial Temporal object")
+            }
+        } else if kind != .time {
+            if let id = temporalCalendarSlot(object) {
+                fields.calendar = id
             } else {
-                calendar = try toTemporalCalendarIdentifier(rawCal)
+                let raw = try get(object, "calendar")
+                if case .undefined = raw {} else { fields.calendar = try toTemporalCalendarIdentifier(raw) }
             }
         }
-        let year = try temporalOptionalIntegerWithTruncation(object, "year")
-        let month = try temporalOptionalIntegerWithTruncation(object, "month")
-        let rawMC = try get(object, "monthCode")
-        let monthCode: String? =
-            if case .undefined = rawMC {
-                nil
+
+        let hasTime = kind == .time || kind == .dateTime || kind == .zoned
+        if kind != .time && kind != .yearMonth {
+            fields.day = try temporalOptionalIntegerWithTruncation(object, "day")
+        }
+        if kind != .time { try temporalEraFields(object, into: &fields) }
+        if hasTime {
+            fields.hour = try temporalOptionalIntegerWithTruncation(object, "hour")
+            fields.microsecond = try temporalOptionalIntegerWithTruncation(object, "microsecond")
+            fields.millisecond = try temporalOptionalIntegerWithTruncation(object, "millisecond")
+            fields.minute = try temporalOptionalIntegerWithTruncation(object, "minute")
+        }
+        if kind != .time {
+            fields.month = try temporalOptionalIntegerWithTruncation(object, "month")
+            let raw = try get(object, "monthCode")
+            if case .undefined = raw {
             } else {
-                try temporalStringArg(rawMC, "monthCode")
+                let code = try temporalFieldString(raw, "monthCode")
+                _ = try TemporalCalendar.parseMonthCode(code)
+                fields.monthCode = code
             }
-        let day = try temporalOptionalIntegerWithTruncation(object, "day")
-        let date = try TemporalCalendar.dateFromFields(
-            calendar: calendar,
-            year: year,
-            month: month,
-            monthCode: monthCode,
-            day: day,
-            overflow: overflow
-        )
-        return (date, calendar)
+        }
+        if hasTime {
+            fields.nanosecond = try temporalOptionalIntegerWithTruncation(object, "nanosecond")
+            if kind == .zoned {
+                let raw = try get(object, "offset")
+                if case .undefined = raw {
+                } else {
+                    let text = try temporalFieldString(raw, "offset")
+                    var cursor = text.startIndex
+                    fields.offset = try TemporalParser.parseOffset(input: text, cursor: &cursor)
+                    guard cursor == text.endIndex else { throw JSError.range("invalid UTC offset") }
+                }
+            }
+            fields.second = try temporalOptionalIntegerWithTruncation(object, "second")
+        }
+        if kind == .zoned && calendar == nil {
+            let raw = try get(object, "timeZone")
+            if case .undefined = raw {} else { fields.timeZone = try toTemporalTimeZoneIdentifier(raw) }
+        }
+        if kind != .time {
+            fields.year = try temporalOptionalIntegerWithTruncation(object, "year")
+        }
+        if calendar != nil || kind == .time {
+            guard
+                fields.year != nil || fields.era != nil || fields.eraYear != nil || fields.month != nil
+                    || fields.monthCode != nil || fields.day != nil
+                    || fields.hour != nil || fields.minute != nil || fields.second != nil
+                    || fields.millisecond != nil
+                    || fields.microsecond != nil || fields.nanosecond != nil || fields.offset != nil
+            else { throw JSError.type("expected at least one Temporal field") }
+        }
+        return fields
+    }
+
+    private func temporalFieldString(_ value: JSValue, _ name: String) throws -> String {
+        try temporalStringArg(toPrimitive(value, hint: .string), name)
+    }
+
+    func temporalEraFields(_ object: JSObject, into fields: inout TemporalFields) throws {
+        guard TemporalCalendar.hasEras(fields.calendar) else { return }
+        let era = try get(object, "era")
+        if case .undefined = era {} else { fields.era = try temporalFieldString(era, "era") }
+        fields.eraYear = try temporalOptionalIntegerWithTruncation(object, "eraYear")
+    }
+
+    private func temporalCalendarSlot(_ object: JSObject) -> String? {
+        switch object.temporal?.payload {
+        case .plainDate(_, let cal), .plainDateTime(_, let cal), .plainYearMonth(_, let cal),
+            .plainMonthDay(_, let cal), .zonedDateTime(_, _, let cal):
+            return cal
+        default: return nil
+        }
     }
 
     func toTemporalCalendarIdentifier(_ value: JSValue) throws -> String {
-        if case .object(let object) = value, let record = object.temporal {
-            switch record.payload {
-            case .plainDate(_, let cal),
-                .plainDateTime(_, let cal),
-                .plainYearMonth(_, let cal),
-                .plainMonthDay(_, let cal),
-                .zonedDateTime(_, _, let cal):
-                return cal
-            default:
-                break
-            }
-        }
+        if case .object(let object) = value, let cal = temporalCalendarSlot(object) { return cal }
         let text = try temporalStringArg(value, "calendar")
-        if let parsed = try? TemporalParser.parseDateTimeString(text) {
+        if let parsed = (try? TemporalParser.parseDateTimeString(text))
+            ?? (try? TemporalParser.parseTimeString(text))
+        {
             return try TemporalCalendar.canonicalize(parsed.calendar ?? "iso8601")
         }
         return try TemporalCalendar.canonicalize(text)
@@ -593,53 +533,67 @@ extension JSInterpreter {
             return tz
         }
         let text = try temporalStringArg(value, "timeZone")
-        if let parsed = try? TemporalParser.parseDateTimeString(text) {
+        if let parsed = (try? TemporalParser.parseDateTimeString(text))
+            ?? (try? TemporalParser.parseTimeString(text))
+        {
             if let tz = parsed.timeZoneAnnotation {
                 return try TemporalTimeZone.canonicalize(tz)
             }
             if parsed.hasTimeZoneUTCDesignator {
                 return "UTC"
             }
-            if let offset = parsed.offsetNanoseconds {
-                return TemporalMath.formatOffset(nanoseconds: offset)
+            if let offset = parsed.offsetText {
+                return try TemporalTimeZone.canonicalize(offset)
             }
         }
         return try TemporalTimeZone.canonicalize(text)
     }
 
-    /// Formats time-unit rounding precision options (`smallestUnit` / `fractionalSecondDigits`) for `toString`.
-    func temporalStringPrecisionOptions(_ options: JSObject?) throws -> (
-        digits: Int?, omitSeconds: Bool, unit: TemporalUnit
-    ) {
-        let (fracDigits, _) = try temporalFractionalSecondDigitsOption(options)
-        let smallest = try temporalUnitOption(options, "smallestUnit", allowAuto: false, default: nil)
-        if let smallest {
-            switch smallest {
-            case .minute:
-                return (nil, true, .minute)
-            case .second:
-                return (0, false, .second)
-            case .millisecond:
-                return (3, false, .millisecond)
-            case .microsecond:
-                return (6, false, .microsecond)
-            case .nanosecond:
-                return (9, false, .nanosecond)
-            default:
-                throw JSError.range("invalid smallestUnit '\(smallest.singularName)' for toString")
+    func temporalRoundOptions(_ value: JSValue, allowDay: Bool = false, instant: Bool = false) throws
+        -> (unit: TemporalUnit, step: Int128, mode: TemporalRoundingMode)
+    {
+        let increment: Int
+        let mode: TemporalRoundingMode
+        let smallest: TemporalUnit?
+        if case .string(let text) = value {
+            increment = 1
+            mode = .halfExpand
+            smallest = TemporalUnit.parse(text.text)
+        } else {
+            let options = try requireObject(value, "round")
+            increment = try temporalRoundingIncrementOption(options)
+            mode = try temporalRoundingModeOption(options, default: .halfExpand)
+            smallest = try temporalUnitOption(options, "smallestUnit")
+        }
+        guard let unit = smallest, let size = unit.nanoseconds else {
+            throw JSError.range("missing or invalid smallestUnit")
+        }
+        if unit == .day {
+            guard allowDay, increment == 1 else { throw JSError.range("invalid day rounding") }
+        } else {
+            try temporalValidateTimeRoundingIncrement(increment, for: unit, isInstant: instant)
+        }
+        return (unit, size * Int128(increment), mode)
+    }
+
+    func temporalStringPrecision(_ fraction: Int?, _ unit: TemporalUnit?) throws
+        -> (digits: Int?, omitSeconds: Bool, step: Int128)
+    {
+        if let unit {
+            switch unit {
+            case .minute: return (nil, true, TemporalMath.nsPerMinute)
+            case .second: return (0, false, TemporalMath.nsPerSecond)
+            case .millisecond: return (3, false, TemporalMath.nsPerMillisecond)
+            case .microsecond: return (6, false, TemporalMath.nsPerMicrosecond)
+            case .nanosecond: return (9, false, 1)
+            default: throw JSError.range("invalid smallestUnit for toString")
             }
         }
-        if let fracDigits {
-            let unit: TemporalUnit =
-                switch fracDigits {
-                case 0: .second
-                case 1...3: .millisecond
-                case 4...6: .microsecond
-                default: .nanosecond
-                }
-            return (fracDigits, false, unit)
+        var step: Int128 = 1
+        if let fraction {
+            for _ in fraction..<9 { step *= 10 }
         }
-        return (nil, false, .nanosecond)
+        return (fraction, false, step)
     }
 
     func temporalDurationFromNanoseconds(
@@ -699,7 +653,7 @@ extension JSInterpreter {
         default: throw JSError.range("invalid unit '\(unit.singularName)' for rounding")
         }
         if isInstant {
-            guard increment >= 1, increment <= maxInc, maxInc % increment == 0 else {
+            guard let size = unit.nanoseconds, TemporalMath.nsPerDay % (size * Int128(increment)) == 0 else {
                 throw JSError.range("invalid roundingIncrement \(increment) for '\(unit.singularName)'")
             }
         } else {
