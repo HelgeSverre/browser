@@ -483,7 +483,8 @@ public final class Page {
             if hiddenStyleRoots.insert(ObjectIdentifier(hiddenRoot)).inserted {
                 timeline.discardSubtree(hiddenRoot)
             }
-            return inherited
+            // Hiding removes CSS effects but script-created animations still apply.
+            return timeline.computedStyle(for: node, pseudo: pseudoElement, base: inherited)
         }
         timeline.updateStyle(
             for: node,

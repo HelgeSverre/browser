@@ -111,17 +111,24 @@ extension DocumentTimeline {
         var changed = false
         var requestedSources = Set<ObjectIdentifier>()
         var requestedSubjects = Set<ObjectIdentifier>()
+        // An explicit source or subject can still supply progress when the
+        // target has no box. Use its interpolation context until layout can
+        // provide the target's full font and container metrics.
+        typealias DeferredSample = (
+            animation: AnimationInstance, binding: ScriptProgressTimelineBinding, lengths: CSSLength
+        )
+        var deferred: [AnimationHandle: DeferredSample] = [:]
         for state in states.values {
-            for animation in state.webAnimations {
-                switch animation.scriptTimeline {
+            for animation in state.webAnimations where animation.isScrollDriven {
+                guard let binding = animation.scriptTimeline else { continue }
+                deferred[animation.handle] = (animation, binding, state.context.cssLength)
+                switch binding {
                 case .scroll(let source, _): requestedSources.insert(source)
                 case .view(let subject, _, _): requestedSubjects.insert(subject)
-                case nil: break
                 }
             }
         }
         var explicitGeometry: [ObjectIdentifier: ExplicitTimelineGeometry] = [:]
-        var deferred: [(AnimationInstance, ScriptProgressTimelineBinding, CSSLength)] = []
 
         var scopes: [TimelineScope] = []
         func scope(for name: String) -> TimelineScope? {
@@ -265,8 +272,8 @@ extension DocumentTimeline {
                     for anim in (state.cssAnimations + state.webAnimations) where anim.isScrollDriven {
                         let nextProgress: Double?
                         let nextViewMapping: ViewTimelineKeyframeMapping?
-                        if let binding = anim.scriptTimeline {
-                            deferred.append((anim, binding, box.lengths))
+                        if anim.scriptTimeline != nil {
+                            deferred[anim.handle]?.lengths = box.lengths
                             continue
                         }
                         switch anim.rule.timeline {
@@ -331,7 +338,7 @@ extension DocumentTimeline {
             }
         }
         visit(root, parentOrigin: .zero, nearest: rootSource, named: [:])
-        for (animation, binding, targetLengths) in deferred {
+        for (animation, binding, targetLengths) in deferred.values {
             let progress: Double?
             let mapping: ViewTimelineKeyframeMapping?
             switch binding {
