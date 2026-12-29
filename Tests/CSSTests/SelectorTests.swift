@@ -1410,7 +1410,7 @@ import Testing
         let document = Node(tag: "#document")
         let node = Node(
             tag: "div",
-            attributes: ["class": "alpha\tbeta Café state-a density-tight mode-card tone-blue"]
+            attributes: ["class": "alpha\tbeta Café K state-a density-tight mode-card tone-blue"]
         )
         document.append(node)
         let sheet = StyleSheet(
@@ -1418,6 +1418,7 @@ import Testing
             .alpha.beta { color: rgb(1, 0, 0) }
             .beta.alpha { background-color: rgb(2, 0, 0) }
             .beta.missing { width: 9px }
+            .beta.K { width: 8px }
             .Café.beta { outline-color: rgb(3, 0, 0) }
             """,
             viewportWidth: 800

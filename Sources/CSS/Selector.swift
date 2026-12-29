@@ -346,23 +346,24 @@ private struct SubjectClassMembership {
         self.subject = ObjectIdentifier(subject)
     }
 
-    mutating func contains(_ name: String, in node: Node, quirksMode: Bool) -> Bool {
-        guard let source = node.attributeList["class"] else { return false }
-        guard ObjectIdentifier(node) == subject, source.utf8.count >= Self.cacheThreshold else {
-            return containsSelectorToken(source, name, asciiCaseInsensitive: quirksMode)
+    mutating func contains(_ name: String, in node: Node, list: String, quirksMode: Bool) -> Bool {
+        guard ObjectIdentifier(node) == subject, list.utf8.count >= Self.cacheThreshold else {
+            return containsSelectorToken(list, name, asciiCaseInsensitive: quirksMode)
         }
-        if let tokens {
-            return quirksMode
-                ? tokens.contains { matchesASCII($0, name, caseInsensitive: true) }
-                : tokens.contains { $0 == name }
+        if tokens == nil {
+            var parsed: [Substring] = []
+            forEachSelectorToken(list) { parsed.append($0) }
+            tokens = parsed
         }
-
-        var parsed: [Substring] = []
-        forEachSelectorToken(source) { parsed.append($0) }
-        tokens = parsed
-        return quirksMode
-            ? parsed.contains { matchesASCII($0, name, caseInsensitive: true) }
-            : parsed.contains { $0 == name }
+        if quirksMode {
+            return tokens!.contains { matchesASCII($0, name, caseInsensitive: true) }
+        }
+        // Keep the direct matcher's byte comparison for ASCII names. Swift equality
+        // alone also accepts canonically equivalent non-ASCII characters.
+        if name.utf8.allSatisfy({ $0 < 0x80 }) {
+            return tokens!.contains { $0.utf8.elementsEqual(name.utf8) }
+        }
+        return tokens!.contains { $0 == name }
     }
 }
 
@@ -388,11 +389,10 @@ struct MatchContext {
         self.classMembership = subject.map(SubjectClassMembership.init)
     }
 
-    mutating func containsClass(_ name: String, in node: Node) -> Bool {
+    mutating func containsClass(_ name: String, in node: Node, list: String) -> Bool {
         if classMembership != nil {
-            return classMembership!.contains(name, in: node, quirksMode: isQuirksMode)
+            return classMembership!.contains(name, in: node, list: list, quirksMode: isQuirksMode)
         }
-        guard let list = node.attributeList["class"] else { return false }
         return containsSelectorToken(list, name, asciiCaseInsensitive: isQuirksMode)
     }
 
@@ -1030,8 +1030,9 @@ private struct Compound: Sendable {
             else { return false }
         }
         if !classes.isEmpty {
+            guard let list = node.attributeList["class"] else { return false }
             for name in classes
-            where !context.containsClass(name, in: node) {
+            where !context.containsClass(name, in: node, list: list) {
                 return false
             }
         }
